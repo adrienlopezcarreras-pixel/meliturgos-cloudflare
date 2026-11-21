@@ -15,13 +15,19 @@ async function request(messages,env={}){
  return results;
 }
 
-test('stdio server advertises only read-only status tool',async()=>{
+test('stdio server advertises status and proposal-only input tools',async()=>{
  const results=await request([
   {jsonrpc:'2.0',id:1,method:'initialize',params:{}},
   {jsonrpc:'2.0',id:2,method:'tools/list'}
  ]);
- assert.equal(results[0].result.serverInfo.name,'mel-companion-readonly');
- assert.deepEqual(results[1].result.tools.map(t=>t.name),['mel_companion_status']);
+ assert.equal(results[0].result.serverInfo.name,'mel-companion-proposal');
+ assert.deepEqual(results[1].result.tools.map(t=>t.name),[
+  'mel_companion_status','mel_companion_request_input'
+ ]);
+ const proposal=results[1].result.tools[1];
+ assert.equal(proposal.inputSchema.additionalProperties,false);
+ assert.deepEqual(proposal.inputSchema.required,['action','payload']);
+ assert.match(proposal.description,/native Windows Yes\/No confirmation/);
 });
 
 test('missing token returns error and does not claim connected',async()=>{
@@ -93,11 +99,11 @@ test('rejects HTML masquerading as successful status',async()=>{
  assert.match(results[0].result.content[0].text,/MEL_STATUS_NOT_JSON/);
 });
 
-test('read-only MCP never advertises a command execution tool',async()=>{
+test('MCP never advertises shell, free-text, launch or generic desktop execution',async()=>{
  const results=await request([{jsonrpc:'2.0',id:13,method:'tools/list'}]);
  const names=results[0].result.tools.map(t=>t.name);
- assert.deepEqual(names,['mel_companion_status']);
- for(const forbidden of ['system.exec','mel_companion_run','mel_companion_flash','mel_companion_install']){
+ assert.deepEqual(names,['mel_companion_status','mel_companion_request_input']);
+ for(const forbidden of ['system.exec','mel_companion_run','mel_companion_flash','mel_companion_install','mel_companion_type_text','mel_companion_launch']){
   assert.equal(names.includes(forbidden),false);
  }
 });
@@ -211,4 +217,97 @@ test('valid JSON with null device fails closed with stable status error',async()
  });
  assert.equal(responses[0].result.isError,true);
  assert.equal(responses[0].result.content[0].text,'MEL_STATUS_INVALID');
+});
+
+
+test('click tool submits one bounded proposal and explicitly reports that it was not executed',async()=>{
+ const body={computer_id:'win-1',action:'windows.input.click',payload:{x:120,y:240}};
+ const responses=await request([{
+  jsonrpc:'2.0',id:31,method:'tools/call',
+  params:{name:'mel_companion_request_input',arguments:{computer_id:'win-1',action:'windows.input.click',payload:{x:120,y:240}}}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'local-fixture-secret',
+  MEL_MCP_FIXTURE_EXPECTED_BODY:JSON.stringify(body),
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-mock.mjs'
+ });
+ assert.equal(responses[0].result.isError,undefined);
+ const data=JSON.parse(responses[0].result.content[0].text);
+ assert.deepEqual(data,{
+  status:'queued_for_local_confirmation',computer_id:'win-1',
+  request_id:'c'.repeat(32),expires_at:1800000000000,
+  local_confirmation_required:true,executed:false
+ });
+});
+
+test('key tool submits only one allowlisted key proposal',async()=>{
+ const body={computer_id:'win-2',action:'windows.input.key',payload:{key:'f5'}};
+ const responses=await request([{
+  jsonrpc:'2.0',id:32,method:'tools/call',
+  params:{name:'mel_companion_request_input',arguments:{computer_id:'win-2',action:'windows.input.key',payload:{key:'f5'}}}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-token',
+  MEL_MCP_FIXTURE_EXPECTED_BODY:JSON.stringify(body),
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-mock.mjs'
+ });
+ assert.equal(responses[0].result.isError,undefined);
+ const data=JSON.parse(responses[0].result.content[0].text);
+ assert.equal(data.status,'queued_for_local_confirmation');
+ assert.equal(data.executed,false);
+ assert.equal(data.local_confirmation_required,true);
+});
+
+test('proposal without explicit device uses the MEL selected paired device',async()=>{
+ const body={computer_id:'selected-win',action:'windows.input.key',payload:{key:'escape'}};
+ const responses=await request([{
+  jsonrpc:'2.0',id:33,method:'tools/call',
+  params:{name:'mel_companion_request_input',arguments:{action:'windows.input.key',payload:{key:'escape'}}}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-token',
+  MEL_MCP_FIXTURE_AUTO_SELECT:'1',
+  MEL_MCP_FIXTURE_EXPECTED_BODY:JSON.stringify(body),
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-mock.mjs'
+ });
+ assert.equal(responses[0].result.isError,undefined);
+ assert.equal(JSON.parse(responses[0].result.content[0].text).computer_id,'selected-win');
+});
+
+test('proposal arguments reject unlisted actions, out-of-range coordinates and free-form text before network',async()=>{
+ const requests=[
+  {action:'system.exec',payload:{command:'whoami'}},
+  {action:'windows.input.click',payload:{x:30001,y:1}},
+  {action:'windows.input.click',payload:{x:1,y:1,hwnd:1}},
+  {action:'windows.input.key',payload:{key:'a'}},
+  {action:'windows.input.key',payload:{key:'escape',text:'hello'}}
+ ];
+ const responses=await request(requests.map((p,i)=>({
+  jsonrpc:'2.0',id:40+i,method:'tools/call',
+  params:{name:'mel_companion_request_input',arguments:{computer_id:'win-1',...p}}
+ })));
+ assert.equal(responses.length,requests.length);
+ for(const response of responses)assert.equal(response.error.code,-32602);
+});
+
+test('proposal cannot queue without the owner token',async()=>{
+ const responses=await request([{
+  jsonrpc:'2.0',id:46,method:'tools/call',
+  params:{name:'mel_companion_request_input',arguments:{computer_id:'win-1',action:'windows.input.key',payload:{key:'tab'}}}
+ }],{MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:''});
+ assert.equal(responses[0].result.isError,true);
+ assert.equal(responses[0].result.content[0].text,'MEL_MCP_OWNER_TOKEN_NOT_SET');
+});
+
+test('Worker authorization and signing-secret failures do not look like queued proposals',async()=>{
+ const responses=await request([{
+  jsonrpc:'2.0',id:47,method:'tools/call',
+  params:{name:'mel_companion_request_input',arguments:{computer_id:'win-1',action:'windows.input.key',payload:{key:'tab'}}}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-token',
+  MEL_MCP_FIXTURE_RESPONSE_STATUS:'503',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-mock.mjs'
+ });
+ assert.equal(responses[0].result.isError,true);
+ assert.equal(responses[0].result.content[0].text,
+  'MEL_PROPOSAL_HTTP_503:COMPANION_PROPOSAL_SIGNING_SECRET_UNAVAILABLE');
+ assert.equal(JSON.stringify(responses).includes('executed":true'),false);
 });
