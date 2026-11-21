@@ -5,8 +5,8 @@ import { renderViaCompanionConsolePage } from '../src/pages/via-companion-consol
 
 test('Firefox Companion console uses only the owner-authenticated same-origin MEL routes', () => {
   const html = renderViaCompanionConsolePage();
-  assert.match(html, /fetch\('\\/api\\/computer\\/v1\\/status'/);
-  assert.match(html, /fetch\('\\/api\\/computer\\/v1\\/proposals'/);
+  assert.ok(html.includes("fetch('/api/computer/v1/status'"));
+  assert.ok(html.includes("fetch('/api/computer/v1/proposals'"));
   assert.match(html, /credentials:'same-origin'/);
   assert.match(html, /cache:'no-store'/);
   assert.match(html, /redirect:'error'/);
