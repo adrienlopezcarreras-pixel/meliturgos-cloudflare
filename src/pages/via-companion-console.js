@@ -197,7 +197,7 @@ async function checkResult(){
   const response=await fetch('/api/computer/v1/proposals/status?'+query.toString(),{method:'GET',headers:{accept:'application/json'},credentials:'same-origin',cache:'no-store'});
   const data=await readJson(response);
   if(data.status==='RECEIVED'&&data.executed===true&&data.execution_verified===true&&data.receipt_status==='completed'){
-   show(result,'Exécution confirmée par l’accusé de réception signé du Companion.','good');
+   show(result,'COMPANION déclare une exécution terminée dans son accusé signé. Le mouvement réel de la souris n’est pas vérifié indépendamment.','good');
   }else if(data.status==='RECEIVED'){
    show(result,'Accusé de réception reçu : '+esc(data.receipt_status)+'. Exécution non confirmée.','warn');
   }else{
