@@ -27,9 +27,9 @@ test('Firefox console limits proposals to one bounded click or seven fixed keys'
 
 test('Firefox console never reports a queued proposal as an executed click', () => {
   const html = renderViaCompanionConsolePage();
-  assert.match(html, /local Windows confirmation/i);
+  assert.match(html, /confirmation native Windows/i);
   assert.match(html, /executed:false|Exécution non confirmée/);
-  assert.match(html, /status:'PENDING'/);
+  assert.match(html, /data\.status!=='PENDING'/);
   assert.match(html, /confirmation native Windows/i);
   assert.doesNotMatch(html, /data\.executed\s*=\s*true|executed:\s*true/);
 });
