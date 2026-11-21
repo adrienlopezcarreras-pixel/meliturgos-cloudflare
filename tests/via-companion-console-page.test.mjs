@@ -54,3 +54,28 @@ test('Worker exposes the Firefox console only after owner authentication and wit
   assert.match(route, /connect-src 'self'/);
   assert.match(route, /script-src 'unsafe-inline'/);
 });
+
+test('Owner-only exact receipt lookup is read-only and reports verified execution only', async () => {
+ const source = await readFile(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
+ const start = source.indexOf('async function ownerCompanionProposalStatus(');
+ const end = source.indexOf('async function ownerQueueCompanionProposal(', start);
+ assert.ok(start >= 0 && end > start);
+ const body = source.slice(start, end);
+ assert.match(body, /requireAuth\(request,env\)/);
+ assert.match(body, /computer_id/);
+ assert.match(body, /request_id/);
+ assert.match(body, /device_id=\? AND nonce=\?/);
+ assert.match(body, /row\.status==="RECEIVED"/);
+ assert.match(body, /receipt\?\.execution_verified===true/);
+ assert.doesNotMatch(body, /receipt_json\s*:/);
+ assert.doesNotMatch(body, /signature\s*:/);
+ assert.ok(source.includes('url.pathname===COMPUTER_ROUTES.proposalsStatus&&request.method==="GET"'));
+});
+
+test('Browser can request a signed receipt result but never equates queueing with execution', () => {
+ const html = renderViaCompanionConsolePage();
+ assert.ok(html.includes("fetch('/api/computer/v1/proposals/status?'"));
+ assert.ok(html.includes("data.status==='RECEIVED'&&data.executed===true&&data.execution_verified===true"));
+ assert.ok(html.includes("data.receipt_status==='completed'"));
+ assert.ok(html.includes('Exécution non confirmée'));
+});
