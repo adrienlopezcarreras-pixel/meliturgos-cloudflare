@@ -146,7 +146,7 @@ test('authenticated MCP handshake and status call work in one session without le
  });
  assert.deepEqual(responses.map(r=>r.id),[21,22,23]);
  assert.equal(responses[0].result.protocolVersion,'2025-03-26');
- assert.deepEqual(responses[1].result.tools.map(t=>t.name),['mel_companion_status']);
+ assert.deepEqual(responses[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_request_input']);
  assert.equal(responses[2].result.isError,undefined);
  const data=JSON.parse(responses[2].result.content[0].text);
  assert.equal(data.selected_id,'win-1');
@@ -303,6 +303,7 @@ test('Worker authorization and signing-secret failures do not look like queued p
   params:{name:'mel_companion_request_input',arguments:{computer_id:'win-1',action:'windows.input.key',payload:{key:'tab'}}}
  }],{
   MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-token',
+  MEL_MCP_FIXTURE_EXPECTED_BODY:JSON.stringify({computer_id:'win-1',action:'windows.input.key',payload:{key:'tab'}}),
   MEL_MCP_FIXTURE_RESPONSE_STATUS:'503',
   NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-mock.mjs'
  });
