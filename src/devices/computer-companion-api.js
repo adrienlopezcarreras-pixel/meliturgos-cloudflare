@@ -77,7 +77,8 @@ export const COMPUTER_ROUTES=Object.freeze({
  proposalsKey:"/api/computer/v1/proposals/key",
  proposalsNext:"/api/computer/v1/proposals/next",
  proposalsControlState:"/api/computer/v1/proposals/control-state",
- proposalsReceipt:"/api/computer/v1/proposals/receipt"
+ proposalsReceipt:"/api/computer/v1/proposals/receipt",
+ proposalsStatus:"/api/computer/v1/proposals/status"
 });
 const DEFAULT_APPS=["notepad","calculator","explorer","msedge","firefox","chrome"];
 const PAIR_TTL_MS=10*60*1000;
@@ -190,6 +191,29 @@ async function getCompanionProposalKey(env,a){
  if(!key)return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_SECRET_UNAVAILABLE"},503);
  return json({ok:true,schema:"vi.companion.device-key.v1",
   computer_id:a.device.id,key:companionKeyHex(key),key_scope:"single_device"});
+}
+
+async function ownerCompanionProposalStatus(request,env,url){
+ const owner=requireAuth(request,env);if(!owner.ok)return owner.response;
+ const computerId=url.searchParams.get("computer_id");
+ const requestId=url.searchParams.get("request_id");
+ if(typeof computerId!=="string"||!/^[A-Za-z0-9_.-]{1,128}$/.test(computerId)
+    ||typeof requestId!=="string"||!/^[0-9a-f]{32}$/.test(requestId))
+  return json({ok:false,code:"COMPANION_PROPOSAL_LOOKUP_INVALID"},400);
+ await tables(env);
+ const row=await env.DB.prepare(
+  "SELECT status,expires_at,receipt_json FROM computer_proposals WHERE device_id=? AND nonce=? LIMIT 1"
+ ).bind(computerId,requestId).first();
+ if(!row)return json({ok:false,code:"COMPANION_PROPOSAL_NOT_FOUND"},404);
+ const receipt=parse(row.receipt_json,null);
+ const verified=row.status==="RECEIVED"&&receipt?.status==="completed"
+  &&receipt?.executed===true&&receipt?.execution_verified===true;
+ const status=row.status==="RECEIVED"?"RECEIVED":
+  Number(row.expires_at)<=Date.now()?"EXPIRED":row.status;
+ return json({ok:true,request_id:requestId,status,
+  receipt_status:row.status==="RECEIVED"?receipt?.status||"unknown":null,
+  executed:verified,execution_verified:verified,
+  expires_at:Number(row.expires_at)});
 }
 
 async function ownerQueueCompanionProposal(request,env){
@@ -1216,6 +1240,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.revoke&&request.method==="POST")return ownerRevoke(request,env);
  if(url.pathname===COMPUTER_ROUTES.status&&request.method==="GET")return ownerStatus(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.proposals&&request.method==="POST")return ownerQueueCompanionProposal(request,env);
+ if(url.pathname===COMPUTER_ROUTES.proposalsStatus&&request.method==="GET")return ownerCompanionProposalStatus(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.commands&&request.method==="POST")return ownerCommand(request,env);
  if(url.pathname===COMPUTER_ROUTES.desktopViewRequest&&request.method==="POST")return ownerDesktopViewRequest(request,env);
  if(url.pathname===COMPUTER_ROUTES.halt&&request.method==="POST")return ownerHalt(request,env,true);
