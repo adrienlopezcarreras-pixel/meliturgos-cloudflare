@@ -32,6 +32,7 @@ import { githubActionRelayApi } from "./api/github-action-relay-api.js";
 import { cloudflareApiRelay } from "./api/cloudflare-api-relay.js";
 import { handleShardVaultStatus } from "./pages/shardvault-status.js";
 import { renderContingencyTestPage } from "./pages/contingency-test-page.js";
+import { renderViaCompanionConsolePage } from "./pages/via-companion-console.js";
 import { getLegacyInteractionMigrationStatus, backfillLegacyInteractions } from "./persistence/gen1-interactions-migration.js";
 import { getChatGPTMemoryBackfillStatus, backfillChatGPTArchiveToMemory } from "./persistence/chatgpt-memory-backfill.js";
 import { resolveApiVersionRequest, decorateApiVersionResponse, unsupportedApiVersionResponse, apiMethodNotAllowedResponse, apiVersionMetadataResponse } from "./api/api-versioning.js";
@@ -430,6 +431,17 @@ async function routeResolvedRequest(request, env, ctx) {
 
     const auth = requireAuth(request, env);
     if (!auth.ok) return auth.response;
+    if (request.method === "GET" && url.pathname === "/via-companion") {
+      return new Response(renderViaCompanionConsolePage(), {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store, no-cache, must-revalidate",
+          "content-security-policy": "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+        },
+      });
+    }
     const revenueResponse = await handleRevenueApi(request, env, ctx);
     if (revenueResponse) return revenueResponse;
     if (request.method === "GET" && url.pathname === "/sw.js") return new Response(SERVICE_WORKER_SOURCE, { headers: { "content-type": "application/javascript; charset=utf-8", "cache-control": "no-cache" } });
