@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local owner-launched MCP stdio adapter for MEL Companion.
-// Intentionally read-only: no command dispatch, pairing, flash, exec or deploy.
+// Proposal-only: input requests are queued at MEL and require native VIA confirmation; no direct input, shell, pairing, flash, exec or deploy.
 import readline from 'node:readline';
 
 const serverUrl=process.env.MEL_MCP_SERVER_URL;
