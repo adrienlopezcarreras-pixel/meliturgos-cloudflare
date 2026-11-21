@@ -90,6 +90,7 @@ small{color:var(--muted)}
 <section class="card" aria-labelledby="result-heading">
   <h2 id="result-heading">4. Résultat</h2>
   <div id="result" class="status" role="status" aria-live="polite">Aucune proposition envoyée.</div>
+  <div class="actions"><button id="check-result" type="button" disabled>Vérifier le résultat signé</button></div>
   <p class="muted">« En attente de confirmation » signifie que le Worker a placé la demande en file. Cela ne prouve pas qu'elle a été exécutée. Confirme ou refuse l'opération dans la fenêtre Windows de VIA. Pour interrompre le contrôle, utilise l'arrêt d'urgence du menu natif COMPANION dans VIA.</p>
 </section>
 
@@ -105,6 +106,7 @@ let devices=[];
 let selectedId='';
 let canPropose=false;
 let busy=false;
+let lastProposal=null;
 const status=$('status'),result=$('result'),deviceSelect=$('device');
 function show(node,text,kind=''){
  node.textContent=text;
@@ -117,6 +119,7 @@ function refreshButtons(){
  $('click').disabled=!enabled;
  $('send-key').disabled=!enabled;
  $('refresh').disabled=busy;
+ $('check-result').disabled=busy||!lastProposal;
  deviceSelect.disabled=busy||devices.length===0;
 }
 function renderDevice(){
@@ -178,6 +181,7 @@ async function submitProposal(action,payload){
   if(data.status!=='PENDING'||typeof data.request_id!=='string'||data.executed===true)throw new Error('REPONSE_PROPOSITION_INATTENDUE');
   const expires=Number(data.expires_at);
   const expiry=Number.isFinite(expires)?new Date(expires).toLocaleTimeString():'bientôt';
+  lastProposal={computer_id:d.id,request_id:data.request_id};
   show(result,'Proposition mise en file — '+data.request_id+'. Expiration : '+expiry+'. Exécution non confirmée : attends la demande native Windows dans VIA.','good');
  }catch(error){
   show(result,'Proposition refusée ou indisponible : '+esc(error.message),'bad');
@@ -185,6 +189,24 @@ async function submitProposal(action,payload){
   busy=false;refreshButtons();
  }
 }
+async function checkResult(){
+ if(!lastProposal||busy)return;
+ busy=true;refreshButtons();show(result,'Vérification de l’accusé de réception signé…','warn');
+ try{
+  const query=new URLSearchParams(lastProposal);
+  const response=await fetch('/api/computer/v1/proposals/status?'+query.toString(),{method:'GET',headers:{accept:'application/json'},credentials:'same-origin',cache:'no-store'});
+  const data=await readJson(response);
+  if(data.status==='RECEIVED'&&data.executed===true&&data.execution_verified===true&&data.receipt_status==='completed'){
+   show(result,'Exécution confirmée par l’accusé de réception signé du Companion.','good');
+  }else if(data.status==='RECEIVED'){
+   show(result,'Accusé de réception reçu : '+esc(data.receipt_status)+'. Exécution non confirmée.','warn');
+  }else{
+   show(result,'Proposition : '+esc(data.status)+'. Aucun accusé de réception d’exécution vérifiée.','warn');
+  }
+ }catch(error){show(result,'Vérification impossible : '+esc(error.message),'bad');}
+ finally{busy=false;refreshButtons();}
+}
+$('check-result').addEventListener('click',checkResult);
 deviceSelect.addEventListener('change',()=>{selectedId=deviceSelect.value;renderDevice();});
 $('refresh').addEventListener('click',loadDevices);
 $('click').addEventListener('click',()=>{
