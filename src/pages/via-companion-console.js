@@ -126,10 +126,7 @@ function renderDevice(){
  const online=d.online===true;
  const halted=d.halted===true;
  const remote=d.metadata?.remote_access_enabled===true;
- const engine=Number(d.metadata?.engine_heartbeat_at||0);
- const now=Date.now();
- const engineFresh=Number.isFinite(engine)&&engine>0&&engine<=now&&(now-engine)<=20000;
- for(const [label,ok] of [['Windows',String(d.platform||'').toLowerCase()==='windows'],['En ligne',online],['Arrêt propriétaire inactif',!halted],['Accès distant activé',remote],['Moteur récent',engineFresh]]){
+ for(const [label,ok] of [['Windows',String(d.platform||'').toLowerCase()==='windows'],['En ligne',online],['Arrêt propriétaire inactif',!halted],['Accès distant activé',remote]]){
   const tag=document.createElement('span');tag.className='pill '+(ok?'ok':'no');tag.textContent=label+': '+(ok?'oui':'non');$('device-meta').append(tag);
  }
  canPropose=String(d.platform||'').toLowerCase()==='windows'&&online&&!halted&&remote;
