@@ -27,7 +27,7 @@ test('stdio server advertises status and proposal-only input tools',async()=>{
  const proposal=results[1].result.tools[1];
  assert.equal(proposal.inputSchema.additionalProperties,false);
  assert.deepEqual(proposal.inputSchema.required,['action','payload']);
- assert.match(proposal.description,/native Windows Yes\\/No prompt/);
+ assert.ok(proposal.description.includes('native Windows Yes/No prompt'));
 });
 
 test('missing token returns error and does not claim connected',async()=>{
