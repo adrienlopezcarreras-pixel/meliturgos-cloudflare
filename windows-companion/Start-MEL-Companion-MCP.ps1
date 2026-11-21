@@ -1,4 +1,4 @@
-# Launch the read-only MEL Companion MCP stdio adapter on Windows.
+# Launch the local proposal-only MEL Companion MCP stdio adapter on Windows.
 # Configure MEL_MCP_SERVER_URL and MEL_MCP_OWNER_TOKEN in the local MCP client's secret environment.
 [CmdletBinding()]
 param()
