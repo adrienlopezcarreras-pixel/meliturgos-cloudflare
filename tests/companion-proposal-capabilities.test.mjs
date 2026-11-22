@@ -319,3 +319,38 @@ test('signed proposal routes require a fresh, non-future device heartbeat', () =
   assert.match(receipt, /last_seen_at>\?/);
   assert.match(state, /last_seen_at>\?/);
 });
+
+
+test('revoking local remote consent retires all in-flight signed proposals before re-enable', async () => {
+  const start=source.indexOf('async function proposalTables(');
+  const end=source.indexOf('async function ownerSubmitProposal(',start);
+  assert.ok(start>=0&&end>start);
+  const helperSource=source.slice(start,end);
+  const helper=new Function(helperSource+';return revokeOpenCompanionProposals;')();
+  const calls=[];
+  const env={DB:{prepare(sql){return {bind(...args){return {async run(){
+    calls.push({sql,args});
+    return {success:true,meta:{changes:3}};
+  }}}}}}};
+  assert.equal(await helper(env,'pc-consent-1'),true);
+  assert.equal(calls.length,2);
+  assert.match(calls[0].sql,/CREATE TABLE IF NOT EXISTS computer_signed_proposals/);
+  assert.ok(calls[1].sql.includes("status='REVOKED'"));
+  assert.ok(calls[1].sql.includes("status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"));
+  assert.deepEqual(calls[1].args,['pc-consent-1']);
+
+  const heartbeat=source.slice(source.indexOf('async function heartbeat(request,env,a){'),source.indexOf('async function controlState(request,env,a,url){'));
+  assert.ok(heartbeat.includes('b.remote_access_enabled===false'));
+  assert.ok(heartbeat.includes('b.remote_access_enabled===true&&!remoteAccessWasEnabled'));
+  assert.ok(heartbeat.includes('revokeOpenCompanionProposals(env,a.device.id)'));
+});
+
+test('proposal claim, authorization and receipt atomically require current remote consent', () => {
+  const next=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalReceipt('));
+  const receipt=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
+  const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
+  const predicate="json_extract(metadata,'$.remote_access_enabled')=1";
+  for(const [name,body] of [['claim',next],['receipt',receipt],['authorization',state]]) {
+    assert.ok(body.includes(predicate),name+' SQL must re-check live consent');
+  }
+});
