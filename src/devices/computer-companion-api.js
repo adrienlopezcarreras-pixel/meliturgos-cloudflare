@@ -985,33 +985,54 @@ async function uploadShot(request,env,a,url){
  return json({ok:true,key,sha256:imageSha256,expires_at:retentionExpiresAt,view_url:`${url.origin}${COMPUTER_API_BASE}/screenshot?key=${encodeURIComponent(key)}`});
 }
 
+const PROPOSAL_SCHEMA="vi.companion.signed-request.v1";
+
+// Prefer a dedicated proposal secret. Deployments without one derive a
+// cryptographically separate master from the already-required 32-byte MEL
+// backup key using HKDF-SHA256 and a protocol-specific salt/info pair. The raw
+// backup key is never used directly as an HMAC key or returned to a device.
+async function proposalHmacMasterBytes(env){
+ const dedicated=env.COMPANION_PROPOSAL_HMAC_SECRET;
+ if(typeof dedicated==="string"&&dedicated.length>=32)
+  return new TextEncoder().encode(dedicated);
+ const encoded=env.MEL_BACKUP_ENCRYPTION_KEY_B64;
+ if(typeof encoded!=="string"||encoded.length>256
+    ||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded))
+  return null;
+ let raw;
+ try{
+  const binary=atob(encoded);
+  if(binary.length!==32)return null;
+  raw=Uint8Array.from(binary,ch=>ch.charCodeAt(0));
+ }catch{return null;}
+ try{
+  const material=await crypto.subtle.importKey("raw",raw,"HKDF",false,["deriveBits"]);
+  const derived=await crypto.subtle.deriveBits({
+   name:"HKDF",hash:"SHA-256",
+   salt:new TextEncoder().encode("MEL-COMPANION-PROPOSAL-HMAC-SALT-V1"),
+   info:new TextEncoder().encode("MEL-COMPANION-PROPOSAL-HMAC-MASTER-V1")
+  },material,256);
+  return new Uint8Array(derived);
+ }catch{return null;}
+}
+
 async function signedProposalDeviceKey(request,env,a){
- // Independently keyed per device. Never expose the bearer or the server secret.
+ // Independently keyed per device. Never expose the bearer or the master key.
  // Key provisioning alone does NOT authorize proposals or native input.
  if(a.device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
- const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
- if(typeof secret!=="string"||secret.length<32)
-  return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
- const row=await env.DB.prepare("SELECT token_hash FROM computer_devices WHERE id=? AND halted=0 LIMIT 1").bind(a.device.id).first();
- if(!row||!(/^[0-9a-f]{64}$/.test(row.token_hash||"")))
-  return json({ok:false,code:"COMPANION_DEVICE_KEY_UNAVAILABLE"},503);
- const encoder=new TextEncoder();
- const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
- const data=encoder.encode("vi.companion.device-key.v1\n"+a.device.id+"\n"+row.token_hash);
- const digest=new Uint8Array(await crypto.subtle.sign("HMAC",key,data));
- const hex=[...digest].map(x=>x.toString(16).padStart(2,"0")).join("");
+ const bytes=await proposalDeviceKey(env,a.device.id);
+ if(!bytes)return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
+ const hex=[...bytes].map(x=>x.toString(16).padStart(2,"0")).join("");
  return json({ok:true,schema:"vi.companion.device-key.v1",computer_id:a.device.id,key:hex,key_scope:"single_device"});
 }
 
-
-const PROPOSAL_SCHEMA="vi.companion.signed-request.v1";
 async function proposalDeviceKey(env,computerId){
- const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
- if(typeof secret!=="string"||secret.length<32)return null;
+ const masterBytes=await proposalHmacMasterBytes(env);
+ if(!masterBytes||masterBytes.length<32)return null;
  const row=await env.DB.prepare("SELECT token_hash FROM computer_devices WHERE id=? AND halted=0 LIMIT 1").bind(computerId).first();
  if(!row||!(/^[0-9a-f]{64}$/.test(row.token_hash||"")))return null;
  const encoder=new TextEncoder();
- const master=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ const master=await crypto.subtle.importKey("raw",masterBytes,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
  const digest=await crypto.subtle.sign("HMAC",master,encoder.encode("vi.companion.device-key.v1\n"+computerId+"\n"+row.token_hash));
  return new Uint8Array(digest);
 }
@@ -1157,11 +1178,12 @@ export async function maybeHandleComputerApi(request,env){
   return deviceProposalReceipt(request,env,a);
  }
  if(url.pathname===COMPUTER_ROUTES.proposalCapabilities&&request.method==="GET"){
-  // Advertise only when the owner-controlled feature flag, server signing
-  // secret, device pairing and local remote-access consent are all present.
-  const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
+  // Advertise only when the owner-controlled feature flag, signing key
+  // material, device pairing and local remote-access consent are all present.
+  // proposalDeviceKey uses a dedicated secret or a domain-separated HKDF key.
+  const deviceKeyReady=await proposalDeviceKey(env,a.device.id);
   const enabled=env.COMPANION_SIGNED_PROPOSALS_ENABLED==="true"&&
-   typeof secret==="string"&&secret.length>=32&&!a.device.halted&&
+   !!deviceKeyReady&&!a.device.halted&&
    a.device.metadata?.remote_access_enabled===true;
   return json({ok:true,schema:"vi.companion.proposal-capabilities.v1",
    computer_id:a.device.id,proposals_enabled:enabled,
