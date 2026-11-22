@@ -73,7 +73,7 @@ jobs:
         run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs
 
       - name: Signed Windows Companion proposal contracts
-        run: node --test tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
+        run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
       - name: Repository syntax
         run: npm run check
 
