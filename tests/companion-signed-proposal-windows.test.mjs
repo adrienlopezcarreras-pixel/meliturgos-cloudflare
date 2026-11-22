@@ -1,0 +1,75 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+
+const asset = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+
+test('signed proposal Windows engine and release payload are byte-identical', () => {
+  assert.equal(asset, packaged);
+  assert.match(asset, /\$Version = "1\.5\.4"/);
+});
+
+test('signed proposal polling is fail-closed and capability-gated', () => {
+  assert.match(asset, /\/api\/computer\/v1\/proposals\/capabilities/);
+  assert.match(asset, /proposals_enabled -ne \$true/);
+  assert.match(asset, /\/api\/computer\/v1\/proposals\/next/);
+  assert.match(asset, /SIGNED_PROPOSAL_CAPABILITIES_INVALID/);
+  assert.match(asset, /catch\s*\{\s*return\s*\}/);
+});
+
+test('proposal HMAC is verified before the native owner prompt', () => {
+  const start = asset.indexOf('function Invoke-SignedProposal');
+  const end = asset.indexOf('function Poll-SignedProposalOnce', start);
+  const body = asset.slice(start, end);
+  assert.ok(start >= 0 && end > start);
+  assert.ok(body.indexOf('Test-SignedProposal') < body.indexOf('MessageBox]::Show'));
+  assert.match(asset, /vi\.companion\.signed-request\.v1/);
+  assert.match(asset, /HMACSHA256/);
+  assert.match(asset, /FixedTime|\$diff -eq 0/);
+});
+
+test('native confirmation precedes one-use server authorization and input injection', () => {
+  const start = asset.indexOf('function Invoke-SignedProposal');
+  const end = asset.indexOf('function Poll-SignedProposalOnce', start);
+  const body = asset.slice(start, end);
+  const prompt = body.indexOf('MessageBox]::Show');
+  const approval = body.indexOf('/proposals/control-state?request_id=');
+  const click = body.indexOf('mouse_event($MOUSE_LEFTDOWN');
+  const key = body.indexOf('SendWait($send)');
+  assert.ok(prompt >= 0 && approval > prompt && click > approval && key > approval);
+  assert.match(body, /DialogResult\]::Yes/);
+  assert.match(body, /SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE/);
+  assert.match(body, /SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED/);
+  assert.match(body, /WindowFromPoint\(\$hitPoint\)/);
+  assert.match(body, /SIGNED_PROPOSAL_CLICK_OCCLUDED/);
+});
+
+test('only constrained click and navigation-key actions are admitted', () => {
+  const start = asset.indexOf('function Invoke-SignedProposal');
+  const end = asset.indexOf('function Poll-SignedProposalOnce', start);
+  const body = asset.slice(start, end);
+  assert.match(body, /windows\.input\.click/);
+  assert.match(body, /windows\.input\.key/);
+  assert.match(body, /SIGNED_PROPOSAL_KEY_NOT_ALLOWED/);
+  assert.match(body, /SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID/);
+});
+
+test('signed receipt uses the server receipt v1 canonical field order', () => {
+  const start = asset.indexOf('function Send-SignedProposalReceipt');
+  const end = asset.indexOf('function Invoke-SignedProposal', start);
+  const body = asset.slice(start, end);
+  const ordered = ['computer_id','executed','execution_verified','issued_at','request_id','schema','status'];
+  let prior = -1;
+  for (const field of ordered) {
+    const next = body.indexOf(field, prior + 1);
+    assert.ok(next > prior, 'receipt field order missing: ' + field);
+    prior = next;
+  }
+  assert.match(body, /vi\.companion\.receipt\.v1/);
+  assert.match(body, /\/proposals\/receipt/);
+});
+
+test('signed proposal polling runs inside the existing Companion supervision loop', () => {
+  assert.match(asset, /Update-CompanionSupervision\s+Poll-SignedProposalOnce/);
+});

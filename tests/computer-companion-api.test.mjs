@@ -358,15 +358,15 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
   }finally{DB.close();}
 });
 
-test('Windows Companion 2.3.17 preserves interactive desktop geometry and engine self-refresh',async()=>{
+test('Windows Companion 2.3.18 preserves interactive desktop geometry and engine self-refresh',async()=>{
   const desktop=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
   const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
-  assert.match(desktop,/Version = "2\.3\.17"/);
+  assert.match(desktop,/Version = "2\.3\.18"/);
   assert.match(desktop,/EnsureCompanion/);
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.3"/);
+  assert.match(companion,/\$Version = "1\.5\.4"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -444,13 +444,11 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?')
       .bind(Date.now(),JSON.stringify({remote_access_enabled:true}),'pc-signed-route-test').run();
 
-    // The capability route intentionally remains fail-closed until a separate
-    // deployment-readiness gate is implemented; route availability is not enablement.
     let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/capabilities',{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
     const capabilities=await response.json();
-    assert.equal(capabilities.proposals_enabled,false);
-    assert.equal(capabilities.code,'COMPANION_SIGNED_PROPOSAL_PROTOCOL_NOT_DEPLOYED');
+    assert.equal(capabilities.proposals_enabled,true);
+    assert.equal(capabilities.code,'COMPANION_SIGNED_PROPOSAL_PROTOCOL_READY');
 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/key',{headers:deviceHeaders}),env);
     assert.equal(response.status,200);

@@ -5,8 +5,15 @@ on:
     paths:
       - 'assets/MEL-Computer-*.ps1'
       - 'windows-companion/**'
+      - 'tools/mel-companion-mcp.mjs'
+      - 'tests/mel-companion-mcp.test.mjs'
+      - 'tests/fixtures/mel-mcp-*.mjs'
       - 'dist/MEL-Waveshare-Flash.ps1'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'src/devices/computer-companion-api.js'
       - 'tests/computer-companion-api.test.mjs'
+      - 'tests/companion-proposal-capabilities.test.mjs'
+      - 'tests/companion-signed-proposal-windows.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'tests/gen2/windows-release-contract.test.mjs'
@@ -21,8 +28,15 @@ on:
     paths:
       - 'assets/MEL-Computer-*.ps1'
       - 'windows-companion/**'
+      - 'tools/mel-companion-mcp.mjs'
+      - 'tests/mel-companion-mcp.test.mjs'
+      - 'tests/fixtures/mel-mcp-*.mjs'
       - 'dist/MEL-Waveshare-Flash.ps1'
       - 'tests/computer-companion-api.test.mjs'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'src/devices/computer-companion-api.js'
+      - 'tests/companion-proposal-capabilities.test.mjs'
+      - 'tests/companion-signed-proposal-windows.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'tests/gen2/windows-release-contract.test.mjs'
@@ -37,7 +51,7 @@ on:
       version:
         description: Windows companion release version
         required: true
-        default: '2.3.17'
+        default: '2.3.18'
         type: string
       signed_release:
         description: Build a signed Authenticode release
@@ -62,6 +76,11 @@ jobs:
         run: npm ci
       - name: GEN2-59 contract tests
         run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs
+
+      - name: Signed Windows Companion proposal contracts
+        run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
+      - name: MCP owner consent and proposal contracts
+        run: node --test tests/mel-companion-mcp.test.mjs
       - name: Repository syntax
         run: npm run check
 
@@ -70,7 +89,7 @@ jobs:
     timeout-minutes: 20
     needs: contract
     env:
-      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.17' }}
+      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.18' }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
       SIGNED_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.signed_release || false }}
     steps:
@@ -170,8 +189,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_MCP_HANDSHAKE_FAILED' }
           $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
           if ($messages.Count -ne 2) { throw 'WINDOWS_MCP_RESPONSE_COUNT_INVALID' }
-          if ($messages[0].result.serverInfo.name -ne 'mel-companion-readonly') { throw 'WINDOWS_MCP_SERVER_IDENTITY_INVALID' }
-          if (@($messages[1].result.tools).Count -ne 1 -or $messages[1].result.tools[0].name -ne 'mel_companion_status') {
+          if ($messages[0].result.serverInfo.name -ne 'mel-companion-consented') { throw 'WINDOWS_MCP_SERVER_IDENTITY_INVALID' }
+          if (@($messages[1].result.tools).Count -ne 2 -or $messages[1].result.tools[0].name -ne 'mel_companion_status' -or $messages[1].result.tools[1].name -ne 'mel_companion_propose') {
             throw 'WINDOWS_MCP_TOOL_SCOPE_INVALID'
           }
 
@@ -192,8 +211,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_MCP_LAUNCHER_FAILED' }
             $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
             if ($messages.Count -ne 2) { throw 'WINDOWS_MCP_LAUNCHER_RESPONSES_INVALID' }
-            if ($messages[0].result.serverInfo.name -ne 'mel-companion-readonly') { throw 'WINDOWS_MCP_LAUNCHER_IDENTITY_INVALID' }
-            if (@($messages[1].result.tools).Count -ne 1 -or $messages[1].result.tools[0].name -ne 'mel_companion_status') { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
+            if ($messages[0].result.serverInfo.name -ne 'mel-companion-consented') { throw 'WINDOWS_MCP_LAUNCHER_IDENTITY_INVALID' }
+            if (@($messages[1].result.tools).Count -ne 2 -or $messages[1].result.tools[0].name -ne 'mel_companion_status' -or $messages[1].result.tools[1].name -ne 'mel_companion_propose') { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
           } finally {
             Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
             Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
