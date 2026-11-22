@@ -286,3 +286,13 @@ test('untrusted proposal error codes and details are never reflected to MCP',asy
  assert.equal(results[0].result.content[0].text,'MEL_PROPOSAL_HTTP_409:UNKNOWN');
  assert.equal(JSON.stringify(results).includes('SECRET_LEAK'),false);
 });
+
+test('a server claim of completed input is rejected without proof of native consent',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:110,method:'tools/call',params:{name:'mel_companion_propose',arguments:{computer_id:'win-1',action:'windows.input.click',payload:{x:42,y:87}}}}],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-owner-token',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-false-complete-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,true);
+ assert.equal(results[0].result.content[0].text,'MEL_PROPOSAL_INVALID_RESPONSE');
+ assert.equal(JSON.stringify(results).includes('executed'),false);
+});
