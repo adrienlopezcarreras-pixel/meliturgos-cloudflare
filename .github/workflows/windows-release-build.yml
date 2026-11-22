@@ -189,8 +189,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_MCP_HANDSHAKE_FAILED' }
           $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
           if ($messages.Count -ne 2) { throw 'WINDOWS_MCP_RESPONSE_COUNT_INVALID' }
-          if ($messages[0].result.serverInfo.name -ne 'mel-companion-readonly') { throw 'WINDOWS_MCP_SERVER_IDENTITY_INVALID' }
-          if (@($messages[1].result.tools).Count -ne 1 -or $messages[1].result.tools[0].name -ne 'mel_companion_status') {
+          if ($messages[0].result.serverInfo.name -ne 'mel-companion-consented') { throw 'WINDOWS_MCP_SERVER_IDENTITY_INVALID' }
+          if (@($messages[1].result.tools).Count -ne 2 -or $messages[1].result.tools[0].name -ne 'mel_companion_status' -or $messages[1].result.tools[1].name -ne 'mel_companion_propose') {
             throw 'WINDOWS_MCP_TOOL_SCOPE_INVALID'
           }
 
@@ -211,8 +211,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_MCP_LAUNCHER_FAILED' }
             $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
             if ($messages.Count -ne 2) { throw 'WINDOWS_MCP_LAUNCHER_RESPONSES_INVALID' }
-            if ($messages[0].result.serverInfo.name -ne 'mel-companion-readonly') { throw 'WINDOWS_MCP_LAUNCHER_IDENTITY_INVALID' }
-            if (@($messages[1].result.tools).Count -ne 1 -or $messages[1].result.tools[0].name -ne 'mel_companion_status') { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
+            if ($messages[0].result.serverInfo.name -ne 'mel-companion-consented') { throw 'WINDOWS_MCP_LAUNCHER_IDENTITY_INVALID' }
+            if (@($messages[1].result.tools).Count -ne 2 -or $messages[1].result.tools[0].name -ne 'mel_companion_status' -or $messages[1].result.tools[1].name -ne 'mel_companion_propose') { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
           } finally {
             Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
             Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
