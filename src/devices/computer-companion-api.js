@@ -57,6 +57,7 @@ export const COMPUTER_ROUTES=Object.freeze({
  pairCode:"/api/computer/v1/pair-code",
  pair:"/api/computer/v1/pair",
  proposalCapabilities:"/api/computer/v1/proposals/capabilities",
+ proposalKey:"/api/computer/v1/proposals/key",
  revoke:"/api/computer/v1/revoke",
  status:"/api/computer/v1/status",
  controlState:"/api/computer/v1/control-state",
@@ -973,6 +974,24 @@ async function uploadShot(request,env,a,url){
  return json({ok:true,key,sha256:imageSha256,expires_at:retentionExpiresAt,view_url:`${url.origin}${COMPUTER_API_BASE}/screenshot?key=${encodeURIComponent(key)}`});
 }
 
+async function signedProposalDeviceKey(request,env,a){
+ // Independently keyed per device. Never expose the bearer or the server secret.
+ // Key provisioning alone does NOT authorize proposals or native input.
+ if(a.device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
+ const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
+ if(typeof secret!=="string"||secret.length<32)
+  return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
+ const row=await env.DB.prepare("SELECT token_hash FROM computer_devices WHERE id=? AND halted=0 LIMIT 1").bind(a.device.id).first();
+ if(!row||!(/^[0-9a-f]{64}$/.test(row.token_hash||"")))
+  return json({ok:false,code:"COMPANION_DEVICE_KEY_UNAVAILABLE"},503);
+ const encoder=new TextEncoder();
+ const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ const data=encoder.encode("vi.companion.device-key.v1\\n"+a.device.id+"\\n"+row.token_hash);
+ const digest=new Uint8Array(await crypto.subtle.sign("HMAC",key,data));
+ const hex=[...digest].map(x=>x.toString(16).padStart(2,"0")).join("");
+ return json({ok:true,schema:"vi.companion.device-key.v1",computer_id:a.device.id,key:hex,key_scope:"single_device"});
+}
+
 export async function maybeHandleComputerApi(request,env){
  const url=new URL(request.url);if(!url.pathname.startsWith(COMPUTER_API_BASE+"/"))return null;
  if(url.pathname===COMPUTER_ROUTES.pairCode&&request.method==="POST")return createPairCode(request,env);
@@ -994,6 +1013,7 @@ export async function maybeHandleComputerApi(request,env){
  const a=await authDevice(request,env);if(!a.ok)return a.response;
  if(url.pathname===COMPUTER_API_BASE+"/heartbeat"&&request.method==="POST")return heartbeat(request,env,a);
  if(url.pathname===COMPUTER_ROUTES.companions&&request.method==="GET")return computerCompanions(env);
+ if(url.pathname===COMPUTER_ROUTES.proposalKey&&request.method==="GET")return signedProposalDeviceKey(request,env,a);
  if(url.pathname===COMPUTER_ROUTES.proposalCapabilities&&request.method==="GET"){
   // Device bearer has already been verified. Never advertise control until
   // proposal signing, replay defense, receipts and STOP are all implemented.
