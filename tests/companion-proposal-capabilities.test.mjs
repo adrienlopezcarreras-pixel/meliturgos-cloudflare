@@ -13,13 +13,13 @@ test('proposal capability route is handled only after device authentication', ()
   assert.ok(auth >= 0 && capabilities > auth, 'device bearer must be verified first');
 });
 
-test('capability preflight requires explicit flag, signing secret, active device and local consent', () => {
+test('capability preflight requires explicit flag, derived signing key, active device and local consent', () => {
   const start = handler.indexOf('url.pathname===COMPUTER_ROUTES.proposalCapabilities');
   assert.ok(start >= 0);
   const body = handler.slice(start, handler.indexOf('if(url.pathname===COMPUTER_ROUTES.controlState', start));
   assert.match(body, /COMPANION_SIGNED_PROPOSALS_ENABLED==="true"/);
-  assert.match(body, /COMPANION_PROPOSAL_HMAC_SECRET/);
-  assert.match(body, /secret.length>=32/);
+  assert.match(body, /proposalDeviceKey\(env,a\.device\.id\)/);
+  assert.match(body, /deviceKeyReady/);
   assert.match(body, /!a.device.halted/);
   assert.match(body, /remote_access_enabled===true/);
   assert.match(body, /proposals_enabled:enabled/);
@@ -39,15 +39,15 @@ test('device key provisioning is authenticated and fails closed', () => {
   assert.ok(start >= 0 && end > start);
   const body = source.slice(start,end);
   assert.match(body, /a\.device\.halted/);
-  assert.match(body, /COMPANION_PROPOSAL_HMAC_SECRET/);
-  assert.match(body, /secret\.length<32/);
+  assert.match(body, /proposalDeviceKey\(env,a\.device\.id\)/);
+  assert.match(body, /COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED/);
   assert.match(body, /token_hash FROM computer_devices/);
   assert.match(body, /crypto\.subtle\.sign\("HMAC"/);
   assert.match(body, /key_scope:"single_device"/);
   assert.match(body, /COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED/);
 });
 
-test('device HMAC key is stable per device and refuses STOP or absent secret', async () => {
+test('device HMAC key is stable per device and refuses STOP or missing key material', async () => {
   const start = source.indexOf('async function signedProposalDeviceKey(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   assert.ok(start >= 0 && end > start);
@@ -68,7 +68,7 @@ test('device HMAC key is stable per device and refuses STOP or absent secret', a
   assert.equal(first.value.key,repeat.value.key);
   assert.notEqual(first.value.key,second.value.key);
   assert.equal((await derive(null,env,{device:{id:'device-1',halted:true}})).status,409);
-  assert.equal((await derive(null,{...env,COMPANION_PROPOSAL_HMAC_SECRET:undefined},{device:{id:'device-1',halted:false}})).status,503);
+  assert.equal((await derive(null,{...env,COMPANION_PROPOSAL_HMAC_SECRET:undefined,MEL_BACKUP_ENCRYPTION_KEY_B64:undefined},{device:{id:'device-1',halted:false}})).status,503);
 });
 
 test('proposal polling and receipt endpoints cannot authorize unimplemented remote input', () => {
@@ -238,4 +238,44 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  assert.equal(declined.value.status,'acknowledged');
  const declineReplay=await call({...declinedPayload,signature:await sign(declinedPayload)});
  assert.equal(declineReplay.status,409);
+});
+
+test('proposal HKDF fallback derives a domain-separated 32-byte master from the existing MEL backup key', async () => {
+  const start=source.indexOf('async function proposalHmacMasterBytes(');
+  const end=source.indexOf('async function signedProposalDeviceKey(',start);
+  assert.ok(start>=0&&end>start);
+  const fn=new Function('crypto','TextEncoder','atob',
+    source.slice(start,end)+';return proposalHmacMasterBytes;')(webcrypto,TextEncoder,atob);
+  const raw=Buffer.alloc(32,7);
+  const env={MEL_BACKUP_ENCRYPTION_KEY_B64:raw.toString('base64')};
+  const first=await fn(env),repeat=await fn(env);
+  assert.equal(first.length,32);
+  assert.deepEqual(Buffer.from(first),Buffer.from(repeat));
+  assert.notDeepEqual(Buffer.from(first),raw);
+  const imported=await webcrypto.subtle.importKey('raw',raw,'HKDF',false,['deriveBits']);
+  const expected=Buffer.from(await webcrypto.subtle.deriveBits({
+    name:'HKDF',hash:'SHA-256',
+    salt:new TextEncoder().encode('MEL-COMPANION-PROPOSAL-HMAC-SALT-V1'),
+    info:new TextEncoder().encode('MEL-COMPANION-PROPOSAL-HMAC-MASTER-V1')
+  },imported,256));
+  assert.deepEqual(Buffer.from(first),expected);
+  const direct=await fn({...env,COMPANION_PROPOSAL_HMAC_SECRET:'dedicated-test-only-secret-value-123456789'});
+  assert.equal(Buffer.from(direct).toString(), 'dedicated-test-only-secret-value-123456789');
+  assert.equal(await fn({MEL_BACKUP_ENCRYPTION_KEY_B64:'invalid'}),null);
+});
+
+test('device key endpoint can provision a per-device key from HKDF fallback', async () => {
+  const start=source.indexOf('async function signedProposalDeviceKey(');
+  const end=source.indexOf('async function proposalSign(',start);
+  assert.ok(start>=0&&end>start);
+  const json=(value,status=200)=>({value,status});
+  const fn=new Function('crypto','json','atob',
+    source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json,atob);
+  const tokenHash='e'.repeat(64);
+  const env={MEL_BACKUP_ENCRYPTION_KEY_B64:Buffer.alloc(32,8).toString('base64'),
+    DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash:tokenHash})})})}};
+  const result=await fn(null,env,{device:{id:'WIN-HKDF',halted:false}});
+  assert.equal(result.status,200);
+  assert.equal(result.value.computer_id,'WIN-HKDF');
+  assert.match(result.value.key,/^[0-9a-f]{64}$/);
 });
