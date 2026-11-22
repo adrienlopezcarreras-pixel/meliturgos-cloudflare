@@ -265,7 +265,7 @@ async function ownerHalt(request,env,halted){
  if(halted){
   // A later RESUME must never revive an earlier signed proposal.
   await proposalTables(env);
-  const cancelled=await env.DB.prepare("UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED')").bind(id).run();
+  const cancelled=await env.DB.prepare("UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')").bind(id).run();
   if(!cancelled||cancelled.success===false)
    return json({ok:false,code:"COMPANION_PROPOSAL_STOP_REVOCATION_FAILED"},503);
  }
@@ -1081,8 +1081,13 @@ async function deviceProposalState(env,a,url){
  const row=await env.DB.prepare("SELECT status,expires_at FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
  const current=await env.DB.prepare("SELECT halted,metadata FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
  const settings=parse(current?.metadata,{});
- const permitted=Number(current?.halted)===0&&settings.remote_access_enabled===true&&row?.status==="CLAIMED"&&Number(row.expires_at)>Math.floor(Date.now()/1000);
- return json({ok:true,permitted,code:permitted?"AUTHORIZED":"PROPOSAL_EXPIRED_OR_REVOKED"});
+ const eligible=Number(current?.halted)===0&&settings.remote_access_enabled===true&&row?.status==="CLAIMED"&&Number(row.expires_at)>Math.floor(Date.now()/1000);
+ if(!eligible)return json({ok:true,permitted:false,code:"PROPOSAL_EXPIRED_OR_REVOKED"});
+ // One successful pre-input authorization per proposal. Replays fail closed.
+ const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
+  .bind(id,a.device.id,Math.floor(Date.now()/1000),a.device.id).run();
+ const permitted=Number(used?.meta?.changes)===1;
+ return json({ok:true,permitted,code:permitted?"AUTHORIZED":"PROPOSAL_ALREADY_CONSUMED"});
 }
 export async function maybeHandleComputerApi(request,env){
  const url=new URL(request.url);if(!url.pathname.startsWith(COMPUTER_API_BASE+"/"))return null;
