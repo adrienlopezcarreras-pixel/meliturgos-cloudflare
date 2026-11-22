@@ -331,3 +331,15 @@ test('a server claim of completed input is rejected without proof of native cons
  assert.equal(results[0].result.content[0].text,'MEL_PROPOSAL_INVALID_RESPONSE');
  assert.equal(JSON.stringify(results).includes('executed'),false);
 });
+
+test('authorized navigation key is only queued for local Windows confirmation',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:111,method:'tools/call',params:{name:'mel_companion_propose',arguments:{computer_id:'win-1',action:'windows.input.key',payload:{key:'ENTER'}}}}],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-owner-token',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-key-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ assert.deepEqual(JSON.parse(results[0].result.content[0].text),{
+  request_id:'fedcba9876543210fedcba9876543210',
+  status:'pending_native_confirmation',executed:false,verified:false
+ });
+});
