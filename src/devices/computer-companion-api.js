@@ -662,6 +662,7 @@ async function heartbeat(request,env,a){
  const b=await request.json().catch(()=>({}));
  const row=await env.DB.prepare("SELECT metadata FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
  let metadata={};try{metadata=JSON.parse(row?.metadata||"{}")}catch{}
+ const remoteAccessWasEnabled=metadata.remote_access_enabled===true;
  const now=Date.now();
  const engineBeat=typeof b.engine_version==="string"&&b.engine_version.trim().length>0;
  const supervisorBeat=!engineBeat&&b.version!==undefined;
@@ -698,6 +699,13 @@ async function heartbeat(request,env,a){
  // Reflect the local Companion toggle on every authenticated heartbeat.
  // Never elevate permission from a non-boolean or absent value.
  if(typeof b.remote_access_enabled==="boolean")patch.remote_access_enabled=b.remote_access_enabled;
+ // Invalidate every outstanding proposal when local consent is withdrawn.
+ // Before a later re-enable, clear again so a failed/late revoke cannot revive
+ // a proposal issued under the previous consent epoch.
+ if(b.remote_access_enabled===true&&!remoteAccessWasEnabled){
+  if(!await revokeOpenCompanionProposals(env,a.device.id))
+   return json({ok:false,code:"COMPANION_PROPOSAL_REVOKE_FAILED"},503);
+ }
  // Local MEL development executor supervised by the Companion (owner opt-in).
  // GPT6 2026-10-21: status-only heartbeat metadata, no change in permissions.
  if(engineBeat){
@@ -742,6 +750,10 @@ async function heartbeat(request,env,a){
   await env.DB.prepare("UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?").bind(now,JSON.stringify(metadata),a.device.id).run();
  }else{
   await env.DB.prepare("UPDATE computer_devices SET metadata=? WHERE id=?").bind(JSON.stringify(metadata),a.device.id).run();
+ }
+ if(b.remote_access_enabled===false){
+  if(!await revokeOpenCompanionProposals(env,a.device.id))
+   return json({ok:false,code:"COMPANION_PROPOSAL_REVOKE_FAILED"},503);
  }
  const supervisorAt=Number(metadata.supervisor_heartbeat_at||0);
  const engineDirectAt=Number(metadata.engine_direct_heartbeat_at||0);
@@ -1055,6 +1067,13 @@ async function proposalSign(env,computerId,body){
 async function proposalTables(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS computer_signed_proposals (nonce TEXT PRIMARY KEY,device_id TEXT NOT NULL,action TEXT NOT NULL,payload_json TEXT NOT NULL,issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL)").run();
 }
+async function revokeOpenCompanionProposals(env,computerId){
+ await proposalTables(env);
+ const result=await env.DB.prepare(
+  "UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
+ ).bind(computerId).run();
+ return !!result&&result.success!==false;
+}
 async function ownerSubmitProposal(request,env){
  const auth=requireAuth(request,env);if(!auth.ok)return auth.response;
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
@@ -1090,7 +1109,7 @@ async function deviceNextProposal(env,a){
  if(!row)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  // Verify signing is available before consuming the one-shot proposal.
  if(!await proposalDeviceKey(env,a.device.id))return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND last_seen_at>? AND last_seen_at<=?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
  if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload:parse(row.payload_json,{})};
  const signature=await proposalSign(env,a.device.id,body);
@@ -1127,7 +1146,7 @@ async function deviceProposalReceipt(request,env,a){
  const prior=b.status==="completed"||b.status==="unverified"||b.status==="failed"
   ?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"];
  const placeholders=prior.map(()=>"?").join(",");
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND last_seen_at>? AND last_seen_at<=?)")
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
   .bind("REPORTED_"+b.status.toUpperCase(),b.request_id,a.device.id,...prior,a.device.id,nowMs-35_000,nowMs).run();
  if(Number(changed?.meta?.changes)!==1)return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
  return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
@@ -1147,7 +1166,7 @@ async function deviceProposalState(env,a,url){
   row?.status==="CLAIMED"&&Number(row.expires_at)>now;
  if(!eligible)return json({ok:true,permitted:false,code:"PROPOSAL_EXPIRED_OR_REVOKED"});
  // One successful pre-input authorization per proposal. Replays fail closed.
- const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND last_seen_at>? AND last_seen_at<=?)")
+ const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
   .bind(id,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
  const permitted=Number(used?.meta?.changes)===1;
  return json({ok:true,permitted,code:permitted?"AUTHORIZED":"PROPOSAL_ALREADY_CONSUMED"});
