@@ -1076,18 +1076,31 @@ async function deviceProposalReceipt(request,env,a){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
   return json({ok:false,code:"OWNER_HALT_OR_DISABLED"},409);
  const b=await request.json().catch(()=>null);
- if(!b||typeof b!=="object"||Array.isArray(b)
-  ||Object.keys(b).sort().join(",")!=="outcome,request_id"
-  ||!(/^[0-9a-f]{32}$/.test(b.request_id||""))
-  ||!["reported_completed","reported_failed","reported_cancelled"].includes(b.outcome))
+ const fields=["computer_id","executed","execution_verified","issued_at","request_id","schema","signature","status"];
+ if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).sort().join(",")!==fields.join(",")
+  ||b.schema!=="vi.companion.receipt.v1"||b.computer_id!==a.device.id
+  ||typeof b.request_id!=="string"||!/^[0-9a-f]{32}$/.test(b.request_id)
+  ||typeof b.signature!=="string"||!/^[0-9a-f]{64}$/.test(b.signature)
+  ||!["queued","owner_declined","blocked","failed","completed","unverified"].includes(b.status)
+  ||typeof b.issued_at!=="number"||!Number.isSafeInteger(b.issued_at)
+  ||typeof b.executed!=="boolean"||typeof b.execution_verified!=="boolean"
+  ||b.executed!==(b.status==="completed")||b.execution_verified!==(b.status==="completed"))
   return json({ok:false,code:"INVALID_COMPANION_RECEIPT"},400);
+ const now=Math.floor(Date.now()/1000);
+ if(b.issued_at>now||now-b.issued_at>=300)return json({ok:false,code:"COMPANION_RECEIPT_EXPIRED"},409);
+ const key=await proposalDeviceKey(env,a.device.id);
+ if(!key)return json({ok:false,code:"COMPANION_RECEIPT_KEY_UNAVAILABLE"},503);
+ const canonical={computer_id:b.computer_id,executed:b.executed,execution_verified:b.execution_verified,issued_at:b.issued_at,request_id:b.request_id,schema:b.schema,status:b.status};
+ const cryptoKey=await crypto.subtle.importKey("raw",key,{name:"HMAC",hash:"SHA-256"},false,["verify"]);
+ const signature=new Uint8Array(b.signature.match(/../g).map(h=>parseInt(h,16)));
+ const valid=await crypto.subtle.verify("HMAC",cryptoKey,signature,new TextEncoder().encode(JSON.stringify(canonical)));
+ if(!valid)return json({ok:false,code:"COMPANION_RECEIPT_BAD_SIGNATURE"},403);
  await proposalTables(env);
- // A device report is not independent proof of mouse or keyboard movement.
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status='AUTHORIZED_ONCE' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
-  .bind(b.outcome.toUpperCase(),b.request_id,a.device.id,Math.floor(Date.now()/1000),a.device.id).run();
- if(Number(changed?.meta?.changes)!==1)
-  return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
- return json({ok:true,request_id:b.request_id,reported_outcome:b.outcome,independently_verified:false});
+ // Native attestation remains a device claim, not independent visual proof.
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ('CLAIMED','AUTHORIZED_ONCE') AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
+  .bind("REPORTED_"+b.status.toUpperCase(),b.request_id,a.device.id,a.device.id).run();
+ if(Number(changed?.meta?.changes)!==1)return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
+ return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
 }
 async function deviceProposalState(env,a,url){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
