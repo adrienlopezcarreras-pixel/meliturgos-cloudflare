@@ -1072,6 +1072,23 @@ async function deviceNextProposal(env,a){
  if(!signature)return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
  return json({...body,signature});
 }
+async function deviceProposalReceipt(request,env,a){
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted)
+  return json({ok:false,code:"OWNER_HALT_OR_DISABLED"},409);
+ const b=await request.json().catch(()=>null);
+ if(!b||typeof b!=="object"||Array.isArray(b)
+  ||Object.keys(b).sort().join(",")!=="outcome,request_id"
+  ||!(/^[0-9a-f]{32}$/.test(b.request_id||""))
+  ||!["reported_completed","reported_failed","reported_cancelled"].includes(b.outcome))
+  return json({ok:false,code:"INVALID_COMPANION_RECEIPT"},400);
+ await proposalTables(env);
+ // A device report is not independent proof of mouse or keyboard movement.
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status='AUTHORIZED_ONCE' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
+  .bind(b.outcome.toUpperCase(),b.request_id,a.device.id,Math.floor(Date.now()/1000),a.device.id).run();
+ if(Number(changed?.meta?.changes)!==1)
+  return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
+ return json({ok:true,request_id:b.request_id,reported_outcome:b.outcome,independently_verified:false});
+}
 async function deviceProposalState(env,a,url){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
   return json({ok:true,permitted:false,code:"OWNER_HALT_OR_DISABLED"});
@@ -1119,8 +1136,7 @@ export async function maybeHandleComputerApi(request,env){
   return deviceProposalState(env,a,url);
  }
  if(url.pathname===COMPUTER_ROUTES.proposalReceipt&&request.method==="POST"){
-  // Do not acknowledge unverified execution claims as independent evidence.
-  return json({ok:false,code:"COMPANION_RECEIPT_VERIFICATION_NOT_DEPLOYED"},503);
+  return deviceProposalReceipt(request,env,a);
  }
  if(url.pathname===COMPUTER_ROUTES.proposalCapabilities&&request.method==="GET"){
   // Device bearer has already been verified. Never advertise control until
