@@ -114,10 +114,13 @@ test('proposal claim is atomic and state requires claimed, unexpired and owner-e
  assert.match(state,/remote_access_enabled/);
 });
 
-test('proposal signing uses the same device-key domain separator as key provisioning', () => {
- const provisioning=source.slice(source.indexOf('async function signedProposalDeviceKey('),source.indexOf('const PROPOSAL_SCHEMA='));
- const signing=source.slice(source.indexOf('async function proposalDeviceKey('),source.indexOf('async function proposalSign('));
- assert.match(provisioning,/vi\\.companion\\.device-key\\.v1\\\\n/);
- assert.match(signing,/vi\\.companion\\.device-key\\.v1\\\\n/);
- assert.doesNotMatch(signing,/vi\\.companion\\.device-key\\.v1\\\\\\\\n/);
+test('proposal signing and provisioning derive the same key', async () => {
+ const json=(value,status=200)=>({value,status});
+ const derive=new Function('crypto','json',source.slice(source.indexOf('async function signedProposalDeviceKey('),source.indexOf('const PROPOSAL_SCHEMA='))+';return signedProposalDeviceKey;')(webcrypto,json);
+ const getKey=new Function('crypto',source.slice(source.indexOf('async function proposalDeviceKey('),source.indexOf('async function proposalSign('))+';return proposalDeviceKey;')(webcrypto);
+ const token_hash='c'.repeat(64), id='pc-123';
+ const env={COMPANION_PROPOSAL_HMAC_SECRET:'this-is-a-long-and-secret-test-only-value',DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash})})})}};
+ const provisioned=await derive(null,env,{device:{id,halted:false}});
+ const signed=await getKey(env,id);
+ assert.equal(provisioned.value.key,Buffer.from(signed).toString('hex'));
 });
