@@ -1,4 +1,5 @@
-# Launch the read-only MEL Companion MCP stdio adapter on Windows.
+# Launch the owner-authenticated MEL Companion MCP adapter on Windows.
+# Input proposals require native local consent and one-use server authorization; they are not direct execution.
 # Configure MEL_MCP_SERVER_URL and MEL_MCP_OWNER_TOKEN in the local MCP client's secret environment.
 [CmdletBinding()]
 param()
