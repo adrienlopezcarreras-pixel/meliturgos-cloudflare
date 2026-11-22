@@ -150,13 +150,13 @@ test('pre-input authorization is consumed exactly once', () => {
  assert.match(state,/PROPOSAL_ALREADY_CONSUMED/);
 });
 
-test('receipts are authenticated, single-use and explicitly not independent proof', () => {
+test('native signed receipt v1 is verified before one-time acknowledgement', () => {
  const receipt=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
- assert.match(receipt,/status='AUTHORIZED_ONCE'/);
+ assert.match(receipt,/vi\\.companion\\.receipt\\.v1/);
+ assert.match(receipt,/crypto\\.subtle\\.verify/);
+ assert.match(receipt,/COMPANION_RECEIPT_BAD_SIGNATURE/);
+ assert.match(receipt,/status IN \\('CLAIMED','AUTHORIZED_ONCE'\\)/);
  assert.match(receipt,/COMPANION_RECEIPT_REJECTED_OR_REPLAYED/);
- assert.match(receipt,/independently_verified:false/);
- assert.match(receipt,/a\.device\.halted/);
- assert.match(receipt,/reported_completed/);
- assert.match(receipt,/reported_failed/);
- assert.match(receipt,/reported_cancelled/);
+ assert.match(receipt,/status:"acknowledged",request_id:b\\.request_id,executed:b\\.executed/);
+ assert.match(receipt,/},202\\)/);
 });
