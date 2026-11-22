@@ -414,3 +414,143 @@ test('native Companion implements read-only serial.inspect for PC Control', () =
   assert.ok(companion.includes('flash_performed=$false'));
   assert.ok(companion.includes('SERIAL_PORT_INVALID'));
 });
+
+
+test('signed COMPANION proposal lifecycle runs through authenticated API routes with isolated SQLite D1',async()=>{
+  const { webcrypto }=await import('node:crypto');
+  const DB=sqliteD1();
+  try{
+    const env={
+      DB,
+      MELITURGOS_USER:'adrien',
+      MELITURGOS_PASSWORD:'test',
+      COMPANION_PROPOSAL_HMAC_SECRET:'isolated-test-only-secret-value-at-least-32-bytes',
+      COMPANION_SIGNED_PROPOSALS_ENABLED:'true'
+    };
+    const codeResponse=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env);
+    assert.equal(codeResponse.status,200);
+    const code=(await codeResponse.json()).code;
+    const pairResponse=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({pair_code:code,computer_id:'pc-signed-route-test',platform:'windows'})
+    }),env);
+    assert.equal(pairResponse.status,200);
+    const paired=await pairResponse.json();
+    const deviceHeaders={
+      authorization:'Bearer '+paired.token,
+      'x-mel-computer-id':'pc-signed-route-test',
+      'content-type':'application/json'
+    };
+    await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?')
+      .bind(Date.now(),JSON.stringify({remote_access_enabled:true}),'pc-signed-route-test').run();
+
+    // The capability route intentionally remains fail-closed until a separate
+    // deployment-readiness gate is implemented; route availability is not enablement.
+    let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/capabilities',{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    const capabilities=await response.json();
+    assert.equal(capabilities.proposals_enabled,false);
+    assert.equal(capabilities.code,'COMPANION_SIGNED_PROPOSAL_PROTOCOL_NOT_DEPLOYED');
+
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/key',{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    const provisioned=await response.json();
+    assert.equal(provisioned.schema,'vi.companion.device-key.v1');
+    assert.equal(provisioned.computer_id,'pc-signed-route-test');
+    assert.match(provisioned.key,/^[0-9a-f]{64}$/);
+
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/proposals/submit','POST',{
+      computer_id:'pc-signed-route-test',action:'windows.input.click',payload:{x:40,y:60}
+    }),env);
+    assert.equal(response.status,200);
+    const submitted=await response.json();
+    assert.equal(submitted.status,'pending_native_confirmation');
+    assert.match(submitted.request_id,/^[0-9a-f]{32}$/);
+
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next',{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    const proposal=await response.json();
+    assert.equal(proposal.nonce,submitted.request_id);
+    assert.equal(proposal.action,'windows.input.click');
+    assert.deepEqual(proposal.payload,{x:40,y:60});
+    assert.equal(proposal.computer_id,'pc-signed-route-test');
+    assert.match(proposal.signature,/^[0-9a-f]{64}$/);
+
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+submitted.request_id,{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{ok:true,permitted:true,code:'AUTHORIZED'});
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+submitted.request_id,{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).permitted,false,'a proposal must authorize input at most once');
+
+    const canonical={
+      computer_id:'pc-signed-route-test',
+      executed:true,
+      execution_verified:true,
+      issued_at:Math.floor(Date.now()/1000),
+      request_id:submitted.request_id,
+      schema:'vi.companion.receipt.v1',
+      status:'completed'
+    };
+    const hmacKey=await webcrypto.subtle.importKey('raw',Buffer.from(provisioned.key,'hex'),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const signature=Buffer.from(await webcrypto.subtle.sign('HMAC',hmacKey,new TextEncoder().encode(JSON.stringify(canonical)))).toString('hex');
+    const receipt={...canonical,signature};
+
+    // Invalid signatures and expired receipts must be rejected without consuming
+    // the valid one-time authorization or changing the proposal state.
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
+      method:'POST',headers:deviceHeaders,body:JSON.stringify({...receipt,signature:'0'.repeat(64)})
+    }),env);
+    assert.equal(response.status,403);
+    assert.equal((await response.json()).code,'COMPANION_RECEIPT_BAD_SIGNATURE');
+
+    const expiredCanonical={...canonical,issued_at:canonical.issued_at-301};
+    const expiredSignature=Buffer.from(await webcrypto.subtle.sign('HMAC',hmacKey,new TextEncoder().encode(JSON.stringify(expiredCanonical)))).toString('hex');
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
+      method:'POST',headers:deviceHeaders,body:JSON.stringify({...expiredCanonical,signature:expiredSignature})
+    }),env);
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,'COMPANION_RECEIPT_EXPIRED');
+
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
+      method:'POST',headers:deviceHeaders,body:JSON.stringify(receipt)
+    }),env);
+    assert.equal(response.status,202);
+    assert.equal((await response.json()).status,'acknowledged');
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
+      method:'POST',headers:deviceHeaders,body:JSON.stringify(receipt)
+    }),env);
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
+
+    // A second queued proposal is invalidated by owner STOP and cannot be claimed.
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/proposals/submit','POST',{
+      computer_id:'pc-signed-route-test',action:'windows.input.key',payload:{key:'ENTER'}
+    }),env);
+    assert.equal(response.status,200);
+    const pending=await response.json();
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next',{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    const claimed=await response.json();
+    assert.equal(claimed.nonce,pending.request_id);
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+pending.request_id,{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{ok:true,permitted:true,code:'AUTHORIZED'});
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/halt','POST',{computer_id:'pc-signed-route-test'}),env);
+    assert.equal(response.status,200);
+    const halted=await DB.prepare('SELECT status FROM computer_signed_proposals WHERE nonce=?').bind(pending.request_id).first();
+    assert.equal(halted.status,'REVOKED');
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next',{headers:deviceHeaders}),env);
+    assert.equal(response.status,204);
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+pending.request_id,{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).permitted,false);
+
+    // RESUME reopens the device, but must not resurrect the proposal revoked by STOP.
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/resume','POST',{computer_id:'pc-signed-route-test'}),env);
+    assert.equal(response.status,200);
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+pending.request_id,{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{ok:true,permitted:false,code:'PROPOSAL_EXPIRED_OR_REVOKED'});
+  }finally{DB.close();}
+});
