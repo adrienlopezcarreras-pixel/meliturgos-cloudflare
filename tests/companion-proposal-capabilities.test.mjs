@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
 
 // This is a fail-closed source contract, not an end-to-end Worker deployment test.
 const source = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
@@ -38,4 +39,28 @@ test('device key provisioning is authenticated and fails closed', () => {
   assert.match(body, /crypto\.subtle\.sign\("HMAC"/);
   assert.match(body, /key_scope:"single_device"/);
   assert.match(body, /COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED/);
+});
+
+test('device HMAC key is stable per device and refuses STOP or absent secret', async () => {
+  const start = source.indexOf('async function signedProposalDeviceKey(');
+  const end = source.indexOf('export async function maybeHandleComputerApi(', start);
+  assert.ok(start >= 0 && end > start);
+  const functionSource = source.slice(start, end);
+  const json = (value, status=200) => ({status, value});
+  const tokenHash = 'a'.repeat(64);
+  const env = {
+    COMPANION_PROPOSAL_HMAC_SECRET: 'test-secret-that-is-long-enough-for-hmac-derivation',
+    DB: {prepare: () => ({bind: () => ({first: async () => ({token_hash:tokenHash})})})},
+  };
+  const derive = new Function('crypto','json',functionSource+';return signedProposalDeviceKey;')(webcrypto,json);
+  const first = await derive(null,env,{device:{id:'device-1',halted:false}});
+  const repeat = await derive(null,env,{device:{id:'device-1',halted:false}});
+  const second = await derive(null,env,{device:{id:'device-2',halted:false}});
+  assert.equal(first.status,200);
+  assert.equal(first.value.schema,'vi.companion.device-key.v1');
+  assert.match(first.value.key,/^[0-9a-f]{64}$/);
+  assert.equal(first.value.key,repeat.value.key);
+  assert.notEqual(first.value.key,second.value.key);
+  assert.equal((await derive(null,env,{device:{id:'device-1',halted:true}})).status,409);
+  assert.equal((await derive(null,{...env,COMPANION_PROPOSAL_HMAC_SECRET:undefined},{device:{id:'device-1',halted:false}})).status,503);
 });
