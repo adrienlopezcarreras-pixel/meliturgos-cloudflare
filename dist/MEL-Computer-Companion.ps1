@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.3"
+$Version = "1.5.4"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $ParentPid = 0
 [void][int]::TryParse([string]$env:MEL_COMPANION_PARENT_PID,[ref]$ParentPid)
@@ -263,6 +263,126 @@ function Invoke-MelJson {
   $json = $Body | ConvertTo-Json -Depth 12 -Compress
   $payloadBytes = [Text.Encoding]::UTF8.GetBytes($json)
   return Invoke-RestMethod -Uri $uri -Method $Method -Headers $h -ContentType "application/json; charset=utf-8" -Body $payloadBytes -TimeoutSec $TimeoutSec
+}
+
+
+# Signed proposals: owner confirmation, per-device HMAC, one-use authorization.
+$script:SignedProposalKey = $null
+$script:SignedProposalCapabilitiesAt = [DateTime]::MinValue
+
+function ConvertFrom-HexBytes([string]$Hex) {
+  if ($Hex -notmatch '^(?:[0-9a-f]{2})+$') { throw "SIGNED_PROPOSAL_HEX_INVALID" }
+  $bytes = New-Object byte[] ($Hex.Length / 2)
+  for ($i=0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($Hex.Substring($i*2,2),16) }
+  return ,$bytes
+}
+function ConvertTo-SignedCanonicalValue($Value) {
+  if ($null -eq $Value) { return $null }
+  if ($Value -is [System.Collections.IDictionary]) {
+    $ordered = [ordered]@{}
+    foreach ($key in @($Value.Keys | Sort-Object -CaseSensitive)) { $ordered[[string]$key] = ConvertTo-SignedCanonicalValue $Value[$key] }
+    return $ordered
+  }
+  if ($Value -is [System.Management.Automation.PSCustomObject]) {
+    $ordered = [ordered]@{}
+    foreach ($property in @($Value.PSObject.Properties | Sort-Object Name -CaseSensitive)) { $ordered[$property.Name] = ConvertTo-SignedCanonicalValue $property.Value }
+    return $ordered
+  }
+  if ($Value -is [System.Array]) {
+    $items = @()
+    foreach ($item in $Value) { $items += ,(ConvertTo-SignedCanonicalValue $item) }
+    return ,$items
+  }
+  return $Value
+}
+function ConvertTo-SignedCanonicalJson($Value) {
+  return ConvertTo-Json -InputObject (ConvertTo-SignedCanonicalValue $Value) -Depth 20 -Compress
+}
+function Get-SignedProposalKey {
+  if ($script:SignedProposalKey) { return ,$script:SignedProposalKey }
+  $reply = Invoke-MelJson -Path "/api/computer/v1/proposals/key" -Method "GET" -TimeoutSec 8
+  if ($reply.ok -ne $true -or $reply.schema -ne "vi.companion.device-key.v1" -or $reply.computer_id -cne $ComputerId -or [string]$reply.key -notmatch '^[0-9a-f]{64}$') {
+    throw "SIGNED_PROPOSAL_DEVICE_KEY_INVALID"
+  }
+  $script:SignedProposalKey = ConvertFrom-HexBytes ([string]$reply.key)
+  return ,$script:SignedProposalKey
+}
+function Test-SignedProposal($Proposal, [byte[]]$Key) {
+  if ($null -eq $Proposal -or $Proposal.schema -cne "vi.companion.signed-request.v1" -or
+      $Proposal.computer_id -cne $ComputerId -or [string]$Proposal.nonce -notmatch '^[0-9a-f]{32}$' -or
+      [string]$Proposal.signature -notmatch '^[0-9a-f]{64}$') { return $false }
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  if ([long]$Proposal.issued_at -gt $now -or ($now - [long]$Proposal.issued_at) -ge 45) { return $false }
+  $body = [ordered]@{ action=[string]$Proposal.action; computer_id=[string]$Proposal.computer_id; issued_at=[long]$Proposal.issued_at; nonce=[string]$Proposal.nonce; payload=$Proposal.payload; schema=[string]$Proposal.schema }
+  $hmac = New-Object System.Security.Cryptography.HMACSHA256 (,$Key)
+  try {
+    $expected = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes((ConvertTo-SignedCanonicalJson $body)))
+    $actual = ConvertFrom-HexBytes ([string]$Proposal.signature)
+    if ($expected.Length -ne $actual.Length) { return $false }
+    $diff=0; for($i=0;$i -lt $expected.Length;$i++){$diff=$diff -bor ($expected[$i] -bxor $actual[$i])}
+    return ($diff -eq 0)
+  } finally { $hmac.Dispose() }
+}
+function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$Key) {
+  if ($RequestId -notmatch '^[0-9a-f]{32}$') { return $false }
+  $issued=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $executed=$Status -eq "completed"
+  $canonical=[ordered]@{computer_id=$ComputerId;executed=[bool]$executed;execution_verified=[bool]$executed;issued_at=[long]$issued;request_id=$RequestId;schema="vi.companion.receipt.v1";status=$Status}
+  $hmac=New-Object System.Security.Cryptography.HMACSHA256 (,$Key)
+  try{$signature=[BitConverter]::ToString($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $canonical -Compress)))).Replace("-","").ToLowerInvariant()}
+  finally{$hmac.Dispose()}
+  $body=[ordered]@{computer_id=$ComputerId;executed=[bool]$executed;execution_verified=[bool]$executed;issued_at=[long]$issued;request_id=$RequestId;schema="vi.companion.receipt.v1";signature=$signature;status=$Status}
+  try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
+}
+function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
+  $requestId=[string]$Proposal.nonce; $status="blocked"
+  try {
+    if(-not (Test-SignedProposal $Proposal $Key)){throw "SIGNED_PROPOSAL_SIGNATURE_OR_EXPIRY_INVALID"}
+    if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
+    Assert-LocalRemoteAccess
+    $action=[string]$Proposal.action; $payload=$Proposal.payload
+    if($action -eq "windows.input.click"){
+      $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
+      if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
+      $description="Clic à la position écran X=$($payload.x), Y=$($payload.y)"
+    }elseif($action -eq "windows.input.key"){
+      $key=[string]$payload.key; $allowed=@("ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN")
+      if($allowed -notcontains $key.ToUpperInvariant()){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
+      $description="Touche clavier : $($key.ToUpperInvariant())"
+    }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
+    $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
+    $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
+    $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+    if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
+    Assert-LocalRemoteAccess
+    if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+    $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
+    $auth=Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
+    if($auth.ok -ne $true -or $auth.permitted -ne $true -or $auth.code -ne "AUTHORIZED"){throw "SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE"}
+    Assert-LocalRemoteAccess
+    if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
+    if($action -eq "windows.input.click"){
+      if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
+      [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 35;[MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+    }else{
+      $send=switch($key.ToUpperInvariant()){"ENTER"{"{ENTER}"}"TAB"{"{TAB}"}"ESC"{"{ESC}"}"SPACE"{" "}"BACKSPACE"{"{BACKSPACE}"}"DELETE"{"{DELETE}"}"LEFT"{"{LEFT}"}"RIGHT"{"{RIGHT}"}"UP"{"{UP}"}"DOWN"{"{DOWN}"}"HOME"{"{HOME}"}"END"{"{END}"}"PAGEUP"{"{PGUP}"}"PAGEDOWN"{"{PGDN}"}}
+      [System.Windows.Forms.SendKeys]::SendWait($send)
+    }
+    $status="completed"
+  }catch{if($status -ne "owner_declined"){$status="failed"}}
+  finally{[void](Send-SignedProposalReceipt $requestId $status $Key)}
+}
+function Poll-SignedProposalOnce {
+  try {
+    if(((Get-Date)-$script:SignedProposalCapabilitiesAt).TotalSeconds -ge 30){
+      $caps=Invoke-MelJson -Path "/api/computer/v1/proposals/capabilities" -Method "GET" -TimeoutSec 8
+      if($caps.ok -ne $true -or $caps.schema -ne "vi.companion.proposal-capabilities.v1" -or $caps.computer_id -cne $ComputerId){throw "SIGNED_PROPOSAL_CAPABILITIES_INVALID"}
+      $script:SignedProposalCapabilitiesAt=Get-Date
+      if($caps.proposals_enabled -ne $true){$script:SignedProposalKey=$null;return}
+    }
+    if(-not $script:SignedProposalKey){$null=Get-SignedProposalKey}
+    $proposal=Invoke-MelJson -Path "/api/computer/v1/proposals/next" -Method "GET" -TimeoutSec 8
+    if($null -ne $proposal){Invoke-SignedProposal $proposal $script:SignedProposalKey}
+  }catch{return}
 }
 
 function Active-Window {
@@ -3537,6 +3657,7 @@ while (-not $script:MelExitRequested) {
   if ($Headless -and $ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   try {
     Update-CompanionSupervision
+    Poll-SignedProposalOnce
     # Do not claim another action while a completed action has no receipt.
     if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
