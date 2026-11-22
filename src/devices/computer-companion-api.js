@@ -1065,7 +1065,7 @@ async function deviceNextProposal(env,a){
  if(!row)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  // Verify signing is available before consuming the one-shot proposal.
  if(!await proposalDeviceKey(env,a.device.id))return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>?").bind(row.nonce,a.device.id,now).run();
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)").bind(row.nonce,a.device.id,now,a.device.id).run();
  if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload:parse(row.payload_json,{})};
  const signature=await proposalSign(env,a.device.id,body);
@@ -1079,7 +1079,9 @@ async function deviceProposalState(env,a,url){
  if(!/^[0-9a-f]{32}$/.test(id||""))return json({ok:true,permitted:false,code:"INVALID_REQUEST_ID"});
  await proposalTables(env);
  const row=await env.DB.prepare("SELECT status,expires_at FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
- const permitted=row?.status==="CLAIMED"&&Number(row.expires_at)>Math.floor(Date.now()/1000);
+ const current=await env.DB.prepare("SELECT halted,metadata FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
+ const settings=parse(current?.metadata,{});
+ const permitted=Number(current?.halted)===0&&settings.remote_access_enabled===true&&row?.status==="CLAIMED"&&Number(row.expires_at)>Math.floor(Date.now()/1000);
  return json({ok:true,permitted,code:permitted?"AUTHORIZED":"PROPOSAL_EXPIRED_OR_REVOKED"});
 }
 export async function maybeHandleComputerApi(request,env){
