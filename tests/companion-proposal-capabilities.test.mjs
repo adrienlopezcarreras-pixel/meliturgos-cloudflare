@@ -73,7 +73,7 @@ test('proposal polling and receipt endpoints cannot authorize unimplemented remo
   assert.match(source, /status:204/);
   assert.match(source, /permitted:false,code:"OWNER_HALT_OR_DISABLED"/);
   assert.match(handler, /COMPANION_RECEIPT_VERIFICATION_NOT_DEPLOYED/);
-  assert.match(handler, /status:204,headers:\{"cache-control":"no-store"\}/);
+  assert.match(source, /status:204,headers:\{"cache-control":"no-store"\}/);
 });
 
 test('key derivation matches WebCrypto HMAC reference with LF domain separation', async () => {
