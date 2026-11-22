@@ -328,16 +328,26 @@ test('revoking local remote consent retires all in-flight signed proposals befor
   const helperSource=source.slice(start,end);
   const helper=new Function(helperSource+';return revokeOpenCompanionProposals;')();
   const calls=[];
-  const env={DB:{prepare(sql){
-    if(sql.startsWith("CREATE TABLE"))return {async run(){
-      calls.push({sql,args:[]});
-      return {success:true,meta:{changes:0}};
-    }};
-    return {bind(...args){return {async run(){
-      calls.push({sql,args});
-      return {success:true,meta:{changes:3}};
-    }}};
-  }}};
+  const env={
+    DB:{
+      prepare(sql) {
+        if(sql.startsWith("CREATE TABLE")) {
+          return {run: async () => {
+            calls.push({sql,args:[]});
+            return {success:true,meta:{changes:0}};
+          }};
+        }
+        return {
+          bind: (...args) => ({
+            run: async () => {
+              calls.push({sql,args});
+              return {success:true,meta:{changes:3}};
+            }
+          })
+        };
+      }
+    }
+  };
   assert.equal(await helper(env,'pc-consent-1'),true);
   assert.equal(calls.length,2);
   assert.match(calls[0].sql,/CREATE TABLE IF NOT EXISTS computer_signed_proposals/);
