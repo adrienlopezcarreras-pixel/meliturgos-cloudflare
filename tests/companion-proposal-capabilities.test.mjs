@@ -170,3 +170,48 @@ test('execution receipts require one-use post-confirmation authorization', () =>
  assert.ok(receipt.includes('?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"]'));
  assert.ok(receipt.includes('...prior,a.device.id'));
 });
+
+test('signed receipt behavior rejects forgery and replay, acknowledges only authorized execution', async () => {
+ const body=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
+ assert.ok(body.startsWith('async function deviceProposalReceipt('));
+ const keyBytes=new Uint8Array(32).fill(17);
+ const key=await webcrypto.subtle.importKey('raw',keyBytes,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const now=Math.floor(Date.now()/1000);
+ const nonce='d'.repeat(32);
+ const canonical={computer_id:'pc-test',executed:false,execution_verified:false,issued_at:now,
+   request_id:nonce,schema:'vi.companion.receipt.v1',status:'unverified'};
+ const sign=async value=>Buffer.from(await webcrypto.subtle.sign('HMAC',key,new TextEncoder().encode(JSON.stringify(value)))).toString('hex');
+ const receipt={...canonical,signature:await sign(canonical)};
+ const responses=[];
+ let current='AUTHORIZED_ONCE';
+ const env={COMPANION_SIGNED_PROPOSALS_ENABLED:'true',DB:{
+   prepare(sql){return {bind(...args){return {async run(){
+     if(!sql.includes('UPDATE computer_signed_proposals'))throw Error('unexpected query');
+     const expected=sql.includes('AUTHORIZED_ONCE')?'AUTHORIZED_ONCE':null;
+     if(current!==expected)return {meta:{changes:0}};
+     current='REPORTED_UNVERIFIED';
+     return {meta:{changes:1}};
+   }}}}}
+ }};
+ const json=(value,status=200)=>({value,status});
+ const handler=new Function('crypto','json','proposalDeviceKey','proposalTables',
+   body+';return deviceProposalReceipt;')(webcrypto,json,async()=>keyBytes,async()=>{});
+ const auth={device:{id:'pc-test',halted:false,metadata:{remote_access_enabled:true}}};
+ const call=payload=>handler({json:async()=>payload},env,auth);
+ const forged=await call({...receipt,signature:'0'.repeat(64)});
+ assert.equal(forged.status,403);
+ assert.equal(forged.value.code,'COMPANION_RECEIPT_BAD_SIGNATURE');
+ const ok=await call(receipt);
+ assert.equal(ok.status,202);
+ assert.equal(ok.value.status,'acknowledged');
+ assert.equal(ok.value.executed,false);
+ const replay=await call(receipt);
+ assert.equal(replay.status,409);
+ assert.equal(replay.value.code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
+ current='CLAIMED';
+ const beforeAuthorization=await call(receipt);
+ assert.equal(beforeAuthorization.status,409);
+ current='AUTHORIZED_ONCE';
+ const stopped=await handler({json:async()=>receipt},{...env},{device:{...auth.device,halted:true}});
+ assert.equal(stopped.status,409);
+});
