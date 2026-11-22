@@ -70,7 +70,7 @@ test('proposal polling and receipt endpoints cannot authorize unimplemented remo
   for (const route of ['proposalNext','proposalControlState','proposalReceipt']) {
     assert.ok(handler.indexOf('url.pathname===COMPUTER_ROUTES.'+route) > auth);
   }
-  assert.match(handler, /status:204/);
+  assert.match(source, /status:204/);
   assert.match(source, /permitted:false,code:"OWNER_HALT_OR_DISABLED"/);
   assert.match(handler, /COMPANION_RECEIPT_VERIFICATION_NOT_DEPLOYED/);
   assert.match(handler, /status:204,headers:\{"cache-control":"no-store"\}/);
