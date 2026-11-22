@@ -263,7 +263,8 @@ test('proposal tool publishes distinct click and navigation-key schemas',async()
  const proposal=results[0].result.tools.find(t=>t.name==='mel_companion_propose');
  assert.ok(proposal);
  assert.deepEqual(proposal.inputSchema.required,['computer_id','action','payload']);
- assert.equal(proposal.inputSchema.properties.computer_id.pattern,'^[!-~]+ assert.equal(proposal.inputSchema.additionalProperties,false);
+ assert.equal(proposal.inputSchema.properties.computer_id.pattern,'^[!-~]+$');
+ assert.equal(proposal.inputSchema.additionalProperties,false);
  assert.equal(proposal.inputSchema.oneOf.length,2);
  const [click,key]=proposal.inputSchema.oneOf;
  assert.equal(click.properties.action.const,'windows.input.click');
