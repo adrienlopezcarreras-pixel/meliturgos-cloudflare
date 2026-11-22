@@ -71,7 +71,7 @@ test('proposal polling and receipt endpoints cannot authorize unimplemented remo
     assert.ok(handler.indexOf('url.pathname===COMPUTER_ROUTES.'+route) > auth);
   }
   assert.match(handler, /status:204/);
-  assert.match(handler, /permitted:false,code:"COMPANION_PROPOSAL_NOT_ISSUED"/);
+  assert.match(source, /permitted:false,code:"OWNER_HALT_OR_DISABLED"/);
   assert.match(handler, /COMPANION_RECEIPT_VERIFICATION_NOT_DEPLOYED/);
   assert.match(handler, /status:204,headers:\{"cache-control":"no-store"\}/);
 });
@@ -89,4 +89,24 @@ test('key derivation matches WebCrypto HMAC reference with LF domain separation'
   const key=await webcrypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
   const signed=await webcrypto.subtle.sign('HMAC',key,new TextEncoder().encode('vi.companion.device-key.v1\\n'+device+'\\n'+tokenHash));
   assert.equal(result.value.key,Buffer.from(signed).toString('hex'));
+});
+
+test('proposal submission requires owner authentication and explicit server opt-in', () => {
+ const auth = source.slice(source.indexOf('async function ownerSubmitProposal('),source.indexOf('async function deviceNextProposal('));
+ assert.match(auth,/requireAuth\(request,env\)/);
+ assert.match(auth,/COMPANION_SIGNED_PROPOSALS_ENABLED/);
+ assert.match(auth,/COMPANION_DEVICE_NOT_READY/);
+ assert.match(auth,/remote_access_enabled/);
+ assert.match(auth,/PENDING/);
+});
+test('proposal claim is atomic and state requires claimed, unexpired and owner-enabled', () => {
+ const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
+ assert.match(claim,/status='PENDING'/);
+ assert.match(claim,/SET status='CLAIMED'/);
+ assert.match(claim,/changes\)!==1/);
+ assert.match(claim,/proposalSign\(/);
+ const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
+ assert.match(state,/row\?\.status==="CLAIMED"/);
+ assert.match(state,/expires_at/);
+ assert.match(state,/remote_access_enabled/);
 });
