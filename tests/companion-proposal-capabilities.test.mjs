@@ -287,3 +287,30 @@ test('Wrangler and production release enable the signed-proposal gate only for p
   const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8');
   assert.match(workflow, /--var "COMPANION_SIGNED_PROPOSALS_ENABLED:true"/);
 });
+
+
+test('signed proposal routes require a fresh, non-future device heartbeat', () => {
+  const start = source.indexOf('function hasFreshComputerDeviceHeartbeat(');
+  const end = source.indexOf('function normalizeCommand(', start);
+  assert.ok(start >= 0 && end > start);
+  const fresh = new Function(source.slice(start, end) + ';return hasFreshComputerDeviceHeartbeat;')();
+  const now = 1_800_000_000_000;
+  assert.equal(fresh({last_seen_at: now}, now), true);
+  assert.equal(fresh({last_seen_at: now - 34_999}, now), true);
+  assert.equal(fresh({last_seen_at: now - 35_000}, now), false);
+  assert.equal(fresh({last_seen_at: now - 35_001}, now), false);
+  assert.equal(fresh({last_seen_at: now + 1}, now), false);
+  assert.equal(fresh({last_seen_at: 0}, now), false);
+  assert.equal(fresh({last_seen_at: NaN}, now), false);
+
+  const next = source.slice(source.indexOf('async function deviceNextProposal('), source.indexOf('async function deviceProposalReceipt('));
+  const receipt = source.slice(source.indexOf('async function deviceProposalReceipt('), source.indexOf('async function deviceProposalState('));
+  const state = source.slice(source.indexOf('async function deviceProposalState('), source.indexOf('export async function maybeHandleComputerApi('));
+  const submit = source.slice(source.indexOf('async function ownerSubmitProposal('), source.indexOf('async function deviceNextProposal('));
+  for (const [name, body] of [['poll', next], ['receipt', receipt], ['pre-input authorization', state], ['owner submit', submit]]) {
+    assert.match(body, /hasFreshComputerDeviceHeartbeat/ , name + ' must reject stale presence');
+  }
+  assert.match(next, /last_seen_at>\?/);
+  assert.match(receipt, /last_seen_at>\?/);
+  assert.match(state, /last_seen_at>\?/);
+});
