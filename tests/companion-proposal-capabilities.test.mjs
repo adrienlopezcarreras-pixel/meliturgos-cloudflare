@@ -128,7 +128,7 @@ test('proposal signing and provisioning derive the same key', async () => {
 test('owner STOP and revoke invalidate pending and already claimed signed proposals', () => {
  const stop=source.slice(source.indexOf('async function ownerHalt('),source.indexOf('const PC_CONTROL_ACTIONS='));
  assert.match(stop,/UPDATE computer_signed_proposals SET status='REVOKED'/);
- assert.match(stop,/status IN \('PENDING','CLAIMED'\)/);
+ assert.match(stop,/status IN \('PENDING','CLAIMED','AUTHORIZED_ONCE'\)/);
  const revoke=source.slice(source.indexOf('async function ownerRevoke('),source.indexOf('async function asset('));
  assert.match(revoke,/DELETE FROM computer_signed_proposals WHERE device_id=\?/);
 });
@@ -140,4 +140,12 @@ test('atomic claim and execution revalidation read persisted owner STOP state', 
  assert.match(state,/SELECT halted,metadata FROM computer_devices/);
  assert.match(state,/Number\(current\?\.halted\)===0/);
  assert.match(state,/settings\.remote_access_enabled===true/);
+});
+
+test('pre-input authorization is consumed exactly once', () => {
+ const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
+ assert.match(state,/SET status='AUTHORIZED_ONCE'/);
+ assert.match(state,/status='CLAIMED'/);
+ assert.match(state,/Number\(used\?\.meta\?\.changes\)===1/);
+ assert.match(state,/PROPOSAL_ALREADY_CONSUMED/);
 });
