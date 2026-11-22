@@ -89,7 +89,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.3";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.4";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1157,15 +1157,19 @@ export async function maybeHandleComputerApi(request,env){
   return deviceProposalReceipt(request,env,a);
  }
  if(url.pathname===COMPUTER_ROUTES.proposalCapabilities&&request.method==="GET"){
-  // Device bearer has already been verified. Never advertise control until
-  // proposal signing, replay defense, receipts and STOP are all implemented.
+  // Advertise only when the owner-controlled feature flag, server signing
+  // secret, device pairing and local remote-access consent are all present.
+  const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
+  const enabled=env.COMPANION_SIGNED_PROPOSALS_ENABLED==="true"&&
+   typeof secret==="string"&&secret.length>=32&&!a.device.halted&&
+   a.device.metadata?.remote_access_enabled===true;
   return json({ok:true,schema:"vi.companion.proposal-capabilities.v1",
-   computer_id:a.device.id,proposals_enabled:false,
+   computer_id:a.device.id,proposals_enabled:enabled,
    required_routes:["/api/computer/v1/proposals/key",
     "/api/computer/v1/proposals/next",
     "/api/computer/v1/proposals/control-state",
     "/api/computer/v1/proposals/receipt"],
-   code:"COMPANION_SIGNED_PROPOSAL_PROTOCOL_NOT_DEPLOYED"});
+   code:enabled?"COMPANION_SIGNED_PROPOSAL_PROTOCOL_READY":"COMPANION_SIGNED_PROPOSAL_PROTOCOL_NOT_DEPLOYED"});
  }
  if(url.pathname===COMPUTER_ROUTES.controlState&&request.method==="GET")return controlState(request,env,a,url);
  if(url.pathname===COMPUTER_ROUTES.triadActivity&&request.method==="GET"){
