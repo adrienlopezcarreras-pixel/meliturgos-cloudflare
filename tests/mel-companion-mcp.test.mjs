@@ -237,3 +237,13 @@ test('proposal fails closed without HTTPS origin or owner token',async()=>{
  assert.equal(results[0].result.isError,true);
  assert.match(results[0].result.content[0].text,/MEL_MCP_SERVER_URL_MUST_BE_HTTPS_ORIGIN/);
 });
+
+test('owner proposal is queued, never falsely reported as executed',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:106,method:'tools/call',params:{name:'mel_companion_propose',arguments:{computer_id:'win-1',action:'windows.input.click',payload:{x:42,y:87}}}}],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-owner-token',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.deepEqual(data,{request_id:'0123456789abcdef0123456789abcdef',status:'pending_native_confirmation',executed:false,verified:false});
+});
