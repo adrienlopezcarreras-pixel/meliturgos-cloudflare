@@ -6,7 +6,14 @@ on:
       - 'assets/MEL-Computer-*.ps1'
       - 'windows-companion/**'
       - 'dist/MEL-Waveshare-Flash.ps1'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'src/devices/computer-companion-api.js'
+      - 'tests/companion-proposal-capabilities.test.mjs'
+      - 'tests/companion-signed-proposal-windows.test.mjs'
       - 'tests/computer-companion-api.test.mjs'
+      - 'tests/companion-proposal-capabilities.test.mjs'
+      - 'tests/companion-signed-proposal-windows.test.mjs'
+      - 'src/devices/computer-companion-api.js'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'tests/gen2/windows-release-contract.test.mjs'
@@ -37,7 +44,7 @@ on:
       version:
         description: Windows companion release version
         required: true
-        default: '2.3.17'
+        default: '2.3.18'
         type: string
       signed_release:
         description: Build a signed Authenticode release
@@ -62,6 +69,9 @@ jobs:
         run: npm ci
       - name: GEN2-59 contract tests
         run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs
+
+      - name: Signed Windows Companion proposal contracts
+        run: node --test tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
       - name: Repository syntax
         run: npm run check
 
@@ -70,7 +80,7 @@ jobs:
     timeout-minutes: 20
     needs: contract
     env:
-      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.17' }}
+      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.18' }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
       SIGNED_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.signed_release || false }}
     steps:
