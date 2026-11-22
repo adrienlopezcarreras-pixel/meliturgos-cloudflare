@@ -98,6 +98,9 @@ test('proposal submission requires owner authentication and explicit server opt-
  assert.match(auth,/COMPANION_DEVICE_NOT_READY/);
  assert.match(auth,/remote_access_enabled/);
  assert.match(auth,/PENDING/);
+ assert.match(auth,/windows\\.input\\.click/);
+ assert.match(auth,/windows\\.input\\.key/);
+ assert.doesNotMatch(auth,/pointer\\.click/);
 });
 test('proposal claim is atomic and state requires claimed, unexpired and owner-enabled', () => {
  const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
@@ -109,4 +112,12 @@ test('proposal claim is atomic and state requires claimed, unexpired and owner-e
  assert.match(state,/row\?\.status==="CLAIMED"/);
  assert.match(state,/expires_at/);
  assert.match(state,/remote_access_enabled/);
+});
+
+test('proposal signing uses the same device-key domain separator as key provisioning', () => {
+ const provisioning=source.slice(source.indexOf('async function signedProposalDeviceKey('),source.indexOf('const PROPOSAL_SCHEMA='));
+ const signing=source.slice(source.indexOf('async function proposalDeviceKey('),source.indexOf('async function proposalSign('));
+ assert.match(provisioning,/vi\\.companion\\.device-key\\.v1\\\\n/);
+ assert.match(signing,/vi\\.companion\\.device-key\\.v1\\\\n/);
+ assert.doesNotMatch(signing,/vi\\.companion\\.device-key\\.v1\\\\\\\\n/);
 });
