@@ -495,6 +495,23 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     const hmacKey=await webcrypto.subtle.importKey('raw',Buffer.from(provisioned.key,'hex'),{name:'HMAC',hash:'SHA-256'},false,['sign']);
     const signature=Buffer.from(await webcrypto.subtle.sign('HMAC',hmacKey,new TextEncoder().encode(JSON.stringify(canonical)))).toString('hex');
     const receipt={...canonical,signature};
+
+    // Invalid signatures and expired receipts must be rejected without consuming
+    // the valid one-time authorization or changing the proposal state.
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
+      method:'POST',headers:deviceHeaders,body:JSON.stringify({...receipt,signature:'0'.repeat(64)})
+    }),env);
+    assert.equal(response.status,403);
+    assert.equal((await response.json()).code,'COMPANION_RECEIPT_BAD_SIGNATURE');
+
+    const expiredCanonical={...canonical,issued_at:canonical.issued_at-301};
+    const expiredSignature=Buffer.from(await webcrypto.subtle.sign('HMAC',hmacKey,new TextEncoder().encode(JSON.stringify(expiredCanonical)))).toString('hex');
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
+      method:'POST',headers:deviceHeaders,body:JSON.stringify({...expiredCanonical,signature:expiredSignature})
+    }),env);
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,'COMPANION_RECEIPT_EXPIRED');
+
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
       method:'POST',headers:deviceHeaders,body:JSON.stringify(receipt)
     }),env);
