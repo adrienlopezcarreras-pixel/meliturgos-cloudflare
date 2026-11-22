@@ -156,9 +156,17 @@ test('native signed receipt v1 is verified before one-time acknowledgement', () 
   'vi.companion.receipt.v1',
   'crypto.subtle.verify',
   'COMPANION_RECEIPT_BAD_SIGNATURE',
-  "status IN ('CLAIMED','AUTHORIZED_ONCE')",
+  'const prior=b.status==="completed"||b.status==="unverified"||b.status==="failed"',
+  '?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"]',
   'COMPANION_RECEIPT_REJECTED_OR_REPLAYED',
   'status:"acknowledged",request_id:b.request_id,executed:b.executed',
   '},202)'
  ]) assert.ok(receipt.includes(expected), 'receipt contract missing: '+expected);
+});
+
+test('execution receipts require one-use post-confirmation authorization', () => {
+ const receipt=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
+ assert.ok(receipt.includes('const prior=b.status==="completed"||b.status==="unverified"||b.status==="failed"'));
+ assert.ok(receipt.includes('?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"]'));
+ assert.ok(receipt.includes('...prior,a.device.id'));
 });
