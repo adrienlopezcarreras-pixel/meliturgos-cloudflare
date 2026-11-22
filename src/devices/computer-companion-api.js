@@ -56,6 +56,7 @@ export const COMPUTER_API_BASE="/api/computer/v1";
 export const COMPUTER_ROUTES=Object.freeze({
  pairCode:"/api/computer/v1/pair-code",
  pair:"/api/computer/v1/pair",
+ proposalCapabilities:"/api/computer/v1/proposals/capabilities",
  revoke:"/api/computer/v1/revoke",
  status:"/api/computer/v1/status",
  controlState:"/api/computer/v1/control-state",
@@ -993,6 +994,17 @@ export async function maybeHandleComputerApi(request,env){
  const a=await authDevice(request,env);if(!a.ok)return a.response;
  if(url.pathname===COMPUTER_API_BASE+"/heartbeat"&&request.method==="POST")return heartbeat(request,env,a);
  if(url.pathname===COMPUTER_ROUTES.companions&&request.method==="GET")return computerCompanions(env);
+ if(url.pathname===COMPUTER_ROUTES.proposalCapabilities&&request.method==="GET"){
+  // Device bearer has already been verified. Never advertise control until
+  // proposal signing, replay defense, receipts and STOP are all implemented.
+  return json({ok:true,schema:"vi.companion.proposal-capabilities.v1",
+   computer_id:a.device.id,proposals_enabled:false,
+   required_routes:["/api/computer/v1/proposals/key",
+    "/api/computer/v1/proposals/next",
+    "/api/computer/v1/proposals/control-state",
+    "/api/computer/v1/proposals/receipt"],
+   code:"COMPANION_SIGNED_PROPOSAL_PROTOCOL_NOT_DEPLOYED"});
+ }
  if(url.pathname===COMPUTER_ROUTES.controlState&&request.method==="GET")return controlState(request,env,a,url);
  if(url.pathname===COMPUTER_ROUTES.triadActivity&&request.method==="GET"){
   if(a.device.halted)return json({ok:false,code:"TRIAD_COMPANION_HALTED"},409);
