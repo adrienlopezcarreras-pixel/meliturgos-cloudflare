@@ -15,13 +15,13 @@ async function request(messages,env={}){
  return results;
 }
 
-test('stdio server advertises only read-only status tool',async()=>{
+test('stdio server advertises status and consented proposal tools',async()=>{
  const results=await request([
   {jsonrpc:'2.0',id:1,method:'initialize',params:{}},
   {jsonrpc:'2.0',id:2,method:'tools/list'}
  ]);
- assert.equal(results[0].result.serverInfo.name,'mel-companion-readonly');
- assert.deepEqual(results[1].result.tools.map(t=>t.name),['mel_companion_status']);
+ assert.equal(results[0].result.serverInfo.name,'mel-companion-consented');
+ assert.deepEqual(results[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose']);
 });
 
 test('missing token returns error and does not claim connected',async()=>{
@@ -93,10 +93,10 @@ test('rejects HTML masquerading as successful status',async()=>{
  assert.match(results[0].result.content[0].text,/MEL_STATUS_NOT_JSON/);
 });
 
-test('read-only MCP never advertises a command execution tool',async()=>{
+test('MCP does not advertise unrestricted execution tools',async()=>{
  const results=await request([{jsonrpc:'2.0',id:13,method:'tools/list'}]);
  const names=results[0].result.tools.map(t=>t.name);
- assert.deepEqual(names,['mel_companion_status']);
+ assert.deepEqual(names,['mel_companion_status','mel_companion_propose']);
  for(const forbidden of ['system.exec','mel_companion_run','mel_companion_flash','mel_companion_install']){
   assert.equal(names.includes(forbidden),false);
  }
@@ -140,7 +140,7 @@ test('authenticated MCP handshake and status call work in one session without le
  });
  assert.deepEqual(responses.map(r=>r.id),[21,22,23]);
  assert.equal(responses[0].result.protocolVersion,'2025-03-26');
- assert.deepEqual(responses[1].result.tools.map(t=>t.name),['mel_companion_status']);
+ assert.deepEqual(responses[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose']);
  assert.equal(responses[2].result.isError,undefined);
  const data=JSON.parse(responses[2].result.content[0].text);
  assert.equal(data.selected_id,'win-1');
@@ -211,4 +211,29 @@ test('valid JSON with null device fails closed with stable status error',async()
  });
  assert.equal(responses[0].result.isError,true);
  assert.equal(responses[0].result.content[0].text,'MEL_STATUS_INVALID');
+});
+
+test('proposal rejects unknown action without network access',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:101,method:'tools/call',params:{name:'mel_companion_propose',arguments:{computer_id:'win-1',action:'system.exec',payload:{command:'whoami'}}}}],{MEL_MCP_SERVER_URL:'https://example.com/',MEL_MCP_OWNER_TOKEN:'fixture-token'});
+ assert.equal(results[0].result.isError,true);
+ assert.match(results[0].result.content[0].text,/INVALID_ACTION/);
+});
+test('proposal rejects out-of-bounds click and extra payload fields',async()=>{
+ const args=[
+  {computer_id:'win-1',action:'windows.input.click',payload:{x:99999,y:1}},
+  {computer_id:'win-1',action:'windows.input.click',payload:{x:1,y:2,button:'right'}}
+ ];
+ const results=await request(args.map((a,i)=>({jsonrpc:'2.0',id:102+i,method:'tools/call',params:{name:'mel_companion_propose',arguments:a}})),{MEL_MCP_SERVER_URL:'https://example.com/',MEL_MCP_OWNER_TOKEN:'fixture-token'});
+ for(const r of results){assert.equal(r.result.isError,true);assert.match(r.result.content[0].text,/INVALID_CLICK/);}
+});
+test('proposal rejects arbitrary text and disallowed keys',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:104,method:'tools/call',params:{name:'mel_companion_propose',arguments:{computer_id:'win-1',action:'windows.input.key',payload:{key:'HELLO'}}}}],{MEL_MCP_SERVER_URL:'https://example.com/',MEL_MCP_OWNER_TOKEN:'fixture-token'});
+ assert.equal(results[0].result.isError,true);
+ assert.match(results[0].result.content[0].text,/INVALID_KEY/);
+});
+test('proposal fails closed without HTTPS origin or owner token',async()=>{
+ const args={computer_id:'win-1',action:'windows.input.click',payload:{x:10,y:20}};
+ const results=await request([{jsonrpc:'2.0',id:105,method:'tools/call',params:{name:'mel_companion_propose',arguments:args}}],{MEL_MCP_SERVER_URL:'http://localhost:8787/',MEL_MCP_OWNER_TOKEN:'fixture-token'});
+ assert.equal(results[0].result.isError,true);
+ assert.match(results[0].result.content[0].text,/MEL_MCP_SERVER_URL_MUST_BE_HTTPS_ORIGIN/);
 });
