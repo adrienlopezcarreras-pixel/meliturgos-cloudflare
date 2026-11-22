@@ -7,6 +7,8 @@ on:
       - 'windows-companion/**'
       - 'dist/MEL-Waveshare-Flash.ps1'
       - 'dist/MEL-Computer-Companion.ps1'
+      - 'tools/mel-companion-mcp.mjs'
+      - 'tests/mel-companion-mcp.test.mjs'
       - 'src/devices/computer-companion-api.js'
       - 'tests/computer-companion-api.test.mjs'
       - 'tests/companion-proposal-capabilities.test.mjs'
@@ -28,6 +30,8 @@ on:
       - 'dist/MEL-Waveshare-Flash.ps1'
       - 'tests/computer-companion-api.test.mjs'
       - 'dist/MEL-Computer-Companion.ps1'
+      - 'tools/mel-companion-mcp.mjs'
+      - 'tests/mel-companion-mcp.test.mjs'
       - 'src/devices/computer-companion-api.js'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - 'tests/companion-signed-proposal-windows.test.mjs'
@@ -73,6 +77,8 @@ jobs:
 
       - name: Signed Windows Companion proposal contracts
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
+      - name: MCP owner consent and proposal contracts
+        run: node --test tests/mel-companion-mcp.test.mjs
       - name: Repository syntax
         run: npm run check
 
