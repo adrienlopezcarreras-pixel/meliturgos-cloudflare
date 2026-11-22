@@ -363,6 +363,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
     if($action -eq "windows.input.click"){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
+      if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+      $hitPoint=New-Object MelNative+POINT
+      $hitPoint.X=[int]$payload.x; $hitPoint.Y=[int]$payload.y
+      $hit=[MelNative]::WindowFromPoint($hitPoint)
+      if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
       [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 35;[MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
     }else{
       $send=switch($key.ToUpperInvariant()){"ENTER"{"{ENTER}"}"TAB"{"{TAB}"}"ESC"{"{ESC}"}"SPACE"{" "}"BACKSPACE"{"{BACKSPACE}"}"DELETE"{"{DELETE}"}"LEFT"{"{LEFT}"}"RIGHT"{"{RIGHT}"}"UP"{"{UP}"}"DOWN"{"{DOWN}"}"HOME"{"{HOME}"}"END"{"{END}"}"PAGEUP"{"{PGUP}"}"PAGEDOWN"{"{PGDN}"}}
