@@ -247,3 +247,13 @@ test('owner proposal is queued, never falsely reported as executed',async()=>{
  const data=JSON.parse(results[0].result.content[0].text);
  assert.deepEqual(data,{request_id:'0123456789abcdef0123456789abcdef',status:'pending_native_confirmation',executed:false,verified:false});
 });
+
+test('server rejection cannot be mistaken for a queued or completed click',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:107,method:'tools/call',params:{name:'mel_companion_propose',arguments:{computer_id:'win-1',action:'windows.input.click',payload:{x:42,y:87}}}}],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-owner-token',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-denied-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,true);
+ assert.match(results[0].result.content[0].text,/MEL_PROPOSAL_HTTP_409:COMPANION_DEVICE_NOT_READY/);
+ assert.equal(JSON.stringify(results).includes('pending_native_confirmation'),false);
+});
