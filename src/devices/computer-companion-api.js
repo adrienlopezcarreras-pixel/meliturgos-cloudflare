@@ -1097,8 +1097,13 @@ async function deviceProposalReceipt(request,env,a){
  if(!valid)return json({ok:false,code:"COMPANION_RECEIPT_BAD_SIGNATURE"},403);
  await proposalTables(env);
  // Native attestation remains a device claim, not independent visual proof.
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ('CLAIMED','AUTHORIZED_ONCE') AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
-  .bind("REPORTED_"+b.status.toUpperCase(),b.request_id,a.device.id,a.device.id).run();
+ // An execution report requires the one-use post-confirmation authorization.
+ // Declines and blocks may be reported before authorization; they never attest input.
+ const prior=b.status==="completed"||b.status==="unverified"||b.status==="failed"
+  ?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"];
+ const placeholders=prior.map(()=>"?").join(",");
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
+  .bind("REPORTED_"+b.status.toUpperCase(),b.request_id,a.device.id,...prior,a.device.id).run();
  if(Number(changed?.meta?.changes)!==1)return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
  return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
 }
