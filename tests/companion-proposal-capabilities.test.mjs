@@ -34,7 +34,7 @@ test('device key provisioning is authenticated and fails closed', () => {
   const auth = handler.indexOf('const a=await authDevice(request,env);if(!a.ok)return a.response;');
   const route = handler.indexOf('url.pathname===COMPUTER_ROUTES.proposalKey');
   assert.ok(route > auth);
-  const start = source.indexOf('async function signedProposalDeviceKey(');
+  const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   assert.ok(start >= 0 && end > start);
   const body = source.slice(start,end);
@@ -265,7 +265,7 @@ test('proposal HKDF fallback derives a domain-separated 32-byte master from the 
 });
 
 test('device key endpoint can provision a per-device key from HKDF fallback', async () => {
-  const start=source.indexOf('async function signedProposalDeviceKey(');
+  const start=source.indexOf('async function proposalHmacMasterBytes(');
   const end=source.indexOf('async function proposalSign(',start);
   assert.ok(start>=0&&end>start);
   const json=(value,status=200)=>({value,status});
@@ -278,4 +278,12 @@ test('device key endpoint can provision a per-device key from HKDF fallback', as
   assert.equal(result.status,200);
   assert.equal(result.value.computer_id,'WIN-HKDF');
   assert.match(result.value.key,/^[0-9a-f]{64}$/);
+});
+
+test('Wrangler and production release enable the signed-proposal gate only for production', () => {
+  const wrangler=JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.equal(wrangler.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
+  assert.equal(wrangler.env?.preview?.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');
+  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /--var "COMPANION_SIGNED_PROPOSALS_ENABLED:true"/);
 });
