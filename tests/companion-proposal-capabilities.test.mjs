@@ -124,3 +124,11 @@ test('proposal signing and provisioning derive the same key', async () => {
  const signed=await getKey(env,id);
  assert.equal(provisioned.value.key,Buffer.from(signed).toString('hex'));
 });
+
+test('owner STOP and revoke invalidate pending and already claimed signed proposals', () => {
+ const stop=source.slice(source.indexOf('async function ownerHalt('),source.indexOf('const PC_CONTROL_ACTIONS='));
+ assert.match(stop,/UPDATE computer_signed_proposals SET status='REVOKED'/);
+ assert.match(stop,/status IN \('PENDING','CLAIMED'\)/);
+ const revoke=source.slice(source.indexOf('async function ownerRevoke('),source.indexOf('async function asset('));
+ assert.match(revoke,/DELETE FROM computer_signed_proposals WHERE device_id=\?/);
+});
