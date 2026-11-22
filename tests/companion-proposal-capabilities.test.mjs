@@ -141,10 +141,10 @@ test('owner STOP and revoke invalidate pending and already claimed signed propos
 
 test('atomic claim and execution revalidation read persisted owner STOP state and fresh presence', () => {
  const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
- assert.match(claim,/EXISTS \\(SELECT 1 FROM computer_devices WHERE id=\\? AND halted=0 AND last_seen_at>\\? AND last_seen_at<=\\?\\)/);
+ assert.match(claim,/EXISTS \(SELECT 1 FROM computer_devices WHERE id=\? AND halted=0 AND last_seen_at>\? AND last_seen_at<=\?\)/);
  const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
  assert.match(state,/SELECT halted,metadata,last_seen_at FROM computer_devices/);
- assert.match(state,/EXISTS \\(SELECT 1 FROM computer_devices WHERE id=\\? AND halted=0 AND last_seen_at>\\? AND last_seen_at<=\\?\\)/);
+ assert.match(state,/EXISTS \(SELECT 1 FROM computer_devices WHERE id=\? AND halted=0 AND last_seen_at>\? AND last_seen_at<=\?\)/);
  assert.match(state,/Number\\(current\\?\\.halted\\)===0/);
  assert.match(state,/settings\\.remote_access_enabled===true/);
 });
