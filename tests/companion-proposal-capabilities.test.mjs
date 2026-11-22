@@ -139,13 +139,14 @@ test('owner STOP and revoke invalidate pending and already claimed signed propos
  assert.match(revoke,/DELETE FROM computer_signed_proposals WHERE device_id=\?/);
 });
 
-test('atomic claim and execution revalidation read persisted owner STOP state', () => {
+test('atomic claim and execution revalidation read persisted owner STOP state and fresh presence', () => {
  const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
- assert.match(claim,/EXISTS \(SELECT 1 FROM computer_devices WHERE id=\? AND halted=0\)/);
+ assert.match(claim,/EXISTS \\(SELECT 1 FROM computer_devices WHERE id=\\? AND halted=0 AND last_seen_at>\\? AND last_seen_at<=\\?\\)/);
  const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
- assert.match(state,/SELECT halted,metadata FROM computer_devices/);
- assert.match(state,/Number\(current\?\.halted\)===0/);
- assert.match(state,/settings\.remote_access_enabled===true/);
+ assert.match(state,/SELECT halted,metadata,last_seen_at FROM computer_devices/);
+ assert.match(state,/EXISTS \\(SELECT 1 FROM computer_devices WHERE id=\\? AND halted=0 AND last_seen_at>\\? AND last_seen_at<=\\?\\)/);
+ assert.match(state,/Number\\(current\\?\\.halted\\)===0/);
+ assert.match(state,/settings\\.remote_access_enabled===true/);
 });
 
 test('pre-input authorization is consumed exactly once', () => {
@@ -200,9 +201,13 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
    }}}}}
  }};
  const json=(value,status=200)=>({value,status});
- const handler=new Function('crypto','json','proposalDeviceKey','proposalTables',
-   body+';return deviceProposalReceipt;')(webcrypto,json,async()=>keyBytes,async()=>{});
- const auth={device:{id:'pc-test',halted:false,metadata:{remote_access_enabled:true}}};
+ const freshStart=source.indexOf('function hasFreshComputerDeviceHeartbeat(');
+ const freshEnd=source.indexOf('function normalizeCommand(',freshStart);
+ assert.ok(freshStart>=0&&freshEnd>freshStart);
+ const freshness=new Function(source.slice(freshStart,freshEnd)+';return hasFreshComputerDeviceHeartbeat;')();
+ const handler=new Function('crypto','json','proposalDeviceKey','proposalTables','hasFreshComputerDeviceHeartbeat',
+   body+';return deviceProposalReceipt;')(webcrypto,json,async()=>keyBytes,async()=>{},freshness);
+ const auth={device:{id:'pc-test',halted:false,last_seen_at:Date.now(),metadata:{remote_access_enabled:true}}};
  const call=payload=>handler({json:async()=>payload},env,auth);
  const forged=await call({...receipt,signature:'0'.repeat(64)});
  assert.equal(forged.status,403);
