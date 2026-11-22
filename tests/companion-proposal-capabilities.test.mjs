@@ -187,8 +187,8 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  const env={COMPANION_SIGNED_PROPOSALS_ENABLED:'true',DB:{
    prepare(sql){return {bind(...args){return {async run(){
      if(!sql.includes('UPDATE computer_signed_proposals'))throw Error('unexpected query');
-     const expected=sql.includes('AUTHORIZED_ONCE')?'AUTHORIZED_ONCE':null;
-     if(current!==expected)return {meta:{changes:0}};
+     const expected=args.slice(3,-1);
+     if(!expected.includes(current))return {meta:{changes:0}};
      current='REPORTED_UNVERIFIED';
      return {meta:{changes:1}};
    }}}}}
