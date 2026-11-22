@@ -41,6 +41,8 @@ test('native confirmation precedes one-use server authorization and input inject
   assert.match(body, /DialogResult\]::Yes/);
   assert.match(body, /SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE/);
   assert.match(body, /SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED/);
+  assert.match(body, /WindowFromPoint\(\$hitPoint\)/);
+  assert.match(body, /SIGNED_PROPOSAL_CLICK_OCCLUDED/);
 });
 
 test('only constrained click and navigation-key actions are admitted', () => {
