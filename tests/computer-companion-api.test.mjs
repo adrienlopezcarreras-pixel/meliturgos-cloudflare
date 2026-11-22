@@ -545,5 +545,12 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+pending.request_id,{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
     assert.equal((await response.json()).permitted,false);
+
+    // RESUME reopens the device, but must not resurrect the proposal revoked by STOP.
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/resume','POST',{computer_id:'pc-signed-route-test'}),env);
+    assert.equal(response.status,200);
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+pending.request_id,{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{ok:true,permitted:false,code:'PROPOSAL_EXPIRED_OR_REVOKED'});
   }finally{DB.close();}
 });
