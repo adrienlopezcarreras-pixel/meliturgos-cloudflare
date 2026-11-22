@@ -72,7 +72,7 @@ test('proposal polling and receipt endpoints cannot authorize unimplemented remo
   }
   assert.match(source, /status:204/);
   assert.match(source, /permitted:false,code:"OWNER_HALT_OR_DISABLED"/);
-  assert.match(handler, /COMPANION_RECEIPT_VERIFICATION_NOT_DEPLOYED/);
+  assert.match(handler, /deviceProposalReceipt\(request,env,a\)/);
   assert.match(source, /status:204,headers:\{"cache-control":"no-store"\}/);
 });
 
@@ -148,4 +148,15 @@ test('pre-input authorization is consumed exactly once', () => {
  assert.match(state,/status='CLAIMED'/);
  assert.match(state,/Number\(used\?\.meta\?\.changes\)===1/);
  assert.match(state,/PROPOSAL_ALREADY_CONSUMED/);
+});
+
+test('receipts are authenticated, single-use and explicitly not independent proof', () => {
+ const receipt=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
+ assert.match(receipt,/status='AUTHORIZED_ONCE'/);
+ assert.match(receipt,/COMPANION_RECEIPT_REJECTED_OR_REPLAYED/);
+ assert.match(receipt,/independently_verified:false/);
+ assert.match(receipt,/a\.device\.halted/);
+ assert.match(receipt,/reported_completed/);
+ assert.match(receipt,/reported_failed/);
+ assert.match(receipt,/reported_cancelled/);
 });
