@@ -1030,7 +1030,7 @@ async function ownerSubmitProposal(request,env){
  const b=await request.json().catch(()=>null);
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
- if(typeof id!=="string"||id.length<1||id.length>128||!id.isascii&&/[^\\x21-\\x7e]/.test(id)
+ if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
     ||typeof action!=="string"||!["cursor.move","pointer.click","pointer.scroll","keyboard.press","keyboard.type","ui.snapshot","screen.capture"].includes(action)
     ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const encoded=JSON.stringify(payload);
