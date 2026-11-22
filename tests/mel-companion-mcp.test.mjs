@@ -276,3 +276,13 @@ test('proposal tool publishes distinct click and navigation-key schemas',async()
  assert.equal(key.properties.payload.properties.key.enum.includes('ENTER'),true);
  assert.equal(key.properties.payload.properties.key.enum.includes('HELLO'),false);
 });
+
+test('untrusted proposal error codes and details are never reflected to MCP',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:109,method:'tools/call',params:{name:'mel_companion_propose',arguments:{computer_id:'win-1',action:'windows.input.click',payload:{x:42,y:87}}}}],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-owner-token',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-proposal-untrusted-error-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,true);
+ assert.equal(results[0].result.content[0].text,'MEL_PROPOSAL_HTTP_409:UNKNOWN');
+ assert.equal(JSON.stringify(results).includes('SECRET_LEAK'),false);
+});
