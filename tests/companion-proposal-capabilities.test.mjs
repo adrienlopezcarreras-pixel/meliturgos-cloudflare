@@ -141,12 +141,12 @@ test('owner STOP and revoke invalidate pending and already claimed signed propos
 
 test('atomic claim and execution revalidation read persisted owner STOP state and fresh presence', () => {
  const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
- assert.ok(claim.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND last_seen_at>? AND last_seen_at<=?)"));
+ assert.ok(claim.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)"));
  const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
  assert.ok(state.includes("SELECT halted,metadata,last_seen_at FROM computer_devices"));
  assert.ok(state.includes('Number(current?.halted)===0'));
  assert.ok(state.includes('settings.remote_access_enabled===true'));
- assert.ok(state.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND last_seen_at>? AND last_seen_at<=?)"));
+ assert.ok(state.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)"));
 });
 
 test('pre-input authorization is consumed exactly once', () => {
@@ -328,10 +328,16 @@ test('revoking local remote consent retires all in-flight signed proposals befor
   const helperSource=source.slice(start,end);
   const helper=new Function(helperSource+';return revokeOpenCompanionProposals;')();
   const calls=[];
-  const env={DB:{prepare(sql){return {bind(...args){return {async run(){
-    calls.push({sql,args});
-    return {success:true,meta:{changes:3}};
-  }}}}}}};
+  const env={DB:{prepare(sql){
+    if(sql.startsWith("CREATE TABLE"))return {async run(){
+      calls.push({sql,args:[]});
+      return {success:true,meta:{changes:0}};
+    }};
+    return {bind(...args){return {async run(){
+      calls.push({sql,args});
+      return {success:true,meta:{changes:3}};
+    }}};
+  }}};
   assert.equal(await helper(env,'pc-consent-1'),true);
   assert.equal(calls.length,2);
   assert.match(calls[0].sql,/CREATE TABLE IF NOT EXISTS computer_signed_proposals/);
