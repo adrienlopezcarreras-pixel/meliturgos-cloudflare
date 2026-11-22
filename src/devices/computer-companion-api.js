@@ -1073,7 +1073,7 @@ async function deviceNextProposal(env,a){
  return json({...body,signature});
 }
 async function deviceProposalReceipt(request,env,a){
- if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted)
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
   return json({ok:false,code:"OWNER_HALT_OR_DISABLED"},409);
  const b=await request.json().catch(()=>null);
  if(!b||typeof b!=="object"||Array.isArray(b)
