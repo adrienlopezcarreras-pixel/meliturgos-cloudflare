@@ -1005,7 +1005,7 @@ async function proposalDeviceKey(env,computerId){
  if(!row||!(/^[0-9a-f]{64}$/.test(row.token_hash||"")))return null;
  const encoder=new TextEncoder();
  const master=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
- const digest=await crypto.subtle.sign("HMAC",master,encoder.encode("vi.companion.device-key.v1\\n"+computerId+"\\n"+row.token_hash));
+ const digest=await crypto.subtle.sign("HMAC",master,encoder.encode("vi.companion.device-key.v1\n"+computerId+"\n"+row.token_hash));
  return new Uint8Array(digest);
 }
 async function proposalSign(env,computerId,body){
