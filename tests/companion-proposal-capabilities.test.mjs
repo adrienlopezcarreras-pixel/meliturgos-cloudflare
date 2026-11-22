@@ -64,3 +64,14 @@ test('device HMAC key is stable per device and refuses STOP or absent secret', a
   assert.equal((await derive(null,env,{device:{id:'device-1',halted:true}})).status,409);
   assert.equal((await derive(null,{...env,COMPANION_PROPOSAL_HMAC_SECRET:undefined},{device:{id:'device-1',halted:false}})).status,503);
 });
+
+test('proposal polling and receipt endpoints cannot authorize unimplemented remote input', () => {
+  const auth = handler.indexOf('const a=await authDevice(request,env);if(!a.ok)return a.response;');
+  for (const route of ['proposalNext','proposalControlState','proposalReceipt']) {
+    assert.ok(handler.indexOf('url.pathname===COMPUTER_ROUTES.'+route) > auth);
+  }
+  assert.match(handler, /status:204/);
+  assert.match(handler, /permitted:false,code:"COMPANION_PROPOSAL_NOT_ISSUED"/);
+  assert.match(handler, /COMPANION_RECEIPT_VERIFICATION_NOT_DEPLOYED/);
+  assert.match(handler, /status:204,headers:\{"cache-control":"no-store"\}/);
+});
