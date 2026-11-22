@@ -87,7 +87,7 @@ test('key derivation matches WebCrypto HMAC reference with LF domain separation'
   const env={COMPANION_PROPOSAL_HMAC_SECRET:secret,DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash:tokenHash})})})}};
   const result=await derive(null,env,{device:{id:device,halted:false}});
   const key=await webcrypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
-  const signed=await webcrypto.subtle.sign('HMAC',key,new TextEncoder().encode('vi.companion.device-key.v1\\n'+device+'\\n'+tokenHash));
+  const signed=await webcrypto.subtle.sign('HMAC',key,new TextEncoder().encode('vi.companion.device-key.v1\n'+device+'\n'+tokenHash));
   assert.equal(result.value.key,Buffer.from(signed).toString('hex'));
 });
 
@@ -98,9 +98,9 @@ test('proposal submission requires owner authentication and explicit server opt-
  assert.match(auth,/COMPANION_DEVICE_NOT_READY/);
  assert.match(auth,/remote_access_enabled/);
  assert.match(auth,/PENDING/);
- assert.match(auth,/windows\\.input\\.click/);
- assert.match(auth,/windows\\.input\\.key/);
- assert.doesNotMatch(auth,/pointer\\.click/);
+ assert.match(auth,/windows\.input\.click/);
+ assert.match(auth,/windows\.input\.key/);
+ assert.doesNotMatch(auth,/pointer\.click/);
 });
 test('proposal claim is atomic and state requires claimed, unexpired and owner-enabled', () => {
  const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
