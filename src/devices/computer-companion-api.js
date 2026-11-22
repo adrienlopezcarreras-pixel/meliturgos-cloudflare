@@ -61,6 +61,7 @@ export const COMPUTER_ROUTES=Object.freeze({
  proposalNext:"/api/computer/v1/proposals/next",
  proposalControlState:"/api/computer/v1/proposals/control-state",
  proposalReceipt:"/api/computer/v1/proposals/receipt",
+ proposalSubmit:"/api/computer/v1/proposals/submit",
  revoke:"/api/computer/v1/revoke",
  status:"/api/computer/v1/status",
  controlState:"/api/computer/v1/control-state",
@@ -995,10 +996,87 @@ async function signedProposalDeviceKey(request,env,a){
  return json({ok:true,schema:"vi.companion.device-key.v1",computer_id:a.device.id,key:hex,key_scope:"single_device"});
 }
 
+
+const PROPOSAL_SCHEMA="vi.companion.signed-request.v1";
+function canonicalProposal(value){
+ return JSON.stringify(value,Object.keys(value).sort());
+}
+async function proposalDeviceKey(env,computerId){
+ const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
+ if(typeof secret!=="string"||secret.length<32)return null;
+ const row=await env.DB.prepare("SELECT token_hash FROM computer_devices WHERE id=? AND halted=0 LIMIT 1").bind(computerId).first();
+ if(!row||!(/^[0-9a-f]{64}$/.test(row.token_hash||"")))return null;
+ const encoder=new TextEncoder();
+ const master=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ const digest=await crypto.subtle.sign("HMAC",master,encoder.encode("vi.companion.device-key.v1\\n"+computerId+"\\n"+row.token_hash));
+ return new Uint8Array(digest);
+}
+async function proposalSign(env,computerId,body){
+ const bytes=await proposalDeviceKey(env,computerId);
+ if(!bytes)return null;
+ const key=await crypto.subtle.importKey("raw",bytes,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ // Python canonical_body sorts keys recursively; JSON serialization of nested
+ // payloads must follow that contract too.
+ const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==="object"
+  ?Object.fromEntries(Object.keys(value).sort().map(k=>[k,stable(value[k])])):value;
+ const raw=new TextEncoder().encode(JSON.stringify(stable(body)));
+ const sig=new Uint8Array(await crypto.subtle.sign("HMAC",key,raw));
+ return [...sig].map(x=>x.toString(16).padStart(2,"0")).join("");
+}
+async function proposalTables(env){
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS computer_signed_proposals (nonce TEXT PRIMARY KEY,device_id TEXT NOT NULL,action TEXT NOT NULL,payload_json TEXT NOT NULL,issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL)").run();
+}
+async function ownerSubmitProposal(request,env){
+ const auth=requireAuth(request,env);if(!auth.ok)return auth.response;
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
+ await tables(env);await proposalTables(env);
+ const b=await request.json().catch(()=>null);
+ if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
+ const id=b.computer_id,action=b.action,payload=b.payload;
+ if(typeof id!=="string"||id.length<1||id.length>128||!id.isascii&&/[^\\x21-\\x7e]/.test(id)
+    ||typeof action!=="string"||!["cursor.move","pointer.click","pointer.scroll","keyboard.press","keyboard.type","ui.snapshot","screen.capture"].includes(action)
+    ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
+ const encoded=JSON.stringify(payload);
+ if(encoded.length>8192)return json({ok:false,code:"PROPOSAL_TOO_LARGE"},413);
+ const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();
+ const device=normalizeDevice(row);
+ if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!device.online)
+  return json({ok:false,code:"COMPANION_DEVICE_NOT_READY"},409);
+ if(!await proposalDeviceKey(env,id))return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
+ const nonce=crypto.randomUUID().replace(/-/g,""),issued=Math.floor(Date.now()/1000);
+ await env.DB.prepare("INSERT INTO computer_signed_proposals(nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES(?,?,?,?,?,?,?)")
+  .bind(nonce,id,action,encoded,issued,issued+45,"PENDING").run();
+ return json({ok:true,request_id:nonce,status:"pending_native_confirmation"});
+}
+async function deviceNextProposal(env,a){
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
+  return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ await proposalTables(env);
+ const now=Math.floor(Date.now()/1000);
+ const row=await env.DB.prepare("SELECT * FROM computer_signed_proposals WHERE device_id=? AND status='PENDING' AND expires_at>? ORDER BY issued_at ASC LIMIT 1").bind(a.device.id,now).first();
+ if(!row)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>?").bind(row.nonce,a.device.id,now).run();
+ if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload:parse(row.payload_json,{})};
+ const signature=await proposalSign(env,a.device.id,body);
+ if(!signature)return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
+ return json({...body,signature});
+}
+async function deviceProposalState(env,a,url){
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
+  return json({ok:true,permitted:false,code:"OWNER_HALT_OR_DISABLED"});
+ const id=url.searchParams.get("request_id");
+ if(!/^[0-9a-f]{32}$/.test(id||""))return json({ok:true,permitted:false,code:"INVALID_REQUEST_ID"});
+ await proposalTables(env);
+ const row=await env.DB.prepare("SELECT status,expires_at FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
+ const permitted=row?.status==="CLAIMED"&&Number(row.expires_at)>Math.floor(Date.now()/1000);
+ return json({ok:true,permitted,code:permitted?"AUTHORIZED":"PROPOSAL_EXPIRED_OR_REVOKED"});
+}
 export async function maybeHandleComputerApi(request,env){
  const url=new URL(request.url);if(!url.pathname.startsWith(COMPUTER_API_BASE+"/"))return null;
  if(url.pathname===COMPUTER_ROUTES.pairCode&&request.method==="POST")return createPairCode(request,env);
  if(url.pathname===COMPUTER_ROUTES.pair&&request.method==="POST")return pair(request,env);
+ if(url.pathname===COMPUTER_ROUTES.proposalSubmit&&request.method==="POST")return ownerSubmitProposal(request,env);
  if(url.pathname===COMPUTER_ROUTES.revoke&&request.method==="POST")return ownerRevoke(request,env);
  if(url.pathname===COMPUTER_ROUTES.status&&request.method==="GET")return ownerStatus(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.commands&&request.method==="POST")return ownerCommand(request,env);
@@ -1018,12 +1096,10 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.companions&&request.method==="GET")return computerCompanions(env);
  if(url.pathname===COMPUTER_ROUTES.proposalKey&&request.method==="GET")return signedProposalDeviceKey(request,env,a);
  if(url.pathname===COMPUTER_ROUTES.proposalNext&&request.method==="GET"){
-  // No signed proposal producer is enabled yet. A 204 cannot authorize input.
-  return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+  return deviceNextProposal(env,a);
  }
  if(url.pathname===COMPUTER_ROUTES.proposalControlState&&request.method==="GET"){
-  // An unknown or unissued proposal is never permitted to execute.
-  return json({ok:true,permitted:false,code:"COMPANION_PROPOSAL_NOT_ISSUED"});
+  return deviceProposalState(env,a,url);
  }
  if(url.pathname===COMPUTER_ROUTES.proposalReceipt&&request.method==="POST"){
   // Do not acknowledge unverified execution claims as independent evidence.
