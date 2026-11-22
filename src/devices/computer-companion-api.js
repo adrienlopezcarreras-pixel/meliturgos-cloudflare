@@ -262,6 +262,13 @@ async function ownerHalt(request,env,halted){
  if(!updated||updated.success===false)return json({ok:false,code:"COMPUTER_HALT_WRITE_UNCONFIRMED"},503);
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=?").bind(id).first();
  if(!row)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
+ if(halted){
+  // A later RESUME must never revive an earlier signed proposal.
+  await proposalTables(env);
+  const cancelled=await env.DB.prepare("UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED')").bind(id).run();
+  if(!cancelled||cancelled.success===false)
+   return json({ok:false,code:"COMPANION_PROPOSAL_STOP_REVOCATION_FAILED"},503);
+ }
  let cancelledPending=0;
  if(halted){
   // STOP is not a pause: queued work must not resume without new approval.
@@ -497,7 +504,7 @@ async function ownerPower(request,env){
  return json({ok:true,command_id:cid,status:"PENDING",action,owner_approved:true},202);
 }
 
-async function ownerRevoke(request,env){const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);const b=await request.json().catch(()=>({}));const id=safe(b.computer_id);if(!id)return json({ok:false,code:"COMPUTER_ID_REQUIRED"},400);const row=await env.DB.prepare("SELECT id FROM computer_devices WHERE id=?").bind(id).first();if(!row)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);await env.DB.prepare("DELETE FROM computer_commands WHERE device_id=?").bind(id).run();await env.DB.prepare("DELETE FROM computer_devices WHERE id=?").bind(id).run();return json({ok:true,computer_id:id,revoked:true})}
+async function ownerRevoke(request,env){const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);const b=await request.json().catch(()=>({}));const id=safe(b.computer_id);if(!id)return json({ok:false,code:"COMPUTER_ID_REQUIRED"},400);const row=await env.DB.prepare("SELECT id FROM computer_devices WHERE id=?").bind(id).first();if(!row)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);await proposalTables(env);await env.DB.prepare("DELETE FROM computer_signed_proposals WHERE device_id=?").bind(id).run();await env.DB.prepare("DELETE FROM computer_commands WHERE device_id=?").bind(id).run();await env.DB.prepare("DELETE FROM computer_devices WHERE id=?").bind(id).run();return json({ok:true,computer_id:id,revoked:true})}
 
 async function asset(request,env,name,{allowDevice=false}={}){const owner=requireAuth(request,env);if(!owner.ok){if(!allowDevice)return owner.response;const device=await authDevice(request,env);if(!device.ok)return device.response}if(!env?.ASSETS?.fetch)return json({ok:false,code:"ASSETS_BINDING_UNAVAILABLE"},503);const u=new URL("/"+name,request.url);const r=await env.ASSETS.fetch(new Request(u.toString(),{method:"GET"}));if(!r.ok)return json({ok:false,code:"ASSET_NOT_FOUND"},404);const h=new Headers(r.headers);h.set("content-type","text/plain; charset=utf-8");h.set("content-disposition",`attachment; filename="${name}"`);h.set("cache-control","no-store");return new Response(r.body,{status:200,headers:h})}
 
