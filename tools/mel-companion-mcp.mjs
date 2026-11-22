@@ -45,7 +45,7 @@ async function propose(args){
   try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>16384){await reader.cancel();throw new Error('MEL_PROPOSAL_TOO_LARGE');}chunks.push(Buffer.from(value));}}finally{reader.releaseLock();}
   const raw=Buffer.concat(chunks,total).toString('utf8');
   let data;try{data=JSON.parse(raw);}catch{throw new Error('MEL_PROPOSAL_INVALID_JSON');}
-  if(!res.ok)throw new Error('MEL_PROPOSAL_HTTP_'+res.status+':'+String(data?.code||'UNKNOWN'));
+  if(!res.ok){const code=typeof data?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(data.code)?data.code:'UNKNOWN';throw new Error('MEL_PROPOSAL_HTTP_'+res.status+':'+code);}
   if(data?.ok!==true||!(/^[0-9a-f]{32}$/).test(data.request_id)||data.status!=='pending_native_confirmation')throw new Error('MEL_PROPOSAL_INVALID_RESPONSE');
   return {request_id:data.request_id,status:'pending_native_confirmation',executed:false,verified:false};
  }finally{clearTimeout(timeout);}
