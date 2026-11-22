@@ -444,13 +444,11 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?')
       .bind(Date.now(),JSON.stringify({remote_access_enabled:true}),'pc-signed-route-test').run();
 
-    // The capability route intentionally remains fail-closed until a separate
-    // deployment-readiness gate is implemented; route availability is not enablement.
     let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/capabilities',{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
     const capabilities=await response.json();
-    assert.equal(capabilities.proposals_enabled,false);
-    assert.equal(capabilities.code,'COMPANION_SIGNED_PROPOSAL_PROTOCOL_NOT_DEPLOYED');
+    assert.equal(capabilities.proposals_enabled,true);
+    assert.equal(capabilities.code,'COMPANION_SIGNED_PROPOSAL_PROTOCOL_READY');
 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/key',{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
