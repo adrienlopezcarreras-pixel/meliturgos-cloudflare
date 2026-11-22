@@ -48,7 +48,7 @@ test('device key provisioning is authenticated and fails closed', () => {
 });
 
 test('device HMAC key is stable per device and refuses STOP or missing key material', async () => {
-  const start = source.indexOf('async function signedProposalDeviceKey(');
+  const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   assert.ok(start >= 0 && end > start);
   const functionSource = source.slice(start, end);
@@ -83,7 +83,7 @@ test('proposal polling and receipt endpoints cannot authorize unimplemented remo
 });
 
 test('key derivation matches WebCrypto HMAC reference with LF domain separation', async () => {
-  const start = source.indexOf('async function signedProposalDeviceKey(');
+  const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   const json = (value, status=200) => ({status, value});
   const derive = new Function('crypto','json',source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json);
@@ -122,8 +122,8 @@ test('proposal claim is atomic and state requires claimed, unexpired and owner-e
 
 test('proposal signing and provisioning derive the same key', async () => {
  const json=(value,status=200)=>({value,status});
- const derive=new Function('crypto','json',source.slice(source.indexOf('async function signedProposalDeviceKey('),source.indexOf('const PROPOSAL_SCHEMA='))+';return signedProposalDeviceKey;')(webcrypto,json);
- const getKey=new Function('crypto',source.slice(source.indexOf('async function proposalDeviceKey('),source.indexOf('async function proposalSign('))+';return proposalDeviceKey;')(webcrypto);
+ const derive=new Function('crypto','json',source.slice(source.indexOf('async function proposalHmacMasterBytes('),source.indexOf('async function proposalSign('))+';return signedProposalDeviceKey;')(webcrypto,json);
+ const getKey=new Function('crypto',source.slice(source.indexOf('async function proposalHmacMasterBytes('),source.indexOf('async function proposalSign('))+';return proposalDeviceKey;')(webcrypto);
  const token_hash='c'.repeat(64), id='pc-123';
  const env={COMPANION_PROPOSAL_HMAC_SECRET:'this-is-a-long-and-secret-test-only-value',DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash})})})}};
  const provisioned=await derive(null,env,{device:{id,halted:false}});
