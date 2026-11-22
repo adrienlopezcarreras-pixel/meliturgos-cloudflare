@@ -10,7 +10,7 @@ const validUrl=(()=>{
  catch { return false; }
 })();
 const toolName='mel_companion_status';
-const proposalTool={name:'mel_companion_propose',description:'Request one mouse click or navigation key on a paired Windows computer. The user must approve locally; this tool does NOT prove execution.',inputSchema:{type:'object',required:['computer_id','action','payload'],properties:{computer_id:{type:'string',minLength:1,maxLength:128},action:{type:'string',enum:['windows.input.click','windows.input.key']},payload:{type:'object'}},additionalProperties:false}};
+const proposalTool={name:'mel_companion_propose',description:'Request one mouse click or navigation key on a paired Windows computer. The user must approve locally; this tool does NOT prove execution.',inputSchema:{type:'object',required:['computer_id','action','payload'],properties:{computer_id:{type:'string',minLength:1,maxLength:128},action:{type:'string',enum:['windows.input.click','windows.input.key']},payload:{type:'object',additionalProperties:true}},additionalProperties:false}};
 const tool={
  name:toolName,
  description:'Read MEL Companion pairing, online, remote-access and recent command status. This does not operate the computer.',
@@ -39,8 +39,11 @@ async function propose(args){
  try{
   const res=await fetch(new URL('/api/computer/v1/proposals',serverUrl),{method:'POST',headers:{authorization:'Bearer '+ownerToken,accept:'application/json','content-type':'application/json'},body:JSON.stringify(body),redirect:'error',signal:controller.signal});
   if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw new Error('MEL_PROPOSAL_NOT_JSON');
-  const raw=await res.text();
-  if(raw.length>16384)throw new Error('MEL_PROPOSAL_TOO_LARGE');
+  if(Number(res.headers.get('content-length')||0)>16384)throw new Error('MEL_PROPOSAL_TOO_LARGE');
+  const reader=res.body?.getReader();if(!reader)throw new Error('MEL_PROPOSAL_INVALID_RESPONSE');
+  const chunks=[];let total=0;
+  try{while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>16384){await reader.cancel();throw new Error('MEL_PROPOSAL_TOO_LARGE');}chunks.push(Buffer.from(value));}}finally{reader.releaseLock();}
+  const raw=Buffer.concat(chunks,total).toString('utf8');
   let data;try{data=JSON.parse(raw);}catch{throw new Error('MEL_PROPOSAL_INVALID_JSON');}
   if(!res.ok)throw new Error('MEL_PROPOSAL_HTTP_'+res.status+':'+String(data?.code||'UNKNOWN'));
   if(data?.ok!==true||!(/^[0-9a-f]{32}$/).test(data.request_id)||data.status!=='pending_native_confirmation')throw new Error('MEL_PROPOSAL_INVALID_RESPONSE');
@@ -107,7 +110,7 @@ for await(const line of rl){
  else if(msg.method==='tools/call'){
   if(msg.params?.name!==toolName&&msg.params?.name!==proposalTool.name){error(msg.id,-32602,'Unknown tool');continue;}
   const args=msg.params?.arguments===undefined?{}:msg.params.arguments;
-  if(msg.params.name===proposalTool.name){try{const data=await propose(args);response(msg.id,{content:[{type:'text',text:JSON.stringify(data)}]});}catch(e){response(msg.id,{isError:true,content:[{type:'text',text:String(e.message||'PROPOSAL_FAILED')}]});}continue;}
+  if(msg.params.name===proposalTool.name){try{const data=await propose(args);response(msg.id,{content:[{type:'text',text:JSON.stringify(data)}]});}catch(e){response(msg.id,{isError:true,content:[{type:'text',text:(e instanceof TypeError || e?.name==='AbortError')?'MEL_PROPOSAL_UNAVAILABLE':String(e.message||'PROPOSAL_FAILED')}]});}continue;}
   if(args===null||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>k!=='computer_id')||(args.computer_id!==undefined&&(typeof args.computer_id!=='string'||(args.computer_id.length>200||/[\x00-\x1f\x7f]/.test(args.computer_id))))){
    error(msg.id,-32602,'Invalid arguments');continue;
   }
