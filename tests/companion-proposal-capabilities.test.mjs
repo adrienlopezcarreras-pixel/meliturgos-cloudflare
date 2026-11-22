@@ -75,3 +75,18 @@ test('proposal polling and receipt endpoints cannot authorize unimplemented remo
   assert.match(handler, /COMPANION_RECEIPT_VERIFICATION_NOT_DEPLOYED/);
   assert.match(handler, /status:204,headers:\{"cache-control":"no-store"\}/);
 });
+
+test('key derivation matches WebCrypto HMAC reference with LF domain separation', async () => {
+  const start = source.indexOf('async function signedProposalDeviceKey(');
+  const end = source.indexOf('export async function maybeHandleComputerApi(', start);
+  const json = (value, status=200) => ({status, value});
+  const derive = new Function('crypto','json',source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json);
+  const secret='this-is-a-long-random-looking-test-secret-123456789';
+  const tokenHash='b'.repeat(64);
+  const device='windows-session-1';
+  const env={COMPANION_PROPOSAL_HMAC_SECRET:secret,DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash:tokenHash})})})}};
+  const result=await derive(null,env,{device:{id:device,halted:false}});
+  const key=await webcrypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const signed=await webcrypto.subtle.sign('HMAC',key,new TextEncoder().encode('vi.companion.device-key.v1\\n'+device+'\\n'+tokenHash));
+  assert.equal(result.value.key,Buffer.from(signed).toString('hex'));
+});
