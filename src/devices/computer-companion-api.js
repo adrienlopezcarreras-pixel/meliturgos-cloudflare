@@ -986,7 +986,7 @@ async function signedProposalDeviceKey(request,env,a){
   return json({ok:false,code:"COMPANION_DEVICE_KEY_UNAVAILABLE"},503);
  const encoder=new TextEncoder();
  const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
- const data=encoder.encode("vi.companion.device-key.v1\\n"+a.device.id+"\\n"+row.token_hash);
+ const data=encoder.encode("vi.companion.device-key.v1\n"+a.device.id+"\n"+row.token_hash);
  const digest=new Uint8Array(await crypto.subtle.sign("HMAC",key,data));
  const hex=[...digest].map(x=>x.toString(16).padStart(2,"0")).join("");
  return json({ok:true,schema:"vi.companion.device-key.v1",computer_id:a.device.id,key:hex,key_scope:"single_device"});
