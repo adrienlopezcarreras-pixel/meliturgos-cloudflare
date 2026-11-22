@@ -872,6 +872,7 @@ jobs:
           npx wrangler deploy \
             --keep-vars \
             --secrets-file media-vault-release-secrets.json \
+            --var "COMPANION_SIGNED_PROPOSALS_ENABLED:true" \
             --define "MEL_DEPLOYED_GIT_SHA:'${EXPECTED_SHA}'" \
             --define "MEL_DEPLOYED_GIT_BRANCH:'${RELEASE_BRANCH}'" \
             --define "MEL_CRITICAL_CODE_BUNDLE_BYTES:${MEL_CRITICAL_CODE_BUNDLE_BYTES}" \
