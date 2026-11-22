@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local owner-launched MCP stdio adapter for MEL Companion.
-// Intentionally read-only: no command dispatch, pairing, flash, exec or deploy.
+// Owner-authenticated proposals only. Native Windows approval and one-use server authorization remain mandatory.
 import readline from 'node:readline';
 
 const serverUrl=process.env.MEL_MCP_SERVER_URL;
@@ -10,6 +10,7 @@ const validUrl=(()=>{
  catch { return false; }
 })();
 const toolName='mel_companion_status';
+const proposalTool={name:'mel_companion_propose',description:'Request one mouse click or navigation key on a paired Windows computer. The user must approve locally; this tool does NOT prove execution.',inputSchema:{type:'object',required:['computer_id','action','payload'],properties:{computer_id:{type:'string',minLength:1,maxLength:128},action:{type:'string',enum:['windows.input.click','windows.input.key']},payload:{type:'object'}},additionalProperties:false}};
 const tool={
  name:toolName,
  description:'Read MEL Companion pairing, online, remote-access and recent command status. This does not operate the computer.',
@@ -17,6 +18,35 @@ const tool={
 };
 function response(id,result){ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+'\n'); }
 function error(id,code,message){process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,error:{code,message}})+'\n');}
+function validateProposal(args){
+ if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).sort().join(',')!=='action,computer_id,payload')throw new Error('INVALID_PROPOSAL');
+ const {computer_id:id,action,payload}=args;
+ if(typeof id!=='string'||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id))throw new Error('INVALID_COMPUTER_ID');
+ if(!payload||typeof payload!=='object'||Array.isArray(payload))throw new Error('INVALID_PAYLOAD');
+ if(action==='windows.input.click'){
+  if(Object.keys(payload).sort().join(',')!=='x,y'||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||payload.x<0||payload.y<0||payload.x>16384||payload.y>16384)throw new Error('INVALID_CLICK');
+ }else if(action==='windows.input.key'){
+  if(Object.keys(payload).join(',')!=='key'||typeof payload.key!=='string'||!['ENTER','TAB','ESC','SPACE','BACKSPACE','DELETE','LEFT','RIGHT','UP','DOWN','HOME','END','PAGEUP','PAGEDOWN'].includes(payload.key))throw new Error('INVALID_KEY');
+ }else throw new Error('INVALID_ACTION');
+ return {computer_id:id,action,payload};
+}
+async function propose(args){
+ const body=validateProposal(args);
+ if(!validUrl)throw new Error('MEL_MCP_SERVER_URL_MUST_BE_HTTPS_ORIGIN');
+ if(!ownerToken||ownerToken.length>4096||/[\r\n]/.test(ownerToken))throw new Error('MEL_MCP_OWNER_TOKEN_INVALID');
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),12000);
+ try{
+  const res=await fetch(new URL('/api/computer/v1/proposals',serverUrl),{method:'POST',headers:{authorization:'Bearer '+ownerToken,accept:'application/json','content-type':'application/json'},body:JSON.stringify(body),redirect:'error',signal:controller.signal});
+  if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw new Error('MEL_PROPOSAL_NOT_JSON');
+  const raw=await res.text();
+  if(raw.length>16384)throw new Error('MEL_PROPOSAL_TOO_LARGE');
+  let data;try{data=JSON.parse(raw);}catch{throw new Error('MEL_PROPOSAL_INVALID_JSON');}
+  if(!res.ok)throw new Error('MEL_PROPOSAL_HTTP_'+res.status+':'+String(data?.code||'UNKNOWN'));
+  if(data?.ok!==true||!(/^[0-9a-f]{32}$/).test(data.request_id)||data.status!=='pending_native_confirmation')throw new Error('MEL_PROPOSAL_INVALID_RESPONSE');
+  return {request_id:data.request_id,status:'pending_native_confirmation',executed:false,verified:false};
+ }finally{clearTimeout(timeout);}
+}
 async function getStatus(args){
  if(!validUrl)throw new Error('MEL_MCP_SERVER_URL_MUST_BE_HTTPS_ORIGIN');
  if(!ownerToken)throw new Error('MEL_MCP_OWNER_TOKEN_NOT_SET');
@@ -71,12 +101,13 @@ for await(const line of rl){
  }
  if(msg.id!==null && typeof msg.id!=='string' && (typeof msg.id!=='number'||!Number.isFinite(msg.id))){error(null,-32600,'Invalid request id');continue;}
  if(msg.method==='initialize'){
-  response(msg.id,{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'mel-companion-readonly',version:'0.1.0'}});
+  response(msg.id,{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'mel-companion-consented',version:'0.2.0'}});
  }else if(msg.method==='ping'){response(msg.id,{});}
- else if(msg.method==='tools/list'){response(msg.id,{tools:[tool]});}
+ else if(msg.method==='tools/list'){response(msg.id,{tools:[tool,proposalTool]});}
  else if(msg.method==='tools/call'){
-  if(msg.params?.name!==toolName){error(msg.id,-32602,'Unknown tool');continue;}
+  if(msg.params?.name!==toolName&&msg.params?.name!==proposalTool.name){error(msg.id,-32602,'Unknown tool');continue;}
   const args=msg.params?.arguments===undefined?{}:msg.params.arguments;
+  if(msg.params.name===proposalTool.name){try{const data=await propose(args);response(msg.id,{content:[{type:'text',text:JSON.stringify(data)}]});}catch(e){response(msg.id,{isError:true,content:[{type:'text',text:String(e.message||'PROPOSAL_FAILED')}]});}continue;}
   if(args===null||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>k!=='computer_id')||(args.computer_id!==undefined&&(typeof args.computer_id!=='string'||(args.computer_id.length>200||/[\x00-\x1f\x7f]/.test(args.computer_id))))){
    error(msg.id,-32602,'Invalid arguments');continue;
   }
