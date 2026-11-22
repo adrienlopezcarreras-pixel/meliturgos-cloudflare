@@ -132,3 +132,12 @@ test('owner STOP and revoke invalidate pending and already claimed signed propos
  const revoke=source.slice(source.indexOf('async function ownerRevoke('),source.indexOf('async function asset('));
  assert.match(revoke,/DELETE FROM computer_signed_proposals WHERE device_id=\?/);
 });
+
+test('atomic claim and execution revalidation read persisted owner STOP state', () => {
+ const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
+ assert.match(claim,/EXISTS \(SELECT 1 FROM computer_devices WHERE id=\? AND halted=0\)/);
+ const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
+ assert.match(state,/SELECT halted,metadata FROM computer_devices/);
+ assert.match(state,/Number\(current\?\.halted\)===0/);
+ assert.match(state,/settings\.remote_access_enabled===true/);
+});
