@@ -13,12 +13,18 @@ test('proposal capability route is handled only after device authentication', ()
   assert.ok(auth >= 0 && capabilities > auth, 'device bearer must be verified first');
 });
 
-test('capability preflight never advertises remote execution before implementation', () => {
+test('capability preflight requires explicit flag, signing secret, active device and local consent', () => {
   const start = handler.indexOf('url.pathname===COMPUTER_ROUTES.proposalCapabilities');
   assert.ok(start >= 0);
   const body = handler.slice(start, handler.indexOf('if(url.pathname===COMPUTER_ROUTES.controlState', start));
-  assert.match(body, /proposals_enabled:false/);
+  assert.match(body, /COMPANION_SIGNED_PROPOSALS_ENABLED==="true"/);
+  assert.match(body, /COMPANION_PROPOSAL_HMAC_SECRET/);
+  assert.match(body, /secret.length>=32/);
+  assert.match(body, /!a.device.halted/);
+  assert.match(body, /remote_access_enabled===true/);
+  assert.match(body, /proposals_enabled:enabled/);
   assert.match(body, /COMPANION_SIGNED_PROPOSAL_PROTOCOL_NOT_DEPLOYED/);
+  assert.match(body, /COMPANION_SIGNED_PROPOSAL_PROTOCOL_READY/);
   for (const route of ['/key', '/next', '/control-state', '/receipt']) {
     assert.ok(body.includes('/api/computer/v1/proposals' + route));
   }
