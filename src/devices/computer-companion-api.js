@@ -998,9 +998,6 @@ async function signedProposalDeviceKey(request,env,a){
 
 
 const PROPOSAL_SCHEMA="vi.companion.signed-request.v1";
-function canonicalProposal(value){
- return JSON.stringify(value,Object.keys(value).sort());
-}
 async function proposalDeviceKey(env,computerId){
  const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
  if(typeof secret!=="string"||secret.length<32)return null;
@@ -1037,7 +1034,7 @@ async function ownerSubmitProposal(request,env){
     ||typeof action!=="string"||!["cursor.move","pointer.click","pointer.scroll","keyboard.press","keyboard.type","ui.snapshot","screen.capture"].includes(action)
     ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const encoded=JSON.stringify(payload);
- if(encoded.length>8192)return json({ok:false,code:"PROPOSAL_TOO_LARGE"},413);
+ if(encoded.length>8192||/[^\x20-\x7e]/.test(encoded))return json({ok:false,code:"PROPOSAL_TOO_LARGE_OR_NONASCII"},413);
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();
  const device=normalizeDevice(row);
  if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!device.online)
