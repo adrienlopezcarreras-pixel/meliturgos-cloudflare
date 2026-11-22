@@ -58,6 +58,9 @@ export const COMPUTER_ROUTES=Object.freeze({
  pair:"/api/computer/v1/pair",
  proposalCapabilities:"/api/computer/v1/proposals/capabilities",
  proposalKey:"/api/computer/v1/proposals/key",
+ proposalNext:"/api/computer/v1/proposals/next",
+ proposalControlState:"/api/computer/v1/proposals/control-state",
+ proposalReceipt:"/api/computer/v1/proposals/receipt",
  revoke:"/api/computer/v1/revoke",
  status:"/api/computer/v1/status",
  controlState:"/api/computer/v1/control-state",
@@ -1014,6 +1017,18 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_API_BASE+"/heartbeat"&&request.method==="POST")return heartbeat(request,env,a);
  if(url.pathname===COMPUTER_ROUTES.companions&&request.method==="GET")return computerCompanions(env);
  if(url.pathname===COMPUTER_ROUTES.proposalKey&&request.method==="GET")return signedProposalDeviceKey(request,env,a);
+ if(url.pathname===COMPUTER_ROUTES.proposalNext&&request.method==="GET"){
+  // No signed proposal producer is enabled yet. A 204 cannot authorize input.
+  return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ }
+ if(url.pathname===COMPUTER_ROUTES.proposalControlState&&request.method==="GET"){
+  // An unknown or unissued proposal is never permitted to execute.
+  return json({ok:true,permitted:false,code:"COMPANION_PROPOSAL_NOT_ISSUED"});
+ }
+ if(url.pathname===COMPUTER_ROUTES.proposalReceipt&&request.method==="POST"){
+  // Do not acknowledge unverified execution claims as independent evidence.
+  return json({ok:false,code:"COMPANION_RECEIPT_VERIFICATION_NOT_DEPLOYED"},503);
+ }
  if(url.pathname===COMPUTER_ROUTES.proposalCapabilities&&request.method==="GET"){
   // Device bearer has already been verified. Never advertise control until
   // proposal signing, replay defense, receipts and STOP are all implemented.
