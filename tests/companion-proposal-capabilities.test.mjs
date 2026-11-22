@@ -152,11 +152,13 @@ test('pre-input authorization is consumed exactly once', () => {
 
 test('native signed receipt v1 is verified before one-time acknowledgement', () => {
  const receipt=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
- assert.match(receipt,/vi\\.companion\\.receipt\\.v1/);
- assert.match(receipt,/crypto\\.subtle\\.verify/);
- assert.match(receipt,/COMPANION_RECEIPT_BAD_SIGNATURE/);
- assert.match(receipt,/status IN \\('CLAIMED','AUTHORIZED_ONCE'\\)/);
- assert.match(receipt,/COMPANION_RECEIPT_REJECTED_OR_REPLAYED/);
- assert.match(receipt,/status:"acknowledged",request_id:b\\.request_id,executed:b\\.executed/);
- assert.match(receipt,/},202\\)/);
+ for (const expected of [
+  'vi.companion.receipt.v1',
+  'crypto.subtle.verify',
+  'COMPANION_RECEIPT_BAD_SIGNATURE',
+  "status IN ('CLAIMED','AUTHORIZED_ONCE')",
+  'COMPANION_RECEIPT_REJECTED_OR_REPLAYED',
+  'status:"acknowledged",request_id:b.request_id,executed:b.executed',
+  '},202)'
+ ]) assert.ok(receipt.includes(expected), 'receipt contract missing: '+expected);
 });
