@@ -334,7 +334,7 @@ function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$
   try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
 }
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
-  $requestId=[string]$Proposal.nonce; $status="blocked"
+  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false
   try {
     if(-not (Test-SignedProposal $Proposal $Key)){throw "SIGNED_PROPOSAL_SIGNATURE_OR_EXPIRY_INVALID"}
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
@@ -358,6 +358,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
     $auth=Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
     if($auth.ok -ne $true -or $auth.permitted -ne $true -or $auth.code -ne "AUTHORIZED"){throw "SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE"}
+    $authorized=$true
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
     if($action -eq "windows.input.click"){
@@ -368,7 +369,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       [System.Windows.Forms.SendKeys]::SendWait($send)
     }
     $status="completed"
-  }catch{if($status -ne "owner_declined"){$status="failed"}}
+  }catch{if($status -ne "owner_declined"){$status=if($authorized){"failed"}else{"blocked"}}}
   finally{[void](Send-SignedProposalReceipt $requestId $status $Key)}
 }
 function Poll-SignedProposalOnce {
