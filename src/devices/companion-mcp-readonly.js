@@ -15,7 +15,7 @@ const TOOL = {
 };
 const response = (data, status = 200) => Response.json(data, {
   status,
-  headers: { "Cache-Control": "no-store", "Content-Type": "application/json" }
+  headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "MCP-Protocol-Version": VERSION }
 });
 const error = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 const result = (id, value) => ({ jsonrpc: "2.0", id, result: value });
@@ -28,9 +28,9 @@ export async function handleCompanionMcp(request, deps) {
   // Authentication is mandatory even for initialization and tool discovery.
   if (!deps?.authorizedOwner || typeof deps.readStatus !== "function")
     return response({ error: "UNAUTHORIZED" }, 401);
-  if (request.method !== "POST")
+  // Reject cross-origin browser requests unless the trusted gateway explicitly\n  // sets the expected origin. This is defense-in-depth, not authentication.\n  const origin = request.headers.get("origin");\n  if (origin && (!deps.expectedOrigin || origin !== deps.expectedOrigin))\n    return response({ error: "ORIGIN_NOT_ALLOWED" }, 403);\n  if (request.method !== "POST")
     return response({ error: "METHOD_NOT_ALLOWED" }, 405);
-  if (!String(request.headers.get("content-type") || "").toLowerCase().startsWith("application/json"))
+  const contentType = String(request.headers.get("content-type") || "").toLowerCase();\n  if (!/^application\\/json(?:\\s*;|\\s*$)/.test(contentType))
     return response({ error: "UNSUPPORTED_MEDIA_TYPE" }, 415);
   let body;
   try { body = await request.json(); } catch {
@@ -40,7 +40,7 @@ export async function handleCompanionMcp(request, deps) {
     return response(error(body?.id ?? null, -32600, "Invalid Request"), 400);
   // JSON-RPC notifications do not receive JSON-RPC responses.
   if (!Object.hasOwn(body, "id")) return new Response(null, { status: 202 });
-  const id = body.id;
+  const id = body.id;\n  if (!(typeof id === "string" || (typeof id === "number" && Number.isFinite(id)) || id === null))\n    return response(error(null, -32600, "Invalid request id"), 400);
   switch (body.method) {
     case "initialize":
       return response(result(id, {
