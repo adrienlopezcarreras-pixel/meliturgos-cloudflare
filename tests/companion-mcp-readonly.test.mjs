@@ -89,3 +89,33 @@ test('MCP rejects non-JSON, malformed requests and unsupported methods', async (
   }), deps);
   assert.equal(notification.status, 202);
 });
+
+test('MCP rejects untrusted browser origins', async () => {
+  const rejected = await handleCompanionMcp(call('tools/list', 1, undefined, {
+    headers: { origin: 'https://untrusted.example' }
+  }), { ...deps, expectedOrigin: 'https://chatgpt.com' });
+  assert.equal(rejected.status, 403);
+  const accepted = await handleCompanionMcp(call('tools/list', 1, undefined, {
+    headers: { origin: 'https://chatgpt.com' }
+  }), { ...deps, expectedOrigin: 'https://chatgpt.com' });
+  assert.equal(accepted.status, 200);
+});
+
+test('MCP rejects invalid request IDs', async () => {
+  const response = await handleCompanionMcp(new Request(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: { nested: 'bad' }, method: 'ping' })
+  }), deps);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error.code, -32600);
+});
+
+test('MCP refuses misleading JSON content types', async () => {
+  const response = await handleCompanionMcp(new Request(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json-malicious' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
+  }), deps);
+  assert.equal(response.status, 415);
+});
