@@ -1108,7 +1108,6 @@ async function submitSignedProposalBody(env,b){
  const device=normalizeDevice(row);
  if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(device))
   return json({ok:false,code:"COMPANION_DEVICE_NOT_READY"},409);
- const sessionId=Number(device.metadata?.windows_session_id);
  if(!hasInteractiveWindowsSession(device))
   return json({ok:false,code:"COMPANION_INTERACTIVE_SESSION_UNVERIFIED"},409);
  if(!await proposalDeviceKey(env,id))return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
@@ -1193,7 +1192,7 @@ async function deviceProposalState(env,a,url){
   row?.status==="CLAIMED"&&Number(row.expires_at)>now;
  if(!eligible)return json({ok:true,permitted:false,code:"PROPOSAL_EXPIRED_OR_REVOKED"});
  // One successful pre-input authorization per proposal. Replays fail closed.
- const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
+ const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?)")
   .bind(id,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
  const permitted=Number(used?.meta?.changes)===1;
  return json({ok:true,permitted,code:permitted?"AUTHORIZED":"PROPOSAL_ALREADY_CONSUMED"});
@@ -1238,6 +1237,7 @@ export async function maybeHandleComputerApi(request,env){
   const enabled=env.COMPANION_SIGNED_PROPOSALS_ENABLED==="true"&&
    !!deviceKeyReady&&!a.device.halted&&
    a.device.metadata?.remote_access_enabled===true&&
+   hasInteractiveWindowsSession(a.device)&&
    hasFreshComputerDeviceHeartbeat(a.device);
   return json({ok:true,schema:"vi.companion.proposal-capabilities.v1",
    computer_id:a.device.id,proposals_enabled:enabled,
