@@ -16,6 +16,7 @@ on:
       - 'tests/companion-auth-consent-scopes.test.mjs'
       - 'tests/companion-auth-github-owner.test.mjs'
       - 'tests/companion-auth-github-json.test.mjs'
+      - 'tests/companion-auth-github-client-id.test.mjs'
       - 'tests/companion-auth-github-pkce.test.mjs'
       - 'tests/companion-auth-github-exchange.test.mjs'
       - 'tests/companion-auth-github-authorize.test.mjs'
