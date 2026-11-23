@@ -44,7 +44,8 @@ on:
       - 'docs/LORA-FREE-GPU-RUNBOOK.md'
       - '.github/workflows/professor-qwen-kaggle-gpu.yml'
       - '.github/workflows/professor-qwen-kaggle-corpus-preflight.yml'
-      - '.github/workflows/lora-runtime-pipeline-ci.yml'  pull_request:
+      - '.github/workflows/lora-runtime-pipeline-ci.yml'
+  pull_request:
     branches:
       - main
       - 'candidate/mel-clean-autonomy'
