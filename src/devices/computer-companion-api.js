@@ -1104,6 +1104,9 @@ async function submitSignedProposalBody(env,b){
  const device=normalizeDevice(row);
  if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(device))
   return json({ok:false,code:"COMPANION_DEVICE_NOT_READY"},409);
+ const sessionId=Number(device.metadata?.windows_session_id);
+ if(!Number.isSafeInteger(sessionId)||sessionId<=0||device.metadata?.windows_interactive!==true)
+  return json({ok:false,code:"COMPANION_INTERACTIVE_SESSION_UNVERIFIED"},409);
  if(!await proposalDeviceKey(env,id))return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
  const nonce=crypto.randomUUID().replace(/-/g,""),issued=Math.floor(Date.now()/1000);
  await env.DB.prepare("INSERT INTO computer_signed_proposals(nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES(?,?,?,?,?,?,?)")
