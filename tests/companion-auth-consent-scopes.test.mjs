@@ -20,3 +20,15 @@ test('missing status, unknown scope, malformed form and missing form are rejecte
   assert.equal(selectedCompanionScopes({ getAll: () => 'companion:status' }), null);
   assert.equal(selectedCompanionScopes(null), null);
 });
+
+test('offline refresh scope is accepted only when explicitly selected by consent', () => {
+  assert.deepEqual(
+    selectedCompanionScopes(form('companion:status', 'offline_access')),
+    ['companion:status', 'offline_access']
+  );
+  assert.deepEqual(
+    selectedCompanionScopes(form('companion:status', 'companion:control', 'offline_access')),
+    ['companion:status', 'companion:control', 'offline_access']
+  );
+  assert.equal(selectedCompanionScopes(form('companion:status', 'unknown_scope')), null);
+});
