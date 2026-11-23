@@ -142,3 +142,14 @@ test('MCP refuses unknown notifications without a request id', async () => {
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error.code, -32600);
 });
+
+test('MCP rejects oversized JSON-RPC bodies without executing tools', async () => {
+  const response = await handleCompanionMcp(new Request(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping',
+      padding: 'x'.repeat(17 * 1024) })
+  }), deps);
+  assert.equal(response.status, 413);
+  assert.equal((await response.json()).error, 'REQUEST_TOO_LARGE');
+});
