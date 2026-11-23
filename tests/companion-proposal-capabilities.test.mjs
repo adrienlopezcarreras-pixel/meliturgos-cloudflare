@@ -153,7 +153,7 @@ test('atomic claim and execution revalidation read persisted owner STOP state an
  assert.ok(state.includes("SELECT halted,metadata,last_seen_at FROM computer_devices"));
  assert.ok(state.includes('Number(current?.halted)===0'));
  assert.ok(state.includes('settings.remote_access_enabled===true'));
- assert.ok(state.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)"));
+ assert.ok(state.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?)"));
 });
 
 test('pre-input authorization is consumed exactly once', () => {
