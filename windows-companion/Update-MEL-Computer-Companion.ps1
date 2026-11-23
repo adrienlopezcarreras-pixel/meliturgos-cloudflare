@@ -174,11 +174,11 @@ try {
       (Get-FileHash -LiteralPath $installedEngine -Algorithm SHA256).Hash -ne $expectedEngineHash) {
     throw 'COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH'
   }
+  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force }
   # Only update adjacent MCP/support files after the installed EXE and its
   # embedded engine have both started and passed path/hash verification.
   $supportUpdated = Install-SupportUpdates -names $supportUpdates
   if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
-  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force }
   Write-Host 'Companion natif mis a jour dans le dossier MEL installe et demarre depuis cet emplacement.'
 } catch {
   # The new packaged process may still hold the installed EXE open. Stop it
