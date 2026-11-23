@@ -19,5 +19,5 @@ test('OAuth protected resource metadata publishes only HTTPS issuer and resource
   const data = await response.json();
   assert.equal(data.resource, 'https://mel.test/mcp');
   assert.deepEqual(data.authorization_servers, ['https://issuer.test/']);
-  assert.deepEqual(data.scopes_supported, ['companion:status']);
+  assert.deepEqual(data.scopes_supported, ['companion:status', 'companion:control']);
 });
