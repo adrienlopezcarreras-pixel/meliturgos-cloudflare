@@ -1,5 +1,11 @@
 name: Companion proposal contract
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/devices/computer-companion-api.js'
+      - 'tests/companion-proposal-capabilities.test.mjs'
+      - '.github/workflows/companion-proposal-contract.yml'
   pull_request:
     paths:
       - 'src/devices/computer-companion-api.js'

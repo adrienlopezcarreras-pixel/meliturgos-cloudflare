@@ -1,5 +1,15 @@
 name: Companion MCP read-only CI
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/devices/companion-mcp-*.js'
+      - 'src/devices/computer-companion-api.js'
+      - 'src/index.js'
+      - 'tests/companion-mcp-*.test.mjs'
+      - 'tools/mel-companion-mcp.mjs'
+      - 'tests/mel-companion-mcp.test.mjs'
+      - '.github/workflows/companion-mcp-readonly.yml'
   pull_request:
     paths:
       - 'src/devices/companion-mcp-*.js'
