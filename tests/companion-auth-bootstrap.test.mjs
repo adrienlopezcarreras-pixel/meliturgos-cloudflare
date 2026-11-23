@@ -87,7 +87,6 @@ test('deployment preflight checks private binding, matching OAuth identities and
   assert.match(preflight, /COMPANION_SIGNED_PROPOSALS_ENABLED === 'true'/);
 });
 
-test('OAuth authorization server advertises only implemented Companion scopes', () => {
-  assert.match(source, /scopesSupported: \['companion:status', 'companion:control'\]/);
-  assert.doesNotMatch(source, /offline_access/);
+test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
+  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
 });
