@@ -65,13 +65,25 @@ $engines = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
   Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -match $escapedEngine -and [string]$_.CommandLine -match '(?i)(?:^|\s)-Run(?:\s|$)' })
 foreach ($process in $engines) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
 $started = $null
+$stagedExe = $installedExe + '.new'
 try {
-  # The native executable already implements InstallFiles(): it installs itself,
-  # installs its embedded PowerShell engine, and starts the supervised process.
-  $started = Start-Process -FilePath $packageExe -PassThru
+  # Stage beside the installed target so replacement stays on the same volume.
+  # The package copy is never launched: the running app must live in %LOCALAPPDATA%\\MEL
+  # and must keep working after the extracted ZIP folder is deleted.
+  Copy-Item -LiteralPath $packageExe -Destination $stagedExe -Force
+  if ((Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash -ne $newHash) {
+    throw 'COMPANION_NATIVE_STAGING_HASH_MISMATCH'
+  }
+  [System.IO.File]::Replace($stagedExe,$installedExe,$null)
+  # Start the installed copy, which embeds and installs the matching PowerShell engine.
+  $started = Start-Process -FilePath $installedExe -PassThru
   Start-Sleep -Seconds 4
   $started.Refresh()
   if ($started.HasExited) { throw "COMPANION_NATIVE_UPGRADE_EXITED:$($started.ExitCode)" }
+  $running = Get-CimInstance Win32_Process -Filter "ProcessId = $($started.Id)"
+  if (!$running -or ![string]::Equals([string]$running.ExecutablePath,[IO.Path]::GetFullPath($installedExe),[StringComparison]::OrdinalIgnoreCase)) {
+    throw 'COMPANION_NATIVE_RUNNING_FROM_NON_INSTALLED_PATH'
+  }
   if (!(Test-Path -LiteralPath $installedExe -PathType Leaf) -or
       (Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -ne $newHash) {
     throw 'COMPANION_NATIVE_INSTALL_HASH_MISMATCH'
@@ -83,7 +95,8 @@ try {
       (Get-FileHash -LiteralPath $installedEngine -Algorithm SHA256).Hash -ne $expectedEngineHash) {
     throw 'COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH'
   }
-  Write-Host 'Companion natif mis a jour et demarre. Controlez son etat dans MEL.'
+  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force }
+  Write-Host 'Companion natif mis a jour dans %LOCALAPPDATA%\\MEL et demarre depuis son emplacement installe.'
 } catch {
   # The new packaged process may still hold the installed EXE open. Stop it
   # before restoring, and retain the original failure even if rollback fails.
@@ -98,6 +111,7 @@ try {
     foreach ($process in $newInstalled) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
   } catch { Write-Warning "COMPANION_ROLLBACK_PROCESS_STOP_FAILED:$($_.Exception.Message)" }
   # Restore installed native binary and script before restarting the previous UI.
+  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force }
   Copy-Item -LiteralPath $backupExe -Destination $installedExe -Force
   if (Test-Path -LiteralPath $backupEngine -PathType Leaf) {
     Copy-Item -LiteralPath $backupEngine -Destination $installedEngine -Force
