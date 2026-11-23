@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { exchangeGitHubCode } from '../src/companion-auth/github-exchange.js';
 
 const env = {
-  GITHUB_OAUTH_CLIENT_ID: 'Iv1_1234567890123456',
+  GITHUB_OAUTH_CLIENT_ID: 'Iv1.1234567890123456',
   GITHUB_OAUTH_CLIENT_SECRET: 'secret12345678901234567890',
   GITHUB_OAUTH_REDIRECT_URI: 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback'
 };
@@ -20,6 +20,11 @@ test('exchanges code using GitHub token endpoint without URL secret leakage', as
   });
   assert.equal(result, access);
 });
+
+  assert.equal(await exchangeGitHubCode(code, { ...env, GITHUB_OAUTH_CLIENT_ID: 'Iv1.1234567890123456' }, async (_url, options) => {
+    assert.equal(options.body.get('client_id'), 'Iv1.1234567890123456');
+    return Response.json({ access_token: access, token_type: 'bearer' });
+  }), access);
 
 test('denies missing credentials, unexpected callback, bad response and transport failure', async () => {
   assert.equal(await exchangeGitHubCode(code, {}, async () => { throw Error('should not call'); }), null);
