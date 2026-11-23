@@ -17,6 +17,7 @@ export function githubAuthorizationUrl(state, codeChallenge, env) {
   url.searchParams.set('state', state);
   url.searchParams.set('code_challenge', codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
+  url.searchParams.set('allow_signup', 'false');
   // No repo, user, or email scope is needed for GET /user identity check.
   return url.toString();
 }
