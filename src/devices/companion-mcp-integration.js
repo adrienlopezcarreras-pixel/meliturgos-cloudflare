@@ -1,38 +1,41 @@
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
-import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
 import { verifyConfiguredCompanionOAuthOwner } from './companion-mcp-oauth.js';
 import { companionMcpProtectedResourceMetadata } from './companion-mcp-metadata.js';
-import { proposeSignedCompanionActionForVerifiedOwner } from './computer-companion-api.js';
+import {
+  observeCompanionForMcp,
+  proposeCompanionActionForMcp,
+  awaitCompanionProposalForMcp,
+  haltCompanionForMcp
+} from './companion-mcp-control.js';
 
 /**
- * Integrates MCP with MEL's D1 database without exposing the endpoint.
+ * The sole public-facing MCP surface for the existing Windows Companion.
+ * OAuth validates the ChatGPT owner identity; the companion:control scope is
+ * independently required before any PC-control tools are advertised.
  *
- * Security contract: verifyOwner MUST validate an OAuth access token's
- * signature (or introspection), issuer, audience, expiry and owner subject.
- * A successful Basic login, arbitrary bearer string or user-supplied header
- * is not a substitute for OAuth resource-server validation.
- *
- * The caller MUST mount this function only at a protected MCP path.
- * This module intentionally provides no credential issuer or public route.
+ * No Companion process, Worker, desktop agent or click protocol is created here.
  */
-export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner = verifyConfiguredCompanionOAuthOwner, propose = undefined) {
+export async function handleAuthenticatedCompanionMcp(
+  request,
+  env,
+  verifyOwner = verifyConfiguredCompanionOAuthOwner,
+  callbacks = {}
+) {
   if (typeof verifyOwner !== 'function') {
     return Response.json({ error: 'OAUTH_VERIFIER_NOT_CONFIGURED' }, { status: 503 });
   }
-  let verified = false;
-  let controlAuthorized = false;
+  let identity = null;
   try {
-    const identity = await verifyOwner(request, env);
-    verified = identity?.authenticated === true && identity?.owner === true;
-    // Control is never inferred from owner identity or status scope alone.
-    controlAuthorized = verified && Array.isArray(identity?.scopes) &&
-      identity.scopes.includes('companion:control') && typeof propose === 'function';
+    identity = await verifyOwner(request, env);
   } catch {
-    verified = false;
+    identity = null;
   }
+  const verified = identity?.authenticated === true && identity?.owner === true;
+  const controlAuthorized = verified &&
+    Array.isArray(identity?.scopes) &&
+    identity.scopes.includes('companion:control');
+
   if (!verified) {
-    // RFC 9728: advertise protected-resource metadata to OAuth-capable MCP clients.
-    // Never return an OAuth challenge pointing at an unconfigured resource.
     let resource;
     try { resource = new URL(env?.MCP_RESOURCE_URL); } catch { resource = null; }
     if (!resource || resource.protocol !== 'https:' || resource.username ||
@@ -48,20 +51,23 @@ export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner 
       }
     });
   }
-  return handleCompanionMcp(request, {
+
+  const handlers = {
     authorizedOwner: true,
     controlAuthorized,
-    ...(controlAuthorized ? { propose } : {}),
     expectedOrigin: env?.MCP_ALLOWED_ORIGIN || undefined,
-    readStatus: () => readCompanionStatusFromD1(env)
-  });
+    ...(controlAuthorized ? {
+      observe: callbacks.observe || (args => observeCompanionForMcp(env, args)),
+      act: callbacks.act || (args => proposeCompanionActionForMcp(env, args)),
+      awaitProposal: callbacks.awaitProposal || (args => awaitCompanionProposalForMcp(env, args)),
+      halt: callbacks.halt || (args => haltCompanionForMcp(env, args))
+    } : {})
+  };
+  return handleCompanionMcp(request, handlers);
 }
 
-/**
- * Dedicated, fail-closed dispatcher for a future explicit MCP mount.
- * Does not mount itself in the production router.
- */
-export async function dispatchCompanionMcp(request, env, verifyOwner = verifyConfiguredCompanionOAuthOwner, propose = undefined) {
+/** HTTPS endpoint dispatcher. It remains opt-in in the canonical Worker router. */
+export async function dispatchCompanionMcp(request, env, verifyOwner = verifyConfiguredCompanionOAuthOwner, callbacks = {}) {
   const configuredResource = env?.MCP_RESOURCE_URL;
   let resource;
   try { resource = new URL(configuredResource); } catch {
@@ -74,17 +80,17 @@ export async function dispatchCompanionMcp(request, env, verifyOwner = verifyCon
   if (url.origin !== resource.origin)
     return Response.json({ error: 'MCP_WRONG_ORIGIN' }, { status: 404 });
   if (url.pathname === resource.pathname)
-    return handleAuthenticatedCompanionMcp(request, env, verifyOwner, propose);
+    return handleAuthenticatedCompanionMcp(request, env, verifyOwner, callbacks);
   if (url.pathname === '/.well-known/oauth-protected-resource' ||
       url.pathname === '/.well-known/oauth-protected-resource' + resource.pathname)
     return companionMcpProtectedResourceMetadata(env);
   return Response.json({ error: 'MCP_NOT_FOUND' }, { status: 404 });
 }
 
-// Explicit opt-in entrypoint for a future protected Worker mount.
-// OAuth is checked by dispatchCompanionMcp before the callback is reachable.
-// No production HTTP route is installed by exporting this function.
+/**
+ * Stable exported handler name retained for the existing src/index.js router.
+ * It now dispatches the four control tools to the existing Companion queue.
+ */
 export async function dispatchCompanionMcpWithSignedProposals(request, env) {
-  return dispatchCompanionMcp(request, env, verifyConfiguredCompanionOAuthOwner,
-    proposal => proposeSignedCompanionActionForVerifiedOwner(env, proposal));
+  return dispatchCompanionMcp(request, env);
 }
