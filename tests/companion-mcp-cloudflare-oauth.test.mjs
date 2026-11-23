@@ -85,3 +85,16 @@ test('MEL Worker binds OAuth validation privately to the dedicated auth Worker',
   assert.equal(config.vars?.MCP_OAUTH_OWNER_SUB, 'github:325292704');
   assert.equal(config.vars?.MCP_OAUTH_VALIDATION_MODE, 'service-binding');
 });
+
+test('preview environment keeps private auth binding and both control features disabled', () => {
+  const config = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  const preview = config.env.preview;
+  assert.ok(preview.services.some(binding =>
+    binding.binding === 'AUTH_SERVER' && binding.service === 'mel-companion-auth'));
+  assert.equal(preview.vars.MCP_RESOURCE_URL, 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp');
+  assert.equal(preview.vars.MCP_OAUTH_ISSUER, 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev');
+  assert.equal(preview.vars.MCP_OAUTH_OWNER_SUB, 'github:325292704');
+  assert.equal(preview.vars.MCP_OAUTH_VALIDATION_MODE, 'service-binding');
+  assert.equal(preview.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(preview.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');
+});
