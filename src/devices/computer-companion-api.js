@@ -1082,6 +1082,8 @@ async function ownerSubmitProposal(request,env){
  return submitSignedProposalBody(env,b);
 }
 async function submitSignedProposalBody(env,b){
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
+ await tables(env);await proposalTables(env);
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
  if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
