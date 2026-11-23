@@ -33,3 +33,39 @@ test('dispatcher requires verified owner on MCP endpoint', async () => {
   }), env, async () => ({ authenticated: false, owner: false }));
   assert.equal(res.status, 401);
 });
+
+test('dispatcher exposes proposal only with verified control scope and an explicit server callback', async () => {
+  const listing = () => new Request('https://mel.example/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' })
+  });
+  const propose = async () => ({ request_id: 'a'.repeat(32), status: 'pending_native_confirmation' });
+  for (const [scopes, callback, expected] of [
+    [['companion:status'], propose, false],
+    [['companion:status', 'companion:control'], undefined, false],
+    [['companion:status', 'companion:control'], propose, true]
+  ]) {
+    const res = await dispatchCompanionMcp(listing(), env,
+      async () => ({ authenticated: true, owner: true, scopes }), callback);
+    assert.equal(res.status, 200);
+    const names = (await res.json()).result.tools.map(tool => tool.name);
+    assert.equal(names.includes('mel_companion_propose'), expected);
+  }
+});
+
+test('dispatcher never invokes proposal callback without verified owner authorization', async () => {
+  let invoked = false;
+  const request = new Request('https://mel.example/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call',
+      params: { name: 'mel_companion_propose',
+        arguments: { computer_id: 'pc-1', action: 'windows.input.click', payload: { x: 10, y: 10 } } } })
+  });
+  const res = await dispatchCompanionMcp(request, env,
+    async () => ({ authenticated: true, owner: true, scopes: ['companion:status'] }),
+    async () => { invoked = true; return { request_id: 'a'.repeat(32), status: 'pending_native_confirmation' }; });
+  assert.equal(res.status, 400);
+  assert.equal(invoked, false);
+});
