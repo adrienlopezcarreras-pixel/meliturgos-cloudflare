@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { selectedCompanionScopes } from '../src/companion-auth/consent-scopes.js';
+import { isConfiguredGitHubOAuthClientId } from '../src/companion-auth/github-client-id.js';
 
 const config = JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc', import.meta.url), 'utf8'));
 const source = readFileSync(new URL('../src/companion-auth/index.js', import.meta.url), 'utf8');
@@ -73,6 +74,7 @@ test('authorization Worker pins owner identity and callback but remains disabled
   const vars = config.vars;
   assert.equal(vars.GITHUB_OAUTH_ENABLED, 'false');
   assert.equal(vars.GITHUB_OAUTH_CLIENT_ID, 'REPLACE_WITH_GITHUB_OAUTH_CLIENT_ID');
+  assert.equal(isConfiguredGitHubOAuthClientId(vars.GITHUB_OAUTH_CLIENT_ID), false);
   assert.equal(vars.GITHUB_OWNER_USER_ID, '325292704');
   assert.equal(vars.GITHUB_OAUTH_REDIRECT_URI,
     'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback');
