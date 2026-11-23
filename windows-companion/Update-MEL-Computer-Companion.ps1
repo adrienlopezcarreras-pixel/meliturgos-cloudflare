@@ -42,7 +42,8 @@ $supportFiles = @(
   'MEL-Sauvegarde-Locale-D1.ps1',
   'mel-companion-mcp.mjs',
   'Start-MEL-Companion-MCP.ps1',
-  'MEL-Companion-MCP-README.md'
+  'MEL-Companion-MCP-README.md',
+  'MEL-portrait.png'
 )
 $supportUpdates = @()
 foreach ($name in $supportFiles) {
@@ -120,6 +121,7 @@ if (!$nativeUpdateNeeded) {
 Write-Host 'La mise a jour native redemarre MEL Companion.'
 $backupExe = Join-Path $melDir 'MEL-Companion.exe.previous'
 $backupEngine = Join-Path $melDir 'MEL-Computer-Companion.ps1.previous'
+$hadBackupEngine = Test-Path -LiteralPath $installedEngine -PathType Leaf
 Copy-Item -LiteralPath $installedExe -Destination $backupExe -Force
 if (Test-Path -LiteralPath $installedEngine) {
   Copy-Item -LiteralPath $installedEngine -Destination $backupEngine -Force
@@ -197,8 +199,10 @@ try {
     } catch { Write-Warning "COMPANION_ROLLBACK_PROCESS_STOP_FAILED:$($_.Exception.Message)" }
     # The installed binary was replaced, so restore both native and embedded engine.
     Copy-Item -LiteralPath $backupExe -Destination $installedExe -Force
-    if (Test-Path -LiteralPath $backupEngine -PathType Leaf) {
+    if ($hadBackupEngine -and (Test-Path -LiteralPath $backupEngine -PathType Leaf)) {
       Copy-Item -LiteralPath $backupEngine -Destination $installedEngine -Force
+    } elseif (!$hadBackupEngine -and (Test-Path -LiteralPath $installedEngine -PathType Leaf)) {
+      Remove-Item -LiteralPath $installedEngine -Force
     }
   }
   if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }
