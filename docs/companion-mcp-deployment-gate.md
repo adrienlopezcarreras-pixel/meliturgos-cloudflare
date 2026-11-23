@@ -1,15 +1,15 @@
-# MEL COMPANION MCP — deployment gate (read-only)
+# MEL COMPANION MCP — deployment gate (status + gated signed proposals)
 
-**Current state: NOT DEPLOYED. No PC control.** This PR adds a read-only status tool only. It does not expose an HTTP route, provision an OAuth issuer, or change the installed Windows Companion/VIA.
+**Current state: NOT DEPLOYED. No confirmed PC control.** This PR implements a read-only status tool and a separately authorized `mel_companion_propose` tool that queues a signed action for native confirmation. It does not expose an HTTP route, provision an OAuth issuer, or change the installed Windows Companion/VIA. Queuing a proposal is not evidence that a click occurred.
 
 ## Before mounting an endpoint
 
 1. Run `node --test tests/companion-mcp-*.test.mjs` on Node.js 22 and review GitHub Actions results. Do not merge on an unverified test run.
 2. Configure a trusted OAuth 2.0 authorization server that supports HTTPS token introspection (RFC 7662), and arrange authorization-code + PKCE for ChatGPT. The authorization server must issue access tokens for this MCP resource and include `active`, `sub`, `iss`, `aud`, and `exp` in introspection responses.
 3. Configure the Cloudflare Worker secrets `MCP_OAUTH_CLIENT_ID`, `MCP_OAUTH_CLIENT_SECRET`, `MCP_OAUTH_OWNER_SUB`, `MCP_OAUTH_AUDIENCE`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_INTROSPECTION_URL`. Store client secrets in secret storage, never source control. `MCP_ALLOWED_ORIGIN` is optional defense-in-depth; do not treat Origin as authentication.
-4. Mount `handleAuthenticatedCompanionMcp(request, env)` **only** at an explicitly designated HTTPS MCP endpoint, after verifying the route is not reachable via any alternate bypass. Add protected-resource metadata and OAuth authorization-server discovery compatible with the ChatGPT connector.
-5. Test 401 for missing/invalid/expired/cross-owner tokens, valid owner status, stale/offline device status, rate limits, and that sensitive fields and command history never appear.
-6. Verify the actual production D1 binding and schema. No `windows.input.click` or keyboard tool is included. A signed, locally consented command channel with independent result verification is a separate phase.
+4. Only after OAuth and relay validation, mount `dispatchCompanionMcpWithSignedProposals(request, env)` at an explicitly designated HTTPS MCP endpoint. This function enforces owner introspection and `companion:control` before calling the signed MEL proposal queue. Verify there is no alternate bypass; add protected-resource metadata and OAuth authorization-server discovery compatible with the ChatGPT connector.
+5. Test 401 for missing/invalid/expired/cross-owner tokens; prove `companion:status` alone cannot call `mel_companion_propose`; verify the signed queue rejects disabled/offline/halted/unconsented devices, and confirm no tokens, command history or device secrets leak. Test rate limits and expiry/replay handling.
+6. Verify the production D1 binding, signing key, proposal table and `COMPANION_SIGNED_PROPOSALS_ENABLED` flag. `windows.input.click` and bounded navigation keys are proposals only: the Windows Companion must locally confirm, authorize once and report a signed receipt. A receipt is a device assertion, not independent visual verification.
 
 ## Rollback
 
@@ -20,7 +20,8 @@ Disable the MCP route first. Existing `/api/computer/v1/*` endpoints and the ins
 - CI execution has not been observed.
 - No OAuth authorization server has been configured or tested.
 - No HTTPS MCP route or discovery endpoint has been mounted or deployed.
-- No real PC mouse/keyboard action has been executed.
+- No real PC mouse/keyboard action has been independently observed or verified.
+- No production MCP mount has been enabled; do not interpret passing unit tests as permission to deploy.
 
 ## Verified integration point (2026-11-23)
 
