@@ -101,3 +101,17 @@ test('updater restores the previous EXE only after the new EXE was actually repl
   assert.ok(catchBlock.indexOf('if ($nativeReplaced)') < catchBlock.indexOf('Copy-Item -LiteralPath $backupExe'));
   assert.match(catchBlock, /if \(!\$currentNative\.Count\) \{ Start-Process -FilePath \$installedExe/);
 });
+
+
+test('updater installs the portrait expected beside the executable and restores a previously absent engine', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  const desktop = readFileSync('windows-companion/MEL-Companion.cs', 'utf8');
+  const build = readFileSync('scripts/build-windows-release.ps1', 'utf8');
+  assert.match(desktop, /MEL-portrait\.png/);
+  assert.match(build, /MEL-portrait\.png/);
+  assert.match(update, /'MEL-portrait\.png'/);
+  assert.match(update, /\$hadBackupEngine = Test-Path -LiteralPath \$installedEngine -PathType Leaf/);
+  const rollback = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
+  assert.match(rollback, /\$hadBackupEngine -and .*\$backupEngine/);
+  assert.match(rollback, /!\$hadBackupEngine.*Remove-Item -LiteralPath \$installedEngine -Force/);
+});
