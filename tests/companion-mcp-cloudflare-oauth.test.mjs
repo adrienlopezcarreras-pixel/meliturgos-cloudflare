@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { verifyConfiguredCompanionOAuthOwner } from '../src/devices/companion-mcp-oauth.js';
+import { companionMcpProtectedResourceMetadata } from '../src/devices/companion-mcp-metadata.js';
 
 const resource = 'https://mel.example/mcp';
 const req = new Request(resource, { headers: { authorization: 'Bearer sample-token' } });
@@ -97,4 +98,15 @@ test('preview environment keeps private auth binding and both control features d
   assert.equal(preview.vars.MCP_OAUTH_VALIDATION_MODE, 'service-binding');
   assert.equal(preview.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
   assert.equal(preview.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');
+});
+
+test('refresh token scope is not advertised as a resource permission', async () => {
+  const response = companionMcpProtectedResourceMetadata({
+    MCP_RESOURCE_URL: resource,
+    MCP_OAUTH_ISSUER: 'https://auth.example/'
+  });
+  const metadata = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(metadata.scopes_supported, ['companion:status', 'companion:control']);
+  assert.equal(metadata.scopes_supported.includes('offline_access'), false);
 });
