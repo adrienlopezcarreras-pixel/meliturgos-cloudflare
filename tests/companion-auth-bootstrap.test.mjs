@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const config = JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc', import.meta.url), 'utf8'));
+const source = readFileSync(new URL('../src/companion-auth/index.js', import.meta.url), 'utf8');
+
+test('OAuth authorization Worker remains a separate deployment', () => {
+  assert.equal(config.name, 'mel-companion-auth');
+  assert.equal(config.main, 'src/companion-auth/index.js');
+  assert.ok(config.compatibility_flags.includes('global_fetch_strictly_public'));
+  assert.ok(config.kv_namespaces.some(kv => kv.binding === 'OAUTH_KV'));
+});
+
+test('OAuth bootstrap does not silently authorize remote control', () => {
+  assert.match(source, /url\.pathname === '\/authorize'/);
+  assert.match(source, /status:\s*503/);
+  assert.doesNotMatch(source, /grantApproved|autoApprove|skipConsent/);
+});
+
+test('auth Worker KV binding remains an explicit deployment prerequisite', () => {
+  const kv = config.kv_namespaces.find(x => x.binding === 'OAUTH_KV');
+  assert.equal(kv.id, 'REPLACE_WITH_NEW_KV_NAMESPACE_ID');
+});
