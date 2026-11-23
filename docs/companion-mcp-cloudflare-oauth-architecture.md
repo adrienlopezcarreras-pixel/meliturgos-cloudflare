@@ -27,7 +27,7 @@ The earlier RFC 7662 introspection verifier remains in the source only as a sepa
 ## Do not do yet
 
 - Do not click **Save and connect server** in Zero Trust MCP Servers.
-- Do not set `COMPANION_MCP_HTTP_ENABLED=true` or `COMPANION_SIGNED_PROPOSALS_ENABLED=true` in production.
+- Do not set `COMPANION_MCP_HTTP_ENABLED=true` in production before staging acceptance. Preserve the existing native production `COMPANION_SIGNED_PROPOSALS_ENABLED` release policy; keep that flag false in preview.
 - Do not create a Cloudflare Access bypass or choose unauthenticated MCP.
 - Do not claim the first Windows click has been performed.
 
@@ -53,3 +53,8 @@ The auth Worker configuration still contains placeholders for its dedicated KV n
 
 CI has not yet confirmed successful OAuth bootstrap, MCP read-only, or proposal-contract runs on the latest branch head. No Wrangler dry-run, staging authorization exchange, staging deployment, or real Windows click is confirmed. The split-Worker scaffold must not be treated as an operational connection.
 
+
+
+## Separate native proposal capability from MCP exposure
+
+The synchronized `main` branch already enables the native signed-proposal protocol in production with local consent, current heartbeat, STOP/revocation, per-device signing and one-use authorization gates. The OAuth/MCP integration must preserve this existing behavior. The new MCP HTTP route remains separately disabled until staging acceptance. Preview keeps both the MCP HTTP and native signed-proposal flags false.
