@@ -1,0 +1,39 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { consentPage } from '../src/companion-auth/consent-page.js';
+
+const details = {
+  clientName: 'Test app',
+  clientDomain: 'client.example',
+  redirectHost: 'client.example',
+  redirectIsLoopback: false,
+  scope: ['companion:status', 'companion:control']
+};
+
+test('consent page renders requested scopes and redirect destination', () => {
+  const html = consentPage(details, 'opaque-handle');
+  assert.match(html, /client\.example/);
+  assert.match(html, /companion:status/);
+  assert.match(html, /companion:control/);
+  assert.match(html, /name="decision" value="approve" disabled/);
+  assert.match(html, /name="decision" value="deny"/);
+});
+
+test('consent page escapes all attacker-controlled fields', () => {
+  const injection = '<img src=x onerror="alert(1)">';
+  const html = consentPage({
+    ...details,
+    clientName: injection,
+    clientDomain: injection,
+    redirectHost: injection,
+    scope: [injection]
+  }, injection);
+  assert.equal(html.includes(injection), false);
+  assert.match(html, /&#60;img/);
+  assert.equal(html.includes('<img'), false);
+});
+
+test('consent page warns about loopback redirect destinations', () => {
+  const html = consentPage({ ...details, redirectHost: 'localhost', redirectIsLoopback: true }, 'h');
+  assert.match(html, /application on this computer/);
+});
