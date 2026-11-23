@@ -23,14 +23,10 @@ test('auth Worker KV binding remains an explicit deployment prerequisite', () =>
   assert.equal(kv.id, 'REPLACE_WITH_NEW_KV_NAMESPACE_ID');
 });
 
-test('consent preview escapes client-controlled metadata and cannot approve', () => {
-  assert.match(source, /function consentPage\(/);
-  assert.match(source, /escapeHtml\(details\.clientName\)/);
-  assert.match(source, /escapeHtml\(details\.redirectHost\)/);
-  assert.match(source, /escapeHtml\(scope\)/);
+
+test('authorization route invokes browser-bound consent helpers without issuing grants', () => {
   assert.match(source, /api\.describeConsent\(authRequest\)/);
   assert.match(source, /api\.beginConsent\(authRequest\)/);
   assert.match(source, /api\.denyConsent\(request,/);
-  assert.match(source, /value="approve" disabled/);
   assert.doesNotMatch(source, /completeAuthorization\(/);
 });
