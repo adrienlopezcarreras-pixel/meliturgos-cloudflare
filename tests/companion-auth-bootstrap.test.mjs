@@ -129,12 +129,13 @@ test('OAuth callbacks and redirect responses are never cacheable', () => {
 test('GitHub upstream authorization binds its PKCE verifier to Cloudflare state', () => {
   const pair = source.indexOf('createGitHubPkcePair()');
   const begin = source.indexOf('api.beginUpstream(approved.request, {');
-  const callback = source.indexOf('exchangeGitHubCode(url.searchParams.get(\'code\'), data?.codeVerifier, this.env)');
+  const beginEnd = source.indexOf('const destination = githubAuthorizationUrl(', begin);
   assert.ok(pair >= 0);
   assert.ok(begin > pair);
-  assert.match(source.slice(begin, callback), /data: \{ codeVerifier: pkce\.verifier \}/);
+  assert.ok(beginEnd > begin);
+  assert.match(source.slice(begin, beginEnd), /data: \{ codeVerifier: pkce\.verifier \}/);
+  assert.match(source, /exchangeGitHubCode\(url\.searchParams\.get\('code'\), data\?\.codeVerifier, this\.env\)/);
   assert.match(source, /githubAuthorizationUrl\(upstream\.state, pkce\.challenge, this\.env\)/);
-  assert.ok(callback > begin);
 });
 
 test('GitHub owner mismatch denial is explicitly non-cacheable', () => {
