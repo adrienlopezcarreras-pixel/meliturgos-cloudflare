@@ -33,3 +33,7 @@ The MEL `wrangler.jsonc` now declares `AUTH_SERVER` as a private Service Binding
 ## Scope behavior
 
 The authorization server catalog grants `companion:status`, `companion:control`, and optional `offline_access`. The consent page exposes control and refresh-token continuity as separate unchecked choices; status is mandatory. The MCP resource metadata advertises only the actual resource permissions (`companion:status`, `companion:control`), never `offline_access`, because refresh tokens are not a permission required to call the resource.
+
+## GitHub upstream PKCE
+
+The upstream GitHub authorization flow must use PKCE S256 as well as the Cloudflare browser-bound OAuth state. Each attempt generates a fresh 32-byte random verifier; only its SHA-256 base64url challenge is sent to GitHub. The verifier is stored in the encrypted `beginUpstream()` state and recovered from `finishUpstream()`; it is supplied to GitHub's token endpoint as `code_verifier`. Reject a callback exchange when the verifier is missing or malformed. GitHub recommends PKCE for OAuth Apps and accepts only S256; no repository scopes are requested for the `GET /user` identity check.
