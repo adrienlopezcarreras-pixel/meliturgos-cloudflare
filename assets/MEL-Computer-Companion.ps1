@@ -3024,6 +3024,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
           h = [int]$rect.Height
           enabled = [bool]$cur.IsEnabled
           focused = [bool]$cur.HasKeyboardFocus
+          is_password = [bool]$cur.IsPassword
           value = $value
         })
       }
