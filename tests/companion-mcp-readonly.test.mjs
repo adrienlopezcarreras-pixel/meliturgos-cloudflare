@@ -119,3 +119,26 @@ test('MCP refuses misleading JSON content types', async () => {
   }), deps);
   assert.equal(response.status, 415);
 });
+
+test('MCP rejects primitive JSON-RPC bodies without throwing', async () => {
+  for (const body of ['1', '"hello"', 'true']) {
+    const response = await handleCompanionMcp(new Request(endpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body
+    }), deps);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, -32600);
+  }
+});
+
+test('MCP refuses unknown notifications without a request id', async () => {
+  const response = await handleCompanionMcp(new Request(endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call',
+      params: { name: 'mel_companion_status' } })
+  }), deps);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).error.code, -32600);
+});
