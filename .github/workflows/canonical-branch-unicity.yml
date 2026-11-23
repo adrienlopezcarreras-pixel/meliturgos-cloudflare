@@ -39,6 +39,19 @@ jobs:
             fi
 
             case "$file" in
+              .github/workflows/companion-auth-bootstrap-ci.yml)
+                # This workflow only compiles the isolated OAuth Worker with
+                # Wrangler --dry-run; it must never mutate a Cloudflare script.
+                commands="$(grep -Ei 'wrangler[[:space:]]+(deploy|publish)' "$file" || true)"
+                command_count="$(printf '%s\\n' "$commands" | grep -c . || true)"
+                if [[ "$command_count" -eq 1 ]] \\
+                  && grep -Eiq 'wrangler[[:space:]]+deploy[[:space:]].*--dry-run.*--config[[:space:]]+.companion-auth-build[.]json' <<<"$commands" \\
+                  && ! grep -Eiq -- '--request[[:space:]]+(POST|PUT|PATCH|DELETE).*workers/scripts' "$file"; then
+                  echo "OAuth Worker static dry-run accepted; no production mutation."
+                else
+                  violations+=("$file")
+                fi
+                ;;
               .github/workflows/deploy-candidate-preview.yml)
                 grep -Fq -- '--env preview' "$file" || violations+=("$file")
                 ;;
