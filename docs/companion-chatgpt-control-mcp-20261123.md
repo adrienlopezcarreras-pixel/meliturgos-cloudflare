@@ -22,7 +22,7 @@ The four tools are exposed only to a verified owner OAuth token with the separat
 
 The Companion engine now reports `windows_session_id` and `windows_interactive` in its heartbeat. The Worker stores these values in the existing device metadata. The MCP observer refuses Session 0, a headless process, stale presence, a disabled local remote-access switch, or a zero-sized screen.
 
-The served engine version is bumped to 1.5.5 so a prior 1.5.4 engine is asked to refresh before it can satisfy the new session gate. The Companion remains a separate process/application.
+The served engine version is bumped to 1.5.6 so a prior 1.5.4 engine is asked to refresh before it can satisfy the new session gate. The Companion remains a separate process/application.
 
 ## Idempotency and image proof
 
@@ -32,9 +32,9 @@ For `mel_observe`, the Worker verifies that the screenshot belongs to the exact 
 
 ## Deliberate scope limit in this first implementation
 
-The first remote action surface is intentionally restricted to a single click or a small allowlist of navigation keys, each with local Windows confirmation. It does not expose arbitrary shell, free-form PowerShell, unrestricted process launch, arbitrary file mutation, or unconfirmed account actions.
+The first remote action surface is intentionally restricted to a single click, a small allowlist of navigation keys, or one bounded Unicode text-entry operation, each with local Windows confirmation. It does not expose arbitrary shell, free-form PowerShell, unrestricted process launch, arbitrary file mutation, or unconfirmed account actions.
 
-This is the first safe end-to-end bridge layer, not the finished general-purpose desktop operator. Expanding to text entry, application launches, browser form workflows, file operations and media tooling requires explicit action contracts, risk classification, local approval semantics, and new attended Windows acceptance tests. VIA/Blender/Godot/Firefox remain independent applications; control should use native APIs/CLIs where reliable and GUI observation/actions where necessary.
+This is the first safe end-to-end bridge layer, not the finished general-purpose desktop operator. Expanding to application launches, browser form workflows, file operations and media tooling requires explicit action contracts, risk classification, local approval semantics, and new attended Windows acceptance tests. VIA/Blender/Godot/Firefox remain independent applications; control should use native APIs/CLIs where reliable and GUI observation/actions where necessary.
 
 ## Deployment and acceptance status
 
@@ -45,7 +45,7 @@ Before enabling `COMPANION_MCP_HTTP_ENABLED`:
 1. Finish and pass the GitHub Actions test suite for this branch.
 2. Provision and validate the trusted `mel-companion-auth` OAuth issuer, GitHub owner binding, scopes, service binding and production secrets outside source control.
 3. Keep `COMPANION_MCP_HTTP_ENABLED=false` until OAuth discovery and resource-server validation pass.
-4. Update and verify the installed Companion engine reaches 1.5.5 and reports a non-zero Windows session ID with `windows_interactive=true`.
+4. Update and verify the installed Companion engine reaches 1.5.6 and reports a non-zero Windows session ID with `windows_interactive=true`.
 5. In an attended Session 1 desktop test: observe a known harmless window; queue one harmless click; accept it locally; await the signed receipt; observe again and visually confirm the effect; replay the exact idempotency key and prove no second click; issue STOP and prove a further action is refused; verify Session 0 is refused.
 6. Connect the protected MCP endpoint to an eligible ChatGPT client and repeat the real test from the actual conversation. Unit tests and a local MCP client do not prove ChatGPT is connected.
 
