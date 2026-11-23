@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 const config = JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc', import.meta.url), 'utf8'));
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
+const melConfig = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
 const errors = [];
 const authSource = readFileSync(new URL('../src/companion-auth/index.js', import.meta.url), 'utf8');
 // Static preflight only: runtime configuration, credentials, and end-to-end
@@ -17,6 +18,19 @@ if (config.vars?.GITHUB_OAUTH_ENABLED === 'true') {
   errors.push('Do not enable GitHub OAuth in committed Wrangler configuration');
 }
 const kv = config.kv_namespaces?.find(item => item.binding === 'OAUTH_KV');
+const vars = melConfig.vars || {};
+if (!melConfig.services?.some(item => item.binding === 'AUTH_SERVER' && item.service === config.name)) {
+  errors.push('MEL AUTH_SERVER Service Binding must target the dedicated authorization Worker');
+}
+if (vars.MCP_RESOURCE_URL !== 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp' ||
+    vars.MCP_OAUTH_ISSUER !== 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev' ||
+    vars.MCP_OAUTH_OWNER_SUB !== 'github:325292704' ||
+    vars.MCP_OAUTH_VALIDATION_MODE !== 'service-binding') {
+  errors.push('MEL OAuth resource, issuer, owner subject and validation mode must match the authorization Worker');
+}
+if (vars.COMPANION_MCP_HTTP_ENABLED === 'true' || vars.COMPANION_SIGNED_PROPOSALS_ENABLED === 'true') {
+  errors.push('MCP HTTP and signed proposal features must remain disabled before staging acceptance');
+}
 if (!kv?.id || !/^[0-9a-f]{32}$/i.test(kv.id)) errors.push('OAUTH_KV must use a real 32-character Cloudflare KV namespace ID');
 if (pkg.dependencies?.['@cloudflare/workers-oauth-provider'] !== '1.2.4' ||
     lock.packages?.['']?.dependencies?.['@cloudflare/workers-oauth-provider'] !== '1.2.4' ||
