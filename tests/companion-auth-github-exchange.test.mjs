@@ -35,6 +35,6 @@ test('denies missing credentials, PKCE verifier, unexpected callback, bad respon
   assert.equal(await exchangeGitHubCode(code, verifier, { ...env, GITHUB_OAUTH_REDIRECT_URI: 'https://evil.example/callback' }, async () => { throw Error('should not call'); }), null);
   assert.equal(await exchangeGitHubCode('invalid code', verifier, env, async () => { throw Error('should not call'); }), null);
   assert.equal(await exchangeGitHubCode(code, verifier, env, async () => Response.json({ error: 'bad_verification_code' })), null);
-  assert.equal(await exchangeGitHubCode(code, env, async () => Response.json({ access_token: access, token_type: 'mac' })), null);
-  assert.equal(await exchangeGitHubCode(code, env, async () => { throw Error('offline'); }), null);
+  assert.equal(await exchangeGitHubCode(code, verifier, env, async () => Response.json({ access_token: access, token_type: 'mac' })), null);
+  assert.equal(await exchangeGitHubCode(code, verifier, env, async () => { throw Error('offline'); }), null);
 });
