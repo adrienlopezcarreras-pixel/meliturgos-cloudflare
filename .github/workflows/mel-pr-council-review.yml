@@ -1,37 +1,10 @@
 name: mel-pr-council-review
 
+# Historical Council reviews are manual-only. Automatic workflow_run fan-out
+# and multiple legacy schedules produced repeated runs for unrelated CI jobs.
+# Keep the read-only review capability available when an owner explicitly asks.
+
 on:
-  # Review the Contingence release candidate automatically after each
-  # relevant completed CI workflow; never run untrusted PR code.
-  workflow_run:
-    workflows:
-      - gen2-17-multi-cycle-ci
-      - MEL-RES-05 encrypted backup CI
-      - Professor UI audit CI
-      - MEL Core durable work CI
-      - mel-conn-01-public-chat-ci
-      - shardvault-ci
-      - MEL external contingency monitor
-      - mel-work-free-validation
-      - hardware-lab-ci
-      - lora-runtime-pipeline-ci
-      - mel-self-audit-supervisor-ci
-      - cloudflare-api-relay
-      - reconciled-development-audit-ci
-      - max-cloud-readiness-ci
-      - cloud-bridge-auth-ci
-      - evolution-ledger-ci
-    types: [completed]
-  # Recover a CI-complete PR that predates installation of this workflow on main.
-  schedule:
-    # Even-hour historical audit for merged #3094.
-    - cron: '47 */2 * * *'
-    # Odd-hour maintenance review for open #3103; keep the audit slot separate.
-    - cron: '17 1-23/2 * * *'
-    # Independent MAX repair reviews: daily fallback, distinct from legacy slots.
-    # Open PRs only; merged repairs are never reviewed retroactively as release approvals.
-    - cron: '07 2 * * *'
-    - cron: '37 2 * * *'
   workflow_dispatch:
     inputs:
       pr_number:
@@ -42,7 +15,6 @@ on:
         description: Exact immutable 40-character PR head to review
         type: string
         required: true
-
       owner_manual_review:
         description: Owner-only read-only review of an open internal PR; never merges or deploys
         type: boolean
