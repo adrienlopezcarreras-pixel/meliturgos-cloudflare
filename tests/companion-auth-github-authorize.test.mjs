@@ -20,7 +20,10 @@ test('GitHub authorization URL preserves server-generated state and exact callba
   assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
 });
 
+
+test('GitHub authorization URL accepts a standard dotted client ID', () => {
   assert.equal(new URL(githubAuthorizationUrl(state, challenge, { ...env, GITHUB_OAUTH_CLIENT_ID: 'Iv1.1234567890123456' })).searchParams.get('client_id'), 'Iv1.1234567890123456');
+});
 
 test('GitHub authorization URL fails closed for invalid state and callback', () => {
   assert.equal(githubAuthorizationUrl('short', challenge, env), null);
