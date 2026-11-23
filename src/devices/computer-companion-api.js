@@ -122,6 +122,10 @@ function hasFreshComputerDeviceHeartbeat(device,now=Date.now()){
  const at=Number(device?.last_seen_at);
  return Number.isSafeInteger(at)&&at>0&&at<=now&&now-at<35_000;
 }
+function hasInteractiveWindowsSession(device){
+ const sessionId=Number(device?.metadata?.windows_session_id);
+ return Number.isSafeInteger(sessionId)&&sessionId>0&&device?.metadata?.windows_interactive===true;
+}
 function normalizeCommand(r){if(!r)return null;return {id:r.id,device_id:r.device_id,session_id:r.session_id,status:r.status,created_at:Number(r.created_at||0),claimed_at:r.claimed_at==null?null:Number(r.claimed_at),finished_at:r.finished_at==null?null:Number(r.finished_at),result:parse(r.result_json,null),error_code:r.error_code||null}}
 
 async function authDevice(request,env){
@@ -1105,7 +1109,7 @@ async function submitSignedProposalBody(env,b){
  if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(device))
   return json({ok:false,code:"COMPANION_DEVICE_NOT_READY"},409);
  const sessionId=Number(device.metadata?.windows_session_id);
- if(!Number.isSafeInteger(sessionId)||sessionId<=0||device.metadata?.windows_interactive!==true)
+ if(!hasInteractiveWindowsSession(device))
   return json({ok:false,code:"COMPANION_INTERACTIVE_SESSION_UNVERIFIED"},409);
  if(!await proposalDeviceKey(env,id))return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
  const nonce=crypto.randomUUID().replace(/-/g,""),issued=Math.floor(Date.now()/1000);
@@ -1123,7 +1127,7 @@ export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal)
  return {request_id:body.request_id,status:body.status};
 }
 async function deviceNextProposal(env,a){
- if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device))
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  await proposalTables(env);
  const nowMs=Date.now(),now=Math.floor(nowMs/1000);
@@ -1131,7 +1135,7 @@ async function deviceNextProposal(env,a){
  if(!row)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  // Verify signing is available before consuming the one-shot proposal.
  if(!await proposalDeviceKey(env,a.device.id))return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
  if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload:parse(row.payload_json,{})};
  const signature=await proposalSign(env,a.device.id,body);
@@ -1139,7 +1143,7 @@ async function deviceNextProposal(env,a){
  return json({...body,signature});
 }
 async function deviceProposalReceipt(request,env,a){
- if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device))
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return json({ok:false,code:"OWNER_HALT_OR_DISABLED"},409);
  const b=await request.json().catch(()=>null);
  const fields=["computer_id","executed","execution_verified","issued_at","request_id","schema","signature","status"];
@@ -1168,13 +1172,13 @@ async function deviceProposalReceipt(request,env,a){
  const prior=b.status==="completed"||b.status==="unverified"||b.status==="failed"
   ?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"];
  const placeholders=prior.map(()=>"?").join(",");
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
   .bind("REPORTED_"+b.status.toUpperCase(),b.request_id,a.device.id,...prior,a.device.id,nowMs-35_000,nowMs).run();
  if(Number(changed?.meta?.changes)!==1)return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
  return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
 }
 async function deviceProposalState(env,a,url){
- if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device))
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return json({ok:true,permitted:false,code:"OWNER_HALT_OR_DISABLED"});
  const id=url.searchParams.get("request_id");
  if(!/^[0-9a-f]{32}$/.test(id||""))return json({ok:true,permitted:false,code:"INVALID_REQUEST_ID"});
@@ -1184,6 +1188,7 @@ async function deviceProposalState(env,a,url){
  const current=await env.DB.prepare("SELECT halted,metadata,last_seen_at FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
  const settings=parse(current?.metadata,{});
  const eligible=Number(current?.halted)===0&&settings.remote_access_enabled===true&&
+  hasInteractiveWindowsSession({metadata:settings})&&
   hasFreshComputerDeviceHeartbeat({last_seen_at:Number(current?.last_seen_at||0)},nowMs)&&
   row?.status==="CLAIMED"&&Number(row.expires_at)>now;
  if(!eligible)return json({ok:true,permitted:false,code:"PROPOSAL_EXPIRED_OR_REVOKED"});
