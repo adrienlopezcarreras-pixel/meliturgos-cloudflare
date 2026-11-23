@@ -14,14 +14,18 @@ import { companionMcpProtectedResourceMetadata } from './companion-mcp-metadata.
  * The caller MUST mount this function only at a protected MCP path.
  * This module intentionally provides no credential issuer or public route.
  */
-export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner = verifyCompanionOAuthOwner) {
+export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner = verifyCompanionOAuthOwner, propose = undefined) {
   if (typeof verifyOwner !== 'function') {
     return Response.json({ error: 'OAUTH_VERIFIER_NOT_CONFIGURED' }, { status: 503 });
   }
   let verified = false;
+  let controlAuthorized = false;
   try {
     const identity = await verifyOwner(request, env);
     verified = identity?.authenticated === true && identity?.owner === true;
+    // Control is never inferred from owner identity or status scope alone.
+    controlAuthorized = verified && Array.isArray(identity?.scopes) &&
+      identity.scopes.includes('companion:control') && typeof propose === 'function';
   } catch {
     verified = false;
   }
@@ -45,6 +49,8 @@ export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner 
   }
   return handleCompanionMcp(request, {
     authorizedOwner: true,
+    controlAuthorized,
+    ...(controlAuthorized ? { propose } : {}),
     expectedOrigin: env?.MCP_ALLOWED_ORIGIN || undefined,
     readStatus: () => readCompanionStatusFromD1(env)
   });
