@@ -1,6 +1,6 @@
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
 import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
-import { verifyCompanionOAuthOwner } from './companion-mcp-oauth.js';
+import { verifyConfiguredCompanionOAuthOwner } from './companion-mcp-oauth.js';
 import { companionMcpProtectedResourceMetadata } from './companion-mcp-metadata.js';
 import { proposeSignedCompanionActionForVerifiedOwner } from './computer-companion-api.js';
 
@@ -15,7 +15,7 @@ import { proposeSignedCompanionActionForVerifiedOwner } from './computer-compani
  * The caller MUST mount this function only at a protected MCP path.
  * This module intentionally provides no credential issuer or public route.
  */
-export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner = verifyCompanionOAuthOwner, propose = undefined) {
+export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner = verifyConfiguredCompanionOAuthOwner, propose = undefined) {
   if (typeof verifyOwner !== 'function') {
     return Response.json({ error: 'OAUTH_VERIFIER_NOT_CONFIGURED' }, { status: 503 });
   }
@@ -61,7 +61,7 @@ export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner 
  * Dedicated, fail-closed dispatcher for a future explicit MCP mount.
  * Does not mount itself in the production router.
  */
-export async function dispatchCompanionMcp(request, env, verifyOwner = verifyCompanionOAuthOwner, propose = undefined) {
+export async function dispatchCompanionMcp(request, env, verifyOwner = verifyConfiguredCompanionOAuthOwner, propose = undefined) {
   const configuredResource = env?.MCP_RESOURCE_URL;
   let resource;
   try { resource = new URL(configuredResource); } catch {
@@ -85,6 +85,6 @@ export async function dispatchCompanionMcp(request, env, verifyOwner = verifyCom
 // OAuth is checked by dispatchCompanionMcp before the callback is reachable.
 // No production HTTP route is installed by exporting this function.
 export async function dispatchCompanionMcpWithSignedProposals(request, env) {
-  return dispatchCompanionMcp(request, env, verifyCompanionOAuthOwner,
+  return dispatchCompanionMcp(request, env, verifyConfiguredCompanionOAuthOwner,
     proposal => proposeSignedCompanionActionForVerifiedOwner(env, proposal));
 }
