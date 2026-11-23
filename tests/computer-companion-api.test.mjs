@@ -521,6 +521,24 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     assert.equal(response.status,409);
     assert.equal((await response.json()).code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
 
+    // Unicode text entry uses the same signed, one-use proposal channel.
+    const typedText='Bonjour, Jérusalem !\nVérité interdite — 2026';
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/proposals/submit','POST',{
+      computer_id:'pc-signed-route-test',action:'windows.input.type',payload:{text:typedText}
+    }),env);
+    assert.equal(response.status,200);
+    const typed=await response.json();
+    assert.equal(typed.status,'pending_native_confirmation');
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next',{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    const typedProposal=await response.json();
+    assert.equal(typedProposal.action,'windows.input.type');
+    assert.deepEqual(typedProposal.payload,{text:typedText});
+    assert.match(typedProposal.signature,/^[0-9a-f]{64}$/);
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+typed.request_id,{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{ok:true,permitted:true,code:'AUTHORIZED'});
+
     // A second queued proposal is invalidated by owner STOP and cannot be claimed.
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/proposals/submit','POST',{
       computer_id:'pc-signed-route-test',action:'windows.input.key',payload:{key:'ENTER'}
