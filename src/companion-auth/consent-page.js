@@ -8,14 +8,16 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, char =>
 
 export function consentPage(details, handle, ownerSignInEnabled = false) {
   const scopes = details.scope
-    .filter(scope => scope === 'companion:status' || scope === 'companion:control')
+    .filter(scope => ['companion:status', 'companion:control', 'offline_access'].includes(scope))
     .map(scope => {
       const required = scope === 'companion:status';
+      const label = scope === 'companion:control' ? 'Allow mouse and keyboard control' :
+        scope === 'offline_access' ? 'Keep this connection active (refresh token)' : 'View Companion status';
       const checked = required ? ' checked' : '';
       const disabled = required ? ' disabled' : '';
       const requiredValue = required ? '<input type="hidden" name="scope" value="companion:status">' : '';
       return '<label><input type="checkbox" name="scope" value="' + escapeHtml(scope) + '"' + checked + disabled + '> ' +
-        escapeHtml(scope) + (required ? ' (required)' : ' (optional; explicit opt-in)') + '</label>' + requiredValue;
+        escapeHtml(label) + (required ? ' (required)' : ' (optional; explicit opt-in)') + '</label>' + requiredValue;
     }).join('<br>');
   const publisher = details.clientDomain
     ? 'Client metadata domain: ' + escapeHtml(details.clientDomain)
