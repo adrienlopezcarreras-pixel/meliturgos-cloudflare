@@ -25,7 +25,8 @@ export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner 
     const identity = await verifyOwner(request, env);
     verified = identity?.authenticated === true && identity?.owner === true;
     // Control is never inferred from owner identity or status scope alone.
-    controlAuthorized = verified && Array.isArray(identity?.scopes) &&
+    controlAuthorized = verified && env?.COMPANION_MCP_DESKTOP_ENABLED !== "false" &&
+      Array.isArray(identity?.scopes) &&
       identity.scopes.includes('companion:control') && typeof propose === 'function';
   } catch {
     verified = false;

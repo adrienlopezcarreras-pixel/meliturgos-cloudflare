@@ -133,3 +133,21 @@ test('canonical Worker MCP mount is explicit opt-in and delegates to OAuth dispa
   assert.match(source.slice(gate, dispatch), /resource\?\.protocol === "https:"/);
   assert.match(source.slice(gate, dispatch), /path === resource\.pathname/);
 });
+
+test('preview owner can read status but cannot submit a proposal even with control scope', async () => {
+  const preview = { ...env, COMPANION_MCP_DESKTOP_ENABLED: 'false' };
+  const owner = async () => ({ authenticated: true, owner: true, scopes: ['companion:status', 'companion:control'] });
+  const propose = async () => assert.fail('preview must never queue Windows input');
+  const status = await handleAuthenticatedCompanionMcp(request(), preview, owner, propose);
+  assert.equal(status.status, 200);
+  const input = new Request('https://mel.test/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: { name: 'mel_companion_propose', arguments: {
+        computer_id: 'pc-1', action: 'windows.input.click', payload: { x: 320, y: 240 }
+      } } })
+  });
+  const forbidden = await handleAuthenticatedCompanionMcp(input, preview, owner, propose);
+  assert.equal(forbidden.status, 400);
+  assert.equal((await forbidden.json()).error.message, "Unknown tool");
+});

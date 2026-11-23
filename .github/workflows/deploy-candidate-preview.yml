@@ -19,6 +19,12 @@ on:
       - '!scripts/github-action-relay-runner.mjs'
       - '!scripts/github-action-relay-stale-queue.mjs'
   workflow_dispatch:
+    inputs:
+      companion_oauth_validation:
+        description: Enable OAuth discovery and MCP initialization on the isolated preview
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -96,6 +102,7 @@ jobs:
         env:
           MEL_PREVIEW_D1_DATABASE_ID: ${{ vars.MEL_PREVIEW_D1_DATABASE_ID || secrets.MEL_PREVIEW_D1_DATABASE_ID }}
           MEL_PREVIEW_R2_BUCKET: ${{ vars.MEL_PREVIEW_R2_BUCKET || secrets.MEL_PREVIEW_R2_BUCKET }}
+          MEL_PREVIEW_COMPANION_OAUTH_VALIDATION: ${{ github.event_name == 'workflow_dispatch' && inputs.companion_oauth_validation }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
@@ -120,6 +127,14 @@ jobs:
             database_id: d1,
           }];
           config.env.preview.r2_buckets = [{ binding: 'MEDIA_BUCKET', bucket_name: bucket }];
+          if (process.env.MEL_PREVIEW_COMPANION_OAUTH_VALIDATION === 'true') {
+            Object.assign(config.env.preview.vars, {
+              MCP_RESOURCE_URL: 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp',
+              COMPANION_MCP_HTTP_ENABLED: 'true',
+              COMPANION_MCP_DESKTOP_ENABLED: 'false',
+              COMPANION_SIGNED_PROPOSALS_ENABLED: 'false'
+            });
+          }
           fs.writeFileSync('wrangler.jsonc', JSON.stringify(config, null, 2) + '\n');
           fs.appendFileSync(process.env.GITHUB_ENV, 'MEL_PREVIEW_R2_BUCKET=' + bucket + '\n');
           console.log('PREVIEW_RESOURCES_ISOLATED: distinct D1 UUID and R2 bucket validated; no production resource identity reused.');
