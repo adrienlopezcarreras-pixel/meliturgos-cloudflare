@@ -28,6 +28,7 @@
   },
   "dependencies": {
     "acorn": "8.15.0",
-    "tsx": "^4.23.13"
+    "tsx": "^4.23.13",
+    "@cloudflare/workers-oauth-provider": "1.2.4"
   }
 }
