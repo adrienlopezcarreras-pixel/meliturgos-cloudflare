@@ -58,3 +58,10 @@ test('rejects invalid limits and invalid UTF-8', async () => {
   });
   assert.equal(await readGitHubJson(response), null);
 });
+
+test('accepts GitHub REST vendor JSON used by GET /user', async () => {
+  const response = new Response(JSON.stringify({ id: 325292704, login: 'owner' }), {
+    headers: { 'content-type': 'application/vnd.github+json; charset=utf-8' }
+  });
+  assert.deepEqual(await readGitHubJson(response), { id: 325292704, login: 'owner' });
+});
