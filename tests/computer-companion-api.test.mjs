@@ -215,7 +215,7 @@ test('Windows desktop v2 keeps tray UI, headless engine, and packaged EXE contra
   assert.match(desktop,/NotifyIcon/);
   assert.match(desktop,/MEL-Companion\.exe/);
   assert.match(desktop,/MEL_COMPANION_NO_TRAY/);
-  assert.doesNotMatch(desktop,/EnvironmentVariables\["MEL_COMPANION_HEADLESS"\]/);
+  assert.match(desktop,/EnvironmentVariables\["MEL_COMPANION_HEADLESS"\]\s*=\s*"0"/);
   assert.match(desktop,/MEL_COMPANION_PARENT_PID/);
   assert.match(desktop,/SetProcessDpiAwarenessContext/);
   assert.match(desktop,/"screen",screen/);
