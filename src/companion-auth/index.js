@@ -13,7 +13,7 @@ const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 const oauth = new OAuthAuthorizationServer({
   issuer,
   resources: [resource],
-  scopesSupported: ['companion:status', 'companion:control'],
+  scopesSupported: ['companion:status', 'companion:control', 'offline_access'],
   clientIdMetadataDocumentEnabled: true
 });
 
