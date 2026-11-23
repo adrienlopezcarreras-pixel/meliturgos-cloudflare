@@ -1,3 +1,4 @@
+import { readGitHubJson } from './github-json.js';
 /**
  * Validate the authenticated GitHub account for a future upstream OAuth flow.
  * The numeric GitHub user ID is immutable across username changes.
@@ -20,8 +21,9 @@ export async function verifyGitHubOwner(accessToken, env, fetcher = fetch) {
       },
       signal: AbortSignal.timeout(5000)
     });
-    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
-    const user = await response.json();
+    if (!response.ok) return null;
+    const user = await readGitHubJson(response);
+    if (!user) return null;
     if (!Number.isSafeInteger(user?.id) || String(user.id) !== expected) return null;
     return { userId: 'github:' + expected };
   } catch {
