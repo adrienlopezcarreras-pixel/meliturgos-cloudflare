@@ -1,5 +1,6 @@
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
 import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
+import { verifyCompanionOAuthOwner } from './companion-mcp-oauth.js';
 
 /**
  * Integrates MCP with MEL's D1 database without exposing the endpoint.
@@ -12,7 +13,7 @@ import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
  * The caller MUST mount this function only at a protected MCP path.
  * This module intentionally provides no credential issuer or public route.
  */
-export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner) {
+export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner = verifyCompanionOAuthOwner) {
   if (typeof verifyOwner !== 'function') {
     return Response.json({ error: 'OAUTH_VERIFIER_NOT_CONFIGURED' }, { status: 503 });
   }
