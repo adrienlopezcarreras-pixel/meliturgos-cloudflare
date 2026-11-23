@@ -54,3 +54,14 @@ test('the GitHub cleanup reads the repository without a trailing slash', () => {
   const script = readFileSync('windows-companion/MEL-Nettoyage-GitHub.ps1', 'utf8');
   assert.match(script, /\$endpoint= if\(\$path\)\{"repos\/\$Repo\/\$path"\}else\{"repos\/\$Repo"\}/);
 });
+
+test('native Companion updater starts the installed executable, not the extracted ZIP copy', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  assert.match(update, /\$stagedExe = \$installedExe \+ '\.new'/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\$null\)/);
+  assert.match(update, /Start-Process -FilePath \$installedExe -PassThru/);
+  assert.doesNotMatch(update, /Start-Process -FilePath \$packageExe/);
+  assert.match(update, /COMPANION_NATIVE_RUNNING_FROM_NON_INSTALLED_PATH/);
+  assert.match(update, /COMPANION_NATIVE_STAGING_HASH_MISMATCH/);
+  assert.match(update, /Copy-Item -LiteralPath \$backupExe -Destination \$installedExe -Force/);
+});
