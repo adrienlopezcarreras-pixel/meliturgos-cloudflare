@@ -72,3 +72,20 @@ test('native Companion updater starts the installed executable, not the extracte
   assert.match(update, /COMPANION_NATIVE_STAGING_HASH_MISMATCH/);
   assert.match(update, /Copy-Item -LiteralPath \$backupExe -Destination \$installedExe -Force/);
 });
+
+test('MCP/support files are committed only after the installed native process and engine pass verification', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  const installFunction = update.slice(update.indexOf('function Install-SupportUpdates'), update.indexOf('$nativeUpdateNeeded ='));
+  assert.match(installFunction, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
+  assert.match(installFunction, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\$null\)/);
+  assert.match(installFunction, /COMPANION_SUPPORT_ROLLBACK_FAILED/);
+  assert.match(installFunction, /throw \$supportError/);
+  const consent = update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'");
+  const invocation = update.lastIndexOf('Install-SupportUpdates -names $supportUpdates');
+  const processPath = update.indexOf('COMPANION_NATIVE_RUNNING_FROM_NON_INSTALLED_PATH');
+  const engineHash = update.indexOf('COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH');
+  assert.ok(consent >= 0 && invocation > consent);
+  assert.ok(processPath > consent && engineHash > processPath);
+  assert.ok(invocation > engineHash, 'support assets must wait until native EXE and embedded engine are verified');
+  assert.match(update, /Install-SupportUpdates -names \$supportUpdates/);
+});
