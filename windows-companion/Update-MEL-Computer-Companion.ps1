@@ -59,6 +59,49 @@ foreach ($name in $supportFiles) {
     $supportUpdates += $name
   }
 }
+function Install-SupportUpdates([string[]]$names) {
+  $changed = New-Object System.Collections.Generic.List[object]
+  try {
+    foreach ($name in $names) {
+      $from = Join-Path $PSScriptRoot $name
+      $to = Join-Path $melDir $name
+      $staged = $to + '.new'
+      $backup = $to + '.previous'
+      $hadOriginal = Test-Path -LiteralPath $to -PathType Leaf
+      if ($hadOriginal) { Copy-Item -LiteralPath $to -Destination $backup -Force }
+      Copy-Item -LiteralPath $from -Destination $staged -Force
+      if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne
+          (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
+        throw "COMPANION_SUPPORT_STAGING_HASH_MISMATCH:$name"
+      }
+      if ($hadOriginal) { [System.IO.File]::Replace($staged,$to,$null) }
+      else { Move-Item -LiteralPath $staged -Destination $to -Force }
+      $changed.Add([pscustomobject]@{Path=$to;Backup=$backup;HadOriginal=$hadOriginal})
+    }
+  } catch {
+    $supportError = $_
+    for ($i=$changed.Count-1; $i -ge 0; $i--) {
+      $entry = $changed[$i]
+      try {
+        if ($entry.HadOriginal -and (Test-Path -LiteralPath $entry.Backup -PathType Leaf)) {
+          Copy-Item -LiteralPath $entry.Backup -Destination $entry.Path -Force
+        } elseif (Test-Path -LiteralPath $entry.Path -PathType Leaf) {
+          Remove-Item -LiteralPath $entry.Path -Force
+        }
+      } catch { Write-Warning "COMPANION_SUPPORT_ROLLBACK_FAILED:$($entry.Path)" }
+    }
+    foreach ($name in $names) {
+      $staged = (Join-Path $melDir $name) + '.new'
+      if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+    }
+    throw $supportError
+  }
+  foreach ($entry in $changed) {
+    if (Test-Path -LiteralPath $entry.Backup) { Remove-Item -LiteralPath $entry.Backup -Force -ErrorAction SilentlyContinue }
+  }
+  return $changed.Count
+}
+
 $nativeUpdateNeeded = ($previousHash -ne $newHash -or !$engineCurrent)
 if (!$nativeUpdateNeeded -and $supportUpdates.Count -eq 0) {
   Write-Host 'Application native, moteur et scripts deja a jour. Appairage conserve.'
@@ -68,22 +111,9 @@ Write-Host "PC existant : $($config.computer_id)"
 Write-Host 'Cette operation conserve computer.json et ne modifie aucun fichier avant confirmation.'
 $approval = Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'
 if ($approval -cne 'METTRE_A_JOUR') { throw 'COMPANION_UPDATE_NOT_APPROVED' }
-$supportUpdated = 0
-foreach ($name in $supportUpdates) {
-  $from = Join-Path $PSScriptRoot $name
-  $to = Join-Path $melDir $name
-  $stagedSupport = $to + '.new'
-  Copy-Item -LiteralPath $from -Destination $stagedSupport -Force
-  if ((Get-FileHash -LiteralPath $stagedSupport -Algorithm SHA256).Hash -ne
-      (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
-    Remove-Item -LiteralPath $stagedSupport -Force -ErrorAction SilentlyContinue
-    throw "COMPANION_SUPPORT_STAGING_HASH_MISMATCH:$name"
-  }
-  Move-Item -LiteralPath $stagedSupport -Destination $to -Force
-  $supportUpdated++
-}
-if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
 if (!$nativeUpdateNeeded) {
+  $supportUpdated = Install-SupportUpdates -names $supportUpdates
+  if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
   Write-Host 'Ressources mises a jour. Application native, moteur et appairage conserves.'
   return
 }
@@ -144,6 +174,10 @@ try {
       (Get-FileHash -LiteralPath $installedEngine -Algorithm SHA256).Hash -ne $expectedEngineHash) {
     throw 'COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH'
   }
+  # Only update adjacent MCP/support files after the installed EXE and its
+  # embedded engine have both started and passed path/hash verification.
+  $supportUpdated = Install-SupportUpdates -names $supportUpdates
+  if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
   if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force }
   Write-Host 'Companion natif mis a jour dans le dossier MEL installe et demarre depuis cet emplacement.'
 } catch {
