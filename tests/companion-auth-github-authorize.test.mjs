@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { githubAuthorizationUrl } from '../src/companion-auth/github-authorize.js';
+
+const env = {
+  GITHUB_OAUTH_CLIENT_ID: 'Iv1_1234567890123456',
+  GITHUB_OAUTH_REDIRECT_URI: 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback'
+};
+const state = 'a'.repeat(48);
+
+test('GitHub authorization URL preserves server-generated state and exact callback', () => {
+  const url = new URL(githubAuthorizationUrl(state, env));
+  assert.equal(url.origin, 'https://github.com');
+  assert.equal(url.pathname, '/login/oauth/authorize');
+  assert.equal(url.searchParams.get('state'), state);
+  assert.equal(url.searchParams.get('redirect_uri'), env.GITHUB_OAUTH_REDIRECT_URI);
+  assert.equal(url.searchParams.has('scope'), false);
+});
+
+test('GitHub authorization URL fails closed for invalid state and callback', () => {
+  assert.equal(githubAuthorizationUrl('short', env), null);
+  assert.equal(githubAuthorizationUrl(state, { ...env, GITHUB_OAUTH_REDIRECT_URI: 'https://evil.test' }), null);
+  assert.equal(githubAuthorizationUrl(state, {}), null);
+});
