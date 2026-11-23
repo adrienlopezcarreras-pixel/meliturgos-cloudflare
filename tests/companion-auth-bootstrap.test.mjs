@@ -58,7 +58,7 @@ test('OAuth approval accepts only requested status and explicit control scopes',
 
 test('GitHub callback verifies upstream state and owner before completing MCP authorization', () => {
   const finish = source.indexOf('api.finishUpstream(request)');
-  const exchange = source.indexOf('exchangeGitHubCode(url.searchParams.get(\'code\'), this.env)');
+  const exchange = source.indexOf('exchangeGitHubCode(url.searchParams.get(\'code\'), data?.codeVerifier, this.env)');
   const ownerCheck = source.indexOf('verifyGitHubOwner(token, this.env)');
   const grant = source.indexOf('api.completeAuthorization(');
   assert.ok(finish >= 0);
@@ -95,4 +95,15 @@ test('OAuth callbacks and redirect responses are never cacheable', () => {
   assert.match(source, /headers\.set\('Cache-Control', 'no-store'\)/);
   assert.match(source, /upstream\.headers\.set\('Cache-Control', 'no-store'\)/);
   assert.match(source, /denied\.headers\.set\('Cache-Control', 'no-store'\)/);
+});
+
+test('GitHub upstream authorization binds its PKCE verifier to Cloudflare state', () => {
+  const pair = source.indexOf('createGitHubPkcePair()');
+  const begin = source.indexOf('api.beginUpstream(approved.request, {');
+  const callback = source.indexOf('exchangeGitHubCode(url.searchParams.get(\'code\'), data?.codeVerifier, this.env)');
+  assert.ok(pair >= 0);
+  assert.ok(begin > pair);
+  assert.match(source.slice(begin, callback), /data: \{ codeVerifier: pkce\.verifier \}/);
+  assert.match(source, /githubAuthorizationUrl\(upstream\.state, pkce\.challenge, this\.env\)/);
+  assert.ok(callback > begin);
 });
