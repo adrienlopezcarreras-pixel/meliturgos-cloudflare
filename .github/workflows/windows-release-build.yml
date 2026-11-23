@@ -5,6 +5,7 @@ on:
     paths:
       - 'assets/MEL-Computer-*.ps1'
       - 'windows-companion/**'
+      - 'tests/windows-companion-powershell-encoding.test.mjs'
       - 'tools/mel-companion-mcp.mjs'
       - 'tests/mel-companion-mcp.test.mjs'
       - 'tests/fixtures/mel-mcp-*.mjs'
