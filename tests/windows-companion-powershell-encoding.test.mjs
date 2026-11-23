@@ -23,7 +23,9 @@ test('restarts and updates never leave a stale cleanup script installed', () => 
   assert.match(update, /'mel-companion-mcp\.mjs'/);
   assert.match(update, /'Start-MEL-Companion-MCP\.ps1'/);
   assert.match(update, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
-  assert.match(update, /Move-Item -LiteralPath \$stagedSupport -Destination \$to -Force/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\$null\)/);
+  assert.match(update, /Move-Item -LiteralPath \$staged -Destination \$to -Force/);
+  assert.match(update, /Copy-Item -LiteralPath \$entry\.Backup -Destination \$entry\.Path -Force/);
   assert.match(update, /COMPANION_NATIVE_STOP_UNCONFIRMED/);
   assert.match(update, /COMPANION_ENGINE_STOP_UNCONFIRMED/);
 });
