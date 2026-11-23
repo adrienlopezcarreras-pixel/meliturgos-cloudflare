@@ -37,7 +37,10 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         }
         const token = await exchangeGitHubCode(url.searchParams.get('code'), this.env);
         const owner = token && await verifyGitHubOwner(token, this.env);
-        if (!owner) return new Response('Owner identity not verified', { status: 403, headers });
+        if (!owner) {
+          headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
+          return new Response(null, { status: 302, headers });
+        }
         const { redirectTo } = await api.completeAuthorization({
           request: original, userId: owner.userId, metadata: {},
           scope: original.scope, props: { ownerVerified: true }
