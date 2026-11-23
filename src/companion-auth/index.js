@@ -3,6 +3,7 @@ import { consentPage } from './consent-page.js';
 import { githubAuthorizationUrl } from './github-authorize.js';
 import { exchangeGitHubCode } from './github-exchange.js';
 import { verifyGitHubOwner } from './github-owner.js';
+import { githubLoginReady } from './github-ready.js';
 import { AuthorizationError, OAuthAuthorizationServer } from '@cloudflare/workers-oauth-provider';
 
 const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
@@ -26,7 +27,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
     const url = new URL(request.url);
     if (url.pathname === '/github/callback') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
-      if (this.env.GITHUB_OAUTH_ENABLED !== 'true') return new Response('Owner sign-in disabled', { status: 503 });
+      if (!githubLoginReady(this.env)) return new Response('Owner sign-in disabled', { status: 503 });
       const api = oauth.getOAuthApi(this.env);
       try {
         const { request: original, headers } = await api.finishUpstream(request);
@@ -50,7 +51,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       if (request.method === 'POST') {
         const form = await request.formData();
         if (form.get('decision') === 'approve') {
-          if (this.env.GITHUB_OAUTH_ENABLED !== 'true') return new Response('Owner authentication is not configured', { status: 503 });
+          if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
             const approved = await api.approveConsent(request, String(form.get('handle') || ''));
             const upstream = await api.beginUpstream(approved.request, { headers: approved.headers });
@@ -85,7 +86,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       const consent = await api.beginConsent(authRequest);
       consent.headers.set('Content-Type', 'text/html; charset=utf-8');
       consent.headers.set('Cache-Control', 'no-store');
-      return new Response(consentPage(details, consent.handle, this.env.GITHUB_OAUTH_ENABLED === 'true'), { headers: consent.headers });
+      return new Response(consentPage(details, consent.handle, githubLoginReady(this.env)), { headers: consent.headers });
     }
     return oauth.fetch(request, this.env, this.ctx);
   }
