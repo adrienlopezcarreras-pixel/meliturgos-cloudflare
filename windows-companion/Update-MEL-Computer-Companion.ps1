@@ -23,23 +23,44 @@ $newHash = (Get-FileHash -LiteralPath $packageExe -Algorithm SHA256).Hash
 $expectedEngineHash = (Get-FileHash -LiteralPath $packageEngine -Algorithm SHA256).Hash
 $engineCurrent = (Test-Path -LiteralPath $installedEngine -PathType Leaf) -and
   ((Get-FileHash -LiteralPath $installedEngine -Algorithm SHA256).Hash -eq $expectedEngineHash)
-# Validate owner-maintenance payloads before prompting, but do not modify the PC yet.
-# The explicit owner approval below must precede every copied or replaced file.
-$scriptUpdates = @()
-foreach ($name in @('MEL-Grand-Nettoyage.ps1','MEL-Nettoyage-GitHub.ps1','MEL-Restaurer-Branches.ps1','MEL-Sauvegarde-Locale-D1.ps1')) {
+# Validate support files before prompting, but do not modify the PC yet.
+# This list includes the local MCP launcher and optional tools that the native
+# app expects beside its installed executable. Missing optional files are skipped.
+$supportFiles = @(
+  'MEL-Android-WiFi-Pairing.ps1',
+  'MEL-Local-AI-Benchmark.ps1',
+  'MEL-Waveshare-Flash.ps1',
+  'MEL-MINI-USB-Preflight.ps1',
+  'MEL-MINI-USB-Backup.ps1',
+  'local_readonly_preflight.py',
+  'inspect_partitions.py',
+  'inspect_ota_state.py',
+  'inspect_image.py',
+  'MEL-Grand-Nettoyage.ps1',
+  'MEL-Nettoyage-GitHub.ps1',
+  'MEL-Restaurer-Branches.ps1',
+  'MEL-Sauvegarde-Locale-D1.ps1',
+  'mel-companion-mcp.mjs',
+  'Start-MEL-Companion-MCP.ps1',
+  'MEL-Companion-MCP-README.md'
+)
+$supportUpdates = @()
+foreach ($name in $supportFiles) {
   $from = Join-Path $PSScriptRoot $name
   $to = Join-Path $melDir $name
   if (!(Test-Path -LiteralPath $from -PathType Leaf)) { continue }
-  $parseErrors = $null
-  [void][System.Management.Automation.Language.Parser]::ParseFile($from,[ref]$null,[ref]$parseErrors)
-  if ($parseErrors.Count) { throw "COMPANION_PACKAGE_SCRIPT_INVALID:$name" }
+  if ([IO.Path]::GetExtension($name) -eq '.ps1') {
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($from,[ref]$null,[ref]$parseErrors)
+    if ($parseErrors.Count) { throw "COMPANION_PACKAGE_SCRIPT_INVALID:$name" }
+  }
   if (!(Test-Path -LiteralPath $to -PathType Leaf) -or
       (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
-    $scriptUpdates += $name
+    $supportUpdates += $name
   }
 }
 $nativeUpdateNeeded = ($previousHash -ne $newHash -or !$engineCurrent)
-if (!$nativeUpdateNeeded -and $scriptUpdates.Count -eq 0) {
+if (!$nativeUpdateNeeded -and $supportUpdates.Count -eq 0) {
   Write-Host 'Application native, moteur et scripts deja a jour. Appairage conserve.'
   return
 }
@@ -47,14 +68,23 @@ Write-Host "PC existant : $($config.computer_id)"
 Write-Host 'Cette operation conserve computer.json et ne modifie aucun fichier avant confirmation.'
 $approval = Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'
 if ($approval -cne 'METTRE_A_JOUR') { throw 'COMPANION_UPDATE_NOT_APPROVED' }
-$scriptsUpdated = 0
-foreach ($name in $scriptUpdates) {
-  Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $melDir $name) -Force
-  $scriptsUpdated++
+$supportUpdated = 0
+foreach ($name in $supportUpdates) {
+  $from = Join-Path $PSScriptRoot $name
+  $to = Join-Path $melDir $name
+  $stagedSupport = $to + '.new'
+  Copy-Item -LiteralPath $from -Destination $stagedSupport -Force
+  if ((Get-FileHash -LiteralPath $stagedSupport -Algorithm SHA256).Hash -ne
+      (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
+    Remove-Item -LiteralPath $stagedSupport -Force -ErrorAction SilentlyContinue
+    throw "COMPANION_SUPPORT_STAGING_HASH_MISMATCH:$name"
+  }
+  Move-Item -LiteralPath $stagedSupport -Destination $to -Force
+  $supportUpdated++
 }
-if ($scriptsUpdated) { Write-Host "Scripts de maintenance mis a jour : $scriptsUpdated." }
+if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
 if (!$nativeUpdateNeeded) {
-  Write-Host 'Scripts mis a jour. Application native, moteur et appairage conserves.'
+  Write-Host 'Ressources mises a jour. Application native, moteur et appairage conserves.'
   return
 }
 Write-Host 'La mise a jour native redemarre MEL Companion.'
