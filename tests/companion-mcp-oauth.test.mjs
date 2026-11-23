@@ -40,7 +40,7 @@ test('OAuth MCP verifies active, owner, issuer, audience and expiration', async 
       });
     };
     assert.deepEqual(await verifyCompanionOAuthOwner(request(), env),
-      { authenticated: true, owner: true });
+      { authenticated: true, owner: true, scopes: ['companion:status'] });
   } finally { globalThis.fetch = original; }
 });
 
