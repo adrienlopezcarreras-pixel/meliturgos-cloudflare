@@ -88,7 +88,7 @@ function safeSnapshot(snapshot = {}) {
   const safeElements = elements.slice(0, 150).map((element) => {
     const type = safeText(element?.type, 60);
     const name = safeText(element?.name, 180);
-    const sensitive = /password|passcode|mot de passe|secret|token/i.test(type + " " + name);
+    const sensitive = element?.is_password === true || /password|passcode|mot de passe|secret|token/i.test(type + " " + name + " " + safeText(element?.id, 120));
     return {
       index: Number.isInteger(element?.i) ? element.i : null,
       type,
