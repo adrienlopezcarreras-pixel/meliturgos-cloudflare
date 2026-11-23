@@ -91,7 +91,7 @@ test('mel_act accepts bounded Unicode text entry and rejects oversized or contro
   assert.equal(valid.status, 200);
   const value = JSON.parse((await valid.json()).result.content[0].text);
   assert.equal(value.executed, false);
-  const invalidTexts = ['x'.repeat(4001), 'bad\\u0000text', 'bad\\u0007text'];
+  const invalidTexts = ['x'.repeat(4001), 'bad' + String.fromCharCode(0) + 'text', 'bad' + String.fromCharCode(7) + 'text'];
   for (const text of invalidTexts) {
     const response = await handleCompanionMcp(call('tools/call', 32, {
       name: 'mel_act',
