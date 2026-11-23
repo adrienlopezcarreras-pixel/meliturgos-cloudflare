@@ -39,6 +39,10 @@
     {
       "binding": "MEL_BROWSER_COMPANION",
       "service": "mel-browser-companion"
+    },
+    {
+      "binding": "AUTH_SERVER",
+      "service": "mel-companion-auth"
     }
   ],
   "r2_buckets": [
@@ -94,7 +98,12 @@
     "MEL_AUTONOMOUS_PROBE_LIMIT": "20",
     "MEL_AUTONOMOUS_REPOSITORIES_JSON": "[]",
     "MEL_AUTONOMOUS_FEEDS_JSON": "[]",
-    "COMPANION_SIGNED_PROPOSALS_ENABLED": "true"
+    "COMPANION_SIGNED_PROPOSALS_ENABLED": "true",
+    "MCP_RESOURCE_URL": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp",
+    "MCP_OAUTH_ISSUER": "https://mel-companion-auth.adrien-lopezcarreras.workers.dev",
+    "MCP_OAUTH_OWNER_SUB": "github%3A325292704",
+    "MCP_OAUTH_VALIDATION_MODE": "service-binding",
+    "COMPANION_MCP_HTTP_ENABLED": "false"
   },
   "env": {
     "preview": {
@@ -154,8 +163,19 @@
         "MEL_AUTONOMOUS_PROBE_LIMIT": "20",
         "MEL_AUTONOMOUS_REPOSITORIES_JSON": "[]",
         "MEL_AUTONOMOUS_FEEDS_JSON": "[]",
-        "COMPANION_SIGNED_PROPOSALS_ENABLED": "false"
-      }
+        "COMPANION_SIGNED_PROPOSALS_ENABLED": "false",
+        "MCP_RESOURCE_URL": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp",
+        "MCP_OAUTH_ISSUER": "https://mel-companion-auth.adrien-lopezcarreras.workers.dev",
+        "MCP_OAUTH_OWNER_SUB": "github%3A325292704",
+        "MCP_OAUTH_VALIDATION_MODE": "service-binding",
+        "COMPANION_MCP_HTTP_ENABLED": "false"
+      },
+      "services": [
+        {
+          "binding": "AUTH_SERVER",
+          "service": "mel-companion-auth"
+        }
+      ]
     }
   }
 }

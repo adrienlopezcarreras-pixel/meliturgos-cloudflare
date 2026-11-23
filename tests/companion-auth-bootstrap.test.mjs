@@ -1,0 +1,161 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { selectedCompanionScopes } from '../src/companion-auth/consent-scopes.js';
+import { isConfiguredGitHubOAuthClientId } from '../src/companion-auth/github-client-id.js';
+
+const config = JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc', import.meta.url), 'utf8'));
+const melConfig = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+const source = readFileSync(new URL('../src/companion-auth/index.js', import.meta.url), 'utf8');
+
+test('OAuth authorization Worker remains a separate deployment', () => {
+  assert.equal(config.name, 'mel-companion-auth');
+  assert.equal(config.main, 'src/companion-auth/index.js');
+  assert.ok(config.compatibility_flags.includes('global_fetch_strictly_public'));
+  assert.ok(config.kv_namespaces.some(kv => kv.binding === 'OAUTH_KV'));
+});
+
+test('OAuth bootstrap does not silently authorize remote control', () => {
+  assert.match(source, /url\.pathname === '\/authorize'/);
+  assert.match(source, /status:\s*503/);
+  assert.doesNotMatch(source, /grantApproved|autoApprove|skipConsent/);
+});
+
+test('auth Worker KV binding remains an explicit deployment prerequisite', () => {
+  const kv = config.kv_namespaces.find(x => x.binding === 'OAUTH_KV');
+  assert.equal(kv.id, 'REPLACE_WITH_NEW_KV_NAMESPACE_ID');
+});
+
+
+test('authorization route requires consent and verified GitHub owner before issuing grants', () => {
+  assert.match(source, /api\.describeConsent\(authRequest\)/);
+  assert.match(source, /api\.beginConsent\(authRequest\)/);
+  assert.match(source, /api\.denyConsent\(request,/);
+  assert.match(source, /api\.approveConsent\(request,/);
+  assert.match(source, /api\.beginUpstream\(approved\.request,/);
+  assert.match(source, /api\.finishUpstream\(request\)/);
+  assert.match(source, /verifyGitHubOwner\(token, this\.env\)/);
+  assert.match(source, /if \(!owner\) \{/);
+  assert.match(source, /api\.completeAuthorization\(/);
+});
+
+test('upstream GitHub refusal returns OAuth access_denied through validated original request', () => {
+  assert.match(source, /api\.finishUpstream\(request\)/);
+  assert.match(source, /authorizationErrorRedirect\(original, 'access_denied'\)/);
+  assert.match(source, /headers\.set\('Location', authorizationErrorRedirect/);
+});
+
+test('unverified GitHub account returns an OAuth denial instead of issuing a grant', () => {
+  assert.match(source, /if \(!owner\) \{/);
+  assert.match(source, /headers\.set\('Location', authorizationErrorRedirect\(original, 'access_denied'\)\)/);
+  assert.match(source, /if \(!owner\)[\s\S]*?return new Response\(null, \{ status: 302, headers \}\)/);
+});
+
+test('OAuth approval accepts only requested status and explicit control scopes', () => {
+  assert.match(source, /selectedCompanionScopes\(form\)/);
+  assert.match(source, /scope: requestedScopes/);
+  assert.deepEqual(selectedCompanionScopes({ getAll: () => ['companion:status'] }), ['companion:status']);
+  assert.deepEqual(selectedCompanionScopes({ getAll: () => ['companion:status', 'companion:control'] }), ['companion:status', 'companion:control']);
+});
+
+test('GitHub callback verifies upstream state and owner before completing MCP authorization', () => {
+  const finish = source.indexOf('api.finishUpstream(request)');
+  const exchange = source.indexOf('exchangeGitHubCode(url.searchParams.get(\'code\'), data?.codeVerifier, this.env)');
+  const ownerCheck = source.indexOf('verifyGitHubOwner(token, this.env)');
+  const grant = source.indexOf('api.completeAuthorization(');
+  assert.ok(finish >= 0);
+  assert.match(source, /request: original, data, headers/);
+  assert.ok(exchange > finish);
+  assert.ok(ownerCheck > exchange);
+  assert.ok(grant > ownerCheck);
+  assert.match(source, /authorizationErrorRedirect\(original, 'access_denied'\)/);
+});
+
+test('authorization Worker pins owner identity and callback but remains disabled', () => {
+  const vars = config.vars;
+  assert.equal(vars.GITHUB_OAUTH_ENABLED, 'false');
+  assert.equal(vars.GITHUB_OAUTH_CLIENT_ID, 'REPLACE_WITH_GITHUB_OAUTH_CLIENT_ID');
+  assert.equal(isConfiguredGitHubOAuthClientId(vars.GITHUB_OAUTH_CLIENT_ID), false);
+  assert.equal(vars.GITHUB_OWNER_USER_ID, '325292704');
+  assert.equal(vars.GITHUB_OAUTH_REDIRECT_URI,
+    'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback');
+  assert.equal(Object.hasOwn(vars, 'GITHUB_OAUTH_CLIENT_SECRET'), false);
+});
+
+test('deployment preflight checks private binding, matching OAuth identities and disabled flags', () => {
+  const preflight = readFileSync(new URL('../scripts/check-companion-auth-deploy.mjs', import.meta.url), 'utf8');
+  assert.match(preflight, /AUTH_SERVER/);
+  assert.match(preflight, /MCP_RESOURCE_URL/);
+  assert.match(preflight, /MCP_OAUTH_ISSUER/);
+  assert.match(preflight, /MCP_OAUTH_OWNER_SUB/);
+  assert.match(preflight, /COMPANION_MCP_HTTP_ENABLED === 'true'/);
+  assert.match(preflight, /previewVars\.COMPANION_MCP_HTTP_ENABLED !== 'false'/);
+  assert.match(preflight, /previewVars\.COMPANION_SIGNED_PROPOSALS_ENABLED !== 'false'/);
+  assert.match(preflight, /Preview AUTH_SERVER Service Binding/);
+  assert.doesNotMatch(preflight, /vars\.COMPANION_SIGNED_PROPOSALS_ENABLED === 'true'/);
+  assert.match(preflight, /GITHUB_OAUTH_CLIENT_SECRET/);
+  assert.match(preflight, /GITHUB_OAUTH_CLIENT_ID/);
+});
+
+test('GitHub OAuth client ID guard is enforced at every authorization boundary', () => {
+  const helper = readFileSync(new URL('../src/companion-auth/github-client-id.js', import.meta.url), 'utf8');
+  const ready = readFileSync(new URL('../src/companion-auth/github-ready.js', import.meta.url), 'utf8');
+  const authorize = readFileSync(new URL('../src/companion-auth/github-authorize.js', import.meta.url), 'utf8');
+  const exchange = readFileSync(new URL('../src/companion-auth/github-exchange.js', import.meta.url), 'utf8');
+  const preflight = readFileSync(new URL('../scripts/check-companion-auth-deploy.mjs', import.meta.url), 'utf8');
+  const workflow = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
+  assert.match(helper, /!value\.startsWith\('REPLACE_WITH_'\)/);
+  assert.match(ready, /isConfiguredGitHubOAuthClientId\(env\?\.GITHUB_OAUTH_CLIENT_ID\)/);
+  assert.match(authorize, /isConfiguredGitHubOAuthClientId\(id\)/);
+  assert.match(exchange, /isConfiguredGitHubOAuthClientId\(clientId\)/);
+  assert.match(preflight, /isConfiguredGitHubOAuthClientId\(config\.vars\?\.GITHUB_OAUTH_CLIENT_ID\)/);
+  assert.match(workflow, /tests\/companion-auth-github-client-id\.test\.mjs/);
+  const pushPaths = workflow.slice(workflow.indexOf('  push:'), workflow.indexOf('  pull_request:'));
+  const pullPaths = workflow.slice(workflow.indexOf('  pull_request:'), workflow.indexOf('  workflow_dispatch:'));
+  assert.match(pushPaths, /tests\/companion-auth-github-client-id\.test\.mjs/);
+  assert.match(pullPaths, /tests\/companion-auth-github-client-id\.test\.mjs/);
+});
+
+test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
+  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
+});
+
+test('OAuth callbacks and redirect responses are never cacheable', () => {
+  assert.match(source, /headers\.set\('Cache-Control', 'no-store'\)/);
+  assert.match(source, /upstream\.headers\.set\('Cache-Control', 'no-store'\)/);
+  assert.match(source, /denied\.headers\.set\('Cache-Control', 'no-store'\)/);
+});
+
+test('GitHub upstream authorization binds its PKCE verifier to Cloudflare state', () => {
+  const pair = source.indexOf('createGitHubPkcePair()');
+  const begin = source.indexOf('api.beginUpstream(approved.request, {');
+  const callback = source.indexOf('exchangeGitHubCode(url.searchParams.get(\'code\'), data?.codeVerifier, this.env)');
+  assert.ok(pair >= 0);
+  assert.ok(begin > pair);
+  assert.match(source.slice(begin, callback), /data: \{ codeVerifier: pkce\.verifier \}/);
+  assert.match(source, /githubAuthorizationUrl\(upstream\.state, pkce\.challenge, this\.env\)/);
+  assert.ok(callback > begin);
+});
+
+test('GitHub owner mismatch denial is explicitly non-cacheable', () => {
+  const start = source.indexOf('if (!owner) {');
+  const end = source.indexOf('\n        }', start);
+  assert.ok(start >= 0 && end > start);
+  const block = source.slice(start, end);
+  assert.match(block, /authorizationErrorRedirect\(original, 'access_denied'\)/);
+  assert.match(block, /headers\.set\('Cache-Control', 'no-store'\)/);
+});
+
+test('OAuth client secret is a required Cloudflare secret and never a committed variable', () => {
+  assert.ok(config.secrets?.required?.includes('GITHUB_OAUTH_CLIENT_SECRET'));
+  assert.equal(Object.hasOwn(config.vars || {}, 'GITHUB_OAUTH_CLIENT_SECRET'), false);
+});
+
+test('new OAuth MCP entrypoint stays disabled without changing the existing native production proposal policy', () => {
+  assert.equal(melConfig.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(melConfig.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
+  assert.equal(melConfig.env.preview.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(melConfig.env.preview.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');
+  assert.ok(melConfig.services.some(item => item.binding === 'AUTH_SERVER' && item.service === 'mel-companion-auth'));
+  assert.ok(melConfig.env.preview.services.some(item => item.binding === 'AUTH_SERVER' && item.service === 'mel-companion-auth'));
+});
