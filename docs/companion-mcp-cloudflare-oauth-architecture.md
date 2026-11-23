@@ -12,9 +12,9 @@ Reference: https://developers.cloudflare.com/agents/model-context-protocol/proto
 - **Existing MEL Worker**: mount an `OAuthResourceServer` at `/mcp` using a Service Binding to the auth Worker. Validate resource, token, owner subject, and required scopes before passing a request to the existing MCP handler. Preserve the current fail-closed feature flags and all unrelated MEL routes.
 - **Windows COMPANION**: keep the existing native local-consent gate, queue signing, replay protection, and independent result verification. A successful OAuth authorization must never itself perform a click.
 
-## Migration hazard
+## Legacy migration note
 
-The current PR's `src/devices/companion-mcp-oauth.js` validates tokens through an **HTTPS RFC 7662 introspection endpoint** using `MCP_OAUTH_INTROSPECTION_URL`, `MCP_OAUTH_CLIENT_ID`, and `MCP_OAUTH_CLIENT_SECRET`. The Cloudflare 1.x split design instead validates tokens through `AUTH_SERVER.validateToken(resource, token)` on a **Service Binding**. It is **not compatible by configuration alone**. A separate, tested adapter or replacement of the verification boundary is necessary before enabling the MCP route. Do not set placeholder introspection secrets or turn on the flags to make the UI connect.
+The earlier RFC 7662 introspection verifier remains in the source only as a separately selected legacy mode. The current PR implementation uses Cloudflare's split-Worker provider and the private `AUTH_SERVER.validateToken(resource, token)` Service Binding. Do not configure both approaches together or copy legacy introspection credentials into the new Worker setup.
 
 ## Required integration gates
 
@@ -43,28 +43,13 @@ Cloudflare's current resource-server documentation defines the private `validate
 
 Reference: https://github.com/cloudflare/workers-oauth-provider/blob/main/docs/resource-servers.md
 
-## Bootstrap audit — incomplete implementation (2026-11-23)
+## Current bootstrap status — 23 November 2026
 
-The initial source scaffold exists at `src/companion-auth/index.js`, with a separate `wrangler.companion-auth.jsonc`. **Neither is deployable yet.** The root `package.json` does not depend on `@cloudflare/workers-oauth-provider`, and the auth Wrangler file contains an explicit placeholder KV namespace ID. Do not deploy or set feature flags based on the scaffold.
+The current PR branch contains the separate authorization Worker, browser-bound consent, GitHub owner verification by immutable numeric user ID, GitHub OAuth authorization-code exchange with PKCE S256, and the Cloudflare provider dependency pinned to `1.2.4` in both package manifest and lockfile.
 
-Before a deployable build, install a vetted 1.x release of the provider and commit the lockfile, create the dedicated KV namespace, replace the placeholder, and implement an actual owner identity and explicit per-client consent flow. Cloudflare documents the necessary `OAUTH_KV` binding and `global_fetch_strictly_public` compatibility flag for Client ID Metadata Documents; this flag is not currently present in the auth Wrangler configuration.
+The MEL resource Worker declares the private `AUTH_SERVER` Service Binding targeting `mel-companion-auth`. MEL validates tokens through `AUTH_SERVER.validateToken(resource, token)`. The binding belongs on the MEL resource Worker. The owner subject is aligned as `github%3A325292704` in callback verification and MEL top-level/preview configuration.
 
-The authorization Worker currently returns HTTP 503 for `/authorize` by design. No OAuth grant can be completed. The resource Worker also lacks its `AUTH_SERVER` service binding. This is a deliberately non-operational scaffold, not a completed feature.
+The auth Worker configuration still contains placeholders for its dedicated KV namespace ID and GitHub OAuth Client ID. The matching `GITHUB_OAUTH_CLIENT_SECRET` must be provisioned as a Cloudflare Worker secret; the Client ID, owner ID, and exact callback URL are public Wrangler variables. The login and MCP/proposal activation flags remain disabled.
 
-Official reference: https://github.com/cloudflare/workers-oauth-provider#quick-start
+CI has not yet confirmed successful OAuth bootstrap, MCP read-only, or proposal-contract runs on the latest branch head. No Wrangler dry-run, staging authorization exchange, staging deployment, or real Windows click is confirmed. The split-Worker scaffold must not be treated as an operational connection.
 
-
-
-## Superseding implementation status — 23 November 2026
-
-This section supersedes the earlier bootstrap-audit statements above where they conflict with the current PR head.
-
-- The root `package.json` and lockfile pin `@cloudflare/workers-oauth-provider` to `1.2.4`.
-- A separate authorization Worker exists at `src/companion-auth/index.js`; it performs browser-bound consent, GitHub owner verification by immutable numeric user ID, GitHub authorization-code exchange with PKCE S256, and provider authorization completion.
-- The MEL resource Worker declares the private `AUTH_SERVER` Service Binding to `mel-companion-auth`. The binding belongs on the MEL resource Worker, which calls `AUTH_SERVER.validateToken(resource, token)`.
-- The authorization subject is aligned as `github%3A325292704` in the auth callback and MEL top-level/preview configuration.
-- The Client ID and callback URI are public Wrangler variables. Only `GITHUB_OAUTH_CLIENT_SECRET` is a required Cloudflare Worker secret.
-- The authorization Worker's KV namespace ID and GitHub OAuth Client ID remain placeholders. `GITHUB_OAUTH_ENABLED` remains false. The MCP HTTP and signed-proposal feature flags remain disabled.
-- OAuth bootstrap, MCP read-only and proposal-contract CI have not yet produced successful job results on the current branch head. No Wrangler dry-run, staging OAuth exchange, staging deployment, or real Windows click is confirmed.
-
-The old RFC 7662 introspection verifier remains in the source only as a separately selected legacy mode. It is not the configured Service Binding mode for this implementation. Do not configure the new path with introspection client credentials or treat the source scaffold as deployed.
