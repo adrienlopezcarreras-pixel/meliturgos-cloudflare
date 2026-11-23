@@ -37,3 +37,9 @@ test('consent page warns about loopback redirect destinations', () => {
   const html = consentPage({ ...details, redirectHost: 'localhost', redirectIsLoopback: true }, 'h');
   assert.match(html, /application on this computer/);
 });
+
+test('consent page never claims client domain is a verified owner identity', () => {
+  const html = consentPage(details, 'h');
+  assert.match(html, /Client metadata domain:/);
+  assert.doesNotMatch(html, /Verified client domain:/);
+});
