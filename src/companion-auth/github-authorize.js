@@ -1,3 +1,5 @@
+import { isConfiguredGitHubOAuthClientId } from './github-client-id.js';
+
 const CALLBACK = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback';
 
 /**
@@ -7,7 +9,7 @@ const CALLBACK = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/gi
  */
 export function githubAuthorizationUrl(state, codeChallenge, env) {
   const id = env?.GITHUB_OAUTH_CLIENT_ID;
-  if (typeof id !== 'string' || !/^[A-Za-z0-9._-]{8,128}$/.test(id) ||
+  if (!isConfiguredGitHubOAuthClientId(id) ||
       typeof state !== 'string' || !/^[A-Za-z0-9_-]{20,512}$/.test(state) ||
       typeof codeChallenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(codeChallenge) ||
       env?.GITHUB_OAUTH_REDIRECT_URI !== CALLBACK) return null;
