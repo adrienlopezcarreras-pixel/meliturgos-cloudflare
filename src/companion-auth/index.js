@@ -5,6 +5,7 @@ import { githubAuthorizationUrl } from './github-authorize.js';
 import { exchangeGitHubCode } from './github-exchange.js';
 import { verifyGitHubOwner } from './github-owner.js';
 import { githubLoginReady } from './github-ready.js';
+import { createGitHubPkcePair } from './github-pkce.js';
 import { AuthorizationError, OAuthAuthorizationServer, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
 
 const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
@@ -30,13 +31,13 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       if (!githubLoginReady(this.env)) return new Response('Owner sign-in disabled', { status: 503 });
       const api = oauth.getOAuthApi(this.env);
       try {
-        const { request: original, headers } = await api.finishUpstream(request);
+        const { request: original, data, headers } = await api.finishUpstream(request);
         if (url.searchParams.has('error')) {
           headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
-        const token = await exchangeGitHubCode(url.searchParams.get('code'), this.env);
+        const token = await exchangeGitHubCode(url.searchParams.get('code'), data?.codeVerifier, this.env);
         const owner = token && await verifyGitHubOwner(token, this.env);
         if (!owner) {
           headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
@@ -70,8 +71,12 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
             const approved = await api.approveConsent(request, String(form.get('handle') || ''), {
               scope: requestedScopes
             });
-            const upstream = await api.beginUpstream(approved.request, { headers: approved.headers });
-            const destination = githubAuthorizationUrl(upstream.state, this.env);
+            const pkce = await createGitHubPkcePair();
+            const upstream = await api.beginUpstream(approved.request, {
+              data: { codeVerifier: pkce.verifier },
+              headers: approved.headers
+            });
+            const destination = githubAuthorizationUrl(upstream.state, pkce.challenge, this.env);
             if (!destination) return new Response('GitHub OAuth configuration invalid', { status: 503 });
             upstream.headers.set('Location', destination);
             upstream.headers.set('Cache-Control', 'no-store');
