@@ -21,3 +21,9 @@ Disable the MCP route first. Existing `/api/computer/v1/*` endpoints and the ins
 - No OAuth authorization server has been configured or tested.
 - No HTTPS MCP route or discovery endpoint has been mounted or deployed.
 - No real PC mouse/keyboard action has been executed.
+
+## Verified integration point (2026-11-23)
+
+The deployed Worker entrypoint is `src/index.js` (canonical core handler); the retired root `worker.js` is inert. Existing Windows Companion routes are handled by `maybeHandleComputerApi` imported from `src/devices/computer-companion-api.js`. The MCP dispatcher exists at `src/devices/companion-mcp-integration.js` but is deliberately not imported into the canonical Worker entrypoint.
+
+Do **not** insert an unauthenticated fallback route into `src/router.js` or mount a public MCP endpoint solely because unit tests pass. Before wiring the canonical Worker, provision and independently validate the OAuth issuer and all required Worker secrets, add resource discovery and WWW-Authenticate challenge behavior, and run a real end-to-end OAuth client test. Keep the old Companion API routing unchanged.
