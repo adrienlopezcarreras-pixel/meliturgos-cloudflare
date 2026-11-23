@@ -35,3 +35,9 @@ test('authorization route requires consent and verified GitHub owner before issu
   assert.match(source, /if \(!owner\) return new Response/);
   assert.match(source, /api\.completeAuthorization\(/);
 });
+
+test('upstream GitHub refusal returns OAuth access_denied through validated original request', () => {
+  assert.match(source, /api\.finishUpstream\(request\)/);
+  assert.match(source, /authorizationErrorRedirect\(original, 'access_denied'\)/);
+  assert.match(source, /headers\.set\('Location', authorizationErrorRedirect/);
+});
