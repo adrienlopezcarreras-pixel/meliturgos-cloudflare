@@ -78,6 +78,34 @@ test('mel_act rejects unexpected actions and unsafe arguments before calling Com
   assert.equal(count, 0);
 });
 
+test('mel_act accepts bounded Unicode text entry and rejects oversized or control-laden text', async () => {
+  const valid = await handleCompanionMcp(call('tools/call', 31, {
+    name: 'mel_act',
+    arguments: {
+      computer_id: 'pc-1',
+      idempotency_key: 'typed-text-task-01',
+      action: 'windows.input.type',
+      payload: { text: 'Bonjour, Jérusalem !\nVérité interdite — 2026' }
+    }
+  }), args);
+  assert.equal(valid.status, 200);
+  const value = JSON.parse((await valid.json()).result.content[0].text);
+  assert.equal(value.executed, false);
+  const invalidTexts = ['x'.repeat(4001), 'bad\\u0000text', 'bad\\u0007text'];
+  for (const text of invalidTexts) {
+    const response = await handleCompanionMcp(call('tools/call', 32, {
+      name: 'mel_act',
+      arguments: {
+        computer_id: 'pc-1',
+        idempotency_key: 'typed-text-task-02',
+        action: 'windows.input.type',
+        payload: { text }
+      }
+    }), args);
+    assert.equal(response.status, 400);
+  }
+});
+
 test('mel_act reports a pending native confirmation, never execution', async () => {
   const input = { computer_id: 'pc-1', idempotency_key: 'task-20261123-001',
     action: 'windows.input.click', payload: { x: 320, y: 240 } };
