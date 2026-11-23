@@ -196,6 +196,17 @@ function reusablePackage(job, proposal) {
  * trigger a repair proposal for the same approved goal, but never expands the
  * Teacher-approved scope or bypasses the release gate.
  */
+export function selectPreparedMissionPackage(candidatePackage, { repairFor = '', lastPrepared = null } = {}) {
+  if (!candidatePackage) return null;
+  // Verify an exact prepared package that is already present on the candidate
+  // through the bridge's no-diff test/CI path. Only avoid replay when that same
+  // prepared package already failed and this is its repair attempt.
+  const sameFailedPackage = Boolean(repairFor)
+    && lastPrepared?.source === 'prepared-package'
+    && lastPrepared?.package_sha256 === candidatePackage?.proposal?.provenance?.package_sha256;
+  return sameFailedPackage ? null : candidatePackage;
+}
+
 export async function prepareApprovedBridgePackage({
   env,
   repository,
@@ -287,8 +298,7 @@ export async function prepareApprovedBridgePackage({
   const lastPrepared = current?.result_json?.bridge_preparation?.mentor?.provenance;
   const candidatePackage = checkPreparedSource ? checkedPrepared
     : await preparedMissionPackage(env, code, current, inspectedFiles, fetchImpl);
-  const prepared = candidatePackage?.all_already_applied ? null : repairFor && lastPrepared?.source === 'prepared-package'
-    && lastPrepared?.package_sha256 === candidatePackage?.proposal?.provenance?.package_sha256 ? null : candidatePackage;
+  const prepared = selectPreparedMissionPackage(candidatePackage, { repairFor, lastPrepared });
   const mentor = prepared || await engine.propose({
     env,
     jobId: current.id,
