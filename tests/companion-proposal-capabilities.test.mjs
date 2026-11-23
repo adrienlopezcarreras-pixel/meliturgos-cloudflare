@@ -35,7 +35,7 @@ test('device key provisioning is authenticated and fails closed', () => {
   const route = handler.indexOf('url.pathname===COMPUTER_ROUTES.proposalKey');
   assert.ok(route > auth);
   const start = source.indexOf('async function signedProposalDeviceKey(');
-  const end = source.indexOf('export async function maybeHandleComputerApi(', start);
+  const end = source.indexOf('const PROPOSAL_SCHEMA=', start);
   assert.ok(start >= 0 && end > start);
   const body = source.slice(start,end);
   assert.match(body, /a\.device\.halted/);
@@ -49,7 +49,7 @@ test('device key provisioning is authenticated and fails closed', () => {
 
 test('device HMAC key is stable per device and refuses STOP or absent secret', async () => {
   const start = source.indexOf('async function signedProposalDeviceKey(');
-  const end = source.indexOf('export async function maybeHandleComputerApi(', start);
+  const end = source.indexOf('const PROPOSAL_SCHEMA=', start);
   assert.ok(start >= 0 && end > start);
   const functionSource = source.slice(start, end);
   const json = (value, status=200) => ({status, value});
