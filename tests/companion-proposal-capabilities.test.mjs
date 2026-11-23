@@ -13,13 +13,13 @@ test('proposal capability route is handled only after device authentication', ()
   assert.ok(auth >= 0 && capabilities > auth, 'device bearer must be verified first');
 });
 
-test('capability preflight requires explicit flag, signing secret, active device and local consent', () => {
+test('capability preflight requires explicit flag, derived signing key, active device and local consent', () => {
   const start = handler.indexOf('url.pathname===COMPUTER_ROUTES.proposalCapabilities');
   assert.ok(start >= 0);
   const body = handler.slice(start, handler.indexOf('if(url.pathname===COMPUTER_ROUTES.controlState', start));
   assert.match(body, /COMPANION_SIGNED_PROPOSALS_ENABLED==="true"/);
-  assert.match(body, /COMPANION_PROPOSAL_HMAC_SECRET/);
-  assert.match(body, /secret.length>=32/);
+  assert.match(body, /proposalDeviceKey\(env,a\.device\.id\)/);
+  assert.match(body, /deviceKeyReady/);
   assert.match(body, /!a.device.halted/);
   assert.match(body, /remote_access_enabled===true/);
   assert.match(body, /proposals_enabled:enabled/);
@@ -34,21 +34,21 @@ test('device key provisioning is authenticated and fails closed', () => {
   const auth = handler.indexOf('const a=await authDevice(request,env);if(!a.ok)return a.response;');
   const route = handler.indexOf('url.pathname===COMPUTER_ROUTES.proposalKey');
   assert.ok(route > auth);
-  const start = source.indexOf('async function signedProposalDeviceKey(');
+  const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   assert.ok(start >= 0 && end > start);
   const body = source.slice(start,end);
   assert.match(body, /a\.device\.halted/);
-  assert.match(body, /COMPANION_PROPOSAL_HMAC_SECRET/);
-  assert.match(body, /secret\.length<32/);
+  assert.match(body, /proposalDeviceKey\(env,a\.device\.id\)/);
+  assert.match(body, /COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED/);
   assert.match(body, /token_hash FROM computer_devices/);
   assert.match(body, /crypto\.subtle\.sign\("HMAC"/);
   assert.match(body, /key_scope:"single_device"/);
   assert.match(body, /COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED/);
 });
 
-test('device HMAC key is stable per device and refuses STOP or absent secret', async () => {
-  const start = source.indexOf('async function signedProposalDeviceKey(');
+test('device HMAC key is stable per device and refuses STOP or missing key material', async () => {
+  const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   assert.ok(start >= 0 && end > start);
   const functionSource = source.slice(start, end);
@@ -68,7 +68,7 @@ test('device HMAC key is stable per device and refuses STOP or absent secret', a
   assert.equal(first.value.key,repeat.value.key);
   assert.notEqual(first.value.key,second.value.key);
   assert.equal((await derive(null,env,{device:{id:'device-1',halted:true}})).status,409);
-  assert.equal((await derive(null,{...env,COMPANION_PROPOSAL_HMAC_SECRET:undefined},{device:{id:'device-1',halted:false}})).status,503);
+  assert.equal((await derive(null,{...env,COMPANION_PROPOSAL_HMAC_SECRET:undefined,MEL_BACKUP_ENCRYPTION_KEY_B64:undefined},{device:{id:'device-1',halted:false}})).status,503);
 });
 
 test('proposal polling and receipt endpoints cannot authorize unimplemented remote input', () => {
@@ -83,7 +83,7 @@ test('proposal polling and receipt endpoints cannot authorize unimplemented remo
 });
 
 test('key derivation matches WebCrypto HMAC reference with LF domain separation', async () => {
-  const start = source.indexOf('async function signedProposalDeviceKey(');
+  const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   const json = (value, status=200) => ({status, value});
   const derive = new Function('crypto','json',source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json);
@@ -122,8 +122,8 @@ test('proposal claim is atomic and state requires claimed, unexpired and owner-e
 
 test('proposal signing and provisioning derive the same key', async () => {
  const json=(value,status=200)=>({value,status});
- const derive=new Function('crypto','json',source.slice(source.indexOf('async function signedProposalDeviceKey('),source.indexOf('const PROPOSAL_SCHEMA='))+';return signedProposalDeviceKey;')(webcrypto,json);
- const getKey=new Function('crypto',source.slice(source.indexOf('async function proposalDeviceKey('),source.indexOf('async function proposalSign('))+';return proposalDeviceKey;')(webcrypto);
+ const derive=new Function('crypto','json',source.slice(source.indexOf('async function proposalHmacMasterBytes('),source.indexOf('async function proposalSign('))+';return signedProposalDeviceKey;')(webcrypto,json);
+ const getKey=new Function('crypto',source.slice(source.indexOf('async function proposalHmacMasterBytes('),source.indexOf('async function proposalSign('))+';return proposalDeviceKey;')(webcrypto);
  const token_hash='c'.repeat(64), id='pc-123';
  const env={COMPANION_PROPOSAL_HMAC_SECRET:'this-is-a-long-and-secret-test-only-value',DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash})})})}};
  const provisioned=await derive(null,env,{device:{id,halted:false}});
@@ -139,13 +139,14 @@ test('owner STOP and revoke invalidate pending and already claimed signed propos
  assert.match(revoke,/DELETE FROM computer_signed_proposals WHERE device_id=\?/);
 });
 
-test('atomic claim and execution revalidation read persisted owner STOP state', () => {
+test('atomic claim and execution revalidation read persisted owner STOP state and fresh presence', () => {
  const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
- assert.match(claim,/EXISTS \(SELECT 1 FROM computer_devices WHERE id=\? AND halted=0\)/);
+ assert.ok(claim.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)"));
  const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
- assert.match(state,/SELECT halted,metadata FROM computer_devices/);
- assert.match(state,/Number\(current\?\.halted\)===0/);
- assert.match(state,/settings\.remote_access_enabled===true/);
+ assert.ok(state.includes("SELECT halted,metadata,last_seen_at FROM computer_devices"));
+ assert.ok(state.includes('Number(current?.halted)===0'));
+ assert.ok(state.includes('settings.remote_access_enabled===true'));
+ assert.ok(state.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)"));
 });
 
 test('pre-input authorization is consumed exactly once', () => {
@@ -200,9 +201,13 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
    }}}}}
  }};
  const json=(value,status=200)=>({value,status});
- const handler=new Function('crypto','json','proposalDeviceKey','proposalTables',
-   body+';return deviceProposalReceipt;')(webcrypto,json,async()=>keyBytes,async()=>{});
- const auth={device:{id:'pc-test',halted:false,metadata:{remote_access_enabled:true}}};
+ const freshStart=source.indexOf('function hasFreshComputerDeviceHeartbeat(');
+ const freshEnd=source.indexOf('function normalizeCommand(',freshStart);
+ assert.ok(freshStart>=0&&freshEnd>freshStart);
+ const freshness=new Function(source.slice(freshStart,freshEnd)+';return hasFreshComputerDeviceHeartbeat;')();
+ const handler=new Function('crypto','json','proposalDeviceKey','proposalTables','hasFreshComputerDeviceHeartbeat',
+   body+';return deviceProposalReceipt;')(webcrypto,json,async()=>keyBytes,async()=>{},freshness);
+ const auth={device:{id:'pc-test',halted:false,last_seen_at:Date.now(),metadata:{remote_access_enabled:true}}};
  const call=payload=>handler({json:async()=>payload},env,auth);
  const forged=await call({...receipt,signature:'0'.repeat(64)});
  assert.equal(forged.status,403);
@@ -238,4 +243,130 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  assert.equal(declined.value.status,'acknowledged');
  const declineReplay=await call({...declinedPayload,signature:await sign(declinedPayload)});
  assert.equal(declineReplay.status,409);
+});
+
+test('proposal HKDF fallback derives a domain-separated 32-byte master from the existing MEL backup key', async () => {
+  const start=source.indexOf('async function proposalHmacMasterBytes(');
+  const end=source.indexOf('async function signedProposalDeviceKey(',start);
+  assert.ok(start>=0&&end>start);
+  const fn=new Function('crypto','TextEncoder','atob',
+    source.slice(start,end)+';return proposalHmacMasterBytes;')(webcrypto,TextEncoder,atob);
+  const raw=Buffer.alloc(32,7);
+  const env={MEL_BACKUP_ENCRYPTION_KEY_B64:raw.toString('base64')};
+  const first=await fn(env),repeat=await fn(env);
+  assert.equal(first.length,32);
+  assert.deepEqual(Buffer.from(first),Buffer.from(repeat));
+  assert.notDeepEqual(Buffer.from(first),raw);
+  const imported=await webcrypto.subtle.importKey('raw',raw,'HKDF',false,['deriveBits']);
+  const expected=Buffer.from(await webcrypto.subtle.deriveBits({
+    name:'HKDF',hash:'SHA-256',
+    salt:new TextEncoder().encode('MEL-COMPANION-PROPOSAL-HMAC-SALT-V1'),
+    info:new TextEncoder().encode('MEL-COMPANION-PROPOSAL-HMAC-MASTER-V1')
+  },imported,256));
+  assert.deepEqual(Buffer.from(first),expected);
+  const direct=await fn({...env,COMPANION_PROPOSAL_HMAC_SECRET:'dedicated-test-only-secret-value-123456789'});
+  assert.equal(Buffer.from(direct).toString(), 'dedicated-test-only-secret-value-123456789');
+  assert.equal(await fn({MEL_BACKUP_ENCRYPTION_KEY_B64:'invalid'}),null);
+});
+
+test('device key endpoint can provision a per-device key from HKDF fallback', async () => {
+  const start=source.indexOf('async function proposalHmacMasterBytes(');
+  const end=source.indexOf('async function proposalSign(',start);
+  assert.ok(start>=0&&end>start);
+  const json=(value,status=200)=>({value,status});
+  const fn=new Function('crypto','json','atob',
+    source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json,atob);
+  const tokenHash='e'.repeat(64);
+  const env={MEL_BACKUP_ENCRYPTION_KEY_B64:Buffer.alloc(32,8).toString('base64'),
+    DB:{prepare:()=>({bind:()=>({first:async()=>({token_hash:tokenHash})})})}};
+  const result=await fn(null,env,{device:{id:'WIN-HKDF',halted:false}});
+  assert.equal(result.status,200);
+  assert.equal(result.value.computer_id,'WIN-HKDF');
+  assert.match(result.value.key,/^[0-9a-f]{64}$/);
+});
+
+test('Wrangler and production release enable the signed-proposal gate only for production', () => {
+  const wrangler=JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.equal(wrangler.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
+  assert.equal(wrangler.env?.preview?.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');
+  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /--var "COMPANION_SIGNED_PROPOSALS_ENABLED:true"/);
+});
+
+
+test('signed proposal routes require a fresh, non-future device heartbeat', () => {
+  const start = source.indexOf('function hasFreshComputerDeviceHeartbeat(');
+  const end = source.indexOf('function normalizeCommand(', start);
+  assert.ok(start >= 0 && end > start);
+  const fresh = new Function(source.slice(start, end) + ';return hasFreshComputerDeviceHeartbeat;')();
+  const now = 1_800_000_000_000;
+  assert.equal(fresh({last_seen_at: now}, now), true);
+  assert.equal(fresh({last_seen_at: now - 34_999}, now), true);
+  assert.equal(fresh({last_seen_at: now - 35_000}, now), false);
+  assert.equal(fresh({last_seen_at: now - 35_001}, now), false);
+  assert.equal(fresh({last_seen_at: now + 1}, now), false);
+  assert.equal(fresh({last_seen_at: 0}, now), false);
+  assert.equal(fresh({last_seen_at: NaN}, now), false);
+
+  const next = source.slice(source.indexOf('async function deviceNextProposal('), source.indexOf('async function deviceProposalReceipt('));
+  const receipt = source.slice(source.indexOf('async function deviceProposalReceipt('), source.indexOf('async function deviceProposalState('));
+  const state = source.slice(source.indexOf('async function deviceProposalState('), source.indexOf('export async function maybeHandleComputerApi('));
+  const submit = source.slice(source.indexOf('async function ownerSubmitProposal('), source.indexOf('async function deviceNextProposal('));
+  for (const [name, body] of [['poll', next], ['receipt', receipt], ['pre-input authorization', state], ['owner submit', submit]]) {
+    assert.match(body, /hasFreshComputerDeviceHeartbeat/ , name + ' must reject stale presence');
+  }
+  assert.match(next, /last_seen_at>\?/);
+  assert.match(receipt, /last_seen_at>\?/);
+  assert.match(state, /last_seen_at>\?/);
+});
+
+
+test('revoking local remote consent retires all in-flight signed proposals before re-enable', async () => {
+  const start=source.indexOf('async function proposalTables(');
+  const end=source.indexOf('async function ownerSubmitProposal(',start);
+  assert.ok(start>=0&&end>start);
+  const helperSource=source.slice(start,end);
+  const helper=new Function(helperSource+';return revokeOpenCompanionProposals;')();
+  const calls=[];
+  const env={
+    DB:{
+      prepare(sql) {
+        if(sql.startsWith("CREATE TABLE")) {
+          return {run: async () => {
+            calls.push({sql,args:[]});
+            return {success:true,meta:{changes:0}};
+          }};
+        }
+        return {
+          bind: (...args) => ({
+            run: async () => {
+              calls.push({sql,args});
+              return {success:true,meta:{changes:3}};
+            }
+          })
+        };
+      }
+    }
+  };
+  assert.equal(await helper(env,'pc-consent-1'),true);
+  assert.equal(calls.length,2);
+  assert.match(calls[0].sql,/CREATE TABLE IF NOT EXISTS computer_signed_proposals/);
+  assert.ok(calls[1].sql.includes("status='REVOKED'"));
+  assert.ok(calls[1].sql.includes("status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"));
+  assert.deepEqual(calls[1].args,['pc-consent-1']);
+
+  const heartbeat=source.slice(source.indexOf('async function heartbeat(request,env,a){'),source.indexOf('async function controlState(request,env,a,url){'));
+  assert.ok(heartbeat.includes('b.remote_access_enabled===false'));
+  assert.ok(heartbeat.includes('b.remote_access_enabled===true&&!remoteAccessWasEnabled'));
+  assert.ok(heartbeat.includes('revokeOpenCompanionProposals(env,a.device.id)'));
+});
+
+test('proposal claim, authorization and receipt atomically require current remote consent', () => {
+  const next=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalReceipt('));
+  const receipt=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
+  const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
+  const predicate="json_extract(metadata,'$.remote_access_enabled')=1";
+  for(const [name,body] of [['claim',next],['receipt',receipt],['authorization',state]]) {
+    assert.ok(body.includes(predicate),name+' SQL must re-check live consent');
+  }
 });

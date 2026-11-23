@@ -3,7 +3,9 @@
   "name": "meliturgos",
   "main": "src/visual-final-entry.js",
   "compatibility_date": "2026-09-04",
-  "compatibility_flags": ["global_fetch_strictly_public"],
+  "compatibility_flags": [
+    "global_fetch_strictly_public"
+  ],
   "workers_dev": true,
   "secrets": {
     "required": [
@@ -91,7 +93,8 @@
     "MEL_AUTONOMOUS_POLICY_MAX_AGE_DAYS": "180",
     "MEL_AUTONOMOUS_PROBE_LIMIT": "20",
     "MEL_AUTONOMOUS_REPOSITORIES_JSON": "[]",
-    "MEL_AUTONOMOUS_FEEDS_JSON": "[]"
+    "MEL_AUTONOMOUS_FEEDS_JSON": "[]",
+    "COMPANION_SIGNED_PROPOSALS_ENABLED": "true"
   },
   "env": {
     "preview": {
@@ -130,7 +133,7 @@
         "MEL_SELF_AUDIT_DAILY_MS": "86400000",
         "MEL_SELF_AUDIT_WEEKLY_MS": "604800000",
         "MEL_SELF_AUDIT_MONTHLY_MS": "2592000000",
-            "MEL_LORA_CONTINUOUS_TRAINING": "true",
+        "MEL_LORA_CONTINUOUS_TRAINING": "true",
         "MEL_LORA_HEARTBEAT_INTERVAL_MINUTES": "15",
         "MEL_LORA_HEARTBEAT_RETRY_MINUTES": "60",
         "MEL_LORA_KAGGLE_SHARD_SIZE": "750",
@@ -142,7 +145,7 @@
         "MEL_DATA_SHARDS": "4",
         "MEL_TOTAL_SHARDS": "7",
         "MEL_SHARDVAULT_ROADMAP_PAUSED": "false",
-    "MEL_SHARDVAULT_INTERVAL_HOURS": "24",
+        "MEL_SHARDVAULT_INTERVAL_HOURS": "24",
         "MEL_SHARDVAULT_EXPORT_LIMIT": "10000",
         "MEL_WATCH_MAX_PER_OPERATOR": "2",
         "MEL_WATCH_MAX_PER_PROVIDER": "2",
@@ -150,7 +153,8 @@
         "MEL_AUTONOMOUS_POLICY_MAX_AGE_DAYS": "180",
         "MEL_AUTONOMOUS_PROBE_LIMIT": "20",
         "MEL_AUTONOMOUS_REPOSITORIES_JSON": "[]",
-        "MEL_AUTONOMOUS_FEEDS_JSON": "[]"
+        "MEL_AUTONOMOUS_FEEDS_JSON": "[]",
+        "COMPANION_SIGNED_PROPOSALS_ENABLED": "false"
       }
     }
   }

@@ -118,6 +118,10 @@ async function tables(env){
  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS computer_pair_codes(code_hash TEXT PRIMARY KEY,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,used_at INTEGER)`).run();
 }
 function normalizeDevice(r){if(!r)return null;const metadata=parse(r.metadata,{});return {id:r.id,name:r.name,platform:r.platform,capabilities:parse(r.capabilities,[]),allowed_apps:parse(r.allowed_apps,[]),allowed_paths:Array.isArray(metadata.allowed_paths)?metadata.allowed_paths:[],halted:Number(r.halted)===1,created_at:Number(r.created_at||0),last_seen_at:Number(r.last_seen_at||0),online:Date.now()-Number(r.last_seen_at||0)<35000,metadata}}
+function hasFreshComputerDeviceHeartbeat(device,now=Date.now()){
+ const at=Number(device?.last_seen_at);
+ return Number.isSafeInteger(at)&&at>0&&at<=now&&now-at<35_000;
+}
 function normalizeCommand(r){if(!r)return null;return {id:r.id,device_id:r.device_id,session_id:r.session_id,status:r.status,created_at:Number(r.created_at||0),claimed_at:r.claimed_at==null?null:Number(r.claimed_at),finished_at:r.finished_at==null?null:Number(r.finished_at),result:parse(r.result_json,null),error_code:r.error_code||null}}
 
 async function authDevice(request,env){
@@ -658,6 +662,7 @@ async function heartbeat(request,env,a){
  const b=await request.json().catch(()=>({}));
  const row=await env.DB.prepare("SELECT metadata FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
  let metadata={};try{metadata=JSON.parse(row?.metadata||"{}")}catch{}
+ const remoteAccessWasEnabled=metadata.remote_access_enabled===true;
  const now=Date.now();
  const engineBeat=typeof b.engine_version==="string"&&b.engine_version.trim().length>0;
  const supervisorBeat=!engineBeat&&b.version!==undefined;
@@ -694,6 +699,13 @@ async function heartbeat(request,env,a){
  // Reflect the local Companion toggle on every authenticated heartbeat.
  // Never elevate permission from a non-boolean or absent value.
  if(typeof b.remote_access_enabled==="boolean")patch.remote_access_enabled=b.remote_access_enabled;
+ // Invalidate every outstanding proposal when local consent is withdrawn.
+ // Before a later re-enable, clear again so a failed/late revoke cannot revive
+ // a proposal issued under the previous consent epoch.
+ if(b.remote_access_enabled===true&&!remoteAccessWasEnabled){
+  if(!await revokeOpenCompanionProposals(env,a.device.id))
+   return json({ok:false,code:"COMPANION_PROPOSAL_REVOKE_FAILED"},503);
+ }
  // Local MEL development executor supervised by the Companion (owner opt-in).
  // GPT6 2026-10-21: status-only heartbeat metadata, no change in permissions.
  if(engineBeat){
@@ -738,6 +750,10 @@ async function heartbeat(request,env,a){
   await env.DB.prepare("UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?").bind(now,JSON.stringify(metadata),a.device.id).run();
  }else{
   await env.DB.prepare("UPDATE computer_devices SET metadata=? WHERE id=?").bind(JSON.stringify(metadata),a.device.id).run();
+ }
+ if(b.remote_access_enabled===false){
+  if(!await revokeOpenCompanionProposals(env,a.device.id))
+   return json({ok:false,code:"COMPANION_PROPOSAL_REVOKE_FAILED"},503);
  }
  const supervisorAt=Number(metadata.supervisor_heartbeat_at||0);
  const engineDirectAt=Number(metadata.engine_direct_heartbeat_at||0);
@@ -985,33 +1001,54 @@ async function uploadShot(request,env,a,url){
  return json({ok:true,key,sha256:imageSha256,expires_at:retentionExpiresAt,view_url:`${url.origin}${COMPUTER_API_BASE}/screenshot?key=${encodeURIComponent(key)}`});
 }
 
+const PROPOSAL_SCHEMA="vi.companion.signed-request.v1";
+
+// Prefer a dedicated proposal secret. Deployments without one derive a
+// cryptographically separate master from the already-required 32-byte MEL
+// backup key using HKDF-SHA256 and a protocol-specific salt/info pair. The raw
+// backup key is never used directly as an HMAC key or returned to a device.
+async function proposalHmacMasterBytes(env){
+ const dedicated=env.COMPANION_PROPOSAL_HMAC_SECRET;
+ if(typeof dedicated==="string"&&dedicated.length>=32)
+  return new TextEncoder().encode(dedicated);
+ const encoded=env.MEL_BACKUP_ENCRYPTION_KEY_B64;
+ if(typeof encoded!=="string"||encoded.length>256
+    ||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded))
+  return null;
+ let raw;
+ try{
+  const binary=atob(encoded);
+  if(binary.length!==32)return null;
+  raw=Uint8Array.from(binary,ch=>ch.charCodeAt(0));
+ }catch{return null;}
+ try{
+  const material=await crypto.subtle.importKey("raw",raw,"HKDF",false,["deriveBits"]);
+  const derived=await crypto.subtle.deriveBits({
+   name:"HKDF",hash:"SHA-256",
+   salt:new TextEncoder().encode("MEL-COMPANION-PROPOSAL-HMAC-SALT-V1"),
+   info:new TextEncoder().encode("MEL-COMPANION-PROPOSAL-HMAC-MASTER-V1")
+  },material,256);
+  return new Uint8Array(derived);
+ }catch{return null;}
+}
+
 async function signedProposalDeviceKey(request,env,a){
- // Independently keyed per device. Never expose the bearer or the server secret.
+ // Independently keyed per device. Never expose the bearer or the master key.
  // Key provisioning alone does NOT authorize proposals or native input.
  if(a.device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
- const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
- if(typeof secret!=="string"||secret.length<32)
-  return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
- const row=await env.DB.prepare("SELECT token_hash FROM computer_devices WHERE id=? AND halted=0 LIMIT 1").bind(a.device.id).first();
- if(!row||!(/^[0-9a-f]{64}$/.test(row.token_hash||"")))
-  return json({ok:false,code:"COMPANION_DEVICE_KEY_UNAVAILABLE"},503);
- const encoder=new TextEncoder();
- const key=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
- const data=encoder.encode("vi.companion.device-key.v1\n"+a.device.id+"\n"+row.token_hash);
- const digest=new Uint8Array(await crypto.subtle.sign("HMAC",key,data));
- const hex=[...digest].map(x=>x.toString(16).padStart(2,"0")).join("");
+ const bytes=await proposalDeviceKey(env,a.device.id);
+ if(!bytes)return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
+ const hex=[...bytes].map(x=>x.toString(16).padStart(2,"0")).join("");
  return json({ok:true,schema:"vi.companion.device-key.v1",computer_id:a.device.id,key:hex,key_scope:"single_device"});
 }
 
-
-const PROPOSAL_SCHEMA="vi.companion.signed-request.v1";
 async function proposalDeviceKey(env,computerId){
- const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
- if(typeof secret!=="string"||secret.length<32)return null;
+ const masterBytes=await proposalHmacMasterBytes(env);
+ if(!masterBytes||masterBytes.length<32)return null;
  const row=await env.DB.prepare("SELECT token_hash FROM computer_devices WHERE id=? AND halted=0 LIMIT 1").bind(computerId).first();
  if(!row||!(/^[0-9a-f]{64}$/.test(row.token_hash||"")))return null;
  const encoder=new TextEncoder();
- const master=await crypto.subtle.importKey("raw",encoder.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ const master=await crypto.subtle.importKey("raw",masterBytes,{name:"HMAC",hash:"SHA-256"},false,["sign"]);
  const digest=await crypto.subtle.sign("HMAC",master,encoder.encode("vi.companion.device-key.v1\n"+computerId+"\n"+row.token_hash));
  return new Uint8Array(digest);
 }
@@ -1029,6 +1066,13 @@ async function proposalSign(env,computerId,body){
 }
 async function proposalTables(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS computer_signed_proposals (nonce TEXT PRIMARY KEY,device_id TEXT NOT NULL,action TEXT NOT NULL,payload_json TEXT NOT NULL,issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL)").run();
+}
+async function revokeOpenCompanionProposals(env,computerId){
+ await proposalTables(env);
+ const result=await env.DB.prepare(
+  "UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
+ ).bind(computerId).run();
+ return !!result&&result.success!==false;
 }
 async function ownerSubmitProposal(request,env){
  const auth=requireAuth(request,env);if(!auth.ok)return auth.response;
@@ -1048,7 +1092,7 @@ async function ownerSubmitProposal(request,env){
  if(encoded.length>8192||/[^\x20-\x7e]/.test(encoded))return json({ok:false,code:"PROPOSAL_TOO_LARGE_OR_NONASCII"},413);
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();
  const device=normalizeDevice(row);
- if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!device.online)
+ if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(device))
   return json({ok:false,code:"COMPANION_DEVICE_NOT_READY"},409);
  if(!await proposalDeviceKey(env,id))return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
  const nonce=crypto.randomUUID().replace(/-/g,""),issued=Math.floor(Date.now()/1000);
@@ -1057,15 +1101,15 @@ async function ownerSubmitProposal(request,env){
  return json({ok:true,request_id:nonce,status:"pending_native_confirmation"});
 }
 async function deviceNextProposal(env,a){
- if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  await proposalTables(env);
- const now=Math.floor(Date.now()/1000);
+ const nowMs=Date.now(),now=Math.floor(nowMs/1000);
  const row=await env.DB.prepare("SELECT * FROM computer_signed_proposals WHERE device_id=? AND status='PENDING' AND expires_at>? ORDER BY issued_at ASC LIMIT 1").bind(a.device.id,now).first();
  if(!row)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  // Verify signing is available before consuming the one-shot proposal.
  if(!await proposalDeviceKey(env,a.device.id))return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)").bind(row.nonce,a.device.id,now,a.device.id).run();
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
  if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload:parse(row.payload_json,{})};
  const signature=await proposalSign(env,a.device.id,body);
@@ -1073,7 +1117,7 @@ async function deviceNextProposal(env,a){
  return json({...body,signature});
 }
 async function deviceProposalReceipt(request,env,a){
- if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device))
   return json({ok:false,code:"OWNER_HALT_OR_DISABLED"},409);
  const b=await request.json().catch(()=>null);
  const fields=["computer_id","executed","execution_verified","issued_at","request_id","schema","signature","status"];
@@ -1086,7 +1130,7 @@ async function deviceProposalReceipt(request,env,a){
   ||typeof b.executed!=="boolean"||typeof b.execution_verified!=="boolean"
   ||b.executed!==(b.status==="completed")||b.execution_verified!==(b.status==="completed"))
   return json({ok:false,code:"INVALID_COMPANION_RECEIPT"},400);
- const now=Math.floor(Date.now()/1000);
+ const nowMs=Date.now(),now=Math.floor(nowMs/1000);
  if(b.issued_at>now||now-b.issued_at>=300)return json({ok:false,code:"COMPANION_RECEIPT_EXPIRED"},409);
  const key=await proposalDeviceKey(env,a.device.id);
  if(!key)return json({ok:false,code:"COMPANION_RECEIPT_KEY_UNAVAILABLE"},503);
@@ -1102,25 +1146,28 @@ async function deviceProposalReceipt(request,env,a){
  const prior=b.status==="completed"||b.status==="unverified"||b.status==="failed"
   ?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"];
  const placeholders=prior.map(()=>"?").join(",");
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
-  .bind("REPORTED_"+b.status.toUpperCase(),b.request_id,a.device.id,...prior,a.device.id).run();
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
+  .bind("REPORTED_"+b.status.toUpperCase(),b.request_id,a.device.id,...prior,a.device.id,nowMs-35_000,nowMs).run();
  if(Number(changed?.meta?.changes)!==1)return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
  return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
 }
 async function deviceProposalState(env,a,url){
- if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true)
+ if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device))
   return json({ok:true,permitted:false,code:"OWNER_HALT_OR_DISABLED"});
  const id=url.searchParams.get("request_id");
  if(!/^[0-9a-f]{32}$/.test(id||""))return json({ok:true,permitted:false,code:"INVALID_REQUEST_ID"});
  await proposalTables(env);
  const row=await env.DB.prepare("SELECT status,expires_at FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
- const current=await env.DB.prepare("SELECT halted,metadata FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
+ const nowMs=Date.now(),now=Math.floor(nowMs/1000);
+ const current=await env.DB.prepare("SELECT halted,metadata,last_seen_at FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
  const settings=parse(current?.metadata,{});
- const eligible=Number(current?.halted)===0&&settings.remote_access_enabled===true&&row?.status==="CLAIMED"&&Number(row.expires_at)>Math.floor(Date.now()/1000);
+ const eligible=Number(current?.halted)===0&&settings.remote_access_enabled===true&&
+  hasFreshComputerDeviceHeartbeat({last_seen_at:Number(current?.last_seen_at||0)},nowMs)&&
+  row?.status==="CLAIMED"&&Number(row.expires_at)>now;
  if(!eligible)return json({ok:true,permitted:false,code:"PROPOSAL_EXPIRED_OR_REVOKED"});
  // One successful pre-input authorization per proposal. Replays fail closed.
- const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
-  .bind(id,a.device.id,Math.floor(Date.now()/1000),a.device.id).run();
+ const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
+  .bind(id,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
  const permitted=Number(used?.meta?.changes)===1;
  return json({ok:true,permitted,code:permitted?"AUTHORIZED":"PROPOSAL_ALREADY_CONSUMED"});
 }
@@ -1157,12 +1204,14 @@ export async function maybeHandleComputerApi(request,env){
   return deviceProposalReceipt(request,env,a);
  }
  if(url.pathname===COMPUTER_ROUTES.proposalCapabilities&&request.method==="GET"){
-  // Advertise only when the owner-controlled feature flag, server signing
-  // secret, device pairing and local remote-access consent are all present.
-  const secret=env.COMPANION_PROPOSAL_HMAC_SECRET;
+  // Advertise only when the owner-controlled feature flag, signing key
+  // material, device pairing and local remote-access consent are all present.
+  // proposalDeviceKey uses a dedicated secret or a domain-separated HKDF key.
+  const deviceKeyReady=await proposalDeviceKey(env,a.device.id);
   const enabled=env.COMPANION_SIGNED_PROPOSALS_ENABLED==="true"&&
-   typeof secret==="string"&&secret.length>=32&&!a.device.halted&&
-   a.device.metadata?.remote_access_enabled===true;
+   !!deviceKeyReady&&!a.device.halted&&
+   a.device.metadata?.remote_access_enabled===true&&
+   hasFreshComputerDeviceHeartbeat(a.device);
   return json({ok:true,schema:"vi.companion.proposal-capabilities.v1",
    computer_id:a.device.id,proposals_enabled:enabled,
    required_routes:["/api/computer/v1/proposals/key",
