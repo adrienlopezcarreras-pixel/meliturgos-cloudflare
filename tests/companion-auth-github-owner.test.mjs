@@ -5,7 +5,7 @@ import { verifyGitHubOwner } from '../src/companion-auth/github-owner.js';
 const env = { GITHUB_OWNER_USER_ID: '123456' };
 const token = 'ghu_' + 'a'.repeat(36);
 const reply = (id, status = 200) => new Response(JSON.stringify({ id }), {
-  status, headers: { 'content-type': 'application/json' }
+  status, headers: { 'content-type': 'application/vnd.github+json; charset=utf-8' }
 });
 
 test('accepts only immutable GitHub owner ID', async () => {
@@ -17,6 +17,7 @@ test('accepts only immutable GitHub owner ID', async () => {
   assert.deepEqual(result, { userId: 'github:123456' });
   assert.equal(calls[0].url, 'https://api.github.com/user');
   assert.equal(calls[0].options.redirect, 'error');
+  assert.equal(calls[0].options.headers.Accept, 'application/vnd.github+json');
   assert.equal(calls[0].options.headers.Authorization, 'Bearer ' + token);
 });
 
