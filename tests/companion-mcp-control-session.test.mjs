@@ -24,10 +24,12 @@ test('Companion heartbeat reports its real Windows session and interactive deskt
 
 test('MCP observer refuses Session 0, non-interactive processes and missing screen dimensions', () => {
   const source = extract(control, 'function rowToDevice(', '\nasync function getCompanionDevice');
-  const rowToDevice = new Function('fail', 'safeText', 'parseJson', source + '; return rowToDevice;')(
+  const rowToDevice = new Function('fail', 'safeText', 'parseJson', 'DEVICE_ONLINE_MAX_AGE_MS', 'HEARTBEAT_MAX_AGE_MS', source + '; return rowToDevice;')(
     code => { const error = new Error(code); error.code = code; throw error; },
     value => typeof value === 'string' ? value.trim() : '',
-    value => { try { return JSON.parse(value); } catch { return {}; } }
+    value => { try { return JSON.parse(value); } catch { return {}; } },
+    35_000,
+    20_000
   );
   const now = 1_800_000_000_000;
   const row = {
@@ -75,4 +77,18 @@ test('Halt revokes queued proposals and pending or running commands without remo
   assert.match(control, /status IN \('PENDING','CLAIMED','AUTHORIZED_ONCE'\)/);
   assert.match(control, /status IN \('PENDING','RUNNING'\)/);
   assert.match(control, /LOCAL_PC_ONLY/);
+});
+
+test('signed text entry is bounded, Unicode-safe, confirmed locally and requires an editable focus', () => {
+  assert.match(worker, /windows\.input\.type/);
+  assert.match(worker, /INVALID_TYPED_TEXT/);
+  assert.match(worker, /encodedBytes|new TextEncoder\(\)\.encode\(encoded\)/);
+  assert.match(engine, /function Confirm-SignedTypedText/);
+  assert.match(engine, /TextBox/);
+  assert.match(engine, /ReadOnly = \$true/);
+  assert.match(engine, /function Assert-FocusedEditable/);
+  assert.match(engine, /Type-Text \$typedText/);
+  assert.match(engine, /SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE/);
+  assert.match(engine, /\$Version = "1\.5\.6"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.6"/);
 });
