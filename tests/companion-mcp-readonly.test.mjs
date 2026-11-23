@@ -153,3 +153,58 @@ test('MCP rejects oversized JSON-RPC bodies without executing tools', async () =
   assert.equal(response.status, 413);
   assert.equal((await response.json()).error, 'REQUEST_TOO_LARGE');
 });
+
+test('control proposal is invisible without explicit separate authorization', async () => {
+  const denied = await handleCompanionMcp(call('tools/call', 20, {
+    name: 'mel_companion_propose', arguments: {
+      computer_id: 'pc-1', action: 'windows.input.click', payload: { x: 10, y: 20 }
+    }
+  }), { ...deps, propose: async () => { throw new Error('MUST_NOT_RUN'); } });
+  assert.equal(denied.status, 400);
+  const list = await handleCompanionMcp(call('tools/list'), { ...deps, propose: async () => ({}) });
+  assert.deepEqual((await list.json()).result.tools.map(t => t.name), ['mel_companion_status']);
+});
+
+test('control tool validates arguments and only returns pending native confirmation', async () => {
+  const requests = [];
+  const controlled = { ...deps, controlAuthorized: true,
+    propose: async args => { requests.push(args); return {
+      request_id: 'a'.repeat(32), status: 'pending_native_confirmation'
+    }; }
+  };
+  const list = await handleCompanionMcp(call('tools/list'), controlled);
+  assert.deepEqual((await list.json()).result.tools.map(t => t.name),
+    ['mel_companion_status', 'mel_companion_propose']);
+  for (const payload of [{ x: -1, y: 20 }, { x: 1.5, y: 20 }, { x: 10, y: 20, extra: true }]) {
+    const bad = await handleCompanionMcp(call('tools/call', 21, {
+      name: 'mel_companion_propose',
+      arguments: { computer_id: 'pc-1', action: 'windows.input.click', payload }
+    }), controlled);
+    assert.equal(bad.status, 400);
+  }
+  assert.equal(requests.length, 0);
+  const ok = await handleCompanionMcp(call('tools/call', 22, {
+    name: 'mel_companion_propose',
+    arguments: { computer_id: 'pc-1', action: 'windows.input.click', payload: { x: 10, y: 20 } }
+  }), controlled);
+  assert.equal(ok.status, 200);
+  assert.equal(requests.length, 1);
+  const data = JSON.parse((await ok.json()).result.content[0].text);
+  assert.deepEqual(data, {
+    request_id: 'a'.repeat(32), status: 'pending_native_confirmation',
+    executed: false, verified: false
+  });
+});
+
+test('control tool fails closed and does not leak backend errors or unverified success', async () => {
+  const args = { computer_id: 'pc-1', action: 'windows.input.key', payload: { key: 'ENTER' } };
+  for (const propose of [async () => { throw new Error('PRIVATE_TOKEN'); },
+    async () => ({ request_id: 'a'.repeat(32), status: 'executed' })]) {
+    const res = await handleCompanionMcp(call('tools/call', 23, {
+      name: 'mel_companion_propose', arguments: args
+    }), { ...deps, controlAuthorized: true, propose });
+    const body = await res.json();
+    assert.equal(body.result.isError, true);
+    assert.ok(!JSON.stringify(body).includes('PRIVATE_TOKEN'));
+  }
+});
