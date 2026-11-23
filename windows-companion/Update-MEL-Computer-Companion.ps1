@@ -23,9 +23,9 @@ $newHash = (Get-FileHash -LiteralPath $packageExe -Algorithm SHA256).Hash
 $expectedEngineHash = (Get-FileHash -LiteralPath $packageEngine -Algorithm SHA256).Hash
 $engineCurrent = (Test-Path -LiteralPath $installedEngine -PathType Leaf) -and
   ((Get-FileHash -LiteralPath $installedEngine -Algorithm SHA256).Hash -eq $expectedEngineHash)
-# Owner maintenance scripts ship beside the executable; an unchanged EXE must
-# not leave stale or broken copies installed.
-$scriptsUpdated = 0
+# Validate owner-maintenance payloads before prompting, but do not modify the PC yet.
+# The explicit owner approval below must precede every copied or replaced file.
+$scriptUpdates = @()
 foreach ($name in @('MEL-Grand-Nettoyage.ps1','MEL-Nettoyage-GitHub.ps1','MEL-Restaurer-Branches.ps1','MEL-Sauvegarde-Locale-D1.ps1')) {
   $from = Join-Path $PSScriptRoot $name
   $to = Join-Path $melDir $name
@@ -35,19 +35,29 @@ foreach ($name in @('MEL-Grand-Nettoyage.ps1','MEL-Nettoyage-GitHub.ps1','MEL-Re
   if ($parseErrors.Count) { throw "COMPANION_PACKAGE_SCRIPT_INVALID:$name" }
   if (!(Test-Path -LiteralPath $to -PathType Leaf) -or
       (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
-    Copy-Item -LiteralPath $from -Destination $to -Force
-    $scriptsUpdated++
+    $scriptUpdates += $name
   }
 }
-if ($scriptsUpdated) { Write-Host "Scripts de maintenance mis a jour : $scriptsUpdated." }
-if ($previousHash -eq $newHash -and $engineCurrent) {
-  Write-Host 'Application native et moteur deja a jour. Appairage conserve.'
+$nativeUpdateNeeded = ($previousHash -ne $newHash -or !$engineCurrent)
+if (!$nativeUpdateNeeded -and $scriptUpdates.Count -eq 0) {
+  Write-Host 'Application native, moteur et scripts deja a jour. Appairage conserve.'
   return
 }
 Write-Host "PC existant : $($config.computer_id)"
-Write-Host 'Cette operation redemarre MEL Companion en preservant computer.json.'
-$approval = Read-Host 'Confirmer la mise a jour native ? Tapez METTRE_A_JOUR'
+Write-Host 'Cette operation conserve computer.json et ne modifie aucun fichier avant confirmation.'
+$approval = Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'
 if ($approval -cne 'METTRE_A_JOUR') { throw 'COMPANION_UPDATE_NOT_APPROVED' }
+$scriptsUpdated = 0
+foreach ($name in $scriptUpdates) {
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination (Join-Path $melDir $name) -Force
+  $scriptsUpdated++
+}
+if ($scriptsUpdated) { Write-Host "Scripts de maintenance mis a jour : $scriptsUpdated." }
+if (!$nativeUpdateNeeded) {
+  Write-Host 'Scripts mis a jour. Application native, moteur et appairage conserves.'
+  return
+}
+Write-Host 'La mise a jour native redemarre MEL Companion.'
 $backupExe = Join-Path $melDir 'MEL-Companion.exe.previous'
 $backupEngine = Join-Path $melDir 'MEL-Computer-Companion.ps1.previous'
 Copy-Item -LiteralPath $installedExe -Destination $backupExe -Force
@@ -96,7 +106,7 @@ try {
     throw 'COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH'
   }
   if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force }
-  Write-Host 'Companion natif mis a jour dans %LOCALAPPDATA%\\MEL et demarre depuis son emplacement installe.'
+  Write-Host 'Companion natif mis a jour dans le dossier MEL installe et demarre depuis cet emplacement.'
 } catch {
   # The new packaged process may still hold the installed EXE open. Stop it
   # before restoring, and retain the original failure even if rollback fails.
