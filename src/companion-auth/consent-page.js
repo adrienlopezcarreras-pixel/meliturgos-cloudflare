@@ -28,9 +28,9 @@ export function consentPage(details, handle, ownerSignInEnabled = false) {
     '<p>' + publisher + '</p>' +
     '<p>Redirect destination: <strong>' + escapeHtml(details.redirectHost) + '</strong></p>' +
     (details.redirectIsLoopback ? '<p><strong>This request will send access to an application on this computer. Continue only if you started it.</strong></p>' : '') +
+    '<form method="post"><input type="hidden" name="handle" value="' + escapeHtml(handle) + '">' +
     '<p>Choose the permissions to grant:</p><div>' + scopes + '</div>' +
     '<p>Mouse and keyboard control requires a separate explicit authorization and local consent.</p>' +
-    '<form method="post"><input type="hidden" name="handle" value="' + escapeHtml(handle) + '">' +
     '<button type="submit" name="decision" value="deny">Deny access</button>' +
     (ownerSignInEnabled
       ? '<button type="submit" name="decision" value="approve">Continue to GitHub sign-in</button>'
