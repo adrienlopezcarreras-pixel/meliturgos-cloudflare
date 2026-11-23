@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { consentPage } from './consent-page.js';
+import { selectedCompanionScopes } from './consent-scopes.js';
 import { githubAuthorizationUrl } from './github-authorize.js';
 import { exchangeGitHubCode } from './github-exchange.js';
 import { verifyGitHubOwner } from './github-owner.js';
@@ -17,10 +18,9 @@ const oauth = new OAuthAuthorizationServer({
 });
 
 /**
- * Initial secure bootstrap: OAuth discovery/token/revocation are delegated
- * to Cloudflare's maintained provider. Authorization deliberately denies
- * until a separately audited owner sign-in and consent flow is installed.
- * Never auto-approve the owner or grant control on the basis of a cookie.
+ * OAuth discovery, token and revocation endpoints are delegated to Cloudflare's
+ * maintained provider. Grants are issued only after browser-bound consent and
+ * successful verification of the configured GitHub owner account.
  */
 export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
   async fetch(request) {
@@ -59,16 +59,14 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') === 'approve') {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
-            const requestedScopes = new Set(form.getAll('scope').map(String));
-            const allowedScopes = new Set(['companion:status', 'companion:control']);
-            if (!requestedScopes.has('companion:status') ||
-                [...requestedScopes].some(scope => !allowedScopes.has(scope))) {
+            const requestedScopes = selectedCompanionScopes(form);
+            if (!requestedScopes) {
               return new Response('Invalid or incomplete permission selection', {
                 status: 400, headers: { 'Cache-Control': 'no-store' }
               });
             }
             const approved = await api.approveConsent(request, String(form.get('handle') || ''), {
-              scope: [...requestedScopes]
+              scope: requestedScopes
             });
             const upstream = await api.beginUpstream(approved.request, { headers: approved.headers });
             const destination = githubAuthorizationUrl(upstream.state, this.env);
