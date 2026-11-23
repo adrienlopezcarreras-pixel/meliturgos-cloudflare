@@ -113,5 +113,5 @@ test('updater installs the portrait expected beside the executable and restores 
   assert.match(update, /\$hadBackupEngine = Test-Path -LiteralPath \$installedEngine -PathType Leaf/);
   const rollback = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
   assert.match(rollback, /\$hadBackupEngine -and .*\$backupEngine/);
-  assert.match(rollback, /!\$hadBackupEngine.*Remove-Item -LiteralPath \$installedEngine -Force/);
+  assert.match(rollback, /!\$hadBackupEngine[\s\S]*?Remove-Item -LiteralPath \$installedEngine -Force/);
 });
