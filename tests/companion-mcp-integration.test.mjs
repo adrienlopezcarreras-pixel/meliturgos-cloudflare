@@ -59,3 +59,22 @@ test('MCP integration refuses an unauthenticated request if resource URL is abse
     async () => ({ authenticated: false, owner: false }));
   assert.equal(response.status, 503);
 });
+
+test('MCP control is hidden unless verified OAuth scope and server callback are both present', async () => {
+  const listing = () => new Request('https://mel.test/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+  });
+  const propose = async () => ({ request_id: 'a'.repeat(32), status: 'pending_native_confirmation' });
+  for (const [scopes, callback, expected] of [
+    [['companion:status'], propose, false],
+    [['companion:status', 'companion:control'], undefined, false],
+    [['companion:status', 'companion:control'], propose, true]
+  ]) {
+    const res = await handleAuthenticatedCompanionMcp(listing(), env,
+      async () => ({ authenticated: true, owner: true, scopes }), callback);
+    assert.equal(res.status, 200);
+    const names = (await res.json()).result.tools.map(t => t.name);
+    assert.equal(names.includes('mel_companion_propose'), expected);
+  }
+});
