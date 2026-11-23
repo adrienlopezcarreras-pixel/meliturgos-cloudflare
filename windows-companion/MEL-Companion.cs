@@ -608,7 +608,7 @@ static class MelApp
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.WindowStyle = ProcessWindowStyle.Hidden;
-            psi.EnvironmentVariables["MEL_COMPANION_HEADLESS"] = "1";
+            psi.EnvironmentVariables["MEL_COMPANION_NO_TRAY"] = "1";
             psi.EnvironmentVariables["MEL_COMPANION_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
             CompanionProcess = Process.Start(psi);
             if (CompanionProcess == null)
