@@ -406,6 +406,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   try {
     if(-not (Test-SignedProposal $Proposal $Key)){throw "SIGNED_PROPOSAL_SIGNATURE_OR_EXPIRY_INVALID"}
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
+    if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
     $action=[string]$Proposal.action; $payload=$Proposal.payload
     if($action -eq "windows.input.click"){
