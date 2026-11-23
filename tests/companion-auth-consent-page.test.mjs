@@ -69,3 +69,17 @@ test('offline refresh token is shown as a separate unchecked option', () => {
   assert.doesNotMatch(html, /value="offline_access" checked/);
   assert.match(html, /value="offline_access"/);
 });
+
+test('optional consent checkboxes are inside the submitted approval form', () => {
+  const html = consentPage({
+    ...details, scope: ['companion:status', 'companion:control', 'offline_access']
+  }, 'h', true);
+  const start = html.indexOf('<form method="post">');
+  const end = html.indexOf('</form>', start);
+  assert.ok(start >= 0 && end > start);
+  const form = html.slice(start, end);
+  assert.match(form, /name="scope" value="companion:status"/);
+  assert.match(form, /name="scope" value="companion:control"/);
+  assert.match(form, /name="scope" value="offline_access"/);
+  assert.match(form, /name="decision" value="approve"/);
+});
