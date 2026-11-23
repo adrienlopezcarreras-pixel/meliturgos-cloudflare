@@ -1,0 +1,27 @@
+# MEL Companion OAuth — production activation checklist
+
+The GitHub upstream sign-in code is **not** evidence of an operational MCP connection or Windows control. Do not enable control or merge/deploy solely on static tests.
+
+## Prerequisites
+
+1. Create a dedicated GitHub OAuth App with callback URL exactly:
+   `https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback`.
+   Do not grant repository permissions; the app uses `GET /user` to verify identity.
+2. Obtain the account owner's **numeric GitHub user ID** from an authenticated GitHub account; usernames are not an acceptable substitute. Never commit the ID as a secret if privacy matters.
+3. Create a real Cloudflare KV namespace and replace the placeholder `OAUTH_KV` namespace ID in `wrangler.companion-auth.jsonc`.
+4. Install and lock the maintained `@cloudflare/workers-oauth-provider` 1.x dependency. Run the OAuth unit tests and Wrangler dry-run build.
+5. Set the authorization Worker runtime secrets `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `GITHUB_OWNER_USER_ID`, and `GITHUB_OAUTH_REDIRECT_URI`. Set `GITHUB_OAUTH_ENABLED=true` **only after** all values are configured and reviewed. Never put the client secret in GitHub commits, logs, or browser JavaScript.
+6. Add the MEL resource Worker's private `AUTH_SERVER` service binding to the authorization Worker. Configure `MCP_OAUTH_VALIDATION_MODE=service-binding`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_OWNER_SUB=github:<numeric ID>`, and `MCP_RESOURCE_URL` consistently.
+7. Verify in a real browser: client consent and denial, browser-bound state, wrong-account rejection, callback replay rejection, access-token audience, expiry and scope enforcement. Validate `companion:status` cannot authorize `companion:control`.
+8. Only after successful end-to-end review, enable the separate signed proposal and MCP HTTP flags. Obtain explicit local Windows owner consent and verify a **real** mouse click on the active Windows session, not just a signed acknowledgement.
+
+## Rollback
+
+Disable `GITHUB_OAUTH_ENABLED`, `COMPANION_MCP_HTTP_ENABLED` and `COMPANION_SIGNED_PROPOSALS_ENABLED` independently. Revoke issued OAuth grants and GitHub OAuth App credentials if compromised. Leave the existing Windows VIA installation unchanged until a compatible, tested build is required.
+
+## Current limitations
+
+- The repository's auth Worker KV namespace is a placeholder.
+- OAuth provider dependency is not yet declared in the locked production dependencies.
+- GitHub OAuth credentials and owner identity are not configured.
+- No successful live OAuth exchange, production Worker deployment, or actual Windows click has been verified.
