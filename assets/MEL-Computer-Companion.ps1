@@ -876,18 +876,22 @@ function Key-Token([string]$key) {
 }
 
 function Type-Text([string]$text) {
-  $old = $null
+  $oldData = $null
   $hadOld = $false
   try {
-    $old = Get-Clipboard -Raw -ErrorAction Stop
-    $hadOld = $true
+    $oldData = [System.Windows.Forms.Clipboard]::GetDataObject()
+    $hadOld = ($null -ne $oldData)
   } catch {}
   try {
-    Set-Clipboard -Value $text
+    [System.Windows.Forms.Clipboard]::SetText($text)
     [System.Windows.Forms.SendKeys]::SendWait("^v")
   } finally {
+    # Restore every available clipboard format, not just plain text. Never
+    # leave the newly typed content in the clipboard when there was no prior data.
     if ($hadOld) {
-      try { Set-Clipboard -Value $old } catch {}
+      try { [System.Windows.Forms.Clipboard]::SetDataObject($oldData,$true) } catch { throw "TYPE_TEXT_CLIPBOARD_RESTORE_FAILED" }
+    } else {
+      try { [System.Windows.Forms.Clipboard]::Clear() } catch { throw "TYPE_TEXT_CLIPBOARD_CLEAR_FAILED" }
     }
   }
 }
