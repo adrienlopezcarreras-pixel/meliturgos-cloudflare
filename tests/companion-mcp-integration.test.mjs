@@ -78,3 +78,45 @@ test('MCP control is hidden unless verified OAuth scope and server callback are 
     assert.equal(names.includes('mel_companion_propose'), expected);
   }
 });
+
+test('authorized MCP proposal queues a request without claiming execution', async () => {
+  let submitted;
+  const click = new Request('https://mel.test/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call',
+      params: { name: 'mel_companion_propose',
+        arguments: { computer_id: 'pc-1', action: 'windows.input.click',
+          payload: { x: 320, y: 240 } } } })
+  });
+  const res = await handleAuthenticatedCompanionMcp(click, env,
+    async () => ({ authenticated: true, owner: true,
+      scopes: ['companion:status', 'companion:control'] }),
+    async proposal => {
+      submitted = proposal;
+      return { request_id: 'b'.repeat(32), status: 'pending_native_confirmation' };
+    });
+  assert.equal(res.status, 200);
+  assert.deepEqual(submitted, { computer_id: 'pc-1', action: 'windows.input.click',
+    payload: { x: 320, y: 240 } });
+  const data = JSON.parse((await res.json()).result.content[0].text);
+  assert.equal(data.status, 'pending_native_confirmation');
+  assert.equal(data.executed, false);
+  assert.equal(data.verified, false);
+});
+
+test('MCP proposal rejects invalid coordinates before reaching the relay', async () => {
+  let called = false;
+  const click = new Request('https://mel.test/mcp', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call',
+      params: { name: 'mel_companion_propose',
+        arguments: { computer_id: 'pc-1', action: 'windows.input.click',
+          payload: { x: -1, y: 240 } } } })
+  });
+  const res = await handleAuthenticatedCompanionMcp(click, env,
+    async () => ({ authenticated: true, owner: true,
+      scopes: ['companion:status', 'companion:control'] }),
+    async () => { called = true; });
+  assert.equal(res.status, 400);
+  assert.equal(called, false);
+});
