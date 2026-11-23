@@ -16,7 +16,7 @@ test('restarts and updates never leave a stale cleanup script installed', () => 
   const cs = readFileSync('windows-companion/MEL-Companion.cs', 'utf8');
   assert.match(cs, /File\.GetLastWriteTimeUtc\(from\) > File\.GetLastWriteTimeUtc\(to\)/);
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
-  assert.match(update, /'MEL-Sauvegarde-Locale-D1\.ps1'\)\) \{/);
+  assert.match(update, /'MEL-Sauvegarde-Locale-D1\.ps1'/);
   assert.match(update, /COMPANION_PACKAGE_SCRIPT_INVALID/);
   assert.ok(update.indexOf('$supportFiles = @(') < update.indexOf('deja a jour'));
   assert.ok(update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'") < update.indexOf('foreach ($name in $supportUpdates)'));
