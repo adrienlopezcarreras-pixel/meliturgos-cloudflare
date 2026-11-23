@@ -49,3 +49,7 @@ The GitHub code-exchange and `GET /user` handlers accept only `application/json`
 ## Cloudflare secret requirement and bounded upstream responses
 
 `wrangler.companion-auth.jsonc` declares `GITHUB_OAUTH_CLIENT_SECRET` under `secrets.required`; the value must be uploaded with Wrangler/Cloudflare secret storage and must never be committed as a plain variable. The owner-verification and authorization-code exchange helpers accept only small JSON objects from GitHub (maximum 16 KiB) with an application/json content type. Invalid MIME types, oversized bodies, malformed JSON, or non-2xx responses fail closed.
+
+## GitHub OAuth public client ID
+
+The auth Worker declares `GITHUB_OAUTH_CLIENT_ID` as a non-secret Wrangler variable placeholder. Replace it with the Client ID shown by the GitHub OAuth App settings before enabling the feature. The deployment preflight rejects the placeholder or a malformed value. The matching Client Secret remains a required Cloudflare secret and must not be committed.
