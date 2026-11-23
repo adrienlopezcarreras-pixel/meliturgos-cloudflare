@@ -2,26 +2,27 @@
 
 **Not an activation record.** Keep `COMPANION_MCP_HTTP_ENABLED` disabled until every gate below passes. No Windows reinstall is part of this runbook.
 
-## 1. Select an issuer
+## 1. Provision the Cloudflare authorization Worker
 
-Use a trusted OAuth 2.0 authorization server that supports Authorization Code + PKCE for the ChatGPT client, HTTPS discovery, and RFC 7662 access-token introspection. Confirm that introspection returns `active`, `sub`, `iss`, `aud`, `exp`, and `scope` for the actual access token. Do not substitute MEL's outbound `OAuth2PkceRuntime`: it is a client, not a token issuer.
+Use the dedicated `mel-companion-auth` Worker implemented with `@cloudflare/workers-oauth-provider` 1.2.4. Create a new Cloudflare KV namespace and replace the `OAUTH_KV` placeholder in `wrangler.companion-auth.jsonc`. Create a dedicated GitHub OAuth App with the callback URL exactly:
 
-Configure two distinct resource permissions: `companion:status` and `companion:control`. Restrict the resource audience to MEL's Companion MCP resource, and ensure the subject is the expected owner. Grant control only with explicit owner consent. Verify that the issuer advertises compatible authorization and token endpoints and supports the ChatGPT client registration model.
+`https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback`
 
-## 2. Cloudflare Worker configuration (private)
+The upstream GitHub flow verifies the configured immutable numeric GitHub user ID and uses authorization-code exchange with PKCE S256. It must not request repository permissions for the `GET /user` identity check.
 
-| Binding | Meaning |
-| --- | --- |
-| `MCP_RESOURCE_URL` | Exact HTTPS MCP URL, ending in `/mcp` |
-| `MCP_OAUTH_ISSUER` | Issuer URL matching introspection's `iss` exactly |
-| `MCP_OAUTH_INTROSPECTION_URL` | Trusted HTTPS RFC 7662 endpoint |
-| `MCP_OAUTH_CLIENT_ID` | Client ID authorized to introspect access tokens |
-| `MCP_OAUTH_CLIENT_SECRET` | Secret for token introspection; store as a Cloudflare secret |
-| `MCP_OAUTH_OWNER_SUB` | Exact owner subject from issuer |
-| `MCP_OAUTH_AUDIENCE` | Expected resource audience from introspection |
-| `MCP_ALLOWED_ORIGIN` | Optional origin defense; **not** an authentication method |
+## 2. Configure the Workers and private binding
 
-Do not paste secrets into GitHub, issues, chat, or screenshots. Do not turn on `COMPANION_MCP_HTTP_ENABLED` or `COMPANION_SIGNED_PROPOSALS_ENABLED` yet.
+On the auth Worker, configure these public Wrangler variables with real values:
+
+- `GITHUB_OAUTH_CLIENT_ID`
+- `GITHUB_OWNER_USER_ID`
+- `GITHUB_OAUTH_REDIRECT_URI`
+
+Store only `GITHUB_OAUTH_CLIENT_SECRET` as a Cloudflare Worker secret. Never commit or log it.
+
+On the MEL resource Worker, configure the private `AUTH_SERVER` Service Binding targeting `mel-companion-auth`, plus the exact `MCP_RESOURCE_URL`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_OWNER_SUB`, and `MCP_OAUTH_VALIDATION_MODE=service-binding`. The binding belongs on MEL, not on the authorization Worker. Token validation is performed with `AUTH_SERVER.validateToken(resource, token)`; do not configure the new flow using the legacy RFC 7662 introspection client ID, secret, or URL.
+
+Keep `GITHUB_OAUTH_ENABLED`, `COMPANION_MCP_HTTP_ENABLED`, and `COMPANION_SIGNED_PROPOSALS_ENABLED` disabled until staging acceptance has passed.
 
 ## 3. Non-destructive checks
 
