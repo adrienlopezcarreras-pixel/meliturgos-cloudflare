@@ -26,6 +26,7 @@ $engineCurrent = (Test-Path -LiteralPath $installedEngine -PathType Leaf) -and
 # Validate support files before prompting, but do not modify the PC yet.
 # This list includes the local MCP launcher and optional tools that the native
 # app expects beside its installed executable. Missing optional files are skipped.
+# MEL-portrait.png is required by the WinForms face panel and is installed with this transaction.
 $supportFiles = @(
   'MEL-Android-WiFi-Pairing.ps1',
   'MEL-Local-AI-Benchmark.ps1',
