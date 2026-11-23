@@ -51,3 +51,12 @@ test('approval appears only when upstream owner sign-in is explicitly enabled', 
   const disabled = consentPage(details, 'opaque-handle', false);
   assert.match(disabled, /value="approve" disabled/);
 });
+
+test('control permission is an unchecked optional checkbox; status is required', () => {
+  const html = consentPage(details, 'h', true);
+  assert.match(html, /name="scope" value="companion:status" checked disabled/);
+  assert.match(html, /name="scope" value="companion:status">/);
+  assert.match(html, /name="scope" value="companion:control"/);
+  assert.match(html, /companion:control[^]*optional; explicit opt-in/);
+  assert.doesNotMatch(html, /value="companion:control" checked/);
+});
