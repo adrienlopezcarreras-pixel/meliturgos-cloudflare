@@ -89,7 +89,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.4";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.5";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -677,6 +677,9 @@ async function heartbeat(request,env,a){
    // heartbeat, and this callback must not refresh the supervisor's presence.
    patch.engine_heartbeat_at=now;
    patch.engine_direct_heartbeat_at=now;
+   const sessionId=Number(b.windows_session_id);
+   patch.windows_session_id=Number.isSafeInteger(sessionId)&&sessionId>=0?sessionId:null;
+   patch.windows_interactive=b.windows_interactive===true;
  }
  if(supervisorBeat)patch.supervisor_heartbeat_at=now;
  const diag=b.heartbeat_diag;
