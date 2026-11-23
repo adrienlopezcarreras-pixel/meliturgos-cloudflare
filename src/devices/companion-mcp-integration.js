@@ -1,6 +1,7 @@
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
 import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
 import { verifyCompanionOAuthOwner } from './companion-mcp-oauth.js';
+import { companionMcpProtectedResourceMetadata } from './companion-mcp-metadata.js';
 
 /**
  * Integrates MCP with MEL's D1 database without exposing the endpoint.
@@ -29,4 +30,28 @@ export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner 
     expectedOrigin: env?.MCP_ALLOWED_ORIGIN || undefined,
     readStatus: () => readCompanionStatusFromD1(env)
   });
+}
+
+/**
+ * Dedicated, fail-closed dispatcher for a future explicit MCP mount.
+ * Does not mount itself in the production router.
+ */
+export async function dispatchCompanionMcp(request, env, verifyOwner = verifyCompanionOAuthOwner) {
+  const configuredResource = env?.MCP_RESOURCE_URL;
+  let resource;
+  try { resource = new URL(configuredResource); } catch {
+    return Response.json({ error: 'MCP_NOT_CONFIGURED' }, { status: 503 });
+  }
+  if (resource.protocol !== 'https:' || resource.username || resource.password ||
+      resource.hash || !resource.pathname.endsWith('/mcp'))
+    return Response.json({ error: 'MCP_NOT_CONFIGURED' }, { status: 503 });
+  const url = new URL(request.url);
+  if (url.origin !== resource.origin)
+    return Response.json({ error: 'MCP_WRONG_ORIGIN' }, { status: 404 });
+  if (url.pathname === resource.pathname)
+    return handleAuthenticatedCompanionMcp(request, env, verifyOwner);
+  if (url.pathname === '/.well-known/oauth-protected-resource' ||
+      url.pathname === '/.well-known/oauth-protected-resource' + resource.pathname)
+    return companionMcpProtectedResourceMetadata(env);
+  return Response.json({ error: 'MCP_NOT_FOUND' }, { status: 404 });
 }
