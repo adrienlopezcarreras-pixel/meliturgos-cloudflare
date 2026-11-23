@@ -173,6 +173,7 @@ export async function observeCompanionForMcp(env, { computer_id = "" } = {}) {
     device,
     steps: [{ action: "ui.snapshot" }, { action: "screen.capture" }],
     sessionId,
+    sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
     timeoutMs: 45_000
   });
   if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
