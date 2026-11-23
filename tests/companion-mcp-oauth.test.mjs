@@ -90,3 +90,23 @@ test('OAuth MCP refuses non-JSON introspection responses', async () => {
     assert.equal((await verifyCompanionOAuthOwner(request(), env)).authenticated, false);
   } finally { globalThis.fetch = original; }
 });
+
+test('OAuth MCP preserves control scope only when status scope and owner checks pass', async () => {
+  const original = globalThis.fetch;
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    for (const [scope, sub, expected] of [
+      ['companion:status companion:control', 'owner-123', ['companion:status', 'companion:control']],
+      ['companion:control', 'owner-123', []],
+      ['companion:status companion:control', 'other-owner', []]
+    ]) {
+      globalThis.fetch = async () => Response.json({
+        active: true, scope, sub, aud: 'mel-companion',
+        iss: 'https://issuer.test/', exp: now + 120
+      });
+      const identity = await verifyCompanionOAuthOwner(request(), env);
+      assert.deepEqual(identity.scopes || [], expected);
+      assert.equal(identity.authenticated, expected.length > 0);
+    }
+  } finally { globalThis.fetch = original; }
+});
