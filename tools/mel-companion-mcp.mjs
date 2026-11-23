@@ -37,7 +37,7 @@ async function propose(args){
  const controller=new AbortController();
  const timeout=setTimeout(()=>controller.abort(),12000);
  try{
-  const res=await fetch(new URL('/api/computer/v1/proposals',serverUrl),{method:'POST',headers:{authorization:'Bearer '+ownerToken,accept:'application/json','content-type':'application/json'},body:JSON.stringify(body),redirect:'error',signal:controller.signal});
+  const res=await fetch(new URL('/api/computer/v1/proposals/submit',serverUrl),{method:'POST',headers:{authorization:'Bearer '+ownerToken,accept:'application/json','content-type':'application/json'},body:JSON.stringify(body),redirect:'error',signal:controller.signal});
   if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw new Error('MEL_PROPOSAL_NOT_JSON');
   if(Number(res.headers.get('content-length')||0)>16384)throw new Error('MEL_PROPOSAL_TOO_LARGE');
   const reader=res.body?.getReader();if(!reader)throw new Error('MEL_PROPOSAL_INVALID_RESPONSE');
