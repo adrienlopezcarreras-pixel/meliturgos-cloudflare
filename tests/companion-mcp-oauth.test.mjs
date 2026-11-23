@@ -110,3 +110,25 @@ test('OAuth MCP preserves control scope only when status scope and owner checks 
     }
   } finally { globalThis.fetch = original; }
 });
+
+test('OAuth MCP rejects future-issued and not-yet-valid tokens', async () => {
+  const original = globalThis.fetch;
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    for (const override of [
+      { nbf: now + 300 },
+      { iat: now + 300 },
+      { exp: now },
+      { exp: 'not-a-timestamp' }
+    ]) {
+      globalThis.fetch = async () => Response.json({
+        active: true, scope: 'companion:status companion:control',
+        sub: 'owner-123', aud: 'mel-companion',
+        iss: 'https://issuer.test/', exp: now + 120, ...override
+      });
+      const identity = await verifyCompanionOAuthOwner(request(), env);
+      assert.equal(identity.authenticated, false);
+      assert.deepEqual(identity.scopes || [], []);
+    }
+  } finally { globalThis.fetch = original; }
+});
