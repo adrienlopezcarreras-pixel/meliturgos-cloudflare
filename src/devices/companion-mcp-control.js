@@ -96,8 +96,8 @@ function safeSnapshot(snapshot = {}) {
       value: sensitive ? null : safeText(element?.value, 500),
       x: Number.isFinite(Number(element?.x)) ? Number(element.x) : null,
       y: Number.isFinite(Number(element?.y)) ? Number(element.y) : null,
-      width: Number.isFinite(Number(element?.width)) ? Number(element.width) : null,
-      height: Number.isFinite(Number(element?.height)) ? Number(element.height) : null,
+      width: Number.isFinite(Number(element?.width ?? element?.w)) ? Number(element?.width ?? element?.w) : null,
+      height: Number.isFinite(Number(element?.height ?? element?.h)) ? Number(element?.height ?? element?.h) : null,
       focused: element?.focused === true,
       enabled: element?.enabled !== false
     };
