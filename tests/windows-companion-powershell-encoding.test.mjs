@@ -19,7 +19,7 @@ test('restarts and updates never leave a stale cleanup script installed', () => 
   assert.match(update, /'MEL-Sauvegarde-Locale-D1\.ps1'/);
   assert.match(update, /COMPANION_PACKAGE_SCRIPT_INVALID/);
   assert.ok(update.indexOf('$supportFiles = @(') < update.indexOf('deja a jour'));
-  assert.ok(update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'") < update.indexOf('foreach ($name in $supportUpdates)'));
+  assert.ok(update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'") < update.lastIndexOf('Install-SupportUpdates -names $supportUpdates'));
   assert.match(update, /'mel-companion-mcp\.mjs'/);
   assert.match(update, /'Start-MEL-Companion-MCP\.ps1'/);
   assert.match(update, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
