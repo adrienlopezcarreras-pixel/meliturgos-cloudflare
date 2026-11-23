@@ -28,9 +28,15 @@ export async function handleCompanionMcp(request, deps) {
   // Authentication is mandatory even for initialization and tool discovery.
   if (!deps?.authorizedOwner || typeof deps.readStatus !== "function")
     return response({ error: "UNAUTHORIZED" }, 401);
-  // Reject cross-origin browser requests unless the trusted gateway explicitly\n  // sets the expected origin. This is defense-in-depth, not authentication.\n  const origin = request.headers.get("origin");\n  if (origin && (!deps.expectedOrigin || origin !== deps.expectedOrigin))\n    return response({ error: "ORIGIN_NOT_ALLOWED" }, 403);\n  if (request.method !== "POST")
+  // Reject cross-origin browser requests unless the trusted gateway explicitly
+  // sets the expected origin. This is defense-in-depth, not authentication.
+  const origin = request.headers.get("origin");
+  if (origin && (!deps.expectedOrigin || origin !== deps.expectedOrigin))
+    return response({ error: "ORIGIN_NOT_ALLOWED" }, 403);
+  if (request.method !== "POST")
     return response({ error: "METHOD_NOT_ALLOWED" }, 405);
-  const contentType = String(request.headers.get("content-type") || "").toLowerCase();\n  if (!/^application\\/json(?:\\s*;|\\s*$)/.test(contentType))
+  const contentType = String(request.headers.get("content-type") || "").toLowerCase();
+  if (!/^application\/json(?:\s*;|\s*$)/.test(contentType))
     return response({ error: "UNSUPPORTED_MEDIA_TYPE" }, 415);
   let body;
   try { body = await request.json(); } catch {
@@ -40,7 +46,9 @@ export async function handleCompanionMcp(request, deps) {
     return response(error(body?.id ?? null, -32600, "Invalid Request"), 400);
   // JSON-RPC notifications do not receive JSON-RPC responses.
   if (!Object.hasOwn(body, "id")) return new Response(null, { status: 202 });
-  const id = body.id;\n  if (!(typeof id === "string" || (typeof id === "number" && Number.isFinite(id)) || id === null))\n    return response(error(null, -32600, "Invalid request id"), 400);
+  const id = body.id;
+  if (!(typeof id === "string" || (typeof id === "number" && Number.isFinite(id)) || id === null))
+    return response(error(null, -32600, "Invalid request id"), 400);
   switch (body.method) {
     case "initialize":
       return response(result(id, {
