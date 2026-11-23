@@ -69,3 +69,21 @@ test('dispatcher never invokes proposal callback without verified owner authoriz
   assert.equal(res.status, 400);
   assert.equal(invoked, false);
 });
+
+
+test('dispatcher rejects insecure and malformed resource configuration', async () => {
+  for (const resource of ['http://mel.example/mcp', 'https://user:pass@mel.example/mcp',
+    'https://mel.example/mcp#fragment', 'https://mel.example/admin', 'not-a-url']) {
+    const res = await dispatchCompanionMcp(new Request('https://mel.example/mcp'),
+      { ...env, MCP_RESOURCE_URL: resource });
+    assert.equal(res.status, 503, resource);
+  }
+});
+
+test('dispatcher does not invoke OAuth verifier for cross-origin requests', async () => {
+  let verified = false;
+  const res = await dispatchCompanionMcp(new Request('https://attacker.example/mcp'), env,
+    async () => { verified = true; return { authenticated: true, owner: true }; });
+  assert.equal(res.status, 404);
+  assert.equal(verified, false);
+});
