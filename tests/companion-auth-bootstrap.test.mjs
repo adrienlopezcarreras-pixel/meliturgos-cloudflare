@@ -24,9 +24,14 @@ test('auth Worker KV binding remains an explicit deployment prerequisite', () =>
 });
 
 
-test('authorization route invokes browser-bound consent helpers without issuing grants', () => {
+test('authorization route requires consent and verified GitHub owner before issuing grants', () => {
   assert.match(source, /api\.describeConsent\(authRequest\)/);
   assert.match(source, /api\.beginConsent\(authRequest\)/);
   assert.match(source, /api\.denyConsent\(request,/);
-  assert.doesNotMatch(source, /completeAuthorization\(/);
+  assert.match(source, /api\.approveConsent\(request,/);
+  assert.match(source, /api\.beginUpstream\(approved\.request,/);
+  assert.match(source, /api\.finishUpstream\(request\)/);
+  assert.match(source, /verifyGitHubOwner\(token, this\.env\)/);
+  assert.match(source, /if \(!owner\) return new Response/);
+  assert.match(source, /api\.completeAuthorization\(/);
 });
