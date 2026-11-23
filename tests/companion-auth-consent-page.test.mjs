@@ -60,3 +60,12 @@ test('control permission is an unchecked optional checkbox; status is required',
   assert.match(html, /companion:control[^]*optional; explicit opt-in/);
   assert.doesNotMatch(html, /value="companion:control" checked/);
 });
+
+test('offline refresh token is shown as a separate unchecked option', () => {
+  const html = consentPage({
+    ...details, scope: ['companion:status', 'offline_access']
+  }, 'h', true);
+  assert.match(html, /Keep this connection active \(refresh token\)/);
+  assert.doesNotMatch(html, /value="offline_access" checked/);
+  assert.match(html, /value="offline_access"/);
+});
