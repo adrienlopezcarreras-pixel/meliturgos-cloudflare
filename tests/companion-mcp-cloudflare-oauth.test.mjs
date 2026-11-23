@@ -51,3 +51,24 @@ test('binding verifier never silently falls back to HTTP introspection', async (
     })).authenticated, false);
   } finally { globalThis.fetch = original; }
 });
+
+test('status-only authorization never grants native control', async () => {
+  const identity = await verifyConfiguredCompanionOAuthOwner(req, makeEnv({
+    ...good, scope: ['companion:status']
+  }));
+  assert.deepEqual(identity, {
+    authenticated: true, owner: true, scopes: ['companion:status']
+  });
+  assert.equal(identity.scopes.includes('companion:control'), false);
+});
+
+test('service binding denies missing bearer, invalid issuer config and wrong resource URL', async () => {
+  const noBearer = new Request(resource);
+  assert.equal((await verifyConfiguredCompanionOAuthOwner(noBearer, makeEnv())).authenticated, false);
+  assert.equal((await verifyConfiguredCompanionOAuthOwner(req, {
+    ...makeEnv(), MCP_OAUTH_ISSUER: 'http://auth.example/'
+  })).authenticated, false);
+  assert.equal((await verifyConfiguredCompanionOAuthOwner(req, {
+    ...makeEnv(), MCP_RESOURCE_URL: 'https://mel.example/other'
+  })).authenticated, false);
+});
