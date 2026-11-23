@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const control = readFileSync(new URL('../src/devices/companion-mcp-control.js', import.meta.url), 'utf8');
+const worker = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
+const engine = readFileSync(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+
+function extract(source, startToken, endToken) {
+  const start = source.indexOf(startToken);
+  const end = source.indexOf(endToken, start);
+  assert.ok(start >= 0 && end > start, 'source function boundaries must exist');
+  return source.slice(start, end);
+}
+
+test('Companion heartbeat reports its real Windows session and interactive desktop status', () => {
+  assert.match(engine, /\$Version = "1\.5\.5"/);
+  assert.match(engine, /windows_session_id\s*=\s*\[int\]\[System\.Diagnostics\.Process\]::GetCurrentProcess\(\)\.SessionId/);
+  assert.match(engine, /windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.5"/);
+  assert.match(worker, /patch\.windows_session_id=Number\.isSafeInteger\(sessionId\)&&sessionId>=0\?sessionId:null/);
+  assert.match(worker, /patch\.windows_interactive=b\.windows_interactive===true/);
+});
+
+test('MCP observer refuses Session 0, non-interactive processes and missing screen dimensions', () => {
+  const source = extract(control, 'function rowToDevice(', '\nasync function getCompanionDevice');
+  const rowToDevice = new Function('fail', 'safeText', 'parseJson', source + '; return rowToDevice;')(
+    code => { const error = new Error(code); error.code = code; throw error; },
+    value => typeof value === 'string' ? value.trim() : '',
+    value => { try { return JSON.parse(value); } catch { return {}; } }
+  );
+  const now = 1_800_000_000_000;
+  const row = {
+    id: 'pc-1', name: 'Windows', platform: 'windows', halted: 0,
+    capabilities: '["computer.use"]', allowed_apps: '["firefox"]',
+    last_seen_at: now - 1000,
+    metadata: JSON.stringify({
+      remote_access_enabled: true,
+      engine_heartbeat_at: now - 1000,
+      windows_session_id: 1,
+      windows_interactive: true,
+      screen: { x: 0, y: 0, width: 1920, height: 1080 }
+    })
+  };
+  assert.equal(rowToDevice(row, now).windows_session_id, 1);
+  for (const [patch, code] of [
+    [{ windows_session_id: 0 }, 'COMPANION_INTERACTIVE_SESSION_UNVERIFIED'],
+    [{ windows_session_id: null }, 'COMPANION_INTERACTIVE_SESSION_UNVERIFIED'],
+    [{ windows_interactive: false }, 'COMPANION_INTERACTIVE_SESSION_UNVERIFIED'],
+    [{ screen: { width: 0, height: 1080 } }, 'COMPANION_SCREEN_UNAVAILABLE']
+  ]) {
+    const metadata = { ...JSON.parse(row.metadata), ...patch };
+    assert.throws(() => rowToDevice({ ...row, metadata: JSON.stringify(metadata) }, now),
+      error => error.code === code);
+  }
+});
+
+test('idempotency table is keyed by owner, device and caller-supplied key', () => {
+  assert.match(control, /PRIMARY KEY\(owner_id, computer_id, idempotency_key\)/);
+  assert.match(control, /INSERT OR IGNORE INTO companion_mcp_idempotency/);
+  assert.match(control, /idempotent_replay: true/);
+  assert.match(control, /IDEMPOTENCY_RETENTION_MS/);
+});
+
+test('image retrieval is bound to the exact successful command and R2 metadata', () => {
+  assert.match(control, /row\.status !== "SUCCEEDED"/);
+  assert.match(control, /object\.customMetadata\?\.deviceId/);
+  assert.match(control, /object\.customMetadata\?\.commandId/);
+  assert.match(control, /IMAGE_MAX_BYTES/);
+  assert.match(control, /visually_verified: false/);
+});
+
+test('Halt revokes queued proposals and pending or running commands without remote rearm', () => {
+  assert.match(control, /SET halted=1 WHERE id=\?/);
+  assert.match(control, /status IN \('PENDING','CLAIMED','AUTHORIZED_ONCE'\)/);
+  assert.match(control, /status IN \('PENDING','RUNNING'\)/);
+  assert.match(control, /LOCAL_PC_ONLY/);
+});
