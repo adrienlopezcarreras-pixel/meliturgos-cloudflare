@@ -47,7 +47,8 @@ export async function verifyCompanionOAuthOwner(request, env) {
     const data = JSON.parse(body);
     const now = Math.floor(Date.now() / 1000);
     const audience = Array.isArray(data?.aud) ? data.aud : [data?.aud];
-    const valid = data?.active === true &&
+    const scopes = typeof data?.scope === 'string' ? data.scope.split(/\\s+/) : [];
+    const valid = scopes.includes('companion:status') && data?.active === true &&
       data?.sub === expectedSubject &&
       data?.iss === expectedIssuer &&
       audience.includes(expectedAudience) &&
