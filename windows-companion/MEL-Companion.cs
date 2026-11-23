@@ -604,6 +604,8 @@ static class MelApp
                 return;
             }
             var psi = new ProcessStartInfo("powershell.exe");
+            // The engine must stay in the owner desktop for native confirmations and Clipboard.
+            // STA is required by WinForms; NO_TRAY prevents a second icon beside this native app.
             psi.Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + CompanionPath + "\" -Run";
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
