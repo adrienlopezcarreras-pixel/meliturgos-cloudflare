@@ -108,3 +108,12 @@ test('GitHub upstream authorization binds its PKCE verifier to Cloudflare state'
   assert.match(source, /githubAuthorizationUrl\(upstream\.state, pkce\.challenge, this\.env\)/);
   assert.ok(callback > begin);
 });
+
+test('GitHub owner mismatch denial is explicitly non-cacheable', () => {
+  const start = source.indexOf('if (!owner) {');
+  const end = source.indexOf('\n        }', start);
+  assert.ok(start >= 0 && end > start);
+  const block = source.slice(start, end);
+  assert.match(block, /authorizationErrorRedirect\(original, 'access_denied'\)/);
+  assert.match(block, /headers\.set\('Cache-Control', 'no-store'\)/);
+});
