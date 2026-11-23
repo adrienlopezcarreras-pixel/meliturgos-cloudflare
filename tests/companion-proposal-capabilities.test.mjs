@@ -214,7 +214,7 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  const freshness=new Function(source.slice(freshStart,freshEnd)+';return hasFreshComputerDeviceHeartbeat;')();
  const handler=new Function('crypto','json','proposalDeviceKey','proposalTables','hasFreshComputerDeviceHeartbeat',
    body+';return deviceProposalReceipt;')(webcrypto,json,async()=>keyBytes,async()=>{},freshness);
- const auth={device:{id:'pc-test',halted:false,last_seen_at:Date.now(),metadata:{remote_access_enabled:true}}};
+ const auth={device:{id:'pc-test',halted:false,last_seen_at:Date.now(),metadata:{remote_access_enabled:true,windows_session_id:1,windows_interactive:true}}};
  const call=payload=>handler({json:async()=>payload},env,auth);
  const forged=await call({...receipt,signature:'0'.repeat(64)});
  assert.equal(forged.status,403);
