@@ -25,7 +25,7 @@ export async function verifyGitHubOwner(accessToken, env, fetcher = fetch) {
     const user = await readGitHubJson(response);
     if (!user) return null;
     if (!Number.isSafeInteger(user?.id) || String(user.id) !== expected) return null;
-    return { userId: 'github:' + expected };
+    return { userId: 'github%3A' + expected };
   } catch {
     return null;
   }
