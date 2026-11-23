@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { verifyConfiguredCompanionOAuthOwner } from '../src/devices/companion-mcp-oauth.js';
@@ -71,4 +72,11 @@ test('service binding denies missing bearer, invalid issuer config and wrong res
   assert.equal((await verifyConfiguredCompanionOAuthOwner(req, {
     ...makeEnv(), MCP_RESOURCE_URL: 'https://mel.example/other'
   })).authenticated, false);
+});
+
+test('MEL Worker binds OAuth validation privately to the dedicated auth Worker', () => {
+  const config = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.ok(config.services.some(binding =>
+    binding.binding === 'AUTH_SERVER' && binding.service === 'mel-companion-auth'));
+  assert.equal(config.vars?.COMPANION_MCP_HTTP_ENABLED, undefined);
 });
