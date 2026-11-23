@@ -23,6 +23,6 @@ export function companionMcpProtectedResourceMetadata(env) {
     resource: resourceUrl.toString(),
     authorization_servers: [issuerUrl.toString()],
     bearer_methods_supported: ['header'],
-    scopes_supported: ['companion:status']
+    scopes_supported: ['companion:status', 'companion:control']
   }, { headers: { 'Cache-Control': 'no-store' } });
 }
