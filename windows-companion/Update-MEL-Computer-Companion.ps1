@@ -134,6 +134,11 @@ $exePath = [IO.Path]::GetFullPath($installedExe)
 $started = $null
 $stagedExe = $installedExe + '.new'
 $nativeReplaced = $false
+$portraitReplaced = $false
+$hadBackupPortrait = $false
+$installedPortrait = Join-Path $melDir 'MEL-portrait.png'
+$backupPortrait = $installedPortrait + '.previous'
+$stagedPortrait = $installedPortrait + '.new'
 try {
   $native = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
     Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
@@ -159,6 +164,26 @@ try {
   }
   [System.IO.File]::Replace($stagedExe,$installedExe,$null)
   $nativeReplaced = $true
+  # Install the portrait before process startup: the tray icon and initial forms
+  # load it synchronously from the executable directory.
+  if ($supportUpdates -contains 'MEL-portrait.png') {
+    $installedPortrait = Join-Path $melDir 'MEL-portrait.png'
+    $packagePortrait = Join-Path $PSScriptRoot 'MEL-portrait.png'
+    $backupPortrait = $installedPortrait + '.previous'
+    $stagedPortrait = $installedPortrait + '.new'
+    $hadBackupPortrait = Test-Path -LiteralPath $installedPortrait -PathType Leaf
+    if (!(Test-Path -LiteralPath $packagePortrait -PathType Leaf)) { throw 'COMPANION_PORTRAIT_PACKAGE_MISSING' }
+    if ($hadBackupPortrait) { Copy-Item -LiteralPath $installedPortrait -Destination $backupPortrait -Force }
+    Copy-Item -LiteralPath $packagePortrait -Destination $stagedPortrait -Force
+    if ((Get-FileHash -LiteralPath $stagedPortrait -Algorithm SHA256).Hash -ne
+        (Get-FileHash -LiteralPath $packagePortrait -Algorithm SHA256).Hash) {
+      throw 'COMPANION_PORTRAIT_STAGING_HASH_MISMATCH'
+    }
+    if ($hadBackupPortrait) { [System.IO.File]::Replace($stagedPortrait,$installedPortrait,$null) }
+    else { Move-Item -LiteralPath $stagedPortrait -Destination $installedPortrait -Force }
+    $portraitReplaced = $true
+    $supportUpdates = @($supportUpdates | Where-Object { $_ -ne 'MEL-portrait.png' })
+  }
   # Start the installed copy, which embeds and installs the matching PowerShell engine.
   $started = Start-Process -FilePath $installedExe -PassThru
   Start-Sleep -Seconds 4
@@ -184,6 +209,7 @@ try {
   # embedded engine have both started and passed path/hash verification.
   $supportUpdated = Install-SupportUpdates -names $supportUpdates
   if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
+  if (Test-Path -LiteralPath $backupPortrait) { Remove-Item -LiteralPath $backupPortrait -Force -ErrorAction SilentlyContinue }
   Write-Host 'Companion natif mis a jour dans le dossier MEL installe et demarre depuis cet emplacement.'
 } catch {
   $upgradeError = $_
@@ -205,7 +231,16 @@ try {
     } elseif (!$hadBackupEngine -and (Test-Path -LiteralPath $installedEngine -PathType Leaf)) {
       Remove-Item -LiteralPath $installedEngine -Force
     }
+    if ($portraitReplaced) {
+      if ($hadBackupPortrait -and (Test-Path -LiteralPath $backupPortrait -PathType Leaf)) {
+        Copy-Item -LiteralPath $backupPortrait -Destination $installedPortrait -Force
+      } elseif (!$hadBackupPortrait -and (Test-Path -LiteralPath $installedPortrait -PathType Leaf)) {
+        Remove-Item -LiteralPath $installedPortrait -Force
+      }
+    }
   }
+  if (Test-Path -LiteralPath $stagedPortrait) { Remove-Item -LiteralPath $stagedPortrait -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $backupPortrait) { Remove-Item -LiteralPath $backupPortrait -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }
   # If failure happened before replacement, the previous installed binary is
   # untouched. Restart it only when the old process was stopped successfully.
