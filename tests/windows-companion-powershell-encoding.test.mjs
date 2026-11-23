@@ -119,7 +119,7 @@ test('updater installs the portrait expected beside the executable and restores 
   assert.ok(portraitInstall > 0 && portraitInstall < nativeStart, 'portrait must be installed before WinForms startup');
   assert.match(rollback, /if \(\$portraitReplaced\)/);
   assert.match(rollback, /Copy-Item -LiteralPath \$backupPortrait -Destination \$installedPortrait -Force/);
-  assert.match(rollback, /!\$hadBackupPortrait[\\s\\S]*?Remove-Item -LiteralPath \$installedPortrait -Force/);
+  assert.match(rollback, /!\$hadBackupPortrait[\s\S]*?Remove-Item -LiteralPath \$installedPortrait -Force/);
   assert.match(update, /\$hadBackupEngine = Test-Path -LiteralPath \$installedEngine -PathType Leaf/);
 
   assert.match(rollback, /\$hadBackupEngine -and .*\$backupEngine/);
