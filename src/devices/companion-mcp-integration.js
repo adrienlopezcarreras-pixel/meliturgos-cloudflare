@@ -25,8 +25,26 @@ export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner 
   } catch {
     verified = false;
   }
+  if (!verified) {
+    // RFC 9728: advertise protected-resource metadata to OAuth-capable MCP clients.
+    // Never return an OAuth challenge pointing at an unconfigured resource.
+    let resource;
+    try { resource = new URL(env?.MCP_RESOURCE_URL); } catch { resource = null; }
+    if (!resource || resource.protocol !== 'https:' || resource.username ||
+        resource.password || resource.hash || !resource.pathname.endsWith('/mcp')) {
+      return Response.json({ error: 'MCP_OAUTH_NOT_CONFIGURED' }, { status: 503 });
+    }
+    const metadataUrl = new URL('/.well-known/oauth-protected-resource' + resource.pathname, resource.origin);
+    return Response.json({ error: 'UNAUTHORIZED' }, {
+      status: 401,
+      headers: {
+        'Cache-Control': 'no-store',
+        'WWW-Authenticate': 'Bearer resource_metadata="' + metadataUrl.toString() + '"'
+      }
+    });
+  }
   return handleCompanionMcp(request, {
-    authorizedOwner: verified,
+    authorizedOwner: true,
     expectedOrigin: env?.MCP_ALLOWED_ORIGIN || undefined,
     readStatus: () => readCompanionStatusFromD1(env)
   });
