@@ -396,3 +396,13 @@ test('OAuth proposal adapter reuses the same gated native validation path', () =
  const ownerRoute=source.slice(source.indexOf('async function ownerSubmitProposal('),source.indexOf('async function submitSignedProposalBody('));
  assert.match(ownerRoute,/requireAuth\(request,env\)/);
 });
+
+test('shared proposal adapter independently enforces feature gate and initializes proposal tables', () => {
+ const body=source.slice(source.indexOf('async function submitSignedProposalBody('),source.indexOf('// Call only after'));
+ assert.match(body,/env\.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"/);
+ assert.match(body,/await tables\(env\);await proposalTables\(env\)/);
+ const owner=source.slice(source.indexOf('async function ownerSubmitProposal('),source.indexOf('async function submitSignedProposalBody('));
+ assert.match(owner,/requireAuth\(request,env\)/);
+ const adapter=source.slice(source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner('),source.indexOf('async function deviceNextProposal('));
+ assert.match(adapter,/submitSignedProposalBody\(env,proposal\)/);
+});
