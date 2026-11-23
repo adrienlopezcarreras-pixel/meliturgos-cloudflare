@@ -97,7 +97,11 @@
     "MEL_AUTONOMOUS_POLICY_MAX_AGE_DAYS": "180",
     "MEL_AUTONOMOUS_PROBE_LIMIT": "20",
     "MEL_AUTONOMOUS_REPOSITORIES_JSON": "[]",
-    "MEL_AUTONOMOUS_FEEDS_JSON": "[]"
+    "MEL_AUTONOMOUS_FEEDS_JSON": "[]",
+    "MCP_RESOURCE_URL": "https://meliturgos.adrien-lopezcarreras.workers.dev/mcp",
+    "MCP_OAUTH_ISSUER": "https://mel-companion-auth.adrien-lopezcarreras.workers.dev",
+    "MCP_OAUTH_OWNER_SUB": "github:325292704",
+    "MCP_OAUTH_VALIDATION_MODE": "service-binding"
   },
   "env": {
     "preview": {
