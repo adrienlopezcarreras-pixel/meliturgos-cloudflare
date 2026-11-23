@@ -1,0 +1,84 @@
+/**
+ * Minimal MCP Streamable HTTP JSON-RPC core for the MEL Companion bridge.
+ *
+ * NOT a public endpoint: mount only behind a verified OAuth resource-server
+ * middleware. The middleware must bind an authenticated owner identity and
+ * authorize every request. Never forward caller-supplied credentials to MEL.
+ *
+ * This module intentionally has no mouse/keyboard tools. Phase 1 is read-only.
+ */
+const VERSION = "2025-03-26";
+const TOOL = {
+  name: "mel_companion_status",
+  description: "Read the authenticated owner's MEL Companion connection status. Does not control the PC.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false }
+};
+const response = (data, status = 200) => Response.json(data, {
+  status,
+  headers: { "Cache-Control": "no-store", "Content-Type": "application/json" }
+});
+const error = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
+const result = (id, value) => ({ jsonrpc: "2.0", id, result: value });
+
+/**
+ * @param {Request} request
+ * @param {{ authorizedOwner: boolean, readStatus: () => Promise<object> }} deps
+ */
+export async function handleCompanionMcp(request, deps) {
+  // Authentication is mandatory even for initialization and tool discovery.
+  if (!deps?.authorizedOwner || typeof deps.readStatus !== "function")
+    return response({ error: "UNAUTHORIZED" }, 401);
+  if (request.method !== "POST")
+    return response({ error: "METHOD_NOT_ALLOWED" }, 405);
+  if (!String(request.headers.get("content-type") || "").toLowerCase().startsWith("application/json"))
+    return response({ error: "UNSUPPORTED_MEDIA_TYPE" }, 415);
+  let body;
+  try { body = await request.json(); } catch {
+    return response(error(null, -32700, "Parse error"), 400);
+  }
+  if (!body || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string")
+    return response(error(body?.id ?? null, -32600, "Invalid Request"), 400);
+  // JSON-RPC notifications do not receive JSON-RPC responses.
+  if (!Object.hasOwn(body, "id")) return new Response(null, { status: 202 });
+  const id = body.id;
+  switch (body.method) {
+    case "initialize":
+      return response(result(id, {
+        protocolVersion: VERSION,
+        capabilities: { tools: {} },
+        serverInfo: { name: "mel-companion-readonly", version: "0.1.0" }
+      }));
+    case "ping":
+      return response(result(id, {}));
+    case "tools/list":
+      return response(result(id, { tools: [TOOL] }));
+    case "tools/call": {
+      if (body.params?.name !== TOOL.name)
+        return response(error(id, -32602, "Unknown tool"), 400);
+      const args = body.params?.arguments ?? {};
+      if (typeof args !== "object" || args === null || Array.isArray(args) || Object.keys(args).length)
+        return response(error(id, -32602, "Invalid arguments"), 400);
+      try {
+        const status = await deps.readStatus();
+        // Never return device credentials, arbitrary command history or tokens.
+        const devices = Array.isArray(status?.devices) ? status.devices : [];
+        const safeDevices = devices.map(d => ({
+          name: String(d?.name || ""),
+          online: d?.online === true,
+          halted: d?.halted === true,
+          last_seen_at: Number(d?.last_seen_at || 0)
+        }));
+        return response(result(id, {
+          content: [{ type: "text", text: JSON.stringify({ devices: safeDevices }) }]
+        }));
+      } catch {
+        return response(result(id, {
+          isError: true,
+          content: [{ type: "text", text: "Companion status unavailable" }]
+        }));
+      }
+    }
+    default:
+      return response(error(id, -32601, "Method not found"), 404);
+  }
+}
