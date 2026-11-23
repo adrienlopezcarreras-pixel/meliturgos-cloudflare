@@ -49,4 +49,5 @@ jobs:
       - name: Verify Cloudflare OAuth dependency and Worker bundle
         run: |
           npm install --no-save --package-lock=false @cloudflare/workers-oauth-provider@^1
-          npx wrangler deploy --dry-run --config wrangler.companion-auth.jsonc --outdir /tmp/companion-auth-dry-run
+          node --input-type=module -e "import fs from 'node:fs'; const p='wrangler.companion-auth.jsonc'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.kv_namespaces[0].id='00000000000000000000000000000000'; fs.writeFileSync('/tmp/companion-auth-build.json', JSON.stringify(c));"
+          npx wrangler deploy --dry-run --config /tmp/companion-auth-build.json --outdir /tmp/companion-auth-dry-run
