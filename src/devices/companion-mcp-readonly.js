@@ -38,8 +38,31 @@ export async function handleCompanionMcp(request, deps) {
   const contentType = String(request.headers.get("content-type") || "").toLowerCase();
   if (!/^application\/json(?:\s*;|\s*$)/.test(contentType))
     return response({ error: "UNSUPPORTED_MEDIA_TYPE" }, 415);
+  // Bound untrusted request bodies before JSON parsing (including chunked uploads).
+  const limit = 16 * 1024;
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > limit) return response({ error: "REQUEST_TOO_LARGE" }, 413);
   let body;
-  try { body = await request.json(); } catch {
+  try {
+    const reader = request.body?.getReader();
+    if (!reader) return response(error(null, -32700, "Parse error"), 400);
+    const chunks = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel();
+        return response({ error: "REQUEST_TOO_LARGE" }, 413);
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
     return response(error(null, -32700, "Parse error"), 400);
   }
   if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string")
