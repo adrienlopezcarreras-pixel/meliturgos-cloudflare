@@ -22,3 +22,15 @@ test('auth Worker KV binding remains an explicit deployment prerequisite', () =>
   const kv = config.kv_namespaces.find(x => x.binding === 'OAUTH_KV');
   assert.equal(kv.id, 'REPLACE_WITH_NEW_KV_NAMESPACE_ID');
 });
+
+test('consent preview escapes client-controlled metadata and cannot approve', () => {
+  assert.match(source, /function consentPage\(/);
+  assert.match(source, /escapeHtml\(details\.clientName\)/);
+  assert.match(source, /escapeHtml\(details\.redirectHost\)/);
+  assert.match(source, /escapeHtml\(scope\)/);
+  assert.match(source, /api\.describeConsent\(authRequest\)/);
+  assert.match(source, /api\.beginConsent\(authRequest\)/);
+  assert.match(source, /api\.denyConsent\(request,/);
+  assert.match(source, /value="approve" disabled/);
+  assert.doesNotMatch(source, /completeAuthorization\(/);
+});
