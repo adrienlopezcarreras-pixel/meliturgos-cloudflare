@@ -88,7 +88,10 @@ test('deployment preflight checks private binding, matching OAuth identities and
   assert.match(preflight, /MCP_OAUTH_ISSUER/);
   assert.match(preflight, /MCP_OAUTH_OWNER_SUB/);
   assert.match(preflight, /COMPANION_MCP_HTTP_ENABLED === 'true'/);
-  assert.match(preflight, /COMPANION_SIGNED_PROPOSALS_ENABLED === 'true'/);
+  assert.match(preflight, /previewVars\.COMPANION_MCP_HTTP_ENABLED !== 'false'/);
+  assert.match(preflight, /previewVars\.COMPANION_SIGNED_PROPOSALS_ENABLED !== 'false'/);
+  assert.match(preflight, /Preview AUTH_SERVER Service Binding/);
+  assert.doesNotMatch(preflight, /vars\.COMPANION_SIGNED_PROPOSALS_ENABLED === 'true'/);
   assert.match(preflight, /GITHUB_OAUTH_CLIENT_SECRET/);
   assert.match(preflight, /GITHUB_OAUTH_CLIENT_ID/);
 });
