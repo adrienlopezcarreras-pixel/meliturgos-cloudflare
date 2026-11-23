@@ -53,3 +53,7 @@ The GitHub code-exchange and `GET /user` handlers accept only `application/json`
 ## GitHub OAuth public client ID
 
 The auth Worker declares `GITHUB_OAUTH_CLIENT_ID` as a non-secret Wrangler variable placeholder. Replace it with the Client ID shown by the GitHub OAuth App settings before enabling the feature. The deployment preflight rejects the placeholder or a malformed value. The matching Client Secret remains a required Cloudflare secret and must not be committed.
+
+## Streaming response size enforcement
+
+The shared GitHub JSON parser enforces the 16 KiB maximum while reading the response stream. It cancels the stream immediately on overflow instead of buffering an unbounded body and checking afterward. It also rejects invalid UTF-8 before JSON parsing.
