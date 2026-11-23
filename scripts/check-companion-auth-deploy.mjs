@@ -14,6 +14,9 @@ for (const required of [
 ]) {
   if (!authSource.includes(required)) errors.push('Missing OAuth authorization stage: ' + required);
 }
+if (!/^[A-Za-z0-9._-]{8,128}$/.test(String(config.vars?.GITHUB_OAUTH_CLIENT_ID || ''))) {
+  errors.push('GITHUB_OAUTH_CLIENT_ID must be configured as the public GitHub OAuth App client ID');
+}
 if (!config.secrets?.required?.includes('GITHUB_OAUTH_CLIENT_SECRET')) {
   errors.push('GitHub OAuth client secret must be declared as a required Cloudflare secret');
 }
