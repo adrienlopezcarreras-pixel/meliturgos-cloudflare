@@ -17,8 +17,8 @@ Disable the MCP route first. Existing `/api/computer/v1/*` endpoints and the ins
 
 ## Current blocking items
 
-- CI confirmed on commit `e32a0ad`: `cloudflare-api-relay`, `Companion proposal contract`, and `Companion MCP read-only CI` all passed (GitHub Actions runs `45162266615`, `45162266418`, and `45162266642`). These are automated tests, not live OAuth or Windows-input verification.
-- No OAuth authorization server has been configured or tested.
+- CI confirmed on commit `120f8d9`: `cloudflare-api-relay`, `Companion proposal contract`, and `Companion MCP read-only CI` all passed (GitHub Actions runs `45163813181`, `45163812997`, and `45163812971`). These are automated tests, not live OAuth or Windows-input verification.
+- No OAuth authorization server has been configured or tested. The existing `src/connectors/oauth2-pkce-runtime.js` is an OAuth **client** for outbound connectors, not an authorization server for ChatGPT. Reusing it does not remove the need for a trusted issuer with introspection and authorization-code + PKCE.
 - The Worker has an opt-in route behind `COMPANION_MCP_HTTP_ENABLED=true`, but the flag has not been enabled or deployed; OAuth discovery and production end-to-end testing remain outstanding.
 - No real PC mouse/keyboard action has been independently observed or verified.
 - No production MCP mount has been enabled; do not interpret passing unit tests as permission to deploy.
