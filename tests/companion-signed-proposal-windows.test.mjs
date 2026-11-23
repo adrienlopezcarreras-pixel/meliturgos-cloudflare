@@ -79,8 +79,8 @@ test('signed proposal polling runs inside the existing Companion supervision loo
 });
 
 test('signed Windows input requires an STA PowerShell thread and C# launches it with -STA', async () => {
-  const desktop = readFileSync(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
   assert.match(desktop, /Arguments\s*=\s*"[^"]*-STA[^"]*-File/);
   assert.match(engine, /CurrentThread\.ApartmentState -ne \[System\.Threading\.ApartmentState\]::STA/);
-  assert.match(engine, /SIGNED_PROPOSAL_STA_REQUIRED/);
+  assert.match(asset, /SIGNED_PROPOSAL_STA_REQUIRED/);
 });
