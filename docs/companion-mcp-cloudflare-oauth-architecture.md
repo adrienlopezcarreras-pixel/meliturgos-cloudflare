@@ -1,0 +1,36 @@
+# MEL Companion MCP — Cloudflare-native OAuth design (not deployed)
+
+## Decision
+
+Use the maintained `@cloudflare/workers-oauth-provider` **1.x split-Worker API** rather than treating Cloudflare Zero Trust's MCP Server Portal as an OAuth issuer. Cloudflare's MCP Portal is a downstream MCP client/governance layer. It does not itself implement the missing upstream MEL authorization server.
+
+Reference: https://developers.cloudflare.com/agents/model-context-protocol/protocol/authorization/
+
+## Proposed components
+
+- **New dedicated auth Worker**: `OAuthAuthorizationServer` with issuer equal to its public HTTPS URL, resource exactly `https://meliturgos.adrien-lopezcarreras.workers.dev/mcp`, supported scopes `companion:status` and `companion:control`. Bind a **new** `OAUTH_KV` namespace. Implement `/authorize` with owner sign-in and an explicit per-client consent screen. Prefer Cloudflare Access as the upstream *identity check*, not as the MCP authorization server. Do not auto-grant `companion:control`.
+- **Existing MEL Worker**: mount an `OAuthResourceServer` at `/mcp` using a Service Binding to the auth Worker. Validate resource, token, owner subject, and required scopes before passing a request to the existing MCP handler. Preserve the current fail-closed feature flags and all unrelated MEL routes.
+- **Windows COMPANION**: keep the existing native local-consent gate, queue signing, replay protection, and independent result verification. A successful OAuth authorization must never itself perform a click.
+
+## Migration hazard
+
+The current PR's `src/devices/companion-mcp-oauth.js` validates tokens through an **HTTPS RFC 7662 introspection endpoint** using `MCP_OAUTH_INTROSPECTION_URL`, `MCP_OAUTH_CLIENT_ID`, and `MCP_OAUTH_CLIENT_SECRET`. The Cloudflare 1.x split design instead validates tokens through `AUTH_SERVER.validateToken(resource, token)` on a **Service Binding**. It is **not compatible by configuration alone**. A separate, tested adapter or replacement of the verification boundary is necessary before enabling the MCP route. Do not set placeholder introspection secrets or turn on the flags to make the UI connect.
+
+## Required integration gates
+
+1. Implement the new auth Worker, KV binding, sign-in, client consent, CSRF/state checks, and code+PKCE; verify OAuth discovery, authorization, token issuance, revocation and audience binding.
+2. Add the MEL Service Binding, replace the current introspection dependency behind the existing owner authorization contract, and preserve status-only versus control-scope separation.
+3. Unit and integration tests: wrong subject, audience, resource, issuer, expired/revoked tokens, missing scope, denied consent, replay, owner stop, offline device; test no other MEL routes change.
+4. Deploy **auth Worker first** in staging, then MEL staging. Confirm protected-resource metadata, unauthenticated 401, authorized status, refused status-only proposal, and explicit-control proposal.
+5. Only after a staging end-to-end test, review production rollout, Cloudflare MCP Portal registration, and ChatGPT connection. Keep the existing VIA Windows binary unchanged unless a verified native defect demands a separate change.
+
+## Do not do yet
+
+- Do not click **Save and connect server** in Zero Trust MCP Servers.
+- Do not set `COMPANION_MCP_HTTP_ENABLED=true` or `COMPANION_SIGNED_PROPOSALS_ENABLED=true` in production.
+- Do not create a Cloudflare Access bypass or choose unauthenticated MCP.
+- Do not claim the first Windows click has been performed.
+
+Cloudflare references:
+- https://github.com/cloudflare/workers-oauth-provider
+- https://developers.cloudflare.com/agents/model-context-protocol/protocol/authorization/
