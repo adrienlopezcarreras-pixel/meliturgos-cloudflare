@@ -15,3 +15,13 @@ test('Companion validation workflows coalesce pending runs per PR without cancel
     assert.match(text, /cancel-in-progress:\s*false/, relative);
   }
 });
+
+test('OAuth bootstrap runs on pull requests that change dependency or deploy preflight inputs', () => {
+  const text = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
+  const push = text.slice(text.indexOf('  push:'), text.indexOf('  pull_request:'));
+  const pull = text.slice(text.indexOf('  pull_request:'), text.indexOf('  workflow_dispatch:'));
+  for (const path of ['scripts/check-companion-auth-deploy.mjs', 'package.json', 'package-lock.json']) {
+    assert.ok(push.includes("'" + path + "'"), 'push path missing: ' + path);
+    assert.ok(pull.includes("'" + path + "'"), 'pull_request path missing: ' + path);
+  }
+});
