@@ -7,7 +7,7 @@ const CALLBACK = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/gi
  */
 export function githubAuthorizationUrl(state, env) {
   const id = env?.GITHUB_OAUTH_CLIENT_ID;
-  if (typeof id !== 'string' || !/^[A-Za-z0-9_]{8,128}$/.test(id) ||
+  if (typeof id !== 'string' || !/^[A-Za-z0-9._-]{8,128}$/.test(id) ||
       typeof state !== 'string' || !/^[A-Za-z0-9_-]{20,512}$/.test(state) ||
       env?.GITHUB_OAUTH_REDIRECT_URI !== CALLBACK) return null;
   const url = new URL('https://github.com/login/oauth/authorize');
