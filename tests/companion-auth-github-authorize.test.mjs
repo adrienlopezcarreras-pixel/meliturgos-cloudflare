@@ -18,6 +18,9 @@ test('GitHub authorization URL preserves server-generated state and exact callba
   assert.equal(url.searchParams.has('scope'), false);
   assert.equal(url.searchParams.get('code_challenge'), challenge);
   assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(url.searchParams.has('code_verifier'), false);
+  assert.equal(url.searchParams.has('client_secret'), false);
+  assert.equal(url.searchParams.has('scope'), false);
 });
 
 
