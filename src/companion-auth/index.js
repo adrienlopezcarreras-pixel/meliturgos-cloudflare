@@ -4,7 +4,7 @@ import { githubAuthorizationUrl } from './github-authorize.js';
 import { exchangeGitHubCode } from './github-exchange.js';
 import { verifyGitHubOwner } from './github-owner.js';
 import { githubLoginReady } from './github-ready.js';
-import { AuthorizationError, OAuthAuthorizationServer } from '@cloudflare/workers-oauth-provider';
+import { AuthorizationError, OAuthAuthorizationServer, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
 
 const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
@@ -31,7 +31,10 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       const api = oauth.getOAuthApi(this.env);
       try {
         const { request: original, headers } = await api.finishUpstream(request);
-        if (url.searchParams.has('error')) return new Response('GitHub sign-in denied', { status: 403, headers });
+        if (url.searchParams.has('error')) {
+          headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
+          return new Response(null, { status: 302, headers });
+        }
         const token = await exchangeGitHubCode(url.searchParams.get('code'), this.env);
         const owner = token && await verifyGitHubOwner(token, this.env);
         if (!owner) return new Response('Owner identity not verified', { status: 403, headers });
