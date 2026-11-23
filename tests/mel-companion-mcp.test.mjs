@@ -21,6 +21,7 @@ test('stdio server advertises status and consented proposal tools',async()=>{
   {jsonrpc:'2.0',id:2,method:'tools/list'}
  ]);
  assert.equal(results[0].result.serverInfo.name,'mel-companion-consented');
+ assert.equal(results[0].result.serverInfo.version,'0.3.0');
  assert.deepEqual(results[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose']);
 });
 
