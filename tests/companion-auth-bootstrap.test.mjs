@@ -41,3 +41,9 @@ test('upstream GitHub refusal returns OAuth access_denied through validated orig
   assert.match(source, /authorizationErrorRedirect\(original, 'access_denied'\)/);
   assert.match(source, /headers\.set\('Location', authorizationErrorRedirect/);
 });
+
+test('unverified GitHub account returns an OAuth denial instead of issuing a grant', () => {
+  assert.match(source, /if \(!owner\) \{/);
+  assert.match(source, /headers\.set\('Location', authorizationErrorRedirect\(original, 'access_denied'\)\)/);
+  assert.match(source, /if \(!owner\)[\s\S]*?return new Response\(null, \{ status: 302, headers \}\)/);
+});
