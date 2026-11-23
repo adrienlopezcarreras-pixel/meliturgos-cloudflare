@@ -33,6 +33,7 @@ $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
 $Version = "1.5.6"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
+$NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
 [void][int]::TryParse([string]$env:MEL_COMPANION_PARENT_PID,[ref]$ParentPid)
 $script:MelExitRequested = $false
@@ -3741,11 +3742,11 @@ function Start-HiddenImageEngine {
 }
 
 try { Start-HiddenImageEngine } catch {}
-if (-not $Headless) { $trayResources = New-MelTrayIcon }
+if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
 $script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
 try {
 while (-not $script:MelExitRequested) {
-  if ($Headless -and $ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+  if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   try {
     Update-CompanionSupervision
     Poll-SignedProposalOnce
