@@ -1,3 +1,4 @@
+import { readGitHubJson } from './github-json.js';
 /**
  * Exchange a GitHub OAuth authorization code for an access token.
  * Caller must validate callback state and browser binding BEFORE invoking.
@@ -29,8 +30,9 @@ export async function exchangeGitHubCode(code, codeVerifier, env, fetcher = fetc
       }),
       signal: AbortSignal.timeout(5000)
     });
-    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
-    const payload = await response.json();
+    if (!response.ok) return null;
+    const payload = await readGitHubJson(response);
+    if (!payload) return null;
     if (payload?.token_type?.toLowerCase() !== 'bearer' ||
         typeof payload.access_token !== 'string' ||
         !/^[A-Za-z0-9_-]{20,512}$/.test(payload.access_token)) return null;
