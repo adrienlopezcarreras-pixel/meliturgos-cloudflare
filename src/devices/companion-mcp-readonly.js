@@ -20,7 +20,7 @@ const OBSERVE_TOOL = {
 };
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one bounded Windows click or navigation key through the existing MEL Companion signed-proposal queue. The owner must approve it in the native Windows confirmation dialog. A queued request is not an executed action.",
+  description: "Request one bounded Windows click, navigation key or text-entry operation through the existing MEL Companion signed-proposal queue. The owner must approve it in the native Windows confirmation dialog. A queued request is not an executed action.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -28,7 +28,7 @@ const ACT_TOOL = {
     properties: {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
-      action: { type: "string", enum: ["windows.input.click", "windows.input.key"] },
+      action: { type: "string", enum: ["windows.input.click", "windows.input.key", "windows.input.type"] },
       payload: { type: "object" }
     }
   }
@@ -99,6 +99,12 @@ function validAct(args) {
   if (args.action === "windows.input.key") {
     return exactKeys(args.payload, ["key"]) &&
       typeof args.payload.key === "string" && KEYS.has(args.payload.key.toUpperCase());
+  }
+  if (args.action === "windows.input.type") {
+    return exactKeys(args.payload, ["text"]) &&
+      typeof args.payload.text === "string" &&
+      args.payload.text.length >= 1 && args.payload.text.length <= 4000 &&
+      !/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]/.test(args.payload.text);
   }
   return false;
 }
