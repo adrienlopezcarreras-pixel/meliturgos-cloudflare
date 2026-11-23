@@ -3,6 +3,7 @@
   "name": "mel-companion-auth",
   "main": "src/companion-auth/index.js",
   "compatibility_date": "2026-09-04",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "kv_namespaces": [
     {
