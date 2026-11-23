@@ -33,7 +33,7 @@ if (!melConfig.services?.some(item => item.binding === 'AUTH_SERVER' && item.ser
 }
 if (vars.MCP_RESOURCE_URL !== 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp' ||
     vars.MCP_OAUTH_ISSUER !== 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev' ||
-    vars.MCP_OAUTH_OWNER_SUB !== 'github:325292704' ||
+    vars.MCP_OAUTH_OWNER_SUB !== 'github%3A325292704' ||
     vars.MCP_OAUTH_VALIDATION_MODE !== 'service-binding') {
   errors.push('MEL OAuth resource, issuer, owner subject and validation mode must match the authorization Worker');
 }
