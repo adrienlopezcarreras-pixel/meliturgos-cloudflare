@@ -17,32 +17,59 @@ const oauth = new OAuthAuthorizationServer({
  * until a separately audited owner sign-in and consent flow is installed.
  * Never auto-approve the owner or grant control on the basis of a cookie.
  */
+const escapeHtml = value => String(value).replace(/[&<>"']/g, char =>
+  '&#' + char.charCodeAt(0) + ';');
+
+function consentPage(details, handle) {
+  const scopes = details.scope.map(scope =>
+    '<li>' + escapeHtml(scope) + '</li>').join('');
+  const publisher = details.clientDomain
+    ? 'Verified client domain: ' + escapeHtml(details.clientDomain)
+    : 'Client name is self-declared and not independently verified.';
+  return '<!doctype html><html lang="en"><meta charset="utf-8">' +
+    '<title>MEL Companion authorization</title>' +
+    '<h1>Authorize ' + escapeHtml(details.clientName) + '?</h1>' +
+    '<p>' + publisher + '</p>' +
+    '<p>Redirect destination: <strong>' + escapeHtml(details.redirectHost) + '</strong></p>' +
+    (details.redirectIsLoopback ? '<p><strong>This request will send access to an application on this computer. Continue only if you started it.</strong></p>' : '') +
+    '<p>Requested permissions:</p><ul>' + scopes + '</ul>' +
+    '<p>Mouse and keyboard control requires a separate explicit authorization and local consent.</p>' +
+    '<form method="post"><input type="hidden" name="handle" value="' + escapeHtml(handle) + '">' +
+    '<button type="submit" name="decision" value="deny">Deny access</button>' +
+    '<button type="submit" name="decision" value="approve" disabled>Allow (owner sign-in not configured)</button></form></html>';
+}
+
 export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/authorize') {
-      // Validate OAuth client, redirect URI, requested resource and PKCE *before*
-      // attempting identity or consent. Do not issue a grant until those exist.
       const api = oauth.getOAuthApi(this.env);
+      if (request.method === 'POST') {
+        const form = await request.formData();
+        if (form.get('decision') !== 'deny')
+          return new Response('Owner authentication is not configured', { status: 503, headers: { 'Cache-Control': 'no-store' } });
+        try {
+          const denied = await api.denyConsent(request, String(form.get('handle') || ''));
+          return new Response(null, { status: 302, headers: denied.headers });
+        } catch (error) {
+          if (!(error instanceof AuthorizationError)) throw error;
+          return new Response(error.description, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+        }
+      }
+      if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
       let authRequest;
       try {
         authRequest = await api.parseAuthRequest(request);
       } catch (error) {
         if (!(error instanceof AuthorizationError)) throw error;
         if (error.redirectTo) return Response.redirect(error.redirectTo, 302);
-        return new Response(error.description, {
-          status: 400,
-          headers: { 'Cache-Control': 'no-store' }
-        });
+        return new Response(error.description, { status: 400, headers: { 'Cache-Control': 'no-store' } });
       }
-      const client = await api.lookupClient(authRequest.clientId);
-      if (!client) return new Response('Unknown OAuth client', { status: 400 });
-      // Authentication and explicit per-client scope consent must be added here.
-      // Never call completeAuthorization() with an assumed user identity.
-      return new Response('Owner sign-in and consent are not configured', {
-        status: 503,
-        headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' }
-      });
+      const details = await api.describeConsent(authRequest);
+      const consent = await api.beginConsent(authRequest);
+      consent.headers.set('Content-Type', 'text/html; charset=utf-8');
+      consent.headers.set('Cache-Control', 'no-store');
+      return new Response(consentPage(details, consent.handle), { headers: consent.headers });
     }
     return oauth.fetch(request, this.env, this.ctx);
   }
