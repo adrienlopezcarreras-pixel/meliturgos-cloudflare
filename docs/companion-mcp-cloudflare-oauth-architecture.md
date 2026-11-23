@@ -34,3 +34,11 @@ The current PR's `src/devices/companion-mcp-oauth.js` validates tokens through a
 Cloudflare references:
 - https://github.com/cloudflare/workers-oauth-provider
 - https://developers.cloudflare.com/agents/model-context-protocol/protocol/authorization/
+
+## Verified 1.x validation contract
+
+Cloudflare's current resource-server documentation defines the private `validateToken(resource, token)` return as `{ props, audience, expiresAt?, scope?, userId?, clientId? } | null`. **Identity is `userId` at the top level**, not an arbitrary HTTP header or `props.userId`; `scope` is a string array and `audience` is the exact MCP resource. The adapter in `src/devices/companion-mcp-oauth.js` intentionally requires an explicit future `expiresAt` even though the library's general contract permits its omission. This is MEL's stricter policy.
+
+`MCP_OAUTH_ISSUER` is a local configuration precondition, **not an issuer claim independently verified by the Service Binding response**. Trust in the issuer comes from provisioning `AUTH_SERVER` to the intended authorization Worker and configuring that Worker's fixed issuer and resources. Audit the Wrangler Service Binding and deployment before activation; a wrong binding must never be treated as a trusted issuer.
+
+Reference: https://github.com/cloudflare/workers-oauth-provider/blob/main/docs/resource-servers.md
