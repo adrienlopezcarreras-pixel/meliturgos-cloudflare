@@ -41,6 +41,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         const owner = token && await verifyGitHubOwner(token, this.env);
         if (!owner) {
           headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
+          headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
         const { redirectTo } = await api.completeAuthorization({
