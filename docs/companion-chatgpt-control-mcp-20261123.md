@@ -12,7 +12,7 @@ The protected MCP endpoint is mounted on the existing MEL Worker. Its tools enqu
 ## Tools added
 
 - `mel_observe`: submits `ui.snapshot` and `screen.capture` through the existing Companion command engine. Returns a redacted UI Automation snapshot and the PNG as a native MCP image content item.
-- `mel_act`: submits one bounded `windows.input.click` or allowlisted navigation key as a signed proposal. The Companion displays its existing native Yes/No confirmation dialog. A response means only `pending_native_confirmation`, never executed.
+- `mel_act`: submits one bounded `windows.input.click`, allowlisted navigation key, or Unicode text-entry action (up to 4,000 characters) as a signed proposal. For text entry, the Companion displays the complete text in a read-only native confirmation window, verifies that an editable control in the foreground app has focus, inserts via a temporary clipboard paste, then restores the previous clipboard contents. A response means only `pending_native_confirmation`, never executed.
 - `mel_await`: polls the signed proposal receipt state. It explicitly reports `visually_verified=false`; a fresh `mel_observe` is required to confirm the visible effect.
 - `mel_halt`: sets the existing server-side STOP, revokes pending signed proposals, and cancels pending/running command-queue entries. Rearm is local-PC-only.
 
