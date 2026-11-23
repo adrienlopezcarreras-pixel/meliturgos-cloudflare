@@ -1,4 +1,53 @@
 /**
+ * Verify a Cloudflare Workers OAuth Provider 1.x token through a private
+ * authorization-Worker Service Binding. Never accept token claims from the
+ * incoming request or an untrusted HTTP endpoint.
+ *
+ * Opt in with MCP_OAUTH_VALIDATION_MODE=service-binding; the legacy RFC 7662
+ * verifier remains available until the new auth Worker is deployed.
+ */
+export async function verifyCompanionCloudflareOAuthOwner(request, env) {
+  const deny = { authenticated: false, owner: false, scopes: [] };
+  const resource = env?.MCP_RESOURCE_URL;
+  const expectedSubject = env?.MCP_OAUTH_OWNER_SUB;
+  const expectedIssuer = env?.MCP_OAUTH_ISSUER;
+  if (env?.MCP_OAUTH_VALIDATION_MODE !== 'service-binding' ||
+      typeof resource !== 'string' || typeof expectedSubject !== 'string' ||
+      !expectedSubject || typeof expectedIssuer !== 'string' || !expectedIssuer ||
+      typeof env?.AUTH_SERVER?.validateToken !== 'function') return deny;
+  try {
+    const resourceUrl = new URL(resource);
+    const issuerUrl = new URL(expectedIssuer);
+    if (resourceUrl.protocol !== 'https:' || resourceUrl.username || resourceUrl.password ||
+        resourceUrl.hash || !resourceUrl.pathname.endsWith('/mcp') ||
+        issuerUrl.protocol !== 'https:' || issuerUrl.username || issuerUrl.password ||
+        issuerUrl.hash) return deny;
+  } catch { return deny; }
+  const authorization = request.headers.get('authorization') || '';
+  const match = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/i.exec(authorization);
+  if (!match || match[1].length > 4096) return deny;
+  try {
+    const data = await env.AUTH_SERVER.validateToken(resource, match[1]);
+    const now = Math.floor(Date.now() / 1000);
+    if (!data || data.audience !== resource || data.userId !== expectedSubject ||
+        !Number.isSafeInteger(data.expiresAt) || data.expiresAt <= now ||
+        !Array.isArray(data.scope) || !data.scope.every(s => typeof s === 'string') ||
+        !data.scope.includes('companion:status')) return deny;
+    const scopes = data.scope.filter(s => s === 'companion:status' || s === 'companion:control');
+    return { authenticated: true, owner: true, scopes };
+  } catch { return deny; }
+}
+
+/** Select one explicit token-verification backend; no fallback on failure. */
+export async function verifyConfiguredCompanionOAuthOwner(request, env) {
+  if (env?.MCP_OAUTH_VALIDATION_MODE === 'service-binding')
+    return verifyCompanionCloudflareOAuthOwner(request, env);
+  if (env?.MCP_OAUTH_VALIDATION_MODE === 'introspection')
+    return verifyCompanionOAuthOwner(request, env);
+  return { authenticated: false, owner: false, scopes: [] };
+}
+
+/**
  * OAuth 2.0 opaque-token introspection verifier for the MEL MCP resource server.
  * This is an optional verifier; it does not expose any route or issue tokens.
  * Requires a trusted HTTPS introspection endpoint and server-side credentials.
