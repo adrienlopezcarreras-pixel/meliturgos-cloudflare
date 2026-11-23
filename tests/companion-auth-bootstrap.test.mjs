@@ -72,6 +72,7 @@ test('GitHub callback verifies upstream state and owner before completing MCP au
 test('authorization Worker pins owner identity and callback but remains disabled', () => {
   const vars = config.vars;
   assert.equal(vars.GITHUB_OAUTH_ENABLED, 'false');
+  assert.equal(vars.GITHUB_OAUTH_CLIENT_ID, 'REPLACE_WITH_GITHUB_OAUTH_CLIENT_ID');
   assert.equal(vars.GITHUB_OWNER_USER_ID, '325292704');
   assert.equal(vars.GITHUB_OAUTH_REDIRECT_URI,
     'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback');
@@ -87,6 +88,7 @@ test('deployment preflight checks private binding, matching OAuth identities and
   assert.match(preflight, /COMPANION_MCP_HTTP_ENABLED === 'true'/);
   assert.match(preflight, /COMPANION_SIGNED_PROPOSALS_ENABLED === 'true'/);
   assert.match(preflight, /GITHUB_OAUTH_CLIENT_SECRET/);
+  assert.match(preflight, /GITHUB_OAUTH_CLIENT_ID/);
 });
 
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
