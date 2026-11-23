@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.4"/);
+  assert.match(asset, /\$Version = "1\.5\.6"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -45,13 +45,17 @@ test('native confirmation precedes one-use server authorization and input inject
   assert.match(body, /SIGNED_PROPOSAL_CLICK_OCCLUDED/);
 });
 
-test('only constrained click and navigation-key actions are admitted', () => {
+test('only constrained click, navigation-key and text-entry actions are admitted', () => {
   const start = asset.indexOf('function Invoke-SignedProposal');
   const end = asset.indexOf('function Poll-SignedProposalOnce', start);
   const body = asset.slice(start, end);
   assert.match(body, /windows\.input\.click/);
   assert.match(body, /windows\.input\.key/);
+  assert.match(body, /windows\.input\.type/);
   assert.match(body, /SIGNED_PROPOSAL_KEY_NOT_ALLOWED/);
+  assert.match(body, /SIGNED_PROPOSAL_TEXT_INVALID/);
+  assert.match(body, /Confirm-SignedTypedText/);
+  assert.match(body, /Assert-FocusedEditable/);
   assert.match(body, /SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID/);
 });
 
