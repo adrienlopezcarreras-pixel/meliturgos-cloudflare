@@ -89,3 +89,13 @@ test('MCP/support files are committed only after the installed native process an
   assert.ok(invocation > engineHash, 'support assets must wait until native EXE and embedded engine are verified');
   assert.match(update, /Install-SupportUpdates -names \$supportUpdates/);
 });
+
+test('updater restores the previous EXE only after the new EXE was actually replaced', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  assert.match(update, /\$nativeReplaced = \$false/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\$null\)\s+\$nativeReplaced = \$true/);
+  const catchBlock = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
+  assert.match(catchBlock, /if \(\$nativeReplaced\)\s*\{/);
+  assert.ok(catchBlock.indexOf('if ($nativeReplaced)') < catchBlock.indexOf('Copy-Item -LiteralPath $backupExe'));
+  assert.match(catchBlock, /if \(!\$currentNative\.Count\) \{ Start-Process -FilePath \$installedExe/);
+});
