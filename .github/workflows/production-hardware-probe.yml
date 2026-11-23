@@ -4,6 +4,16 @@ on:
   push:
     branches:
       - candidate/mel-clean-autonomy
+    paths:
+      - 'src/devices/**'
+      - 'src/capabilities/*computer*'
+      - 'src/router.js'
+      - 'src/index.js'
+      - 'worker.js'
+      - 'wrangler.jsonc'
+      - 'firmware/**'
+      - 'assets/MEL-Computer-*'
+      - 'scripts/*windows*'
   workflow_dispatch:
 
 permissions:

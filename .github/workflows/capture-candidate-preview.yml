@@ -4,6 +4,17 @@ on:
   push:
     branches:
       - candidate/mel-clean-autonomy
+    paths:
+      - 'src/**'
+      - 'worker.js'
+      - 'wrangler.jsonc'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'public/**'
+      - 'assets/**'
+      - 'index.html'
+      - 'vite.config.*'
+      - 'scripts/**'
   workflow_dispatch:
 
 permissions:
