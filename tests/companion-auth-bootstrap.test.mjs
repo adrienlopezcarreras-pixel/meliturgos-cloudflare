@@ -117,3 +117,8 @@ test('GitHub owner mismatch denial is explicitly non-cacheable', () => {
   assert.match(block, /authorizationErrorRedirect\(original, 'access_denied'\)/);
   assert.match(block, /headers\.set\('Cache-Control', 'no-store'\)/);
 });
+
+test('OAuth client secret is a required Cloudflare secret and never a committed variable', () => {
+  assert.ok(config.secrets?.required?.includes('GITHUB_OAUTH_CLIENT_SECRET'));
+  assert.equal(Object.hasOwn(config.vars || {}, 'GITHUB_OAUTH_CLIENT_SECRET'), false);
+});
