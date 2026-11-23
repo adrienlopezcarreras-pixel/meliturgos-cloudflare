@@ -52,3 +52,19 @@ Before a deployable build, install a vetted 1.x release of the provider and comm
 The authorization Worker currently returns HTTP 503 for `/authorize` by design. No OAuth grant can be completed. The resource Worker also lacks its `AUTH_SERVER` service binding. This is a deliberately non-operational scaffold, not a completed feature.
 
 Official reference: https://github.com/cloudflare/workers-oauth-provider#quick-start
+
+
+
+## Superseding implementation status — 23 November 2026
+
+This section supersedes the earlier bootstrap-audit statements above where they conflict with the current PR head.
+
+- The root `package.json` and lockfile pin `@cloudflare/workers-oauth-provider` to `1.2.4`.
+- A separate authorization Worker exists at `src/companion-auth/index.js`; it performs browser-bound consent, GitHub owner verification by immutable numeric user ID, GitHub authorization-code exchange with PKCE S256, and provider authorization completion.
+- The MEL resource Worker declares the private `AUTH_SERVER` Service Binding to `mel-companion-auth`. The binding belongs on the MEL resource Worker, which calls `AUTH_SERVER.validateToken(resource, token)`.
+- The authorization subject is aligned as `github%3A325292704` in the auth callback and MEL top-level/preview configuration.
+- The Client ID and callback URI are public Wrangler variables. Only `GITHUB_OAUTH_CLIENT_SECRET` is a required Cloudflare Worker secret.
+- The authorization Worker's KV namespace ID and GitHub OAuth Client ID remain placeholders. `GITHUB_OAUTH_ENABLED` remains false. The MCP HTTP and signed-proposal feature flags remain disabled.
+- OAuth bootstrap, MCP read-only and proposal-contract CI have not yet produced successful job results on the current branch head. No Wrangler dry-run, staging OAuth exchange, staging deployment, or real Windows click is confirmed.
+
+The old RFC 7662 introspection verifier remains in the source only as a separately selected legacy mode. It is not the configured Service Binding mode for this implementation. Do not configure the new path with introspection client credentials or treat the source scaffold as deployed.
