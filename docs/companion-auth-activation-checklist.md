@@ -13,7 +13,7 @@ The GitHub upstream sign-in code is **not** evidence of an operational MCP conne
 5. Configure `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OWNER_USER_ID`, and `GITHUB_OAUTH_REDIRECT_URI` as public Wrangler Worker variables, matching the registered OAuth App and callback exactly. Store only `GITHUB_OAUTH_CLIENT_SECRET` as a Cloudflare Worker secret. Set `GITHUB_OAUTH_ENABLED=true` **only after** all values are configured and reviewed. Never put the client secret in GitHub commits, logs, or browser JavaScript.
 6. Configure the MEL resource Worker's private `AUTH_SERVER` Service Binding to target the dedicated `mel-companion-auth` authorization Worker. Keep the binding on the MEL resource Worker (not on the auth Worker). Configure `MCP_OAUTH_VALIDATION_MODE=service-binding`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_OWNER_SUB=github%3A<numeric ID>`, and `MCP_RESOURCE_URL` consistently.
 7. Verify in a real browser: client consent and denial, browser-bound state, wrong-account rejection, callback replay rejection, access-token audience, expiry and scope enforcement. Validate `companion:status` cannot authorize `companion:control`.
-8. Only after successful end-to-end review, enable the separate signed proposal and MCP HTTP flags. Obtain explicit local Windows owner consent and verify a **real** mouse click on the active Windows session, not just a signed acknowledgement.
+8. Only after successful end-to-end review, enable `COMPANION_MCP_HTTP_ENABLED=true` in the intended environment. Preserve the existing production `COMPANION_SIGNED_PROPOSALS_ENABLED` release policy for the native Companion protocol, including its local safeguards; keep that flag explicitly `false` in preview. Obtain explicit local Windows owner consent and verify a **real** mouse click on the active Windows session, not just a signed acknowledgement.
 
 ## Rollback
 
@@ -57,3 +57,8 @@ The auth Worker declares `GITHUB_OAUTH_CLIENT_ID` as a non-secret Wrangler varia
 ## Streaming response size enforcement
 
 The shared GitHub JSON parser enforces the 16 KiB maximum while reading the response stream. It cancels the stream immediately on overflow instead of buffering an unbounded body and checking afterward. It also rejects invalid UTF-8 before JSON parsing.
+
+
+## Production versus MCP activation flags
+
+The synchronized `main` configuration already sets `COMPANION_SIGNED_PROPOSALS_ENABLED=true` for the existing native signed-proposal protocol in production; the release workflow also supplies that value explicitly. This is separate from the new OAuth-protected MCP HTTP route. The PR must preserve the existing native release policy, while keeping `COMPANION_MCP_HTTP_ENABLED` disabled until OAuth staging acceptance. Preview must keep both `COMPANION_MCP_HTTP_ENABLED=false` and `COMPANION_SIGNED_PROPOSALS_ENABLED=false`. The deployment preflight checks those boundaries rather than rejecting the existing production native capability.
