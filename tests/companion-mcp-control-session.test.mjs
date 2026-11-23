@@ -104,10 +104,12 @@ test('UIA password fields never expose their value in MCP observations', () => {
   );
   const output = safeSnapshot({ elements: [
     { i: 1, type: 'Edit', name: '', id: 'txtPassword', value: 'secret-123' },
-    { i: 2, type: 'Edit', name: 'Login', id: 'username', value: 'adrien' },
+    { i: 2, type: 'Edit', name: 'Login', id: 'username', value: 'adrien', w: 100, h: 40 },
     { i: 3, type: 'Edit', name: '', id: 'field-3', is_password: true, value: 'secret-456' }
   ] });
   assert.equal(output.elements[0].value, null);
   assert.equal(output.elements[1].value, 'adrien');
+  assert.equal(output.elements[1].width, 100);
+  assert.equal(output.elements[1].height, 40);
   assert.equal(output.elements[2].value, null);
 });
