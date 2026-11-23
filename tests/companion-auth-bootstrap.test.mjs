@@ -90,3 +90,9 @@ test('deployment preflight checks private binding, matching OAuth identities and
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
   assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
 });
+
+test('OAuth callbacks and redirect responses are never cacheable', () => {
+  assert.match(source, /headers\.set\('Cache-Control', 'no-store'\)/);
+  assert.match(source, /upstream\.headers\.set\('Cache-Control', 'no-store'\)/);
+  assert.match(source, /denied\.headers\.set\('Cache-Control', 'no-store'\)/);
+});
