@@ -10,7 +10,7 @@ const validUrl=(()=>{
  catch { return false; }
 })();
 const toolName='mel_companion_status';
-const proposalTool={name:'mel_companion_propose',description:'Request one mouse click or navigation key on a paired Windows computer. The user must approve locally; this tool does NOT prove execution.',inputSchema:{type:'object',required:['computer_id','action','payload'],properties:{computer_id:{type:'string',minLength:1,maxLength:128,pattern:'^[!-~]+$'},action:{type:'string',enum:['windows.input.click','windows.input.key']},payload:{type:'object'}},oneOf:[{properties:{action:{const:'windows.input.click'},payload:{type:'object',required:['x','y'],properties:{x:{type:'integer',minimum:0,maximum:16384},y:{type:'integer',minimum:0,maximum:16384}},additionalProperties:false}}},{properties:{action:{const:'windows.input.key'},payload:{type:'object',required:['key'],properties:{key:{type:'string',enum:['ENTER','TAB','ESC','SPACE','BACKSPACE','DELETE','LEFT','RIGHT','UP','DOWN','HOME','END','PAGEUP','PAGEDOWN']}},additionalProperties:false}}}],additionalProperties:false}};
+const proposalTool={name:'mel_companion_propose',description:'Request one mouse click, allowlisted navigation key, or Unicode text entry (up to 4,000 characters) on a paired Windows computer. The user must approve locally; this tool does NOT prove execution.',inputSchema:{type:'object',required:['computer_id','action','payload'],properties:{computer_id:{type:'string',minLength:1,maxLength:128,pattern:'^[!-~]+$'},action:{type:'string',enum:['windows.input.click','windows.input.key','windows.input.type']},payload:{type:'object'}},oneOf:[{properties:{action:{const:'windows.input.click'},payload:{type:'object',required:['x','y'],properties:{x:{type:'integer',minimum:0,maximum:16384},y:{type:'integer',minimum:0,maximum:16384}},additionalProperties:false}}},{properties:{action:{const:'windows.input.key'},payload:{type:'object',required:['key'],properties:{key:{type:'string',enum:['ENTER','TAB','ESC','SPACE','BACKSPACE','DELETE','LEFT','RIGHT','UP','DOWN','HOME','END','PAGEUP','PAGEDOWN']}},additionalProperties:false}}},{properties:{action:{const:'windows.input.type'},payload:{type:'object',required:['text'],properties:{text:{type:'string',minLength:1,maxLength:4000}},additionalProperties:false}}}],additionalProperties:false}};
 const tool={
  name:toolName,
  description:'Read MEL Companion pairing, online, remote-access and recent command status. This does not operate the computer.',
@@ -27,6 +27,9 @@ function validateProposal(args){
   if(Object.keys(payload).sort().join(',')!=='x,y'||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||payload.x<0||payload.y<0||payload.x>16384||payload.y>16384)throw new Error('INVALID_CLICK');
  }else if(action==='windows.input.key'){
   if(Object.keys(payload).join(',')!=='key'||typeof payload.key!=='string'||!['ENTER','TAB','ESC','SPACE','BACKSPACE','DELETE','LEFT','RIGHT','UP','DOWN','HOME','END','PAGEUP','PAGEDOWN'].includes(payload.key))throw new Error('INVALID_KEY');
+ }else if(action==='windows.input.type'){
+  if(Object.keys(payload).join(',')!=='text'||typeof payload.text!=='string'||payload.text.length<1||payload.text.length>4000||
+    Array.from(payload.text).some(character=>{const code=character.charCodeAt(0);return code===127||(code<32&&![9,10,13].includes(code));}))throw new Error('INVALID_TYPED_TEXT');
  }else throw new Error('INVALID_ACTION');
  return {computer_id:id,action,payload};
 }
