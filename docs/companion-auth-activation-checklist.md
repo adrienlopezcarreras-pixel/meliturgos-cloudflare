@@ -45,3 +45,7 @@ The GitHub authorization URL sends `allow_signup=false` so this owner-verificati
 ## Bounded GitHub upstream responses
 
 The GitHub code-exchange and `GET /user` handlers accept only `application/json` objects and parse at most 16 KiB. Missing/wrong content type, oversized declared or actual bodies, malformed JSON, arrays, network errors and non-2xx statuses fail closed. This limit is separate from OAuth token validity and does not replace the immutable owner-ID comparison.
+
+## Cloudflare secret requirement and bounded upstream responses
+
+`wrangler.companion-auth.jsonc` declares `GITHUB_OAUTH_CLIENT_SECRET` under `secrets.required`; the value must be uploaded with Wrangler/Cloudflare secret storage and must never be committed as a plain variable. The owner-verification and authorization-code exchange helpers accept only small JSON objects from GitHub (maximum 16 KiB) with an application/json content type. Invalid MIME types, oversized bodies, malformed JSON, or non-2xx responses fail closed.
