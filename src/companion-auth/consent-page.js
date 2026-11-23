@@ -7,8 +7,16 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, char =>
   '&#' + char.charCodeAt(0) + ';');
 
 export function consentPage(details, handle, ownerSignInEnabled = false) {
-  const scopes = details.scope.map(scope =>
-    '<li>' + escapeHtml(scope) + '</li>').join('');
+  const scopes = details.scope
+    .filter(scope => scope === 'companion:status' || scope === 'companion:control')
+    .map(scope => {
+      const required = scope === 'companion:status';
+      const checked = required ? ' checked' : '';
+      const disabled = required ? ' disabled' : '';
+      const requiredValue = required ? '<input type="hidden" name="scope" value="companion:status">' : '';
+      return '<label><input type="checkbox" name="scope" value="' + escapeHtml(scope) + '"' + checked + disabled + '> ' +
+        escapeHtml(scope) + (required ? ' (required)' : ' (optional; explicit opt-in)') + '</label>' + requiredValue;
+    }).join('<br>');
   const publisher = details.clientDomain
     ? 'Client metadata domain: ' + escapeHtml(details.clientDomain)
     : 'Client name is self-declared and not independently verified.';
@@ -18,7 +26,7 @@ export function consentPage(details, handle, ownerSignInEnabled = false) {
     '<p>' + publisher + '</p>' +
     '<p>Redirect destination: <strong>' + escapeHtml(details.redirectHost) + '</strong></p>' +
     (details.redirectIsLoopback ? '<p><strong>This request will send access to an application on this computer. Continue only if you started it.</strong></p>' : '') +
-    '<p>Requested permissions:</p><ul>' + scopes + '</ul>' +
+    '<p>Choose the permissions to grant:</p><div>' + scopes + '</div>' +
     '<p>Mouse and keyboard control requires a separate explicit authorization and local consent.</p>' +
     '<form method="post"><input type="hidden" name="handle" value="' + escapeHtml(handle) + '">' +
     '<button type="submit" name="decision" value="deny">Deny access</button>' +
