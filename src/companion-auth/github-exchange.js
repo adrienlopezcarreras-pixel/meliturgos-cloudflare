@@ -7,7 +7,7 @@ export async function exchangeGitHubCode(code, env, fetcher = fetch) {
   const secret = env?.GITHUB_OAUTH_CLIENT_SECRET;
   const callback = env?.GITHUB_OAUTH_REDIRECT_URI;
   if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{8,256}$/.test(code) ||
-      typeof clientId !== 'string' || !/^[A-Za-z0-9_]{8,128}$/.test(clientId) ||
+      typeof clientId !== 'string' || !/^[A-Za-z0-9._-]{8,128}$/.test(clientId) ||
       typeof secret !== 'string' || secret.length < 16 ||
       callback !== 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback') return null;
   try {
