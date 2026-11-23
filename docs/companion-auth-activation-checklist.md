@@ -37,3 +37,7 @@ The authorization server catalog grants `companion:status`, `companion:control`,
 ## GitHub upstream PKCE
 
 The upstream GitHub authorization flow must use PKCE S256 as well as the Cloudflare browser-bound OAuth state. Each attempt generates a fresh 32-byte random verifier; only its SHA-256 base64url challenge is sent to GitHub. The verifier is stored in the encrypted `beginUpstream()` state and recovered from `finishUpstream()`; it is supplied to GitHub's token endpoint as `code_verifier`. Reject a callback exchange when the verifier is missing or malformed. GitHub recommends PKCE for OAuth Apps and accepts only S256; no repository scopes are requested for the `GET /user` identity check.
+
+## GitHub owner-only sign-in
+
+The GitHub authorization URL sends `allow_signup=false` so this owner-verification flow does not invite creation of a new GitHub account. This is defense-in-depth only: the callback must still compare the returned immutable numeric user ID with `GITHUB_OWNER_USER_ID`; a login prompt is not proof of ownership.
