@@ -345,10 +345,9 @@ test('Council review is manually dispatched only; automatic fan-out remains disa
   assert.ok(!workflow.includes('git push'));
 });
 
-test('automatic Council is scoped to trusted CI completion, exact PR head and all green gates',()=>{
+test('Council review keeps exact-SHA and all-green CI safeguards',()=>{
   const workflow=file('../.github/workflows/mel-pr-council-review.yml');
   for(const expected of [
-    'workflow_run:', 'types: [completed]',
     '- MEL external contingency monitor',
     '- mel-work-free-validation',
     '- hardware-lab-ci',

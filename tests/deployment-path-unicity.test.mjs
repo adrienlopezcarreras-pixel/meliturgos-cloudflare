@@ -23,9 +23,9 @@ test('only the canonical release workflow can mutate Cloudflare production', asy
   for (const name of files) {
     if (name === CANONICAL || name === GUARD) continue;
     const source = await readFile(path.join(WORKFLOWS, name), 'utf8');
-    const deployCommands = source.match(/(?:npx\\s+|pnpm\\s+exec\\s+)?wrangler\\s+(?:deploy|publish)[^\\n]*/g) || [];
+    const deployCommands = source.match(/(?:npx\s+|pnpm\s+exec\s+)?wrangler\s+(?:deploy|publish)[^\n]*/g) || [];
     const dryRunOnly = deployCommands.length > 0
-      && deployCommands.every(command => /\\s--dry-run(?:\\s|$)/i.test(command));
+      && deployCommands.every(command => /\s--dry-run(?:\s|$)/i.test(command));
     const mutatesProduction = (!dryRunOnly && DEPLOY_PATTERN.test(source))
       || RAW_CLOUDFLARE_MUTATION_PATTERN.test(source);
     if (mutatesProduction && !isIsolatedPreview(name, source)) violations.push(name);
