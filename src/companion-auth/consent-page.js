@@ -10,7 +10,7 @@ export function consentPage(details, handle) {
   const scopes = details.scope.map(scope =>
     '<li>' + escapeHtml(scope) + '</li>').join('');
   const publisher = details.clientDomain
-    ? 'Verified client domain: ' + escapeHtml(details.clientDomain)
+    ? 'Client metadata domain: ' + escapeHtml(details.clientDomain)
     : 'Client name is self-declared and not independently verified.';
   return '<!doctype html><html lang="en"><meta charset="utf-8">' +
     '<title>MEL Companion authorization</title>' +
