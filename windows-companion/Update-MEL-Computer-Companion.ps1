@@ -130,6 +130,7 @@ if (Test-Path -LiteralPath $installedEngine) {
 $exePath = [IO.Path]::GetFullPath($installedExe)
 $started = $null
 $stagedExe = $installedExe + '.new'
+$nativeReplaced = $false
 try {
   $native = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
     Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
@@ -154,6 +155,7 @@ try {
     throw 'COMPANION_NATIVE_STAGING_HASH_MISMATCH'
   }
   [System.IO.File]::Replace($stagedExe,$installedExe,$null)
+  $nativeReplaced = $true
   # Start the installed copy, which embeds and installs the matching PowerShell engine.
   $started = Start-Process -FilePath $installedExe -PassThru
   Start-Sleep -Seconds 4
@@ -181,24 +183,29 @@ try {
   if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
   Write-Host 'Companion natif mis a jour dans le dossier MEL installe et demarre depuis cet emplacement.'
 } catch {
-  # The new packaged process may still hold the installed EXE open. Stop it
-  # before restoring, and retain the original failure even if rollback fails.
   $upgradeError = $_
-  try {
-    if ($null -ne $started -and -not $started.HasExited) {
-      Stop-Process -Id $started.Id -Force -ErrorAction Stop
-      $started.WaitForExit(5000) | Out-Null
+  # Stop the new process only if this updater actually replaced the installed EXE.
+  if ($nativeReplaced) {
+    try {
+      if ($null -ne $started -and -not $started.HasExited) {
+        Stop-Process -Id $started.Id -Force -ErrorAction Stop
+        $started.WaitForExit(5000) | Out-Null
+      }
+      $newInstalled = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
+        Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
+      foreach ($process in $newInstalled) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
+    } catch { Write-Warning "COMPANION_ROLLBACK_PROCESS_STOP_FAILED:$($_.Exception.Message)" }
+    # The installed binary was replaced, so restore both native and embedded engine.
+    Copy-Item -LiteralPath $backupExe -Destination $installedExe -Force
+    if (Test-Path -LiteralPath $backupEngine -PathType Leaf) {
+      Copy-Item -LiteralPath $backupEngine -Destination $installedEngine -Force
     }
-    $newInstalled = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
-      Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
-    foreach ($process in $newInstalled) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
-  } catch { Write-Warning "COMPANION_ROLLBACK_PROCESS_STOP_FAILED:$($_.Exception.Message)" }
-  # Restore installed native binary and script before restarting the previous UI.
-  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force }
-  Copy-Item -LiteralPath $backupExe -Destination $installedExe -Force
-  if (Test-Path -LiteralPath $backupEngine -PathType Leaf) {
-    Copy-Item -LiteralPath $backupEngine -Destination $installedEngine -Force
   }
-  Start-Process -FilePath $installedExe | Out-Null
+  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }
+  # If failure happened before replacement, the previous installed binary is
+  # untouched. Restart it only when the old process was stopped successfully.
+  $currentNative = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
+    Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
+  if (!$currentNative.Count) { Start-Process -FilePath $installedExe | Out-Null }
   throw $upgradeError
 }
