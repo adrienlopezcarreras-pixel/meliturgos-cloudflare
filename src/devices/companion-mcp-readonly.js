@@ -131,7 +131,7 @@ function validAct(args) {
     return exactKeys(args.payload, ["text"]) &&
       typeof args.payload.text === "string" &&
       args.payload.text.length >= 1 && args.payload.text.length <= 4000 &&
-      !/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]/.test(args.payload.text);
+      !Array.from(args.payload.text).some(character => { const code = character.charCodeAt(0); return code === 127 || (code < 32 && ![9, 10, 13].includes(code)); });
   }
   return false;
 }
