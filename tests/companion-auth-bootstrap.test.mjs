@@ -53,3 +53,15 @@ test('OAuth approval accepts only requested status and explicit control scopes',
   assert.match(source, /requestedScopes\]\.some\(scope => !allowedScopes\.has\(scope\)\)/);
   assert.match(source, /scope: \[\.\.\.requestedScopes\]/);
 });
+
+test('GitHub callback verifies upstream state and owner before completing MCP authorization', () => {
+  const finish = source.indexOf('api.finishUpstream(request)');
+  const exchange = source.indexOf('exchangeGitHubCode(url.searchParams.get(\'code\'), this.env)');
+  const ownerCheck = source.indexOf('verifyGitHubOwner(token, this.env)');
+  const grant = source.indexOf('api.completeAuthorization(');
+  assert.ok(finish >= 0);
+  assert.ok(exchange > finish);
+  assert.ok(ownerCheck > exchange);
+  assert.ok(grant > ownerCheck);
+  assert.match(source, /authorizationErrorRedirect\(original, 'access_denied'\)/);
+});
