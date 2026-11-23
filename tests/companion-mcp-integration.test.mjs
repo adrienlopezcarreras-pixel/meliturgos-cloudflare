@@ -9,6 +9,7 @@ const request = () => new Request('https://mel.test/mcp', {
     params: { name: 'mel_companion_status', arguments: {} } })
 });
 const env = {
+  MCP_RESOURCE_URL: 'https://mel.test/mcp',
   DB: { prepare: () => ({ all: async () => ({
     results: [{ name: 'Windows', halted: 0, last_seen_at: Date.now() }]
   }) }) }
@@ -43,4 +44,18 @@ test('MCP integration reads actual D1 status after verified owner identity', asy
   const status = JSON.parse(result.result.content[0].text);
   assert.equal(status.devices[0].name, 'Windows');
   assert.equal(status.devices[0].online, true);
+});
+
+test('MCP integration returns OAuth resource discovery challenge', async () => {
+  const response = await handleAuthenticatedCompanionMcp(request(), env,
+    async () => ({ authenticated: false, owner: false }));
+  assert.equal(response.status, 401);
+  assert.equal(response.headers.get('www-authenticate'),
+    'Bearer resource_metadata="https://mel.test/.well-known/oauth-protected-resource/mcp"');
+});
+
+test('MCP integration refuses an unauthenticated request if resource URL is absent', async () => {
+  const response = await handleAuthenticatedCompanionMcp(request(), { DB: env.DB },
+    async () => ({ authenticated: false, owner: false }));
+  assert.equal(response.status, 503);
 });
