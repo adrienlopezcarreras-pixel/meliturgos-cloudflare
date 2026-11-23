@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isConfiguredGitHubOAuthClientId } from '../src/companion-auth/github-client-id.js';
 
 const config = JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc', import.meta.url), 'utf8'));
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -14,7 +15,7 @@ for (const required of [
 ]) {
   if (!authSource.includes(required)) errors.push('Missing OAuth authorization stage: ' + required);
 }
-if (!/^[A-Za-z0-9._-]{8,128}$/.test(String(config.vars?.GITHUB_OAUTH_CLIENT_ID || ''))) {
+if (!isConfiguredGitHubOAuthClientId(config.vars?.GITHUB_OAUTH_CLIENT_ID)) {
   errors.push('GITHUB_OAUTH_CLIENT_ID must be configured as the public GitHub OAuth App client ID');
 }
 if (!config.secrets?.required?.includes('GITHUB_OAUTH_CLIENT_SECRET')) {
