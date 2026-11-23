@@ -74,3 +74,13 @@ test('authorization Worker pins owner identity and callback but remains disabled
     'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback');
   assert.equal(Object.hasOwn(vars, 'GITHUB_OAUTH_CLIENT_SECRET'), false);
 });
+
+test('deployment preflight checks private binding, matching OAuth identities and disabled flags', () => {
+  const preflight = readFileSync(new URL('../scripts/check-companion-auth-deploy.mjs', import.meta.url), 'utf8');
+  assert.match(preflight, /AUTH_SERVER/);
+  assert.match(preflight, /MCP_RESOURCE_URL/);
+  assert.match(preflight, /MCP_OAUTH_ISSUER/);
+  assert.match(preflight, /MCP_OAUTH_OWNER_SUB/);
+  assert.match(preflight, /COMPANION_MCP_HTTP_ENABLED === 'true'/);
+  assert.match(preflight, /COMPANION_SIGNED_PROPOSALS_ENABLED === 'true'/);
+});
