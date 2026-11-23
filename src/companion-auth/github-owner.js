@@ -1,6 +1,6 @@
 import { readGitHubJson } from './github-json.js';
 /**
- * Validate the authenticated GitHub account for a future upstream OAuth flow.
+ * Validate the authenticated GitHub account during the upstream OAuth callback.
  * The numeric GitHub user ID is immutable across username changes.
  * This module does NOT initiate OAuth or authorize an MCP grant.
  */
