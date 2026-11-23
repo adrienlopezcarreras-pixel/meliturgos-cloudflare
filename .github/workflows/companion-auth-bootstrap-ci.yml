@@ -13,6 +13,7 @@ on:
       - 'package-lock.json'
       - 'tests/companion-auth-bootstrap.test.mjs'
       - 'tests/companion-auth-consent-page.test.mjs'
+      - 'tests/companion-auth-consent-scopes.test.mjs'
       - 'tests/companion-auth-github-owner.test.mjs'
       - 'tests/companion-auth-github-exchange.test.mjs'
       - 'tests/companion-auth-github-authorize.test.mjs'
@@ -28,6 +29,7 @@ on:
       - 'wrangler.jsonc'
       - 'tests/companion-auth-bootstrap.test.mjs'
       - 'tests/companion-auth-consent-page.test.mjs'
+      - 'tests/companion-auth-consent-scopes.test.mjs'
       - 'tests/companion-auth-github-owner.test.mjs'
       - 'tests/companion-auth-github-exchange.test.mjs'
       - 'tests/companion-auth-github-authorize.test.mjs'
@@ -58,7 +60,7 @@ jobs:
       - name: Syntax-check authorization Worker and consent renderer
         run: node --check src/companion-auth/index.js && node --check src/companion-auth/consent-page.js
       - name: Run OAuth bootstrap and token boundary tests
-        run: node --test tests/companion-auth-github-ready.test.mjs tests/companion-auth-github-authorize.test.mjs tests/companion-auth-github-exchange.test.mjs tests/companion-auth-github-owner.test.mjs tests/companion-auth-consent-page.test.mjs tests/companion-auth-bootstrap.test.mjs tests/companion-mcp-cloudflare-oauth.test.mjs tests/companion-mcp-oauth.test.mjs
+        run: node --test tests/companion-auth-consent-scopes.test.mjs tests/companion-auth-github-ready.test.mjs tests/companion-auth-github-authorize.test.mjs tests/companion-auth-github-exchange.test.mjs tests/companion-auth-github-owner.test.mjs tests/companion-auth-consent-page.test.mjs tests/companion-auth-bootstrap.test.mjs tests/companion-mcp-cloudflare-oauth.test.mjs tests/companion-mcp-oauth.test.mjs
       - name: Verify Cloudflare OAuth dependency and Worker bundle
         run: |
           npm ci
