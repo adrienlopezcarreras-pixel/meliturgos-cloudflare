@@ -148,7 +148,7 @@ test('owner STOP and revoke invalidate pending and already claimed signed propos
 
 test('atomic claim and execution revalidation read persisted owner STOP state and fresh presence', () => {
  const claim=source.slice(source.indexOf('async function deviceNextProposal('),source.indexOf('async function deviceProposalState('));
- assert.ok(claim.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)"));
+ assert.ok(claim.includes("EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?)"));
  const state=source.slice(source.indexOf('async function deviceProposalState('),source.indexOf('export async function maybeHandleComputerApi('));
  assert.ok(state.includes("SELECT halted,metadata,last_seen_at FROM computer_devices"));
  assert.ok(state.includes('Number(current?.halted)===0'));
@@ -212,8 +212,9 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  const freshEnd=source.indexOf('function normalizeCommand(',freshStart);
  assert.ok(freshStart>=0&&freshEnd>freshStart);
  const freshness=new Function(source.slice(freshStart,freshEnd)+';return hasFreshComputerDeviceHeartbeat;')();
- const handler=new Function('crypto','json','proposalDeviceKey','proposalTables','hasFreshComputerDeviceHeartbeat',
-   body+';return deviceProposalReceipt;')(webcrypto,json,async()=>keyBytes,async()=>{},freshness);
+ const interactive = device => Number(device?.metadata?.windows_session_id) > 0 && device?.metadata?.windows_interactive === true;
+ const handler=new Function('crypto','json','proposalDeviceKey','proposalTables','hasFreshComputerDeviceHeartbeat','hasInteractiveWindowsSession',
+   body+';return deviceProposalReceipt;')(webcrypto,json,async()=>keyBytes,async()=>{},freshness,interactive);
  const auth={device:{id:'pc-test',halted:false,last_seen_at:Date.now(),metadata:{remote_access_enabled:true,windows_session_id:1,windows_interactive:true}}};
  const call=payload=>handler({json:async()=>payload},env,auth);
  const forged=await call({...receipt,signature:'0'.repeat(64)});
