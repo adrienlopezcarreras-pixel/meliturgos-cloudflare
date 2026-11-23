@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { verifyCompanionOAuthOwner } from '../src/devices/companion-mcp-oauth.js';
+import { verifyCompanionOAuthOwner, verifyCompanionCloudflareOAuthOwner, verifyConfiguredCompanionOAuthOwner } from '../src/devices/companion-mcp-oauth.js';
 
 const env = {
   MCP_OAUTH_INTROSPECTION_URL: 'https://issuer.test/introspect',
@@ -131,4 +131,76 @@ test('OAuth MCP rejects future-issued and not-yet-valid tokens', async () => {
       assert.deepEqual(identity.scopes || [], []);
     }
   } finally { globalThis.fetch = original; }
+});
+
+const cloudflareResource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+const cloudflareSubject = 'github%3A325292704';
+const cloudflareIssuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
+const bindingEnv = (tokenData) => ({
+  MCP_OAUTH_VALIDATION_MODE: 'service-binding',
+  MCP_RESOURCE_URL: cloudflareResource,
+  MCP_OAUTH_ISSUER: cloudflareIssuer,
+  MCP_OAUTH_OWNER_SUB: cloudflareSubject,
+  AUTH_SERVER: { validateToken: async (resource, token) => {
+    assert.equal(resource, cloudflareResource);
+    assert.equal(token, 'cf-valid-token');
+    return tokenData;
+  }}
+});
+const bindingRequest = (token='cf-valid-token') => new Request(cloudflareResource, {
+  headers: { authorization: 'Bearer ' + token }
+});
+
+test('Cloudflare Service Binding accepts only owner token for exact MCP resource with status scope', async () => {
+  const now = Math.floor(Date.now()/1000);
+  const data={audience:cloudflareResource,userId:cloudflareSubject,expiresAt:now+120,scope:['companion:status']};
+  const identity=await verifyCompanionCloudflareOAuthOwner(bindingRequest(),bindingEnv(data));
+  assert.deepEqual(identity,{authenticated:true,owner:true,scopes:['companion:status']});
+});
+
+test('Cloudflare Service Binding preserves control scope only when explicitly granted', async () => {
+  const now=Math.floor(Date.now()/1000);
+  const data={audience:cloudflareResource,userId:cloudflareSubject,expiresAt:now+120,scope:['companion:status','companion:control']};
+  const identity=await verifyCompanionCloudflareOAuthOwner(bindingRequest(),bindingEnv(data));
+  assert.deepEqual(identity,{authenticated:true,owner:true,scopes:['companion:status','companion:control']});
+});
+
+test('Cloudflare Service Binding fails closed for wrong owner, resource, expiry or missing status scope', async () => {
+  const now=Math.floor(Date.now()/1000);
+  const valid={audience:cloudflareResource,userId:cloudflareSubject,expiresAt:now+120,scope:['companion:status']};
+  for (const override of [
+    {userId:'github%3A999999999'},
+    {audience:'https://other.example/mcp'},
+    {expiresAt:now},
+    {expiresAt:now-1},
+    {scope:['companion:control']},
+    {scope:'companion:status'},
+    {scope:['companion:status',42]}
+  ]) {
+    const identity=await verifyCompanionCloudflareOAuthOwner(bindingRequest(),bindingEnv({...valid,...override}));
+    assert.deepEqual(identity,{authenticated:false,owner:false,scopes:[]});
+  }
+});
+
+test('configured Service Binding mode does not fall back to legacy HTTP introspection', async () => {
+  const original=globalThis.fetch;
+  let fetched=false;
+  try {
+    globalThis.fetch=async()=>{fetched=true;throw new Error('legacy introspection must not run');};
+    const env=bindingEnv(null);
+    const identity=await verifyConfiguredCompanionOAuthOwner(bindingRequest(),env);
+    assert.deepEqual(identity,{authenticated:false,owner:false,scopes:[]});
+    assert.equal(fetched,false);
+  } finally { globalThis.fetch=original; }
+});
+
+test('Cloudflare Service Binding rejects missing binding, malformed bearer and non-HTTPS resource', async () => {
+  const now=Math.floor(Date.now()/1000);
+  const data={audience:cloudflareResource,userId:cloudflareSubject,expiresAt:now+120,scope:['companion:status']};
+  assert.deepEqual(await verifyCompanionCloudflareOAuthOwner(bindingRequest(),{...bindingEnv(data),AUTH_SERVER:undefined}),
+    {authenticated:false,owner:false,scopes:[]});
+  assert.deepEqual(await verifyCompanionCloudflareOAuthOwner(bindingRequest('bad token'),bindingEnv(data)),
+    {authenticated:false,owner:false,scopes:[]});
+  assert.deepEqual(await verifyCompanionCloudflareOAuthOwner(bindingRequest(),{...bindingEnv(data),MCP_RESOURCE_URL:'http://mel.test/mcp'}),
+    {authenticated:false,owner:false,scopes:[]});
 });

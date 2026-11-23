@@ -5,6 +5,7 @@ import { selectedCompanionScopes } from '../src/companion-auth/consent-scopes.js
 import { isConfiguredGitHubOAuthClientId } from '../src/companion-auth/github-client-id.js';
 
 const config = JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc', import.meta.url), 'utf8'));
+const melConfig = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
 const source = readFileSync(new URL('../src/companion-auth/index.js', import.meta.url), 'utf8');
 
 test('OAuth authorization Worker remains a separate deployment', () => {
@@ -148,4 +149,13 @@ test('GitHub owner mismatch denial is explicitly non-cacheable', () => {
 test('OAuth client secret is a required Cloudflare secret and never a committed variable', () => {
   assert.ok(config.secrets?.required?.includes('GITHUB_OAUTH_CLIENT_SECRET'));
   assert.equal(Object.hasOwn(config.vars || {}, 'GITHUB_OAUTH_CLIENT_SECRET'), false);
+});
+
+test('new OAuth MCP entrypoint stays disabled without changing the existing native production proposal policy', () => {
+  assert.equal(melConfig.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(melConfig.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
+  assert.equal(melConfig.env.preview.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(melConfig.env.preview.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');
+  assert.ok(melConfig.services.some(item => item.binding === 'AUTH_SERVER' && item.service === 'mel-companion-auth'));
+  assert.ok(melConfig.env.preview.services.some(item => item.binding === 'AUTH_SERVER' && item.service === 'mel-companion-auth'));
 });

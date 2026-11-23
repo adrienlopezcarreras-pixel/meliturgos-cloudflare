@@ -381,3 +381,18 @@ test('OAuth-authorized proposal adapter reuses the native proposal validation pa
   assert.match(adapter, /SIGNED_PROPOSAL_REJECTED/);
   assert.match(adapter, /pending_native_confirmation/);
 });
+
+test('OAuth proposal adapter reuses the same gated native validation path', () => {
+ const submit=source.slice(source.indexOf('async function submitSignedProposalBody('),source.indexOf('async function deviceNextProposal('));
+ const adapter=source.slice(source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner('),source.indexOf('async function deviceNextProposal('));
+ assert.ok(submit.length>0);
+ assert.match(submit,/COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"/);
+ assert.match(submit,/hasFreshComputerDeviceHeartbeat\(device\)/);
+ assert.match(submit,/device\.metadata\?\.remote_access_enabled!==true/);
+ assert.match(submit,/proposalDeviceKey\(env,id\)/);
+ assert.match(adapter,/submitSignedProposalBody\(env,proposal\)/);
+ assert.match(adapter,/pending_native_confirmation/);
+ assert.match(adapter,/SIGNED_PROPOSAL_REJECTED/);
+ const ownerRoute=source.slice(source.indexOf('async function ownerSubmitProposal('),source.indexOf('async function submitSignedProposalBody('));
+ assert.match(ownerRoute,/requireAuth\(request,env\)/);
+});
