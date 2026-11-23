@@ -7,6 +7,13 @@ import { webcrypto } from 'node:crypto';
 const source = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
 const handler = source.slice(source.indexOf('export async function maybeHandleComputerApi('));
 
+function evaluableSourceBetween(start, end) {
+  return source.slice(start, end).replace(
+    'export async function proposeSignedCompanionActionForVerifiedOwner',
+    'async function proposeSignedCompanionActionForVerifiedOwner',
+  );
+}
+
 test('proposal capability route is handled only after device authentication', () => {
   const auth = handler.indexOf('const a=await authDevice(request,env);if(!a.ok)return a.response;');
   const capabilities = handler.indexOf('url.pathname===COMPUTER_ROUTES.proposalCapabilities');
@@ -51,7 +58,7 @@ test('device HMAC key is stable per device and refuses STOP or missing key mater
   const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   assert.ok(start >= 0 && end > start);
-  const functionSource = source.slice(start, end);
+  const functionSource = evaluableSourceBetween(start, end);
   const json = (value, status=200) => ({status, value});
   const tokenHash = 'a'.repeat(64);
   const env = {
@@ -86,7 +93,7 @@ test('key derivation matches WebCrypto HMAC reference with LF domain separation'
   const start = source.indexOf('async function proposalHmacMasterBytes(');
   const end = source.indexOf('export async function maybeHandleComputerApi(', start);
   const json = (value, status=200) => ({status, value});
-  const derive = new Function('crypto','json',source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json);
+  const derive = new Function('crypto','json',evaluableSourceBetween(start,end)+';return signedProposalDeviceKey;')(webcrypto,json);
   const secret='this-is-a-long-random-looking-test-secret-123456789';
   const tokenHash='b'.repeat(64);
   const device='windows-session-1';

@@ -333,28 +333,12 @@ test('OIDC identity is renewed for every individual review',()=>{
   assert.ok(!runner.includes("'x-mel-github-oidc':token"));
 });
 
-test('scheduled Council recovers missed CI events and merged PR history safely',()=>{
+test('Council review is manually dispatched only; automatic fan-out remains disabled',()=>{
   const workflow=file('../.github/workflows/mel-pr-council-review.yml');
-  for(const token of [
-    "- cron: '47 */2 * * *'",
-    "- cron: '17 1-23/2 * * *'",
-    "discover:\n    if: github.event_name == 'schedule'",
-    'repos/$GITHUB_REPOSITORY/pulls/$SELECTED_PR',
-    'if [ "$STATE" = "open" ]',
-    'test "$BASE" = "main"',
-    'test "$REPO" = "$GITHUB_REPOSITORY"',
-    '[[ "$HEAD" =~ ^[a-f0-9]{40}$ ]]',
-    'needs: [discover]',
-    "needs.discover.result == 'success' && needs.discover.outputs.eligible == 'true'",
-    'inputs.expected_sha || needs.discover.outputs.head',
-    'inputs.pr_number || needs.discover.outputs.pr_number',
-    "needs: [discover, preflight]",
-    "pull-requests: read",
-  ])assert.ok(workflow.includes(token),token);
-  // Scheduled checks may never bypass the exact-commit CI gate or deployment
-  // restrictions simply because they were launched by a cron.
-  assert.ok(workflow.indexOf('Require every exact-SHA CI gate before automatic Council review')
-    <workflow.indexOf('Full multi-batch independent Council verdict'));
+  const triggers=workflow.slice(workflow.indexOf('on:'),workflow.indexOf('\\npermissions:'));
+  assert.match(triggers,/workflow_dispatch:/);
+  assert.doesNotMatch(triggers,/\\n  schedule:/);
+  assert.doesNotMatch(triggers,/\\n  workflow_run:/);
   assert.ok(!workflow.includes('pull_request_target:'));
   assert.ok(!workflow.includes('contents: write'));
   assert.ok(!workflow.includes('wrangler deploy'));

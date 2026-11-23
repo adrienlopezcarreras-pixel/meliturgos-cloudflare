@@ -49,16 +49,14 @@ test('Council keeps release gates while allowing only the pinned maintenance PR 
   assert.match(workflow, /const unfinished=\[\.\.\.latest\.values\(\)\]\.filter/);
 });
 
-test('scheduled Council audit and maintenance review have disjoint slots and exact selection', () => {
-  assert.match(workflow, /- cron: '47 \*\/2 \* \* \*'/);
-  assert.match(workflow, /- cron: '17 1-23\/2 \* \* \*'/);
-  assert.match(workflow, /'47 \*\/2 \* \* \*'\) SELECTED_PR=3094/);
-  assert.match(workflow, /'17 1-23\/2 \* \* \*'\) SELECTED_PR=3103/);
-  assert.match(workflow, /COUNCIL_UNRECOGNIZED_SCHEDULE/);
-  assert.match(workflow, /META="\$\(gh api "repos\/\$GITHUB_REPOSITORY\/pulls\/\$SELECTED_PR"/);
-  assert.match(workflow, /echo "pr_number=\$SELECTED_PR" >> "\$GITHUB_OUTPUT"/);
-  assert.match(workflow, /if \[ "\$SELECTED_PR" != 3094 \]; then/);
-  assert.match(workflow, /Maintenance PR merged; do not substitute historical release audit/);
+test('Council historical audit remains manual-only and cannot trigger deployment', () => {
+  const triggers = workflow.slice(workflow.indexOf('on:'), workflow.indexOf('\\npermissions:'));
+  assert.match(triggers, /workflow_dispatch:/);
+  assert.doesNotMatch(triggers, /\\n  schedule:/);
+  assert.doesNotMatch(triggers, /\\n  workflow_run:/);
+  assert.doesNotMatch(workflow, /wrangler deploy/);
+  assert.doesNotMatch(workflow, /git push/);
+  assert.match(workflow, /Full multi-batch independent Council verdict/);
 });
 
 test('MAX Council review remains narrowly scoped and SHA-pinned without weakening historic release gates', () => {

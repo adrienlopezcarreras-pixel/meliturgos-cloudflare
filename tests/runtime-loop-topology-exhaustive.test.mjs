@@ -121,7 +121,10 @@ test('no hidden workflow can deploy production outside the exact-SHA release wor
 
   for (const name of names) {
     const source = await readFile(new URL(name, dir), 'utf8');
-    if (!/wrangler\s+deploy/.test(source)) continue;
+    const deployCommands = source.match(/(?:npx\s+|pnpm\s+exec\s+)?wrangler\s+(?:deploy|publish)[^\n]*/gi) || [];
+    const dryRunOnly = deployCommands.length > 0
+      && deployCommands.every(command => /\s--dry-run(?:\s|$)/i.test(command));
+    if (deployCommands.length === 0 || dryRunOnly) continue;
     deployers.push({ name, source });
   }
 
