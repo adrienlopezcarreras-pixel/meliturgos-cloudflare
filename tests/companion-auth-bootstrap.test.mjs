@@ -93,6 +93,25 @@ test('deployment preflight checks private binding, matching OAuth identities and
   assert.match(preflight, /GITHUB_OAUTH_CLIENT_ID/);
 });
 
+test('GitHub OAuth client ID guard is enforced at every authorization boundary', () => {
+  const helper = readFileSync(new URL('../src/companion-auth/github-client-id.js', import.meta.url), 'utf8');
+  const ready = readFileSync(new URL('../src/companion-auth/github-ready.js', import.meta.url), 'utf8');
+  const authorize = readFileSync(new URL('../src/companion-auth/github-authorize.js', import.meta.url), 'utf8');
+  const exchange = readFileSync(new URL('../src/companion-auth/github-exchange.js', import.meta.url), 'utf8');
+  const preflight = readFileSync(new URL('../scripts/check-companion-auth-deploy.mjs', import.meta.url), 'utf8');
+  const workflow = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
+  assert.match(helper, /!value\.startsWith\('REPLACE_WITH_'\)/);
+  assert.match(ready, /isConfiguredGitHubOAuthClientId\(env\?\.GITHUB_OAUTH_CLIENT_ID\)/);
+  assert.match(authorize, /isConfiguredGitHubOAuthClientId\(id\)/);
+  assert.match(exchange, /isConfiguredGitHubOAuthClientId\(clientId\)/);
+  assert.match(preflight, /isConfiguredGitHubOAuthClientId\(config\.vars\?\.GITHUB_OAUTH_CLIENT_ID\)/);
+  assert.match(workflow, /tests\/companion-auth-github-client-id\.test\.mjs/);
+  const pushPaths = workflow.slice(workflow.indexOf('  push:'), workflow.indexOf('  pull_request:'));
+  const pullPaths = workflow.slice(workflow.indexOf('  pull_request:'), workflow.indexOf('  workflow_dispatch:'));
+  assert.match(pushPaths, /tests\/companion-auth-github-client-id\.test\.mjs/);
+  assert.match(pullPaths, /tests\/companion-auth-github-client-id\.test\.mjs/);
+});
+
 test('OAuth authorization server advertises Companion capabilities and refresh scope separately', () => {
   assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access'\]/);
 });
