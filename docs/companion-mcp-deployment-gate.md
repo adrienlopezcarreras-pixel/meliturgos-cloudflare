@@ -19,12 +19,12 @@ Disable the MCP route first. Existing `/api/computer/v1/*` endpoints and the ins
 
 - CI confirmed on commit `99b8d93`: `Companion MCP read-only CI` and `Companion proposal contract` both passed (GitHub Actions runs `45160361045` and `45160360997`). These are automated tests, not live OAuth or Windows-input verification.
 - No OAuth authorization server has been configured or tested.
-- No HTTPS MCP route or discovery endpoint has been mounted or deployed.
+- The Worker has an opt-in route behind `COMPANION_MCP_HTTP_ENABLED=true`, but the flag has not been enabled or deployed; OAuth discovery and production end-to-end testing remain outstanding.
 - No real PC mouse/keyboard action has been independently observed or verified.
 - No production MCP mount has been enabled; do not interpret passing unit tests as permission to deploy.
 
 ## Verified integration point (2026-11-23)
 
-The deployed Worker entrypoint is `src/index.js` (canonical core handler); the retired root `worker.js` is inert. Existing Windows Companion routes are handled by `maybeHandleComputerApi` imported from `src/devices/computer-companion-api.js`. The MCP dispatcher exists at `src/devices/companion-mcp-integration.js` but is deliberately not imported into the canonical Worker entrypoint.
+The deployed Worker entrypoint is `src/index.js` (canonical core handler); the retired root `worker.js` is inert. Existing Windows Companion routes are handled by `maybeHandleComputerApi` imported from `src/devices/computer-companion-api.js`. The MCP dispatcher is imported by `src/index.js` behind the disabled-by-default `COMPANION_MCP_HTTP_ENABLED` flag. The opt-in path bypasses generic HTTP auth only to run dedicated OAuth resource-server verification; it does not grant control without the verified `companion:control` scope.
 
-Do **not** insert an unauthenticated fallback route into `src/router.js` or mount a public MCP endpoint solely because unit tests pass. Before wiring the canonical Worker, provision and independently validate the OAuth issuer and all required Worker secrets, add resource discovery and WWW-Authenticate challenge behavior, and run a real end-to-end OAuth client test. Keep the old Companion API routing unchanged.
+Do **not** insert an unauthenticated fallback route into `src/router.js` or enable `COMPANION_MCP_HTTP_ENABLED` solely because unit tests pass. Before wiring the canonical Worker, provision and independently validate the OAuth issuer and all required Worker secrets, add resource discovery and WWW-Authenticate challenge behavior, and run a real end-to-end OAuth client test. Keep the old Companion API routing unchanged.
