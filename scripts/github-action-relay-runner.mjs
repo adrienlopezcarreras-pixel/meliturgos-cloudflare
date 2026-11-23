@@ -1,3 +1,5 @@
+import { findStaleQueuedRuns } from './github-action-relay-stale-queue.mjs';
+
 const BASE_URL = String(process.env.MEL_RELAY_BASE_URL || 'https://meliturgos.adrien-lopezcarreras.workers.dev').replace(/\/$/, '');
 let OIDC_TOKEN = String(process.env.MEL_GITHUB_OIDC_TOKEN || '');
 let OIDC_AT = Date.now();
@@ -34,6 +36,86 @@ async function githubJson(path) {
     });
   }
   return data;
+}
+
+async function readCurrentBranchHeads() {
+  const [main, candidate] = await Promise.all([
+    githubJson(`/repos/${REPOSITORY}/git/ref/heads/main`),
+    githubJson(`/repos/${REPOSITORY}/git/ref/heads/candidate/mel-clean-autonomy`),
+  ]);
+  return {
+    main: String(main?.object?.sha || '').toLowerCase(),
+    'candidate/mel-clean-autonomy': String(candidate?.object?.sha || '').toLowerCase(),
+  };
+}
+
+async function listQueuedRuns() {
+  const rows = [];
+  // Ten pages bound the cleanup even if the repository queue is unusually large.
+  for (let page = 1; page <= 10; page += 1) {
+    const data = await githubJson(`/repos/${REPOSITORY}/actions/runs?status=queued&per_page=100&page=${page}`);
+    const current = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+    rows.push(...current);
+    if (current.length < 100) break;
+  }
+  return rows;
+}
+
+async function cancelStaleQueuedRuns() {
+  const [runs, branchHeads] = await Promise.all([listQueuedRuns(), readCurrentBranchHeads()]);
+  const stale = findStaleQueuedRuns(runs, branchHeads);
+  const maxCancellations = 10;
+  let cancelled = 0;
+  let skipped = 0;
+
+  for (const candidate of stale.slice(0, maxCancellations)) {
+    const id = Number(candidate.id);
+    // Re-read both the run and its branch immediately before cancellation.
+    // If the run started or the branch advanced to its SHA, leave it alone.
+    const [latest, latestHeads] = await Promise.all([
+      githubJson(`/repos/${REPOSITORY}/actions/runs/${id}`),
+      readCurrentBranchHeads(),
+    ]);
+    if (findStaleQueuedRuns([latest], latestHeads).length !== 1) {
+      skipped += 1;
+      console.log(`STALE_GITHUB_RUN_CANCEL_SKIPPED id=${id} reason=state_or_head_changed`);
+      continue;
+    }
+
+    const response = await fetch(`https://api.github.com/repos/${REPOSITORY}/actions/runs/${id}/cancel`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${GH_TOKEN}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+        'user-agent': 'meliturgos-github-action-relay',
+      },
+      signal: AbortSignal.timeout(60_000),
+    });
+
+    if (response.status === 202) {
+      cancelled += 1;
+      console.log(`STALE_GITHUB_RUN_CANCELLED id=${id} workflow=${candidate.name} branch=${candidate.head_branch} sha=${candidate.head_sha}`);
+    } else if (response.status === 409 || response.status === 422) {
+      skipped += 1;
+      console.log(`STALE_GITHUB_RUN_CANCEL_SKIPPED id=${id} http=${response.status}`);
+    } else {
+      const detail = (await response.text()).slice(0, 240);
+      throw Object.assign(new Error('GITHUB_STALE_RUN_CANCEL_FAILED'), {
+        code: 'GITHUB_STALE_RUN_CANCEL_FAILED',
+        status: response.status,
+        detail,
+      });
+    }
+  }
+
+  console.log(JSON.stringify({
+    stale_queue_cleanup: true,
+    candidates: stale.length,
+    cancelled,
+    skipped,
+    max_cancellations: maxCancellations,
+  }));
 }
 
 async function readSnapshot() {
@@ -153,6 +235,14 @@ async function main() {
     repository: REPOSITORY,
     ...snapshot,
   });
+
+  // Clean only old queued runs on the two canonical branches. Errors fail
+  // closed for cleanup but never prevent normal relay dispatch.
+  try {
+    await cancelStaleQueuedRuns();
+  } catch (error) {
+    console.error(`GitHub stale queue cleanup degraded: ${String(error?.code || error?.message || error)}`);
+  }
 
   let processed = 0;
   let dispatched = 0;

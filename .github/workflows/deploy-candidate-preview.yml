@@ -16,6 +16,8 @@ on:
       - 'index.html'
       - 'vite.config.*'
       - 'scripts/**'
+      - '!scripts/github-action-relay-runner.mjs'
+      - '!scripts/github-action-relay-stale-queue.mjs'
   workflow_dispatch:
 
 permissions:

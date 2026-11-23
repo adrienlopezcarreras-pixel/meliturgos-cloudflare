@@ -24,6 +24,8 @@ on:
       - 'src/capabilities/platform-read-capabilities.js'
       - 'src/router.js'
       - 'tests/gen2/github-action-relay-watch.test.mjs'
+      - 'scripts/github-action-relay-stale-queue.mjs'
+      - 'tests/gen2/github-action-relay-stale-queue.test.mjs'
       - 'tests/gen2/github-action-relay.test.mjs'
       - 'src/security/github-actions-oidc.js'
       - 'tests/gen2/github-actions-oidc.test.mjs'
