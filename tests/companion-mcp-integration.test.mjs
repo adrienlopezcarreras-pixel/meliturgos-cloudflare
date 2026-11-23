@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { handleAuthenticatedCompanionMcp } from '../src/devices/companion-mcp-integration.js';
 
 const request = () => new Request('https://mel.test/mcp', {
@@ -119,4 +120,16 @@ test('MCP proposal rejects invalid coordinates before reaching the relay', async
     async () => { called = true; });
   assert.equal(res.status, 400);
   assert.equal(called, false);
+});
+
+
+test('canonical Worker MCP mount is explicit opt-in and delegates to OAuth dispatcher', () => {
+  const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  const gate = source.indexOf('env?.COMPANION_MCP_HTTP_ENABLED === "true"');
+  const dispatch = source.indexOf('return dispatchCompanionMcpWithSignedProposals(request, env);');
+  const genericAuth = source.indexOf('const authPolicyResponse = enforceHttpAuthPolicy(request, env);', gate);
+  assert.ok(gate > 0 && dispatch > gate && genericAuth > dispatch);
+  assert.match(source.slice(gate, dispatch), /url\.origin === resource\.origin/);
+  assert.match(source.slice(gate, dispatch), /resource\?\.protocol === "https:"/);
+  assert.match(source.slice(gate, dispatch), /path === resource\.pathname/);
 });
