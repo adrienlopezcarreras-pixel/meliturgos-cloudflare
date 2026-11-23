@@ -5,7 +5,7 @@
 export function githubLoginReady(env) {
   return env?.GITHUB_OAUTH_ENABLED === 'true' &&
     /^[1-9][0-9]{0,19}$/.test(String(env?.GITHUB_OWNER_USER_ID ?? '')) &&
-    /^[A-Za-z0-9_]{8,128}$/.test(String(env?.GITHUB_OAUTH_CLIENT_ID ?? '')) &&
+    /^[A-Za-z0-9._-]{8,128}$/.test(String(env?.GITHUB_OAUTH_CLIENT_ID ?? '')) &&
     typeof env?.GITHUB_OAUTH_CLIENT_SECRET === 'string' &&
     env.GITHUB_OAUTH_CLIENT_SECRET.length >= 16 &&
     env?.GITHUB_OAUTH_REDIRECT_URI ===
