@@ -5,7 +5,7 @@ import { githubLoginReady } from '../src/companion-auth/github-ready.js';
 const ready = {
   GITHUB_OAUTH_ENABLED: 'true',
   GITHUB_OWNER_USER_ID: '123456',
-  GITHUB_OAUTH_CLIENT_ID: 'Iv1_1234567890123456',
+  GITHUB_OAUTH_CLIENT_ID: 'Iv1.1234567890123456',
   GITHUB_OAUTH_CLIENT_SECRET: 'secret12345678901234567890',
   GITHUB_OAUTH_REDIRECT_URI: 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback'
 };
@@ -18,6 +18,8 @@ test('owner sign-in requires every configuration field', () => {
     assert.equal(githubLoginReady(incomplete), false, key);
   }
 });
+
+  assert.equal(githubLoginReady({ ...ready, GITHUB_OAUTH_CLIENT_ID: 'Iv1.1234567890123456' }), true);
 
 test('owner sign-in refuses disabled, wrong owner and redirected callback', () => {
   assert.equal(githubLoginReady({ ...ready, GITHUB_OAUTH_ENABLED: 'false' }), false);
