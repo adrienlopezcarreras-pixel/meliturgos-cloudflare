@@ -62,6 +62,7 @@ test('GitHub callback verifies upstream state and owner before completing MCP au
   const ownerCheck = source.indexOf('verifyGitHubOwner(token, this.env)');
   const grant = source.indexOf('api.completeAuthorization(');
   assert.ok(finish >= 0);
+  assert.match(source, /request: original, data, headers/);
   assert.ok(exchange > finish);
   assert.ok(ownerCheck > exchange);
   assert.ok(grant > ownerCheck);
