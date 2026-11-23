@@ -34,4 +34,5 @@ jobs:
           node --check src/devices/companion-mcp-d1-status.js
           node --check src/devices/companion-mcp-integration.js
           node --check src/devices/companion-mcp-oauth.js
+          node --check src/devices/companion-mcp-metadata.js
       - run: node --test tests/companion-mcp-*.test.mjs
