@@ -42,3 +42,13 @@ Cloudflare's current resource-server documentation defines the private `validate
 `MCP_OAUTH_ISSUER` is a local configuration precondition, **not an issuer claim independently verified by the Service Binding response**. Trust in the issuer comes from provisioning `AUTH_SERVER` to the intended authorization Worker and configuring that Worker's fixed issuer and resources. Audit the Wrangler Service Binding and deployment before activation; a wrong binding must never be treated as a trusted issuer.
 
 Reference: https://github.com/cloudflare/workers-oauth-provider/blob/main/docs/resource-servers.md
+
+## Bootstrap audit — incomplete implementation (2026-11-23)
+
+The initial source scaffold exists at `src/companion-auth/index.js`, with a separate `wrangler.companion-auth.jsonc`. **Neither is deployable yet.** The root `package.json` does not depend on `@cloudflare/workers-oauth-provider`, and the auth Wrangler file contains an explicit placeholder KV namespace ID. Do not deploy or set feature flags based on the scaffold.
+
+Before a deployable build, install a vetted 1.x release of the provider and commit the lockfile, create the dedicated KV namespace, replace the placeholder, and implement an actual owner identity and explicit per-client consent flow. Cloudflare documents the necessary `OAUTH_KV` binding and `global_fetch_strictly_public` compatibility flag for Client ID Metadata Documents; this flag is not currently present in the auth Wrangler configuration.
+
+The authorization Worker currently returns HTTP 503 for `/authorize` by design. No OAuth grant can be completed. The resource Worker also lacks its `AUTH_SERVER` service binding. This is a deliberately non-operational scaffold, not a completed feature.
+
+Official reference: https://github.com/cloudflare/workers-oauth-provider#quick-start
