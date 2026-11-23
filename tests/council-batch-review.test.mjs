@@ -345,21 +345,19 @@ test('Council review is manually dispatched only; automatic fan-out remains disa
   assert.ok(!workflow.includes('git push'));
 });
 
-test('Council review keeps exact-SHA and all-green CI safeguards',()=>{
+test('Council review remains manual-only and requires exact-SHA all-green CI',()=>{
   const workflow=file('../.github/workflows/mel-pr-council-review.yml');
+  const triggers=workflow.slice(workflow.indexOf('on:'),workflow.indexOf('\npermissions:'));
+  assert.match(triggers,/workflow_dispatch:/);
+  assert.doesNotMatch(triggers,/\n  workflow_run:/);
+  assert.doesNotMatch(triggers,/\n  schedule:/);
   for(const expected of [
-    '- MEL external contingency monitor',
-    '- mel-work-free-validation',
-    '- hardware-lab-ci',
-    '- lora-runtime-pipeline-ci',
-    '- mel-self-audit-supervisor-ci',
-    '- cloudflare-api-relay',
-    "github.event.workflow_run.conclusion == 'success'",
-    "github.event.workflow_run.event == 'pull_request'",
-    "github.event.workflow_run.head_branch == 'integration/max-contingency-release-candidate'",
-    "github.event.workflow_run.pull_requests[0].number != null",
-    'github.event.workflow_run.head_sha || inputs.expected_sha',
-    'github.event.workflow_run.pull_requests[0].number || inputs.pr_number',
+    'const releaseMandatory=[',
+    'const maintenanceMandatory=[',
+    'const audit02Mandatory=[',
+    'const ownerStopMandatory=[',
+    'const ownerManualMandatory=[',
+    "const mandatory=prNumber==='3094'?releaseMandatory",
     'Require every exact-SHA CI gate before automatic Council review',
     'COUNCIL_CI_INCOMPLETE_CHECK_LIST',
     'COUNCIL_CI_REQUIRED_CHECK_NOT_GREEN',
@@ -368,15 +366,17 @@ test('Council review keeps exact-SHA and all-green CI safeguards',()=>{
     "const ready=pending.length===0&&unfinished.length===0",
     "fs.appendFileSync(fsOut,'ready='+String(ready)+'\\n')",
     "needs.preflight.outputs.ready == 'true'",
-  ])assert.ok(workflow.includes(expected),expected);
+    'Full multi-batch independent Council verdict',
+  ]) assert.ok(workflow.includes(expected),expected);
   assert.ok(workflow.indexOf('Require every exact-SHA CI gate before automatic Council review')
-    <workflow.indexOf('Full multi-batch independent Council verdict'));
+    < workflow.indexOf('Full multi-batch independent Council verdict'));
   assert.equal((workflow.match(/needs\.preflight\.outputs\.ready == 'true'/g)||[]).length,1);
   assert.ok(workflow.includes('id: ci_gate'));
   assert.ok(workflow.includes('ref: main'));
   assert.ok(!workflow.includes('pull_request_target:'));
   assert.ok(!workflow.includes('contents: write'));
   assert.ok(!workflow.includes('git push'));
+  assert.ok(!workflow.includes('wrangler deploy'));
 });
 
 test('Council discovery shell is a complete YAML run block with no orphan lines',()=>{
