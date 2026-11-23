@@ -84,7 +84,7 @@ test('proposal polling and receipt endpoints cannot authorize unimplemented remo
 
 test('key derivation matches WebCrypto HMAC reference with LF domain separation', async () => {
   const start = source.indexOf('async function signedProposalDeviceKey(');
-  const end = source.indexOf('export async function maybeHandleComputerApi(', start);
+  const end = source.indexOf('const PROPOSAL_SCHEMA=', start);
   const json = (value, status=200) => ({status, value});
   const derive = new Function('crypto','json',source.slice(start,end)+';return signedProposalDeviceKey;')(webcrypto,json);
   const secret='this-is-a-long-random-looking-test-secret-123456789';
