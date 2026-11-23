@@ -70,10 +70,18 @@ $exePath = [IO.Path]::GetFullPath($installedExe)
 $native = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
   Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
 foreach ($process in $native) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
+foreach ($process in $native) { try { Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue } catch {} }
+$nativeStillRunning = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
+  Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
+if ($nativeStillRunning.Count) { throw 'COMPANION_NATIVE_STOP_UNCONFIRMED' }
 $escapedEngine = [regex]::Escape($installedEngine)
 $engines = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
   Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -match $escapedEngine -and [string]$_.CommandLine -match '(?i)(?:^|\s)-Run(?:\s|$)' })
 foreach ($process in $engines) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
+foreach ($process in $engines) { try { Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue } catch {} }
+$engineStillRunning = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+  Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -match $escapedEngine -and [string]$_.CommandLine -match '(?i)(?:^|\s)-Run(?:\s|$)' })
+if ($engineStillRunning.Count) { throw 'COMPANION_ENGINE_STOP_UNCONFIRMED' }
 $started = $null
 $stagedExe = $installedExe + '.new'
 try {
