@@ -1,0 +1,30 @@
+/**
+ * Validate the authenticated GitHub account for a future upstream OAuth flow.
+ * The numeric GitHub user ID is immutable across username changes.
+ * This module does NOT initiate OAuth or authorize an MCP grant.
+ */
+export async function verifyGitHubOwner(accessToken, env, fetcher = fetch) {
+  const expected = String(env?.GITHUB_OWNER_USER_ID ?? '');
+  if (!/^[1-9][0-9]{0,19}$/.test(expected) ||
+      typeof accessToken !== 'string' ||
+      !/^[A-Za-z0-9_\-]{20,512}$/.test(accessToken)) return null;
+  try {
+    const response = await fetcher('https://api.github.com/user', {
+      method: 'GET',
+      redirect: 'error',
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'mel-companion-auth'
+      },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok || !response.headers.get('content-type')?.includes('application/json')) return null;
+    const user = await response.json();
+    if (!Number.isSafeInteger(user?.id) || String(user.id) !== expected) return null;
+    return { userId: 'github:' + expected };
+  } catch {
+    return null;
+  }
+}
