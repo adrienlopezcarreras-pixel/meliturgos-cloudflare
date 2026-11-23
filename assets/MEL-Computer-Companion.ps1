@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.4"
+$Version = "1.5.5"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $ParentPid = 0
 [void][int]::TryParse([string]$env:MEL_COMPANION_PARENT_PID,[ref]$ParentPid)
@@ -636,6 +636,8 @@ function Send-Heartbeat {
   $body = @{
     engine_version = $Version
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
     remote_access_enabled = $remoteEnabled
     local_compute_enabled = $localComputeEnabled
     local_compute_gpu_enabled = ($localComputeEnabled -and $localGpuEnabled)
