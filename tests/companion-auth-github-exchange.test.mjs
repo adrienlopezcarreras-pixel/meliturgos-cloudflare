@@ -23,10 +23,13 @@ test('exchanges code using GitHub token endpoint without URL secret leakage', as
   assert.equal(result, access);
 });
 
+
+test('exchange accepts a standard dotted GitHub OAuth client ID', async () => {
   assert.equal(await exchangeGitHubCode(code, verifier, { ...env, GITHUB_OAUTH_CLIENT_ID: 'Iv1.1234567890123456' }, async (_url, options) => {
     assert.equal(options.body.get('client_id'), 'Iv1.1234567890123456');
     return Response.json({ access_token: access, token_type: 'bearer' });
   }), access);
+});
 
 test('denies missing credentials, PKCE verifier, unexpected callback, bad response and transport failure', async () => {
   assert.equal(await exchangeGitHubCode(code, undefined, env, async () => { throw Error('should not call'); }), null);
