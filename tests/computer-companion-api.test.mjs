@@ -214,7 +214,8 @@ test('Windows desktop v2 keeps tray UI, headless engine, and packaged EXE contra
 
   assert.match(desktop,/NotifyIcon/);
   assert.match(desktop,/MEL-Companion\.exe/);
-  assert.match(desktop,/MEL_COMPANION_HEADLESS/);
+  assert.match(desktop,/MEL_COMPANION_NO_TRAY/);
+  assert.doesNotMatch(desktop,/EnvironmentVariables\["MEL_COMPANION_HEADLESS"\]/);
   assert.match(desktop,/MEL_COMPANION_PARENT_PID/);
   assert.match(desktop,/SetProcessDpiAwarenessContext/);
   assert.match(desktop,/"screen",screen/);
@@ -235,6 +236,10 @@ test('Windows desktop v2 keeps tray UI, headless engine, and packaged EXE contra
   assert.match(desktop,/allowed_app_count/);
   assert.match(desktop,/allowed_path_count/);
   assert.match(companion,/MEL_COMPANION_HEADLESS/);
+  assert.match(companion,/MEL_COMPANION_NO_TRAY/);
+  assert.match(companion,/\$NoTrayUi\s*=\s*\$Headless\s+-or\s+\$env:MEL_COMPANION_NO_TRAY\s+-eq\s+"1"/);
+  assert.match(companion,/if \(\$ParentPid -gt 0 -and -not \(Get-Process -Id \$ParentPid -ErrorAction SilentlyContinue\)\) \{ break \}/);
+  assert.match(companion,/windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
   assert.match(companion,/MEL_COMPANION_PARENT_PID/);
   assert.match(companion,/SetProcessDpiAwarenessContext/);
   assert.match(companion,/engine_version/);
