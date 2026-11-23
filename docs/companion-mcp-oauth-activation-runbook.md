@@ -43,3 +43,18 @@ Start with status. Then submit one harmless, explicitly approved native action a
 ## 5. Immediate rollback
 
 Disable `COMPANION_MCP_HTTP_ENABLED` first. Disable `COMPANION_SIGNED_PROPOSALS_ENABLED` if the signed queue is suspect. Preserve existing `/api/computer/v1/*` and the installed VIA/COMPANION binaries.
+
+
+
+## Updated Cloudflare split-Worker implementation — 23 November 2026
+
+This section supersedes the RFC 7662 introspection setup in sections 1–2 above for PR #3267.
+
+- Authorization Worker: `mel-companion-auth`, source `src/companion-auth/index.js`, with dedicated `OAUTH_KV`.
+- MEL resource Worker: owns the private `AUTH_SERVER` Service Binding targeting `mel-companion-auth`.
+- Token validation: MEL calls `AUTH_SERVER.validateToken(MCP_RESOURCE_URL, token)`. The configured mode is `MCP_OAUTH_VALIDATION_MODE=service-binding`; do not supply legacy introspection URL/client-secret settings for this path.
+- Subject: `MCP_OAUTH_OWNER_SUB=github%3A325292704`, aligned with the auth Worker's immutable numeric GitHub owner identity.
+- Public Wrangler variables on the auth Worker: `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OWNER_USER_ID`, and the exact `GITHUB_OAUTH_REDIRECT_URI`.
+- Cloudflare secret: `GITHUB_OAUTH_CLIENT_SECRET` only.
+
+Current blockers before any deployment: replace the KV namespace placeholder, provision the GitHub OAuth App Client ID and matching Cloudflare secret, pass OAuth bootstrap CI and Wrangler dry-run, then complete browser-bound staging OAuth and resource-token tests. Keep all activation flags off until those checks pass. No staging deployment or Windows click is currently confirmed.
