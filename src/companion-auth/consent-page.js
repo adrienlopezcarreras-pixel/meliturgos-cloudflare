@@ -1,7 +1,7 @@
 /**
  * Render only untrusted OAuth client metadata as escaped text.
- * The approval action is deliberately unavailable until owner authentication
- * and a verified consent POST flow have been implemented.
+ * Approval is rendered only when the caller confirms that owner sign-in is
+ * fully configured. Client metadata is always escaped before HTML rendering.
  */
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char =>
   '&#' + char.charCodeAt(0) + ';');
