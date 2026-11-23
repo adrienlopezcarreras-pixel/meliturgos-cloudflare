@@ -2,6 +2,7 @@ import { handleCompanionMcp } from './companion-mcp-readonly.js';
 import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
 import { verifyCompanionOAuthOwner } from './companion-mcp-oauth.js';
 import { companionMcpProtectedResourceMetadata } from './companion-mcp-metadata.js';
+import { proposeSignedCompanionActionForVerifiedOwner } from './computer-companion-api.js';
 
 /**
  * Integrates MCP with MEL's D1 database without exposing the endpoint.
@@ -78,4 +79,12 @@ export async function dispatchCompanionMcp(request, env, verifyOwner = verifyCom
       url.pathname === '/.well-known/oauth-protected-resource' + resource.pathname)
     return companionMcpProtectedResourceMetadata(env);
   return Response.json({ error: 'MCP_NOT_FOUND' }, { status: 404 });
+}
+
+// Explicit opt-in entrypoint for a future protected Worker mount.
+// OAuth is checked by dispatchCompanionMcp before the callback is reachable.
+// No production HTTP route is installed by exporting this function.
+export async function dispatchCompanionMcpWithSignedProposals(request, env) {
+  return dispatchCompanionMcp(request, env, verifyCompanionOAuthOwner,
+    proposal => proposeSignedCompanionActionForVerifiedOwner(env, proposal));
 }
