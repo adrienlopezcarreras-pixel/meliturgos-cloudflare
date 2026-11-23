@@ -89,3 +89,14 @@ test('dispatcher does not invoke OAuth verifier for cross-origin requests', asyn
   assert.equal(res.status, 404);
   assert.equal(verified, false);
 });
+
+
+test('OAuth metadata refuses missing or insecure authorization server', async () => {
+  for (const issuer of [undefined, 'http://login.example',
+    'https://user:secret@login.example', 'https://login.example/#fragment']) {
+    const res = await dispatchCompanionMcp(
+      new Request('https://mel.example/.well-known/oauth-protected-resource/mcp'),
+      { ...env, MCP_OAUTH_ISSUER: issuer });
+    assert.equal(res.status, 503, String(issuer));
+  }
+});
