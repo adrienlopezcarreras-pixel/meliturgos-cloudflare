@@ -22,7 +22,7 @@ Store only `GITHUB_OAUTH_CLIENT_SECRET` as a Cloudflare Worker secret. Never com
 
 On the MEL resource Worker, configure the private `AUTH_SERVER` Service Binding targeting `mel-companion-auth`, plus the exact `MCP_RESOURCE_URL`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_OWNER_SUB`, and `MCP_OAUTH_VALIDATION_MODE=service-binding`. The binding belongs on MEL, not on the authorization Worker. Token validation is performed with `AUTH_SERVER.validateToken(resource, token)`; do not configure the new flow using the legacy RFC 7662 introspection client ID, secret, or URL.
 
-Keep `GITHUB_OAUTH_ENABLED`, `COMPANION_MCP_HTTP_ENABLED`, and `COMPANION_SIGNED_PROPOSALS_ENABLED` disabled until staging acceptance has passed.
+Keep `GITHUB_OAUTH_ENABLED` and `COMPANION_MCP_HTTP_ENABLED` disabled until staging acceptance has passed. Preserve the existing production native signed-proposal release setting; keep `COMPANION_SIGNED_PROPOSALS_ENABLED=false` in preview.
 
 ## 3. Non-destructive checks
 
@@ -59,3 +59,6 @@ This section supersedes the RFC 7662 introspection setup in sections 1–2 above
 - Cloudflare secret: `GITHUB_OAUTH_CLIENT_SECRET` only.
 
 Current blockers before any deployment: replace the KV namespace placeholder, provision the GitHub OAuth App Client ID and matching Cloudflare secret, pass OAuth bootstrap CI and Wrangler dry-run, then complete browser-bound staging OAuth and resource-token tests. Keep all activation flags off until those checks pass. No staging deployment or Windows click is currently confirmed.
+
+
+The native signed-proposal flag is not the same as the new MCP HTTP route. The synchronized `main` configuration already enables the native proposal capability in production under local consent, fresh heartbeat, STOP/revocation, per-device signing and one-use authorization checks. Do not disable or rewrite that existing policy merely to keep this new OAuth/MCP route closed. The new external entrypoint remains gated by `COMPANION_MCP_HTTP_ENABLED=false` until staging approval.
