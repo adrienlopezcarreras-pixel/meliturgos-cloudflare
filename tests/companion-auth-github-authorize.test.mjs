@@ -34,4 +34,5 @@ test('GitHub authorization URL fails closed for invalid state and callback', () 
   assert.equal(githubAuthorizationUrl(state, 'invalid', env), null);
   assert.equal(githubAuthorizationUrl(state, challenge, { ...env, GITHUB_OAUTH_REDIRECT_URI: 'https://evil.test' }), null);
   assert.equal(githubAuthorizationUrl(state, challenge, {}), null);
+  assert.equal(githubAuthorizationUrl(state, challenge, { ...env, GITHUB_OAUTH_CLIENT_ID: 'REPLACE_WITH_GITHUB_OAUTH_CLIENT_ID' }), null);
 });
