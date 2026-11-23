@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { OAuthAuthorizationServer } from '@cloudflare/workers-oauth-provider';
+import { AuthorizationError, OAuthAuthorizationServer } from '@cloudflare/workers-oauth-provider';
 
 const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
 const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
@@ -18,9 +18,27 @@ const oauth = new OAuthAuthorizationServer({
  * Never auto-approve the owner or grant control on the basis of a cookie.
  */
 export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
-  fetch(request) {
+  async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === '/authorize') {
+      // Validate OAuth client, redirect URI, requested resource and PKCE *before*
+      // attempting identity or consent. Do not issue a grant until those exist.
+      const api = oauth.getOAuthApi(this.env);
+      let authRequest;
+      try {
+        authRequest = await api.parseAuthRequest(request);
+      } catch (error) {
+        if (!(error instanceof AuthorizationError)) throw error;
+        if (error.redirectTo) return Response.redirect(error.redirectTo, 302);
+        return new Response(error.description, {
+          status: 400,
+          headers: { 'Cache-Control': 'no-store' }
+        });
+      }
+      const client = await api.lookupClient(authRequest.clientId);
+      if (!client) return new Response('Unknown OAuth client', { status: 400 });
+      // Authentication and explicit per-client scope consent must be added here.
+      // Never call completeAuthorization() with an assumed user identity.
       return new Response('Owner sign-in and consent are not configured', {
         status: 503,
         headers: { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain; charset=utf-8' }
