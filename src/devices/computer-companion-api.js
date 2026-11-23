@@ -89,7 +89,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.5";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.6";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1090,14 +1090,16 @@ async function submitSignedProposalBody(env,b){
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
  if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
-    ||typeof action!=="string"||!["windows.input.click","windows.input.key"].includes(action)
+    ||typeof action!=="string"||!["windows.input.click","windows.input.key","windows.input.type"].includes(action)
     ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  if(action==="windows.input.click"&&(Object.keys(payload).some(k=>!["x","y"].includes(k))||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||payload.x<0||payload.y<0||payload.x>16384||payload.y>16384))
   return json({ok:false,code:"INVALID_CLICK_COORDINATES"},400);
  if(action==="windows.input.key"&&(Object.keys(payload).some(k=>k!=="key")||typeof payload.key!=="string"||payload.key.length<1||payload.key.length>64))
   return json({ok:false,code:"INVALID_KEY"},400);
+ if(action==="windows.input.type"&&(Object.keys(payload).some(k=>k!=="text")||typeof payload.text!=="string"||payload.text.length<1||payload.text.length>4000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(payload.text)))
+  return json({ok:false,code:"INVALID_TYPED_TEXT"},400);
  const encoded=JSON.stringify(payload);
- if(encoded.length>8192||/[^\x20-\x7e]/.test(encoded))return json({ok:false,code:"PROPOSAL_TOO_LARGE_OR_NONASCII"},413);
+ if(new TextEncoder().encode(encoded).byteLength>8192)return json({ok:false,code:"PROPOSAL_TOO_LARGE"},413);
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();
  const device=normalizeDevice(row);
  if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(device))
