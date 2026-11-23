@@ -47,3 +47,9 @@ test('unverified GitHub account returns an OAuth denial instead of issuing a gra
   assert.match(source, /headers\.set\('Location', authorizationErrorRedirect\(original, 'access_denied'\)\)/);
   assert.match(source, /if \(!owner\)[\s\S]*?return new Response\(null, \{ status: 302, headers \}\)/);
 });
+
+test('OAuth approval accepts only requested status and explicit control scopes', () => {
+  assert.match(source, /requestedScopes\.has\('companion:status'\)/);
+  assert.match(source, /requestedScopes\]\.some\(scope => !allowedScopes\.has\(scope\)\)/);
+  assert.match(source, /scope: \[\.\.\.requestedScopes\]/);
+});
