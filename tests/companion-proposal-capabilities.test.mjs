@@ -370,3 +370,14 @@ test('proposal claim, authorization and receipt atomically require current remot
     assert.ok(body.includes(predicate),name+' SQL must re-check live consent');
   }
 });
+
+
+test('OAuth-authorized proposal adapter reuses the native proposal validation path', () => {
+  assert.match(source, /async function submitSignedProposalBody\(env,b\)/);
+  assert.match(source, /export async function proposeSignedCompanionActionForVerifiedOwner\(env,proposal\)/);
+  const adapter = source.slice(source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner('),
+    source.indexOf('async function deviceNextProposal(', source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner(')));
+  assert.match(adapter, /submitSignedProposalBody\(env,proposal\)/);
+  assert.match(adapter, /SIGNED_PROPOSAL_REJECTED/);
+  assert.match(adapter, /pending_native_confirmation/);
+});

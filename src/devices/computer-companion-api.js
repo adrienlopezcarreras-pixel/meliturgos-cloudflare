@@ -1079,6 +1079,9 @@ async function ownerSubmitProposal(request,env){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
  await tables(env);await proposalTables(env);
  const b=await request.json().catch(()=>null);
+ return submitSignedProposalBody(env,b);
+}
+async function submitSignedProposalBody(env,b){
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
  if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
@@ -1099,6 +1102,15 @@ async function ownerSubmitProposal(request,env){
  await env.DB.prepare("INSERT INTO computer_signed_proposals(nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES(?,?,?,?,?,?,?)")
   .bind(nonce,id,action,encoded,issued,issued+45,"PENDING").run();
  return json({ok:true,request_id:nonce,status:"pending_native_confirmation"});
+}
+// Call only after the MCP gateway has verified owner identity and
+// companion:control. This function does not authenticate external requests.
+export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal){
+ const response=await submitSignedProposalBody(env,proposal);
+ if(!response.ok)throw new Error("SIGNED_PROPOSAL_REJECTED");
+ const body=await response.json();
+ if(body?.ok!==true||body.status!=="pending_native_confirmation")throw new Error("SIGNED_PROPOSAL_REJECTED");
+ return {request_id:body.request_id,status:body.status};
 }
 async function deviceNextProposal(env,a){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device))

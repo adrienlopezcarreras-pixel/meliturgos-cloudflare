@@ -6,6 +6,9 @@ on:
       - 'tests/companion-proposal-capabilities.test.mjs'
       - '.github/workflows/companion-proposal-contract.yml'
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
 jobs:
   proposal-contract:
     runs-on: ubuntu-latest

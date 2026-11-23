@@ -1,0 +1,61 @@
+# MEL COMPANION MCP — OAuth activation runbook
+
+**Not an activation record.** Keep `COMPANION_MCP_HTTP_ENABLED` disabled until every gate below passes. No Windows reinstall is part of this runbook.
+
+## 1. Provision the Cloudflare authorization Worker
+
+Use the dedicated `mel-companion-auth` Worker implemented with `@cloudflare/workers-oauth-provider` 1.2.4. Create a new Cloudflare KV namespace and replace the `OAUTH_KV` placeholder in `wrangler.companion-auth.jsonc`. Create a dedicated GitHub OAuth App with the callback URL exactly:
+
+`https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback`
+
+The upstream GitHub flow verifies the configured immutable numeric GitHub user ID and uses authorization-code exchange with PKCE S256. It must not request repository permissions for the `GET /user` identity check.
+
+## 2. Configure the Workers and private binding
+
+On the auth Worker, configure these public Wrangler variables with real values:
+
+- `GITHUB_OAUTH_CLIENT_ID`
+- `GITHUB_OWNER_USER_ID`
+- `GITHUB_OAUTH_REDIRECT_URI`
+
+Store only `GITHUB_OAUTH_CLIENT_SECRET` as a Cloudflare Worker secret. Never commit or log it.
+
+On the MEL resource Worker, configure the private `AUTH_SERVER` Service Binding targeting `mel-companion-auth`, plus the exact `MCP_RESOURCE_URL`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_OWNER_SUB`, and `MCP_OAUTH_VALIDATION_MODE=service-binding`. The binding belongs on MEL, not on the authorization Worker. Token validation is performed with `AUTH_SERVER.validateToken(resource, token)`; do not configure the new flow using the legacy RFC 7662 introspection client ID, secret, or URL.
+
+Keep `GITHUB_OAUTH_ENABLED`, `COMPANION_MCP_HTTP_ENABLED`, and `COMPANION_SIGNED_PROPOSALS_ENABLED` disabled until staging acceptance has passed.
+
+## 3. Non-destructive checks
+
+1. Confirm HTTPS issuer discovery and its authorization/token endpoints using the actual issuer.
+2. Confirm that `MCP_RESOURCE_URL` matches the deployed Worker origin and MCP path.
+3. With a staging route and no token, expect HTTP 401 with a `WWW-Authenticate` header pointing to protected-resource metadata. If the route is not configured, expect HTTP 503 rather than a public MCP endpoint.
+4. Fetch `/.well-known/oauth-protected-resource/mcp` and check the resource and issuer against the intended values.
+5. Test a valid **status-only** token: status may be read, but `mel_companion_propose` must be refused.
+6. Test a token with both scopes and matching subject, audience, issuer, expiry: the proposal tool may become available; this does **not** authorize immediate native input.
+7. Confirm expired, future-dated, revoked, wrong-subject, wrong-audience, and wrong-issuer tokens are rejected.
+8. Verify D1 queue bindings, signing keys, replay protection, owner consent, session presence, and the Windows COMPANION native confirmation path.
+
+## 4. Controlled enablement
+
+Only after these checks pass, enable `COMPANION_MCP_HTTP_ENABLED=true` in the intended environment. Enable signed proposals only after the native relay and owner consent are independently verified. Register the actual HTTPS MCP URL in ChatGPT's connector settings and complete OAuth consent there.
+
+Start with status. Then submit one harmless, explicitly approved native action and independently observe the Windows result. A queued proposal or signed receipt alone is **not** proof of a real click.
+
+## 5. Immediate rollback
+
+Disable `COMPANION_MCP_HTTP_ENABLED` first. Disable `COMPANION_SIGNED_PROPOSALS_ENABLED` if the signed queue is suspect. Preserve existing `/api/computer/v1/*` and the installed VIA/COMPANION binaries.
+
+
+
+## Updated Cloudflare split-Worker implementation — 23 November 2026
+
+This section supersedes the RFC 7662 introspection setup in sections 1–2 above for PR #3267.
+
+- Authorization Worker: `mel-companion-auth`, source `src/companion-auth/index.js`, with dedicated `OAUTH_KV`.
+- MEL resource Worker: owns the private `AUTH_SERVER` Service Binding targeting `mel-companion-auth`.
+- Token validation: MEL calls `AUTH_SERVER.validateToken(MCP_RESOURCE_URL, token)`. The configured mode is `MCP_OAUTH_VALIDATION_MODE=service-binding`; do not supply legacy introspection URL/client-secret settings for this path.
+- Subject: `MCP_OAUTH_OWNER_SUB=github%3A325292704`, aligned with the auth Worker's immutable numeric GitHub owner identity.
+- Public Wrangler variables on the auth Worker: `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OWNER_USER_ID`, and the exact `GITHUB_OAUTH_REDIRECT_URI`.
+- Cloudflare secret: `GITHUB_OAUTH_CLIENT_SECRET` only.
+
+Current blockers before any deployment: replace the KV namespace placeholder, provision the GitHub OAuth App Client ID and matching Cloudflare secret, pass OAuth bootstrap CI and Wrangler dry-run, then complete browser-bound staging OAuth and resource-token tests. Keep all activation flags off until those checks pass. No staging deployment or Windows click is currently confirmed.

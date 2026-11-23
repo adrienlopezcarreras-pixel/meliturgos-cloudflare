@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readCompanionStatusFromD1 } from '../src/devices/companion-mcp-d1-status.js';
+
+function fakeDb(rows) {
+  return {
+    prepare(sql) {
+      assert.match(sql, /SELECT name, halted, last_seen_at FROM computer_devices/);
+      assert.doesNotMatch(sql, /token_hash|metadata|commands/i);
+      return { all: async () => ({ results: rows }) };
+    }
+  };
+}
+
+test('D1 MCP status computes freshness and halted state', async () => {
+  const now = 1_800_000_000_000;
+  const { devices } = await readCompanionStatusFromD1({
+    DB: fakeDb([
+      { name: 'Windows', halted: 0, last_seen_at: now - 1000 },
+      { name: 'Stopped', halted: 1, last_seen_at: now - 1000 },
+      { name: 'Old', halted: 0, last_seen_at: now - 36000 },
+      { name: 'Future', halted: 0, last_seen_at: now + 1000 }
+    ])
+  }, now);
+  assert.deepEqual(devices.map(d => [d.online, d.halted]), [
+    [true, false], [true, true], [false, false], [false, false]
+  ]);
+  assert.equal(devices[3].last_seen_at, 0);
+});
+
+test('D1 MCP status fails closed without a database or valid result', async () => {
+  await assert.rejects(readCompanionStatusFromD1({}));
+  await assert.rejects(readCompanionStatusFromD1({
+    DB: { prepare: () => ({ all: async () => ({}) }) }
+  }));
+});
+
+test('D1 MCP status returns no credentials or command history', async () => {
+  const status = await readCompanionStatusFromD1({
+    DB: fakeDb([{ name: 'PC', halted: 0, last_seen_at: 1000, token_hash: 'SECRET' }])
+  }, 2000);
+  assert.ok(!JSON.stringify(status).includes('SECRET'));
+  assert.deepEqual(Object.keys(status.devices[0]).sort(),
+    ['halted', 'last_seen_at', 'name', 'online']);
+});

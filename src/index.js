@@ -41,6 +41,7 @@ import { buildVerifiedWorkComputerContext, interpretWorkScreenCapture, revokeWor
 import { getChatGPTImportStatus, recordChatGPTCollectorCoverage } from "./persistence/chatgpt-archive-importer.js";
 import { maybeHandleWaveshareTerminalApi } from "./devices/waveshare-terminal-api.js";
 import { maybeHandleComputerApi, windowsCompanionRecentlyOpen } from "./devices/computer-companion-api.js";
+import { dispatchCompanionMcpWithSignedProposals } from "./devices/companion-mcp-integration.js";
 import { maybeHandleAndroidCompanionApi } from "./devices/android-companion-api.js";
 import { enforceHttpAuthPolicy } from "./security/http-auth-policy.js";
 import { acceptContingencyProbe } from './continuity/contingency-probe-inbox.js';
@@ -482,6 +483,19 @@ async function fetchResolvedRequest(request, env, ctx) {
     try {
       const url = new URL(request.url);
       const path = url.pathname;
+      // Disabled by default. An explicit Worker opt-in is required before
+      // OAuth-protected MCP discovery or JSON-RPC can reach this dispatcher.
+      // No fallback to MEL owner cookies or generic bearer authentication.
+      if (env?.COMPANION_MCP_HTTP_ENABLED === "true") {
+        let resource = null;
+        try { resource = new URL(env.MCP_RESOURCE_URL); } catch {}
+        if (resource?.protocol === "https:" && url.origin === resource.origin &&
+            (path === resource.pathname ||
+             path === "/.well-known/oauth-protected-resource" ||
+             path === "/.well-known/oauth-protected-resource" + resource.pathname)) {
+          return dispatchCompanionMcpWithSignedProposals(request, env);
+        }
+      }
       const authPolicyResponse = enforceHttpAuthPolicy(request, env);
       if (authPolicyResponse) return authPolicyResponse;
       if (path === '/api/internal/contingency-probe') return acceptContingencyProbe(request, env);
