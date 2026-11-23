@@ -5,7 +5,7 @@
 export async function readGitHubJson(response, maxBytes = 16 * 1024) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) return null;
   const type = response?.headers?.get('content-type') || '';
-  if (!/^application\/json(?:\s*;|\s*$)/i.test(type)) return null;
+  if (!/^application\/(?:json|vnd\.github\+json)(?:\s*;|\s*$)/i.test(type)) return null;
   const lengthHeader = response.headers.get('content-length');
   if (lengthHeader !== null) {
     if (!/^[0-9]+$/.test(lengthHeader) || Number(lengthHeader) > maxBytes) return null;
