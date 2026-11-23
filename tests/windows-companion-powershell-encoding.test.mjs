@@ -115,12 +115,13 @@ test('updater installs the portrait expected beside the executable and restores 
   assert.match(update, /\$portraitReplaced = \$true/);
   const portraitInstall = update.indexOf("if ($supportUpdates -contains 'MEL-portrait.png')");
   const nativeStart = update.indexOf('$started = Start-Process -FilePath $installedExe -PassThru');
+  const rollback = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
   assert.ok(portraitInstall > 0 && portraitInstall < nativeStart, 'portrait must be installed before WinForms startup');
   assert.match(rollback, /if \(\$portraitReplaced\)/);
   assert.match(rollback, /Copy-Item -LiteralPath \$backupPortrait -Destination \$installedPortrait -Force/);
   assert.match(rollback, /!\$hadBackupPortrait[\\s\\S]*?Remove-Item -LiteralPath \$installedPortrait -Force/);
   assert.match(update, /\$hadBackupEngine = Test-Path -LiteralPath \$installedEngine -PathType Leaf/);
-  const rollback = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
+
   assert.match(rollback, /\$hadBackupEngine -and .*\$backupEngine/);
   assert.match(rollback, /!\$hadBackupEngine[\s\S]*?Remove-Item -LiteralPath \$installedEngine -Force/);
 });
