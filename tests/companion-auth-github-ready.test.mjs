@@ -20,6 +20,7 @@ test('owner sign-in requires every configuration field', () => {
 });
 
   assert.equal(githubLoginReady({ ...ready, GITHUB_OAUTH_CLIENT_ID: 'Iv1.1234567890123456' }), true);
+  assert.equal(githubLoginReady({ ...ready, GITHUB_OAUTH_CLIENT_ID: 'REPLACE_WITH_GITHUB_OAUTH_CLIENT_ID' }), false);
 
 test('owner sign-in refuses disabled, wrong owner and redirected callback', () => {
   assert.equal(githubLoginReady({ ...ready, GITHUB_OAUTH_ENABLED: 'false' }), false);
