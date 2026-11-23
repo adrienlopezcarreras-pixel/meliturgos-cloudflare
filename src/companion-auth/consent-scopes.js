@@ -8,7 +8,7 @@ export function selectedCompanionScopes(form) {
   const values = form.getAll('scope');
   if (!Array.isArray(values) || !values.every(value => typeof value === 'string')) return null;
   const selected = new Set(values);
-  const allowed = new Set(['companion:status', 'companion:control']);
+  const allowed = new Set(['companion:status', 'companion:control', 'offline_access']);
   if (!selected.has('companion:status') || [...selected].some(scope => !allowed.has(scope))) return null;
   return [...selected];
 }
