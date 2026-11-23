@@ -59,7 +59,17 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') === 'approve') {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
-            const approved = await api.approveConsent(request, String(form.get('handle') || ''));
+            const requestedScopes = new Set(form.getAll('scope').map(String));
+            const allowedScopes = new Set(['companion:status', 'companion:control']);
+            if (!requestedScopes.has('companion:status') ||
+                [...requestedScopes].some(scope => !allowedScopes.has(scope))) {
+              return new Response('Invalid or incomplete permission selection', {
+                status: 400, headers: { 'Cache-Control': 'no-store' }
+              });
+            }
+            const approved = await api.approveConsent(request, String(form.get('handle') || ''), {
+              scope: [...requestedScopes]
+            });
             const upstream = await api.beginUpstream(approved.request, { headers: approved.headers });
             const destination = githubAuthorizationUrl(upstream.state, this.env);
             if (!destination) return new Response('GitHub OAuth configuration invalid', { status: 503 });
