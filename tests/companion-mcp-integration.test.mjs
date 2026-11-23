@@ -14,9 +14,9 @@ const env = {
   }) }) }
 };
 
-test('MCP integration refuses to run without OAuth verifier', async () => {
+test('MCP integration refuses to run without OAuth configuration', async () => {
   const response = await handleAuthenticatedCompanionMcp(request(), env);
-  assert.equal(response.status, 503);
+  assert.equal(response.status, 401);
 });
 
 test('MCP integration refuses invalid OAuth identities', async () => {
