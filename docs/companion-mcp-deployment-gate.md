@@ -28,3 +28,16 @@ Disable the MCP route first. Existing `/api/computer/v1/*` endpoints and the ins
 The deployed Worker entrypoint is `src/index.js` (canonical core handler); the retired root `worker.js` is inert. Existing Windows Companion routes are handled by `maybeHandleComputerApi` imported from `src/devices/computer-companion-api.js`. The MCP dispatcher is imported by `src/index.js` behind the disabled-by-default `COMPANION_MCP_HTTP_ENABLED` flag. The opt-in path bypasses generic HTTP auth only to run dedicated OAuth resource-server verification; it does not grant control without the verified `companion:control` scope.
 
 Do **not** insert an unauthenticated fallback route into `src/router.js` or enable `COMPANION_MCP_HTTP_ENABLED` solely because unit tests pass. The canonical Worker routing and protected-resource metadata are already implemented behind the opt-in flag. Before enabling them, provision and independently validate the OAuth issuer and all required Worker secrets, verify WWW-Authenticate challenge behavior and OAuth discovery with a real ChatGPT client, and run an end-to-end test. Keep the old Companion API routing unchanged.
+
+
+
+## OAuth architecture update — 23 November 2026
+
+The new draft PR uses Cloudflare's split-Worker OAuth provider, not the legacy RFC 7662 introspection setup described in the earlier checklist above. For this implementation:
+
+1. Deploy the dedicated `mel-companion-auth` Worker only after its KV namespace ID, GitHub OAuth App Client ID, and Cloudflare secret `GITHUB_OAUTH_CLIENT_SECRET` are provisioned.
+2. Configure `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OWNER_USER_ID`, and `GITHUB_OAUTH_REDIRECT_URI` as public Wrangler variables. Do not store these as secrets. Keep the client secret exclusively in Cloudflare secret storage.
+3. The MEL resource Worker owns the private `AUTH_SERVER` Service Binding targeting `mel-companion-auth`. It validates tokens with `AUTH_SERVER.validateToken(resource, token)`; do not configure the new path with RFC 7662 introspection credentials.
+4. Keep `GITHUB_OAUTH_ENABLED`, `COMPANION_MCP_HTTP_ENABLED`, and `COMPANION_SIGNED_PROPOSALS_ENABLED` disabled until the staging browser, resource-token, proposal and native-confirmation gates pass.
+
+The current auth KV ID and GitHub Client ID are placeholders. OAuth/MCP/proposal CI has not yet completed successfully on the latest branch head. This update documents source configuration only; it is not a deployment record or proof of a live OAuth connection.
