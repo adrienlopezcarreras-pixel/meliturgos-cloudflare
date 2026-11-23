@@ -43,3 +43,11 @@ test('consent page never claims client domain is a verified owner identity', () 
   assert.match(html, /Client metadata domain:/);
   assert.doesNotMatch(html, /Verified client domain:/);
 });
+
+test('approval appears only when upstream owner sign-in is explicitly enabled', () => {
+  const enabled = consentPage(details, 'opaque-handle', true);
+  assert.match(enabled, /value="approve">Continue to GitHub sign-in/);
+  assert.doesNotMatch(enabled, /value="approve" disabled/);
+  const disabled = consentPage(details, 'opaque-handle', false);
+  assert.match(disabled, /value="approve" disabled/);
+});
