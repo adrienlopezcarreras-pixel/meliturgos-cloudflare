@@ -33,6 +33,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         const { request: original, headers } = await api.finishUpstream(request);
         if (url.searchParams.has('error')) {
           headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
+          headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
         const token = await exchangeGitHubCode(url.searchParams.get('code'), this.env);
@@ -46,6 +47,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
           scope: original.scope, props: { ownerVerified: true }
         });
         headers.set('Location', redirectTo);
+        headers.set('Cache-Control', 'no-store');
         return new Response(null, { status: 302, headers });
       } catch (error) {
         if (!(error instanceof AuthorizationError)) throw error;
@@ -72,6 +74,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
             const destination = githubAuthorizationUrl(upstream.state, this.env);
             if (!destination) return new Response('GitHub OAuth configuration invalid', { status: 503 });
             upstream.headers.set('Location', destination);
+            upstream.headers.set('Cache-Control', 'no-store');
             return new Response(null, { status: 302, headers: upstream.headers });
           } catch (error) {
             if (!(error instanceof AuthorizationError)) throw error;
@@ -81,6 +84,7 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') !== 'deny') return new Response('Invalid decision', { status: 400 });
         try {
           const denied = await api.denyConsent(request, String(form.get('handle') || ''));
+          denied.headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers: denied.headers });
         } catch (error) {
           if (!(error instanceof AuthorizationError)) throw error;
