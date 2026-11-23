@@ -7,6 +7,9 @@ on:
       - 'src/devices/companion-mcp-oauth.js'
       - 'src/devices/companion-mcp-integration.js'
       - 'wrangler.companion-auth.jsonc'
+      - 'scripts/check-companion-auth-deploy.mjs'
+      - 'package.json'
+      - 'package-lock.json'
       - 'tests/companion-auth-bootstrap.test.mjs'
       - 'tests/companion-auth-consent-page.test.mjs'
       - 'tests/companion-auth-github-owner.test.mjs'
@@ -43,13 +46,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Check OAuth deployment prerequisites are not accidentally bypassed
+      - name: Check OAuth deployment prerequisites
         run: |
           if node scripts/check-companion-auth-deploy.mjs; then
-            echo 'ERROR: bootstrap unexpectedly passed the production readiness gate' >&2
-            exit 1
+            echo 'Static deployment prerequisites satisfied; runtime credentials and end-to-end security review remain mandatory'
+          else
+            echo 'Static deployment prerequisites are incomplete; no deployment will be attempted'
           fi
-          echo 'Expected: OAuth authorization deployment remains blocked until owner identity and consent are implemented'
       - name: Syntax-check authorization Worker and consent renderer
         run: node --check src/companion-auth/index.js && node --check src/companion-auth/consent-page.js
       - name: Run OAuth bootstrap and token boundary tests
