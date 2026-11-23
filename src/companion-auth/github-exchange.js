@@ -1,4 +1,5 @@
 import { readGitHubJson } from './github-json.js';
+import { isConfiguredGitHubOAuthClientId } from './github-client-id.js';
 /**
  * Exchange a GitHub OAuth authorization code for an access token.
  * Caller must validate callback state and browser binding BEFORE invoking.
@@ -9,7 +10,7 @@ export async function exchangeGitHubCode(code, codeVerifier, env, fetcher = fetc
   const callback = env?.GITHUB_OAUTH_REDIRECT_URI;
   if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{8,256}$/.test(code) ||
       typeof codeVerifier !== 'string' || !/^[A-Za-z0-9_-]{43,128}$/.test(codeVerifier) ||
-      typeof clientId !== 'string' || !/^[A-Za-z0-9._-]{8,128}$/.test(clientId) ||
+      !isConfiguredGitHubOAuthClientId(clientId) ||
       typeof secret !== 'string' || secret.length < 16 ||
       callback !== 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback') return null;
   try {
