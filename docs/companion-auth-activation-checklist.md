@@ -29,3 +29,7 @@ Disable `GITHUB_OAUTH_ENABLED`, `COMPANION_MCP_HTTP_ENABLED` and `COMPANION_SIGN
 ## Service Binding preparation
 
 The MEL `wrangler.jsonc` now declares `AUTH_SERVER` as a private Service Binding to the dedicated `mel-companion-auth` Worker. A contract test asserts the binding exists while `COMPANION_MCP_HTTP_ENABLED` remains unset. This is configuration in the PR branch only; it is not live until a reviewed deploy. The separate auth Worker's KV namespace ID is still a placeholder, and the GitHub OAuth app credentials are not yet configured.
+
+## Scope behavior
+
+The authorization server catalog grants `companion:status`, `companion:control`, and optional `offline_access`. The consent page exposes control and refresh-token continuity as separate unchecked choices; status is mandatory. The MCP resource metadata advertises only the actual resource permissions (`companion:status`, `companion:control`), never `offline_access`, because refresh tokens are not a permission required to call the resource.
