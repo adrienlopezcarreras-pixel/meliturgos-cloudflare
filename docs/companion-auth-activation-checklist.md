@@ -11,7 +11,7 @@ The GitHub upstream sign-in code is **not** evidence of an operational MCP conne
 3. Create a real Cloudflare KV namespace and replace the placeholder `OAUTH_KV` namespace ID in `wrangler.companion-auth.jsonc`.
 4. Install and lock the maintained `@cloudflare/workers-oauth-provider` 1.x dependency. Run the OAuth unit tests and Wrangler dry-run build.
 5. Set the authorization Worker runtime secrets `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `GITHUB_OWNER_USER_ID`, and `GITHUB_OAUTH_REDIRECT_URI`. Set `GITHUB_OAUTH_ENABLED=true` **only after** all values are configured and reviewed. Never put the client secret in GitHub commits, logs, or browser JavaScript.
-6. Add the MEL resource Worker's private `AUTH_SERVER` service binding to the authorization Worker. Configure `MCP_OAUTH_VALIDATION_MODE=service-binding`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_OWNER_SUB=github:<numeric ID>`, and `MCP_RESOURCE_URL` consistently.
+6. Add the MEL resource Worker's private `AUTH_SERVER` service binding to the authorization Worker. Configure `MCP_OAUTH_VALIDATION_MODE=service-binding`, `MCP_OAUTH_ISSUER`, `MCP_OAUTH_OWNER_SUB=github%3A<numeric ID>`, and `MCP_RESOURCE_URL` consistently.
 7. Verify in a real browser: client consent and denial, browser-bound state, wrong-account rejection, callback replay rejection, access-token audience, expiry and scope enforcement. Validate `companion:status` cannot authorize `companion:control`.
 8. Only after successful end-to-end review, enable the separate signed proposal and MCP HTTP flags. Obtain explicit local Windows owner consent and verify a **real** mouse click on the active Windows session, not just a signed acknowledgement.
 
