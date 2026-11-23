@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { verifyCompanionOAuthOwner } from '../src/devices/companion-mcp-oauth.js';
+
+const env = {
+  MCP_OAUTH_INTROSPECTION_URL: 'https://issuer.test/introspect',
+  MCP_OAUTH_CLIENT_ID: 'mel-mcp',
+  MCP_OAUTH_CLIENT_SECRET: 'private-secret',
+  MCP_OAUTH_OWNER_SUB: 'owner-123',
+  MCP_OAUTH_AUDIENCE: 'mel-companion',
+  MCP_OAUTH_ISSUER: 'https://issuer.test/'
+};
+const request = (token = 'valid') => new Request('https://mel.test/mcp', {
+  headers: { authorization: 'Bearer ' + token }
+});
+
+test('OAuth MCP denies missing config and malformed bearer tokens', async () => {
+  assert.equal((await verifyCompanionOAuthOwner(request(), {})).authenticated, false);
+  assert.equal((await verifyCompanionOAuthOwner(new Request('https://mel.test/mcp'), env)).authenticated, false);
+  assert.equal((await verifyCompanionOAuthOwner(request('bad token'), env)).authenticated, false);
+});
+
+test('OAuth MCP denies insecure introspection URL', async () => {
+  assert.equal((await verifyCompanionOAuthOwner(request(), {
+    ...env, MCP_OAUTH_INTROSPECTION_URL: 'http://issuer.test/introspect'
+  })).authenticated, false);
+});
+
+test('OAuth MCP verifies active, owner, issuer, audience and expiration', async () => {
+  const original = globalThis.fetch;
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    globalThis.fetch = async (_url, options) => {
+      assert.equal(options.redirect, 'error');
+      assert.match(options.headers.authorization, /^Basic /);
+      assert.ok(!options.body.toString().includes('private-secret'));
+      return Response.json({
+        active: true, sub: 'owner-123', aud: ['mel-companion'],
+        iss: 'https://issuer.test/', exp: now + 120
+      });
+    };
+    assert.deepEqual(await verifyCompanionOAuthOwner(request(), env),
+      { authenticated: true, owner: true });
+  } finally { globalThis.fetch = original; }
+});
+
+test('OAuth MCP rejects inactive, expired and cross-owner tokens', async () => {
+  const original = globalThis.fetch;
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    for (const override of [
+      { active: false }, { exp: now - 1 }, { sub: 'another-user' },
+      { aud: 'other-resource' }, { iss: 'https://evil.test/' }
+    ]) {
+      globalThis.fetch = async () => Response.json({
+        active: true, sub: 'owner-123', aud: 'mel-companion',
+        iss: 'https://issuer.test/', exp: now + 120, ...override
+      });
+      assert.equal((await verifyCompanionOAuthOwner(request(), env)).authenticated, false);
+    }
+  } finally { globalThis.fetch = original; }
+});
