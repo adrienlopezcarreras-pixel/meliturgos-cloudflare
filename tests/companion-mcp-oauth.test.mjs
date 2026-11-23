@@ -60,3 +60,32 @@ test('OAuth MCP rejects inactive, expired and cross-owner tokens', async () => {
     }
   } finally { globalThis.fetch = original; }
 });
+
+test('OAuth MCP encodes special characters in Basic credentials', async () => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async (_url, options) => {
+      const decoded = atob(options.headers.authorization.slice(6));
+      assert.equal(decoded, 'client%3Aname:secret%2Bvalue');
+      return Response.json({
+        active: true, sub: 'owner-123', aud: 'mel-companion',
+        iss: 'https://issuer.test/', exp: Math.floor(Date.now() / 1000) + 60
+      });
+    };
+    const identity = await verifyCompanionOAuthOwner(request(), {
+      ...env, MCP_OAUTH_CLIENT_ID: 'client:name',
+      MCP_OAUTH_CLIENT_SECRET: 'secret+value'
+    });
+    assert.equal(identity.authenticated, true);
+  } finally { globalThis.fetch = original; }
+});
+
+test('OAuth MCP refuses non-JSON introspection responses', async () => {
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('active=true', {
+      headers: { 'content-type': 'text/plain' }
+    });
+    assert.equal((await verifyCompanionOAuthOwner(request(), env)).authenticated, false);
+  } finally { globalThis.fetch = original; }
+});
