@@ -79,8 +79,10 @@ test('MEL Worker binds OAuth validation privately to the dedicated auth Worker',
   const config = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   assert.ok(config.services.some(binding =>
     binding.binding === 'AUTH_SERVER' && binding.service === 'mel-companion-auth'));
-  assert.equal(config.vars?.COMPANION_MCP_HTTP_ENABLED, undefined);
-  assert.equal(config.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, undefined);
+  // Keep the new OAuth/MCP route closed while preserving the existing
+  // production native signed-proposal release policy from main.
+  assert.equal(config.vars?.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(config.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
   assert.equal(config.vars?.MCP_RESOURCE_URL, 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp');
   assert.equal(config.vars?.MCP_OAUTH_ISSUER, 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev');
   assert.equal(config.vars?.MCP_OAUTH_OWNER_SUB, 'github%3A325292704');
