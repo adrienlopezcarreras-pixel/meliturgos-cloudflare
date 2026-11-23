@@ -38,8 +38,19 @@ if (vars.MCP_RESOURCE_URL !== 'https://meliturgos.adrien-lopezcarreras.workers.d
     vars.MCP_OAUTH_VALIDATION_MODE !== 'service-binding') {
   errors.push('MEL OAuth resource, issuer, owner subject and validation mode must match the authorization Worker');
 }
-if (vars.COMPANION_MCP_HTTP_ENABLED === 'true' || vars.COMPANION_SIGNED_PROPOSALS_ENABLED === 'true') {
-  errors.push('MCP HTTP and signed proposal features must remain disabled before staging acceptance');
+if (vars.COMPANION_MCP_HTTP_ENABLED === 'true') {
+  errors.push('The new Companion MCP HTTP route must remain disabled before staging acceptance');
+}
+const previewVars = melConfig.env?.preview?.vars || {};
+if (previewVars.COMPANION_MCP_HTTP_ENABLED !== 'false') {
+  errors.push('The Companion MCP HTTP route must be explicitly disabled in preview before staging acceptance');
+}
+if (previewVars.COMPANION_SIGNED_PROPOSALS_ENABLED !== 'false') {
+  errors.push('Native signed proposals must remain disabled in preview before staging acceptance');
+}
+if (!melConfig.env?.preview?.services?.some(item =>
+  item.binding === 'AUTH_SERVER' && item.service === config.name)) {
+  errors.push('Preview AUTH_SERVER Service Binding must target the dedicated authorization Worker');
 }
 if (!kv?.id || !/^[0-9a-f]{32}$/i.test(kv.id)) errors.push('OAUTH_KV must use a real 32-character Cloudflare KV namespace ID');
 if (pkg.dependencies?.['@cloudflare/workers-oauth-provider'] !== '1.2.4' ||
