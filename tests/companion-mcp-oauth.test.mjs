@@ -35,7 +35,7 @@ test('OAuth MCP verifies active, owner, issuer, audience and expiration', async 
       assert.match(options.headers.authorization, /^Basic /);
       assert.ok(!options.body.toString().includes('private-secret'));
       return Response.json({
-        active: true, sub: 'owner-123', aud: ['mel-companion'],
+        active: true, scope: 'companion:status', sub: 'owner-123', aud: ['mel-companion'],
         iss: 'https://issuer.test/', exp: now + 120
       });
     };
@@ -50,10 +50,11 @@ test('OAuth MCP rejects inactive, expired and cross-owner tokens', async () => {
   try {
     for (const override of [
       { active: false }, { exp: now - 1 }, { sub: 'another-user' },
-      { aud: 'other-resource' }, { iss: 'https://evil.test/' }
+      { aud: 'other-resource' }, { iss: 'https://evil.test/' },
+      { scope: 'other:scope' }
     ]) {
       globalThis.fetch = async () => Response.json({
-        active: true, sub: 'owner-123', aud: 'mel-companion',
+        active: true, scope: 'companion:status', sub: 'owner-123', aud: 'mel-companion',
         iss: 'https://issuer.test/', exp: now + 120, ...override
       });
       assert.equal((await verifyCompanionOAuthOwner(request(), env)).authenticated, false);
@@ -68,7 +69,7 @@ test('OAuth MCP encodes special characters in Basic credentials', async () => {
       const decoded = atob(options.headers.authorization.slice(6));
       assert.equal(decoded, 'client%3Aname:secret%2Bvalue');
       return Response.json({
-        active: true, sub: 'owner-123', aud: 'mel-companion',
+        active: true, scope: 'companion:status', sub: 'owner-123', aud: 'mel-companion',
         iss: 'https://issuer.test/', exp: Math.floor(Date.now() / 1000) + 60
       });
     };
