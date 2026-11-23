@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.4"
+$Version = "1.5.6"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $ParentPid = 0
 [void][int]::TryParse([string]$env:MEL_COMPANION_PARENT_PID,[ref]$ParentPid)
@@ -333,6 +333,73 @@ function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$
   $body=[ordered]@{computer_id=$ComputerId;executed=[bool]$executed;execution_verified=[bool]$executed;issued_at=[long]$issued;request_id=$RequestId;schema="vi.companion.receipt.v1";signature=$signature;status=$Status}
   try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
 }
+function Confirm-SignedTypedText([string]$Text) {
+  $form = New-Object System.Windows.Forms.Form
+  $form.Text = "Confirmer la saisie clavier"
+  $form.StartPosition = "CenterScreen"
+  $form.Size = New-Object System.Drawing.Size(760,560)
+  $form.MinimumSize = New-Object System.Drawing.Size(560,420)
+  $form.TopMost = $true
+  $form.BackColor = [System.Drawing.Color]::FromArgb(12,18,34)
+  $form.ForeColor = [System.Drawing.Color]::White
+
+  $label = New-Object System.Windows.Forms.Label
+  $label.Text = "COMPANION demande l'autorisation de saisir exactement ce texte dans le champ actuellement actif :"
+  $label.SetBounds(16,14,710,42)
+
+  $preview = New-Object System.Windows.Forms.TextBox
+  $preview.Multiline = $true
+  $preview.ReadOnly = $true
+  $preview.WordWrap = $true
+  $preview.ScrollBars = "Both"
+  $preview.AcceptsReturn = $true
+  $preview.AcceptsTab = $true
+  $preview.Text = $Text
+  $preview.Font = New-Object System.Drawing.Font("Consolas",10)
+  $preview.SetBounds(16,62,710,390)
+  $preview.Anchor = "Top,Bottom,Left,Right"
+
+  $deny = New-Object System.Windows.Forms.Button
+  $deny.Text = "Refuser"
+  $deny.DialogResult = [System.Windows.Forms.DialogResult]::No
+  $deny.SetBounds(476,468,110,34)
+  $deny.Anchor = "Bottom,Right"
+
+  $allow = New-Object System.Windows.Forms.Button
+  $allow.Text = "Autoriser la saisie"
+  $allow.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+  $allow.SetBounds(596,468,130,34)
+  $allow.Anchor = "Bottom,Right"
+
+  $form.Controls.AddRange(@($label,$preview,$deny,$allow))
+  $form.CancelButton = $deny
+  try {
+    return ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::Yes)
+  } finally {
+    $form.Dispose()
+  }
+}
+
+function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
+  Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+  Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+  if ([MelNative]::GetForegroundWindow() -ne $ExpectedForeground) {
+    throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
+  }
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($ExpectedForeground)
+  if ($null -eq $root) { throw "SIGNED_PROPOSAL_EDITABLE_WINDOW_UNREADABLE" }
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if ($null -eq $focused) { throw "SIGNED_PROPOSAL_NO_FOCUSED_EDITABLE" }
+  $current = $focused.Current
+  if ($current.ProcessId -ne $root.Current.ProcessId) {
+    throw "SIGNED_PROPOSAL_FOCUS_OUTSIDE_TARGET"
+  }
+  $type = [string]$current.ControlType.ProgrammaticName
+  if ($type -notin @("ControlType.Edit","ControlType.Document","ControlType.ComboBox")) {
+    throw "SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE"
+  }
+}
+
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false
   try {
@@ -348,11 +415,19 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $key=[string]$payload.key; $allowed=@("ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN")
       if($allowed -notcontains $key.ToUpperInvariant()){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
       $description="Touche clavier : $($key.ToUpperInvariant())"
+    }elseif($action -eq "windows.input.type"){
+      $typedText=[string]$payload.text
+      if([string]::IsNullOrEmpty($typedText)-or $typedText.Length-gt 4000-or $typedText -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'){throw "SIGNED_PROPOSAL_TEXT_INVALID"}
+      $description="Saisie clavier de $($typedText.Length) caractères"
     }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
     $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
-    $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
-    $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
-    if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
+    if($action -eq "windows.input.type"){
+      if(-not (Confirm-SignedTypedText $typedText)){$status="owner_declined";return}
+    }else{
+      $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
+      $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+      if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
+    }
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
@@ -369,9 +444,12 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $hit=[MelNative]::WindowFromPoint($hitPoint)
       if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
       [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 35;[MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
-    }else{
+    }elseif($action -eq "windows.input.key"){
       $send=switch($key.ToUpperInvariant()){"ENTER"{"{ENTER}"}"TAB"{"{TAB}"}"ESC"{"{ESC}"}"SPACE"{" "}"BACKSPACE"{"{BACKSPACE}"}"DELETE"{"{DELETE}"}"LEFT"{"{LEFT}"}"RIGHT"{"{RIGHT}"}"UP"{"{UP}"}"DOWN"{"{DOWN}"}"HOME"{"{HOME}"}"END"{"{END}"}"PAGEUP"{"{PGUP}"}"PAGEDOWN"{"{PGDN}"}}
       [System.Windows.Forms.SendKeys]::SendWait($send)
+    }else{
+      Assert-FocusedEditable $foreground
+      Type-Text $typedText
     }
     $status="completed"
   }catch{if($status -ne "owner_declined"){$status=if($authorized){"failed"}else{"blocked"}}}
@@ -636,6 +714,8 @@ function Send-Heartbeat {
   $body = @{
     engine_version = $Version
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
     remote_access_enabled = $remoteEnabled
     local_compute_enabled = $localComputeEnabled
     local_compute_gpu_enabled = ($localComputeEnabled -and $localGpuEnabled)
@@ -796,18 +876,22 @@ function Key-Token([string]$key) {
 }
 
 function Type-Text([string]$text) {
-  $old = $null
+  $oldData = $null
   $hadOld = $false
   try {
-    $old = Get-Clipboard -Raw -ErrorAction Stop
-    $hadOld = $true
+    $oldData = [System.Windows.Forms.Clipboard]::GetDataObject()
+    $hadOld = ($null -ne $oldData)
   } catch {}
   try {
-    Set-Clipboard -Value $text
+    [System.Windows.Forms.Clipboard]::SetText($text)
     [System.Windows.Forms.SendKeys]::SendWait("^v")
   } finally {
+    # Restore every available clipboard format, not just plain text. Never
+    # leave the newly typed content in the clipboard when there was no prior data.
     if ($hadOld) {
-      try { Set-Clipboard -Value $old } catch {}
+      try { [System.Windows.Forms.Clipboard]::SetDataObject($oldData,$true) } catch { throw "TYPE_TEXT_CLIPBOARD_RESTORE_FAILED" }
+    } else {
+      try { [System.Windows.Forms.Clipboard]::Clear() } catch { throw "TYPE_TEXT_CLIPBOARD_CLEAR_FAILED" }
     }
   }
 }
