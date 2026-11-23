@@ -65,3 +65,12 @@ test('GitHub callback verifies upstream state and owner before completing MCP au
   assert.ok(grant > ownerCheck);
   assert.match(source, /authorizationErrorRedirect\(original, 'access_denied'\)/);
 });
+
+test('authorization Worker pins owner identity and callback but remains disabled', () => {
+  const vars = config.vars;
+  assert.equal(vars.GITHUB_OAUTH_ENABLED, 'false');
+  assert.equal(vars.GITHUB_OWNER_USER_ID, '325292704');
+  assert.equal(vars.GITHUB_OAUTH_REDIRECT_URI,
+    'https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback');
+  assert.equal(Object.hasOwn(vars, 'GITHUB_OAUTH_CLIENT_SECRET'), false);
+});
