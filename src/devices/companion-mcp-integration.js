@@ -60,7 +60,7 @@ export async function handleAuthenticatedCompanionMcp(request, env, verifyOwner 
  * Dedicated, fail-closed dispatcher for a future explicit MCP mount.
  * Does not mount itself in the production router.
  */
-export async function dispatchCompanionMcp(request, env, verifyOwner = verifyCompanionOAuthOwner) {
+export async function dispatchCompanionMcp(request, env, verifyOwner = verifyCompanionOAuthOwner, propose = undefined) {
   const configuredResource = env?.MCP_RESOURCE_URL;
   let resource;
   try { resource = new URL(configuredResource); } catch {
@@ -73,7 +73,7 @@ export async function dispatchCompanionMcp(request, env, verifyOwner = verifyCom
   if (url.origin !== resource.origin)
     return Response.json({ error: 'MCP_WRONG_ORIGIN' }, { status: 404 });
   if (url.pathname === resource.pathname)
-    return handleAuthenticatedCompanionMcp(request, env, verifyOwner);
+    return handleAuthenticatedCompanionMcp(request, env, verifyOwner, propose);
   if (url.pathname === '/.well-known/oauth-protected-resource' ||
       url.pathname === '/.well-known/oauth-protected-resource' + resource.pathname)
     return companionMcpProtectedResourceMetadata(env);
