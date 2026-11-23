@@ -20,7 +20,11 @@ export async function verifyCompanionOAuthOwner(request, env) {
   const authorization = request.headers.get('authorization') || '';
   const match = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/i.exec(authorization);
   if (!match || match[1].length > 4096) return { authenticated: false, owner: false };
-  const basic = btoa(String.fromCharCode(...new TextEncoder().encode(clientId + ':' + clientSecret)));
+  // RFC 6749 §2.3.1: encode client_id and client_secret as form components before Basic encoding.
+  const formEncode = value => new URLSearchParams({ value }).toString().slice('value='.length);
+  const basic = btoa(String.fromCharCode(...new TextEncoder().encode(
+    formEncode(clientId) + ':' + formEncode(clientSecret)
+  )));
   try {
     const res = await fetch(url.toString(), {
       method: 'POST',
@@ -34,7 +38,13 @@ export async function verifyCompanionOAuthOwner(request, env) {
       signal: AbortSignal.timeout(5000)
     });
     if (!res.ok) return { authenticated: false, owner: false };
-    const data = await res.json();
+    // Do not parse unbounded or non-JSON responses from the identity provider.
+    const type = res.headers.get('content-type') || '';
+    if (!/^application\/json(?:\s*;|\s*$)/i.test(type))
+      return { authenticated: false, owner: false };
+    const body = await res.text();
+    if (body.length > 16384) return { authenticated: false, owner: false };
+    const data = JSON.parse(body);
     const now = Math.floor(Date.now() / 1000);
     const audience = Array.isArray(data?.aud) ? data.aud : [data?.aud];
     const valid = data?.active === true &&
