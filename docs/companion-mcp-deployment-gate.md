@@ -17,7 +17,7 @@ Disable the MCP route first. Existing `/api/computer/v1/*` endpoints and the ins
 
 ## Current blocking items
 
-- CI execution has not been observed.
+- CI confirmed on commit `99b8d93`: `Companion MCP read-only CI` and `Companion proposal contract` both passed (GitHub Actions runs `45160361045` and `45160360997`). These are automated tests, not live OAuth or Windows-input verification.
 - No OAuth authorization server has been configured or tested.
 - No HTTPS MCP route or discovery endpoint has been mounted or deployed.
 - No real PC mouse/keyboard action has been independently observed or verified.
