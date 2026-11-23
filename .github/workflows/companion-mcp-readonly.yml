@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/devices/companion-mcp-*.js'
       - 'src/devices/computer-companion-api.js'
+      - 'src/index.js'
       - 'tests/companion-mcp-*.test.mjs'
       - 'tools/mel-companion-mcp.mjs'
       - 'tests/mel-companion-mcp.test.mjs'
@@ -37,4 +38,5 @@ jobs:
           node --check src/devices/companion-mcp-oauth.js
           node --check src/devices/companion-mcp-metadata.js
       - run: node --check src/devices/computer-companion-api.js
+      - run: node --check src/index.js
       - run: node --test tests/companion-mcp-*.test.mjs
