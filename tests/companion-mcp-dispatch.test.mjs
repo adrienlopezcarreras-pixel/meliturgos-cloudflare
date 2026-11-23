@@ -15,7 +15,9 @@ test('dispatcher fails closed without configured resource URL', async () => {
 test('dispatcher serves protected-resource metadata only at expected origin', async () => {
   const res = await dispatchCompanionMcp(new Request('https://mel.example/.well-known/oauth-protected-resource/mcp'), env);
   assert.equal(res.status, 200);
-  assert.equal((await res.json()).resource, env.MCP_RESOURCE_URL);
+  const metadata = await res.json();
+  assert.equal(metadata.resource, env.MCP_RESOURCE_URL);
+  assert.deepEqual(metadata.scopes_supported, ['companion:status', 'companion:control']);
   const other = await dispatchCompanionMcp(new Request('https://other.example/.well-known/oauth-protected-resource/mcp'), env);
   assert.equal(other.status, 404);
 });
