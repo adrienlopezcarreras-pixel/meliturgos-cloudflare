@@ -18,7 +18,10 @@ test('restarts and updates never leave a stale cleanup script installed', () => 
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
   assert.match(update, /'MEL-Sauvegarde-Locale-D1\.ps1'\)\) \{/);
   assert.match(update, /COMPANION_PACKAGE_SCRIPT_INVALID/);
-  assert.ok(update.indexOf('$scriptsUpdated') < update.indexOf('deja a jour'));
+  assert.ok(update.indexOf('$scriptUpdates = @()') < update.indexOf('deja a jour'));
+  assert.ok(update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'") < update.indexOf('Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name)'));
+  assert.match(update, /COMPANION_NATIVE_STOP_UNCONFIRMED/);
+  assert.match(update, /COMPANION_ENGINE_STOP_UNCONFIRMED/);
 });
 
 test('native npm/wrangler stderr notices never abort the local backup', () => {
