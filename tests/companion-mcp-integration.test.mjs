@@ -11,7 +11,7 @@ const request = () => new Request('https://mel.test/mcp', {
 const env = {
   MCP_RESOURCE_URL: 'https://mel.test/mcp',
   DB: { prepare: () => ({ all: async () => ({
-    results: [{ name: 'Windows', halted: 0, last_seen_at: Date.now() }]
+    results: [{ name: 'Windows', halted: 0, last_seen_at: Date.now() - 1000 }]
   }) }) }
 };
 
