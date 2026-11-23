@@ -14,6 +14,12 @@ for (const required of [
 ]) {
   if (!authSource.includes(required)) errors.push('Missing OAuth authorization stage: ' + required);
 }
+if (!config.secrets?.required?.includes('GITHUB_OAUTH_CLIENT_SECRET')) {
+  errors.push('GitHub OAuth client secret must be declared as a required Cloudflare secret');
+}
+if (Object.hasOwn(config.vars || {}, 'GITHUB_OAUTH_CLIENT_SECRET')) {
+  errors.push('GitHub OAuth client secret must never be committed as a Wrangler variable');
+}
 if (config.vars?.GITHUB_OAUTH_ENABLED === 'true') {
   errors.push('Do not enable GitHub OAuth in committed Wrangler configuration');
 }
