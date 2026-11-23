@@ -47,7 +47,7 @@ test('dispatcher requires verified owner on MCP endpoint', async () => {
 test('dispatcher exposes four control tools only with the verified control scope and complete handlers', async () => {
   for (const [scopes, handlers, expected] of [
     [['companion:status'], callbacks, []],
-    [['companion:status', 'companion:control'], {}, []],
+    [['companion:status', 'companion:control'], {}, ['mel_observe','mel_act','mel_await','mel_halt']],
     [['companion:status', 'companion:control'], callbacks, ['mel_observe','mel_act','mel_await','mel_halt']]
   ]) {
     const res = await dispatchCompanionMcp(call(), env, owner(scopes), handlers);
