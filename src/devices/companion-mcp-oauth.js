@@ -55,7 +55,7 @@ export async function verifyCompanionOAuthOwner(request, env) {
       Number.isSafeInteger(data?.exp) && data.exp > now &&
       (!Number.isSafeInteger(data?.nbf) || data.nbf <= now) &&
       (!Number.isSafeInteger(data?.iat) || data.iat <= now);
-    return { authenticated: valid, owner: valid };
+    return { authenticated: valid, owner: valid, scopes: valid ? scopes.filter(scope => scope === 'companion:status' || scope === 'companion:control') : [] };
   } catch {
     return { authenticated: false, owner: false };
   }
