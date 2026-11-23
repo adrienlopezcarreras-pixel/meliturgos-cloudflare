@@ -16,7 +16,8 @@
   "vars": {
     "GITHUB_OAUTH_ENABLED": "false",
     "GITHUB_OWNER_USER_ID": "325292704",
-    "GITHUB_OAUTH_REDIRECT_URI": "https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback"
+    "GITHUB_OAUTH_REDIRECT_URI": "https://mel-companion-auth.adrien-lopezcarreras.workers.dev/github/callback",
+    "GITHUB_OAUTH_CLIENT_ID": "REPLACE_WITH_GITHUB_OAUTH_CLIENT_ID"
   },
   "secrets": {
     "required": [
