@@ -6,7 +6,7 @@
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char =>
   '&#' + char.charCodeAt(0) + ';');
 
-export function consentPage(details, handle) {
+export function consentPage(details, handle, ownerSignInEnabled = false) {
   const scopes = details.scope.map(scope =>
     '<li>' + escapeHtml(scope) + '</li>').join('');
   const publisher = details.clientDomain
@@ -22,5 +22,7 @@ export function consentPage(details, handle) {
     '<p>Mouse and keyboard control requires a separate explicit authorization and local consent.</p>' +
     '<form method="post"><input type="hidden" name="handle" value="' + escapeHtml(handle) + '">' +
     '<button type="submit" name="decision" value="deny">Deny access</button>' +
-    '<button type="submit" name="decision" value="approve" disabled>Allow (owner sign-in not configured)</button></form></html>';
+    (ownerSignInEnabled
+      ? '<button type="submit" name="decision" value="approve">Continue to GitHub sign-in</button>'
+      : '<button type="submit" name="decision" value="approve" disabled>Allow (owner sign-in not configured)</button>') + '</form></html>';
 }
