@@ -42,10 +42,15 @@ export async function handleCompanionMcp(request, deps) {
   try { body = await request.json(); } catch {
     return response(error(null, -32700, "Parse error"), 400);
   }
-  if (!body || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string")
+  if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string")
     return response(error(body?.id ?? null, -32600, "Invalid Request"), 400);
-  // JSON-RPC notifications do not receive JSON-RPC responses.
-  if (!Object.hasOwn(body, "id")) return new Response(null, { status: 202 });
+  // Only the supported initialization notification is accepted without an id.
+  // Do not silently accept unaudited method calls as notifications.
+  if (!Object.hasOwn(body, "id")) {
+    if (body.method === "notifications/initialized")
+      return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });
+    return response(error(null, -32600, "Unsupported notification"), 400);
+  }
   const id = body.id;
   if (!(typeof id === "string" || (typeof id === "number" && Number.isFinite(id)) || id === null))
     return response(error(null, -32600, "Invalid request id"), 400);
