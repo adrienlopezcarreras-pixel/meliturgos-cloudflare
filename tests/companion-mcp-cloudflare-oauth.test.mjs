@@ -79,4 +79,9 @@ test('MEL Worker binds OAuth validation privately to the dedicated auth Worker',
   assert.ok(config.services.some(binding =>
     binding.binding === 'AUTH_SERVER' && binding.service === 'mel-companion-auth'));
   assert.equal(config.vars?.COMPANION_MCP_HTTP_ENABLED, undefined);
+  assert.equal(config.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, undefined);
+  assert.equal(config.vars?.MCP_RESOURCE_URL, resource);
+  assert.equal(config.vars?.MCP_OAUTH_ISSUER, 'https://auth.example/');
+  assert.equal(config.vars?.MCP_OAUTH_OWNER_SUB, 'github:325292704');
+  assert.equal(config.vars?.MCP_OAUTH_VALIDATION_MODE, 'service-binding');
 });
