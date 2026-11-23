@@ -20,7 +20,7 @@ const OBSERVE_TOOL = {
 };
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one bounded Windows click, navigation key or text-entry operation through the existing MEL Companion signed-proposal queue. The owner must approve it in the native Windows confirmation dialog. A queued request is not an executed action.",
+  description: "Request one Windows click, allowlisted navigation key, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -30,7 +30,34 @@ const ACT_TOOL = {
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       action: { type: "string", enum: ["windows.input.click", "windows.input.key", "windows.input.type"] },
       payload: { type: "object" }
-    }
+    },
+    oneOf: [
+      {
+        properties: {
+          action: { const: "windows.input.click" },
+          payload: { type: "object", required: ["x", "y"], properties: {
+            x: { type: "integer", minimum: 0, maximum: 16384 },
+            y: { type: "integer", minimum: 0, maximum: 16384 }
+          }, additionalProperties: false }
+        }
+      },
+      {
+        properties: {
+          action: { const: "windows.input.key" },
+          payload: { type: "object", required: ["key"], properties: {
+            key: { type: "string", enum: ["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN"] }
+          }, additionalProperties: false }
+        }
+      },
+      {
+        properties: {
+          action: { const: "windows.input.type" },
+          payload: { type: "object", required: ["text"], properties: {
+            text: { type: "string", minLength: 1, maxLength: 4000 }
+          }, additionalProperties: false }
+        }
+      }
+    ]
   }
 };
 const AWAIT_TOOL = {
