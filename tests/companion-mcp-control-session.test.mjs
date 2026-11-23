@@ -92,3 +92,22 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(engine, /\$Version = "1\.5\.6"/);
   assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.6"/);
 });
+
+test('UIA password fields never expose their value in MCP observations', () => {
+  assert.match(control, /element\?\.is_password === true/);
+  assert.match(control, /element\?\.id/);
+  const snapshotStart = control.indexOf('function safeSnapshot(');
+  const snapshotEnd = control.indexOf('\nfunction bytesToBase64', snapshotStart);
+  assert.ok(snapshotStart >= 0 && snapshotEnd > snapshotStart);
+  const safeSnapshot = new Function('safeText', control.slice(snapshotStart, snapshotEnd) + '; return safeSnapshot;')(
+    value => typeof value === 'string' ? value.trim().slice(0, 180) : ''
+  );
+  const output = safeSnapshot({ elements: [
+    { i: 1, type: 'Edit', name: '', id: 'txtPassword', value: 'secret-123' },
+    { i: 2, type: 'Edit', name: 'Login', id: 'username', value: 'adrien' },
+    { i: 3, type: 'Edit', name: '', id: 'field-3', is_password: true, value: 'secret-456' }
+  ] });
+  assert.equal(output.elements[0].value, null);
+  assert.equal(output.elements[1].value, 'adrien');
+  assert.equal(output.elements[2].value, null);
+});
