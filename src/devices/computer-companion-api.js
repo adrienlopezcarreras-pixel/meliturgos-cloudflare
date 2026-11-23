@@ -1103,7 +1103,7 @@ async function submitSignedProposalBody(env,b){
  if(action==="windows.input.type"&&(Object.keys(payload).some(k=>k!=="text")||typeof payload.text!=="string"||payload.text.length<1||payload.text.length>4000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(payload.text)))
   return json({ok:false,code:"INVALID_TYPED_TEXT"},400);
  const encoded=JSON.stringify(payload);
- if(new TextEncoder().encode(encoded).byteLength>12500)return json({ok:false,code:"PROPOSAL_TOO_LARGE"},413);
+ if(new TextEncoder().encode(encoded).byteLength>20000)return json({ok:false,code:"PROPOSAL_TOO_LARGE"},413);
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();
  const device=normalizeDevice(row);
  if(!device||device.halted||device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(device))
