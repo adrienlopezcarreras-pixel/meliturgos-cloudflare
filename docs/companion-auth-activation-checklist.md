@@ -41,3 +41,7 @@ The upstream GitHub authorization flow must use PKCE S256 as well as the Cloudfl
 ## GitHub owner-only sign-in
 
 The GitHub authorization URL sends `allow_signup=false` so this owner-verification flow does not invite creation of a new GitHub account. This is defense-in-depth only: the callback must still compare the returned immutable numeric user ID with `GITHUB_OWNER_USER_ID`; a login prompt is not proof of ownership.
+
+## Bounded GitHub upstream responses
+
+The GitHub code-exchange and `GET /user` handlers accept only `application/json` objects and parse at most 16 KiB. Missing/wrong content type, oversized declared or actual bodies, malformed JSON, arrays, network errors and non-2xx statuses fail closed. This limit is separate from OAuth token validity and does not replace the immutable owner-ID comparison.
