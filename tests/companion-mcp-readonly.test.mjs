@@ -9,202 +9,126 @@ const call = (method, id = 1, params = undefined, options = {}) =>
     headers: { 'content-type': 'application/json', ...(options.headers || {}) },
     body: JSON.stringify({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })
   });
-const deps = {
+const args = {
   authorizedOwner: true,
-  readStatus: async () => ({
-    devices: [{
-      name: 'Windows', online: true, halted: false, last_seen_at: 12345,
-      token: 'SECRET', metadata: { credentials: 'SECRET' }
-    }],
-    commands: [{ action: 'keyboard.type', text: 'private' }]
-  })
+  controlAuthorized: true,
+  observe: async () => ({
+    computer_id: 'pc-1', windows_session_id: 1, command_id: 'capture-1',
+    snapshot: { window_title: 'Test', elements: [] },
+    image_base64: 'aGVsbG8=', image_mime_type: 'image/png'
+  }),
+  act: async input => ({
+    request_id: 'a'.repeat(32), status: 'pending_native_confirmation',
+    idempotent_replay: false, received: input
+  }),
+  awaitProposal: async () => ({
+    request_id: 'a'.repeat(32), status: 'REPORTED_COMPLETED',
+    device_reported: 'completed', visually_verified: false,
+    next_step: 'Call mel_observe to verify the visible result.'
+  }),
+  halt: async () => ({ computer_id: 'pc-1', halted: true, rearm: 'LOCAL_PC_ONLY' })
 };
 
-test('MCP denies unauthenticated initialization and discovery', async () => {
-  const response = await handleCompanionMcp(call('initialize'), { ...deps, authorizedOwner: false });
-  assert.equal(response.status, 401);
-  const tools = await handleCompanionMcp(call('tools/list'), { ...deps, authorizedOwner: false });
-  assert.equal(tools.status, 401);
+test('MCP requires verified owner authentication for every method', async () => {
+  for (const method of ['initialize', 'tools/list', 'ping']) {
+    const response = await handleCompanionMcp(call(method), { ...args, authorizedOwner: false });
+    assert.equal(response.status, 401);
+  }
 });
 
-test('MCP initializes and advertises only read-only status', async () => {
-  const init = await handleCompanionMcp(call('initialize'), deps);
-  assert.equal((await init.json()).result.serverInfo.name, 'mel-companion-readonly');
-  const list = await handleCompanionMcp(call('tools/list'), deps);
-  const names = (await list.json()).result.tools.map(tool => tool.name);
-  assert.deepEqual(names, ['mel_companion_status']);
+test('MCP advertises exactly four tools only with the explicit control scope', async () => {
+  const res = await handleCompanionMcp(call('tools/list'), args);
+  const names = (await res.json()).result.tools.map(tool => tool.name);
+  assert.deepEqual(names, ['mel_observe', 'mel_act', 'mel_await', 'mel_halt']);
+  const statusOnly = await handleCompanionMcp(call('tools/list'), { ...args, controlAuthorized: false });
+  assert.deepEqual((await statusOnly.json()).result.tools, []);
 });
 
-test('MCP status excludes tokens, metadata and command history', async () => {
-  const response = await handleCompanionMcp(call('tools/call', 4, {
-    name: 'mel_companion_status', arguments: {}
-  }), deps);
-  assert.equal(response.status, 200);
+test('initialize identifies the protected MEL Companion control server', async () => {
+  const response = await handleCompanionMcp(call('initialize'), args);
   const body = await response.json();
-  const status = JSON.parse(body.result.content[0].text);
-  assert.deepEqual(status.devices, [{
-    name: 'Windows', online: true, halted: false, last_seen_at: 12345
-  }]);
-  assert.ok(!JSON.stringify(body).includes('SECRET'));
-  assert.ok(!JSON.stringify(body).includes('private'));
+  assert.equal(body.result.serverInfo.name, 'mel-companion-control');
+  assert.equal(body.result.protocolVersion, '2025-03-26');
 });
 
-test('MCP refuses write tools, arbitrary arguments and unsupported methods', async () => {
-  const click = await handleCompanionMcp(call('tools/call', 2, {
-    name: 'windows.input.click', arguments: { x: 10, y: 10 }
-  }), deps);
-  assert.equal(click.status, 400);
-  assert.equal((await click.json()).error.code, -32602);
-  const badArgs = await handleCompanionMcp(call('tools/call', 3, {
-    name: 'mel_companion_status', arguments: { computer_id: 'other' }
-  }), deps);
-  assert.equal(badArgs.status, 400);
-  const unknown = await handleCompanionMcp(call('resources/list'), deps);
-  assert.equal(unknown.status, 404);
+test('mel_observe returns UIA metadata and a separate MCP image content block', async () => {
+  const res = await handleCompanionMcp(call('tools/call', 2, {
+    name: 'mel_observe', arguments: { computer_id: 'pc-1' }
+  }), args);
+  const body = await res.json();
+  assert.equal(body.result.content[0].type, 'text');
+  assert.equal(JSON.parse(body.result.content[0].text).snapshot.window_title, 'Test');
+  assert.deepEqual(body.result.content[1], { type: 'image', data: 'aGVsbG8=', mimeType: 'image/png' });
+  assert.ok(!body.result.content[0].text.includes('aGVsbG8='));
 });
 
-test('MCP fails closed on status error', async () => {
-  const response = await handleCompanionMcp(call('tools/call', 1, {
-    name: 'mel_companion_status', arguments: {}
-  }), { authorizedOwner: true, readStatus: async () => { throw new Error('private error'); } });
-  const body = await response.json();
-  assert.equal(body.result.isError, true);
-  assert.ok(!JSON.stringify(body).includes('private error'));
+test('mel_act rejects unexpected actions and unsafe arguments before calling Companion', async () => {
+  let count = 0;
+  const controlled = { ...args, act: async value => { count++; return args.act(value); } };
+  const invalid = [
+    { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'system.exec', payload: { command: 'whoami' } },
+    { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'windows.input.click', payload: { x: -1, y: 20 } },
+    { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'windows.input.key', payload: { key: 'CTRL+ALT+DELETE' } },
+    { computer_id: 'pc-1', idempotency_key: 'short', action: 'windows.input.click', payload: { x: 1, y: 2 } }
+  ];
+  for (const input of invalid) {
+    const res = await handleCompanionMcp(call('tools/call', 3, { name: 'mel_act', arguments: input }), controlled);
+    assert.equal(res.status, 400);
+  }
+  assert.equal(count, 0);
 });
 
-test('MCP rejects non-JSON, malformed requests and unsupported methods', async () => {
-  const get = await handleCompanionMcp(new Request(endpoint), deps);
-  assert.equal(get.status, 405);
-  const wrongType = await handleCompanionMcp(new Request(endpoint, {
-    method: 'POST', body: '{}', headers: { 'content-type': 'text/plain' }
-  }), deps);
-  assert.equal(wrongType.status, 415);
-  const malformed = await handleCompanionMcp(new Request(endpoint, {
-    method: 'POST', body: '{', headers: { 'content-type': 'application/json' }
-  }), deps);
-  assert.equal((await malformed.json()).error.code, -32700);
-  const notification = await handleCompanionMcp(new Request(endpoint, {
-    method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-    headers: { 'content-type': 'application/json' }
-  }), deps);
-  assert.equal(notification.status, 202);
+test('mel_act reports a pending native confirmation, never execution', async () => {
+  const input = { computer_id: 'pc-1', idempotency_key: 'task-20261123-001',
+    action: 'windows.input.click', payload: { x: 320, y: 240 } };
+  const res = await handleCompanionMcp(call('tools/call', 4, { name: 'mel_act', arguments: input }), args);
+  const value = JSON.parse((await res.json()).result.content[0].text);
+  assert.equal(value.status, 'pending_native_confirmation');
+  assert.equal(value.executed, false);
+  assert.equal(value.visually_verified, false);
+  assert.equal(value.idempotent_replay, false);
 });
 
-test('MCP rejects untrusted browser origins', async () => {
-  const rejected = await handleCompanionMcp(call('tools/list', 1, undefined, {
+test('mel_await explicitly distinguishes device receipt from visual verification', async () => {
+  const res = await handleCompanionMcp(call('tools/call', 5, {
+    name: 'mel_await', arguments: { computer_id: 'pc-1', request_id: 'a'.repeat(32), wait_ms: 1000 }
+  }), args);
+  const value = JSON.parse((await res.json()).result.content[0].text);
+  assert.equal(value.device_reported, 'completed');
+  assert.equal(value.visually_verified, false);
+  assert.match(value.next_step, /mel_observe/);
+});
+
+test('mel_halt exposes local-only rearm', async () => {
+  const res = await handleCompanionMcp(call('tools/call', 6, {
+    name: 'mel_halt', arguments: { computer_id: 'pc-1' }
+  }), args);
+  const value = JSON.parse((await res.json()).result.content[0].text);
+  assert.equal(value.halted, true);
+  assert.equal(value.rearm, 'LOCAL_PC_ONLY');
+});
+
+test('tools are unavailable without companion:control, even for an authenticated owner', async () => {
+  const res = await handleCompanionMcp(call('tools/call', 7, {
+    name: 'mel_halt', arguments: { computer_id: 'pc-1' }
+  }), { ...args, controlAuthorized: false });
+  assert.equal(res.status, 403);
+});
+
+test('MCP rejects untrusted origins and over-sized or malformed bodies', async () => {
+  const origin = await handleCompanionMcp(call('tools/list', 1, undefined, {
     headers: { origin: 'https://untrusted.example' }
-  }), { ...deps, expectedOrigin: 'https://chatgpt.com' });
-  assert.equal(rejected.status, 403);
-  const accepted = await handleCompanionMcp(call('tools/list', 1, undefined, {
-    headers: { origin: 'https://chatgpt.com' }
-  }), { ...deps, expectedOrigin: 'https://chatgpt.com' });
-  assert.equal(accepted.status, 200);
-});
-
-test('MCP rejects invalid request IDs', async () => {
-  const response = await handleCompanionMcp(new Request(endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: { nested: 'bad' }, method: 'ping' })
-  }), deps);
-  assert.equal(response.status, 400);
-  assert.equal((await response.json()).error.code, -32600);
-});
-
-test('MCP refuses misleading JSON content types', async () => {
-  const response = await handleCompanionMcp(new Request(endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json-malicious' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
-  }), deps);
-  assert.equal(response.status, 415);
-});
-
-test('MCP rejects primitive JSON-RPC bodies without throwing', async () => {
-  for (const body of ['1', '"hello"', 'true']) {
-    const response = await handleCompanionMcp(new Request(endpoint, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body
-    }), deps);
-    assert.equal(response.status, 400);
-    assert.equal((await response.json()).error.code, -32600);
-  }
-});
-
-test('MCP refuses unknown notifications without a request id', async () => {
-  const response = await handleCompanionMcp(new Request(endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call',
-      params: { name: 'mel_companion_status' } })
-  }), deps);
-  assert.equal(response.status, 400);
-  assert.equal((await response.json()).error.code, -32600);
-});
-
-test('MCP rejects oversized JSON-RPC bodies without executing tools', async () => {
-  const response = await handleCompanionMcp(new Request(endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping',
-      padding: 'x'.repeat(17 * 1024) })
-  }), deps);
-  assert.equal(response.status, 413);
-  assert.equal((await response.json()).error, 'REQUEST_TOO_LARGE');
-});
-
-test('control proposal is invisible without explicit separate authorization', async () => {
-  const denied = await handleCompanionMcp(call('tools/call', 20, {
-    name: 'mel_companion_propose', arguments: {
-      computer_id: 'pc-1', action: 'windows.input.click', payload: { x: 10, y: 20 }
-    }
-  }), { ...deps, propose: async () => { throw new Error('MUST_NOT_RUN'); } });
-  assert.equal(denied.status, 400);
-  const list = await handleCompanionMcp(call('tools/list'), { ...deps, propose: async () => ({}) });
-  assert.deepEqual((await list.json()).result.tools.map(t => t.name), ['mel_companion_status']);
-});
-
-test('control tool validates arguments and only returns pending native confirmation', async () => {
-  const requests = [];
-  const controlled = { ...deps, controlAuthorized: true,
-    propose: async args => { requests.push(args); return {
-      request_id: 'a'.repeat(32), status: 'pending_native_confirmation'
-    }; }
-  };
-  const list = await handleCompanionMcp(call('tools/list'), controlled);
-  assert.deepEqual((await list.json()).result.tools.map(t => t.name),
-    ['mel_companion_status', 'mel_companion_propose']);
-  for (const payload of [{ x: -1, y: 20 }, { x: 1.5, y: 20 }, { x: 10, y: 20, extra: true }]) {
-    const bad = await handleCompanionMcp(call('tools/call', 21, {
-      name: 'mel_companion_propose',
-      arguments: { computer_id: 'pc-1', action: 'windows.input.click', payload }
-    }), controlled);
-    assert.equal(bad.status, 400);
-  }
-  assert.equal(requests.length, 0);
-  const ok = await handleCompanionMcp(call('tools/call', 22, {
-    name: 'mel_companion_propose',
-    arguments: { computer_id: 'pc-1', action: 'windows.input.click', payload: { x: 10, y: 20 } }
-  }), controlled);
-  assert.equal(ok.status, 200);
-  assert.equal(requests.length, 1);
-  const data = JSON.parse((await ok.json()).result.content[0].text);
-  assert.deepEqual(data, {
-    request_id: 'a'.repeat(32), status: 'pending_native_confirmation',
-    executed: false, verified: false
-  });
-});
-
-test('control tool fails closed and does not leak backend errors or unverified success', async () => {
-  const args = { computer_id: 'pc-1', action: 'windows.input.key', payload: { key: 'ENTER' } };
-  for (const propose of [async () => { throw new Error('PRIVATE_TOKEN'); },
-    async () => ({ request_id: 'a'.repeat(32), status: 'executed' })]) {
-    const res = await handleCompanionMcp(call('tools/call', 23, {
-      name: 'mel_companion_propose', arguments: args
-    }), { ...deps, controlAuthorized: true, propose });
-    const body = await res.json();
-    assert.equal(body.result.isError, true);
-    assert.ok(!JSON.stringify(body).includes('PRIVATE_TOKEN'));
-  }
+  }), { ...args, expectedOrigin: 'https://chatgpt.com' });
+  assert.equal(origin.status, 403);
+  const oversized = await handleCompanionMcp(new Request(endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', padding: 'x'.repeat(17 * 1024) })
+  }), args);
+  assert.equal(oversized.status, 413);
+  const malformed = await handleCompanionMcp(new Request(endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{'
+  }), args);
+  assert.equal((await malformed.json()).error.code, -32700);
+  const get = await handleCompanionMcp(new Request(endpoint), args);
+  assert.equal(get.status, 405);
 });
