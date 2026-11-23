@@ -442,7 +442,7 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
       'content-type':'application/json'
     };
     await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?')
-      .bind(Date.now(),JSON.stringify({remote_access_enabled:true}),'pc-signed-route-test').run();
+      .bind(Date.now(),JSON.stringify({remote_access_enabled:true,windows_session_id:1,windows_interactive:true,screen:{x:0,y:0,width:1920,height:1080}}),'pc-signed-route-test').run();
 
     let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/capabilities',{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
