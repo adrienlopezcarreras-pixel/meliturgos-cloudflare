@@ -103,7 +103,8 @@
     "MCP_OAUTH_ISSUER": "https://mel-companion-auth.adrien-lopezcarreras.workers.dev",
     "MCP_OAUTH_OWNER_SUB": "github%3A325292704",
     "MCP_OAUTH_VALIDATION_MODE": "service-binding",
-    "COMPANION_MCP_HTTP_ENABLED": "false"
+    "COMPANION_MCP_HTTP_ENABLED": "true",
+    "COMPANION_MCP_DESKTOP_ENABLED": "false"
   },
   "env": {
     "preview": {
