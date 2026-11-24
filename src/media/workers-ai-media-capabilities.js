@@ -2,13 +2,13 @@ import { workersAiRuntimeZeroCostProvenance } from '../augmentio/workers-ai-zero
 import { createEnvMediaVaultCodec } from './media-vault-crypto.js';
 import { browserRunZeroCostProvenance } from './browser-run-zero-cost-proof.js';
 
-export const WORKERS_AI_IMAGE_MODEL = '@cf/bytedance/stable-diffusion-xl-lightning';
+export const WORKERS_AI_IMAGE_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
 export const WORKERS_AI_VISION_MODEL = '@cf/llava-hf/llava-1.5-7b-hf';
-export const WORKERS_AI_IMAGE_EDIT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
+export const WORKERS_AI_IMAGE_EDIT_MODEL = WORKERS_AI_IMAGE_MODEL;
 export const WORKERS_AI_TTS_MODEL = '@cf/deepgram/aura-1';
 export const WORKERS_AI_TRANSCRIPTION_MODEL = '@cf/openai/whisper-large-v3-turbo';
 
-const IMAGE_ADAPTER_ID = 'workers-ai.media.image.sdxl-lightning';
+const IMAGE_ADAPTER_ID = 'workers-ai.media.image.flux-2-klein-4b.generate';
 const IMAGE_ANALYZE_ADAPTER_ID = 'workers-ai.media.image.llava-1.5-7b-hf';
 const IMAGE_PROCESS_ADAPTER_ID = 'workers-ai.media.image.flux-2-klein-4b';
 const TTS_ADAPTER_ID = 'workers-ai.media.audio.aura-1';
@@ -364,14 +364,7 @@ async function imageProcess(env, input = {}) {
   const height = Number(input?.height ?? input?.params?.height);
   if (Number.isInteger(width) && width >= 256 && width <= 1920) form.append('width', String(width));
   if (Number.isInteger(height) && height >= 256 && height <= 1920) form.append('height', String(height));
-  const packed = new Response(form);
-  const contentType = packed.headers.get('content-type');
-  const result = await env.AI.run(WORKERS_AI_IMAGE_EDIT_MODEL, {
-    multipart: {
-      body: packed.body,
-      contentType,
-    },
-  }, { rejectIfBusy: true });
+  const result = await runFluxImage(env, form);
 
   const encoded = clean(result?.image ?? result?.result?.image, 40_000_000);
   if (!encoded) throw mediaError('WORKERS_AI_IMAGE_PROCESS_OUTPUT_INVALID', 502);
@@ -477,6 +470,16 @@ async function generatedImageBytes(result) {
   throw mediaError('WORKERS_AI_IMAGE_OUTPUT_INVALID', 502);
 }
 
+function runFluxImage(env, form) {
+  const packed = new Response(form);
+  return env.AI.run(WORKERS_AI_IMAGE_MODEL, {
+    multipart: {
+      body: packed.body,
+      contentType: packed.headers.get('content-type'),
+    },
+  }, { rejectIfBusy: true });
+}
+
 async function imageGenerate(env, input = {}) {
   const provenance = freshZeroCostProof(env, IMAGE_ADAPTER_ID, WORKERS_AI_IMAGE_MODEL);
   if (!provenance) throw mediaError('WORKERS_AI_ZERO_COST_PROOF_REQUIRED');
@@ -485,17 +488,12 @@ async function imageGenerate(env, input = {}) {
 
   const prompt = clean(input.prompt, 2048);
   if (!prompt) throw mediaError('MEDIA_PROMPT_REQUIRED', 400);
-  const requestedSteps = Number(input?.params?.steps ?? input.steps ?? 4);
-  const numSteps = Number.isFinite(requestedSteps)
-    ? Math.min(20, Math.max(1, Math.trunc(requestedSteps)))
-    : 4;
+  const form = new FormData();
+  form.set('prompt', prompt);
 
   let result;
   try {
-    result = await env.AI.run(WORKERS_AI_IMAGE_MODEL, {
-      prompt,
-      num_steps: numSteps,
-    }, { rejectIfBusy: true });
+    result = await runFluxImage(env, form);
   } catch (error) {
     const status = Number(error?.status ?? error?.statusCode);
     const code = String(error?.code ?? '');
@@ -534,7 +532,7 @@ async function imageGenerate(env, input = {}) {
     capability: 'media.image.generate',
     provider: 'workers-ai',
     model: WORKERS_AI_IMAGE_MODEL,
-    engine: 'workers-ai-sdxl-lightning',
+    engine: 'workers-ai-flux-2-klein-4b',
     zero_added_cost: true,
     artifact,
     provenance,
@@ -653,10 +651,9 @@ async function videoGenerate(env, input = {}) {
     const framePrompt = requestedFrames === 1
       ? prompt
       : `${prompt}. Cinematic storyboard frame ${i + 1} of ${requestedFrames}; preserve the same subject, setting, palette and visual identity.`;
-    const result = await env.AI.run(WORKERS_AI_IMAGE_MODEL, {
-      prompt: framePrompt,
-      num_steps: 4,
-    }, { rejectIfBusy: true });
+    const form = new FormData();
+    form.set('prompt', framePrompt);
+    const result = await runFluxImage(env, form);
     const generated = await generatedImageBytes(result);
     if (!generated.bytes.byteLength) throw mediaError('WORKERS_AI_VIDEO_FRAME_EMPTY', 502);
     frames.push({
@@ -691,7 +688,7 @@ async function videoGenerate(env, input = {}) {
   if (!videoBytes.byteLength || videoBytes.byteLength > MAX_VIDEO_OUTPUT_BYTES) throw mediaError('BROWSER_VIDEO_RENDER_OUTPUT_INVALID', 502);
   const artifact = await storePrivateArtifact(env, videoBytes, {
     capability: 'media.video.generate',
-    model: 'mel-sdxl-browser-video-v1',
+    model: 'mel-flux-browser-video-v1',
     mime: clean(rendered.mime, 120) || 'video/webm',
     extension: 'webm',
   });
