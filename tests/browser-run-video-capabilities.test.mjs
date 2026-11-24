@@ -80,7 +80,7 @@ function fixture(){
       async run(model,input){
         if(model===WORKERS_AI_TRANSCRIPTION_MODEL) return {text:'Bonjour vidéo.',word_count:2};
         if(model===WORKERS_AI_VISION_MODEL){
-          if(input?.image) return {response:'Storyboard géométrique bleu sur fond clair.'};
+          if(input?.image) return {answer:'Storyboard géométrique bleu sur fond clair.'};
           throw new Error('TEXT_ONLY_VISION_CALL_FORBIDDEN');
         }
         if(model===WORKERS_AI_IMAGE_MODEL) return {image:jpeg.toString('base64')};
