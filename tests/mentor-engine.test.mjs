@@ -1121,7 +1121,7 @@ test('mentor only advertises paths present in the six source excerpts', async ()
   const model = {
     ...provider('visible-scope', reply),
     invoke: async ({ input }) => {
-      prompts.push(String(input));
+      prompts.push(String(input?.input ?? input));
       return prompts.length === 1 ? { text: 'réponse invalide' } : { text: reply };
     },
   };
