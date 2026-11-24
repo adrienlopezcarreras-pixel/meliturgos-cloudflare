@@ -1386,21 +1386,23 @@ test('GEN2-42 exposes only allowlisted local Companion readiness diagnostics', a
     headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},
     body:JSON.stringify({phase:'gen2-42-runtime-tick'}),
   });
-  for (const [code,expected] of [
-    ['COMPANION_HEARTBEAT_STALE','COMPANION_HEARTBEAT_STALE'],
-    ['LOCAL_COMPUTE_DISABLED','LOCAL_COMPUTE_DISABLED'],
-    ['token=do-not-expose',null],
-    [null,null],
+  for (const [code,reason,expectedCode,expectedReason] of [
+    ['COMPANION_OFFLINE_OR_NOT_AUTHORIZED','COMPANION_HEARTBEAT_STALE','COMPANION_OFFLINE_OR_NOT_AUTHORIZED','COMPANION_HEARTBEAT_STALE'],
+    ['LOCAL_COMPUTE_DISABLED',null,'LOCAL_COMPUTE_DISABLED',null],
+    ['token=do-not-expose','token=also-do-not-expose',null,null],
+    [null,null,null,null],
   ]) {
     const response=await maybeHandleReleaseLaunchBootstrap(request(),{MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,DB:{}},{
       runAutonomyTick:async()=>({
-        ok:true,status:'AI_BUDGET_EXHAUSTED',local_pc:code,
+        ok:true,status:'AI_BUDGET_EXHAUSTED',local_pc:code,local_pc_reason:reason,
         control:{paused:false,max_autonomy:true},
         progress:{advanced:false,work_remaining:null,waiting_external:true,block_reason:'AI_DAILY_NEURON_BUDGET_EXHAUSTED'},
       }),
     });
     assert.equal(response.status,200);
-    assert.equal((await response.json()).local_pc,expected);
+    const body=await response.json();
+    assert.equal(body.local_pc,expectedCode);
+    assert.equal(body.local_pc_reason,expectedReason);
   }
 });
 
