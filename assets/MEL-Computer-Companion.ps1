@@ -38,6 +38,7 @@ $ParentPid = 0
 [void][int]::TryParse([string]$env:MEL_COMPANION_PARENT_PID,[ref]$ParentPid)
 $script:MelExitRequested = $false
 $script:MelTrayIcon = $null
+$script:SignedControlSession = $null
 
 function Open-MelUi {
   try { Start-Process $Server } catch {}
@@ -176,6 +177,8 @@ function New-MelTrayIcon {
 
   $open = $menu.Items.Add("Ouvrir MEL")
   $panel = $menu.Items.Add("Companion MEL")
+  $startControl = $menu.Items.Add("Autoriser le pilotage pendant 15 min")
+  $stopControl = $menu.Items.Add("Arrêter la session de pilotage")
   [void]$menu.Items.Add("-")
   $quit = $menu.Items.Add("Quitter")
 
@@ -187,6 +190,19 @@ function New-MelTrayIcon {
 
   $open.add_Click({ Open-MelUi })
   $panel.add_Click({ Show-MelTrayPanel })
+  $startControl.add_Click({
+    if($script:SignedControlSession -and $script:SignedControlSession.clock.Elapsed.TotalMinutes -lt 15){return}
+    try {
+      Assert-LocalRemoteAccess
+      $message="Pendant 15 minutes, le propriétaire MEL pourra ouvrir les applications autorisées, cliquer et utiliser le clavier dans ces applications sans confirmation par action. Vous pouvez arrêter la session dans ce menu."
+      $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser la session de pilotage ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+      if($choice -eq [System.Windows.Forms.DialogResult]::Yes){
+        Assert-LocalRemoteAccess
+        $script:SignedControlSession=@{clock=[System.Diagnostics.Stopwatch]::StartNew()}
+      }
+    }catch{}
+  })
+  $stopControl.add_Click({ $script:SignedControlSession=$null })
   $notify.add_Click({
     param($sender,$eventArgs)
     if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Show-MelTrayPanel }
@@ -401,6 +417,24 @@ function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
   }
 }
 
+function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch) {
+  if ($null -eq $session -or -not [object]::ReferenceEquals($session,$script:SignedControlSession) -or
+      $session.clock.Elapsed.TotalMinutes -ge 15) { return $false }
+  try {
+    $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+    if ($current.remote_access_enabled -ne $true) { return $false }
+    if ($action -eq "windows.app.open") {
+      return -not $launch.item -and $current.allowed_apps -contains $launch.name
+    }
+    [uint32]$targetPid=0
+    [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$targetPid)
+    $processName=(Get-Process -Id $targetPid -ErrorAction Stop).ProcessName
+    $app=if($processName -in @("CalculatorApp","calc")){"calculator"}else{$processName}
+    return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox") -and
+      $current.allowed_apps -contains $app
+  }catch{return $false}
+}
+
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false
   try {
@@ -451,9 +485,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $description="Saisie clavier de $($typedText.Length) caractères"
     }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
     $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
-    if($action -eq "windows.input.type"){
+    $session=$script:SignedControlSession
+    $useSession=Test-SignedControlSession $session $foreground $action $launch
+    if(-not $useSession -and $action -eq "windows.input.type"){
       if(-not (Confirm-SignedTypedText $typedText)){$status="owner_declined";return}
-    }else{
+    }elseif(-not $useSession){
       $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
       $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
       if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
@@ -465,7 +501,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($auth.ok -ne $true -or $auth.permitted -ne $true -or $auth.code -ne "AUTHORIZED"){throw "SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE"}
     $authorized=$true
     Assert-LocalRemoteAccess
+    [System.Windows.Forms.Application]::DoEvents()
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
+    if($useSession -and -not (Test-SignedControlSession $session $foreground $action $launch)){
+      throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
+    }
     if($action -eq "windows.app.open"){
       $current=Resolve-SignedApp $app
       if($current.id -cne $launch.id -or $current.name -cne $launch.name){throw "SIGNED_PROPOSAL_APP_CHANGED"}
