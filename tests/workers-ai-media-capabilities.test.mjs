@@ -338,3 +338,20 @@ test('video analysis uses LLaVA only for storyboard vision and never for text-on
   assert.match(result.summary, /aucune piste audio capturée/);
   assert.equal(f.calls(), 1);
 });
+
+test('SDXL failures identify inference, capacity, read and private storage stages without exposing raw errors', async () => {
+  const secret = 'private upstream detail';
+  for (const [run, storageFailure, expected] of [
+    [async () => { throw new Error(secret); }, false, 'WORKERS_AI_IMAGE_INFERENCE_FAILED'],
+    [async () => { throw Object.assign(new Error(secret), {code: 3040}); }, false, 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED'],
+    [async () => new ReadableStream({start(c){c.error(new Error(secret));}}), false, 'WORKERS_AI_IMAGE_READ_FAILED'],
+    [async () => new Uint8Array([1,2,3]), true, 'WORKERS_AI_IMAGE_PRIVATE_STORAGE_FAILED'],
+  ]) {
+    const f = fixture({proofJson: proof([WORKERS_AI_IMAGE_MODEL]), run});
+    if (storageFailure) f.env.MEDIA_BUCKET.put = async () => { throw new Error(secret); };
+    const generate = createWorkersAiZeroCostMediaCapabilities(f.env)['media.image.generate'];
+    await assert.rejects(() => generate({prompt:'test'}), e => e.code === expected && !e.message.includes(secret));
+    assert.equal(f.calls(), 1);
+    assert.equal(f.writes.length, 0);
+  }
+});
