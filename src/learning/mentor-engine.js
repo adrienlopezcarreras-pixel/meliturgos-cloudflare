@@ -559,12 +559,25 @@ function repairValidationDiagnostic(failure, detail) {
   return prefix && value.startsWith(prefix) ? bounded(value, 320) : '';
 }
 
+// Keep the advertised write scope identical to the files actually shown in
+// sourceBlock(). Roadmap contracts can contain more paths than the six excerpts
+// in a model prompt; advertising hidden paths only causes avoidable
+// MENTOR_UNINSPECTED_PATH rejections. Validation below remains unchanged.
+function promptVisiblePaths(files, allowedPaths = null) {
+  const visible = new Set((Array.isArray(files) ? files : []).slice(0, 6)
+    .map(file => String(file?.path || '')).filter(Boolean));
+  const requested = Array.isArray(allowedPaths) && allowedPaths.length
+    ? allowedPaths.map(path => String(path || '')).filter(Boolean)
+    : [...visible];
+  return [...new Set(requested.filter(path => visible.has(path)))];
+}
+
 function buildRepairPrompt({ goal, files, raw, failure, failureDetail = '', mode, reference = '', allowedPaths = null }) {
   const uninspectedPath = /MENTOR_UNINSPECTED_PATH/.test(String(failure || ''));
   const uninspectedEdit = /MENTOR_UNINSPECTED_EDIT/.test(String(failure || ''));
   const uninspected = uninspectedPath || uninspectedEdit;
   const validationDiagnostic = repairValidationDiagnostic(failure, failureDetail);
-  const allowed = (Array.isArray(allowedPaths) && allowedPaths.length ? allowedPaths : (Array.isArray(files) ? files : []).slice(0, 6).map(file => file.path)).filter(Boolean).join(', ');
+  const allowed = promptVisiblePaths(files, allowedPaths).join(', ');
   return [
     'Tu répares une réponse de code rejetée.',
     'FORMAT UNIQUE (texte brut, sans JSON) : une ligne « SUMMARY modification concrète », une ligne « TESTS test:smoke », puis pour chaque modification : une ligne « EDIT CHEMIN_EXACT », une ligne « <<<<<<< SEARCH », l’extrait EXACT et UNIQUE à remplacer, une ligne « ======= », le nouveau contenu, une ligne « >>>>>>> REPLACE ». Le JSON {"summary","edits":[{"path","find","replace"}],"tests"} reste accepté.',
@@ -589,7 +602,7 @@ function buildRepairPrompt({ goal, files, raw, failure, failureDetail = '', mode
 }
 
 function buildPrompt({ role, goal, files, lessons, experiences, previousAttempts, mode, reference = '', allowedPaths = null }) {
-  const allowed = (Array.isArray(allowedPaths) && allowedPaths.length ? allowedPaths : (Array.isArray(files) ? files : []).slice(0, 6).map(file => file.path)).filter(Boolean).join(', ');
+  const allowed = promptVisiblePaths(files, allowedPaths).join(', ');
   return [
     'Tu es le mentor code de MELITURGOS. Réponds uniquement dans le format ci-dessous, sans explication.',
     'RÔLE: ' + role + '. MODE: ' + (mode === 'repair' ? 'RÉPARATION APRÈS TEST' : 'IMPLÉMENTATION') + '.',
