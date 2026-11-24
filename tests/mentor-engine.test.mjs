@@ -1133,10 +1133,9 @@ test('mentor only advertises paths present in the six source excerpts', async ()
     allowedPaths: inspectedFiles.map(file => file.path),
   });
   assert.equal(result.proposal.changes[0].path, 'src/file1.js');
-  assert.ok(prompts.length >= 2, 'the structured repair prompt was exercised');
-  const expected = 'Fichiers autorisés: src/file1.js, src/file2.js, src/file3.js, src/file4.js, src/file5.js, src/file6.js.';
-  assert.ok(prompts.every(prompt => prompt.includes(expected)),
-    'advertised paths: ' + prompts.map(prompt => prompt.match(/Fichiers autorisés:[^\\n]*/)?.[0] || prompt.slice(0, 240)).join(' | '));
+  assert.equal(prompts.length, 2, 'initial and structured-repair prompts were exercised');
+  assert.ok(prompts[0].includes('Fichiers autorisés: src/file1.js, src/file2.js, src/file3.js, src/file4.js, src/file5.js, src/file6.js.'));
+  assert.ok(prompts[1].includes('Choisis uniquement un des fichiers effectivement inspectés ci-dessous: src/file1.js, src/file2.js, src/file3.js, src/file4.js, src/file5.js, src/file6.js'));
   assert.ok(prompts.every(prompt => !/src\/file7\.js/.test(prompt)));
 });
 
