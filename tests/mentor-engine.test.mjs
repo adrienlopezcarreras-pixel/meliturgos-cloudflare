@@ -1102,6 +1102,43 @@ test('a roadmap contract limits editable files and refuses an outside edit per p
   assert.ok(prompts.some(text => /Fichiers autorisés: src\/math\.js\./.test(text)));
 });
 
+test('mentor only advertises paths present in the six source excerpts', async () => {
+  const inspectedFiles = Array.from({ length: 7 }, (_, index) => ({
+    path: 'src/file' + (index + 1) + '.js',
+    content: 'export const value' + (index + 1) + ' = false;\n',
+  }));
+  const reply = [
+    'SUMMARY Change la valeur visible',
+    'EDIT src/file1.js',
+    '<<<<<<< SEARCH',
+    'export const value1 = false;',
+    '=======',
+    'export const value1 = true;',
+    '>>>>>>> REPLACE',
+    'TESTS test:smoke',
+  ].join('\n');
+  const prompts = [];
+  const model = {
+    ...provider('visible-scope', reply),
+    invoke: async ({ input }) => {
+      prompts.push(String(input?.input ?? input));
+      return prompts.length === 1 ? { text: 'réponse invalide' } : { text: reply };
+    },
+  };
+  const engine = new MentorEngine({ providerFactory: async () => [model] });
+  const result = await engine.propose({
+    env: {},
+    goal: 'Change la valeur visible',
+    inspectedFiles,
+    allowedPaths: inspectedFiles.map(file => file.path),
+  });
+  assert.equal(result.proposal.changes[0].path, 'src/file1.js');
+  assert.equal(prompts.length, 2, 'initial and structured-repair prompts were exercised');
+  assert.ok(prompts[0].includes('Fichiers autorisés: src/file1.js, src/file2.js, src/file3.js, src/file4.js, src/file5.js, src/file6.js.'));
+  assert.ok(prompts[1].includes('Choisis uniquement un des fichiers effectivement inspectés ci-dessous: src/file1.js, src/file2.js, src/file3.js, src/file4.js, src/file5.js, src/file6.js'));
+  assert.ok(prompts.every(prompt => !/src\/file7\.js/.test(prompt)));
+});
+
 // 31/10: FOUNDER-07's goal words centered restore-service.js away from the
 // function its test imports; the coders could not see the code to change.
 test('a long file excerpt is centered on the functions the inspected tests import', async () => {
