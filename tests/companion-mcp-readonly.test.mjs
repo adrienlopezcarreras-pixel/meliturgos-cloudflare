@@ -113,7 +113,7 @@ test('mel_act queues approved app identifiers for native confirmation', async ()
       name: 'mel_act', arguments: { ...input, payload }
     }), args);
   }
-  for (const app of ['notepad', 'calculator']) {
+  for (const app of ['notepad', 'calculator', 'explorer', 'msedge', 'chrome', 'firefox']) {
     const response = await request({ app });
     assert.equal(response.status, 200);
     const value = JSON.parse((await response.json()).result.content[0].text);
@@ -122,6 +122,19 @@ test('mel_act queues approved app identifiers for native confirmation', async ()
   }
   assert.equal((await request({ app: 'cmd.exe' })).status, 400);
   assert.equal((await request({ app: 'notepad', arguments: ['file.txt'] })).status, 400);
+});
+
+test('mel_act queues explicit editing shortcuts for native confirmation', async () => {
+  for (const key of ['SHIFT+TAB', 'F10', 'CTRL+A', 'CTRL+C', 'CTRL+V', 'CTRL+F', 'CTRL+S']) {
+    const response = await handleCompanionMcp(call('tools/call', 34, {
+      name: 'mel_act', arguments: {
+        computer_id: 'pc-1', idempotency_key: 'shortcut-001',
+        action: 'windows.input.key', payload: { key }
+      }
+    }), args);
+    assert.equal(response.status, 200);
+    assert.equal(JSON.parse((await response.json()).result.content[0].text).status, 'pending_native_confirmation');
+  }
 });
 
 test('mel_act reports a pending native confirmation, never execution', async () => {

@@ -12,7 +12,7 @@ The protected MCP endpoint is mounted on the existing MEL Worker. Its tools enqu
 ## Tools added
 
 - `mel_observe`: submits `ui.snapshot` and `screen.capture` through the existing Companion command engine. Returns a redacted UI Automation snapshot and the PNG as a native MCP image content item.
-- `mel_act`: submits one bounded `windows.input.click`, allowlisted navigation key, or Unicode text-entry action (up to 4,000 characters) as a signed proposal. For text entry, the Companion displays the complete text in a read-only native confirmation window, verifies that an editable control in the foreground app has focus, inserts via a temporary clipboard paste, then restores the previous clipboard contents. A response means only `pending_native_confirmation`, never executed.
+- `mel_act`: submits one locally allowed app launch, bounded `windows.input.click`, allowlisted keyboard shortcut, or Unicode text-entry action (up to 4,000 characters) as a signed proposal. For text entry, the Companion displays the complete text in a read-only native confirmation window, verifies that an editable control in the foreground app has focus, inserts via a temporary clipboard paste, then restores the previous clipboard contents. A response means only `pending_native_confirmation`, never executed.
 - `mel_await`: polls the signed proposal receipt state. It explicitly reports `visually_verified=false`; a fresh `mel_observe` is required to confirm the visible effect.
 - `mel_halt`: sets the existing server-side STOP, revokes pending signed proposals, and cancels pending/running command-queue entries. Rearm is local-PC-only.
 
@@ -32,7 +32,7 @@ For `mel_observe`, the Worker verifies that the screenshot belongs to the exact 
 
 ## Deliberate scope limit in this first implementation
 
-The first remote action surface is intentionally restricted to a single click, a small allowlist of navigation keys, or one bounded Unicode text-entry operation, each with local Windows confirmation. It does not expose arbitrary shell, free-form PowerShell, unrestricted process launch, arbitrary file mutation, or unconfirmed account actions.
+Each action requires local Windows confirmation. App launch supports the Companion’s existing mappings for Notepad, Calculator, Explorer, Edge, Chrome and Firefox and checks the local app allowlist. For apps that support these conventions, use F10 for menus, Tab or Shift+Tab for form navigation, and Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+F or Ctrl+S for selection, copy, paste, search or save. Use the foreground snapshot to inspect the visible result. It does not expose arbitrary shell, free-form PowerShell, unrestricted process launch, arbitrary file mutation, or unconfirmed account actions.
 
 This is the first safe end-to-end bridge layer, not the finished general-purpose desktop operator. Expanding to application launches, browser form workflows, file operations and media tooling requires explicit action contracts, risk classification, local approval semantics, and new attended Windows acceptance tests. VIA/Blender/Godot/Firefox remain independent applications; control should use native APIs/CLIs where reliable and GUI observation/actions where necessary.
 

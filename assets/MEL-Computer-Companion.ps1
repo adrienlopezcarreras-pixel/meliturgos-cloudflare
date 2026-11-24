@@ -411,17 +411,38 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $action=[string]$Proposal.action; $payload=$Proposal.payload
     if($action -eq "windows.app.open"){
       $app=[string]$payload.app
-      if($app -cnotin @("notepad","calculator")){throw "SIGNED_PROPOSAL_APP_NOT_ALLOWED"}
       $null=Resolve-App $app
-      $appName=if($app -eq "notepad"){"Bloc-notes"}else{"Calculatrice"}
-      $description="Ouvrir l’application $appName"
+      $description="Ouvrir l’application $app"
     }elseif($action -eq "windows.input.click"){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
       $description="Clic à la position écran X=$($payload.x), Y=$($payload.y)"
     }elseif($action -eq "windows.input.key"){
-      $key=[string]$payload.key; $allowed=@("ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN")
-      if($allowed -notcontains $key.ToUpperInvariant()){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
+      $key=([string]$payload.key).ToUpperInvariant()
+      $send=switch($key){
+        "ENTER" { "{ENTER}" }
+        "TAB" { "{TAB}" }
+        "ESC" { "{ESC}" }
+        "SPACE" { " " }
+        "BACKSPACE" { "{BACKSPACE}" }
+        "DELETE" { "{DELETE}" }
+        "LEFT" { "{LEFT}" }
+        "RIGHT" { "{RIGHT}" }
+        "UP" { "{UP}" }
+        "DOWN" { "{DOWN}" }
+        "HOME" { "{HOME}" }
+        "END" { "{END}" }
+        "PAGEUP" { "{PGUP}" }
+        "PAGEDOWN" { "{PGDN}" }
+        "SHIFT+TAB" { "+{TAB}" }
+        "F10" { "{F10}" }
+        "CTRL+A" { "^a" }
+        "CTRL+C" { "^c" }
+        "CTRL+V" { "^v" }
+        "CTRL+F" { "^f" }
+        "CTRL+S" { "^s" }
+      }
+      if($null -eq $send){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
       $description="Touche clavier : $($key.ToUpperInvariant())"
     }elseif($action -eq "windows.input.type"){
       $typedText=[string]$payload.text
@@ -456,7 +477,6 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
       [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 35;[MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
     }elseif($action -eq "windows.input.key"){
-      $send=switch($key.ToUpperInvariant()){"ENTER"{"{ENTER}"}"TAB"{"{TAB}"}"ESC"{"{ESC}"}"SPACE"{" "}"BACKSPACE"{"{BACKSPACE}"}"DELETE"{"{DELETE}"}"LEFT"{"{LEFT}"}"RIGHT"{"{RIGHT}"}"UP"{"{UP}"}"DOWN"{"{DOWN}"}"HOME"{"{HOME}"}"END"{"{END}"}"PAGEUP"{"{PGUP}"}"PAGEDOWN"{"{PGDN}"}}
       [System.Windows.Forms.SendKeys]::SendWait($send)
     }else{
       Assert-FocusedEditable $foreground

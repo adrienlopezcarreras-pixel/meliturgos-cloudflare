@@ -18,9 +18,11 @@ const OBSERVE_TOOL = {
     additionalProperties: false
   }
 };
+const WINDOWS_APPS = ["notepad", "calculator", "explorer", "msedge", "chrome", "firefox"];
+const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S"]);
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one Windows app launch (Notepad or Calculator), click, allowlisted navigation key, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
+  description: "Request one Windows app launch, click, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -36,7 +38,7 @@ const ACT_TOOL = {
         properties: {
           action: { const: "windows.app.open" },
           payload: { type: "object", required: ["app"], properties: {
-            app: { type: "string", enum: ["notepad", "calculator"] }
+            app: { type: "string", enum: WINDOWS_APPS }
           }, additionalProperties: false }
         }
       },
@@ -53,7 +55,7 @@ const ACT_TOOL = {
         properties: {
           action: { const: "windows.input.key" },
           payload: { type: "object", required: ["key"], properties: {
-            key: { type: "string", enum: ["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN"] }
+            key: { type: "string", enum: [...KEYS] }
           }, additionalProperties: false }
         }
       },
@@ -93,7 +95,7 @@ const HALT_TOOL = {
   }
 };
 const TOOLS = [OBSERVE_TOOL, ACT_TOOL, AWAIT_TOOL, HALT_TOOL];
-const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN"]);
+
 const response = (data, status = 200) => Response.json(data, {
   status,
   headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "MCP-Protocol-Version": VERSION }
@@ -128,7 +130,7 @@ function validAct(args) {
       !/^[A-Za-z0-9._:-]{8,128}$/.test(args.idempotency_key) ||
       !args.payload || typeof args.payload !== "object" || Array.isArray(args.payload)) return false;
   if (args.action === "windows.app.open") {
-    return exactKeys(args.payload, ["app"]) && ["notepad", "calculator"].includes(args.payload.app);
+    return exactKeys(args.payload, ["app"]) && WINDOWS_APPS.includes(args.payload.app);
   }
   if (args.action === "windows.input.click") {
     return exactKeys(args.payload, ["x", "y"]) &&
