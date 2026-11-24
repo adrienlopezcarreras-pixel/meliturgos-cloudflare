@@ -98,3 +98,9 @@ test('GEN2-42 defers a no-progress tick with a claimed mission instead of recurs
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('GEN2-42 sanitized tick proof carries only known local Companion readiness codes', async () => {
+  const source = await readFile(new URL('../../.github/workflows/gen2-42-runtime-tick.yml', import.meta.url), 'utf8');
+  assert.match(source, /local_pc:\['COMPANION_NO_ACTIVE_WINDOWS_DEVICE','COMPANION_REMOTE_ACCESS_DISABLED','COMPANION_HEARTBEAT_STALE','COMPANION_DEVICE_LOOKUP_FAILED','LOCAL_COMPUTE_DISABLED','LOCAL_DB_UNAVAILABLE','LOCAL_CHECK_FAILED','LOCAL_UNAVAILABLE'\]\.includes\(body\?\.local_pc\)\?body\.local_pc:null/);
+});
