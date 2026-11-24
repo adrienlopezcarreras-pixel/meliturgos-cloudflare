@@ -103,25 +103,36 @@ test('canonical Worker MCP mount stays explicit opt-in and delegates to OAuth di
 });
 
 
-test('read-only preview may expose status but never desktop tools even with owner control scope', async () => {
+test('OAuth preview initializes MCP but never advertises or accepts desktop tools', async () => {
   const preview = { ...env, COMPANION_MCP_DESKTOP_ENABLED: 'false' };
-  const response = await handleAuthenticatedCompanionMcp(
-    request('tools/list'), preview,
-    owner(['companion:status', 'companion:control']), callbacks
+  const identity = owner(['companion:status', 'companion:control']);
+
+  const initialized = await handleAuthenticatedCompanionMcp(
+    request('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'preview-test', version: '1.0.0' }
+    }),
+    preview, identity, callbacks
   );
-  assert.equal(response.status, 200);
-  const names = (await response.json()).result.tools.map(tool => tool.name);
-  assert.ok(names.includes('mel_status'));
-  for (const name of ['mel_observe','mel_act','mel_await','mel_halt']) assert.ok(!names.includes(name));
+  assert.equal(initialized.status, 200);
+  assert.equal((await initialized.json()).result.serverInfo.name, 'mel-companion-control');
+
+  const listed = await handleAuthenticatedCompanionMcp(
+    request('tools/list'), preview, identity, callbacks
+  );
+  assert.equal(listed.status, 200);
+  assert.deepEqual((await listed.json()).result.tools, []);
 
   let called = false;
   const action = await handleAuthenticatedCompanionMcp(
     request('tools/call', { name: 'mel_act', arguments: {
-      computer_id: 'pc-1', action: 'windows.input.click', payload: { x: 320, y: 240 }
+      computer_id: 'pc-1', idempotency_key: 'preview-test-001',
+      action: 'windows.input.click', payload: { x: 320, y: 240 }
     } }),
-    preview, owner(['companion:status', 'companion:control']),
-    { ...callbacks, act: async () => { called = true; } }
+    preview, identity, { ...callbacks, act: async () => { called = true; } }
   );
-  assert.equal(action.status, 400);
+  assert.equal(action.status, 403);
+  assert.equal((await action.json()).error.message, 'COMPANION_CONTROL_SCOPE_REQUIRED');
   assert.equal(called, false);
 });
