@@ -1,69 +1,186 @@
 /**
- * Minimal MCP Streamable HTTP JSON-RPC core for the MEL Companion bridge.
+ * Protected Streamable HTTP MCP surface for the existing MEL Windows Companion.
  *
- * NOT a public endpoint: mount only behind a verified OAuth resource-server
- * middleware. The middleware must bind an authenticated owner identity and
- * authorize every request. Never forward caller-supplied credentials to MEL.
+ * The Worker is the only command producer. The Windows Companion remains a
+ * separate interactive application and consumes the existing computer command
+ * queue and signed proposal queue. Never launch a local or second agent here.
  *
- * This module intentionally has no mouse/keyboard tools. Phase 1 is read-only.
+ * Mount only behind the verified OAuth resource-server middleware.
  */
+import { validCompanionAppName } from "./companion-app-name.js";
+
 const VERSION = "2025-03-26";
-const TOOL = {
+const ID = { type: "string", minLength: 1, maxLength: 128 };
+const STATUS_TOOL = {
   name: "mel_companion_status",
-  description: "Read the authenticated owner's MEL Companion connection status. Does not control the PC.",
+  description: "Read the authenticated owner's MEL Companion connection status.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false }
 };
-const CONTROL_TOOL = {
-  name: "mel_companion_propose",
-  description: "Propose one bounded mouse click or navigation key; requires separate control authorization and native Windows confirmation. Never proves execution.",
+const OBSERVE_TOOL = {
+  name: "mel_observe",
+  description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and a screenshot image. Observation only; does not interact.",
   inputSchema: {
-    type: "object", required: ["computer_id", "action", "payload"], additionalProperties: false,
+    type: "object",
+    properties: { computer_id: ID },
+    additionalProperties: false
+  }
+};
+
+const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S","CTRL+E"]);
+const ACT_TOOL = {
+  name: "mel_act",
+  description: "Request one Windows app launch, click, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
+  inputSchema: {
+    type: "object",
+    required: ["computer_id", "idempotency_key", "action", "payload"],
+    additionalProperties: false,
     properties: {
-      computer_id: { type: "string", minLength: 1, maxLength: 128 },
-      action: { type: "string", enum: ["windows.input.click", "windows.input.key"] },
+      computer_id: ID,
+      idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
+      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.key", "windows.input.type"] },
       payload: { type: "object" }
+    },
+    oneOf: [
+      {
+        properties: {
+          action: { const: "windows.app.open" },
+          payload: { type: "object", required: ["app"], properties: {
+            app: { type: "string", minLength: 1, maxLength: 200, description: "Exact display name from Windows Start, or an existing Companion app alias." }
+          }, additionalProperties: false }
+        }
+      },
+      {
+        properties: {
+          action: { const: "windows.input.click" },
+          payload: { type: "object", required: ["x", "y"], properties: {
+            x: { type: "integer", minimum: 0, maximum: 16384 },
+            y: { type: "integer", minimum: 0, maximum: 16384 }
+          }, additionalProperties: false }
+        }
+      },
+      {
+        properties: {
+          action: { const: "windows.input.key" },
+          payload: { type: "object", required: ["key"], properties: {
+            key: { type: "string", enum: [...KEYS] }
+          }, additionalProperties: false }
+        }
+      },
+      {
+        properties: {
+          action: { const: "windows.input.type" },
+          payload: { type: "object", required: ["text"], properties: {
+            text: { type: "string", minLength: 1, maxLength: 4000 }
+          }, additionalProperties: false }
+        }
+      }
+    ]
+  }
+};
+const AWAIT_TOOL = {
+  name: "mel_await",
+  description: "Wait for the existing Companion to report the outcome of a signed request. The receipt is a device assertion, not independent visual proof. Call mel_observe to verify the visible effect.",
+  inputSchema: {
+    type: "object",
+    required: ["computer_id", "request_id"],
+    additionalProperties: false,
+    properties: {
+      computer_id: ID,
+      request_id: { type: "string", pattern: "^[0-9a-f]{32}$" },
+      wait_ms: { type: "integer", minimum: 0, maximum: 20000 }
     }
   }
 };
-const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN"]);
-function validProposal(a) {
-  if (!a || typeof a !== "object" || Array.isArray(a) ||
-      Object.keys(a).sort().join(",") !== "action,computer_id,payload" ||
-      typeof a.computer_id !== "string" || !/^[!-~]{1,128}$/.test(a.computer_id) ||
-      !a.payload || typeof a.payload !== "object" || Array.isArray(a.payload)) return false;
-  if (a.action === "windows.input.click")
-    return Object.keys(a.payload).sort().join(",") === "x,y" &&
-      ["x","y"].every(k => Number.isInteger(a.payload[k]) && a.payload[k] >= 0 && a.payload[k] <= 16384);
-  if (a.action === "windows.input.key")
-    return Object.keys(a.payload).join(",") === "key" && KEYS.has(a.payload.key);
-  return false;
-}
+const HALT_TOOL = {
+  name: "mel_halt",
+  description: "Set the server-side emergency STOP for this Companion. Revokes pending signed proposals and cancels queued/running commands. Rearming is local-PC-only.",
+  inputSchema: {
+    type: "object",
+    required: ["computer_id"],
+    additionalProperties: false,
+    properties: { computer_id: ID }
+  }
+};
+const TOOLS = [OBSERVE_TOOL, ACT_TOOL, AWAIT_TOOL, HALT_TOOL];
+
 const response = (data, status = 200) => Response.json(data, {
   status,
   headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "MCP-Protocol-Version": VERSION }
 });
 const error = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 const result = (id, value) => ({ jsonrpc: "2.0", id, result: value });
+const textResult = (id, value) => response(result(id, {
+  content: [{ type: "text", text: JSON.stringify(value) }]
+}));
+const toolError = (id, code = "COMPANION_OPERATION_FAILED") => response(result(id, {
+  isError: true,
+  content: [{ type: "text", text: code }]
+}));
+
+function exactKeys(value, expected) {
+  return value && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).sort().join(",") === [...expected].sort().join(",");
+}
+function validId(value) {
+  return typeof value === "string" && /^[!-~]{1,128}$/.test(value);
+}
+function validObserve(args) {
+  if (args === undefined) return true;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  return Object.keys(args).every(k => k === "computer_id") &&
+    (args.computer_id === undefined || validId(args.computer_id));
+}
+function validAct(args) {
+  if (!exactKeys(args, ["computer_id", "idempotency_key", "action", "payload"]) ||
+      !validId(args.computer_id) ||
+      typeof args.idempotency_key !== "string" ||
+      !/^[A-Za-z0-9._:-]{8,128}$/.test(args.idempotency_key) ||
+      !args.payload || typeof args.payload !== "object" || Array.isArray(args.payload)) return false;
+  if (args.action === "windows.app.open") {
+    return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
+  }
+  if (args.action === "windows.input.click") {
+    return exactKeys(args.payload, ["x", "y"]) &&
+      ["x", "y"].every(k => Number.isInteger(args.payload[k]) && args.payload[k] >= 0 && args.payload[k] <= 16384);
+  }
+  if (args.action === "windows.input.key") {
+    return exactKeys(args.payload, ["key"]) &&
+      typeof args.payload.key === "string" && KEYS.has(args.payload.key.toUpperCase());
+  }
+  if (args.action === "windows.input.type") {
+    return exactKeys(args.payload, ["text"]) &&
+      typeof args.payload.text === "string" &&
+      args.payload.text.length >= 1 && args.payload.text.length <= 4000 &&
+      !Array.from(args.payload.text).some(character => { const code = character.charCodeAt(0); return code === 127 || (code < 32 && ![9, 10, 13].includes(code)); });
+  }
+  return false;
+}
+function validAwait(args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return false;
+  if (!Object.keys(args).every(k => ["computer_id", "request_id", "wait_ms"].includes(k))) return false;
+  return validId(args.computer_id) &&
+    typeof args.request_id === "string" && /^[0-9a-f]{32}$/.test(args.request_id) &&
+    (args.wait_ms === undefined || (Number.isInteger(args.wait_ms) && args.wait_ms >= 0 && args.wait_ms <= 20000));
+}
+function validHalt(args) {
+  return exactKeys(args, ["computer_id"]) && validId(args.computer_id);
+}
 
 /**
  * @param {Request} request
- * @param {{ authorizedOwner: boolean, readStatus: () => Promise<object> }} deps
+ * @param {{ authorizedOwner: boolean, controlAuthorized: boolean,
+ * observe?: Function, act?: Function, awaitProposal?: Function, halt?: Function }} deps
  */
 export async function handleCompanionMcp(request, deps) {
-  // Authentication is mandatory even for initialization and tool discovery.
-  if (!deps?.authorizedOwner || typeof deps.readStatus !== "function")
-    return response({ error: "UNAUTHORIZED" }, 401);
-  // Reject cross-origin browser requests unless the trusted gateway explicitly
-  // sets the expected origin. This is defense-in-depth, not authentication.
+  // Every MCP request is authenticated; control additionally requires its own scope.
+  if (deps?.authorizedOwner !== true) return response({ error: "UNAUTHORIZED" }, 401);
   const origin = request.headers.get("origin");
   if (origin && (!deps.expectedOrigin || origin !== deps.expectedOrigin))
     return response({ error: "ORIGIN_NOT_ALLOWED" }, 403);
-  if (request.method !== "POST")
-    return response({ error: "METHOD_NOT_ALLOWED" }, 405);
+  if (request.method !== "POST") return response({ error: "METHOD_NOT_ALLOWED" }, 405);
   const contentType = String(request.headers.get("content-type") || "").toLowerCase();
   if (!/^application\/json(?:\s*;|\s*$)/.test(contentType))
     return response({ error: "UNSUPPORTED_MEDIA_TYPE" }, 415);
-  // Bound untrusted request bodies before JSON parsing (including chunked uploads).
   const limit = 16 * 1024;
   const declaredLength = Number(request.headers.get("content-length") || 0);
   if (declaredLength > limit) return response({ error: "REQUEST_TOO_LARGE" }, 413);
@@ -90,10 +207,9 @@ export async function handleCompanionMcp(request, deps) {
   } catch {
     return response(error(null, -32700, "Parse error"), 400);
   }
-  if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string")
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      body.jsonrpc !== "2.0" || typeof body.method !== "string")
     return response(error(body?.id ?? null, -32600, "Invalid Request"), 400);
-  // Only the supported initialization notification is accepted without an id.
-  // Do not silently accept unaudited method calls as notifications.
   if (!Object.hasOwn(body, "id")) {
     if (body.method === "notifications/initialized")
       return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });
@@ -102,61 +218,96 @@ export async function handleCompanionMcp(request, deps) {
   const id = body.id;
   if (!(typeof id === "string" || (typeof id === "number" && Number.isFinite(id)) || id === null))
     return response(error(null, -32600, "Invalid request id"), 400);
+
   switch (body.method) {
     case "initialize":
       return response(result(id, {
         protocolVersion: VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "mel-companion-readonly", version: "0.1.0" }
+        serverInfo: { name: "mel-companion-control", version: "0.2.0" }
       }));
     case "ping":
       return response(result(id, {}));
-    case "tools/list":
-      return response(result(id, { tools: deps.controlAuthorized === true && typeof deps.propose === "function" ? [TOOL, CONTROL_TOOL] : [TOOL] }));
+    case "tools/list": {
+      const complete = deps.controlAuthorized === true &&
+        ["observe", "act", "awaitProposal", "halt"].every(k => typeof deps[k] === "function");
+      const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
+      return response(result(id, { tools: complete ? [...statusTools, ...TOOLS] : statusTools }));
+    }
     case "tools/call": {
-      if (body.params?.name === CONTROL_TOOL.name) {
-        if (deps.controlAuthorized !== true || typeof deps.propose !== "function")
-          return response(error(id, -32602, "Unknown tool"), 400);
-        const args = body.params?.arguments;
-        if (!validProposal(args))
-          return response(error(id, -32602, "Invalid arguments"), 400);
+      const name = body.params?.name;
+      const args = body.params?.arguments ?? {};
+      if (name === STATUS_TOOL.name && typeof deps.readStatus === "function") {
+        if (!exactKeys(args, [])) return response(error(id, -32602, "Invalid arguments"), 400);
         try {
-          const proposal = await deps.propose(args);
-          if (!proposal || !/^[0-9a-f]{32}$/.test(proposal.request_id) ||
-              proposal.status !== "pending_native_confirmation")
-            throw new Error("INVALID_PROPOSAL_RESULT");
-          return response(result(id, { content: [{ type: "text", text: JSON.stringify({
-            request_id: proposal.request_id, status: "pending_native_confirmation",
-            executed: false, verified: false
-          }) }] }));
+          const status = await deps.readStatus();
+          return textResult(id, status);
         } catch {
-          return response(result(id, { isError: true, content: [{ type: "text", text: "Proposal unavailable" }] }));
+          return toolError(id, "COMPANION_STATUS_UNAVAILABLE");
         }
       }
-      if (body.params?.name !== TOOL.name)
-        return response(error(id, -32602, "Unknown tool"), 400);
-      const args = body.params?.arguments ?? {};
-      if (typeof args !== "object" || args === null || Array.isArray(args) || Object.keys(args).length)
-        return response(error(id, -32602, "Invalid arguments"), 400);
-      try {
-        const status = await deps.readStatus();
-        // Never return device credentials, arbitrary command history or tokens.
-        const devices = Array.isArray(status?.devices) ? status.devices : [];
-        const safeDevices = devices.map(d => ({
-          name: String(d?.name || ""),
-          online: d?.online === true,
-          halted: d?.halted === true,
-          last_seen_at: Number(d?.last_seen_at || 0)
-        }));
-        return response(result(id, {
-          content: [{ type: "text", text: JSON.stringify({ devices: safeDevices }) }]
-        }));
-      } catch {
-        return response(result(id, {
-          isError: true,
-          content: [{ type: "text", text: "Companion status unavailable" }]
-        }));
+      if (deps.controlAuthorized !== true) return response(error(id, -32602, "COMPANION_CONTROL_SCOPE_REQUIRED"), 403);
+      if (name === OBSERVE_TOOL.name) {
+        if (!validObserve(args) || typeof deps.observe !== "function")
+          return response(error(id, -32602, "Invalid arguments"), 400);
+        try {
+          const observed = await deps.observe(args);
+          if (!observed || typeof observed.image_base64 !== "string" ||
+              observed.image_mime_type !== "image/png" ||
+              !observed.snapshot || typeof observed.snapshot !== "object")
+            throw new Error("INVALID_OBSERVATION");
+          const { image_base64, image_mime_type, ...safeObservation } = observed;
+          return response(result(id, { content: [
+            { type: "text", text: JSON.stringify(safeObservation) },
+            { type: "image", data: image_base64, mimeType: image_mime_type }
+          ] }));
+        } catch (error) {
+          return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_OBSERVE_FAILED");
+        }
       }
+      if (name === ACT_TOOL.name) {
+        if (!validAct(args) || typeof deps.act !== "function")
+          return response(error(id, -32602, "Invalid arguments"), 400);
+        try {
+          const proposal = await deps.act(args);
+          if (!proposal || !/^[0-9a-f]{32}$/.test(String(proposal.request_id || "")) ||
+              proposal.status !== "pending_native_confirmation")
+            throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
+          return textResult(id, {
+            request_id: proposal.request_id,
+            status: proposal.status,
+            idempotent_replay: proposal.idempotent_replay === true,
+            executed: false,
+            visually_verified: false,
+            instruction: "Attendre la confirmation native Windows puis appeler mel_await."
+          });
+        } catch (error) {
+          return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_ACT_FAILED");
+        }
+      }
+      if (name === AWAIT_TOOL.name) {
+        if (!validAwait(args) || typeof deps.awaitProposal !== "function")
+          return response(error(id, -32602, "Invalid arguments"), 400);
+        try {
+          const state = await deps.awaitProposal(args);
+          if (!state || state.visually_verified !== false)
+            throw new Error("INVALID_COMPANION_RECEIPT_STATE");
+          return textResult(id, state);
+        } catch (error) {
+          return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_AWAIT_FAILED");
+        }
+      }
+      if (name === HALT_TOOL.name) {
+        if (!validHalt(args) || typeof deps.halt !== "function")
+          return response(error(id, -32602, "Invalid arguments"), 400);
+        try {
+          const state = await deps.halt(args);
+          return textResult(id, state);
+        } catch (error) {
+          return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_HALT_FAILED");
+        }
+      }
+      return response(error(id, -32602, "Unknown tool"), 400);
     }
     default:
       return response(error(id, -32601, "Method not found"), 404);

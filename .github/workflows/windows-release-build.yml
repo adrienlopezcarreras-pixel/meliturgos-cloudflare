@@ -5,6 +5,7 @@ on:
     paths:
       - 'assets/MEL-Computer-*.ps1'
       - 'windows-companion/**'
+      - 'tests/windows-companion-powershell-encoding.test.mjs'
       - 'tools/mel-companion-mcp.mjs'
       - 'tests/mel-companion-mcp.test.mjs'
       - 'tests/fixtures/mel-mcp-*.mjs'
@@ -51,7 +52,7 @@ on:
       version:
         description: Windows companion release version
         required: true
-        default: '2.3.18'
+        default: '2.3.19'
         type: string
       signed_release:
         description: Build a signed Authenticode release
@@ -75,7 +76,7 @@ jobs:
       - name: Install exact lockfile
         run: npm ci
       - name: GEN2-59 contract tests
-        run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs
+        run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs
 
       - name: Signed Windows Companion proposal contracts
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
@@ -89,7 +90,7 @@ jobs:
     timeout-minutes: 20
     needs: contract
     env:
-      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.18' }}
+      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.19' }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
       SIGNED_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.signed_release || false }}
     steps:

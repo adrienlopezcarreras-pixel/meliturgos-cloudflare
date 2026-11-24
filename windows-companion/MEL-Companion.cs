@@ -15,7 +15,7 @@ using System.Web.Script.Serialization;
 static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";
-    public const string Version = "2.3.18";
+    public const string Version = "2.3.19";
     public static readonly string MelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
     public static readonly string ConfigPath = Path.Combine(MelDir, "computer.json");
     public static readonly string InstalledExe = Path.Combine(MelDir, "MEL-Companion.exe");
@@ -604,11 +604,14 @@ static class MelApp
                 return;
             }
             var psi = new ProcessStartInfo("powershell.exe");
-            psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + CompanionPath + "\" -Run";
+            // The engine must stay in the owner desktop for native confirmations and Clipboard.
+            // STA is required by WinForms; NO_TRAY prevents a second icon beside this native app.
+            psi.Arguments = "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + CompanionPath + "\" -Run";
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.WindowStyle = ProcessWindowStyle.Hidden;
-            psi.EnvironmentVariables["MEL_COMPANION_HEADLESS"] = "1";
+            psi.EnvironmentVariables["MEL_COMPANION_HEADLESS"] = "0";
+            psi.EnvironmentVariables["MEL_COMPANION_NO_TRAY"] = "1";
             psi.EnvironmentVariables["MEL_COMPANION_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
             CompanionProcess = Process.Start(psi);
             if (CompanionProcess == null)

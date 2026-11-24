@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.4"/);
+  assert.match(asset, /\$Version = "1\.5\.6"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -45,13 +45,17 @@ test('native confirmation precedes one-use server authorization and input inject
   assert.match(body, /SIGNED_PROPOSAL_CLICK_OCCLUDED/);
 });
 
-test('only constrained click and navigation-key actions are admitted', () => {
+test('only constrained click, navigation-key and text-entry actions are admitted', () => {
   const start = asset.indexOf('function Invoke-SignedProposal');
   const end = asset.indexOf('function Poll-SignedProposalOnce', start);
   const body = asset.slice(start, end);
   assert.match(body, /windows\.input\.click/);
   assert.match(body, /windows\.input\.key/);
+  assert.match(body, /windows\.input\.type/);
   assert.match(body, /SIGNED_PROPOSAL_KEY_NOT_ALLOWED/);
+  assert.match(body, /SIGNED_PROPOSAL_TEXT_INVALID/);
+  assert.match(body, /Confirm-SignedTypedText/);
+  assert.match(body, /Assert-FocusedEditable/);
   assert.match(body, /SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID/);
 });
 
@@ -72,4 +76,22 @@ test('signed receipt uses the server receipt v1 canonical field order', () => {
 
 test('signed proposal polling runs inside the existing Companion supervision loop', () => {
   assert.match(asset, /Update-CompanionSupervision\s+Poll-SignedProposalOnce/);
+});
+
+test('signed Windows input requires an STA PowerShell thread and C# launches it with -STA', async () => {
+  const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  assert.match(desktop, /Arguments\s*=\s*"[^"]*-STA[^"]*-File/);
+  assert.match(asset, /CurrentThread\.ApartmentState -ne \[System\.Threading\.ApartmentState\]::STA/);
+  assert.match(asset, /SIGNED_PROPOSAL_STA_REQUIRED/);
+});
+
+test('local grant persists until revoked and is checked again before acting', () => {
+  assert.match(asset, /\$stopControl\.add_Click[\s\S]+Delete\(\$SignedControlGrantPath\)/);
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Invoke-SignedProposal'));
+  assert.match(policy, /\$session -cne \(Get-SignedControlGrant\)/);
+  assert.match(asset, /\$grant\.device -ceq \$ComputerId -and \$grant\.server -ceq \$Server/);
+  assert.match(policy, /remote_access_enabled/);
+  assert.match(policy, /allowed_apps -contains \$app/);
+  const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
+  assert.match(action, /AUTHORIZED"[\s\S]+DoEvents\(\)[\s\S]+SIGNED_PROPOSAL_CONTROL_SESSION_ENDED[\s\S]+Start-Process/);
 });

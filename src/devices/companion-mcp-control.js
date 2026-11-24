@@ -1,0 +1,340 @@
+import { runCompanionCommand } from "./computer-agent.js";
+import { proposeSignedCompanionActionForVerifiedOwner } from "./computer-companion-api.js";
+
+const HEARTBEAT_MAX_AGE_MS = 20_000;
+const DEVICE_ONLINE_MAX_AGE_MS = 35_000;
+const PROPOSAL_WAIT_MAX_MS = 20_000;
+const IDEMPOTENCY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
+function fail(code) {
+  const error = new Error(code);
+  error.code = code;
+  return error;
+}
+
+function parseJson(value, fallback = {}) {
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function safeText(value, max = 180) {
+  return typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, max) : "";
+}
+
+function deviceIdPart(value) {
+  return String(value || "").replace(/[^A-Za-z0-9_.-]/g, "_");
+}
+
+function rowToDevice(row, now = Date.now()) {
+  if (!row) throw fail("COMPANION_DEVICE_NOT_FOUND");
+  const metadata = parseJson(row.metadata);
+  const lastSeen = Number(row.last_seen_at || 0);
+  const engineSeen = Number(metadata.engine_heartbeat_at || 0);
+  if (Number(row.halted) === 1) throw fail("COMPANION_OWNER_HALT_ACTIVE");
+  if (String(row.platform || "").toLowerCase() !== "windows") throw fail("COMPANION_WINDOWS_REQUIRED");
+  if (!lastSeen || lastSeen > now || now - lastSeen > DEVICE_ONLINE_MAX_AGE_MS) throw fail("COMPANION_DEVICE_OFFLINE");
+  if (metadata.remote_access_enabled !== true) throw fail("COMPANION_REMOTE_ACCESS_DISABLED");
+  if (!engineSeen || engineSeen > now || now - engineSeen > HEARTBEAT_MAX_AGE_MS) throw fail("COMPANION_ENGINE_OFFLINE");
+  const sessionId = Number(metadata.windows_session_id);
+  if (!Number.isSafeInteger(sessionId) || sessionId <= 0 || metadata.windows_interactive !== true) {
+    throw fail("COMPANION_INTERACTIVE_SESSION_UNVERIFIED");
+  }
+  const screen = metadata.screen && typeof metadata.screen === "object" ? metadata.screen : {};
+  const width = Number(screen.width), height = Number(screen.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    throw fail("COMPANION_SCREEN_UNAVAILABLE");
+  }
+  return {
+    id: String(row.id),
+    name: safeText(row.name, 120),
+    platform: "windows",
+    capabilities: Array.isArray(parseJson(row.capabilities, [])) ? parseJson(row.capabilities, []) : [],
+    allowed_apps: Array.isArray(parseJson(row.allowed_apps, [])) ? parseJson(row.allowed_apps, []) : [],
+    allowed_paths: Array.isArray(metadata.allowed_paths) ? metadata.allowed_paths : [],
+    windows_session_id: sessionId,
+    user: safeText(metadata.user, 80),
+    screen: { x: Number(screen.x) || 0, y: Number(screen.y) || 0, width, height },
+    last_seen_at: lastSeen,
+    engine_heartbeat_at: engineSeen
+  };
+}
+
+async function getCompanionDevice(env, computerId = "") {
+  if (!env?.DB?.prepare) throw fail("COMPANION_DATABASE_UNAVAILABLE");
+  if (computerId) {
+    const row = await env.DB.prepare(
+      "SELECT * FROM computer_devices WHERE id=? LIMIT 1"
+    ).bind(computerId).first();
+    return rowToDevice(row);
+  }
+  const rows = await env.DB.prepare(
+    "SELECT * FROM computer_devices WHERE platform='windows' ORDER BY last_seen_at DESC LIMIT 20"
+  ).all();
+  const candidates = Array.isArray(rows?.results) ? rows.results : [];
+  let lastCode = "COMPANION_DEVICE_OFFLINE";
+  for (const row of candidates) {
+    try { return rowToDevice(row); } catch (error) { lastCode = error?.code || lastCode; }
+  }
+  throw fail(lastCode);
+}
+
+function safeSnapshot(snapshot = {}) {
+  const elements = Array.isArray(snapshot.elements) ? snapshot.elements : [];
+  const safeElements = elements.slice(0, 150).map((element) => {
+    const type = safeText(element?.type, 60);
+    const name = safeText(element?.name, 180);
+    const sensitive = element?.is_password === true || /password|passcode|mot de passe|secret|token/i.test(type + " " + name + " " + safeText(element?.id, 120));
+    return {
+      index: Number.isInteger(element?.i) ? element.i : null,
+      type,
+      name,
+      value: sensitive ? null : safeText(element?.value, 500),
+      x: Number.isFinite(Number(element?.x)) ? Number(element.x) : null,
+      y: Number.isFinite(Number(element?.y)) ? Number(element.y) : null,
+      width: Number.isFinite(Number(element?.width ?? element?.w)) ? Number(element?.width ?? element?.w) : null,
+      height: Number.isFinite(Number(element?.height ?? element?.h)) ? Number(element?.height ?? element?.h) : null,
+      focused: element?.focused === true,
+      enabled: element?.enabled !== false
+    };
+  });
+  const windows = Array.isArray(snapshot.open_windows) ? snapshot.open_windows : [];
+  return {
+    window_title: safeText(snapshot.window_title, 240),
+    process: safeText(snapshot.process, 120),
+    truncated: snapshot.truncated === true,
+    elapsed_ms: Number.isFinite(Number(snapshot.elapsed_ms)) ? Number(snapshot.elapsed_ms) : null,
+    open_windows: windows.slice(0, 15).map((window) => ({
+      process: safeText(window?.process, 100),
+      title: safeText(window?.title, 180)
+    })),
+    elements: safeElements
+  };
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function readCommandScreenshot(env, device, commandId, captureOutput) {
+  const expectedKey = `computer/screenshots/${deviceIdPart(device.id)}/${deviceIdPart(commandId)}.png`;
+  if (captureOutput?.action !== "screen.capture" || captureOutput?.screenshot_key !== expectedKey) {
+    throw fail("COMPANION_SCREENSHOT_RESULT_INVALID");
+  }
+  const row = await env.DB.prepare(
+    "SELECT c.status,c.plan_json,c.result_json,d.halted,d.metadata FROM computer_commands c JOIN computer_devices d ON d.id=c.device_id WHERE c.id=? AND c.device_id=? LIMIT 1"
+  ).bind(commandId, device.id).first();
+  if (!row || row.status !== "SUCCEEDED") throw fail("COMPANION_SCREENSHOT_COMMAND_NOT_SUCCEEDED");
+  if (Number(row.halted) === 1) throw fail("COMPANION_OWNER_HALT_ACTIVE");
+  const metadata = parseJson(row.metadata);
+  if (metadata.remote_access_enabled !== true) throw fail("COMPANION_REMOTE_ACCESS_REVOKED");
+  const plan = parseJson(row.plan_json);
+  if (plan.schema !== "mel.devices.computer-use.v1" ||
+      !Array.isArray(plan.steps) ||
+      !plan.steps.some((step) => step?.action === "screen.capture")) {
+    throw fail("COMPANION_SCREENSHOT_PLAN_INVALID");
+  }
+  if (!env.MEDIA_BUCKET || typeof env.MEDIA_BUCKET.get !== "function") {
+    throw fail("COMPANION_SCREENSHOT_STORAGE_UNAVAILABLE");
+  }
+  const object = await env.MEDIA_BUCKET.get(expectedKey);
+  if (!object || Number(object.size) <= 0 || Number(object.size) > IMAGE_MAX_BYTES) {
+    throw fail("COMPANION_SCREENSHOT_NOT_FOUND_OR_TOO_LARGE");
+  }
+  if (String(object.customMetadata?.deviceId || "") !== device.id ||
+      String(object.customMetadata?.commandId || "") !== commandId) {
+    throw fail("COMPANION_SCREENSHOT_BINDING_INVALID");
+  }
+  const expiry = Date.parse(String(object.customMetadata?.expiresAt || ""));
+  if (Number.isFinite(expiry) && expiry <= Date.now()) throw fail("COMPANION_SCREENSHOT_EXPIRED");
+  const bytes = new Uint8Array(await object.arrayBuffer());
+  if (!bytes.length || bytes.length > IMAGE_MAX_BYTES) throw fail("COMPANION_SCREENSHOT_SIZE_INVALID");
+  return bytesToBase64(bytes);
+}
+
+/**
+ * Observes the active, explicitly consented Windows session using the existing
+ * Companion command queue. It returns UI Automation metadata and the PNG itself.
+ * It refuses Session 0, a headless process, a stale heartbeat or a zero-sized screen.
+ */
+export async function observeCompanionForMcp(env, { computer_id = "" } = {}) {
+  const device = await getCompanionDevice(env, computer_id);
+  const sessionId = crypto.randomUUID();
+  const command = await runCompanionCommand({
+    db: env.DB,
+    device,
+    steps: [{ action: "ui.snapshot" }, { action: "screen.capture" }],
+    sessionId,
+    sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
+    timeoutMs: 45_000
+  });
+  if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
+  const outputs = Array.isArray(command.outputs) ? command.outputs : [];
+  if (outputs.length !== 2 || outputs[0]?.action !== "ui.snapshot") {
+    throw fail("COMPANION_OBSERVE_OUTPUT_INVALID");
+  }
+  const imageBase64 = await readCommandScreenshot(env, device, command.id, outputs[1]);
+  const snapshot = safeSnapshot(outputs[0]);
+  return {
+    computer_id: device.id,
+    computer_name: device.name,
+    windows_session_id: device.windows_session_id,
+    windows_user: device.user,
+    command_id: command.id,
+    observed_at: new Date().toISOString(),
+    snapshot,
+    image_base64: imageBase64,
+    image_mime_type: "image/png"
+  };
+}
+
+async function ensureIdempotencyTable(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS companion_mcp_idempotency (
+    owner_id TEXT NOT NULL,
+    computer_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_id TEXT,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(owner_id, computer_id, idempotency_key)
+  )`).run();
+}
+
+function validateIdempotencyKey(value) {
+  return typeof value === "string" && /^[A-Za-z0-9._:-]{8,128}$/.test(value);
+}
+
+/**
+ * Queues a signed, one-use click/key proposal. Duplicate idempotency keys never
+ * create a second native action, even when the MCP caller retries its request.
+ */
+export async function proposeCompanionActionForMcp(env, args) {
+  if (!env?.DB?.prepare) throw fail("COMPANION_DATABASE_UNAVAILABLE");
+  const ownerId = safeText(env.MCP_OAUTH_OWNER_SUB, 200);
+  const computerId = safeText(args?.computer_id, 128);
+  const idempotencyKey = args?.idempotency_key;
+  if (!ownerId || !computerId || !validateIdempotencyKey(idempotencyKey)) {
+    throw fail("COMPANION_IDEMPOTENCY_INPUT_INVALID");
+  }
+  await ensureIdempotencyTable(env.DB);
+  const now = Date.now();
+  await env.DB.prepare("DELETE FROM companion_mcp_idempotency WHERE created_at<?")
+    .bind(now - IDEMPOTENCY_RETENTION_MS).run();
+  const inserted = await env.DB.prepare(
+    "INSERT OR IGNORE INTO companion_mcp_idempotency(owner_id,computer_id,idempotency_key,request_id,status,created_at) VALUES(?,?,?,NULL,'CREATING',?)"
+  ).bind(ownerId, computerId, idempotencyKey, now).run();
+  if (Number(inserted?.meta?.changes) !== 1) {
+    const prior = await env.DB.prepare(
+      "SELECT request_id,status FROM companion_mcp_idempotency WHERE owner_id=? AND computer_id=? AND idempotency_key=? LIMIT 1"
+    ).bind(ownerId, computerId, idempotencyKey).first();
+    if (!prior) throw fail("COMPANION_IDEMPOTENCY_LOOKUP_FAILED");
+    if (prior.request_id) {
+      return {
+        request_id: String(prior.request_id),
+        status: "pending_native_confirmation",
+        idempotent_replay: true
+      };
+    }
+    return { request_id: null, status: String(prior.status || "CREATING"), idempotent_replay: true };
+  }
+  try {
+    const proposal = await proposeSignedCompanionActionForVerifiedOwner(env, {
+      computer_id: computerId,
+      action: args.action,
+      payload: args.payload
+    });
+    if (!proposal?.request_id || proposal.status !== "pending_native_confirmation") {
+      throw fail("COMPANION_PROPOSAL_NOT_CREATED");
+    }
+    const updated = await env.DB.prepare(
+      "UPDATE companion_mcp_idempotency SET request_id=?,status='CREATED' WHERE owner_id=? AND computer_id=? AND idempotency_key=? AND status='CREATING'"
+    ).bind(proposal.request_id, ownerId, computerId, idempotencyKey).run();
+    if (Number(updated?.meta?.changes) !== 1) throw fail("COMPANION_IDEMPOTENCY_COMMIT_FAILED");
+    return { request_id: proposal.request_id, status: proposal.status, idempotent_replay: false };
+  } catch (error) {
+    await env.DB.prepare(
+      "UPDATE companion_mcp_idempotency SET status='FAILED' WHERE owner_id=? AND computer_id=? AND idempotency_key=? AND status='CREATING'"
+    ).bind(ownerId, computerId, idempotencyKey).run();
+    throw fail(error?.code || "COMPANION_PROPOSAL_NOT_CREATED");
+  }
+}
+
+/** Waits for a signed Companion receipt. A receipt is a device assertion only. */
+export async function awaitCompanionProposalForMcp(env, {
+  computer_id = "", request_id = "", wait_ms = 0
+} = {}) {
+  const computerId = safeText(computer_id, 128);
+  const requestId = safeText(request_id, 32);
+  if (!computerId || !/^[0-9a-f]{32}$/.test(requestId)) throw fail("COMPANION_REQUEST_ID_INVALID");
+  const waitMs = Math.max(0, Math.min(PROPOSAL_WAIT_MAX_MS, Number(wait_ms) || 0));
+  const deadline = Date.now() + waitMs;
+  let row = null;
+  do {
+    row = await env.DB.prepare(
+      "SELECT status,issued_at,expires_at FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1"
+    ).bind(requestId, computerId).first();
+    if (!row) throw fail("COMPANION_PROPOSAL_NOT_FOUND");
+    const status = String(row.status || "");
+    if (status.startsWith("REPORTED_") || status === "REVOKED") break;
+    if (Number(row.expires_at || 0) <= Math.floor(Date.now() / 1000)) {
+      return {
+        request_id: requestId, computer_id: computerId, status: "EXPIRED",
+        device_reported: null, visually_verified: false
+      };
+    }
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  } while (Date.now() <= deadline);
+  const status = String(row.status || "UNKNOWN");
+  const terminal = status.startsWith("REPORTED_") || status === "REVOKED";
+  return {
+    request_id: requestId,
+    computer_id: computerId,
+    status,
+    pending: !terminal,
+    device_reported: status.startsWith("REPORTED_") ? status.slice("REPORTED_".length).toLowerCase() : null,
+    visually_verified: false,
+    next_step: status === "REPORTED_COMPLETED" ? "Call mel_observe to verify the visible result." : null
+  };
+}
+
+/** STOP is server-enforced, revokes pending proposals, and requires local rearm. */
+export async function haltCompanionForMcp(env, { computer_id = "" } = {}) {
+  const computerId = safeText(computer_id, 128);
+  if (!computerId || !env?.DB?.prepare) throw fail("COMPANION_ID_REQUIRED");
+  const exists = await env.DB.prepare(
+    "SELECT id FROM computer_devices WHERE id=? LIMIT 1"
+  ).bind(computerId).first();
+  if (!exists) throw fail("COMPANION_DEVICE_NOT_FOUND");
+  const halted = await env.DB.prepare(
+    "UPDATE computer_devices SET halted=1 WHERE id=?"
+  ).bind(computerId).run();
+  if (halted?.success === false) throw fail("COMPANION_HALT_WRITE_FAILED");
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS computer_signed_proposals (
+    nonce TEXT PRIMARY KEY,device_id TEXT NOT NULL,action TEXT NOT NULL,payload_json TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL
+  )`).run();
+  const revoked = await env.DB.prepare(
+    "UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
+  ).bind(computerId).run();
+  if (revoked?.success === false) throw fail("COMPANION_PROPOSAL_REVOKE_FAILED");
+  const cancelled = await env.DB.prepare(
+    "UPDATE computer_commands SET status='FAILED',finished_at=?,error_code='OWNER_HALT_ACTIVE' WHERE device_id=? AND status IN ('PENDING','RUNNING')"
+  ).bind(Date.now(), computerId).run();
+  if (cancelled?.success === false) throw fail("COMPANION_COMMAND_CANCEL_FAILED");
+  return {
+    computer_id: computerId,
+    halted: true,
+    revoked_proposals: Number(revoked?.meta?.changes || 0),
+    cancelled_commands: Number(cancelled?.meta?.changes || 0),
+    rearm: "LOCAL_PC_ONLY"
+  };
+}

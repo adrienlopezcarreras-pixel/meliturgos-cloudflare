@@ -31,12 +31,14 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.4"
+$Version = "1.5.6"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
+$NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
 [void][int]::TryParse([string]$env:MEL_COMPANION_PARENT_PID,[ref]$ParentPid)
 $script:MelExitRequested = $false
 $script:MelTrayIcon = $null
+$SignedControlGrantPath = Join-Path $MelDir "signed-control-grant.json"
 
 function Open-MelUi {
   try { Start-Process $Server } catch {}
@@ -175,6 +177,8 @@ function New-MelTrayIcon {
 
   $open = $menu.Items.Add("Ouvrir MEL")
   $panel = $menu.Items.Add("Companion MEL")
+  $startControl = $menu.Items.Add("Autoriser le pilotage jusqu’à révocation")
+  $stopControl = $menu.Items.Add("Révoquer le pilotage")
   [void]$menu.Items.Add("-")
   $quit = $menu.Items.Add("Quitter")
 
@@ -186,6 +190,19 @@ function New-MelTrayIcon {
 
   $open.add_Click({ Open-MelUi })
   $panel.add_Click({ Show-MelTrayPanel })
+  $startControl.add_Click({
+    if(Get-SignedControlGrant){return}
+    try {
+      Assert-LocalRemoteAccess
+      Save-SignedControlGrant
+    }catch{
+      [void][System.Windows.Forms.MessageBox]::Show("Impossible d’activer le pilotage. Vérifiez que l’accès à distance est autorisé.")
+    }
+  })
+  $stopControl.add_Click({
+    try { [IO.File]::Delete($SignedControlGrantPath) }
+    catch { [void][System.Windows.Forms.MessageBox]::Show("La révocation a échoué. Désactivez l’accès à distance dans les autorisations locales.") }
+  })
   $notify.add_Click({
     param($sender,$eventArgs)
     if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Show-MelTrayPanel }
@@ -333,26 +350,173 @@ function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$
   $body=[ordered]@{computer_id=$ComputerId;executed=[bool]$executed;execution_verified=[bool]$executed;issued_at=[long]$issued;request_id=$RequestId;schema="vi.companion.receipt.v1";signature=$signature;status=$Status}
   try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
 }
+function Confirm-SignedTypedText([string]$Text) {
+  $form = New-Object System.Windows.Forms.Form
+  $form.Text = "Confirmer la saisie clavier"
+  $form.StartPosition = "CenterScreen"
+  $form.Size = New-Object System.Drawing.Size(760,560)
+  $form.MinimumSize = New-Object System.Drawing.Size(560,420)
+  $form.TopMost = $true
+  $form.BackColor = [System.Drawing.Color]::FromArgb(12,18,34)
+  $form.ForeColor = [System.Drawing.Color]::White
+
+  $label = New-Object System.Windows.Forms.Label
+  $label.Text = "COMPANION demande l'autorisation de saisir exactement ce texte dans le champ actuellement actif :"
+  $label.SetBounds(16,14,710,42)
+
+  $preview = New-Object System.Windows.Forms.TextBox
+  $preview.Multiline = $true
+  $preview.ReadOnly = $true
+  $preview.WordWrap = $true
+  $preview.ScrollBars = "Both"
+  $preview.AcceptsReturn = $true
+  $preview.AcceptsTab = $true
+  $preview.Text = $Text
+  $preview.Font = New-Object System.Drawing.Font("Consolas",10)
+  $preview.SetBounds(16,62,710,390)
+  $preview.Anchor = "Top,Bottom,Left,Right"
+
+  $deny = New-Object System.Windows.Forms.Button
+  $deny.Text = "Refuser"
+  $deny.DialogResult = [System.Windows.Forms.DialogResult]::No
+  $deny.SetBounds(476,468,110,34)
+  $deny.Anchor = "Bottom,Right"
+
+  $allow = New-Object System.Windows.Forms.Button
+  $allow.Text = "Autoriser la saisie"
+  $allow.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+  $allow.SetBounds(596,468,130,34)
+  $allow.Anchor = "Bottom,Right"
+
+  $form.Controls.AddRange(@($label,$preview,$deny,$allow))
+  $form.CancelButton = $deny
+  try {
+    return ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::Yes)
+  } finally {
+    $form.Dispose()
+  }
+}
+
+function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
+  Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+  Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+  if ([MelNative]::GetForegroundWindow() -ne $ExpectedForeground) {
+    throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
+  }
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($ExpectedForeground)
+  if ($null -eq $root) { throw "SIGNED_PROPOSAL_EDITABLE_WINDOW_UNREADABLE" }
+  $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+  if ($null -eq $focused) { throw "SIGNED_PROPOSAL_NO_FOCUSED_EDITABLE" }
+  $current = $focused.Current
+  if ($current.ProcessId -ne $root.Current.ProcessId) {
+    throw "SIGNED_PROPOSAL_FOCUS_OUTSIDE_TARGET"
+  }
+  $type = [string]$current.ControlType.ProgrammaticName
+  if ($type -notin @("ControlType.Edit","ControlType.Document","ControlType.ComboBox")) {
+    throw "SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE"
+  }
+}
+
+function Get-SignedControlGrant {
+  try {
+    $grant=Get-Content -Raw -Encoding UTF8 -LiteralPath $SignedControlGrantPath -ErrorAction Stop | ConvertFrom-Json
+    if ($grant.device -ceq $ComputerId -and $grant.server -ceq $Server -and $grant.id -cmatch '^[a-f0-9]{32}$') {
+      return [string]$grant.id
+    }
+  }catch{return}
+}
+
+function Save-SignedControlGrant {
+  $grant=@{ device=$ComputerId; server=$Server; id=[Guid]::NewGuid().ToString("N") }
+  $temp=$SignedControlGrantPath + "." + $grant.id + ".tmp"
+  try {
+    [IO.File]::WriteAllText($temp, ($grant | ConvertTo-Json -Compress))
+    if ([IO.File]::Exists($SignedControlGrantPath)) {
+      [IO.File]::Replace($temp, $SignedControlGrantPath, [NullString]::Value)
+    } else {
+      [IO.File]::Move($temp, $SignedControlGrantPath)
+    }
+  } finally {
+    [IO.File]::Delete($temp)
+  }
+}
+
+function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch) {
+  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
+  try {
+    $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+    if ($current.remote_access_enabled -ne $true) { return $false }
+    if ($action -eq "windows.app.open") {
+      return -not $launch.item -and $current.allowed_apps -contains $launch.name
+    }
+    [uint32]$targetPid=0
+    [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$targetPid)
+    $processName=(Get-Process -Id $targetPid -ErrorAction Stop).ProcessName
+    $app=if($processName -in @("CalculatorApp","calc")){"calculator"}else{$processName}
+    return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox") -and
+      $current.allowed_apps -contains $app
+  }catch{return $false}
+}
+
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false
   try {
     if(-not (Test-SignedProposal $Proposal $Key)){throw "SIGNED_PROPOSAL_SIGNATURE_OR_EXPIRY_INVALID"}
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
+    if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
     $action=[string]$Proposal.action; $payload=$Proposal.payload
-    if($action -eq "windows.input.click"){
+    if($action -eq "windows.app.open"){
+      $app=[string]$payload.app
+      $launch=Resolve-SignedApp $app
+      $description="Ouvrir l’application $($launch.name)"
+    }elseif($action -eq "windows.input.click"){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
       $description="Clic à la position écran X=$($payload.x), Y=$($payload.y)"
     }elseif($action -eq "windows.input.key"){
-      $key=[string]$payload.key; $allowed=@("ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN")
-      if($allowed -notcontains $key.ToUpperInvariant()){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
+      $key=([string]$payload.key).ToUpperInvariant()
+      $send=switch($key){
+        "ENTER" { "{ENTER}" }
+        "TAB" { "{TAB}" }
+        "ESC" { "{ESC}" }
+        "SPACE" { " " }
+        "BACKSPACE" { "{BACKSPACE}" }
+        "DELETE" { "{DELETE}" }
+        "LEFT" { "{LEFT}" }
+        "RIGHT" { "{RIGHT}" }
+        "UP" { "{UP}" }
+        "DOWN" { "{DOWN}" }
+        "HOME" { "{HOME}" }
+        "END" { "{END}" }
+        "PAGEUP" { "{PGUP}" }
+        "PAGEDOWN" { "{PGDN}" }
+        "SHIFT+TAB" { "+{TAB}" }
+        "F10" { "{F10}" }
+        "CTRL+A" { "^a" }
+        "CTRL+C" { "^c" }
+        "CTRL+V" { "^v" }
+        "CTRL+F" { "^f" }
+        "CTRL+E" { "^e" }
+        "CTRL+S" { "^s" }
+      }
+      if($null -eq $send){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
       $description="Touche clavier : $($key.ToUpperInvariant())"
+    }elseif($action -eq "windows.input.type"){
+      $typedText=[string]$payload.text
+      if([string]::IsNullOrEmpty($typedText)-or $typedText.Length-gt 4000-or $typedText -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'){throw "SIGNED_PROPOSAL_TEXT_INVALID"}
+      $description="Saisie clavier de $($typedText.Length) caractères"
     }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
     $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
-    $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
-    $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
-    if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
+    $session=Get-SignedControlGrant
+    $useSession=Test-SignedControlSession $session $foreground $action $launch
+    if(-not $useSession -and $action -eq "windows.input.type"){
+      if(-not (Confirm-SignedTypedText $typedText)){$status="owner_declined";return}
+    }elseif(-not $useSession){
+      $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
+      $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
+      if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
+    }
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
@@ -360,8 +524,20 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($auth.ok -ne $true -or $auth.permitted -ne $true -or $auth.code -ne "AUTHORIZED"){throw "SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE"}
     $authorized=$true
     Assert-LocalRemoteAccess
+    [System.Windows.Forms.Application]::DoEvents()
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
-    if($action -eq "windows.input.click"){
+    if($useSession -and -not (Test-SignedControlSession $session $foreground $action $launch)){
+      throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
+    }
+    if($action -eq "windows.app.open"){
+      $current=Resolve-SignedApp $app
+      if($current.id -cne $launch.id -or $current.name -cne $launch.name){throw "SIGNED_PROPOSAL_APP_CHANGED"}
+      if($current.item){
+        $current.item.InvokeVerb()
+      }else{
+        Start-Process -FilePath $current.id -ErrorAction Stop
+      }
+    }elseif($action -eq "windows.input.click"){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
       $hitPoint=New-Object MelNative+POINT
@@ -369,9 +545,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $hit=[MelNative]::WindowFromPoint($hitPoint)
       if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
       [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 35;[MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
-    }else{
-      $send=switch($key.ToUpperInvariant()){"ENTER"{"{ENTER}"}"TAB"{"{TAB}"}"ESC"{"{ESC}"}"SPACE"{" "}"BACKSPACE"{"{BACKSPACE}"}"DELETE"{"{DELETE}"}"LEFT"{"{LEFT}"}"RIGHT"{"{RIGHT}"}"UP"{"{UP}"}"DOWN"{"{DOWN}"}"HOME"{"{HOME}"}"END"{"{END}"}"PAGEUP"{"{PGUP}"}"PAGEDOWN"{"{PGDN}"}}
+    }elseif($action -eq "windows.input.key"){
       [System.Windows.Forms.SendKeys]::SendWait($send)
+    }else{
+      Assert-FocusedEditable $foreground
+      Type-Text $typedText
     }
     $status="completed"
   }catch{if($status -ne "owner_declined"){$status=if($authorized){"failed"}else{"blocked"}}}
@@ -636,6 +814,8 @@ function Send-Heartbeat {
   $body = @{
     engine_version = $Version
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
+    windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
     remote_access_enabled = $remoteEnabled
     local_compute_enabled = $localComputeEnabled
     local_compute_gpu_enabled = ($localComputeEnabled -and $localGpuEnabled)
@@ -796,18 +976,22 @@ function Key-Token([string]$key) {
 }
 
 function Type-Text([string]$text) {
-  $old = $null
+  $oldData = $null
   $hadOld = $false
   try {
-    $old = Get-Clipboard -Raw -ErrorAction Stop
-    $hadOld = $true
+    $oldData = [System.Windows.Forms.Clipboard]::GetDataObject()
+    $hadOld = ($null -ne $oldData)
   } catch {}
   try {
-    Set-Clipboard -Value $text
+    [System.Windows.Forms.Clipboard]::SetText($text)
     [System.Windows.Forms.SendKeys]::SendWait("^v")
   } finally {
+    # Restore every available clipboard format, not just plain text. Never
+    # leave the newly typed content in the clipboard when there was no prior data.
     if ($hadOld) {
-      try { Set-Clipboard -Value $old } catch {}
+      try { [System.Windows.Forms.Clipboard]::SetDataObject($oldData,$true) } catch { throw "TYPE_TEXT_CLIPBOARD_RESTORE_FAILED" }
+    } else {
+      try { [System.Windows.Forms.Clipboard]::Clear() } catch { throw "TYPE_TEXT_CLIPBOARD_CLEAR_FAILED" }
     }
   }
 }
@@ -825,6 +1009,25 @@ function Resolve-App([string]$app) {
     "firefox" { return "firefox.exe" }
     default { throw "APP_NOT_MAPPED" }
   }
+}
+
+function Resolve-SignedApp([string]$name) {
+  if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 200 -or $name -match '[\p{Cc}\p{Cf}]') {
+    throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
+  }
+  $name=$name.Trim()
+  if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
+    return @{ name=$name; id=(Resolve-App $name) }
+  }
+  $matchesFound=@(Get-StartApps -ErrorAction Stop | Where-Object { $_.Name -eq $name })
+  if ($matchesFound.Count -ne 1) { throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE" }
+  $entry=$matchesFound[0]
+  $shell=New-Object -ComObject Shell.Application -ErrorAction Stop
+  $folder=$shell.NameSpace("shell:AppsFolder")
+  if (-not $folder) { throw "SIGNED_PROPOSAL_APP_CATALOG_UNAVAILABLE" }
+  $item=$folder.ParseName([string]$entry.AppID)
+  if (-not $item) { throw "SIGNED_PROPOSAL_APP_NOT_FOUND" }
+  return @{ name=[string]$entry.Name; id=[string]$entry.AppID; item=$item }
 }
 
 function Resolve-AllowedPath([string]$path) {
@@ -2940,6 +3143,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
           h = [int]$rect.Height
           enabled = [bool]$cur.IsEnabled
           focused = [bool]$cur.HasKeyboardFocus
+          is_password = [bool]$cur.IsPassword
           value = $value
         })
       }
@@ -3656,11 +3860,11 @@ function Start-HiddenImageEngine {
 }
 
 try { Start-HiddenImageEngine } catch {}
-if (-not $Headless) { $trayResources = New-MelTrayIcon }
+if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
 $script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
 try {
 while (-not $script:MelExitRequested) {
-  if ($Headless -and $ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+  if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   try {
     Update-CompanionSupervision
     Poll-SignedProposalOnce

@@ -23,55 +23,176 @@ $newHash = (Get-FileHash -LiteralPath $packageExe -Algorithm SHA256).Hash
 $expectedEngineHash = (Get-FileHash -LiteralPath $packageEngine -Algorithm SHA256).Hash
 $engineCurrent = (Test-Path -LiteralPath $installedEngine -PathType Leaf) -and
   ((Get-FileHash -LiteralPath $installedEngine -Algorithm SHA256).Hash -eq $expectedEngineHash)
-# Owner maintenance scripts ship beside the executable; an unchanged EXE must
-# not leave stale or broken copies installed.
-$scriptsUpdated = 0
-foreach ($name in @('MEL-Grand-Nettoyage.ps1','MEL-Nettoyage-GitHub.ps1','MEL-Restaurer-Branches.ps1','MEL-Sauvegarde-Locale-D1.ps1')) {
+# Validate support files before prompting, but do not modify the PC yet.
+# This list includes the local MCP launcher and optional tools that the native
+# app expects beside its installed executable. Missing optional files are skipped.
+# MEL-portrait.png is required by the WinForms face panel and is installed with this transaction.
+$supportFiles = @(
+  'MEL-Android-WiFi-Pairing.ps1',
+  'MEL-Local-AI-Benchmark.ps1',
+  'MEL-Waveshare-Flash.ps1',
+  'MEL-MINI-USB-Preflight.ps1',
+  'MEL-MINI-USB-Backup.ps1',
+  'local_readonly_preflight.py',
+  'inspect_partitions.py',
+  'inspect_ota_state.py',
+  'inspect_image.py',
+  'MEL-Grand-Nettoyage.ps1',
+  'MEL-Nettoyage-GitHub.ps1',
+  'MEL-Restaurer-Branches.ps1',
+  'MEL-Sauvegarde-Locale-D1.ps1',
+  'mel-companion-mcp.mjs',
+  'Start-MEL-Companion-MCP.ps1',
+  'MEL-Companion-MCP-README.md',
+  'MEL-portrait.png'
+)
+$supportUpdates = @()
+foreach ($name in $supportFiles) {
   $from = Join-Path $PSScriptRoot $name
   $to = Join-Path $melDir $name
   if (!(Test-Path -LiteralPath $from -PathType Leaf)) { continue }
-  $parseErrors = $null
-  [void][System.Management.Automation.Language.Parser]::ParseFile($from,[ref]$null,[ref]$parseErrors)
-  if ($parseErrors.Count) { throw "COMPANION_PACKAGE_SCRIPT_INVALID:$name" }
+  if ([IO.Path]::GetExtension($name) -eq '.ps1') {
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($from,[ref]$null,[ref]$parseErrors)
+    if ($parseErrors.Count) { throw "COMPANION_PACKAGE_SCRIPT_INVALID:$name" }
+  }
   if (!(Test-Path -LiteralPath $to -PathType Leaf) -or
       (Get-FileHash -LiteralPath $to -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
-    Copy-Item -LiteralPath $from -Destination $to -Force
-    $scriptsUpdated++
+    $supportUpdates += $name
   }
 }
-if ($scriptsUpdated) { Write-Host "Scripts de maintenance mis a jour : $scriptsUpdated." }
-if ($previousHash -eq $newHash -and $engineCurrent) {
-  Write-Host 'Application native et moteur deja a jour. Appairage conserve.'
+function Install-SupportUpdates([string[]]$names) {
+  $changed = New-Object System.Collections.Generic.List[object]
+  try {
+    foreach ($name in $names) {
+      $from = Join-Path $PSScriptRoot $name
+      $to = Join-Path $melDir $name
+      $staged = $to + '.new'
+      $backup = $to + '.previous'
+      $hadOriginal = Test-Path -LiteralPath $to -PathType Leaf
+      if ($hadOriginal) { Copy-Item -LiteralPath $to -Destination $backup -Force }
+      Copy-Item -LiteralPath $from -Destination $staged -Force
+      if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne
+          (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
+        throw "COMPANION_SUPPORT_STAGING_HASH_MISMATCH:$name"
+      }
+      if ($hadOriginal) { [System.IO.File]::Replace($staged,$to,$null) }
+      else { Move-Item -LiteralPath $staged -Destination $to -Force }
+      $changed.Add([pscustomobject]@{Path=$to;Backup=$backup;HadOriginal=$hadOriginal})
+    }
+  } catch {
+    $supportError = $_
+    for ($i=$changed.Count-1; $i -ge 0; $i--) {
+      $entry = $changed[$i]
+      try {
+        if ($entry.HadOriginal -and (Test-Path -LiteralPath $entry.Backup -PathType Leaf)) {
+          Copy-Item -LiteralPath $entry.Backup -Destination $entry.Path -Force
+        } elseif (Test-Path -LiteralPath $entry.Path -PathType Leaf) {
+          Remove-Item -LiteralPath $entry.Path -Force
+        }
+      } catch { Write-Warning "COMPANION_SUPPORT_ROLLBACK_FAILED:$($entry.Path)" }
+    }
+    foreach ($name in $names) {
+      $staged = (Join-Path $melDir $name) + '.new'
+      if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
+    }
+    throw $supportError
+  }
+  foreach ($entry in $changed) {
+    if (Test-Path -LiteralPath $entry.Backup) { Remove-Item -LiteralPath $entry.Backup -Force -ErrorAction SilentlyContinue }
+  }
+  return $changed.Count
+}
+
+$nativeUpdateNeeded = ($previousHash -ne $newHash -or !$engineCurrent)
+if (!$nativeUpdateNeeded -and $supportUpdates.Count -eq 0) {
+  Write-Host 'Application native, moteur et scripts deja a jour. Appairage conserve.'
   return
 }
 Write-Host "PC existant : $($config.computer_id)"
-Write-Host 'Cette operation redemarre MEL Companion en preservant computer.json.'
-$approval = Read-Host 'Confirmer la mise a jour native ? Tapez METTRE_A_JOUR'
+Write-Host 'Cette operation conserve computer.json et ne modifie aucun fichier avant confirmation.'
+$approval = Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'
 if ($approval -cne 'METTRE_A_JOUR') { throw 'COMPANION_UPDATE_NOT_APPROVED' }
+if (!$nativeUpdateNeeded) {
+  $supportUpdated = Install-SupportUpdates -names $supportUpdates
+  if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
+  Write-Host 'Ressources mises a jour. Application native, moteur et appairage conserves.'
+  return
+}
+Write-Host 'La mise a jour native redemarre MEL Companion.'
 $backupExe = Join-Path $melDir 'MEL-Companion.exe.previous'
 $backupEngine = Join-Path $melDir 'MEL-Computer-Companion.ps1.previous'
+$hadBackupEngine = Test-Path -LiteralPath $installedEngine -PathType Leaf
 Copy-Item -LiteralPath $installedExe -Destination $backupExe -Force
 if (Test-Path -LiteralPath $installedEngine) {
   Copy-Item -LiteralPath $installedEngine -Destination $backupEngine -Force
 }
-# Stop only the local installed Companion and its supervised PowerShell engine.
+# Stop and replace only the local installed Companion and its supervised engine.
+# Keep the whole shutdown/replacement/startup sequence inside the rollback boundary.
 # Never stop arbitrary user PowerShell or other desktop applications.
 $exePath = [IO.Path]::GetFullPath($installedExe)
-$native = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
-  Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
-foreach ($process in $native) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
-$escapedEngine = [regex]::Escape($installedEngine)
-$engines = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
-  Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -match $escapedEngine -and [string]$_.CommandLine -match '(?i)(?:^|\s)-Run(?:\s|$)' })
-foreach ($process in $engines) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
 $started = $null
+$stagedExe = $installedExe + '.new'
+$nativeReplaced = $false
+$portraitReplaced = $false
+$hadBackupPortrait = $false
+$installedPortrait = Join-Path $melDir 'MEL-portrait.png'
+$backupPortrait = $installedPortrait + '.previous'
+$stagedPortrait = $installedPortrait + '.new'
 try {
-  # The native executable already implements InstallFiles(): it installs itself,
-  # installs its embedded PowerShell engine, and starts the supervised process.
-  $started = Start-Process -FilePath $packageExe -PassThru
+  $native = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
+    Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
+  foreach ($process in $native) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
+  foreach ($process in $native) { try { Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue } catch {} }
+  $nativeStillRunning = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
+    Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
+  if ($nativeStillRunning.Count) { throw 'COMPANION_NATIVE_STOP_UNCONFIRMED' }
+  $escapedEngine = [regex]::Escape($installedEngine)
+  $engines = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+    Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -match $escapedEngine -and [string]$_.CommandLine -match '(?i)(?:^|\s)-Run(?:\s|$)' })
+  foreach ($process in $engines) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
+  foreach ($process in $engines) { try { Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue } catch {} }
+  $engineStillRunning = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+    Where-Object { $_.ProcessId -ne $PID -and [string]$_.CommandLine -match $escapedEngine -and [string]$_.CommandLine -match '(?i)(?:^|\s)-Run(?:\s|$)' })
+  if ($engineStillRunning.Count) { throw 'COMPANION_ENGINE_STOP_UNCONFIRMED' }
+  # Stage beside the installed target so replacement stays on the same volume.
+  # The package copy is never launched: the running app must live in %LOCALAPPDATA%\\MEL
+  # and must keep working after the extracted ZIP folder is deleted.
+  Copy-Item -LiteralPath $packageExe -Destination $stagedExe -Force
+  if ((Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash -ne $newHash) {
+    throw 'COMPANION_NATIVE_STAGING_HASH_MISMATCH'
+  }
+  [System.IO.File]::Replace($stagedExe,$installedExe,$null)
+  $nativeReplaced = $true
+  # Install the portrait before process startup: the tray icon and initial forms
+  # load it synchronously from the executable directory.
+  if ($supportUpdates -contains 'MEL-portrait.png') {
+    $installedPortrait = Join-Path $melDir 'MEL-portrait.png'
+    $packagePortrait = Join-Path $PSScriptRoot 'MEL-portrait.png'
+    $backupPortrait = $installedPortrait + '.previous'
+    $stagedPortrait = $installedPortrait + '.new'
+    $hadBackupPortrait = Test-Path -LiteralPath $installedPortrait -PathType Leaf
+    if (!(Test-Path -LiteralPath $packagePortrait -PathType Leaf)) { throw 'COMPANION_PORTRAIT_PACKAGE_MISSING' }
+    if ($hadBackupPortrait) { Copy-Item -LiteralPath $installedPortrait -Destination $backupPortrait -Force }
+    Copy-Item -LiteralPath $packagePortrait -Destination $stagedPortrait -Force
+    if ((Get-FileHash -LiteralPath $stagedPortrait -Algorithm SHA256).Hash -ne
+        (Get-FileHash -LiteralPath $packagePortrait -Algorithm SHA256).Hash) {
+      throw 'COMPANION_PORTRAIT_STAGING_HASH_MISMATCH'
+    }
+    if ($hadBackupPortrait) { [System.IO.File]::Replace($stagedPortrait,$installedPortrait,$null) }
+    else { Move-Item -LiteralPath $stagedPortrait -Destination $installedPortrait -Force }
+    $portraitReplaced = $true
+    $supportUpdates = @($supportUpdates | Where-Object { $_ -ne 'MEL-portrait.png' })
+  }
+  # Start the installed copy, which embeds and installs the matching PowerShell engine.
+  $started = Start-Process -FilePath $installedExe -PassThru
   Start-Sleep -Seconds 4
   $started.Refresh()
   if ($started.HasExited) { throw "COMPANION_NATIVE_UPGRADE_EXITED:$($started.ExitCode)" }
+  $running = Get-CimInstance Win32_Process -Filter "ProcessId = $($started.Id)"
+  if (!$running -or ![string]::Equals([string]$running.ExecutablePath,[IO.Path]::GetFullPath($installedExe),[StringComparison]::OrdinalIgnoreCase)) {
+    throw 'COMPANION_NATIVE_RUNNING_FROM_NON_INSTALLED_PATH'
+  }
   if (!(Test-Path -LiteralPath $installedExe -PathType Leaf) -or
       (Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -ne $newHash) {
     throw 'COMPANION_NATIVE_INSTALL_HASH_MISMATCH'
@@ -83,25 +204,48 @@ try {
       (Get-FileHash -LiteralPath $installedEngine -Algorithm SHA256).Hash -ne $expectedEngineHash) {
     throw 'COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH'
   }
-  Write-Host 'Companion natif mis a jour et demarre. Controlez son etat dans MEL.'
+  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force }
+  # Only update adjacent MCP/support files after the installed EXE and its
+  # embedded engine have both started and passed path/hash verification.
+  $supportUpdated = Install-SupportUpdates -names $supportUpdates
+  if ($supportUpdated) { Write-Host "Ressources locales mises a jour : $supportUpdated." }
+  if (Test-Path -LiteralPath $backupPortrait) { Remove-Item -LiteralPath $backupPortrait -Force -ErrorAction SilentlyContinue }
+  Write-Host 'Companion natif mis a jour dans le dossier MEL installe et demarre depuis cet emplacement.'
 } catch {
-  # The new packaged process may still hold the installed EXE open. Stop it
-  # before restoring, and retain the original failure even if rollback fails.
   $upgradeError = $_
-  try {
-    if ($null -ne $started -and -not $started.HasExited) {
-      Stop-Process -Id $started.Id -Force -ErrorAction Stop
-      $started.WaitForExit(5000) | Out-Null
+  # Stop the new process only if this updater actually replaced the installed EXE.
+  if ($nativeReplaced) {
+    try {
+      if ($null -ne $started -and -not $started.HasExited) {
+        Stop-Process -Id $started.Id -Force -ErrorAction Stop
+        $started.WaitForExit(5000) | Out-Null
+      }
+      $newInstalled = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
+        Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
+      foreach ($process in $newInstalled) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
+    } catch { Write-Warning "COMPANION_ROLLBACK_PROCESS_STOP_FAILED:$($_.Exception.Message)" }
+    # The installed binary was replaced, so restore both native and embedded engine.
+    Copy-Item -LiteralPath $backupExe -Destination $installedExe -Force
+    if ($hadBackupEngine -and (Test-Path -LiteralPath $backupEngine -PathType Leaf)) {
+      Copy-Item -LiteralPath $backupEngine -Destination $installedEngine -Force
+    } elseif (!$hadBackupEngine -and (Test-Path -LiteralPath $installedEngine -PathType Leaf)) {
+      Remove-Item -LiteralPath $installedEngine -Force
     }
-    $newInstalled = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
-      Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
-    foreach ($process in $newInstalled) { Stop-Process -Id $process.ProcessId -Force -ErrorAction Stop }
-  } catch { Write-Warning "COMPANION_ROLLBACK_PROCESS_STOP_FAILED:$($_.Exception.Message)" }
-  # Restore installed native binary and script before restarting the previous UI.
-  Copy-Item -LiteralPath $backupExe -Destination $installedExe -Force
-  if (Test-Path -LiteralPath $backupEngine -PathType Leaf) {
-    Copy-Item -LiteralPath $backupEngine -Destination $installedEngine -Force
+    if ($portraitReplaced) {
+      if ($hadBackupPortrait -and (Test-Path -LiteralPath $backupPortrait -PathType Leaf)) {
+        Copy-Item -LiteralPath $backupPortrait -Destination $installedPortrait -Force
+      } elseif (!$hadBackupPortrait -and (Test-Path -LiteralPath $installedPortrait -PathType Leaf)) {
+        Remove-Item -LiteralPath $installedPortrait -Force
+      }
+    }
   }
-  Start-Process -FilePath $installedExe | Out-Null
+  if (Test-Path -LiteralPath $stagedPortrait) { Remove-Item -LiteralPath $stagedPortrait -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $backupPortrait) { Remove-Item -LiteralPath $backupPortrait -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }
+  # If failure happened before replacement, the previous installed binary is
+  # untouched. Restart it only when the old process was stopped successfully.
+  $currentNative = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
+    Where-Object { $_.ExecutablePath -and [string]::Equals([string]$_.ExecutablePath,$exePath,[StringComparison]::OrdinalIgnoreCase) })
+  if (!$currentNative.Count) { Start-Process -FilePath $installedExe | Out-Null }
   throw $upgradeError
 }

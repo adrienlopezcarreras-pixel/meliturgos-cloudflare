@@ -21,6 +21,7 @@ test('stdio server advertises status and consented proposal tools',async()=>{
   {jsonrpc:'2.0',id:2,method:'tools/list'}
  ]);
  assert.equal(results[0].result.serverInfo.name,'mel-companion-consented');
+ assert.equal(results[0].result.serverInfo.version,'0.3.0');
  assert.deepEqual(results[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose']);
 });
 
@@ -258,15 +259,15 @@ test('server rejection cannot be mistaken for a queued or completed click',async
  assert.equal(JSON.stringify(results).includes('pending_native_confirmation'),false);
 });
 
-test('proposal tool publishes distinct click and navigation-key schemas',async()=>{
+test('proposal tool publishes distinct click, navigation-key and text-entry schemas',async()=>{
  const results=await request([{jsonrpc:'2.0',id:108,method:'tools/list'}]);
  const proposal=results[0].result.tools.find(t=>t.name==='mel_companion_propose');
  assert.ok(proposal);
  assert.deepEqual(proposal.inputSchema.required,['computer_id','action','payload']);
  assert.equal(proposal.inputSchema.properties.computer_id.pattern,'^[!-~]+$');
  assert.equal(proposal.inputSchema.additionalProperties,false);
- assert.equal(proposal.inputSchema.oneOf.length,2);
- const [click,key]=proposal.inputSchema.oneOf;
+ assert.equal(proposal.inputSchema.oneOf.length,3);
+ const [click,key,typed]=proposal.inputSchema.oneOf;
  assert.equal(click.properties.action.const,'windows.input.click');
  assert.deepEqual(click.properties.payload.required,['x','y']);
  assert.equal(click.properties.payload.properties.x.maximum,16384);
@@ -276,6 +277,10 @@ test('proposal tool publishes distinct click and navigation-key schemas',async()
  assert.equal(key.properties.payload.additionalProperties,false);
  assert.equal(key.properties.payload.properties.key.enum.includes('ENTER'),true);
  assert.equal(key.properties.payload.properties.key.enum.includes('HELLO'),false);
+ assert.equal(typed.properties.action.const,'windows.input.type');
+ assert.deepEqual(typed.properties.payload.required,['text']);
+ assert.equal(typed.properties.payload.properties.text.maxLength,4000);
+ assert.equal(typed.properties.payload.additionalProperties,false);
 });
 
 test('untrusted proposal error codes and details are never reflected to MCP',async()=>{
@@ -307,4 +312,27 @@ test('authorized navigation key is only queued for local Windows confirmation',a
   request_id:'fedcba9876543210fedcba9876543210',
   status:'pending_native_confirmation',executed:false,verified:false
  });
+});
+
+test('local stdio MCP accepts confirmed Unicode text-entry proposals and never claims execution',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:108,method:'tools/call',params:{name:'mel_companion_propose',arguments:{
+  computer_id:'win-1',action:'windows.input.type',payload:{text:'Bonjour, Jérusalem !'+String.fromCharCode(10)+'Vérité interdite — 2026'}
+ }}}],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-owner-token',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-typed-proposal-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.deepEqual(data,{request_id:'fedcba9876543210fedcba9876543210',status:'pending_native_confirmation',executed:false,verified:false});
+});
+
+test('local stdio MCP rejects oversized and control-laden keyboard text before network access',async()=>{
+ const invalid=['x'.repeat(4001),'bad'+String.fromCharCode(0)+'text','bad'+String.fromCharCode(7)+'text'];
+ const results=await request(invalid.map((text,i)=>({jsonrpc:'2.0',id:109+i,method:'tools/call',params:{name:'mel_companion_propose',arguments:{
+  computer_id:'win-1',action:'windows.input.type',payload:{text}
+ }}})),{MEL_MCP_SERVER_URL:'https://example.com/',MEL_MCP_OWNER_TOKEN:'fixture-token'});
+ for(const result of results){
+  assert.equal(result.result.isError,true);
+  assert.match(result.result.content[0].text,/INVALID_TYPED_TEXT/);
+ }
 });

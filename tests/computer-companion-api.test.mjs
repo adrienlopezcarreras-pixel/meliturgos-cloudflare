@@ -214,7 +214,8 @@ test('Windows desktop v2 keeps tray UI, headless engine, and packaged EXE contra
 
   assert.match(desktop,/NotifyIcon/);
   assert.match(desktop,/MEL-Companion\.exe/);
-  assert.match(desktop,/MEL_COMPANION_HEADLESS/);
+  assert.match(desktop,/MEL_COMPANION_NO_TRAY/);
+  assert.match(desktop,/EnvironmentVariables\["MEL_COMPANION_HEADLESS"\]\s*=\s*"0"/);
   assert.match(desktop,/MEL_COMPANION_PARENT_PID/);
   assert.match(desktop,/SetProcessDpiAwarenessContext/);
   assert.match(desktop,/"screen",screen/);
@@ -235,6 +236,10 @@ test('Windows desktop v2 keeps tray UI, headless engine, and packaged EXE contra
   assert.match(desktop,/allowed_app_count/);
   assert.match(desktop,/allowed_path_count/);
   assert.match(companion,/MEL_COMPANION_HEADLESS/);
+  assert.match(companion,/MEL_COMPANION_NO_TRAY/);
+  assert.match(companion,/\$NoTrayUi\s*=\s*\$Headless\s+-or\s+\$env:MEL_COMPANION_NO_TRAY\s+-eq\s+"1"/);
+  assert.match(companion,/if \(\$ParentPid -gt 0 -and -not \(Get-Process -Id \$ParentPid -ErrorAction SilentlyContinue\)\) \{ break \}/);
+  assert.match(companion,/windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
   assert.match(companion,/MEL_COMPANION_PARENT_PID/);
   assert.match(companion,/SetProcessDpiAwarenessContext/);
   assert.match(companion,/engine_version/);
@@ -358,15 +363,15 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
   }finally{DB.close();}
 });
 
-test('Windows Companion 2.3.18 preserves interactive desktop geometry and engine self-refresh',async()=>{
+test('Windows Companion 2.3.19 preserves interactive desktop geometry and engine self-refresh',async()=>{
   const desktop=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
   const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
-  assert.match(desktop,/Version = "2\.3\.18"/);
+  assert.match(desktop,/Version = "2\.3\.19"/);
   assert.match(desktop,/EnsureCompanion/);
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.4"/);
+  assert.match(companion,/\$Version = "1\.5\.6"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -442,7 +447,7 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
       'content-type':'application/json'
     };
     await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?')
-      .bind(Date.now(),JSON.stringify({remote_access_enabled:true}),'pc-signed-route-test').run();
+      .bind(Date.now(),JSON.stringify({remote_access_enabled:true,windows_session_id:1,windows_interactive:true,screen:{x:0,y:0,width:1920,height:1080}}),'pc-signed-route-test').run();
 
     let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/capabilities',{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
@@ -520,6 +525,24 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     }),env);
     assert.equal(response.status,409);
     assert.equal((await response.json()).code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
+
+    // Unicode text entry uses the same signed, one-use proposal channel.
+    const typedText='Bonjour, Jérusalem !\nVérité interdite — 2026';
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/proposals/submit','POST',{
+      computer_id:'pc-signed-route-test',action:'windows.input.type',payload:{text:typedText}
+    }),env);
+    assert.equal(response.status,200);
+    const typed=await response.json();
+    assert.equal(typed.status,'pending_native_confirmation');
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next',{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    const typedProposal=await response.json();
+    assert.equal(typedProposal.action,'windows.input.type');
+    assert.deepEqual(typedProposal.payload,{text:typedText});
+    assert.match(typedProposal.signature,/^[0-9a-f]{64}$/);
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+typed.request_id,{headers:deviceHeaders}),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{ok:true,permitted:true,code:'AUTHORIZED'});
 
     // A second queued proposal is invalidated by owner STOP and cannot be claimed.
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/proposals/submit','POST',{

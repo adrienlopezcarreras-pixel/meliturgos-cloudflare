@@ -16,9 +16,18 @@ test('restarts and updates never leave a stale cleanup script installed', () => 
   const cs = readFileSync('windows-companion/MEL-Companion.cs', 'utf8');
   assert.match(cs, /File\.GetLastWriteTimeUtc\(from\) > File\.GetLastWriteTimeUtc\(to\)/);
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
-  assert.match(update, /'MEL-Sauvegarde-Locale-D1\.ps1'\)\) \{/);
+  assert.match(update, /'MEL-Sauvegarde-Locale-D1\.ps1'/);
   assert.match(update, /COMPANION_PACKAGE_SCRIPT_INVALID/);
-  assert.ok(update.indexOf('$scriptsUpdated') < update.indexOf('deja a jour'));
+  assert.ok(update.indexOf('$supportFiles = @(') < update.indexOf('deja a jour'));
+  assert.ok(update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'") < update.lastIndexOf('Install-SupportUpdates -names $supportUpdates'));
+  assert.match(update, /'mel-companion-mcp\.mjs'/);
+  assert.match(update, /'Start-MEL-Companion-MCP\.ps1'/);
+  assert.match(update, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\$null\)/);
+  assert.match(update, /Move-Item -LiteralPath \$staged -Destination \$to -Force/);
+  assert.match(update, /Copy-Item -LiteralPath \$entry\.Backup -Destination \$entry\.Path -Force/);
+  assert.match(update, /COMPANION_NATIVE_STOP_UNCONFIRMED/);
+  assert.match(update, /COMPANION_ENGINE_STOP_UNCONFIRMED/);
 });
 
 test('native npm/wrangler stderr notices never abort the local backup', () => {
@@ -53,4 +62,66 @@ test('the isolated restore runs in one transaction and ignores the export transa
 test('the GitHub cleanup reads the repository without a trailing slash', () => {
   const script = readFileSync('windows-companion/MEL-Nettoyage-GitHub.ps1', 'utf8');
   assert.match(script, /\$endpoint= if\(\$path\)\{"repos\/\$Repo\/\$path"\}else\{"repos\/\$Repo"\}/);
+});
+
+test('native Companion updater starts the installed executable, not the extracted ZIP copy', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  assert.match(update, /\$stagedExe = \$installedExe \+ '\.new'/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\$null\)/);
+  assert.match(update, /Start-Process -FilePath \$installedExe -PassThru/);
+  assert.doesNotMatch(update, /Start-Process -FilePath \$packageExe/);
+  assert.match(update, /COMPANION_NATIVE_RUNNING_FROM_NON_INSTALLED_PATH/);
+  assert.match(update, /COMPANION_NATIVE_STAGING_HASH_MISMATCH/);
+  assert.match(update, /Copy-Item -LiteralPath \$backupExe -Destination \$installedExe -Force/);
+});
+
+test('MCP/support files are committed only after the installed native process and engine pass verification', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  const installFunction = update.slice(update.indexOf('function Install-SupportUpdates'), update.indexOf('$nativeUpdateNeeded ='));
+  assert.match(installFunction, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
+  assert.match(installFunction, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\$null\)/);
+  assert.match(installFunction, /COMPANION_SUPPORT_ROLLBACK_FAILED/);
+  assert.match(installFunction, /throw \$supportError/);
+  const consent = update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'");
+  const invocation = update.lastIndexOf('Install-SupportUpdates -names $supportUpdates');
+  const processPath = update.indexOf('COMPANION_NATIVE_RUNNING_FROM_NON_INSTALLED_PATH');
+  const engineHash = update.indexOf('COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH');
+  assert.ok(consent >= 0 && invocation > consent);
+  assert.ok(processPath > consent && engineHash > processPath);
+  assert.ok(invocation > engineHash, 'support assets must wait until native EXE and embedded engine are verified');
+  assert.match(update, /Install-SupportUpdates -names \$supportUpdates/);
+});
+
+test('updater restores the previous EXE only after the new EXE was actually replaced', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  assert.match(update, /\$nativeReplaced = \$false/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\$null\)\s+\$nativeReplaced = \$true/);
+  const catchBlock = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
+  assert.match(catchBlock, /if \(\$nativeReplaced\)\s*\{/);
+  assert.ok(catchBlock.indexOf('if ($nativeReplaced)') < catchBlock.indexOf('Copy-Item -LiteralPath $backupExe'));
+  assert.match(catchBlock, /if \(!\$currentNative\.Count\) \{ Start-Process -FilePath \$installedExe/);
+});
+
+
+test('updater installs the portrait expected beside the executable and restores a previously absent engine', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  const desktop = readFileSync('windows-companion/MEL-Companion.cs', 'utf8');
+  const build = readFileSync('scripts/build-windows-release.ps1', 'utf8');
+  assert.match(desktop, /MEL-portrait\.png/);
+  assert.match(build, /MEL-portrait\.png/);
+  assert.match(update, /'MEL-portrait\.png'/);
+  assert.match(update, /\$portraitReplaced = \$false/);
+  assert.match(update, /COMPANION_PORTRAIT_STAGING_HASH_MISMATCH/);
+  assert.match(update, /\$portraitReplaced = \$true/);
+  const portraitInstall = update.indexOf("if ($supportUpdates -contains 'MEL-portrait.png')");
+  const nativeStart = update.indexOf('$started = Start-Process -FilePath $installedExe -PassThru');
+  const rollback = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
+  assert.ok(portraitInstall > 0 && portraitInstall < nativeStart, 'portrait must be installed before WinForms startup');
+  assert.match(rollback, /if \(\$portraitReplaced\)/);
+  assert.match(rollback, /Copy-Item -LiteralPath \$backupPortrait -Destination \$installedPortrait -Force/);
+  assert.match(rollback, /!\$hadBackupPortrait[\s\S]*?Remove-Item -LiteralPath \$installedPortrait -Force/);
+  assert.match(update, /\$hadBackupEngine = Test-Path -LiteralPath \$installedEngine -PathType Leaf/);
+
+  assert.match(rollback, /\$hadBackupEngine -and .*\$backupEngine/);
+  assert.match(rollback, /!\$hadBackupEngine[\s\S]*?Remove-Item -LiteralPath \$installedEngine -Force/);
 });
