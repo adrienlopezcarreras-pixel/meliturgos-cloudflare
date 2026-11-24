@@ -150,6 +150,8 @@ jobs:
             bridge_preparation_ready:body?.bridge_preparation_ready===true,
             bridge_job:body?.bridge_job||null,
             bridge_executor:body?.bridge_executor||null,
+            local_pc:['COMPANION_OFFLINE_OR_NOT_AUTHORIZED','COMPANION_NO_ACTIVE_WINDOWS_DEVICE','COMPANION_REMOTE_ACCESS_DISABLED','COMPANION_HEARTBEAT_STALE','COMPANION_DEVICE_LOOKUP_FAILED','LOCAL_COMPUTE_DISABLED','LOCAL_DB_UNAVAILABLE','LOCAL_CHECK_FAILED','LOCAL_UNAVAILABLE'].includes(body?.local_pc)?body.local_pc:null,
+            local_pc_reason:['COMPANION_NO_ACTIVE_WINDOWS_DEVICE','COMPANION_REMOTE_ACCESS_DISABLED','COMPANION_HEARTBEAT_STALE','COMPANION_DEVICE_LOOKUP_FAILED'].includes(body?.local_pc_reason)?body.local_pc_reason:null,
             completed:Array.isArray(body?.completed)?body.completed:[],
             rejected:Array.isArray(body?.rejected)?body.rejected:[],
           };

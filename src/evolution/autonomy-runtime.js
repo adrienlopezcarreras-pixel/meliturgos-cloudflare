@@ -984,6 +984,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
         advanced: false,
         progress: { advanced: false, events: [], work_remaining: null, waiting_external: true, block_reason: 'AI_DAILY_NEURON_BUDGET_EXHAUSTED' },
         local_pc: local?.code || 'LOCAL_UNAVAILABLE',
+        local_pc_reason: local?.reason || null,
         candidate_branch: env?.MEL_GITHUB_BRANCH || CANONICAL_CANDIDATE_BRANCH,
         control,
       };
