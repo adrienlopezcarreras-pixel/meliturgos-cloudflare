@@ -1,5 +1,13 @@
 // Raw source is emitted into /professor; keep it independent of bundler helpers.
 export const ACTION_RECEIPT_RUNTIME = String.raw`
+/**
+ * Runtime helpers for UI action receipts.
+ * Guarantees:
+ *  - Real API receipt (status, code, reference) is displayed.
+ *  - Refusals (e.g., 403, 503) are shown without invented reference IDs.
+ *  - Duplicate clicks share the same in‑flight request and do not trigger
+ *    a second mutation; a short timeout clears the deduplication map.
+ */
 const actionRequests=new Map();
 function showActionReceipt(url,receipt){
   let node=document.getElementById('apiActionReceipt');
@@ -16,11 +24,13 @@ function showActionReceipt(url,receipt){
   node.textContent='Reçu API HTTP '+receipt.status+' · '+safe(data.code||data.error||data.status||(data.ok===false?'REFUSED':'RESPONSE_RECEIVED'))+' · '+(reference?'référence '+safe(reference):'référence non fournie');
 }
 async function fetchActionWithReceipt(url,opts,timeout){
+  // Normalise body for hashing: undefined → empty string, otherwise keep as‑is.
   // Ensure that refusal responses (e.g., 403, 503) are displayed without a reference ID.
   if(!/^\/api\/(work\/|memory\/|gen2\/(shardvault|augmentio|council|connections|oauth|migration)\/|learning\/lora\/)/.test(url)||
       (opts.body!==undefined&&typeof opts.body!=='string'))return fetchJsonWithTimeout(url,opts,timeout);
   // Hash instead of retaining JSON keys containing connection credentials.
-  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(opts.body||''));
+  const bodyForHash = typeof opts.body === 'string' ? opts.body : '';
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(bodyForHash));
   const key=String(opts.method||'POST').toUpperCase()+' '+url+' '+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
   const previous=actionRequests.get(key);
   if(previous){showActionReceipt(url,previous.receipt);return previous.task;}

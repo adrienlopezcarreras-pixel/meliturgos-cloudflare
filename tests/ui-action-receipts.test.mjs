@@ -47,6 +47,7 @@ test('an unacknowledged mutation remains ambiguous and is not immediately sent t
   assert.equal(calls,1);assert.match(ui.text(),/Réponse non confirmée/);
 });
 test('different user intents are not collapsed',async()=>{
+  // Ensure that distinct request bodies generate distinct keys and are not deduped.
   let calls=0;const ui=await browser(async()=>Response.json({id:++calls}));
   await ui.send('/api/work/jobs','{"goal":"first"}');await ui.send('/api/work/jobs','{"goal":"second"}');assert.equal(calls,2);
 });
