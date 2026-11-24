@@ -490,20 +490,44 @@ async function imageGenerate(env, input = {}) {
     ? Math.min(20, Math.max(1, Math.trunc(requestedSteps)))
     : 4;
 
-  const result = await env.AI.run(WORKERS_AI_IMAGE_MODEL, {
-    prompt,
-    num_steps: numSteps,
-  }, { rejectIfBusy: true });
-  const generated = await generatedImageBytes(result);
+  let result;
+  try {
+    result = await env.AI.run(WORKERS_AI_IMAGE_MODEL, {
+      prompt,
+      num_steps: numSteps,
+    }, { rejectIfBusy: true });
+  } catch (error) {
+    const status = Number(error?.status ?? error?.statusCode);
+    const code = String(error?.code ?? '');
+    const message = String(error?.message ?? '');
+    if (status === 429 || code === '3040' || /\b3040\b|capacity temporarily exceeded/i.test(message)) {
+      throw mediaError('WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED', 503);
+    }
+    throw mediaError('WORKERS_AI_IMAGE_INFERENCE_FAILED', status >= 400 && status <= 599 ? status : 503);
+  }
+  let generated;
+  try {
+    generated = await generatedImageBytes(result);
+  } catch (error) {
+    if (error?.code === 'WORKERS_AI_IMAGE_UPSTREAM_FAILED' ||
+        error?.code === 'WORKERS_AI_IMAGE_OUTPUT_INVALID' ||
+        error?.code === 'WORKERS_AI_MEDIA_BASE64_INVALID') throw error;
+    throw mediaError('WORKERS_AI_IMAGE_READ_FAILED', 502);
+  }
   if (!generated.bytes.byteLength) throw mediaError('WORKERS_AI_IMAGE_OUTPUT_EMPTY', 502);
   if (generated.bytes.byteLength > MAX_IMAGE_BYTES) throw mediaError('WORKERS_AI_IMAGE_OUTPUT_TOO_LARGE', 502);
   const mime = generated.mime.startsWith('image/') ? generated.mime : 'image/png';
-  const artifact = await storePrivateArtifact(env, generated.bytes, {
-    capability: 'media.image.generate',
-    model: WORKERS_AI_IMAGE_MODEL,
-    mime,
-    extension: mime.includes('jpeg') ? 'jpg' : 'png',
-  });
+  let artifact;
+  try {
+    artifact = await storePrivateArtifact(env, generated.bytes, {
+      capability: 'media.image.generate',
+      model: WORKERS_AI_IMAGE_MODEL,
+      mime,
+      extension: mime.includes('jpeg') ? 'jpg' : 'png',
+    });
+  } catch {
+    throw mediaError('WORKERS_AI_IMAGE_PRIVATE_STORAGE_FAILED', 503);
+  }
   return Object.freeze({
     ok: true,
     schema: 'mel.workers-ai-media/v1',
