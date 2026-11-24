@@ -118,17 +118,19 @@ test('Workers AI media adapters stay absent without a fresh exact-model zero-cos
   assert.equal(f.calls(), 0);
 });
 
-test('LLaVA performs exact-model image analysis with Cloudflare image-to-text schema', async () => {
+test('Moondream performs exact-model image analysis with Cloudflare image-to-text schema', async () => {
   const png = Uint8Array.from([137,80,78,71,13,10,26,10,1,2,3,4]);
   const f = fixture({
     proofJson: proof([WORKERS_AI_VISION_MODEL]),
     run: async (model, input, options) => {
       assert.equal(model, WORKERS_AI_VISION_MODEL);
-      assert.deepEqual(input.image, Array.from(png));
-      assert.equal(input.prompt, 'Décris précisément.');
+      assert.equal(input.image, 'data:image/png;base64,' + Buffer.from(png).toString('base64'));
+      assert.equal(input.task, 'query');
+      assert.equal(input.reasoning, false);
+      assert.equal(input.question, 'Décris précisément.');
       assert.equal(input.max_tokens, 512);
       assert.deepEqual(options, { rejectIfBusy: true });
-      return { description: 'Une image de test observable.' };
+      return { answer: 'Une image de test observable.' };
     },
   });
   const adapters = createWorkersAiZeroCostMediaCapabilities(f.env);
@@ -141,7 +143,7 @@ test('LLaVA performs exact-model image analysis with Cloudflare image-to-text sc
   assert.equal(result.ok, true);
   assert.equal(result.capability, 'media.image.analyze');
   assert.equal(result.model, WORKERS_AI_VISION_MODEL);
-  assert.equal(result.engine, 'workers-ai-llava-1.5-7b-hf');
+  assert.equal(result.engine, 'workers-ai-moondream3.1');
   assert.equal(result.analysis, 'Une image de test observable.');
   assert.equal(result.source.size, png.byteLength);
   assert.match(result.source.sha256, /^[0-9a-f]{64}$/);
@@ -285,19 +287,19 @@ test('Whisper inline transcription fails before AI when audio requires chunking'
 });
 
 
-test('video analysis uses LLaVA only for storyboard vision and never for text-only synthesis', async () => {
+test('video analysis uses Moondream only for storyboard vision and never for text-only synthesis', async () => {
   const video = Uint8Array.from([0,0,0,24,102,116,121,112,1,2,3,4]);
   const sprite = Uint8Array.from([137,80,78,71,13,10,26,10,9,8,7,6]);
   const f = fixture({
     proofJson: proof([WORKERS_AI_VISION_MODEL, WORKERS_AI_TRANSCRIPTION_MODEL]),
     run: async (model, input, options) => {
       assert.equal(model, WORKERS_AI_VISION_MODEL);
-      assert.deepEqual(input.image, Array.from(sprite));
-      assert.equal(typeof input.prompt, 'string');
+      assert.equal(input.image, 'data:image/png;base64,' + Buffer.from(sprite).toString('base64'));
+      assert.equal(typeof input.question, 'string');
       assert.equal(input.max_tokens, 512);
       assert.equal(input.messages, undefined);
       assert.deepEqual(options, { rejectIfBusy: true });
-      return { description: 'Deux scènes visibles dans le storyboard.' };
+      return { answer: 'Deux scènes visibles dans le storyboard.' };
     },
   });
   f.env.MEL_BROWSER_RUN_ZERO_COST_PROOF_JSON = browserProof();
