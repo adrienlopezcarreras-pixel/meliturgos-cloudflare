@@ -810,7 +810,7 @@ export class MentorEngine {
       if (scope && !allowed.length) throw Object.assign(new Error('MENTOR_TEST_REQUIRED'), { code: 'MENTOR_TEST_REQUIRED' });
       const testVisibleScope = [];
       const output = await boundedMentorInvoke(provider, {
-        input: promptWithinLimit(visible => buildTestFollowUpPrompt({ goal: objective, change: bounded(typeof raw === 'string' ? raw : JSON.stringify(proposal), Math.min(12000, Math.floor(promptLimit(provider) / 3))), files: visible, allowed }), testFiles, promptLimit(provider), testVisibleScope, focusGoal),
+        input: promptWithinLimit(visible => buildTestFollowUpPrompt({ goal: objective, change: bounded(typeof raw === 'string' ? raw : JSON.stringify(proposal), Math.min(12000, Math.floor(promptLimit(provider) / 3))), files: visible, allowed }), [...testFiles, ...files.filter(file => !testFiles.includes(file))], promptLimit(provider), testVisibleScope, focusGoal),
         context: { purpose: 'mel-autonomous-development-test-completion', job_id: jobId || null, mode, inference_settings: learned.inference },
       }, Math.max(10, Math.min(this.invokeTimeoutMs, remaining())));
       const test = await assertImportsResolve(normalizeProposal(output?.text ?? output,
