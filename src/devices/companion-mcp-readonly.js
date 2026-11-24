@@ -11,6 +11,11 @@ import { validCompanionAppName } from "./companion-app-name.js";
 
 const VERSION = "2025-03-26";
 const ID = { type: "string", minLength: 1, maxLength: 128 };
+const STATUS_TOOL = {
+  name: "mel_companion_status",
+  description: "Read the authenticated owner's MEL Companion connection status.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false }
+};
 const OBSERVE_TOOL = {
   name: "mel_observe",
   description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and a screenshot image. Observation only; does not interact.",
@@ -226,12 +231,22 @@ export async function handleCompanionMcp(request, deps) {
     case "tools/list": {
       const complete = deps.controlAuthorized === true &&
         ["observe", "act", "awaitProposal", "halt"].every(k => typeof deps[k] === "function");
-      return response(result(id, { tools: complete ? TOOLS : [] }));
+      const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
+      return response(result(id, { tools: complete ? [...statusTools, ...TOOLS] : statusTools }));
     }
     case "tools/call": {
-      if (deps.controlAuthorized !== true) return response(error(id, -32602, "COMPANION_CONTROL_SCOPE_REQUIRED"), 403);
       const name = body.params?.name;
       const args = body.params?.arguments ?? {};
+      if (name === STATUS_TOOL.name && typeof deps.readStatus === "function") {
+        if (!exactKeys(args, [])) return response(error(id, -32602, "Invalid arguments"), 400);
+        try {
+          const status = await deps.readStatus();
+          return textResult(id, status);
+        } catch {
+          return toolError(id, "COMPANION_STATUS_UNAVAILABLE");
+        }
+      }
+      if (deps.controlAuthorized !== true) return response(error(id, -32602, "COMPANION_CONTROL_SCOPE_REQUIRED"), 403);
       if (name === OBSERVE_TOOL.name) {
         if (!validObserve(args) || typeof deps.observe !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);

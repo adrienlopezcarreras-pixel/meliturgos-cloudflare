@@ -1,3 +1,4 @@
+import { readCompanionStatusFromD1 } from './companion-mcp-d1-status.js';
 import { handleCompanionMcp } from './companion-mcp-readonly.js';
 import { verifyConfiguredCompanionOAuthOwner } from './companion-mcp-oauth.js';
 import { companionMcpProtectedResourceMetadata } from './companion-mcp-metadata.js';
@@ -58,6 +59,7 @@ export async function handleAuthenticatedCompanionMcp(
   const handlers = {
     authorizedOwner: true,
     controlAuthorized,
+    readStatus: () => readCompanionStatusFromD1(env),
     expectedOrigin: env?.MCP_ALLOWED_ORIGIN || undefined,
     ...(controlAuthorized ? {
       observe: callbacks.observe || (args => observeCompanionForMcp(env, args)),

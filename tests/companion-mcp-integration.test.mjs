@@ -39,7 +39,7 @@ test('MCP integration fails closed when OAuth verifier throws', async () => {
 test('authenticated status-only owner receives no desktop-control tools', async () => {
   const response = await handleAuthenticatedCompanionMcp(request(), env, owner(['companion:status']), callbacks);
   assert.equal(response.status, 200);
-  assert.deepEqual((await response.json()).result.tools, []);
+  assert.deepEqual((await response.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);
 });
 
 test('four tools are exposed only with the separately verified companion:control scope', async () => {
@@ -47,7 +47,7 @@ test('four tools are exposed only with the separately verified companion:control
     owner(['companion:status', 'companion:control']), callbacks);
   assert.equal(response.status, 200);
   const names = (await response.json()).result.tools.map(tool => tool.name);
-  assert.deepEqual(names, ['mel_observe', 'mel_act', 'mel_await', 'mel_halt']);
+  assert.deepEqual(names, ['mel_companion_status', 'mel_observe', 'mel_act', 'mel_await', 'mel_halt']);
 });
 
 test('authorized MCP dispatches an observe request to the existing Companion bridge', async () => {
@@ -122,7 +122,7 @@ test('OAuth preview initializes MCP but never advertises or accepts desktop tool
     request('tools/list'), preview, identity, callbacks
   );
   assert.equal(listed.status, 200);
-  assert.deepEqual((await listed.json()).result.tools, []);
+  assert.deepEqual((await listed.json()).result.tools.map(tool => tool.name), ['mel_companion_status']);
 
   let called = false;
   const action = await handleAuthenticatedCompanionMcp(
@@ -135,4 +135,22 @@ test('OAuth preview initializes MCP but never advertises or accepts desktop tool
   assert.equal(action.status, 403);
   assert.equal((await action.json()).error.message, 'COMPANION_CONTROL_SCOPE_REQUIRED');
   assert.equal(called, false);
+});
+
+test('status-only OAuth reads the bound device registry without exposing credentials', async () => {
+  const db = { prepare(sql) {
+    assert.match(sql, /FROM computer_devices/);
+    return { all: async () => ({ results: [{ name: 'Windows PC', halted: 0,
+      last_seen_at: Date.now() - 1000, token: 'private-token' }] }) };
+  } };
+  const response = await handleAuthenticatedCompanionMcp(
+    request('tools/call', { name: 'mel_companion_status' }),
+    { ...env, DB: db, COMPANION_MCP_DESKTOP_ENABLED: 'false' },
+    owner(['companion:status'])
+  );
+  assert.equal(response.status, 200);
+  const status = JSON.parse((await response.json()).result.content[0].text);
+  assert.equal(status.devices[0].online, true);
+  assert.equal(status.devices[0].name, 'Windows PC');
+  assert.equal(Object.hasOwn(status.devices[0], 'token'), false);
 });
