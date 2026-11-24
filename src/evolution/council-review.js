@@ -244,7 +244,11 @@ export async function runCouncilReview(env, { diff, goal = '', models = null, ti
       return { decision: 'APPROVED', reviews, stage: 'TWO_MODEL_UNANIMOUS' };
     }
   }
-  for (; index < catalog.length && reviews.filter(answered).length < MIN_ANSWERS; index += 4) {
+  // All Workers AI reviewers share the same daily neuron budget. Do not
+  // start another batch after an explicit shared-budget refusal.
+  const sharedBudgetExhausted = () => reviews.some(review =>
+    /^WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED(?::|$)/.test(String(review.error || '')));
+  for (; index < catalog.length && reviews.filter(answered).length < MIN_ANSWERS && !sharedBudgetExhausted(); index += 4) {
     reviews.push(...await askModels(env, catalog.slice(index, index + 4), user, timeoutMs, system));
   }
   const live = reviews.filter(answered);
