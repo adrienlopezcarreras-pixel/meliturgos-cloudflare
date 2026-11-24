@@ -1104,8 +1104,8 @@ test('a roadmap contract limits editable files and refuses an outside edit per p
 
 test('mentor only advertises paths present in the six source excerpts', async () => {
   const inspectedFiles = Array.from({ length: 7 }, (_, index) => ({
-    path: `src/file${index + 1}.js`,
-    content: `export const value${index + 1} = false;\\n`,
+    path: \`src/file\${index + 1}.js\`,
+    content: \`export const value\${index + 1} = false;\n\`,
   }));
   const reply = [
     'SUMMARY Change la valeur visible',
@@ -1116,7 +1116,7 @@ test('mentor only advertises paths present in the six source excerpts', async ()
     'export const value1 = true;',
     '>>>>>>> REPLACE',
     'TESTS test:smoke',
-  ].join('\\n');
+  ].join('\n');
   const prompts = [];
   const model = {
     ...provider('visible-scope', reply),
@@ -1135,11 +1135,10 @@ test('mentor only advertises paths present in the six source excerpts', async ()
   assert.equal(result.proposal.changes[0].path, 'src/file1.js');
   assert.ok(prompts.length >= 2, 'the structured repair prompt was exercised');
   for (const prompt of prompts) {
-    assert.match(prompt, /Fichiers autorisés: src\\/file1\\.js, src\\/file2\\.js, src\\/file3\\.js, src\\/file4\\.js, src\\/file5\\.js, src\\/file6\\.js\\./);
-    assert.doesNotMatch(prompt, /src\\/file7\\.js/);
+    assert.ok(prompt.includes('Fichiers autorisés: src/file1.js, src/file2.js, src/file3.js, src/file4.js, src/file5.js, src/file6.js.'));
+    assert.doesNotMatch(prompt, /src\/file7\.js/);
   }
 });
-
 
 // 31/10: FOUNDER-07's goal words centered restore-service.js away from the
 // function its test imports; the coders could not see the code to change.
