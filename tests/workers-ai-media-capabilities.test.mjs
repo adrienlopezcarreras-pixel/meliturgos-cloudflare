@@ -182,21 +182,18 @@ test('FLUX.2 Klein performs real image editing and stores the result encrypted',
   assert.notDeepEqual(Buffer.from(f.writes[0].value), output);
 });
 
-test('SDXL Lightning image generation is exact-model, zero-cost-gated and encrypted into private Media Vault storage', async () => {
+test('FLUX.2 klein image generation is exact-model, zero-cost-gated and encrypted into private Media Vault storage', async () => {
   const jpeg = Buffer.from('not-a-real-jpeg-but-private-test-bytes');
   const f = fixture({
     proofJson: proof([WORKERS_AI_IMAGE_MODEL, WORKERS_AI_TTS_MODEL]),
     run: async (model, input, options) => {
       assert.equal(model, WORKERS_AI_IMAGE_MODEL);
-      assert.equal(input.prompt, 'portrait techno');
-      assert.equal(input.num_steps, 4);
+      const form = await new Response(input.multipart.body, {
+        headers: { 'content-type': input.multipart.contentType },
+      }).formData();
+      assert.equal(form.get('prompt'), 'portrait techno');
       assert.deepEqual(options, { rejectIfBusy: true });
-      return new ReadableStream({
-        start(controller) {
-          controller.enqueue(jpeg);
-          controller.close();
-        },
-      });
+      return { image: jpeg.toString('base64') };
     },
   });
   const adapters = createWorkersAiZeroCostMediaCapabilities(f.env);
@@ -213,7 +210,7 @@ test('SDXL Lightning image generation is exact-model, zero-cost-gated and encryp
   assert.equal(f.writes.length, 1);
   assert.match(f.writes[0].key, /^generated\/\d{4}-\d{2}-\d{2}\//);
   assert.equal(f.writes[0].options.httpMetadata.contentType, 'application/octet-stream');
-  assert.equal(f.writes[0].options.customMetadata.originalMime, 'image/png');
+  assert.equal(f.writes[0].options.customMetadata.originalMime, 'image/jpeg');
   assert.notDeepEqual(Buffer.from(f.writes[0].value), jpeg);
 });
 
@@ -339,7 +336,7 @@ test('video analysis uses LLaVA only for storyboard vision and never for text-on
   assert.equal(f.calls(), 1);
 });
 
-test('SDXL failures identify inference, capacity, read and private storage stages without exposing raw errors', async () => {
+test('FLUX image failures identify inference, capacity, read and private storage stages without exposing raw errors', async () => {
   const secret = 'private upstream detail';
   for (const [run, storageFailure, expected] of [
     [async () => { throw new Error(secret); }, false, 'WORKERS_AI_IMAGE_INFERENCE_FAILED'],
