@@ -25,6 +25,21 @@ test('binding verifier accepts resource-bound owner status and control scopes', 
   });
 });
 
+test('service binding receives a Cloudflare opaque token with an encoded owner ID', async () => {
+  const userId = 'github%3A325292704';
+  const token = userId + ':grant-123:secret_456';
+  const request = new Request(resource, { headers: { authorization: 'Bearer ' + token } });
+  const env = { ...base, MCP_OAUTH_OWNER_SUB: userId, AUTH_SERVER: {
+    validateToken: async (audience, opaqueToken) => {
+      assert.equal(audience, resource);
+      assert.equal(opaqueToken, token);
+      return { ...good, userId, scope: ['companion:status'] };
+    }
+  } };
+  const identity = await verifyConfiguredCompanionOAuthOwner(request, env);
+  assert.deepEqual(identity, { authenticated: true, owner: true, scopes: ['companion:status'] });
+});
+
 test('binding verifier denies invalid identity, audience, expiration and scope', async () => {
   for (const token of [
     null, { ...good, audience: 'https://other.example/mcp' },
