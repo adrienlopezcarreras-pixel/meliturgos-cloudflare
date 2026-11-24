@@ -20,7 +20,7 @@ const OBSERVE_TOOL = {
 };
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one Windows click, allowlisted navigation key, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
+  description: "Request one Windows app launch (Notepad or Calculator), click, allowlisted navigation key, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -28,10 +28,18 @@ const ACT_TOOL = {
     properties: {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
-      action: { type: "string", enum: ["windows.input.click", "windows.input.key", "windows.input.type"] },
+      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.key", "windows.input.type"] },
       payload: { type: "object" }
     },
     oneOf: [
+      {
+        properties: {
+          action: { const: "windows.app.open" },
+          payload: { type: "object", required: ["app"], properties: {
+            app: { type: "string", enum: ["notepad", "calculator"] }
+          }, additionalProperties: false }
+        }
+      },
       {
         properties: {
           action: { const: "windows.input.click" },
@@ -119,6 +127,9 @@ function validAct(args) {
       typeof args.idempotency_key !== "string" ||
       !/^[A-Za-z0-9._:-]{8,128}$/.test(args.idempotency_key) ||
       !args.payload || typeof args.payload !== "object" || Array.isArray(args.payload)) return false;
+  if (args.action === "windows.app.open") {
+    return exactKeys(args.payload, ["app"]) && ["notepad", "calculator"].includes(args.payload.app);
+  }
   if (args.action === "windows.input.click") {
     return exactKeys(args.payload, ["x", "y"]) &&
       ["x", "y"].every(k => Number.isInteger(args.payload[k]) && args.payload[k] >= 0 && args.payload[k] <= 16384);

@@ -106,6 +106,24 @@ test('mel_act accepts bounded Unicode text entry and rejects oversized or contro
   }
 });
 
+test('mel_act queues approved app identifiers for native confirmation', async () => {
+  const input = { computer_id: 'pc-1', idempotency_key: 'open-app-001', action: 'windows.app.open' };
+  async function request(payload) {
+    return handleCompanionMcp(call('tools/call', 33, {
+      name: 'mel_act', arguments: { ...input, payload }
+    }), args);
+  }
+  for (const app of ['notepad', 'calculator']) {
+    const response = await request({ app });
+    assert.equal(response.status, 200);
+    const value = JSON.parse((await response.json()).result.content[0].text);
+    assert.equal(value.status, 'pending_native_confirmation');
+    assert.equal(value.executed, false);
+  }
+  assert.equal((await request({ app: 'cmd.exe' })).status, 400);
+  assert.equal((await request({ app: 'notepad', arguments: ['file.txt'] })).status, 400);
+});
+
 test('mel_act reports a pending native confirmation, never execution', async () => {
   const input = { computer_id: 'pc-1', idempotency_key: 'task-20261123-001',
     action: 'windows.input.click', payload: { x: 320, y: 240 } };

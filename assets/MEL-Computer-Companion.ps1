@@ -409,7 +409,13 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
     $action=[string]$Proposal.action; $payload=$Proposal.payload
-    if($action -eq "windows.input.click"){
+    if($action -eq "windows.app.open"){
+      $app=[string]$payload.app
+      if($app -cnotin @("notepad","calculator")){throw "SIGNED_PROPOSAL_APP_NOT_ALLOWED"}
+      $null=Resolve-App $app
+      $appName=if($app -eq "notepad"){"Bloc-notes"}else{"Calculatrice"}
+      $description="Ouvrir l’application $appName"
+    }elseif($action -eq "windows.input.click"){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
       $description="Clic à la position écran X=$($payload.x), Y=$($payload.y)"
@@ -438,7 +444,10 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $authorized=$true
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
-    if($action -eq "windows.input.click"){
+    if($action -eq "windows.app.open"){
+      $exe=Resolve-App $app
+      Start-Process -FilePath $exe -ErrorAction Stop
+    }elseif($action -eq "windows.input.click"){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
       $hitPoint=New-Object MelNative+POINT
