@@ -18,6 +18,15 @@ test('OAuth protected resource metadata publishes only HTTPS issuer and resource
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.equal(data.resource, 'https://mel.test/mcp');
-  assert.deepEqual(data.authorization_servers, ['https://issuer.test/']);
+  assert.deepEqual(data.authorization_servers, ['https://issuer.test']);
   assert.deepEqual(data.scopes_supported, ['companion:status', 'companion:control']);
+});
+
+test('read-only preview advertises only the status scope', async () => {
+  const response = companionMcpProtectedResourceMetadata({
+    MCP_RESOURCE_URL: 'https://preview.test/mcp',
+    MCP_OAUTH_ISSUER: 'https://issuer.test',
+    COMPANION_MCP_DESKTOP_ENABLED: 'false'
+  });
+  assert.deepEqual((await response.json()).scopes_supported, ['companion:status']);
 });
