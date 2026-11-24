@@ -41,6 +41,16 @@ import { runMelMedia02LiveProof } from '../media/media-roadmap-proof.js';
 import { readSurvivalState, releaseAutonomyPatch } from '../legacy/survival-mode.js';
 
 const PATH = '/api/internal/release-launch-bootstrap';
+const SAFE_LOCAL_PC_DIAGNOSTICS = new Set([
+  'COMPANION_NO_ACTIVE_WINDOWS_DEVICE',
+  'COMPANION_REMOTE_ACCESS_DISABLED',
+  'COMPANION_HEARTBEAT_STALE',
+  'COMPANION_DEVICE_LOOKUP_FAILED',
+  'LOCAL_COMPUTE_DISABLED',
+  'LOCAL_DB_UNAVAILABLE',
+  'LOCAL_CHECK_FAILED',
+  'LOCAL_UNAVAILABLE',
+]);
 const PHASES = new Set(['all', 'identity', 'pause', 'backup', 'code-sync', 'readiness', 'sovereignty-proof', 'skill-registry-proof', 'plugin-sdk-proof', 'evolution-ledger-proof', 'agent-automation-proof', 'provider-escape-proof', 'long-context-proof', 'capability-watch-proof', 'connection-proof', 'media-proof', 'gen2-42-runtime-tick', 'gen2-42-owner-max', 'release-rollback-restore', 'verified-repair-complete']);
 
 function exactDeployedSha(env = {}) {
@@ -884,6 +894,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         roadmap_id: String(bridgeJob.roadmap_id || '').slice(0, 120) || null,
       } : null,
       bridge_executor: bridgeExecutor,
+      local_pc: SAFE_LOCAL_PC_DIAGNOSTICS.has(String(tick?.local_pc || '')) ? String(tick.local_pc) : null,
       completed: completed.map((row) => ({
         job_id: String(row?.job_id || '').slice(0, 160),
         candidate_sha: String(row?.candidate_sha || '').slice(0, 40),
