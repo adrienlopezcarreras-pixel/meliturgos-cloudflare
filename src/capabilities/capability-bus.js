@@ -20,12 +20,24 @@ export class CapabilityBus {
   #dispatched = new Set();
   constructor({audit = async () => {}} = {}) { this.records = new Map(); this.audit = audit; }
   discover(record, execute, healthcheck = null) {
-    for (const field of ['id','name','category','version','provider','description','input_schema','output_schema','risk','permissions','health','enabled']) requireValue(record[field] !== undefined, 'INVALID_CAPABILITY');
-    requireValue(!this.records.has(record.id) && typeof execute === 'function' && Array.isArray(record.permissions) && typeof record.enabled === 'boolean', 'INVALID_CAPABILITY');
-    requireValue(isCapabilityApprovalPolicyValid(record.approval), 'INVALID_CAPABILITY');
+    // Keep the public error code stable while naming the failed registration
+    // invariant. A generic INVALID_CAPABILITY hid the offending capability
+    // during default-bus startup and made an entire request path look broken.
+    const invalid = reason => {
+      const id = typeof record?.id === 'string' ? record.id.slice(0, 160) : 'unknown';
+      throw Object.assign(new Error(`INVALID_CAPABILITY:${reason}:${id}`), { code: 'INVALID_CAPABILITY' });
+    };
+    for (const field of ['id','name','category','version','provider','description','input_schema','output_schema','risk','permissions','health','enabled']) {
+      if (record?.[field] === undefined) invalid(`MISSING_${field.toUpperCase()}`);
+    }
+    if (this.records.has(record.id)) invalid('DUPLICATE_ID');
+    if (typeof execute !== 'function') invalid('EXECUTOR_MISSING');
+    if (!Array.isArray(record.permissions)) invalid('PERMISSIONS_NOT_ARRAY');
+    if (typeof record.enabled !== 'boolean') invalid('ENABLED_NOT_BOOLEAN');
+    if (!isCapabilityApprovalPolicyValid(record.approval)) invalid('APPROVAL_POLICY_INVALID');
     const inlineHealthcheck = record.healthcheck ?? null;
     const resolvedHealthcheck = healthcheck ?? inlineHealthcheck;
-    requireValue(resolvedHealthcheck === null || typeof resolvedHealthcheck === 'function', 'INVALID_CAPABILITY');
+    if (resolvedHealthcheck !== null && typeof resolvedHealthcheck !== 'function') invalid('HEALTHCHECK_INVALID');
     const storedRecord = { ...record };
     delete storedRecord.healthcheck;
     this.records.set(record.id, {record: structuredClone(storedRecord), execute, healthcheck: resolvedHealthcheck});
