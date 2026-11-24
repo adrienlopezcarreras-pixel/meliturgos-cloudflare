@@ -101,3 +101,27 @@ test('canonical Worker MCP mount stays explicit opt-in and delegates to OAuth di
   const genericAuth = source.indexOf('const authPolicyResponse = enforceHttpAuthPolicy(request, env);', gate);
   assert.ok(gate > 0 && dispatch > gate && genericAuth > dispatch);
 });
+
+
+test('read-only preview may expose status but never desktop tools even with owner control scope', async () => {
+  const preview = { ...env, COMPANION_MCP_DESKTOP_ENABLED: 'false' };
+  const response = await handleAuthenticatedCompanionMcp(
+    request('tools/list'), preview,
+    owner(['companion:status', 'companion:control']), callbacks
+  );
+  assert.equal(response.status, 200);
+  const names = (await response.json()).result.tools.map(tool => tool.name);
+  assert.ok(names.includes('mel_status'));
+  for (const name of ['mel_observe','mel_act','mel_await','mel_halt']) assert.ok(!names.includes(name));
+
+  let called = false;
+  const action = await handleAuthenticatedCompanionMcp(
+    request('tools/call', { name: 'mel_act', arguments: {
+      computer_id: 'pc-1', action: 'windows.input.click', payload: { x: 320, y: 240 }
+    } }),
+    preview, owner(['companion:status', 'companion:control']),
+    { ...callbacks, act: async () => { called = true; } }
+  );
+  assert.equal(action.status, 400);
+  assert.equal(called, false);
+});
