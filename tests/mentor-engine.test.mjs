@@ -1134,10 +1134,10 @@ test('mentor only advertises paths present in the six source excerpts', async ()
   });
   assert.equal(result.proposal.changes[0].path, 'src/file1.js');
   assert.ok(prompts.length >= 2, 'the structured repair prompt was exercised');
-  for (const prompt of prompts) {
-    assert.ok(prompt.includes('Fichiers autorisés: src/file1.js, src/file2.js, src/file3.js, src/file4.js, src/file5.js, src/file6.js.'));
-    assert.doesNotMatch(prompt, /src\/file7\.js/);
-  }
+  const expected = 'Fichiers autorisés: src/file1.js, src/file2.js, src/file3.js, src/file4.js, src/file5.js, src/file6.js.';
+  assert.ok(prompts.every(prompt => prompt.includes(expected)),
+    'advertised paths: ' + prompts.map(prompt => prompt.match(/Fichiers autorisés:[^\\n]*/)?.[0] || prompt.slice(0, 240)).join(' | '));
+  assert.ok(prompts.every(prompt => !/src\/file7\.js/.test(prompt)));
 });
 
 // 31/10: FOUNDER-07's goal words centered restore-service.js away from the
