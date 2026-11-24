@@ -1104,8 +1104,8 @@ test('a roadmap contract limits editable files and refuses an outside edit per p
 
 test('mentor only advertises paths present in the six source excerpts', async () => {
   const inspectedFiles = Array.from({ length: 7 }, (_, index) => ({
-    path: \`src/file\${index + 1}.js\`,
-    content: \`export const value\${index + 1} = false;\n\`,
+    path: 'src/file' + (index + 1) + '.js',
+    content: 'export const value' + (index + 1) + ' = false;\n',
   }));
   const reply = [
     'SUMMARY Change la valeur visible',
