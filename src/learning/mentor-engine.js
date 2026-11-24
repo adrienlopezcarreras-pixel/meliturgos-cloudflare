@@ -625,14 +625,18 @@ function buildPrompt({ role, goal, files, lessons, experiences, previousAttempts
   ].join('\n');
 }
 
-function buildTestFollowUpPrompt({ goal, change }) {
+function buildTestFollowUpPrompt({ goal, change, files = [], allowed = [] }) {
   return [
     'Tu es le mentor code de MELITURGOS. Ta modification ci-dessous n’a pas de test : le Council refuse un code non testé.',
     'Écris UNIQUEMENT le test, au format : une ligne « EDIT tests/<nom>.test.mjs », une ligne « <<<<<<< SEARCH », une ligne « ======= », le contenu complet du test, une ligne « >>>>>>> REPLACE ». La section SEARCH reste vide.',
     'Le test utilise node:test et node:assert/strict, importe le module modifié par chemin relatif (../src/…) et vérifie le comportement demandé. Aucun autre texte.',
-    'OBJECTIF: ' + goal,
+    'Pour un test existant, utilise un SEARCH exact et unique copié des sources ci-dessous, ou ajoute un test sans redéclarer les imports existants.',
+    'CHEMINS DE TEST AUTORISÉS: ' + allowed.join(', '),
+    'OBJECTIF: ' + bounded(goal, 2000),
     'TA MODIFICATION:',
     change,
+    'SOURCES_INSPECTÉES:',
+    sourceBlock(files),
   ].join('\n');
 }
 
@@ -801,13 +805,16 @@ export class MentorEngine {
       catch (error) {
         if (error?.code !== 'MENTOR_TEST_REQUIRED' || remaining() < 10_000) throw error;
       }
+      const testFiles = files.filter(file => /^tests\/.+\.test\.mjs$/.test(file.path) && (!scope || scope.has(file.path)));
+      const allowed = scope ? [...scope].filter(path => /^tests\/.+\.test\.mjs$/.test(path)) : testFiles.map(file => file.path);
+      if (scope && !allowed.length) throw Object.assign(new Error('MENTOR_TEST_REQUIRED'), { code: 'MENTOR_TEST_REQUIRED' });
+      const testVisibleScope = [];
       const output = await boundedMentorInvoke(provider, {
-        input: buildTestFollowUpPrompt({ goal: objective, change: bounded(typeof raw === 'string' ? raw : JSON.stringify(proposal), 12_000) })
-          + (scope ? '\nCHEMINS AUTORISÉS: ' + [...scope].filter(path => /^tests\//.test(path)).join(', ') : ''),
+        input: promptWithinLimit(visible => buildTestFollowUpPrompt({ goal: objective, change: bounded(typeof raw === 'string' ? raw : JSON.stringify(proposal), Math.min(12000, Math.floor(promptLimit(provider) / 3))), files: visible, allowed }), [...testFiles, ...files.filter(file => !testFiles.includes(file))], promptLimit(provider), testVisibleScope, focusGoal),
         context: { purpose: 'mel-autonomous-development-test-completion', job_id: jobId || null, mode, inference_settings: learned.inference },
       }, Math.max(10, Math.min(this.invokeTimeoutMs, remaining())));
       const test = await assertImportsResolve(normalizeProposal(output?.text ?? output,
-        output?.provenance || proposal.provenance, files, previousAttempts, references, visibleScope), pathExists, files);
+        output?.provenance || proposal.provenance, files, previousAttempts, references, testVisibleScope), pathExists, files);
       assertTestIncluded(test, mode, requireTest, scope);
       const paths = new Set(proposal.changes.map(change => change.path));
       if (proposal.changes.length + test.changes.length > MAX_CHANGES
@@ -879,6 +886,10 @@ export class MentorEngine {
       }
 
       if (!proposals.length && repairInputs.length) {
+        if (remaining() < Math.min(this.repairTimeoutMs, 10_000)) {
+          failures.push({ provider: 'mentor', error: 'MENTOR_TIME_BUDGET_EXHAUSTED', stage: 'repair' });
+          break;
+        }
         repairAttempted = true;
         const active = learned.activeAdapter;
         const repaired = await Promise.allSettled(repairInputs.map(({ provider, raw, failure, failureDetail }) => {
