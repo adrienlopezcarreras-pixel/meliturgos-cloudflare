@@ -44,6 +44,14 @@ export function estimateNeurons(model, inputs = {}, output) {
   const id = String(model || '');
   const flat = FLAT_RATES.find(([pattern]) => pattern.test(id));
   if (flat && !TEXT_RATES[id]) return flat[1];
+  if (id === '@cf/moondream/moondream3.1-9B-A2B') {
+    // The vision API reports metered tokens in metrics, not chat usage.
+    const metrics = output?.metrics ?? output?.result?.metrics;
+    if (Number.isSafeInteger(metrics?.input_tokens) && metrics.input_tokens > 0 &&
+        Number.isSafeInteger(metrics?.output_tokens) && metrics.output_tokens >= 0) {
+      return (metrics.input_tokens * 27273 + metrics.output_tokens * 90909) / 1e6;
+    }
+  }
   const [rateIn, rateOut] = TEXT_RATES[id] || UNKNOWN_TEXT_RATE;
   const usage = output && typeof output === 'object' && !(output instanceof ReadableStream) ? output.usage : null;
   const promptTokens = Number(usage?.prompt_tokens) || Math.ceil(chars(inputs?.messages ?? inputs?.prompt ?? inputs?.input ?? inputs) / 4);

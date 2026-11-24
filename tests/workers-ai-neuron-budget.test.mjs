@@ -143,3 +143,12 @@ test('text the PC can answer does not spend neurons, and a reserved vote still d
   await env.AI.run('@cf/bytedance/stable-diffusion-xl-lightning', { prompt: 'cercle' });
   assert.equal(calls.length, 2);
 });
+
+test('Moondream vision uses provider token metrics instead of base64 length', () => {
+  assert.equal(estimateNeurons('@cf/moondream/moondream3.1-9B-A2B', {
+    image: 'data:image/png;base64,' + 'A'.repeat(100_000),
+  }, {
+    answer: 'Un cercle bleu.',
+    metrics: { input_tokens: 1000, output_tokens: 100 },
+  }), (1000 * 27273 + 100 * 90909) / 1e6);
+});

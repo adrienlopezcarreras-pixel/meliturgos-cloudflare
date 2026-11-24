@@ -40,7 +40,8 @@ function transientMediaFailure(error) {
   const code = String(error?.code || '').trim();
   const message = String(error?.message || error || '').trim();
   const combined = (code + ' ' + message).toUpperCase();
-  return code === 'MEDIA_VIDEO_RENDER_TIMEOUT'
+  return code === 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED'
+    || code === 'MEDIA_VIDEO_RENDER_TIMEOUT'
     || /\b3040\b/.test(combined)
     || /\b429\b/.test(combined)
     || combined.includes('CAPACITY TEMPORARILY EXCEEDED')

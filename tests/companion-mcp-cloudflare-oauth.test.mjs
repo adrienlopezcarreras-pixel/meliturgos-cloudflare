@@ -25,6 +25,21 @@ test('binding verifier accepts resource-bound owner status and control scopes', 
   });
 });
 
+test('service binding receives a Cloudflare opaque token with an encoded owner ID', async () => {
+  const userId = 'github%3A325292704';
+  const token = userId + ':grant-123:secret_456';
+  const request = new Request(resource, { headers: { authorization: 'Bearer ' + token } });
+  const env = { ...base, MCP_OAUTH_OWNER_SUB: userId, AUTH_SERVER: {
+    validateToken: async (audience, opaqueToken) => {
+      assert.equal(audience, resource);
+      assert.equal(opaqueToken, token);
+      return { ...good, userId, scope: ['companion:status'] };
+    }
+  } };
+  const identity = await verifyConfiguredCompanionOAuthOwner(request, env);
+  assert.deepEqual(identity, { authenticated: true, owner: true, scopes: ['companion:status'] });
+});
+
 test('binding verifier denies invalid identity, audience, expiration and scope', async () => {
   for (const token of [
     null, { ...good, audience: 'https://other.example/mcp' },
@@ -81,7 +96,8 @@ test('MEL Worker binds OAuth validation privately to the dedicated auth Worker',
     binding.binding === 'AUTH_SERVER' && binding.service === 'mel-companion-auth'));
   // Keep the new OAuth/MCP route closed while preserving the existing
   // production native signed-proposal release policy from main.
-  assert.equal(config.vars?.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(config.vars?.COMPANION_MCP_HTTP_ENABLED, 'true');
+  assert.equal(config.vars?.COMPANION_MCP_DESKTOP_ENABLED, 'false');
   assert.equal(config.vars?.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
   assert.equal(config.vars?.MCP_RESOURCE_URL, 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp');
   assert.equal(config.vars?.MCP_OAUTH_ISSUER, 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev');

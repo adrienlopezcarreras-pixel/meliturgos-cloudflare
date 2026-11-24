@@ -204,7 +204,7 @@ export async function prepareApprovedBridgePackage({
   mentorEngine = null,
 } = {}) {
   if (!repository || !job) throw Object.assign(new Error('BRIDGE_PREPARATION_INPUT_REQUIRED'), { code: 'BRIDGE_PREPARATION_INPUT_REQUIRED' });
-  const current = await repository.get(job.id);
+  let current = await repository.get(job.id);
   if (!current) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
   const teacher = requireTeacherApproved(current);
   const implementation = requireImplementationProposal(current, teacher);
@@ -289,7 +289,19 @@ export async function prepareApprovedBridgePackage({
     : await preparedMissionPackage(env, code, current, inspectedFiles, fetchImpl);
   const prepared = candidatePackage?.all_already_applied ? null : repairFor && lastPrepared?.source === 'prepared-package'
     && lastPrepared?.package_sha256 === candidatePackage?.proposal?.provenance?.package_sha256 ? null : candidatePackage;
-  const mentor = prepared || await engine.propose({
+  // A checkpoint is deliberately not a READY package. Bind it to the exact
+  // approved plan, repair context and contract revision; all final gates still run.
+  const checkpointKey = await sha256Hex(JSON.stringify({
+    job: current.id, goal: current.goal, teacher: teacher.request.request_id,
+    branch: code.branch, sha: code.candidate_sha, repairFor,
+    revision: current.optional_context?.roadmap_contract_revision || null,
+    history: current.result_json?.mentor_attempt_history || [],
+    rejection: current.result_json?.council_review || null,
+    failure: current.result_json?.candidate_ci_failure || null,
+  }));
+  const saved = current.result_json?.mentor_proposal_checkpoint;
+  const resumed = saved?.key === checkpointKey && saved?.mentor?.proposal?.changes?.length ? saved.mentor : null;
+  const mentor = prepared || resumed || await engine.propose({
     env,
     jobId: current.id,
     goal: current.goal,
@@ -327,6 +339,28 @@ export async function prepareApprovedBridgePackage({
     throw Object.assign(new Error('BRIDGE_PREPARATION_CHANGES_REQUIRED'), { code: 'BRIDGE_PREPARATION_CHANGES_REQUIRED' });
   }
 
+  const files = proposal.changes.slice(0, 10).map((change) => ({
+    path: String(change.path || ''),
+    content: String(change.content || ''),
+    reason: String(change.reason || '').slice(0, 1200),
+  }));
+  if (await isCouncilRejectedPackage(current, files)) {
+    throw Object.assign(new Error('MENTOR_NO_VALID_CODE_PROPOSAL'), {
+      code:'MENTOR_NO_VALID_CODE_PROPOSAL',
+      failures:[{stage:'council-replay',error:'COUNCIL_REJECTED_PACKAGE_REPLAY'}],
+    });
+  }
+  assertRoadmapCodeChanges(current, files);
+  // Store a bounded model result before the final network check. Never publish
+  // it as a bridge package until the existing candidate-head fence succeeds.
+  if (!prepared && !resumed && current.result_json?.bridge_preparation_attempt?.attempt_id) {
+    const checkpoint = { key: checkpointKey, mentor };
+    if (JSON.stringify(checkpoint).length <= 200_000) {
+      current = await repository.update(current.id, {
+        result_json: { ...current.result_json, mentor_proposal_checkpoint: checkpoint },
+      }, { expected: current });
+    }
+  }
   try {
     await reader.head();
   } catch (error) {
@@ -340,18 +374,6 @@ export async function prepareApprovedBridgePackage({
     });
   }
 
-  const files = proposal.changes.slice(0, 10).map((change) => ({
-    path: String(change.path || ''),
-    content: String(change.content || ''),
-    reason: String(change.reason || '').slice(0, 1200),
-  }));
-  if (await isCouncilRejectedPackage(current, files)) {
-    throw Object.assign(new Error('MENTOR_NO_VALID_CODE_PROPOSAL'), {
-      code:'MENTOR_NO_VALID_CODE_PROPOSAL',
-      failures:[{stage:'council-replay',error:'COUNCIL_REJECTED_PACKAGE_REPLAY'}],
-    });
-  }
-  assertRoadmapCodeChanges(current, files);
   const tests = normalizeTests(proposal.tests);
   const bridgePreparation = {
     status: 'READY',
@@ -375,6 +397,7 @@ export async function prepareApprovedBridgePackage({
     human_release_approval_required: true,
   };
   const result = current.result_json && typeof current.result_json === 'object' ? { ...current.result_json } : {};
+  delete result.mentor_proposal_checkpoint;
   result.bridge_preparation = bridgePreparation;
   if (repairFor && result.dev_bridge) {
     result.dev_bridge = { ...result.dev_bridge, repair_package_created_at: bridgePreparation.created_at };

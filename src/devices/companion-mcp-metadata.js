@@ -21,8 +21,10 @@ export function companionMcpProtectedResourceMetadata(env) {
   }
   return Response.json({
     resource: resourceUrl.toString(),
-    authorization_servers: [issuerUrl.toString()],
+    authorization_servers: [issuer],
     bearer_methods_supported: ['header'],
-    scopes_supported: ['companion:status', 'companion:control']
+    scopes_supported: env?.COMPANION_MCP_DESKTOP_ENABLED === 'false'
+      ? ['companion:status']
+      : ['companion:status', 'companion:control']
   }, { headers: { 'Cache-Control': 'no-store' } });
 }

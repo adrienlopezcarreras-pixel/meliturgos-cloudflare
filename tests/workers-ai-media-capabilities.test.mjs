@@ -118,17 +118,19 @@ test('Workers AI media adapters stay absent without a fresh exact-model zero-cos
   assert.equal(f.calls(), 0);
 });
 
-test('LLaVA performs exact-model image analysis with Cloudflare image-to-text schema', async () => {
+test('Moondream performs exact-model image analysis with Cloudflare image-to-text schema', async () => {
   const png = Uint8Array.from([137,80,78,71,13,10,26,10,1,2,3,4]);
   const f = fixture({
     proofJson: proof([WORKERS_AI_VISION_MODEL]),
     run: async (model, input, options) => {
       assert.equal(model, WORKERS_AI_VISION_MODEL);
-      assert.deepEqual(input.image, Array.from(png));
-      assert.equal(input.prompt, 'Décris précisément.');
+      assert.equal(input.image, 'data:image/png;base64,' + Buffer.from(png).toString('base64'));
+      assert.equal(input.task, 'query');
+      assert.equal(input.reasoning, false);
+      assert.equal(input.question, 'Décris précisément.');
       assert.equal(input.max_tokens, 512);
       assert.deepEqual(options, { rejectIfBusy: true });
-      return { description: 'Une image de test observable.' };
+      return { answer: 'Une image de test observable.' };
     },
   });
   const adapters = createWorkersAiZeroCostMediaCapabilities(f.env);
@@ -141,7 +143,7 @@ test('LLaVA performs exact-model image analysis with Cloudflare image-to-text sc
   assert.equal(result.ok, true);
   assert.equal(result.capability, 'media.image.analyze');
   assert.equal(result.model, WORKERS_AI_VISION_MODEL);
-  assert.equal(result.engine, 'workers-ai-llava-1.5-7b-hf');
+  assert.equal(result.engine, 'workers-ai-moondream3.1');
   assert.equal(result.analysis, 'Une image de test observable.');
   assert.equal(result.source.size, png.byteLength);
   assert.match(result.source.sha256, /^[0-9a-f]{64}$/);
@@ -182,21 +184,18 @@ test('FLUX.2 Klein performs real image editing and stores the result encrypted',
   assert.notDeepEqual(Buffer.from(f.writes[0].value), output);
 });
 
-test('SDXL Lightning image generation is exact-model, zero-cost-gated and encrypted into private Media Vault storage', async () => {
+test('FLUX.2 klein image generation is exact-model, zero-cost-gated and encrypted into private Media Vault storage', async () => {
   const jpeg = Buffer.from('not-a-real-jpeg-but-private-test-bytes');
   const f = fixture({
     proofJson: proof([WORKERS_AI_IMAGE_MODEL, WORKERS_AI_TTS_MODEL]),
     run: async (model, input, options) => {
       assert.equal(model, WORKERS_AI_IMAGE_MODEL);
-      assert.equal(input.prompt, 'portrait techno');
-      assert.equal(input.num_steps, 4);
+      const form = await new Response(input.multipart.body, {
+        headers: { 'content-type': input.multipart.contentType },
+      }).formData();
+      assert.equal(form.get('prompt'), 'portrait techno');
       assert.deepEqual(options, { rejectIfBusy: true });
-      return new ReadableStream({
-        start(controller) {
-          controller.enqueue(jpeg);
-          controller.close();
-        },
-      });
+      return { image: jpeg.toString('base64') };
     },
   });
   const adapters = createWorkersAiZeroCostMediaCapabilities(f.env);
@@ -213,7 +212,7 @@ test('SDXL Lightning image generation is exact-model, zero-cost-gated and encryp
   assert.equal(f.writes.length, 1);
   assert.match(f.writes[0].key, /^generated\/\d{4}-\d{2}-\d{2}\//);
   assert.equal(f.writes[0].options.httpMetadata.contentType, 'application/octet-stream');
-  assert.equal(f.writes[0].options.customMetadata.originalMime, 'image/png');
+  assert.equal(f.writes[0].options.customMetadata.originalMime, 'image/jpeg');
   assert.notDeepEqual(Buffer.from(f.writes[0].value), jpeg);
 });
 
@@ -288,19 +287,19 @@ test('Whisper inline transcription fails before AI when audio requires chunking'
 });
 
 
-test('video analysis uses LLaVA only for storyboard vision and never for text-only synthesis', async () => {
+test('video analysis uses Moondream only for storyboard vision and never for text-only synthesis', async () => {
   const video = Uint8Array.from([0,0,0,24,102,116,121,112,1,2,3,4]);
   const sprite = Uint8Array.from([137,80,78,71,13,10,26,10,9,8,7,6]);
   const f = fixture({
     proofJson: proof([WORKERS_AI_VISION_MODEL, WORKERS_AI_TRANSCRIPTION_MODEL]),
     run: async (model, input, options) => {
       assert.equal(model, WORKERS_AI_VISION_MODEL);
-      assert.deepEqual(input.image, Array.from(sprite));
-      assert.equal(typeof input.prompt, 'string');
+      assert.equal(input.image, 'data:image/png;base64,' + Buffer.from(sprite).toString('base64'));
+      assert.equal(typeof input.question, 'string');
       assert.equal(input.max_tokens, 512);
       assert.equal(input.messages, undefined);
       assert.deepEqual(options, { rejectIfBusy: true });
-      return { description: 'Deux scènes visibles dans le storyboard.' };
+      return { answer: 'Deux scènes visibles dans le storyboard.' };
     },
   });
   f.env.MEL_BROWSER_RUN_ZERO_COST_PROOF_JSON = browserProof();
@@ -337,4 +336,21 @@ test('video analysis uses LLaVA only for storyboard vision and never for text-on
   assert.match(result.summary, /Analyse visuelle : Deux scènes visibles/);
   assert.match(result.summary, /aucune piste audio capturée/);
   assert.equal(f.calls(), 1);
+});
+
+test('FLUX image failures identify inference, capacity, read and private storage stages without exposing raw errors', async () => {
+  const secret = 'private upstream detail';
+  for (const [run, storageFailure, expected] of [
+    [async () => { throw new Error(secret); }, false, 'WORKERS_AI_IMAGE_INFERENCE_FAILED'],
+    [async () => { throw Object.assign(new Error(secret), {code: 3040}); }, false, 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED'],
+    [async () => new ReadableStream({start(c){c.error(new Error(secret));}}), false, 'WORKERS_AI_IMAGE_READ_FAILED'],
+    [async () => new Uint8Array([1,2,3]), true, 'WORKERS_AI_IMAGE_PRIVATE_STORAGE_FAILED'],
+  ]) {
+    const f = fixture({proofJson: proof([WORKERS_AI_IMAGE_MODEL]), run});
+    if (storageFailure) f.env.MEDIA_BUCKET.put = async () => { throw new Error(secret); };
+    const generate = createWorkersAiZeroCostMediaCapabilities(f.env)['media.image.generate'];
+    await assert.rejects(() => generate({prompt:'test'}), e => e.code === expected && !e.message.includes(secret));
+    assert.equal(f.calls(), 1);
+    assert.equal(f.writes.length, 0);
+  }
 });

@@ -153,7 +153,8 @@ test('OAuth client secret is a required Cloudflare secret and never a committed 
 });
 
 test('new OAuth MCP entrypoint stays disabled without changing the existing native production proposal policy', () => {
-  assert.equal(melConfig.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
+  assert.equal(melConfig.vars.COMPANION_MCP_HTTP_ENABLED, 'true');
+  assert.equal(melConfig.vars.COMPANION_MCP_DESKTOP_ENABLED, 'false');
   assert.equal(melConfig.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'true');
   assert.equal(melConfig.env.preview.vars.COMPANION_MCP_HTTP_ENABLED, 'false');
   assert.equal(melConfig.env.preview.vars.COMPANION_SIGNED_PROPOSALS_ENABLED, 'false');

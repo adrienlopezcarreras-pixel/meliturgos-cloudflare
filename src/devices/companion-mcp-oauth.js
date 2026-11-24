@@ -24,7 +24,8 @@ export async function verifyCompanionCloudflareOAuthOwner(request, env) {
         issuerUrl.hash) return deny;
   } catch { return deny; }
   const authorization = request.headers.get('authorization') || '';
-  const match = /^Bearer ([A-Za-z0-9._~+/-]+=*)$/i.exec(authorization);
+  // The service binding receives Cloudflare opaque tokens: userId:grantId:secret.
+  const match = /^Bearer ([A-Za-z0-9._~+/%:-]+=*)$/i.exec(authorization);
   if (!match || match[1].length > 4096) return deny;
   try {
     const data = await env.AUTH_SERVER.validateToken(resource, match[1]);

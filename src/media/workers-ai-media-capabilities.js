@@ -2,14 +2,14 @@ import { workersAiRuntimeZeroCostProvenance } from '../augmentio/workers-ai-zero
 import { createEnvMediaVaultCodec } from './media-vault-crypto.js';
 import { browserRunZeroCostProvenance } from './browser-run-zero-cost-proof.js';
 
-export const WORKERS_AI_IMAGE_MODEL = '@cf/bytedance/stable-diffusion-xl-lightning';
-export const WORKERS_AI_VISION_MODEL = '@cf/llava-hf/llava-1.5-7b-hf';
-export const WORKERS_AI_IMAGE_EDIT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
+export const WORKERS_AI_IMAGE_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
+export const WORKERS_AI_VISION_MODEL = '@cf/moondream/moondream3.1-9B-A2B';
+export const WORKERS_AI_IMAGE_EDIT_MODEL = WORKERS_AI_IMAGE_MODEL;
 export const WORKERS_AI_TTS_MODEL = '@cf/deepgram/aura-1';
 export const WORKERS_AI_TRANSCRIPTION_MODEL = '@cf/openai/whisper-large-v3-turbo';
 
-const IMAGE_ADAPTER_ID = 'workers-ai.media.image.sdxl-lightning';
-const IMAGE_ANALYZE_ADAPTER_ID = 'workers-ai.media.image.llava-1.5-7b-hf';
+const IMAGE_ADAPTER_ID = 'workers-ai.media.image.flux-2-klein-4b.generate';
+const IMAGE_ANALYZE_ADAPTER_ID = 'workers-ai.media.image.moondream3.1';
 const IMAGE_PROCESS_ADAPTER_ID = 'workers-ai.media.image.flux-2-klein-4b';
 const TTS_ADAPTER_ID = 'workers-ai.media.audio.aura-1';
 const TRANSCRIPTION_ADAPTER_ID = 'workers-ai.media.audio.whisper-large-v3-turbo';
@@ -87,19 +87,6 @@ async function imageInputData(env, input = {}) {
   }
   const bytes = imageInputBytes(input);
   return { bytes, mime: imageMime(input) };
-}
-
-function modelText(result) {
-  return clean(
-    result?.response
-      ?? result?.result?.response
-      ?? result?.choices?.[0]?.message?.content
-      ?? result?.result?.choices?.[0]?.message?.content
-      ?? result?.description
-      ?? result?.result?.description
-      ?? result?.text,
-    120_000,
-  );
 }
 
 function aiReady(env, adapterId, modelId) {
@@ -306,12 +293,14 @@ async function imageAnalyze(env, input = {}) {
   const prompt = clean(input?.prompt || input?.question || 'Analyse cette image précisément. Décris les éléments visibles, le texte lisible, les relations spatiales et les incertitudes. N’invente rien.', 6000);
 
   const result = await env.AI.run(WORKERS_AI_VISION_MODEL, {
-    image: Array.from(bytes),
-    prompt,
+    task: 'query',
+    image: `data:${mime};base64,${bytesBase64(bytes)}`,
+    question: prompt,
+    reasoning: false,
     max_tokens: 512,
   }, { rejectIfBusy: true });
 
-  const analysis = modelText(result);
+  const analysis = clean(result?.answer ?? result?.result?.answer, 120_000);
   if (!analysis) throw mediaError('WORKERS_AI_IMAGE_ANALYSIS_EMPTY', 502);
   return Object.freeze({
     ok: true,
@@ -319,7 +308,7 @@ async function imageAnalyze(env, input = {}) {
     capability: 'media.image.analyze',
     provider: 'workers-ai',
     model: WORKERS_AI_VISION_MODEL,
-    engine: 'workers-ai-llava-1.5-7b-hf',
+    engine: 'workers-ai-moondream3.1',
     zero_added_cost: true,
     analysis,
     source: Object.freeze({
@@ -364,14 +353,7 @@ async function imageProcess(env, input = {}) {
   const height = Number(input?.height ?? input?.params?.height);
   if (Number.isInteger(width) && width >= 256 && width <= 1920) form.append('width', String(width));
   if (Number.isInteger(height) && height >= 256 && height <= 1920) form.append('height', String(height));
-  const packed = new Response(form);
-  const contentType = packed.headers.get('content-type');
-  const result = await env.AI.run(WORKERS_AI_IMAGE_EDIT_MODEL, {
-    multipart: {
-      body: packed.body,
-      contentType,
-    },
-  }, { rejectIfBusy: true });
+  const result = await runFluxImage(env, form);
 
   const encoded = clean(result?.image ?? result?.result?.image, 40_000_000);
   if (!encoded) throw mediaError('WORKERS_AI_IMAGE_PROCESS_OUTPUT_INVALID', 502);
@@ -477,6 +459,16 @@ async function generatedImageBytes(result) {
   throw mediaError('WORKERS_AI_IMAGE_OUTPUT_INVALID', 502);
 }
 
+function runFluxImage(env, form) {
+  const packed = new Response(form);
+  return env.AI.run(WORKERS_AI_IMAGE_MODEL, {
+    multipart: {
+      body: packed.body,
+      contentType: packed.headers.get('content-type'),
+    },
+  }, { rejectIfBusy: true });
+}
+
 async function imageGenerate(env, input = {}) {
   const provenance = freshZeroCostProof(env, IMAGE_ADAPTER_ID, WORKERS_AI_IMAGE_MODEL);
   if (!provenance) throw mediaError('WORKERS_AI_ZERO_COST_PROOF_REQUIRED');
@@ -485,32 +477,51 @@ async function imageGenerate(env, input = {}) {
 
   const prompt = clean(input.prompt, 2048);
   if (!prompt) throw mediaError('MEDIA_PROMPT_REQUIRED', 400);
-  const requestedSteps = Number(input?.params?.steps ?? input.steps ?? 4);
-  const numSteps = Number.isFinite(requestedSteps)
-    ? Math.min(20, Math.max(1, Math.trunc(requestedSteps)))
-    : 4;
+  const form = new FormData();
+  form.set('prompt', prompt);
 
-  const result = await env.AI.run(WORKERS_AI_IMAGE_MODEL, {
-    prompt,
-    num_steps: numSteps,
-  }, { rejectIfBusy: true });
-  const generated = await generatedImageBytes(result);
+  let result;
+  try {
+    result = await runFluxImage(env, form);
+  } catch (error) {
+    const status = Number(error?.status ?? error?.statusCode);
+    const code = String(error?.code ?? '');
+    const message = String(error?.message ?? '');
+    if (status === 429 || code === '3040' || /\b3040\b|capacity temporarily exceeded/i.test(message)) {
+      throw mediaError('WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED', 503);
+    }
+    throw mediaError('WORKERS_AI_IMAGE_INFERENCE_FAILED', status >= 400 && status <= 599 ? status : 503);
+  }
+  let generated;
+  try {
+    generated = await generatedImageBytes(result);
+  } catch (error) {
+    if (error?.code === 'WORKERS_AI_IMAGE_UPSTREAM_FAILED' ||
+        error?.code === 'WORKERS_AI_IMAGE_OUTPUT_INVALID' ||
+        error?.code === 'WORKERS_AI_MEDIA_BASE64_INVALID') throw error;
+    throw mediaError('WORKERS_AI_IMAGE_READ_FAILED', 502);
+  }
   if (!generated.bytes.byteLength) throw mediaError('WORKERS_AI_IMAGE_OUTPUT_EMPTY', 502);
   if (generated.bytes.byteLength > MAX_IMAGE_BYTES) throw mediaError('WORKERS_AI_IMAGE_OUTPUT_TOO_LARGE', 502);
   const mime = generated.mime.startsWith('image/') ? generated.mime : 'image/png';
-  const artifact = await storePrivateArtifact(env, generated.bytes, {
-    capability: 'media.image.generate',
-    model: WORKERS_AI_IMAGE_MODEL,
-    mime,
-    extension: mime.includes('jpeg') ? 'jpg' : 'png',
-  });
+  let artifact;
+  try {
+    artifact = await storePrivateArtifact(env, generated.bytes, {
+      capability: 'media.image.generate',
+      model: WORKERS_AI_IMAGE_MODEL,
+      mime,
+      extension: mime.includes('jpeg') ? 'jpg' : 'png',
+    });
+  } catch {
+    throw mediaError('WORKERS_AI_IMAGE_PRIVATE_STORAGE_FAILED', 503);
+  }
   return Object.freeze({
     ok: true,
     schema: 'mel.workers-ai-media/v1',
     capability: 'media.image.generate',
     provider: 'workers-ai',
     model: WORKERS_AI_IMAGE_MODEL,
-    engine: 'workers-ai-sdxl-lightning',
+    engine: 'workers-ai-flux-2-klein-4b',
     zero_added_cost: true,
     artifact,
     provenance,
@@ -629,10 +640,9 @@ async function videoGenerate(env, input = {}) {
     const framePrompt = requestedFrames === 1
       ? prompt
       : `${prompt}. Cinematic storyboard frame ${i + 1} of ${requestedFrames}; preserve the same subject, setting, palette and visual identity.`;
-    const result = await env.AI.run(WORKERS_AI_IMAGE_MODEL, {
-      prompt: framePrompt,
-      num_steps: 4,
-    }, { rejectIfBusy: true });
+    const form = new FormData();
+    form.set('prompt', framePrompt);
+    const result = await runFluxImage(env, form);
     const generated = await generatedImageBytes(result);
     if (!generated.bytes.byteLength) throw mediaError('WORKERS_AI_VIDEO_FRAME_EMPTY', 502);
     frames.push({
@@ -667,7 +677,7 @@ async function videoGenerate(env, input = {}) {
   if (!videoBytes.byteLength || videoBytes.byteLength > MAX_VIDEO_OUTPUT_BYTES) throw mediaError('BROWSER_VIDEO_RENDER_OUTPUT_INVALID', 502);
   const artifact = await storePrivateArtifact(env, videoBytes, {
     capability: 'media.video.generate',
-    model: 'mel-sdxl-browser-video-v1',
+    model: 'mel-flux-browser-video-v1',
     mime: clean(rendered.mime, 120) || 'video/webm',
     extension: 'webm',
   });

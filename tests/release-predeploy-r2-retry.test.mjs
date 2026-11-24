@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { verifyR2Roundtrip } from '../release-tools/predeploy-backup-refresh/r2-roundtrip.mjs';
 import { readFile } from 'node:fs/promises';
 
 test('predeploy backup retries transient Cloudflare R2 failures without weakening proof checks', async () => {
@@ -21,10 +23,21 @@ test('predeploy backup retries transient Cloudflare R2 failures without weakenin
   assert.match(source, /failed to fetch/);
   assert.match(source, /attempts:\s*6/);
   assert.match(source, /Transient Wrangler\/R2 failure on attempt/);
-  assert.match(source, /BACKUP_R2_ROUNDTRIP_MISMATCH/);
+  assert.match(source, /await verifyR2Roundtrip/);
   assert.match(source, /sha256File/);
-  assert.match(source, /downloadedSha !== uploadedSha/);
   assert.doesNotMatch(source, /'r2', 'object', 'put'/);
   assert.match(source, /BACKUP_OBJECT_NOT_PROVEN_AFTER_UPLOAD/);
   assert.match(source, /restore_candidate_verified:\s*true/);
+});
+
+test('R2 verification consumes the full body and rejects short or corrupt reads', async () => {
+  const data = Buffer.from('encrypted backup');
+  const expectedSha = createHash('sha256').update(data).digest('hex');
+  const options = { url: 'https://api.cloudflare.com/backup', apiToken: 'test',
+    expectedBytes: data.length, expectedSha };
+  await verifyR2Roundtrip({ ...options, fetchImpl: async () => new Response(data) });
+  for (const body of [data.subarray(0, 4), Buffer.alloc(data.length), Buffer.alloc(data.length + 1)]) {
+    await assert.rejects(verifyR2Roundtrip({ ...options, fetchImpl: async () => new Response(body) }),
+      /BACKUP_R2_ROUNDTRIP_MISMATCH/);
+  }
 });

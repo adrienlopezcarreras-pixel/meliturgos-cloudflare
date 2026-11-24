@@ -984,6 +984,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
         advanced: false,
         progress: { advanced: false, events: [], work_remaining: null, waiting_external: true, block_reason: 'AI_DAILY_NEURON_BUDGET_EXHAUSTED' },
         local_pc: local?.code || 'LOCAL_UNAVAILABLE',
+        local_pc_reason: local?.reason || null,
         candidate_branch: env?.MEL_GITHUB_BRANCH || CANONICAL_CANDIDATE_BRANCH,
         control,
       };
@@ -996,6 +997,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   if (local?.ok) bindLocalPcWorkersAi(env, options.runLocalPcModel);
 
   const epochMs = await readActivityListEpoch(env?.DB, { strict: true });
+  const unscopedRepository = repository;
   if (repairLane(control) && repository) repository=scopeRepairRepository(repository,repairLane(control).job_id);
   let launchApproval = launchApprovalValid(env, control, options);
   // A missing approval is not a stale one. MAX was already the owner's choice
@@ -1091,6 +1093,8 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     if (released !== control) {
       control = released;
       repair = repairLane(control);
+      // A yielded repair focus must not retain the old job's repository filter.
+      if (!repair) repository = unscopedRepository;
     }
   }
   if (control.repair_invalid || (control.repair && !repair)) return {

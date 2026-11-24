@@ -29,30 +29,41 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
     const url = new URL(request.url);
     if (url.pathname === '/github/callback') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
-      if (!githubLoginReady(this.env)) return new Response('Owner sign-in disabled', { status: 503 });
+      if (!githubLoginReady(this.env)) {
+        console.warn('companion_oauth_callback', 'github_sign_in_disabled');
+        return new Response('Owner sign-in disabled', { status: 503 });
+      }
       const api = oauth.getOAuthApi(this.env);
+      let stage = 'upstream_state';
       try {
         const { request: original, data, headers } = await api.finishUpstream(request);
         if (url.searchParams.has('error')) {
+          console.warn('companion_oauth_callback', 'github_returned_error');
           headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
+        stage = 'github_token_exchange';
         const token = await exchangeGitHubCode(url.searchParams.get('code'), data?.codeVerifier, this.env);
+        stage = 'github_owner_verification';
         const owner = token && await verifyGitHubOwner(token, this.env);
         if (!owner) {
+          console.warn('companion_oauth_callback', token ? 'github_owner_unverified' : 'github_token_exchange_failed');
           headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
+        stage = 'authorization_completion';
         const { redirectTo } = await api.completeAuthorization({
           request: original, userId: owner.userId, metadata: {},
           scope: original.scope, props: { ownerVerified: true }
         });
         headers.set('Location', redirectTo);
+        console.info('companion_oauth_callback', 'authorization_code_issued');
         headers.set('Cache-Control', 'no-store');
         return new Response(null, { status: 302, headers });
       } catch (error) {
+        console.warn('companion_oauth_callback', stage, error instanceof AuthorizationError ? 'rejected' : 'unexpected_failure');
         if (!(error instanceof AuthorizationError)) throw error;
         return new Response(error.description, { status: 400, headers: { 'Cache-Control': 'no-store' } });
       }

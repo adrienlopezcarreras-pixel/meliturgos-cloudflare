@@ -39,6 +39,20 @@ test('model timeouts remain diagnosable without exposing arbitrary provider exce
   assert.doesNotMatch(JSON.stringify(receipt),/provider-private-message|token=/);
 });
 
+test('provider error suffixes are stripped while preserving the safe diagnostic code', () => {
+  const head='d'.repeat(40),base='e'.repeat(40);
+  const receipt=councilObjectionReceipt({head,base,decision:'INSUFFICIENT_REVIEWERS',reviews:[
+    {model:'workers-ai',verdict:null,error:'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED:9000/9000'},
+    {model:'slow',verdict:null,error:'REVIEW_TIMEOUT'},
+    {model:'unsafe',verdict:null,error:'provider-private-message token=fixture'},
+  ]},head,base);
+  assert.deepEqual(receipt.reviews.map(row=>row.error_code),[
+    'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED','REVIEW_TIMEOUT',null,
+  ]);
+  assert.doesNotMatch(JSON.stringify(receipt),/9000|token=|provider-private-message/);
+  assert.equal(receipt.release_authorized,false);
+});
+
 test('the workflow artifact stays outside candidate git add -A and is never an approval input', () => {
   const workflow = readFileSync('.github/workflows/mel-candidate-promotion.yml', 'utf8');
   assert.match(workflow, /write-council-objection-receipt\.mjs "\$CAND" "\$MAIN" "\$RUNNER_TEMP\/council-review-objections\.json"/);

@@ -1,3 +1,4 @@
+import { verifyR2Roundtrip } from './r2-roundtrip.mjs';
 import { copyR2Inventory } from './r2-copy.mjs';
 import { mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
@@ -251,8 +252,9 @@ function runWrangler(args, { attempts = 1 } = {}) {
 }
 
 async function createBackup() {
-  required('CLOUDFLARE_ACCOUNT_ID');
-  required('CLOUDFLARE_API_TOKEN');
+  const accountId = required('CLOUDFLARE_ACCOUNT_ID');
+  const apiToken = required('CLOUDFLARE_API_TOKEN');
+  if (!/^[a-f0-9]{32}$/i.test(accountId)) throw new Error('CLOUDFLARE_ACCOUNT_ID_INVALID');
   const bucketName = required('MEL_R2_BUCKET_NAME');
   const inventoryUrl = required('MEL_PREDEPLOY_BACKUP_REFRESH_URL');
   const inventoryToken = required('MEL_PREDEPLOY_BACKUP_REFRESH_TOKEN');
@@ -319,7 +321,6 @@ async function createBackup() {
 
       const objectKey = `${SYSTEM_BACKUP_PREFIX}${snapshot.id}.enc.json`;
       const uploadPath = join(workdir, 'backup.enc.json');
-      const verifyPath = join(workdir, 'backup.verify.enc.json');
       const encryptedFile = await writeVerifiedEncryptedBackupFile({
         snapshot, keyBytes: backupKeyBytes, keyId, filePath: uploadPath,
       });
@@ -335,17 +336,11 @@ async function createBackup() {
       reportProgress('encrypted-r2-upload:complete', `parts=${multipart.parts} bytes=${multipart.bytes}`);
 
       try {
-        runWrangler([
-          'r2', 'object', 'get', `${bucketName}/${objectKey}`,
-          '--file', verifyPath,
-          '--remote',
-        ], { attempts: 6 });
-        reportProgress('encrypted-r2-download:complete');
-        const [uploadedInfo, downloadedInfo, uploadedSha, downloadedSha] = await Promise.all([
-          stat(uploadPath), stat(verifyPath), sha256File(uploadPath), sha256File(verifyPath),
-        ]);
-        if (downloadedInfo.size !== uploadedInfo.size || downloadedInfo.size !== payloadBytes ||
-            downloadedSha !== uploadedSha) throw new Error('BACKUP_R2_ROUNDTRIP_MISMATCH');
+        const objectPath = objectKey.split('/').map(encodeURIComponent).join('/');
+        const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/r2/buckets/${encodeURIComponent(bucketName)}/objects/${objectPath}`;
+        const expectedSha = await sha256File(uploadPath);
+        await verifyR2Roundtrip({ url, apiToken, expectedBytes: payloadBytes, expectedSha });
+        reportProgress('encrypted-r2-download:verified', `bytes=${payloadBytes}`);
 
         const metadata = {
           schema: snapshot.schema,

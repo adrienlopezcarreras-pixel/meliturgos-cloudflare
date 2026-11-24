@@ -23,6 +23,11 @@ on:
         required: false
         default: false
         type: boolean
+      companion_mcp_status_only:
+        description: Enable the owner-authenticated MCP status tool on this production release
+        required: false
+        default: false
+        type: boolean
       full_r2_backup:
         description: Copy and verify R2 bytes for a maintenance restore point (256 MiB maximum)
         required: false
@@ -719,10 +724,9 @@ jobs:
               '@cf/qwen/qwen2.5-coder-32b-instruct',
               '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
               '@cf/google/gemma-4-26b-a4b-it',
-              '@cf/llava-hf/llava-1.5-7b-hf',
+              '@cf/moondream/moondream3.1-9B-A2B',
               '@cf/nvidia/nemotron-3-120b-a12b',
               '@cf/zai-org/glm-4.7-flash',
-              '@cf/bytedance/stable-diffusion-xl-lightning',
               '@cf/black-forest-labs/flux-2-klein-4b',
               '@cf/deepgram/aura-1',
               '@cf/openai/whisper-large-v3-turbo',
@@ -869,7 +873,16 @@ jobs:
           test -f predeploy-backup-verified.marker
           touch production-deploy-started.marker
           test -s media-vault-release-secrets.json
+          COMPANION_MCP_HTTP_ENABLED=false
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] &&
+             [ "$APPROVAL" = "DEPLOY_APPROVED" ] &&
+             [ "$AUTONOMOUS_DISPATCH" = "false" ] &&
+             [ "$COMPANION_MCP_STATUS_ONLY" = "true" ]; then
+            COMPANION_MCP_HTTP_ENABLED=true
+          fi
           npx wrangler deploy \
+            --var "COMPANION_MCP_HTTP_ENABLED:${COMPANION_MCP_HTTP_ENABLED}" \
+            --var "COMPANION_MCP_DESKTOP_ENABLED:false" \
             --keep-vars \
             --secrets-file media-vault-release-secrets.json \
             --var "COMPANION_SIGNED_PROPOSALS_ENABLED:true" \
@@ -879,6 +892,7 @@ jobs:
             --define "MEL_SHARDVAULT_ROADMAP_PAUSED:'${MEL_ROADMAP_SHARDVAULT_PAUSED}'"
           rm -f media-vault-release-secrets.json
         env:
+          COMPANION_MCP_STATUS_ONLY: ${{ inputs.companion_mcp_status_only }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
