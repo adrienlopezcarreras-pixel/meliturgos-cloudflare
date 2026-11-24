@@ -39,7 +39,7 @@ if (vars.MCP_RESOURCE_URL !== 'https://meliturgos.adrien-lopezcarreras.workers.d
   errors.push('MEL OAuth resource, issuer, owner subject and validation mode must match the authorization Worker');
 }
 if (vars.COMPANION_MCP_HTTP_ENABLED === 'true') {
-  errors.push('The new Companion MCP HTTP route must remain disabled before staging acceptance');
+  errors.push('The committed Companion MCP route must remain disabled by default; use the approved status-only production release option');
 }
 const previewVars = melConfig.env?.preview?.vars || {};
 if (previewVars.COMPANION_MCP_HTTP_ENABLED !== 'false') {
