@@ -224,7 +224,7 @@ test('predeploy refresh creates the backup on the GitHub runner and keeps the Wo
   assert.match(runner, /sha256File/);
   assert.doesNotMatch(runner, /\/d1\/database\//);
   assert.doesNotMatch(runner, /'r2', 'object', 'put'/);
-  assert.match(runner, /'r2', 'object', 'get'/);
+  assert.match(runner, /await verifyR2Roundtrip/);
   assert.match(runner, /PREDEPLOY_BACKUP_REFRESH_CREATED/);
 
   // The backup must report safe stage progress and bound network subprocesses.
@@ -235,8 +235,8 @@ test('predeploy refresh creates the backup on the GitHub runner and keeps the Wo
   assert.match(runner, /reportProgress\('r2-inventory:start'\)/);
   assert.match(runner, /reportProgress\('verified-backup:complete'\)/);
   assert.match(runner, /encrypted-r2-upload:part/);
-  assert.match(runner, /downloadedSha !== uploadedSha/);
-  assert.match(runner, /downloadedInfo\.size !== payloadBytes/);
+  assert.match(runner, /expectedSha = await sha256File/);
+  assert.match(runner, /expectedBytes: payloadBytes, expectedSha/);
 
   const binderEnd = source.indexOf('      - name: Prepare encrypted Media Vault secrets for exact deployment', binder);
   const binderBlock = source.slice(binder, binderEnd);
