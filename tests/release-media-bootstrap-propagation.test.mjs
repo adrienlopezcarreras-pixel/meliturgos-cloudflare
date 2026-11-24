@@ -123,3 +123,26 @@ test('new release gate retains MEDIA-02 artifact evidence and automatic rollback
   assert.ok(yaml.includes('MAX kept disabled'));
   assert.ok(!yaml.includes('for ATTEMPT in 1 2 3; do\n            MEDIA_CODE='));
 });
+
+test('known capability failure preserves safe identifiers without replaying the matrix or leaking messages', async () => {
+  const t = rig([response(503, { code: 'MEL_MEDIA_02_CAPABILITY_EXECUTION_FAILED',
+    capability: 'media.video.analyze', step: 'media.video.analyze',
+    cause_code: 'PROVIDER_UNAVAILABLE', cause_message: TOKEN, detail: TOKEN })]);
+  await assert.rejects(() => t.prove(), e => {
+    assert.equal(e.details.capability, 'media.video.analyze');
+    assert.equal(e.details.cause_code, 'PROVIDER_UNAVAILABLE');
+    assert.ok(!JSON.stringify(e.details).includes(TOKEN));
+    return e.code === 'MEDIA_PROOF_UNAVAILABLE_OR_INVALID';
+  });
+  assert.equal(t.calls.length, 1);
+});
+test('deterministic HTTP rejection does not replay and unsafe identifiers are omitted', async () => {
+  const t = rig([response(409, { code: TOKEN, capability: TOKEN, cause_code: TOKEN })]);
+  await assert.rejects(() => t.prove(), e => {
+    assert.equal(e.details.code, null);
+    assert.equal(e.details.capability, null);
+    assert.equal(e.details.cause_code, null);
+    return true;
+  });
+  assert.equal(t.calls.length, 1);
+});

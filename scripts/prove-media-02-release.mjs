@@ -3,6 +3,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const SHA40 = /^[0-9a-f]{40}$/;
+function safeFailure(body) {
+  const code = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{2,119}$/.test(value) ? value : null;
+  const capability = value => typeof value === 'string' && /^media\.(image|audio|music|video)\.(generate|analyze|process|synthesize|transcribe)$/.test(value) ? value : null;
+  return { code: code(body?.code), capability: capability(body?.capability), step: capability(body?.step), cause_code: code(body?.cause_code), health: ['HEALTHY','DEGRADED','UNAVAILABLE','UNKNOWN','UNHEALTHY'].includes(body?.health) ? body.health : null };
+}
 export class MediaProofError extends Error {
   constructor(code, details = {}) {
     super(code);
@@ -102,12 +107,19 @@ export async function proveMedia02({
     if (status === 401 || status === 403) {
       throw new MediaProofError('MEDIA_RELEASE_AUTH_REJECTED', { status, attempts });
     }
+    const failure = safeFailure(body);
+    // The server already retries transient capability failures locally. Replaying
+    // a known failed matrix would repeat successful provider calls.
+    if (failure.capability || [400, 409, 422].includes(status)) {
+      throw new MediaProofError('MEDIA_PROOF_UNAVAILABLE_OR_INVALID',
+        { status, attempts, otherAttempts, ...failure });
+    }
     otherAttempts += 1;
     if (otherAttempts >= maxOtherAttempts) {
       throw new MediaProofError('MEDIA_PROOF_UNAVAILABLE_OR_INVALID',
-        { status, attempts, otherAttempts, code: String(body?.code || '').slice(0, 120) });
+        { status, attempts, otherAttempts, ...failure });
     }
-    log({ event: 'MEDIA_PROOF_TRANSIENT_RETRY', status, attempts });
+    log({ event: 'MEDIA_PROOF_TRANSIENT_RETRY', status, attempts, ...failure });
     await sleep(otherAttempts * 3000);
   }
   throw new MediaProofError('MEDIA_PROOF_ATTEMPT_CEILING_REACHED', { attempts });
