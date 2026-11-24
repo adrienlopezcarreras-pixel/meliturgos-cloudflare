@@ -324,3 +324,24 @@ test('an exhausted repair lane yields the single-flight slot; a live bridge and 
   assert.equal(stillHeld.repair.job_id, running.id);
   assert.equal(stillHeld.max_autonomy, true);
 });
+
+for (const storage of ['memory', 'sqlite']) test(`live Teacher transport keeps the single flight fence on ${storage}`, async t => {
+  const DB = storage === 'sqlite' ? sqliteD1() : null;
+  if (DB) t.after(() => DB.close());
+  const repository = new D1DevJobRepository(DB, { memoryStore: new Map() });
+  const id = await setup(repository, { attempts: 1 });
+  for (const status of ['WAITING_TEACHER', 'PENDING', 'REQUESTED']) {
+    const job = await repository.get(id);
+    await repository.update(id, { result_json: { ...job.result_json, teacher_bridge: { status } } });
+    assert.equal(isRotatableProviderExhaustion(await repository.get(id)), false);
+    await assert.rejects(() => repository.create({ id: 'parallel-'+status, requested_by: 'mel-autonomy',
+      goal: '[TEST-NEXT] Must wait', optional_context: { roadmap_id: 'TEST-NEXT' } }),
+      { code: 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE' });
+  }
+  const job = await repository.get(id);
+  await repository.update(id, { result_json: { ...job.result_json, teacher_bridge: { status: 'COMPLETED' } } });
+  assert.equal(isRotatableProviderExhaustion(await repository.get(id)), true);
+  const next = await new AutonomySupervisor({ repository, roadmap }).ensureNextJob();
+  assert.equal(next.created, true);
+  assert.equal(next.job.optional_context.roadmap_id, 'TEST-NEXT');
+});
