@@ -411,8 +411,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $action=[string]$Proposal.action; $payload=$Proposal.payload
     if($action -eq "windows.app.open"){
       $app=[string]$payload.app
-      $null=Resolve-App $app
-      $description="Ouvrir l’application $app"
+      $launch=Resolve-SignedApp $app
+      $description="Ouvrir l’application $($launch.name)"
     }elseif($action -eq "windows.input.click"){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
@@ -440,6 +440,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         "CTRL+C" { "^c" }
         "CTRL+V" { "^v" }
         "CTRL+F" { "^f" }
+        "CTRL+E" { "^e" }
         "CTRL+S" { "^s" }
       }
       if($null -eq $send){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
@@ -466,8 +467,13 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
     if($action -eq "windows.app.open"){
-      $exe=Resolve-App $app
-      Start-Process -FilePath $exe -ErrorAction Stop
+      $current=Resolve-SignedApp $app
+      if($current.id -cne $launch.id -or $current.name -cne $launch.name){throw "SIGNED_PROPOSAL_APP_CHANGED"}
+      if($current.item){
+        $current.item.InvokeVerb()
+      }else{
+        Start-Process -FilePath $current.id -ErrorAction Stop
+      }
     }elseif($action -eq "windows.input.click"){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
@@ -940,6 +946,25 @@ function Resolve-App([string]$app) {
     "firefox" { return "firefox.exe" }
     default { throw "APP_NOT_MAPPED" }
   }
+}
+
+function Resolve-SignedApp([string]$name) {
+  if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 200 -or $name -match '[\p{Cc}\p{Cf}]') {
+    throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
+  }
+  $name=$name.Trim()
+  if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
+    return @{ name=$name; id=(Resolve-App $name) }
+  }
+  $matchesFound=@(Get-StartApps -ErrorAction Stop | Where-Object { $_.Name -eq $name })
+  if ($matchesFound.Count -ne 1) { throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE" }
+  $entry=$matchesFound[0]
+  $shell=New-Object -ComObject Shell.Application -ErrorAction Stop
+  $folder=$shell.NameSpace("shell:AppsFolder")
+  if (-not $folder) { throw "SIGNED_PROPOSAL_APP_CATALOG_UNAVAILABLE" }
+  $item=$folder.ParseName([string]$entry.AppID)
+  if (-not $item) { throw "SIGNED_PROPOSAL_APP_NOT_FOUND" }
+  return @{ name=[string]$entry.Name; id=[string]$entry.AppID; item=$item }
 }
 
 function Resolve-AllowedPath([string]$path) {

@@ -7,6 +7,8 @@
  *
  * Mount only behind the verified OAuth resource-server middleware.
  */
+import { validCompanionAppName } from "./companion-app-name.js";
+
 const VERSION = "2025-03-26";
 const ID = { type: "string", minLength: 1, maxLength: 128 };
 const OBSERVE_TOOL = {
@@ -18,8 +20,8 @@ const OBSERVE_TOOL = {
     additionalProperties: false
   }
 };
-const WINDOWS_APPS = ["notepad", "calculator", "explorer", "msedge", "chrome", "firefox"];
-const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S"]);
+
+const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S","CTRL+E"]);
 const ACT_TOOL = {
   name: "mel_act",
   description: "Request one Windows app launch, click, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
@@ -38,7 +40,7 @@ const ACT_TOOL = {
         properties: {
           action: { const: "windows.app.open" },
           payload: { type: "object", required: ["app"], properties: {
-            app: { type: "string", enum: WINDOWS_APPS }
+            app: { type: "string", minLength: 1, maxLength: 200, description: "Exact display name from Windows Start, or an existing Companion app alias." }
           }, additionalProperties: false }
         }
       },
@@ -130,7 +132,7 @@ function validAct(args) {
       !/^[A-Za-z0-9._:-]{8,128}$/.test(args.idempotency_key) ||
       !args.payload || typeof args.payload !== "object" || Array.isArray(args.payload)) return false;
   if (args.action === "windows.app.open") {
-    return exactKeys(args.payload, ["app"]) && WINDOWS_APPS.includes(args.payload.app);
+    return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }
   if (args.action === "windows.input.click") {
     return exactKeys(args.payload, ["x", "y"]) &&
