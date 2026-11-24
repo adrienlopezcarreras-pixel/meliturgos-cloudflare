@@ -42,6 +42,7 @@ import { readSurvivalState, releaseAutonomyPatch } from '../legacy/survival-mode
 
 const PATH = '/api/internal/release-launch-bootstrap';
 const SAFE_LOCAL_PC_DIAGNOSTICS = new Set([
+  'COMPANION_OFFLINE_OR_NOT_AUTHORIZED',
   'COMPANION_NO_ACTIVE_WINDOWS_DEVICE',
   'COMPANION_REMOTE_ACCESS_DISABLED',
   'COMPANION_HEARTBEAT_STALE',
@@ -895,6 +896,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
       } : null,
       bridge_executor: bridgeExecutor,
       local_pc: SAFE_LOCAL_PC_DIAGNOSTICS.has(String(tick?.local_pc || '')) ? String(tick.local_pc) : null,
+      local_pc_reason: SAFE_LOCAL_PC_DIAGNOSTICS.has(String(tick?.local_pc_reason || '')) ? String(tick.local_pc_reason) : null,
       completed: completed.map((row) => ({
         job_id: String(row?.job_id || '').slice(0, 160),
         candidate_sha: String(row?.candidate_sha || '').slice(0, 40),
