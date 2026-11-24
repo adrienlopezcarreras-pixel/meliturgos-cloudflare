@@ -9,11 +9,12 @@ import { createGitHubPkcePair } from './github-pkce.js';
 import { AuthorizationError, OAuthAuthorizationServer, authorizationErrorRedirect } from '@cloudflare/workers-oauth-provider';
 
 const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+const previewResource = 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp';
 const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
 
 const oauth = new OAuthAuthorizationServer({
   issuer,
-  resources: [resource],
+  resources: [resource, previewResource],
   scopesSupported: ['companion:status', 'companion:control', 'offline_access'],
   clientIdMetadataDocumentEnabled: true
 });
