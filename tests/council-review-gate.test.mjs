@@ -302,3 +302,21 @@ test('a rejection restores published source and test together after the next pro
   assert.deepEqual(culpritRevertPaths(new Set(scope.jobs), scope.packages),
     ['src/diagnostics/domain-audit.js', 'tests/domain-audit.test.mjs']);
 });
+
+
+test('explicit shared neuron exhaustion stops further Council batches without approval', async () => {
+  const calls = [];
+  const models = Array.from({length: 8}, (_, i) => '@cf/example/model-' + i);
+  const env = { AI: { async run(model) {
+    calls.push(model);
+    throw new Error('WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED');
+  } } };
+  const result = await runCouncilReview(env, { diff: 'diff --git a/src/evolution/autonomy-runtime.js b/src/evolution/autonomy-runtime.js\n+x', models });
+  assert.equal(result.decision, 'INSUFFICIENT_REVIEWERS');
+  assert.deepEqual(calls, models.slice(0, 4));
+  assert.equal(result.reviews.filter(r => r.verdict === 'APPROVE').length, 0);
+  calls.length = 0;
+  const fast = await runCouncilReview(env, { diff: 'diff --git a/src/safe.js b/src/safe.js\n+x', models });
+  assert.equal(fast.decision, 'INSUFFICIENT_REVIEWERS');
+  assert.deepEqual(calls, models.slice(0, 2));
+});
