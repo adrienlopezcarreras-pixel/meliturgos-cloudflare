@@ -669,3 +669,37 @@ test('partially applied prepared packet retains its remaining genuine change', a
   assert.equal(prepared.status, 'READY');
   assert.equal(state.coderCalls, 0);
 });
+
+
+test('durable Mentor checkpoint resumes after interruption before final head validation', async () => {
+  const repository = await approvedRepository();
+  const calls = [];
+  const job = await repository.get('bridge-prep-job');
+  await repository.update(job.id, { result_json: { ...job.result_json,
+    bridge_preparation_attempt: { attempt_id: 'attempt-one', started_at: Date.now() } } });
+  const args = { env: { MEL_GITHUB_REPOSITORY: 'owner/repo', MEL_TEACHER_BRANCH: BRANCH },
+    repository, job, mentorEngine: mentorEngine(calls) };
+  const fetcher = fetchImpl();
+  // The candidate reader may use a pinned fallback if the transport fails.
+  // Inject the interruption at the final repository write instead, after
+  // the proposal checkpoint has been persisted.
+  const update = repository.update.bind(repository);
+  let interruptedWrite = false;
+  repository.update = async (id, patch, options) => {
+    if (!interruptedWrite && patch.result_json?.bridge_preparation?.status === 'READY') {
+      interruptedWrite = true;
+      throw new Error('simulated interruption before package persistence');
+    }
+    return update(id, patch, options);
+  };
+  await assert.rejects(prepareApprovedBridgePackage({ ...args, fetchImpl: fetcher }), /simulated interruption/);
+  const saved = await repository.get(job.id);
+  assert.ok(saved.result_json.mentor_proposal_checkpoint);
+  assert.notEqual(saved.result_json.bridge_preparation?.status, 'READY');
+  assert.equal(calls.length, 1);
+  const result = await prepareApprovedBridgePackage({ ...args, job: saved, fetchImpl: fetcher });
+  assert.equal(result.status, 'READY');
+  assert.equal(calls.length, 1);
+  assert.equal(result.production_deploy_allowed, false);
+  assert.equal((await repository.get(job.id)).result_json.mentor_proposal_checkpoint, undefined);
+});
