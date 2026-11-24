@@ -27,6 +27,9 @@ export function isRotatableProviderExhaustion(job) {
   if (!killedBridge && (typeof delay.context !== 'string' || delay.context !== providerRetryContext(job))) return false;
   const bridge = String(job?.result_json?.dev_bridge?.status || '').toUpperCase();
   if (['RUNNING', 'IN_PROGRESS', 'CLAIMED', 'READY_FOR_REVIEW'].includes(bridge)) return false;
+  // Match the atomic D1 admission guard: never rotate a live Teacher transport.
+  const teacher = String(job?.result_json?.teacher_bridge?.status || '').toUpperCase();
+  if (['WAITING_TEACHER', 'PENDING', 'REQUESTED'].includes(teacher)) return false;
   return true;
 }
 
