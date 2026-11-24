@@ -38,7 +38,7 @@ $ParentPid = 0
 [void][int]::TryParse([string]$env:MEL_COMPANION_PARENT_PID,[ref]$ParentPid)
 $script:MelExitRequested = $false
 $script:MelTrayIcon = $null
-$script:SignedControlSession = $null
+$SignedControlGrantPath = Join-Path $MelDir "signed-control-grant.json"
 
 function Open-MelUi {
   try { Start-Process $Server } catch {}
@@ -177,8 +177,8 @@ function New-MelTrayIcon {
 
   $open = $menu.Items.Add("Ouvrir MEL")
   $panel = $menu.Items.Add("Companion MEL")
-  $startControl = $menu.Items.Add("Autoriser le pilotage pendant 15 min")
-  $stopControl = $menu.Items.Add("Arrêter la session de pilotage")
+  $startControl = $menu.Items.Add("Autoriser le pilotage jusqu’à révocation")
+  $stopControl = $menu.Items.Add("Révoquer le pilotage")
   [void]$menu.Items.Add("-")
   $quit = $menu.Items.Add("Quitter")
 
@@ -191,18 +191,18 @@ function New-MelTrayIcon {
   $open.add_Click({ Open-MelUi })
   $panel.add_Click({ Show-MelTrayPanel })
   $startControl.add_Click({
-    if($script:SignedControlSession -and $script:SignedControlSession.clock.Elapsed.TotalMinutes -lt 15){return}
+    if(Get-SignedControlGrant){return}
     try {
       Assert-LocalRemoteAccess
-      $message="Pendant 15 minutes, le propriétaire MEL pourra ouvrir les applications autorisées, cliquer et utiliser le clavier dans ces applications sans confirmation par action. Vous pouvez arrêter la session dans ce menu."
-      $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser la session de pilotage ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
-      if($choice -eq [System.Windows.Forms.DialogResult]::Yes){
-        Assert-LocalRemoteAccess
-        $script:SignedControlSession=@{clock=[System.Diagnostics.Stopwatch]::StartNew()}
-      }
-    }catch{}
+      Save-SignedControlGrant
+    }catch{
+      [void][System.Windows.Forms.MessageBox]::Show("Impossible d’activer le pilotage. Vérifiez que l’accès à distance est autorisé.")
+    }
   })
-  $stopControl.add_Click({ $script:SignedControlSession=$null })
+  $stopControl.add_Click({
+    try { [IO.File]::Delete($SignedControlGrantPath) }
+    catch { [void][System.Windows.Forms.MessageBox]::Show("La révocation a échoué. Désactivez l’accès à distance dans les autorisations locales.") }
+  })
   $notify.add_Click({
     param($sender,$eventArgs)
     if ($eventArgs.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Show-MelTrayPanel }
@@ -417,9 +417,32 @@ function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
   }
 }
 
+function Get-SignedControlGrant {
+  try {
+    $grant=Get-Content -Raw -Encoding UTF8 -LiteralPath $SignedControlGrantPath -ErrorAction Stop | ConvertFrom-Json
+    if ($grant.device -ceq $ComputerId -and $grant.server -ceq $Server -and $grant.id -cmatch '^[a-f0-9]{32}$') {
+      return [string]$grant.id
+    }
+  }catch{return}
+}
+
+function Save-SignedControlGrant {
+  $grant=@{ device=$ComputerId; server=$Server; id=[Guid]::NewGuid().ToString("N") }
+  $temp=$SignedControlGrantPath + "." + $grant.id + ".tmp"
+  try {
+    [IO.File]::WriteAllText($temp, ($grant | ConvertTo-Json -Compress))
+    if ([IO.File]::Exists($SignedControlGrantPath)) {
+      [IO.File]::Replace($temp, $SignedControlGrantPath, [NullString]::Value)
+    } else {
+      [IO.File]::Move($temp, $SignedControlGrantPath)
+    }
+  } finally {
+    [IO.File]::Delete($temp)
+  }
+}
+
 function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch) {
-  if ($null -eq $session -or -not [object]::ReferenceEquals($session,$script:SignedControlSession) -or
-      $session.clock.Elapsed.TotalMinutes -ge 15) { return $false }
+  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     if ($current.remote_access_enabled -ne $true) { return $false }
@@ -485,7 +508,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $description="Saisie clavier de $($typedText.Length) caractères"
     }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
     $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
-    $session=$script:SignedControlSession
+    $session=Get-SignedControlGrant
     $useSession=Test-SignedControlSession $session $foreground $action $launch
     if(-not $useSession -and $action -eq "windows.input.type"){
       if(-not (Confirm-SignedTypedText $typedText)){$status="owner_declined";return}

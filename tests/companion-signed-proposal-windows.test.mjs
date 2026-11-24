@@ -85,11 +85,11 @@ test('signed Windows input requires an STA PowerShell thread and C# launches it 
   assert.match(asset, /SIGNED_PROPOSAL_STA_REQUIRED/);
 });
 
-test('local session is temporary, revocable and checked again before acting', () => {
-  assert.match(asset, /\$stopControl\.add_Click\(\{ \$script:SignedControlSession=\$null \}\)/);
+test('local grant persists until revoked and is checked again before acting', () => {
+  assert.match(asset, /\$stopControl\.add_Click[\s\S]+Delete\(\$SignedControlGrantPath\)/);
   const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Invoke-SignedProposal'));
-  assert.match(policy, /ReferenceEquals/);
-  assert.match(policy, /Elapsed\.TotalMinutes -ge 15/);
+  assert.match(policy, /\$session -cne \(Get-SignedControlGrant\)/);
+  assert.match(asset, /\$grant\.device -ceq \$ComputerId -and \$grant\.server -ceq \$Server/);
   assert.match(policy, /remote_access_enabled/);
   assert.match(policy, /allowed_apps -contains \$app/);
   const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
