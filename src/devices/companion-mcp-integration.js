@@ -31,7 +31,10 @@ export async function handleAuthenticatedCompanionMcp(
     identity = null;
   }
   const verified = identity?.authenticated === true && identity?.owner === true;
+  // The preview can expose status and discovery, but must never advertise
+  // desktop input tools even when the GitHub owner has the control scope.
   const controlAuthorized = verified &&
+    env?.COMPANION_MCP_DESKTOP_ENABLED !== 'false' &&
     Array.isArray(identity?.scopes) &&
     identity.scopes.includes('companion:control');
 
