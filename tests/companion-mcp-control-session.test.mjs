@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
+import { observeCompanionForMcp } from '../src/devices/companion-mcp-control.js';
+
 const control = readFileSync(new URL('../src/devices/companion-mcp-control.js', import.meta.url), 'utf8');
 const worker = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
 const engine = readFileSync(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
@@ -112,4 +114,29 @@ test('UIA password fields never expose their value in MCP observations', () => {
   assert.equal(output.elements[1].width, 100);
   assert.equal(output.elements[1].height, 40);
   assert.equal(output.elements[2].value, null);
+});
+
+test('observation queues the Windows plan with registered JSON capabilities and apps', async () => {
+  const row = {
+    id: 'pc-1', platform: 'windows', last_seen_at: Date.now() - 1000,
+    capabilities: '["computer.use"]', allowed_apps: '["notepad"]',
+    metadata: JSON.stringify({
+      remote_access_enabled: true, engine_heartbeat_at: Date.now() - 1000,
+      windows_session_id: 1, windows_interactive: true, screen: { width: 1920, height: 1080 }
+    })
+  };
+  const reachedQueue = new Error('queue reached');
+  const DB = { prepare(sql) {
+    if (sql.startsWith('SELECT')) return { bind: () => ({ first: async () => row }) };
+    assert.match(sql, /INSERT INTO computer_commands/);
+    return { bind(_id, device, _session, planJson) {
+      const plan = JSON.parse(planJson);
+      assert.equal(device, 'pc-1');
+      assert.deepEqual(plan.device.capabilities, ['computer.use']);
+      assert.deepEqual(plan.sandbox.allowed_apps, ['notepad']);
+      assert.deepEqual(plan.steps.map(step => step.action), ['ui.snapshot', 'screen.capture']);
+      return { run: async () => { throw reachedQueue; } };
+    } };
+  } };
+  await assert.rejects(observeCompanionForMcp({ DB }, { computer_id: 'pc-1' }), reachedQueue);
 });
