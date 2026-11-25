@@ -1408,6 +1408,8 @@ jobs:
             if(d.autonomy_started!==false) throw new Error('OWNER_CONTROL_NOT_PRESERVED');
             fs.appendFileSync(process.env.GITHUB_OUTPUT,'restored=false\n');
             console.log('Later owner/safety control preserved; no autonomy kick.');
+            const allowed=new Set(['ALREADY_AUTHORIZED_EXACT_SHA','SAFETY_STOP','CONTROL_VERSION_CHANGED_OR_INVALID','OWNER_CONTROL_VERSION_CHANGED_OR_INVALID','PROTECTED_CONTROL_AFTER_UPDATE']);
+            console.log('MAX restore skip reasons: '+JSON.stringify((Array.isArray(d.restore_skip_reasons)?d.restore_skip_reasons:[]).filter(x=>allowed.has(x))));
           } else {
             if(d.max_autonomy!==true||d.paused===true) throw new Error('OWNER_MAX_AUTORELEASE_RESTART_FAILED');
             fs.appendFileSync(process.env.GITHUB_OUTPUT,'restored=true\n');
