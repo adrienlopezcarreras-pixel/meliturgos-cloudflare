@@ -449,7 +449,7 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     if ($current.remote_access_enabled -ne $true) { return $false }
     if ($action -eq "windows.app.open") {
-      return -not $launch.item -and $current.allowed_apps -contains $launch.name
+      return -not $launch['item'] -and $current.allowed_apps -contains $launch.name
     }
     [uint32]$targetPid=0
     [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$targetPid)
@@ -562,8 +562,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($action -eq "windows.app.open"){
       $current=Resolve-SignedApp $app
       if($current.id -cne $launch.id -or $current.name -cne $launch.name){throw "SIGNED_PROPOSAL_APP_CHANGED"}
-      if($current.item){
-        $current.item.InvokeVerb()
+      if($current['item']){
+        $current['item'].InvokeVerb()
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
       }
