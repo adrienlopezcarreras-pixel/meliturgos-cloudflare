@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.6"/);
+  assert.match(asset, /\$Version = "1\.5\.7"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -94,4 +94,16 @@ test('local grant persists until revoked and is checked again before acting', ()
   assert.match(policy, /allowed_apps -contains \$app/);
   const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
   assert.match(action, /AUTHORIZED"[\s\S]+DoEvents\(\)[\s\S]+SIGNED_PROPOSAL_CONTROL_SESSION_ENDED[\s\S]+Start-Process/);
+});
+
+ test('empty polls never enter signature validation or overwrite command diagnostics', () => {
+  const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Active-Window'));
+  assert.match(poll, /StatusCode -eq 204\)\{return\}/);
+  assert.ok(poll.indexOf('StatusCode -eq 204') < poll.indexOf('Invoke-SignedProposal $proposal'));
+  assert.match(poll, /proposal\.nonce -cmatch/);
+});
+ test('signature, clock and post-consent server rejection diagnostics remain distinct', () => {
+  for (const reason of ['FORMAT_INVALID','CLOCK_AHEAD','EXPIRED','SIGNATURE_INVALID','EXPIRED_OR_REVOKED','OWNER_HALT_OR_DISABLED','ALREADY_CONSUMED']) {
+    assert.ok(asset.includes('SIGNED_PROPOSAL_' + reason), reason);
+  }
 });
