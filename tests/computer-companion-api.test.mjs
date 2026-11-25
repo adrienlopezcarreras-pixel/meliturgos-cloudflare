@@ -363,15 +363,15 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
   }finally{DB.close();}
 });
 
-test('Windows Companion 2.3.19 preserves interactive desktop geometry and engine self-refresh',async()=>{
+test('Windows Companion 2.3.20 preserves interactive desktop geometry and engine self-refresh',async()=>{
   const desktop=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
   const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
-  assert.match(desktop,/Version = "2\.3\.19"/);
+  assert.match(desktop,/Version = "2\.3\.20"/);
   assert.match(desktop,/EnsureCompanion/);
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.7"/);
+  assert.match(companion,/\$Version = "1\.5\.8"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);

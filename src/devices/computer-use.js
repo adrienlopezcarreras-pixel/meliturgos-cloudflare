@@ -206,7 +206,7 @@ function normalizeLocalPath(value) {
   const parts = raw.split('\\').filter(Boolean);
   if (parts.some(part => part === '..' || part === '.')) return '';
   const drive = parts.shift();
-  return [drive.toUpperCase(), ...parts].join('\\');
+  return parts.length ? [drive.toUpperCase(), ...parts].join('\\') : drive.toUpperCase() + '\\';
 }
 
 function pathAllowed(path, allowlist) {

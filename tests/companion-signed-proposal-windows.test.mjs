@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.7"/);
+  assert.match(asset, /\$Version = "1\.5\.8"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -106,4 +106,29 @@ test('local grant persists until revoked and is checked again before acting', ()
   for (const reason of ['FORMAT_INVALID','CLOCK_AHEAD','EXPIRED','SIGNATURE_INVALID','EXPIRED_OR_REVOKED','OWNER_HALT_OR_DISABLED','ALREADY_CONSUMED']) {
     assert.ok(asset.includes('SIGNED_PROPOSAL_' + reason), reason);
   }
+});
+
+ test('expanded permissions are explicitly local and revocable', async () => {
+  const native = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  assert.match(native, /allow_installed_apps/);
+  assert.match(native, /allow_all_local_paths/);
+  assert.match(native, /MessageBoxDefaultButton.Button2/);
+  assert.match(asset, /SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED/);
+  assert.match(asset, /Get-EffectiveLocalPaths/);
+  assert.match(asset, /DriveType\]::Removable/);
+  assert.match(asset, /NETWORK_PATH_NOT_ALLOWED/);
+});
+
+test('general access is one explicit local choice and does not enable optional compute', async () => {
+  const native = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const start = native.indexOf('generalAccess.CheckedChanged+=delegate');
+  const end = native.indexOf('EventHandler syncGeneral=', start);
+  const handler = native.slice(start, end);
+  for (const flag of ['remoteAccess','signedControl','installedApps','allLocalPaths']) {
+    assert.ok(handler.includes(flag + '.Checked=enabled;'), flag);
+  }
+  assert.match(handler, /foreach\(var cb in appBoxes\) cb.Checked=enabled/);
+  assert.doesNotMatch(handler, /localCompute\.Checked=|gpuCompute\.Checked=/);
+  assert.match(native, /if \(!generalAccess.Checked && remoteAccess.Checked/);
+  assert.match(native, /generalAccess.Checked=remoteAccess.Checked && signedControl.Checked/);
 });
