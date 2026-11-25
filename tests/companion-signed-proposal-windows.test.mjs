@@ -40,7 +40,8 @@ test('native confirmation precedes one-use server authorization and input inject
   assert.ok(prompt >= 0 && approval > prompt && click > approval && key > approval);
   assert.match(body, /DialogResult\]::Yes/);
   assert.match(body, /SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE/);
-  assert.match(body, /SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED/);
+  const focusGuards = body.match(/if\(\$script:MelExitRequested -or \(\$action -ne "windows\.app\.open" -and \[MelNative\]::GetForegroundWindow\(\) -ne \$foreground\)\)\{throw "SIGNED_PROPOSAL_(?:FOREGROUND_CHANGED|STOP_OR_FOCUS_CHANGED)"\}/g);
+  assert.equal(focusGuards?.length, 2);
   assert.match(body, /WindowFromPoint\(\$hitPoint\)/);
   assert.match(body, /SIGNED_PROPOSAL_CLICK_OCCLUDED/);
 });
