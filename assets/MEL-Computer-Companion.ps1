@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.7"
+$Version = "1.5.8"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -840,6 +840,7 @@ function Send-Heartbeat {
     windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
     windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
     remote_access_enabled = $remoteEnabled
+    allowed_paths = @(if ($remoteEnabled -and $localConfig) { Get-EffectiveLocalPaths $localConfig })
     local_compute_enabled = $localComputeEnabled
     local_compute_gpu_enabled = ($localComputeEnabled -and $localGpuEnabled)
     hostname = $env:COMPUTERNAME
@@ -1021,7 +1022,8 @@ function Type-Text([string]$text) {
 
 function Resolve-App([string]$app) {
   $a = $app.Trim().ToLowerInvariant()
-  $allowed = @($config.allowed_apps | ForEach-Object { ([string]$_).ToLowerInvariant() })
+  $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath -ErrorAction Stop | ConvertFrom-Json
+  $allowed = @($current.allowed_apps | ForEach-Object { ([string]$_).ToLowerInvariant() })
   if ($allowed -notcontains $a) { throw "APP_OUTSIDE_LOCAL_ALLOWLIST" }
   switch ($a) {
     "notepad" { return "notepad.exe" }
@@ -1042,6 +1044,8 @@ function Resolve-SignedApp([string]$name) {
   if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
     return @{ name=$name; id=(Resolve-App $name) }
   }
+  $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath -ErrorAction Stop | ConvertFrom-Json
+  if ($current.allow_installed_apps -ne $true) { throw "SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED" }
   $matchesFound=@(Get-StartApps -ErrorAction Stop | Where-Object { $_.Name -eq $name })
   if ($matchesFound.Count -ne 1) { throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE" }
   $entry=$matchesFound[0]
@@ -1053,11 +1057,26 @@ function Resolve-SignedApp([string]$name) {
   return @{ name=[string]$entry.Name; id=[string]$entry.AppID; item=$item }
 }
 
+function Get-EffectiveLocalPaths($Current) {
+  $paths = @($Current.allowed_paths | Where-Object { $_ })
+  if ($Current.allow_all_local_paths -eq $true -and $Current.remote_access_enabled -eq $true) {
+    foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+      try {
+        if ($drive.IsReady -and $drive.DriveType -in @([IO.DriveType]::Fixed,[IO.DriveType]::Removable)) {
+          $paths += $drive.RootDirectory.FullName
+        }
+      } catch {}
+    }
+  }
+  return @($paths | Select-Object -Unique -First 64)
+}
+
 function Resolve-AllowedPath([string]$path) {
   if ([string]::IsNullOrWhiteSpace($path)) { throw "FILE_PATH_REQUIRED" }
   $full = [IO.Path]::GetFullPath($path)
   if ($full.StartsWith("\\")) { throw "NETWORK_PATH_NOT_ALLOWED" }
-  $roots = @($config.allowed_paths | ForEach-Object {
+  $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath -ErrorAction Stop | ConvertFrom-Json
+  $roots = @(Get-EffectiveLocalPaths $current | ForEach-Object {
     try { [IO.Path]::GetFullPath([string]$_).TrimEnd("\") } catch { $null }
   } | Where-Object { $_ })
   if (-not $roots.Count) { throw "LOCAL_PATH_ALLOWLIST_EMPTY" }
