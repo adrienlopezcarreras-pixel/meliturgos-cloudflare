@@ -349,15 +349,20 @@ static class MelApp
     // could expose truncated JSON and cause a false local denial.
     public static void WriteConfigAtomically(Dictionary<string, object> snapshot)
     {
+        WriteJsonAtomically(ConfigPath, snapshot);
+    }
+
+    static void WriteJsonAtomically(string path, Dictionary<string, object> snapshot)
+    {
         Directory.CreateDirectory(MelDir);
-        var temp = Path.Combine(MelDir, "computer.json." + Guid.NewGuid().ToString("N") + ".tmp");
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllText(temp, Json.Serialize(snapshot), new UTF8Encoding(false));
-            if (File.Exists(ConfigPath))
-                File.Replace(temp, ConfigPath, null, true);
+            if (File.Exists(path))
+                File.Replace(temp, path, null, true);
             else
-                File.Move(temp, ConfigPath);
+                File.Move(temp, path);
         }
         finally
         {
@@ -480,7 +485,22 @@ static class MelApp
         };
     }
 
-    public static void SavePermissions(List<string> apps, List<string> paths, bool remoteAccessEnabled, bool localComputeEnabled, string localComputeProfile, bool localGpuEnabled)
+    static readonly string SignedControlGrantPath = Path.Combine(MelDir, "signed-control-grant.json");
+
+    public static bool HasSignedControlGrant()
+    {
+        try
+        {
+            var grant = Obj(File.ReadAllText(SignedControlGrantPath, Encoding.UTF8));
+            var id = S(grant, "id");
+            Guid parsedId;
+            return S(grant, "device") == ComputerId && S(grant, "server") == Server &&
+                Guid.TryParseExact(id, "N", out parsedId) && id == parsedId.ToString("N");
+        }
+        catch { return false; }
+    }
+
+    public static void SavePermissions(List<string> apps, List<string> paths, bool remoteAccessEnabled, bool localComputeEnabled, string localComputeProfile, bool localGpuEnabled, bool signedControlEnabled)
     {
         if (!LoadConfig()) throw new InvalidOperationException("Configuration MEL indisponible.");
         // Publish the new complete snapshot only after its atomic file replace succeeds.
@@ -493,8 +513,16 @@ static class MelApp
         next["local_compute_enabled"] = localComputeEnabled && localComputeProfile != "off";
         next["local_compute_gpu_enabled"] = localComputeEnabled && localComputeProfile != "off" && localGpuEnabled;
         next["local_compute_profile"] = localComputeProfile;
+        signedControlEnabled = signedControlEnabled && remoteAccessEnabled;
+        if (!signedControlEnabled) File.Delete(SignedControlGrantPath);
         WriteConfigAtomically(next);
         Config = next;
+        if (signedControlEnabled && !HasSignedControlGrant())
+        {
+            WriteJsonAtomically(SignedControlGrantPath, new Dictionary<string, object> {
+                {"device", ComputerId}, {"server", Server}, {"id", Guid.NewGuid().ToString("N")}
+            });
+        }
         RestartCompanion();
     }
 
@@ -1351,6 +1379,7 @@ class PermissionsForm : Form
     readonly List<CheckBox> appBoxes = new List<CheckBox>();
     readonly List<CheckBox> pathBoxes = new List<CheckBox>();
     CheckBox remoteAccess;
+    CheckBox signedControl;
     CheckBox localCompute;
     CheckBox gpuCompute;
     ComboBox computeProfile;
@@ -1428,7 +1457,7 @@ class PermissionsForm : Form
                 Size=new Size(320,38),Location=new Point(24+column*350,176+row*48)};
             content.Controls.Add(cb);appBoxes.Add(cb);
         }
-        int pathHeadingY=588;
+        int pathHeadingY=644;
         remoteAccess=new CheckBox {
             Text="Autoriser MEL à accéder à ce PC en mon absence (écran, commandes, fichiers, processus)",
             Checked=MelApp.ConfigBool("remote_access_enabled"),
@@ -1436,19 +1465,31 @@ class PermissionsForm : Form
             Size=new Size(740,52),Location=new Point(24,320)
         };
         content.Controls.Add(remoteAccess);
+        signedControl=new CheckBox {
+            Text="Autoriser le pilotage sans confirmation pour les applications cochées, jusqu’à révocation",
+            Checked=remoteAccess.Checked && MelApp.HasSignedControlGrant(),
+            Enabled=remoteAccess.Checked,
+            Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
+            Size=new Size(740,52),Location=new Point(24,374)
+        };
+        content.Controls.Add(signedControl);
+        remoteAccess.CheckedChanged+=delegate {
+            signedControl.Enabled=remoteAccess.Checked;
+            if (!remoteAccess.Checked) signedControl.Checked=false;
+        };
         localCompute=new CheckBox {
             Text="Autoriser MEL a utiliser le calcul local de ce PC (facultatif)",
             Checked=MelApp.ConfigBool("local_compute_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,377)
+            Size=new Size(740,48),Location=new Point(24,433)
         };
         content.Controls.Add(localCompute);
         var computeLabel=Caption("Profil de charge cible : non encore applique aux ressources Windows",9,false);
-        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,427,720,31);
+        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,483,720,31);
         content.Controls.Add(computeLabel);
         computeProfile=new ComboBox {
             DropDownStyle=ComboBoxStyle.DropDownList,
-            Font=new Font("Segoe UI",10f),Location=new Point(24,463),Width=250
+            Font=new Font("Segoe UI",10f),Location=new Point(24,519),Width=250
         };
         computeProfile.Items.AddRange(new object[]{"Leger (CPU cible 15%)","Equilibre (CPU cible 35%)","Performances (CPU cible 60%)"});
         var savedProfile=MelApp.ConfigString("local_compute_profile");
@@ -1458,7 +1499,7 @@ class PermissionsForm : Form
             Text="Autoriser aussi le GPU (couches limitees, pas un plafond % garanti)",
             Checked=MelApp.ConfigBool("local_compute_gpu_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,510),
+            Size=new Size(740,48),Location=new Point(24,566),
             Enabled=localCompute.Checked
         };
         content.Controls.Add(gpuCompute);
@@ -1497,7 +1538,7 @@ class PermissionsForm : Form
             var profile=computeProfile.SelectedIndex==1?"balanced":computeProfile.SelectedIndex==2?"performance":"light";
             MelApp.SavePermissions(apps,allowedPaths,remoteAccess!=null&&remoteAccess.Checked,
                 localCompute!=null&&localCompute.Checked,profile,
-                gpuCompute!=null&&gpuCompute.Checked);
+                gpuCompute!=null&&gpuCompute.Checked,signedControl.Checked);
             MessageBox.Show("Autorisations appliquées. Le moteur MEL a été rechargé.",
                 "MEL Companion",MessageBoxButtons.OK,MessageBoxIcon.Information);
             DialogResult=DialogResult.OK;Close();

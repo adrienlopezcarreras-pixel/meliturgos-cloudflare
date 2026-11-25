@@ -6,11 +6,12 @@ test('Windows Companion writes complete owner permission snapshots atomically',a
  const source=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
  const writer=source.slice(source.indexOf('public static void WriteConfigAtomically('),
   source.indexOf('public static void SaveConfig('));
+ assert.match(writer,/WriteJsonAtomically\(ConfigPath, snapshot\)/);
  assert.match(writer,/Directory\.CreateDirectory\(MelDir\)/);
  assert.match(writer,/Guid\.NewGuid\(\)\.ToString\("N"\)/);
  assert.match(writer,/File\.WriteAllText\(temp, Json\.Serialize\(snapshot\), new UTF8Encoding\(false\)\)/);
- assert.match(writer,/File\.Replace\(temp, ConfigPath, null, true\)/);
- assert.match(writer,/File\.Move\(temp, ConfigPath\)/);
+ assert.match(writer,/File\.Replace\(temp, path, null, true\)/);
+ assert.match(writer,/File\.Move\(temp, path\)/);
  assert.match(writer,/finally/);
  assert.match(writer,/File\.Delete\(temp\)/);
  assert.doesNotMatch(writer,/File\.WriteAllText\(ConfigPath/);
