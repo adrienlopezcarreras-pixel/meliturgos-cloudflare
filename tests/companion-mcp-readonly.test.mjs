@@ -148,6 +148,18 @@ test('mel_act reports a pending native confirmation, never execution', async () 
   assert.equal(value.idempotent_replay, false);
 });
 
+test('mel_act accepts a signed double-click at one bounded screen position', async () => {
+  const input = { computer_id: 'pc-1', idempotency_key: 'double-click-001',
+    action: 'windows.input.double_click', payload: { x: 320, y: 240 } };
+  const result = await handleCompanionMcp(call('tools/call', 4, { name: 'mel_act', arguments: input }), args);
+  assert.equal(result.status, 200);
+  assert.equal(JSON.parse((await result.json()).result.content[0].text).executed, false);
+  const invalid = { ...input, payload: { x: -1, y: 240 } };
+  assert.equal((await handleCompanionMcp(call('tools/call', 4, {
+    name: 'mel_act', arguments: invalid
+  }), args)).status, 400);
+});
+
 test('mel_await explicitly distinguishes device receipt from visual verification', async () => {
   const res = await handleCompanionMcp(call('tools/call', 5, {
     name: 'mel_await', arguments: { computer_id: 'pc-1', request_id: 'a'.repeat(32), wait_ms: 1000 }
