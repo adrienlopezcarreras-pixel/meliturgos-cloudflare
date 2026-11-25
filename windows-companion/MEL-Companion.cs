@@ -15,7 +15,7 @@ using System.Web.Script.Serialization;
 static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";
-    public const string Version = "2.3.19";
+    public const string Version = "2.3.20";
     public static readonly string MelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
     public static readonly string ConfigPath = Path.Combine(MelDir, "computer.json");
     public static readonly string InstalledExe = Path.Combine(MelDir, "MEL-Companion.exe");
@@ -500,13 +500,15 @@ static class MelApp
         catch { return false; }
     }
 
-    public static void SavePermissions(List<string> apps, List<string> paths, bool remoteAccessEnabled, bool localComputeEnabled, string localComputeProfile, bool localGpuEnabled, bool signedControlEnabled)
+    public static void SavePermissions(List<string> apps, List<string> paths, bool remoteAccessEnabled, bool localComputeEnabled, string localComputeProfile, bool localGpuEnabled, bool signedControlEnabled, bool installedAppsEnabled, bool allLocalPaths)
     {
         if (!LoadConfig()) throw new InvalidOperationException("Configuration MEL indisponible.");
         // Publish the new complete snapshot only after its atomic file replace succeeds.
         var next = new Dictionary<string, object>(Config);
         next["allowed_apps"] = apps.ToArray();
         next["allowed_paths"] = paths.ToArray();
+        next["allow_installed_apps"] = installedAppsEnabled && remoteAccessEnabled;
+        next["allow_all_local_paths"] = allLocalPaths && remoteAccessEnabled;
         next["remote_access_enabled"] = remoteAccessEnabled;
         // This opt-in is independent of remote PC access. Unknown profiles fail closed.
         if (localComputeProfile != "light" && localComputeProfile != "balanced" && localComputeProfile != "performance") localComputeProfile = "off";
@@ -1380,6 +1382,8 @@ class PermissionsForm : Form
     readonly List<CheckBox> pathBoxes = new List<CheckBox>();
     CheckBox remoteAccess;
     CheckBox signedControl;
+    CheckBox installedApps;
+    CheckBox allLocalPaths;
     CheckBox localCompute;
     CheckBox gpuCompute;
     ComboBox computeProfile;
@@ -1457,12 +1461,19 @@ class PermissionsForm : Form
                 Size=new Size(320,38),Location=new Point(24+column*350,176+row*48)};
             content.Controls.Add(cb);appBoxes.Add(cb);
         }
-        int pathHeadingY=644;
+        int pathHeadingY=700;
+        installedApps=new CheckBox {
+            Text="Toutes les applications installées (autres applications : confirmation locale)",
+            Checked=MelApp.ConfigBool("allow_installed_apps"),
+            Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
+            Size=new Size(740,52),Location=new Point(24,318)
+        };
+        content.Controls.Add(installedApps);
         remoteAccess=new CheckBox {
             Text="Autoriser MEL à accéder à ce PC en mon absence (écran, commandes, fichiers, processus)",
             Checked=MelApp.ConfigBool("remote_access_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,320)
+            Size=new Size(740,52),Location=new Point(24,376)
         };
         content.Controls.Add(remoteAccess);
         signedControl=new CheckBox {
@@ -1470,7 +1481,7 @@ class PermissionsForm : Form
             Checked=remoteAccess.Checked && MelApp.HasSignedControlGrant(),
             Enabled=remoteAccess.Checked,
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,374)
+            Size=new Size(740,52),Location=new Point(24,430)
         };
         content.Controls.Add(signedControl);
         remoteAccess.CheckedChanged+=delegate {
@@ -1481,15 +1492,15 @@ class PermissionsForm : Form
             Text="Autoriser MEL a utiliser le calcul local de ce PC (facultatif)",
             Checked=MelApp.ConfigBool("local_compute_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,433)
+            Size=new Size(740,48),Location=new Point(24,489)
         };
         content.Controls.Add(localCompute);
         var computeLabel=Caption("Profil de charge cible : non encore applique aux ressources Windows",9,false);
-        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,483,720,31);
+        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,539,720,31);
         content.Controls.Add(computeLabel);
         computeProfile=new ComboBox {
             DropDownStyle=ComboBoxStyle.DropDownList,
-            Font=new Font("Segoe UI",10f),Location=new Point(24,519),Width=250
+            Font=new Font("Segoe UI",10f),Location=new Point(24,575),Width=250
         };
         computeProfile.Items.AddRange(new object[]{"Leger (CPU cible 15%)","Equilibre (CPU cible 35%)","Performances (CPU cible 60%)"});
         var savedProfile=MelApp.ConfigString("local_compute_profile");
@@ -1499,7 +1510,7 @@ class PermissionsForm : Form
             Text="Autoriser aussi le GPU (couches limitees, pas un plafond % garanti)",
             Checked=MelApp.ConfigBool("local_compute_gpu_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,566),
+            Size=new Size(740,48),Location=new Point(24,622),
             Enabled=localCompute.Checked
         };
         content.Controls.Add(gpuCompute);
@@ -1508,16 +1519,23 @@ class PermissionsForm : Form
         var folderTitle=Caption("DOSSIERS",11,true);
         folderTitle.Dock=DockStyle.None;folderTitle.SetBounds(22,pathHeadingY,650,40);
         content.Controls.Add(folderTitle);
+        allLocalPaths=new CheckBox {
+            Text="Tous les disques locaux et amovibles (fichiers accessibles à mon compte Windows)",
+            Checked=MelApp.ConfigBool("allow_all_local_paths"),
+            Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
+            Size=new Size(740,52),Location=new Point(24,pathHeadingY+42)
+        };
+        content.Controls.Add(allLocalPaths);
         for(int i=0;i<paths.Length;i++)
         {
             var cb=new CheckBox {Text=paths[i],Tag=paths[i],
                 Checked=MelApp.ContainsIgnoreCase(currentPaths,paths[i]),
                 Font=new Font("Segoe UI",9f),ForeColor=ink,AutoSize=false,
                 AutoEllipsis=true,Size=new Size(725,42),
-                Location=new Point(24,pathHeadingY+48+i*48)};
+                Location=new Point(24,pathHeadingY+102+i*48)};
             content.Controls.Add(cb);pathBoxes.Add(cb);
         }
-        content.Height=Math.Max(795,pathHeadingY+75+paths.Length*48);
+        content.Height=Math.Max(795,pathHeadingY+135+paths.Length*48);
         scroll.Resize+=delegate {
             content.Width=Math.Max(620,scroll.ClientSize.Width-8);
             header.Width=content.Width-44;subtitle.Width=content.Width-44;
@@ -1535,10 +1553,14 @@ class PermissionsForm : Form
         var allowedPaths=new List<string>();
         foreach(var cb in pathBoxes)if(cb.Checked)allowedPaths.Add(Convert.ToString(cb.Tag));
         try {
+            if (remoteAccess.Checked && ((installedApps.Checked && !MelApp.ConfigBool("allow_installed_apps")) || (allLocalPaths.Checked && !MelApp.ConfigBool("allow_all_local_paths")))) {
+                if (MessageBox.Show("Cette autorisation élargit les accès de MEL aux applications et fichiers accessibles à votre compte. Vous pouvez la révoquer ici. Continuer ?", "Autorisation étendue MEL", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            }
+            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!apps.Contains(app)) apps.Add(app);
             var profile=computeProfile.SelectedIndex==1?"balanced":computeProfile.SelectedIndex==2?"performance":"light";
             MelApp.SavePermissions(apps,allowedPaths,remoteAccess!=null&&remoteAccess.Checked,
                 localCompute!=null&&localCompute.Checked,profile,
-                gpuCompute!=null&&gpuCompute.Checked,signedControl.Checked);
+                gpuCompute!=null&&gpuCompute.Checked,signedControl.Checked,installedApps.Checked,allLocalPaths.Checked);
             MessageBox.Show("Autorisations appliquées. Le moteur MEL a été rechargé.",
                 "MEL Companion",MessageBoxButtons.OK,MessageBoxIcon.Information);
             DialogResult=DialogResult.OK;Close();
