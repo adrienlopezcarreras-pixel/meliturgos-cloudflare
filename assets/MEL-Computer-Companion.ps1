@@ -552,7 +552,19 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       Type-Text $typedText
     }
     $status="completed"
-  }catch{if($status -ne "owner_declined"){$status=if($authorized){"failed"}else{"blocked"}}}
+  }catch{
+    if($status -ne "owner_declined"){
+      $status=if($authorized){"failed"}else{"blocked"}
+      $reason=$_.Exception.Message
+      if($reason -cnotmatch '^(SIGNED_PROPOSAL_[A-Z_]+|APP_OUTSIDE_LOCAL_ALLOWLIST|APP_NOT_MAPPED|REMOTE_ACCESS_DISABLED_LOCALLY)$'){
+        $reason=$_.Exception.GetType().Name
+      }
+      try {
+        $diagnostic=@{ request_id=$requestId; status=$status; reason=$reason; at=[DateTime]::UtcNow.ToString("o") }
+        $diagnostic | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $MelDir "signed-control-last-error.json") -Encoding UTF8 -ErrorAction Stop
+      }catch{}
+    }
+  }
   finally{[void](Send-SignedProposalReceipt $requestId $status $Key)}
 }
 function Poll-SignedProposalOnce {
