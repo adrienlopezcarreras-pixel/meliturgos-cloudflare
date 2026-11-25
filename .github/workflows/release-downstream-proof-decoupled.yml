@@ -1130,11 +1130,15 @@ jobs:
               fi
               REFRESH_ERROR="$(KEY="${KEY}" node -e 'const fs=require("fs");let d={};try{d=JSON.parse(fs.readFileSync("sovereignty-refresh-"+process.env.KEY+".json","utf8"))}catch{};process.stdout.write(String(d?.refresh?.reason||d?.code||d?.error||d?.status||"UNKNOWN").slice(0,160))')"
               if [ "${REFRESH_CODE}" = "401" ] && [ "${REFRESH_ERROR}" = "BOOTSTRAP_AUTH_REQUIRED" ]; then
-                echo "Decoupled SOV proof auth is still propagating for ${KEY}; retry ${ATTEMPT}/4."
+                echo "Decoupled SOV proof auth is still propagating for ${KEY}; attempt ${ATTEMPT}/${MAX_ATTEMPTS}."
                 sleep 2
                 continue
               fi
               case "${REFRESH_ERROR}" in
+                LOCAL_COMPUTE_DISABLED|NO_ALTERNATE_AI_CONFIG)
+                  echo "Configured compute path unavailable for ${KEY}; no retry."
+                  break
+                  ;;
                 COMPANION_ENGINE_UPDATE_REQUIRED:*|SOVEREIGNTY_AI_LOCAL_BOOTSTRAP_FAILED:COMPANION_ENGINE_UPDATE_REQUIRED:*)
                   if [ "${ATTEMPT}" -lt "${MAX_ATTEMPTS}" ]; then
                     echo "Companion engine update required for ${KEY}; retry ${ATTEMPT}/${MAX_ATTEMPTS} after bounded refresh window."
@@ -1161,8 +1165,8 @@ jobs:
               esac
               case "${REFRESH_CODE}" in
                 000|409|429|500|502|503|504)
-                  echo "Transient decoupled SOV refresh ${KEY} status ${REFRESH_CODE} (${REFRESH_ERROR}); retry ${ATTEMPT}/4."
-                  sleep $((ATTEMPT * 2))
+                  echo "Transient decoupled SOV refresh ${KEY} status ${REFRESH_CODE} (${REFRESH_ERROR}); attempt ${ATTEMPT}/${MAX_ATTEMPTS}."
+                  if [ "${ATTEMPT}" -lt "${MAX_ATTEMPTS}" ]; then sleep $((ATTEMPT * 2)); fi
                   ;;
                 *)
                   echo "Non-retryable decoupled SOV refresh ${KEY} status ${REFRESH_CODE} (${REFRESH_ERROR})."
