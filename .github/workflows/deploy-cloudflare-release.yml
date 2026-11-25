@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      companion_desktop_release:
+        description: Enable owner OAuth desktop control and defer the live media proof for this manual release
+        required: false
+        default: false
+        type: boolean
       full_r2_backup:
         description: Copy and verify R2 bytes for a maintenance restore point (256 MiB maximum)
         required: false
@@ -80,6 +85,8 @@ jobs:
       # is permitted only after the exact-SHA and canonical-main gates below.
       AUTONOMOUS_RELEASE_POLICY: 'enabled'
       AUTONOMOUS_DISPATCH: ${{ github.event_name == 'workflow_dispatch' && inputs.autonomous_release && 'true' || 'false' }}
+      COMPANION_DESKTOP_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.companion_desktop_release && 'true' || 'false' }}
+      COMPANION_MCP_STATUS_ONLY: ${{ inputs.companion_mcp_status_only }}
       # Automatic release-pointer pushes preserve the owner's prior MAX choice.
       # Explicit manual dispatch may request restoration; owner/safety pauses remain authoritative.
       OWNER_MAX_AUTORELEASE: ${{ github.event_name != 'workflow_dispatch' && 'false' || (inputs.owner_max_autorelease && 'true' || 'false') }}
@@ -114,6 +121,13 @@ jobs:
             echo "Autonomous workflow_dispatch accepted; exact current main SHA is mandatory."
           else
             test "$APPROVAL" = "DEPLOY_APPROVED"
+          fi
+          if [ "$COMPANION_DESKTOP_RELEASE" = "true" ]; then
+            test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+            test "$APPROVAL" = "DEPLOY_APPROVED"
+            test "$AUTONOMOUS_DISPATCH" = "false"
+            test "$COMPANION_MCP_STATUS_ONLY" != "true"
+            echo "Owner-approved Companion desktop release. Live MEL-MEDIA-02 deferred for this run."
           fi
           case "$RELEASE_BRANCH" in
             release/*) ;;
@@ -874,15 +888,20 @@ jobs:
           touch production-deploy-started.marker
           test -s media-vault-release-secrets.json
           COMPANION_MCP_HTTP_ENABLED=false
+          COMPANION_MCP_DESKTOP_ENABLED=false
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] &&
              [ "$APPROVAL" = "DEPLOY_APPROVED" ] &&
              [ "$AUTONOMOUS_DISPATCH" = "false" ] &&
              [ "$COMPANION_MCP_STATUS_ONLY" = "true" ]; then
             COMPANION_MCP_HTTP_ENABLED=true
           fi
+          if [ "$COMPANION_DESKTOP_RELEASE" = "true" ]; then
+            COMPANION_MCP_HTTP_ENABLED=true
+            COMPANION_MCP_DESKTOP_ENABLED=true
+          fi
           npx wrangler deploy \
             --var "COMPANION_MCP_HTTP_ENABLED:${COMPANION_MCP_HTTP_ENABLED}" \
-            --var "COMPANION_MCP_DESKTOP_ENABLED:false" \
+            --var "COMPANION_MCP_DESKTOP_ENABLED:${COMPANION_MCP_DESKTOP_ENABLED}" \
             --keep-vars \
             --secrets-file media-vault-release-secrets.json \
             --var "COMPANION_SIGNED_PROPOSALS_ENABLED:true" \
@@ -892,7 +911,6 @@ jobs:
             --define "MEL_SHARDVAULT_ROADMAP_PAUSED:'${MEL_ROADMAP_SHARDVAULT_PAUSED}'"
           rm -f media-vault-release-secrets.json
         env:
-          COMPANION_MCP_STATUS_ONLY: ${{ inputs.companion_mcp_status_only }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
@@ -975,8 +993,27 @@ jobs:
             echo "MEL_RELEASE_DEEP_AI_PROOFS_PAUSED=true" >> "$GITHUB_ENV"
           fi
           echo "Heavy release proofs this week already done: ${DONE:-0}"
+      - name: Check whether the live media proof is due
+        if: env.COMPANION_DESKTOP_RELEASE != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          MONDAY="$(date -u -d "$(date -u +%Y-%m-%d) -$(( ($(date -u +%u) + 6) % 7 )) days" +%Y-%m-%dT00:00:00Z)"
+          RUNS="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-cloudflare-release.yml/runs?status=success&created=>=$MONDAY&per_page=100" --jq '.workflow_runs[].id')"
+          MEDIA_PROOF_DUE=true
+          for run in $RUNS; do
+            DONE="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[].steps[] | select(.name == "Prove MEL-MEDIA-02 12/12 live on exact deployed SHA" and .conclusion == "success")] | length')"
+            if grep -qE '^[1-9][0-9]*$' <<< "$DONE"; then
+              MEDIA_PROOF_DUE=false
+              break
+            fi
+          done
+          echo "MEDIA_PROOF_DUE=$MEDIA_PROOF_DUE" >> "$GITHUB_ENV"
+
       - name: Prove MEL-MEDIA-02 12/12 live on exact deployed SHA
-        if: env.HEAVY_PROOFS == 'true'
+        if: env.MEDIA_PROOF_DUE == 'true'
         timeout-minutes: 20
         shell: bash
         run: |
@@ -989,7 +1026,7 @@ jobs:
           node scripts/prove-media-02-release.mjs
 
       - name: Upload MEL-MEDIA-02 exact-SHA evidence
-        if: always() && env.HEAVY_PROOFS == 'true'
+        if: always() && env.MEDIA_PROOF_DUE == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: mel-media-02-production-proof-${{ env.EXPECTED_SHA }}
