@@ -144,6 +144,7 @@ async function main() {
       detail: error instanceof MediaProofError ? error.details : {} };
     writeFileSync(output, JSON.stringify(sanitized, null, 2) + '\n', { mode: 0o600 });
     console.error('MEL-MEDIA-02 proof failed: ' + code);
+    console.error(JSON.stringify(sanitized));
     process.exitCode = 58;
   }
 }
