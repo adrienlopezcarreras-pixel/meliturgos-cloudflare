@@ -538,7 +538,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
     }
     Assert-LocalRemoteAccess
-    if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+    if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
     $stage="server_authorize"
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
     $auth=Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
@@ -554,7 +554,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $stage="post_authorize_checks"
     Assert-LocalRemoteAccess
     [System.Windows.Forms.Application]::DoEvents()
-    if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
+    if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
     if($useSession -and -not (Test-SignedControlSession $session $foreground $action $launch)){
       throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
     }
