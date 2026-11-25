@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.6"
+$Version = "1.5.7"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -327,9 +327,10 @@ function Get-SignedProposalKey {
 function Test-SignedProposal($Proposal, [byte[]]$Key) {
   if ($null -eq $Proposal -or $Proposal.schema -cne "vi.companion.signed-request.v1" -or
       $Proposal.computer_id -cne $ComputerId -or [string]$Proposal.nonce -notmatch '^[0-9a-f]{32}$' -or
-      [string]$Proposal.signature -notmatch '^[0-9a-f]{64}$') { return $false }
+      [string]$Proposal.signature -notmatch '^[0-9a-f]{64}$') { throw "SIGNED_PROPOSAL_FORMAT_INVALID" }
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  if ([long]$Proposal.issued_at -gt $now -or ($now - [long]$Proposal.issued_at) -ge 45) { return $false }
+  if ([long]$Proposal.issued_at -gt $now) { throw "SIGNED_PROPOSAL_CLOCK_AHEAD" }
+  if (($now - [long]$Proposal.issued_at) -ge 45) { throw "SIGNED_PROPOSAL_EXPIRED" }
   $body = [ordered]@{ action=[string]$Proposal.action; computer_id=[string]$Proposal.computer_id; issued_at=[long]$Proposal.issued_at; nonce=[string]$Proposal.nonce; payload=$Proposal.payload; schema=[string]$Proposal.schema }
   $hmac = New-Object System.Security.Cryptography.HMACSHA256 (,$Key)
   try {
@@ -461,7 +462,7 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false
   try {
-    if(-not (Test-SignedProposal $Proposal $Key)){throw "SIGNED_PROPOSAL_SIGNATURE_OR_EXPIRY_INVALID"}
+    if(-not (Test-SignedProposal $Proposal $Key)){throw "SIGNED_PROPOSAL_SIGNATURE_INVALID"}
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
@@ -521,7 +522,14 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
     $auth=Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
-    if($auth.ok -ne $true -or $auth.permitted -ne $true -or $auth.code -ne "AUTHORIZED"){throw "SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE"}
+    if($auth.ok -ne $true -or $auth.permitted -ne $true -or $auth.code -ne "AUTHORIZED"){
+      switch ([string]$auth.code) {
+        "PROPOSAL_EXPIRED_OR_REVOKED" {throw "SIGNED_PROPOSAL_EXPIRED_OR_REVOKED"}
+        "OWNER_HALT_OR_DISABLED" {throw "SIGNED_PROPOSAL_OWNER_HALT_OR_DISABLED"}
+        "PROPOSAL_ALREADY_CONSUMED" {throw "SIGNED_PROPOSAL_ALREADY_CONSUMED"}
+        default {throw "SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE"}
+      }
+    }
     $authorized=$true
     Assert-LocalRemoteAccess
     [System.Windows.Forms.Application]::DoEvents()
@@ -576,8 +584,11 @@ function Poll-SignedProposalOnce {
       if($caps.proposals_enabled -ne $true){$script:SignedProposalKey=$null;return}
     }
     if(-not $script:SignedProposalKey){$null=Get-SignedProposalKey}
-    $proposal=Invoke-MelJson -Path "/api/computer/v1/proposals/next" -Method "GET" -TimeoutSec 8
-    if($null -ne $proposal){Invoke-SignedProposal $proposal $script:SignedProposalKey}
+    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
+    if([int]$response.StatusCode -eq 204){return}
+    if([int]$response.StatusCode -ne 200 -or [string]::IsNullOrWhiteSpace([string]$response.Content)){return}
+    $proposal=ConvertFrom-Json -InputObject ([string]$response.Content) -ErrorAction Stop
+    if($null -ne $proposal -and [string]$proposal.nonce -cmatch '^[0-9a-f]{32}$'){Invoke-SignedProposal $proposal $script:SignedProposalKey}
   }catch{return}
 }
 
