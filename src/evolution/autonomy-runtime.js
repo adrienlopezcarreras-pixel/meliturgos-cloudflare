@@ -4,7 +4,7 @@ import {isAcceptedRoadmapCodeJob} from '../roadmap/roadmap-code-acceptance.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
 import { runAutonomyRuntimeTick as runCoreAutonomyRuntimeTick, autonomyTickAdvanced, currentAutonomyRepository } from './autonomy-runtime-core.js';
 import { createRuntimeEvolutionLoader } from '../roadmap/evolution-storage.js';
-import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isLegacyOwnerMaxStop, shouldRestoreOwnerMax } from './autonomy-control.js';
+import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isLegacyOwnerMaxStop, shouldRestoreOwnerMax, isRollbackAutonomyPause } from './autonomy-control.js';
 import { AutonomySupervisor, selectActionableAutonomyJob, selectActionableAutonomyJobs, setRuntimeRoadmapRegressions, listAutonomySchedulerJobs } from './autonomy-supervisor.js';
 import { activeRoadmapRegressions } from '../roadmap/roadmap-regressions.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
@@ -911,7 +911,10 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   // it stopped until a human clicks is the opposite of autonomy. Bounded by
   // rollback_count so a flaky release probe cannot loop for ever, and an
   // owner stop is never touched.
-  if (shouldRestoreOwnerMax(control) && env?.DB) {
+  // A staged rollback pause is owned by the release workflow until the exact
+  // stable SHA is restored and explicitly authorized. Never auto-resume it
+  // from a runtime tick while the Worker is being swapped.
+  if (!isRollbackAutonomyPause(control) && shouldRestoreOwnerMax(control) && env?.DB) {
     const actions = bindCountermeasureActions({
       repository,
       setMax: async () => {
@@ -928,7 +931,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     const applied = await applyLifeCountermeasure('MAX_PAUSED_BY_MISTAKE', actions);
     if (applied.applied !== true) throw Object.assign(new Error(applied.reason || 'MAX_RESTORE_FAILED'), { code: applied.reason || 'MAX_RESTORE_FAILED' });
   }
-  if (shouldResumeForSurvival(control, survival) && env?.DB) {
+  if (!isRollbackAutonomyPause(control) && shouldResumeForSurvival(control, survival) && env?.DB) {
     const actions = bindCountermeasureActions({
       repository,
       keepMax: async () => {

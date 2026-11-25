@@ -955,6 +955,12 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         && (alreadyAuthorized || safetyStop || changedSinceVerification || changedOwnerIntent)) {
       return Response.json({ ok: true, status: 'RELEASE_OWNER_CONTROL_PRESERVED', restore_skipped: true,
         paused: beforeRestore.paused, max_autonomy: beforeRestore.max_autonomy,
+        restore_skip_reasons: [
+          ...(alreadyAuthorized ? ['ALREADY_AUTHORIZED_EXACT_SHA'] : []),
+          ...(safetyStop ? ['SAFETY_STOP'] : []),
+          ...(changedSinceVerification ? ['CONTROL_VERSION_CHANGED_OR_INVALID'] : []),
+          ...(changedOwnerIntent ? ['OWNER_CONTROL_VERSION_CHANGED_OR_INVALID'] : []),
+        ],
         autonomy_started: false }, { headers: { 'cache-control': 'no-store' } });
     }
     const prepared = await prepare(env);
@@ -988,6 +994,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         ok: true,
         status: 'RELEASE_OWNER_CONTROL_PRESERVED',
         restore_skipped: true,
+        restore_skip_reasons: ['PROTECTED_CONTROL_AFTER_UPDATE'],
         paused: control?.paused === true,
         max_autonomy: control?.max_autonomy === true,
         autonomy_started: false,
