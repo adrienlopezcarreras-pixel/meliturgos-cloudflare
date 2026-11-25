@@ -60,6 +60,16 @@ test('only constrained click, navigation-key and text-entry actions are admitted
   assert.match(body, /SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID/);
 });
 
+test('keyboard input does not overwrite the case-insensitive PowerShell signing key variable', () => {
+  const handler = asset.indexOf('function Invoke-SignedProposal');
+  const start = asset.indexOf('$action -eq "windows.input.key"', handler);
+  const end = asset.indexOf('$action -eq "windows.input.type"', start);
+  assert.ok(handler >= 0 && start > handler && end > start);
+  const keyboard = asset.slice(start, end);
+  assert.doesNotMatch(keyboard, /\$key\b/i);
+  assert.match(keyboard, /"ENTER"\s*\{\s*"\{ENTER\}"\s*\}/);
+});
+
 test('signed receipt uses the server receipt v1 canonical field order', () => {
   const start = asset.indexOf('function Send-SignedProposalReceipt');
   const end = asset.indexOf('function Invoke-SignedProposal', start);
