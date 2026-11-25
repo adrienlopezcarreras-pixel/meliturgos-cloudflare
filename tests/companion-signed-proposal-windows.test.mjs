@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.9"/);
+  assert.match(asset, /\$Version = "1\.5\.10"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -101,6 +101,8 @@ test('local grant persists until revoked and is checked again before acting', ()
   const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Active-Window'));
   assert.match(poll, /StatusCode -eq 204\)\{return\}/);
   assert.ok(poll.indexOf('StatusCode -eq 204') < poll.indexOf('Invoke-SignedProposal $proposal'));
+  assert.match(poll, /UTF8Encoding\]::new\(\$false,\$true\)\.GetString\(\$response\.RawContentStream\.ToArray\(\)\)/);
+  assert.match(poll, /ConvertFrom-Json -InputObject \$json/);
   assert.match(poll, /proposal\.nonce -cmatch/);
 });
  test('signature, clock and post-consent server rejection diagnostics remain distinct', () => {
