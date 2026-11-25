@@ -231,3 +231,17 @@ test('published MINI installer has UTF-8 BOM for Windows PowerShell 5.1 and is p
   assert.match(workflow,/MINI_INSTALLER_PARSE_FAILED/);
   assert.match(workflow,/MINI_INSTALLER_UTF8_BOM_REQUIRED/);
 });
+
+
+test('native engine refresh does not report a successful update on failed restart and retries a matching staged file', async () => {
+  const source = await read('windows-companion/MEL-Companion.cs');
+  const refresh = source.slice(source.indexOf('public static bool MaybeRefreshCompanionEngine'), source.indexOf('static Dictionary<string, object> Obj'));
+  const restart = source.slice(source.indexOf('static bool TryRestartCompanion()'), source.indexOf('public static bool StopCompanionTree()'));
+  assert.match(refresh, /Interlocked\.Exchange\(ref EngineRefreshBusy, 1\)/);
+  assert.match(refresh, /finally \{ Interlocked\.Exchange\(ref EngineRefreshBusy, 0\); \}/);
+  assert.match(refresh, /\(!force \|\| EngineRefreshRestartPending\)/);
+  assert.match(refresh, /if \(EngineRefreshRestartPending\) return FinishEngineRefresh\(\);\s+LastEngineRefreshStatus = "CURRENT"/);
+  assert.match(refresh, /EngineRefreshRestartPending = true;\s+return FinishEngineRefresh\(\);/);
+  assert.match(refresh, /if \(!TryRestartCompanion\(\)\)[\s\S]*?LastEngineRefreshStatus = "RESTART_FAILED";[\s\S]*?return false;\s+\}\s+EngineRefreshRestartPending = false;\s+LastEngineRefreshStatus = "UPDATED"/);
+  assert.match(restart, /if \(!StopCompanionTree\(\)\) return false;[\s\S]*?StartCompanion\(\);\s+return CompanionRunning\(\);/);
+});

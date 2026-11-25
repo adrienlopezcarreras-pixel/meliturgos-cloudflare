@@ -55,6 +55,8 @@ static class MelApp
     public static Process AdbWifiProcess;
     public static System.Threading.Timer SupervisorTimer;
     static int SupervisorBusy;
+    static int EngineRefreshBusy;
+    static bool EngineRefreshRestartPending;
     public static DateTime LastEngineRefreshUtc = DateTime.MinValue;
     public static string LastEngineRefreshStatus = "NOT_RUN";
     public static string LastEngineRefreshError = "";
@@ -251,10 +253,11 @@ static class MelApp
 
     public static bool MaybeRefreshCompanionEngine(bool force)
     {
+        if (Interlocked.Exchange(ref EngineRefreshBusy, 1) != 0) return false;
         try
         {
             var now = DateTime.UtcNow;
-            if (!force && LastEngineRefreshUtc != DateTime.MinValue &&
+            if ((!force || EngineRefreshRestartPending) && LastEngineRefreshUtc != DateTime.MinValue &&
                 now.Subtract(LastEngineRefreshUtc).TotalSeconds < 30) return false;
             if (Server == null || Server.Length == 0 || Token == null || Token.Length < 20 || ComputerId == null || ComputerId.Length == 0)
             {
@@ -282,6 +285,7 @@ static class MelApp
             var currentHash = File.Exists(CompanionPath) ? Sha256Hex(File.ReadAllBytes(CompanionPath)) : "";
             if (string.Equals(latestHash, currentHash, StringComparison.OrdinalIgnoreCase))
             {
+                if (EngineRefreshRestartPending) return FinishEngineRefresh();
                 LastEngineRefreshStatus = "CURRENT";
                 return false;
             }
@@ -308,9 +312,8 @@ static class MelApp
                 File.Move(temp, CompanionPath);
             }
 
-            RestartCompanion();
-            LastEngineRefreshStatus = "UPDATED";
-            return true;
+            EngineRefreshRestartPending = true;
+            return FinishEngineRefresh();
         }
         catch (Exception ex)
         {
@@ -319,6 +322,22 @@ static class MelApp
             if (LastEngineRefreshError.Length > 180) LastEngineRefreshError = LastEngineRefreshError.Substring(0,180);
             return false;
         }
+        finally { Interlocked.Exchange(ref EngineRefreshBusy, 0); }
+    }
+
+    static bool FinishEngineRefresh()
+    {
+        // A matching file hash is not proof the old process has stopped.
+        if (!TryRestartCompanion())
+        {
+            LastEngineRefreshStatus = "RESTART_FAILED";
+            LastEngineRefreshError = String.IsNullOrEmpty(LastEngineStartError) ? "ENGINE_RESTART_UNCONFIRMED" : LastEngineStartError;
+            return false;
+        }
+        EngineRefreshRestartPending = false;
+        LastEngineRefreshStatus = "UPDATED";
+        // Only the engine\u0027s own subsequent heartbeat proves readiness.
+        return true;
     }
 
     static Dictionary<string, object> Obj(string json) { return Json.Deserialize<Dictionary<string, object>>(json); }
@@ -530,13 +549,15 @@ static class MelApp
 
     public static void RestartCompanion()
     {
-        try
-        {
-            if (!StopCompanionTree()) return;
-        }
-        catch { }
+        TryRestartCompanion();
+    }
+
+    static bool TryRestartCompanion()
+    {
+        if (!StopCompanionTree()) return false;
         CompanionProcess = null;
         StartCompanion();
+        return CompanionRunning();
     }
 
     // [Codex] A supervised Node/test child must not survive a deliberate
