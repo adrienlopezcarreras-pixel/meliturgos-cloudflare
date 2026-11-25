@@ -71,6 +71,7 @@ export async function runMelMedia02LiveProof(env = {}, {
   sourceSha = '',
   audit = async () => {},
   transientRetryDelayMs = 1500,
+  sleep = retryDelay,
 } = {}) {
   const deployedSha = exactSha(sourceSha || env?.MEL_DEPLOYED_GIT_SHA);
   if (!deployedSha) throw proofError('MEL_MEDIA_02_DEPLOYED_SHA_INVALID', 409);
@@ -112,7 +113,12 @@ export async function runMelMedia02LiveProof(env = {}, {
       } catch (error) {
         if (error?.capability) throw error;
         if (attempt < maxAttempts && transientMediaFailure(error)) {
-          await retryDelay(Math.max(0, Number(transientRetryDelayMs) || 0) * attempt);
+          // Provider capacity errors are not cured by immediate retries. Keep
+          // the existing three-attempt ceiling; spread those same requests.
+          const base = Math.max(0, Number(transientRetryDelayMs) || 0);
+          const capacity = error?.code === 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED';
+          const delay = capacity && base > 0 ? Math.max(10_000, base) * attempt : base * attempt;
+          await sleep(delay);
           continue;
         }
         throw proofError(
