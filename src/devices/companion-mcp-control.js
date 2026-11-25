@@ -16,6 +16,7 @@ function fail(code) {
 function parseJson(value, fallback = {}) {
   try {
     const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    if (Array.isArray(fallback)) return Array.isArray(parsed) ? parsed : fallback;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : fallback;
   } catch {
     return fallback;
@@ -53,8 +54,8 @@ function rowToDevice(row, now = Date.now()) {
     id: String(row.id),
     name: safeText(row.name, 120),
     platform: "windows",
-    capabilities: Array.isArray(parseJson(row.capabilities, [])) ? parseJson(row.capabilities, []) : [],
-    allowed_apps: Array.isArray(parseJson(row.allowed_apps, [])) ? parseJson(row.allowed_apps, []) : [],
+    capabilities: parseJson(row.capabilities, []),
+    allowed_apps: parseJson(row.allowed_apps, []),
     allowed_paths: Array.isArray(metadata.allowed_paths) ? metadata.allowed_paths : [],
     windows_session_id: sessionId,
     user: safeText(metadata.user, 80),
