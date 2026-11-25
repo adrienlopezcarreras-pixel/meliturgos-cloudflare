@@ -355,3 +355,19 @@ test('FLUX image failures identify inference, capacity, read and private storage
     assert.equal(f.writes.length, 0);
   }
 });
+
+
+test('explicit capacity waiting changes only the FLUX queue option and retains private zero-cost output', async () => {
+  const f = fixture({
+    proofJson: proof([WORKERS_AI_IMAGE_MODEL]),
+    run: async (model, input, options) => {
+      assert.equal(model, WORKERS_AI_IMAGE_MODEL);
+      assert.deepEqual(options, { rejectIfBusy: false });
+      return { image: Buffer.from('test-private-image').toString('base64') };
+    },
+  });
+  const result = await createWorkersAiZeroCostMediaCapabilities(f.env)['media.image.generate']({prompt:'test',wait_for_capacity:true});
+  assert.equal(result.zero_added_cost,true);
+  assert.equal(result.artifact.stored_encrypted,true);
+  assert.equal(f.calls(),1);
+});

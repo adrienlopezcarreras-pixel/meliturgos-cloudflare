@@ -354,7 +354,7 @@ async function imageProcess(env, input = {}) {
   const height = Number(input?.height ?? input?.params?.height);
   if (Number.isInteger(width) && width >= 256 && width <= 1920) form.append('width', String(width));
   if (Number.isInteger(height) && height >= 256 && height <= 1920) form.append('height', String(height));
-  const result = await runFluxImage(env, form);
+  const result = await runFluxImage(env, form, input?.wait_for_capacity === true);
 
   const encoded = clean(result?.image ?? result?.result?.image, 40_000_000);
   if (!encoded) throw mediaError('WORKERS_AI_IMAGE_PROCESS_OUTPUT_INVALID', 502);
@@ -460,14 +460,14 @@ async function generatedImageBytes(result) {
   throw mediaError('WORKERS_AI_IMAGE_OUTPUT_INVALID', 502);
 }
 
-function runFluxImage(env, form) {
+function runFluxImage(env, form, waitForCapacity = false) {
   const packed = new Response(form);
   return env.AI.run(WORKERS_AI_IMAGE_MODEL, {
     multipart: {
       body: packed.body,
       contentType: packed.headers.get('content-type'),
     },
-  }, { rejectIfBusy: true });
+  }, { rejectIfBusy: !waitForCapacity });
 }
 
 async function imageGenerate(env, input = {}) {
@@ -483,7 +483,7 @@ async function imageGenerate(env, input = {}) {
 
   let result;
   try {
-    result = await runFluxImage(env, form);
+    result = await runFluxImage(env, form, input?.wait_for_capacity === true);
   } catch (error) {
     const status = Number(error?.status ?? error?.statusCode);
     const code = String(error?.code ?? '');
@@ -643,7 +643,7 @@ async function videoGenerate(env, input = {}) {
       : `${prompt}. Cinematic storyboard frame ${i + 1} of ${requestedFrames}; preserve the same subject, setting, palette and visual identity.`;
     const form = new FormData();
     form.set('prompt', framePrompt);
-    const result = await runFluxImage(env, form);
+    const result = await runFluxImage(env, form, input?.wait_for_capacity === true);
     const generated = await generatedImageBytes(result);
     if (!generated.bytes.byteLength) throw mediaError('WORKERS_AI_VIDEO_FRAME_EMPTY', 502);
     frames.push({
