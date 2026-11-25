@@ -14,13 +14,14 @@ function artifact(id,mime){
 test('MEL-MEDIA-02 retries a transient provider-capacity failure locally and completes 12/12', async()=>{
   let imageGenerateCalls=0;
   let videoAnalyzeCalls=0;
+  const delays=[];
   const ok=(extra={})=>({ok:true,provider:'test-zero-cost',zero_added_cost:true,...extra});
   const env={
     MELITURGOS_USER:'owner',
     MEL_MEDIA_CAPABILITIES:{
       'media.image.generate':async()=>{
         imageGenerateCalls+=1;
-        if(imageGenerateCalls===1) {
+        if(imageGenerateCalls<=2) {
           const code='WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED';
           throw Object.assign(new Error(code), {code,status:503});
         }
@@ -45,13 +46,14 @@ test('MEL-MEDIA-02 retries a transient provider-capacity failure locally and com
   };
   const proof=await runMelMedia02LiveProof(env,{
     sourceSha:'a'.repeat(40),
-    transientRetryDelayMs:0,
+    sleep:async ms=>{delays.push(ms);},
   });
   assert.equal(proof.status,'MEL_MEDIA_02_DONE_VERIFIED_ELIGIBLE');
   assert.equal(proof.done_verified_eligible,true);
   assert.equal(proof.capability_count,12);
   assert.equal(proof.executions.length,12);
-  assert.equal(imageGenerateCalls,2);
+  assert.equal(imageGenerateCalls,3);
+  assert.deepEqual(delays,[10000,20000,1500]);
   assert.equal(videoAnalyzeCalls,2);
 });
 
