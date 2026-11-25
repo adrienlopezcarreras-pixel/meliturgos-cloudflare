@@ -102,7 +102,11 @@ export async function runMelMedia02LiveProof(env = {}, {
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const started = Date.now();
       try {
-        const result = await bounded(bus.execute(id, input, context), id);
+        const flux = ['media.image.generate', 'media.image.process', 'media.video.generate'].includes(id);
+        // Release verification can wait in the provider capacity queue. The
+        // existing step timeout and retry ceiling still bound the proof.
+        const proofInput = flux ? { ...input, wait_for_capacity: true } : input;
+        const result = await bounded(bus.execute(id, proofInput, context), id);
         const safe = safeResult(id, result, Math.max(0, Date.now() - started));
         if (!safe.ok) throw proofError('MEL_MEDIA_02_EXECUTION_NOT_OK', 502, { capability: id, step: id });
         if (safe.zero_added_cost !== true) {
