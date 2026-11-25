@@ -25,6 +25,11 @@ on:
         required: false
         type: boolean
         default: false
+      companion_desktop_validation:
+        description: Enable owner-authorized desktop control against the isolated preview device registry
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -102,6 +107,7 @@ jobs:
         env:
           MEL_PREVIEW_D1_DATABASE_ID: ${{ vars.MEL_PREVIEW_D1_DATABASE_ID || secrets.MEL_PREVIEW_D1_DATABASE_ID }}
           MEL_PREVIEW_R2_BUCKET: ${{ vars.MEL_PREVIEW_R2_BUCKET || secrets.MEL_PREVIEW_R2_BUCKET }}
+          MEL_PREVIEW_COMPANION_DESKTOP_VALIDATION: ${{ github.event_name == 'workflow_dispatch' && inputs.companion_desktop_validation }}
           MEL_PREVIEW_COMPANION_OAUTH_VALIDATION: ${{ github.event_name == 'workflow_dispatch' && inputs.companion_oauth_validation }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -127,12 +133,13 @@ jobs:
             database_id: d1,
           }];
           config.env.preview.r2_buckets = [{ binding: 'MEDIA_BUCKET', bucket_name: bucket }];
-          if (process.env.MEL_PREVIEW_COMPANION_OAUTH_VALIDATION === 'true') {
+          const desktop = process.env.MEL_PREVIEW_COMPANION_DESKTOP_VALIDATION === 'true';
+          if (desktop || process.env.MEL_PREVIEW_COMPANION_OAUTH_VALIDATION === 'true') {
             Object.assign(config.env.preview.vars, {
               MCP_RESOURCE_URL: 'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp',
               COMPANION_MCP_HTTP_ENABLED: 'true',
-              COMPANION_MCP_DESKTOP_ENABLED: 'false',
-              COMPANION_SIGNED_PROPOSALS_ENABLED: 'false'
+              COMPANION_MCP_DESKTOP_ENABLED: String(desktop),
+              COMPANION_SIGNED_PROPOSALS_ENABLED: String(desktop)
             });
           }
           fs.writeFileSync('wrangler.jsonc', JSON.stringify(config, null, 2) + '\n');

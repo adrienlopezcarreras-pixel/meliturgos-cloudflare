@@ -50,3 +50,16 @@ Before enabling `COMPANION_MCP_HTTP_ENABLED`:
 6. Connect the protected MCP endpoint to an eligible ChatGPT client and repeat the real test from the actual conversation. Unit tests and a local MCP client do not prove ChatGPT is connected.
 
 The current Wrangler configuration intentionally leaves `COMPANION_MCP_HTTP_ENABLED=false`. Do not enable it merely because the branch tests pass.
+
+## Isolated desktop acceptance
+
+Dispatch `deploy-candidate-preview` on `candidate/mel-clean-autonomy` with
+`companion_desktop_validation=true`. This explicitly enables the OAuth control
+scope and signed proposal queue on the preview Worker after its D1 and R2
+bindings are verified as distinct from production. The existing OAuth-only
+validation input continues to expose status alone.
+
+Use a Windows Companion registered to that preview and renew ChatGPT consent
+for the preview resource with `companion:control`. Check status, observe a test
+window, submit and verify one click and one typed action, then exercise STOP.
+The production registry and a production-paired Companion are outside this test.
