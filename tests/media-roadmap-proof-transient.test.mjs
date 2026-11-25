@@ -19,7 +19,8 @@ test('MEL-MEDIA-02 retries a transient provider-capacity failure locally and com
   const env={
     MELITURGOS_USER:'owner',
     MEL_MEDIA_CAPABILITIES:{
-      'media.image.generate':async()=>{
+      'media.image.generate':async input=>{
+        assert.equal(input.wait_for_capacity,true);
         imageGenerateCalls+=1;
         if(imageGenerateCalls<=2) {
           const code='WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED';
