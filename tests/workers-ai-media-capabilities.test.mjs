@@ -127,6 +127,7 @@ test('Moondream performs exact-model image analysis with Cloudflare image-to-tex
       assert.equal(input.image, 'data:image/png;base64,' + Buffer.from(png).toString('base64'));
       assert.equal(input.task, 'query');
       assert.equal(input.reasoning, false);
+      assert.equal(input.stream, false);
       assert.equal(input.question, 'Décris précisément.');
       assert.equal(input.max_tokens, 512);
       assert.deepEqual(options, { rejectIfBusy: true });

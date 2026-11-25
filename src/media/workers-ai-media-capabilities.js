@@ -297,6 +297,7 @@ async function imageAnalyze(env, input = {}) {
     image: `data:${mime};base64,${bytesBase64(bytes)}`,
     question: prompt,
     reasoning: false,
+    stream: false,
     max_tokens: 512,
   }, { rejectIfBusy: true });
 
