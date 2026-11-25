@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.8"
+$Version = "1.5.9"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -329,7 +329,8 @@ function Test-SignedProposal($Proposal, [byte[]]$Key) {
       $Proposal.computer_id -cne $ComputerId -or [string]$Proposal.nonce -notmatch '^[0-9a-f]{32}$' -or
       [string]$Proposal.signature -notmatch '^[0-9a-f]{64}$') { throw "SIGNED_PROPOSAL_FORMAT_INVALID" }
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  if ([long]$Proposal.issued_at -gt $now) { throw "SIGNED_PROPOSAL_CLOCK_AHEAD" }
+  # Small clock skew is tolerated locally; server-side one-use expiry is unchanged.
+  if ([long]$Proposal.issued_at -gt ($now + 5)) { throw "SIGNED_PROPOSAL_CLOCK_AHEAD" }
   if (($now - [long]$Proposal.issued_at) -ge 45) { throw "SIGNED_PROPOSAL_EXPIRED" }
   $body = [ordered]@{ action=[string]$Proposal.action; computer_id=[string]$Proposal.computer_id; issued_at=[long]$Proposal.issued_at; nonce=[string]$Proposal.nonce; payload=$Proposal.payload; schema=[string]$Proposal.schema }
   $hmac = New-Object System.Security.Cryptography.HMACSHA256 (,$Key)
@@ -459,8 +460,25 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
   }catch{return $false}
 }
 
+function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized) {
+  if ($RequestId -cnotmatch '^[0-9a-f]{32}$') { return }
+  $diagnostic=[ordered]@{ request_id=$RequestId; status=$Status; reason=$Reason; stage=$Stage; authorized=$Authorized; engine_version=$Version; computer_id=$ComputerId; at=[DateTime]::UtcNow.ToString("o") }
+  $json=ConvertTo-Json -InputObject $diagnostic -Compress
+  foreach ($root in @((Split-Path -Parent $ConfigPath),(Join-Path ([IO.Path]::GetTempPath()) "MEL-Companion-Diagnostics"))) {
+    try {
+      [void][IO.Directory]::CreateDirectory($root)
+      $target=Join-Path $root "signed-control-last-result.json"
+      [IO.File]::WriteAllText($target,$json,[Text.Encoding]::UTF8)
+      if($Status -in @("failed","blocked")){
+        [IO.File]::WriteAllText((Join-Path $root "signed-control-last-error.json"),$json,[Text.Encoding]::UTF8)
+      }
+      return
+    } catch { continue }
+  }
+  Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED"
+}
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
-  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false
+  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"
   try {
     if(-not (Test-SignedProposal $Proposal $Key)){throw "SIGNED_PROPOSAL_SIGNATURE_INVALID"}
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
@@ -508,6 +526,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if([string]::IsNullOrEmpty($typedText)-or $typedText.Length-gt 4000-or $typedText -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'){throw "SIGNED_PROPOSAL_TEXT_INVALID"}
       $description="Saisie clavier de $($typedText.Length) caractères"
     }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
+    $stage="local_consent"
     $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
     $session=Get-SignedControlGrant
     $useSession=Test-SignedControlSession $session $foreground $action $launch
@@ -520,6 +539,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+    $stage="server_authorize"
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
     $auth=Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
     if($auth.ok -ne $true -or $auth.permitted -ne $true -or $auth.code -ne "AUTHORIZED"){
@@ -531,12 +551,14 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }
     $authorized=$true
+    $stage="post_authorize_checks"
     Assert-LocalRemoteAccess
     [System.Windows.Forms.Application]::DoEvents()
     if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
     if($useSession -and -not (Test-SignedControlSession $session $foreground $action $launch)){
       throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
     }
+    $stage="execute"
     if($action -eq "windows.app.open"){
       $current=Resolve-SignedApp $app
       if($current.id -cne $launch.id -or $current.name -cne $launch.name){throw "SIGNED_PROPOSAL_APP_CHANGED"}
@@ -560,6 +582,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       Type-Text $typedText
     }
     $status="completed"
+    $stage="completed"
   }catch{
     if($status -ne "owner_declined"){
       $status=if($authorized){"failed"}else{"blocked"}
@@ -567,13 +590,13 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if($reason -cnotmatch '^(SIGNED_PROPOSAL_[A-Z_]+|APP_OUTSIDE_LOCAL_ALLOWLIST|APP_NOT_MAPPED|REMOTE_ACCESS_DISABLED_LOCALLY)$'){
         $reason=$_.Exception.GetType().Name
       }
-      try {
-        $diagnostic=@{ request_id=$requestId; status=$status; reason=$reason; at=[DateTime]::UtcNow.ToString("o") }
-        $diagnostic | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $MelDir "signed-control-last-error.json") -Encoding UTF8 -ErrorAction Stop
-      }catch{}
+
     }
   }
-  finally{[void](Send-SignedProposalReceipt $requestId $status $Key)}
+  finally{
+    try { Write-SignedProposalDiagnostic $requestId $status $reason $stage $authorized } catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
+    [void](Send-SignedProposalReceipt $requestId $status $Key)
+  }
 }
 function Poll-SignedProposalOnce {
   try {

@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.8"/);
+  assert.match(asset, /\$Version = "1\.5\.9"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -131,4 +131,17 @@ test('general access is one explicit local choice and does not enable optional c
   assert.doesNotMatch(handler, /localCompute\.Checked=|gpuCompute\.Checked=/);
   assert.match(native, /if \(!generalAccess.Checked && remoteAccess.Checked/);
   assert.match(native, /generalAccess.Checked=remoteAccess.Checked && signedControl.Checked/);
+});
+
+test('signed proposal diagnostics retain request identity and stage even on failure', () => {
+  const body=asset.slice(asset.indexOf('function Write-SignedProposalDiagnostic'),asset.indexOf('function Poll-SignedProposalOnce'));
+  assert.match(body, /engine_version=\$Version/);
+  assert.match(body, /signed-control-last-result\.json/);
+  assert.match(body, /signed-control-last-error\.json/);
+  assert.match(body, /GetTempPath\(\)/);
+  assert.match(body, /stage="post_authorize_checks"/);
+  assert.match(body, /stage="execute"/);
+  assert.match(body, /finally\{\s+try \{ Write-SignedProposalDiagnostic/);
+  assert.match(asset, /issued_at -gt \(\$now \+ 5\)/);
+  assert.match(asset, /\(\$now - \[long\]\$Proposal\.issued_at\) -ge 45/);
 });
