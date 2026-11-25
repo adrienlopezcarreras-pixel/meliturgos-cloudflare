@@ -191,3 +191,11 @@ test('MCP rejects untrusted origins and over-sized or malformed bodies', async (
   const get = await handleCompanionMcp(new Request(endpoint), args);
   assert.equal(get.status, 405);
 });
+
+test('MCP action publishes required routing fields in a single object schema', async () => {
+  const listed = await handleCompanionMcp(call('tools/list'), args);
+  const tool = (await listed.json()).result.tools.find(tool => tool.name === 'mel_act');
+  assert.deepEqual(tool.inputSchema.required, ['computer_id', 'idempotency_key', 'action', 'payload']);
+  assert.equal(Object.hasOwn(tool.inputSchema, 'oneOf'), false);
+  assert.equal(tool.inputSchema.properties.payload.properties.app.type, 'string');
+});
