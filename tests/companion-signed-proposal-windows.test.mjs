@@ -118,3 +118,17 @@ test('local grant persists until revoked and is checked again before acting', ()
   assert.match(asset, /DriveType\]::Removable/);
   assert.match(asset, /NETWORK_PATH_NOT_ALLOWED/);
 });
+
+test('general access is one explicit local choice and does not enable optional compute', async () => {
+  const native = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const start = native.indexOf('generalAccess.CheckedChanged+=delegate');
+  const end = native.indexOf('EventHandler syncGeneral=', start);
+  const handler = native.slice(start, end);
+  for (const flag of ['remoteAccess','signedControl','installedApps','allLocalPaths']) {
+    assert.ok(handler.includes(flag + '.Checked=enabled;'), flag);
+  }
+  assert.match(handler, /foreach\(var cb in appBoxes\) cb.Checked=enabled/);
+  assert.doesNotMatch(handler, /localCompute\.Checked=|gpuCompute\.Checked=/);
+  assert.match(native, /if \(!generalAccess.Checked && remoteAccess.Checked/);
+  assert.match(native, /generalAccess.Checked=remoteAccess.Checked && signedControl.Checked/);
+});
