@@ -29,7 +29,7 @@ const OBSERVE_TOOL = {
 const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S","CTRL+E"]);
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one Windows app launch, click, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
+  description: "Request one Windows app launch, click or double-click, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -37,7 +37,7 @@ const ACT_TOOL = {
     properties: {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
-      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.key", "windows.input.type"] },
+      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
         description: "Provide app for app launch, x and y for a click, key for a shortcut, or text for typing.",
@@ -115,7 +115,7 @@ function validAct(args) {
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }
-  if (args.action === "windows.input.click") {
+  if (args.action === "windows.input.click" || args.action === "windows.input.double_click") {
     return exactKeys(args.payload, ["x", "y"]) &&
       ["x", "y"].every(k => Number.isInteger(args.payload[k]) && args.payload[k] >= 0 && args.payload[k] <= 16384);
   }

@@ -493,10 +493,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $app=[string]$payload.app
       $launch=Resolve-SignedApp $app
       $description="Ouvrir l’application $($launch.name)"
-    }elseif($action -eq "windows.input.click"){
+    }elseif($action -in @("windows.input.click","windows.input.double_click")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
-      $description="Clic à la position écran X=$($payload.x), Y=$($payload.y)"
+      $clickLabel=if($action -eq "windows.input.double_click"){"Double-clic"}else{"Clic"}
+      $description="$clickLabel à la position écran X=$($payload.x), Y=$($payload.y)"
     }elseif($action -eq "windows.input.key"){
       $keyName=([string]$payload.key).ToUpperInvariant()
       $send=switch($keyName){
@@ -571,7 +572,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
       }
-    }elseif($action -eq "windows.input.click"){
+    }elseif($action -in @("windows.input.click","windows.input.double_click")){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
       $hitPoint=New-Object MelNative+POINT
@@ -579,6 +580,14 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $hit=[MelNative]::WindowFromPoint($hitPoint)
       if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
       [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 35;[MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+      if($action -eq "windows.input.double_click"){
+        if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+        $secondHit=[MelNative]::WindowFromPoint($hitPoint)
+        if($secondHit -ne $hit){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
+        if(-not [MelNative]::SetCursorPos($hitPoint.X,$hitPoint.Y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
+        [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
+        [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+      }
     }elseif($action -eq "windows.input.key"){
       [System.Windows.Forms.SendKeys]::SendWait($send)
     }else{
