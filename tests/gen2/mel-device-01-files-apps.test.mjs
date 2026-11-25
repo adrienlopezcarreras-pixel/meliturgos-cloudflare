@@ -138,3 +138,13 @@ test('MEL-DEVICE-01 Windows companion revalidates local paths and closes gracefu
   assert.doesNotMatch(asset,/Invoke-Expression/);
   assert.doesNotMatch(asset,/Start-Process\s+powershell/i);
 });
+
+test('explicit drive-root permission covers descendants but preserves approval and other-drive boundaries',()=>{
+  const sandbox={...base.sandbox,allowed_paths:['D:\\']};
+  const step={id:'open-drive-file',action:COMPUTER_USE_ACTIONS.OPEN_FILE,path:'D:\\Projects\\note.txt'};
+  assert.deepEqual(normalizeComputerUseRequest({...base,sandbox}).sandbox.allowed_paths,['D:\\']);
+  assert.equal(evaluateComputerUsePlan({...base,sandbox,steps:[step]}).reason,'EXPLICIT_STEP_APPROVAL_REQUIRED');
+  assert.equal(evaluateComputerUsePlan({...base,sandbox,steps:[step],approvals:[approval(step)]}).allowed,true);
+  const outside={...step,path:'E:\\Projects\\note.txt'};
+  assert.equal(evaluateComputerUsePlan({...base,sandbox,steps:[outside],approvals:[approval(outside)]}).reason,'PATH_OUTSIDE_SANDBOX');
+});
