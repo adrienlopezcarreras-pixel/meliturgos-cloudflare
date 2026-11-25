@@ -1384,6 +1384,8 @@ class PermissionsForm : Form
     CheckBox signedControl;
     CheckBox installedApps;
     CheckBox allLocalPaths;
+    CheckBox generalAccess;
+    bool syncingGeneralAccess;
     CheckBox localCompute;
     CheckBox gpuCompute;
     ComboBox computeProfile;
@@ -1418,7 +1420,7 @@ class PermissionsForm : Form
 
         var footer=new Panel { Dock=DockStyle.Bottom,Height=112,Padding=new Padding(22,12,22,12),
             BackColor=MelApp.Bg };
-        var note=new Label { Text="Les modifications s'appliquent uniquement aux autorisations locales de MEL.",
+        var note=new Label { Text="Appliquer enregistre votre consentement local. STOP permet de le révoquer.",
             Dock=DockStyle.Top,Height=34,ForeColor=muted,Font=new Font("Segoe UI",9f),
             TextAlign=ContentAlignment.MiddleLeft };
         footer.Controls.Add(note);
@@ -1445,8 +1447,12 @@ class PermissionsForm : Form
         scroll.Controls.Add(content);
         var header=Caption("Autorisations locales",15,true);
         header.Dock=DockStyle.None;header.SetBounds(22,18,700,50);content.Controls.Add(header);
-        var subtitle=Caption("Applications et dossiers auxquels MEL peut accéder",10,false);
-        subtitle.Dock=DockStyle.None;subtitle.SetBounds(22,72,700,40);content.Controls.Add(subtitle);
+        generalAccess=new CheckBox {
+            Text="Accès général permanent : applications, disques locaux et pilotage ordinaire",
+            Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
+            Size=new Size(740,52),Location=new Point(24,70)
+        };
+        content.Controls.Add(generalAccess);
 
         var currentApps=MelApp.ConfigList("allowed_apps");
         var currentPaths=MelApp.ConfigList("allowed_paths");
@@ -1535,10 +1541,40 @@ class PermissionsForm : Form
                 Location=new Point(24,pathHeadingY+102+i*48)};
             content.Controls.Add(cb);pathBoxes.Add(cb);
         }
+        // One explicit local selection grants the three existing permission scopes.
+        // Do not infer expanded consent from a legacy remote-access switch alone.
+        generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
+            installedApps.Checked && allLocalPaths.Checked && appBoxes.All(cb=>cb.Checked);
+        generalAccess.CheckedChanged+=delegate {
+            if(syncingGeneralAccess) return;
+            syncingGeneralAccess=true;
+            try {
+                bool enabled=generalAccess.Checked;
+                remoteAccess.Checked=enabled;
+                signedControl.Checked=enabled;
+                installedApps.Checked=enabled;
+                allLocalPaths.Checked=enabled;
+                foreach(var cb in appBoxes) cb.Checked=enabled;
+                foreach(var cb in pathBoxes) cb.Checked=enabled;
+            } finally {syncingGeneralAccess=false;}
+        };
+        EventHandler syncGeneral=delegate {
+            if(syncingGeneralAccess) return;
+            syncingGeneralAccess=true;
+            try {
+                generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
+                    installedApps.Checked && allLocalPaths.Checked && appBoxes.All(cb=>cb.Checked);
+            } finally {syncingGeneralAccess=false;}
+        };
+        remoteAccess.CheckedChanged+=syncGeneral;
+        signedControl.CheckedChanged+=syncGeneral;
+        installedApps.CheckedChanged+=syncGeneral;
+        allLocalPaths.CheckedChanged+=syncGeneral;
+        foreach(var cb in appBoxes) cb.CheckedChanged+=syncGeneral;
         content.Height=Math.Max(795,pathHeadingY+135+paths.Length*48);
         scroll.Resize+=delegate {
             content.Width=Math.Max(620,scroll.ClientSize.Width-8);
-            header.Width=content.Width-44;subtitle.Width=content.Width-44;
+            header.Width=content.Width-44;generalAccess.Width=content.Width-48;
             appsTitle.Width=content.Width-44;folderTitle.Width=content.Width-44;
             foreach(var cb in pathBoxes)cb.Width=content.Width-48;
         };
@@ -1553,7 +1589,7 @@ class PermissionsForm : Form
         var allowedPaths=new List<string>();
         foreach(var cb in pathBoxes)if(cb.Checked)allowedPaths.Add(Convert.ToString(cb.Tag));
         try {
-            if (remoteAccess.Checked && ((installedApps.Checked && !MelApp.ConfigBool("allow_installed_apps")) || (allLocalPaths.Checked && !MelApp.ConfigBool("allow_all_local_paths")))) {
+            if (!generalAccess.Checked && remoteAccess.Checked && ((installedApps.Checked && !MelApp.ConfigBool("allow_installed_apps")) || (allLocalPaths.Checked && !MelApp.ConfigBool("allow_all_local_paths")))) {
                 if (MessageBox.Show("Cette autorisation élargit les accès de MEL aux applications et fichiers accessibles à votre compte. Vous pouvez la révoquer ici. Continuer ?", "Autorisation étendue MEL", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
             if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!apps.Contains(app)) apps.Add(app);
