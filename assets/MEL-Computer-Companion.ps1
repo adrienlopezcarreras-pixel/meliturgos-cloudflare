@@ -498,8 +498,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
       $description="Clic à la position écran X=$($payload.x), Y=$($payload.y)"
     }elseif($action -eq "windows.input.key"){
-      $key=([string]$payload.key).ToUpperInvariant()
-      $send=switch($key){
+      $keyName=([string]$payload.key).ToUpperInvariant()
+      $send=switch($keyName){
         "ENTER" { "{ENTER}" }
         "TAB" { "{TAB}" }
         "ESC" { "{ESC}" }
@@ -524,7 +524,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         "CTRL+S" { "^s" }
       }
       if($null -eq $send){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
-      $description="Touche clavier : $($key.ToUpperInvariant())"
+      $description="Touche clavier : $($keyName.ToUpperInvariant())"
     }elseif($action -eq "windows.input.type"){
       $typedText=[string]$payload.text
       if([string]::IsNullOrEmpty($typedText)-or $typedText.Length-gt 4000-or $typedText -match '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'){throw "SIGNED_PROPOSAL_TEXT_INVALID"}
