@@ -101,6 +101,8 @@ test('local grant persists until revoked and is checked again before acting', ()
   const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Active-Window'));
   assert.match(poll, /StatusCode -eq 204\)\{return\}/);
   assert.ok(poll.indexOf('StatusCode -eq 204') < poll.indexOf('Invoke-SignedProposal $proposal'));
+  assert.match(poll, /UTF8Encoding\]::new\(\$false,\$true\)\.GetString\(\$response\.RawContentStream\.ToArray\(\)\)/);
+  assert.match(poll, /ConvertFrom-Json -InputObject \$json/);
   assert.match(poll, /proposal\.nonce -cmatch/);
 });
  test('signature, clock and post-consent server rejection diagnostics remain distinct', () => {

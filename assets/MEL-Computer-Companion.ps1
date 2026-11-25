@@ -480,7 +480,11 @@ function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[stri
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"
   try {
-    if(-not (Test-SignedProposal $Proposal $Key)){throw "SIGNED_PROPOSAL_SIGNATURE_INVALID"}
+    if(-not (Test-SignedProposal $Proposal $Key)){
+      # The next request must fetch the current device key after a rotation.
+      $script:SignedProposalKey = $null
+      throw "SIGNED_PROPOSAL_SIGNATURE_INVALID"
+    }
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
@@ -609,8 +613,12 @@ function Poll-SignedProposalOnce {
     if(-not $script:SignedProposalKey){$null=Get-SignedProposalKey}
     $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
     if([int]$response.StatusCode -eq 204){return}
-    if([int]$response.StatusCode -ne 200 -or [string]::IsNullOrWhiteSpace([string]$response.Content)){return}
-    $proposal=ConvertFrom-Json -InputObject ([string]$response.Content) -ErrorAction Stop
+    if([int]$response.StatusCode -ne 200){return}
+    # The server signs UTF-8 JSON. Decode the raw bytes independently of the
+    # legacy Windows PowerShell response encoding default.
+    $json=[Text.UTF8Encoding]::new($false,$true).GetString($response.RawContentStream.ToArray())
+    if([string]::IsNullOrWhiteSpace($json)){return}
+    $proposal=ConvertFrom-Json -InputObject $json -ErrorAction Stop
     if($null -ne $proposal -and [string]$proposal.nonce -cmatch '^[0-9a-f]{32}$'){Invoke-SignedProposal $proposal $script:SignedProposalKey}
   }catch{return}
 }
