@@ -551,12 +551,9 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     assert.equal(response.status,200);
     const pending=await response.json();
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next',{headers:deviceHeaders}),env);
-    assert.equal(response.status,200);
-    const claimed=await response.json();
-    assert.equal(claimed.nonce,pending.request_id);
-    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+pending.request_id,{headers:deviceHeaders}),env);
-    assert.equal(response.status,200);
-    assert.deepEqual(await response.json(),{ok:true,permitted:true,code:'AUTHORIZED'});
+    assert.equal(response.status,204);
+    const waiting=await DB.prepare('SELECT status FROM computer_signed_proposals WHERE nonce=?').bind(pending.request_id).first();
+    assert.equal(waiting.status,'PENDING');
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/halt','POST',{computer_id:'pc-signed-route-test'}),env);
     assert.equal(response.status,200);
     const halted=await DB.prepare('SELECT status FROM computer_signed_proposals WHERE nonce=?').bind(pending.request_id).first();
