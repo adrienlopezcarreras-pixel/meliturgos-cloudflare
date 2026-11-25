@@ -38,43 +38,19 @@ const ACT_TOOL = {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.key", "windows.input.type"] },
-      payload: { type: "object" }
-    },
-    oneOf: [
-      {
+      payload: {
+        type: "object",
+        description: "Provide app for app launch, x and y for a click, key for a shortcut, or text for typing.",
+        additionalProperties: false,
         properties: {
-          action: { const: "windows.app.open" },
-          payload: { type: "object", required: ["app"], properties: {
-            app: { type: "string", minLength: 1, maxLength: 200, description: "Exact display name from Windows Start, or an existing Companion app alias." }
-          }, additionalProperties: false }
-        }
-      },
-      {
-        properties: {
-          action: { const: "windows.input.click" },
-          payload: { type: "object", required: ["x", "y"], properties: {
-            x: { type: "integer", minimum: 0, maximum: 16384 },
-            y: { type: "integer", minimum: 0, maximum: 16384 }
-          }, additionalProperties: false }
-        }
-      },
-      {
-        properties: {
-          action: { const: "windows.input.key" },
-          payload: { type: "object", required: ["key"], properties: {
-            key: { type: "string", enum: [...KEYS] }
-          }, additionalProperties: false }
-        }
-      },
-      {
-        properties: {
-          action: { const: "windows.input.type" },
-          payload: { type: "object", required: ["text"], properties: {
-            text: { type: "string", minLength: 1, maxLength: 4000 }
-          }, additionalProperties: false }
+          app: { type: "string", minLength: 1, maxLength: 200, description: "Exact Windows Start display name or Companion app alias." },
+          x: { type: "integer", minimum: 0, maximum: 16384 },
+          y: { type: "integer", minimum: 0, maximum: 16384 },
+          key: { type: "string", enum: [...KEYS] },
+          text: { type: "string", minLength: 1, maxLength: 4000 }
         }
       }
-    ]
+    }
   }
 };
 const AWAIT_TOOL = {
