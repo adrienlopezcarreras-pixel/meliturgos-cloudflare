@@ -16,6 +16,7 @@ on:
       - 'index.html'
       - 'vite.config.*'
       - 'scripts/**'
+      - '.github/workflows/deploy-candidate-preview.yml'
       - '!scripts/github-action-relay-runner.mjs'
       - '!scripts/github-action-relay-stale-queue.mjs'
   workflow_dispatch:
