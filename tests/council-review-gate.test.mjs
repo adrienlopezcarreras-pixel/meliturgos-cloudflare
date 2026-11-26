@@ -118,9 +118,14 @@ test('online models first; after 10 short reviews the PC alone, then the owner',
   const pc = async () => ({ async invoke({ input }) { asked.push(input); return { text: '{"verdict":"APPROVE","summary":"relu sur le PC, correct et testé"}' }; } });
   assert.equal((await runCouncilReview(down, { diff: '+x', attempts: 0, companion: pc })).decision, 'INSUFFICIENT_REVIEWERS');
   assert.equal(asked.length, 0, 'the PC is not asked before 10 attempts');
-  const last = await runCouncilReview(down, { diff: '+x'.repeat(6_500), attempts: PC_AFTER_ATTEMPTS - 1, companion: pc });
+  const last = await runCouncilReview(down, { diff: '+x', attempts: PC_AFTER_ATTEMPTS - 1, companion: pc });
   assert.equal(last.decision, 'OWNER_APPROVAL_REQUIRED');
   assert.ok(asked[0].length <= 12_000, 'the Companion refuses messages above 12 000 chars');
+  const count = asked.length;
+  const oversized = await runCouncilReview(down, { diff: '+x'.repeat(6_500), attempts: PC_AFTER_ATTEMPTS - 1, companion: pc });
+  assert.equal(oversized.decision, 'COUNCIL_UNAVAILABLE');
+  assert.ok(oversized.reviews.some(r => r.error === 'COUNCIL_COMPANION_INPUT_TOO_LARGE' && r.verdict === null));
+  assert.equal(asked.length, count, 'oversized evidence must never invoke Companion or yield an owner approval');
   assert.equal((await runCouncilReview(down, { diff: '+x', attempts: 20, companion: async () => null })).decision, 'COUNCIL_UNAVAILABLE');
   const reject = async () => ({ async invoke() { return { text: '{"verdict":"REJECT","blocking":["non testé"]}' }; } });
   assert.equal((await runCouncilReview(down, { diff: '+x', attempts: 20, companion: reject })).decision, 'REJECTED');
