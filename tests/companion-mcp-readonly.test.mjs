@@ -62,6 +62,18 @@ test('mel_observe returns UIA metadata and a separate MCP image content block', 
   assert.ok(!body.result.content[0].text.includes('aGVsbG8='));
 });
 
+test('mel_observe can return UI metadata without an image', async () => {
+  const response = await handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: { computer_id: 'pc-1', include_screenshot: false }
+  }), { ...args, observe: async options => {
+    assert.equal(options.include_screenshot, false);
+    return { snapshot: { window_title: 'Downloads' } };
+  } });
+  const { content } = (await response.json()).result;
+  assert.deepEqual(content.map(block => block.type), ['text']);
+  assert.equal(JSON.parse(content[0].text).snapshot.window_title, 'Downloads');
+});
+
 test('mel_act rejects unexpected actions and unsafe arguments before calling Companion', async () => {
   let count = 0;
   const controlled = { ...args, act: async value => { count++; return args.act(value); } };

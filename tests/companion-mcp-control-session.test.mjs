@@ -126,6 +126,7 @@ test('observation queues the Windows plan with registered JSON capabilities and 
     })
   };
   const reachedQueue = new Error('queue reached');
+  let expectedSteps = ['ui.snapshot', 'screen.capture'];
   const DB = { prepare(sql) {
     if (sql.startsWith('SELECT')) return { bind: () => ({ first: async () => row }) };
     assert.match(sql, /INSERT INTO computer_commands/);
@@ -134,9 +135,11 @@ test('observation queues the Windows plan with registered JSON capabilities and 
       assert.equal(device, 'pc-1');
       assert.deepEqual(plan.device.capabilities, ['computer.use']);
       assert.deepEqual(plan.sandbox.allowed_apps, ['notepad']);
-      assert.deepEqual(plan.steps.map(step => step.action), ['ui.snapshot', 'screen.capture']);
+      assert.deepEqual(plan.steps.map(step => step.action), expectedSteps);
       return { run: async () => { throw reachedQueue; } };
     } };
   } };
   await assert.rejects(observeCompanionForMcp({ DB }, { computer_id: 'pc-1' }), reachedQueue);
+  expectedSteps = ['ui.snapshot'];
+  await assert.rejects(observeCompanionForMcp({ DB }, { computer_id: 'pc-1', include_screenshot: false }), reachedQueue);
 });

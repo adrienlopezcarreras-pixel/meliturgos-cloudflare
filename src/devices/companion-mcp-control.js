@@ -163,36 +163,39 @@ async function readCommandScreenshot(env, device, commandId, captureOutput) {
 
 /**
  * Observes the active, explicitly consented Windows session using the existing
- * Companion command queue. It returns UI Automation metadata and the PNG itself.
+ * Companion command queue. It returns UI Automation metadata and an optional PNG.
  * It refuses Session 0, a headless process, a stale heartbeat or a zero-sized screen.
  */
-export async function observeCompanionForMcp(env, { computer_id = "" } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   const sessionId = crypto.randomUUID();
+  const steps = [{ action: "ui.snapshot" }];
+  if (include_screenshot) steps.push({ action: "screen.capture" });
   const command = await runCompanionCommand({
     db: env.DB,
     device,
-    steps: [{ action: "ui.snapshot" }, { action: "screen.capture" }],
+    steps,
     sessionId,
     sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
     timeoutMs: 45_000
   });
   if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
   const outputs = Array.isArray(command.outputs) ? command.outputs : [];
-  if (outputs.length !== 2 || outputs[0]?.action !== "ui.snapshot") {
+  if (outputs.length !== steps.length || outputs[0]?.action !== "ui.snapshot") {
     throw fail("COMPANION_OBSERVE_OUTPUT_INVALID");
   }
-  const imageBase64 = await readCommandScreenshot(env, device, command.id, outputs[1]);
-  const snapshot = safeSnapshot(outputs[0]);
-  return {
+  const observation = {
     computer_id: device.id,
     computer_name: device.name,
     windows_session_id: device.windows_session_id,
     windows_user: device.user,
     command_id: command.id,
     observed_at: new Date().toISOString(),
-    snapshot,
-    image_base64: imageBase64,
+    snapshot: safeSnapshot(outputs[0])
+  };
+  if (!include_screenshot) return observation;
+  return { ...observation,
+    image_base64: await readCommandScreenshot(env, device, command.id, outputs[1]),
     image_mime_type: "image/png"
   };
 }
