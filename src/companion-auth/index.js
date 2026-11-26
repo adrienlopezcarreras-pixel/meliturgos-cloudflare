@@ -1,6 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { consentPage } from './consent-page.js';
-import { selectedCompanionScopes } from './consent-scopes.js';
 import { githubAuthorizationUrl } from './github-authorize.js';
 import { exchangeGitHubCode } from './github-exchange.js';
 import { verifyGitHubOwner } from './github-owner.js';
@@ -75,15 +74,12 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') === 'approve') {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
-            const requestedScopes = selectedCompanionScopes(form);
-            if (!requestedScopes) {
-              return new Response('Invalid or incomplete permission selection', {
-                status: 400, headers: { 'Cache-Control': 'no-store' }
+            const approved = await api.approveConsent(request, String(form.get('handle') || ''));
+            if (!approved.request.scope.includes('companion:status')) {
+              return new Response('Companion status permission is required', {
+                status: 400, headers: approved.headers
               });
             }
-            const approved = await api.approveConsent(request, String(form.get('handle') || ''), {
-              scope: requestedScopes
-            });
             const pkce = await createGitHubPkcePair();
             const upstream = await api.beginUpstream(approved.request, {
               data: { codeVerifier: pkce.verifier },

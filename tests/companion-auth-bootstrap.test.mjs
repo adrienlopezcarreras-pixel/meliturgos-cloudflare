@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { selectedCompanionScopes } from '../src/companion-auth/consent-scopes.js';
 import { isConfiguredGitHubOAuthClientId } from '../src/companion-auth/github-client-id.js';
 
 const config = JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc', import.meta.url), 'utf8'));
@@ -51,11 +50,10 @@ test('unverified GitHub account returns an OAuth denial instead of issuing a gra
   assert.match(source, /if \(!owner\)[\s\S]*?return new Response\(null, \{ status: 302, headers \}\)/);
 });
 
-test('OAuth approval accepts only requested status and explicit control scopes', () => {
-  assert.match(source, /selectedCompanionScopes\(form\)/);
-  assert.match(source, /scope: requestedScopes/);
-  assert.deepEqual(selectedCompanionScopes({ getAll: () => ['companion:status'] }), ['companion:status']);
-  assert.deepEqual(selectedCompanionScopes({ getAll: () => ['companion:status', 'companion:control'] }), ['companion:status', 'companion:control']);
+test('OAuth approval uses the browser-bound request scopes and requires status', () => {
+  assert.ok(source.includes("api.approveConsent(request, String(form.get('handle') || ''))"));
+  assert.ok(source.includes("approved.request.scope.includes('companion:status')"));
+  assert.doesNotMatch(source, /form\.getAll\('scope'\)/);
 });
 
 test('GitHub callback verifies upstream state and owner before completing MCP authorization', () => {

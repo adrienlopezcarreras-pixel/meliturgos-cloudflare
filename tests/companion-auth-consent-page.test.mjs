@@ -13,8 +13,8 @@ const details = {
 test('consent page renders requested scopes and redirect destination', () => {
   const html = consentPage(details, 'opaque-handle');
   assert.match(html, /client\.example/);
-  assert.match(html, /companion:status/);
-  assert.match(html, /companion:control/);
+  assert.match(html, /View Companion status/);
+  assert.match(html, /Allow mouse and keyboard control/);
   assert.match(html, /name="decision" value="approve" disabled/);
   assert.match(html, /name="decision" value="deny"/);
 });
@@ -46,40 +46,24 @@ test('consent page never claims client domain is a verified owner identity', () 
 
 test('approval appears only when upstream owner sign-in is explicitly enabled', () => {
   const enabled = consentPage(details, 'opaque-handle', true);
-  assert.match(enabled, /value="approve">Continue to GitHub sign-in/);
+  assert.match(enabled, /value="approve">Authorize and continue to GitHub/);
   assert.doesNotMatch(enabled, /value="approve" disabled/);
   const disabled = consentPage(details, 'opaque-handle', false);
   assert.match(disabled, /value="approve" disabled/);
 });
 
-test('control permission is an unchecked optional checkbox; status is required', () => {
-  const html = consentPage(details, 'h', true);
-  assert.match(html, /name="scope" value="companion:status" checked disabled/);
-  assert.match(html, /name="scope" value="companion:status">/);
-  assert.match(html, /name="scope" value="companion:control"/);
-  assert.match(html, /companion:control[^]*optional; explicit opt-in/);
-  assert.doesNotMatch(html, /value="companion:control" checked/);
-});
-
-test('offline refresh token is shown as a separate unchecked option', () => {
-  const html = consentPage({
-    ...details, scope: ['companion:status', 'offline_access']
-  }, 'h', true);
-  assert.match(html, /Keep this connection active \(refresh token\)/);
-  assert.doesNotMatch(html, /value="offline_access" checked/);
-  assert.match(html, /value="offline_access"/);
-});
-
-test('optional consent checkboxes are inside the submitted approval form', () => {
+test('one approval covers all requested permissions', () => {
   const html = consentPage({
     ...details, scope: ['companion:status', 'companion:control', 'offline_access']
   }, 'h', true);
-  const start = html.indexOf('<form method="post">');
-  const end = html.indexOf('</form>', start);
-  assert.ok(start >= 0 && end > start);
-  const form = html.slice(start, end);
-  assert.match(form, /name="scope" value="companion:status"/);
-  assert.match(form, /name="scope" value="companion:control"/);
-  assert.match(form, /name="scope" value="offline_access"/);
-  assert.match(form, /name="decision" value="approve"/);
+  assert.match(html, /<li>View Companion status<\/li>/);
+  assert.match(html, /<li>Allow mouse and keyboard control<\/li>/);
+  assert.match(html, /<li>Keep this connection active \(refresh token\)<\/li>/);
+  assert.doesNotMatch(html, /type="checkbox"|name="scope"/);
+});
+
+test('status-only authorization does not display control or refresh permissions', () => {
+  const html = consentPage({ ...details, scope: ['companion:status'] }, 'h', true);
+  assert.match(html, /View Companion status/);
+  assert.doesNotMatch(html, /mouse and keyboard control|refresh token/i);
 });
