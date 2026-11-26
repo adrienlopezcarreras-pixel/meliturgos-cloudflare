@@ -1247,6 +1247,19 @@ function Resolve-App([string]$app) {
   }
 }
 
+# Catalog duplicates with the same exact identity are harmless; distinct IDs
+# must still fail closed. Never accept a path or fuzzy display-name match.
+function Select-SignedAppEntry($entries,[string]$name) {
+  $matchesFound=@($entries | Where-Object { $_.Name -eq $name })
+  if ($matchesFound.Count -eq 0) { throw "SIGNED_PROPOSAL_APP_NOT_FOUND" }
+  if (@($matchesFound | Where-Object { [string]::IsNullOrWhiteSpace([string]$_.AppID) }).Count -gt 0) {
+    throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE"
+  }
+  $ids=@($matchesFound | ForEach-Object { [string]$_.AppID } | Sort-Object -CaseSensitive -Unique)
+  if ($ids.Count -ne 1) { throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE" }
+  return $matchesFound[0]
+}
+
 function Resolve-SignedApp([string]$name) {
   if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 200 -or $name -match '[\p{Cc}\p{Cf}]') {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
@@ -1257,9 +1270,7 @@ function Resolve-SignedApp([string]$name) {
   }
   $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath -ErrorAction Stop | ConvertFrom-Json
   if ($current.allow_installed_apps -ne $true) { throw "SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED" }
-  $matchesFound=@(Get-StartApps -ErrorAction Stop | Where-Object { $_.Name -eq $name })
-  if ($matchesFound.Count -ne 1) { throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE" }
-  $entry=$matchesFound[0]
+  $entry=Select-SignedAppEntry @(Get-StartApps -ErrorAction Stop) $name
   $shell=New-Object -ComObject Shell.Application -ErrorAction Stop
   $folder=$shell.NameSpace("shell:AppsFolder")
   if (-not $folder) { throw "SIGNED_PROPOSAL_APP_CATALOG_UNAVAILABLE" }
@@ -3330,10 +3341,26 @@ function Type-BrowserText([string]$text, [IntPtr]$window, [string]$browser) {
 # liens… avec leur centre en coordonnées écran. Permet à MEL de cliquer au bon
 # endroit sans deviner des coordonnées sur une image. Budget borné (temps et
 # nombre d'éléments) ; la valeur des champs est tronquée à 200 caractères.
+# Some providers retain closed menu items with IsOffscreen=false.
+# Require positive UIA hit-test evidence for transient menu controls only.
+function Test-UiMenuVisible($element,$rect) {
+  try {
+    $point=[System.Windows.Point]::new(($rect.X+$rect.Width/2),($rect.Y+$rect.Height/2))
+    $hit=[System.Windows.Automation.AutomationElement]::FromPoint($point)
+    $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+    for ($depth=0; $null -ne $hit -and $depth -lt 24; $depth++) {
+      if ($hit.Equals($element)) { return $true }
+      $hit=$walker.GetParent($hit)
+    }
+  } catch {}
+  return $false
+}
+
 function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000) {
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
-  if ($hwnd -eq [IntPtr]::Zero) { $hwnd = [MelNative]::GetForegroundWindow() }
+  $trackForeground = $hwnd -eq [IntPtr]::Zero
+  if ($trackForeground) { $hwnd = [MelNative]::GetForegroundWindow() }
   if ($hwnd -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_NO_FOREGROUND_WINDOW" }
   $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
   if ($null -eq $root) { throw "UI_SNAPSHOT_WINDOW_UNREADABLE" }
@@ -3361,6 +3388,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     }
   } catch {}
   $truncated = $false
+  $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
   $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
   for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
     if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
@@ -3376,7 +3404,12 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $rect = $cur.BoundingRectangle
       $name = [string]$cur.Name
       if ($name.Length -gt 120) { $name = $name.Substring(0, 120) }
-      $visible = (-not $rect.IsEmpty) -and $rect.Width -gt 1 -and $rect.Height -gt 1
+      $visible = (-not $cur.IsOffscreen) -and (-not $rect.IsEmpty) -and $rect.Width -gt 1 -and $rect.Height -gt 1 -and
+        $rect.Right -gt $virtual.Left -and $rect.Bottom -gt $virtual.Top -and
+        $rect.Left -lt $virtual.Right -and $rect.Top -lt $virtual.Bottom
+      if ($visible -and $type -in @('Menu','MenuItem')) {
+        $visible=Test-UiMenuVisible $el $rect
+      }
       $relevant = ($useful -contains $type) -and ($name.Length -gt 0 -or $type -in @('Edit','Document','ComboBox'))
       if ($visible -and $relevant -and -not ($type -eq 'Text' -and $name.Length -lt 2)) {
         $value = ''
@@ -3389,6 +3422,14 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
             try {
               $textPattern = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
               $value = [string]$textPattern.DocumentRange.GetText(201)
+            } catch {}
+          }
+          # Normalize only an isolated embedded-object marker in an Edit
+          # whose ValuePattern independently reports an empty string.
+          if ($type -eq 'Edit' -and $value -ceq [string][char]0xFFFC) {
+            try {
+              $editValue=$el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+              if ([string]$editValue.Current.Value -ceq '') { $value='' }
             } catch {}
           }
           if ($value.Length -gt 200) { $value = $value.Substring(0, 200) }
@@ -3411,6 +3452,9 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     } catch {
       if ($snapshotErrors.Count -lt 5) { $snapshotErrors.Add([string]$_.Exception.Message) }
     }
+  }
+  if ($trackForeground -and [MelNative]::GetForegroundWindow() -ne $hwnd) {
+    throw "UI_SNAPSHOT_FOREGROUND_CHANGED"
   }
   if ($items.Count -eq 0) {
     throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
@@ -3505,7 +3549,13 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
       }
-      $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000
+      try { $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 200 4000 }
+      catch {
+        if ($_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
+        Assert-UnattendedCapturePermission
+        Assert-ActiveRemoteCommand $commandId
+        $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 200 4000
+      }
       return @{ action=$action; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
     }
     "screen.capture" {

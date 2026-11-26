@@ -158,3 +158,24 @@ test('signed proposal diagnostics retain request identity and stage even on fail
   assert.match(asset, /issued_at -gt \(\$now \+ 5\)/);
   assert.match(asset, /\(\$now - \[long\]\$Proposal\.issued_at\) -ge 45/);
 });
+
+test('installed app resolution distinguishes missing and ambiguous identities without fuzzy matching', () => {
+  const body=asset.slice(asset.indexOf('function Select-SignedAppEntry'),asset.indexOf('function Get-EffectiveLocalPaths'));
+  assert.match(body, /\$_.Name -eq \$name/);
+  assert.match(body, /Count -eq 0\) \{ throw "SIGNED_PROPOSAL_APP_NOT_FOUND"/);
+  assert.match(body, /Sort-Object -CaseSensitive -Unique/);
+  assert.match(body, /\$ids.Count -ne 1/);
+  assert.match(body, /SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED/);
+  assert.match(body, /ParseName\(\[string\]\$entry.AppID\)/);
+});
+test('UI snapshot rejects stale menu controls and out-of-screen geometry', () => {
+  const body=asset.slice(asset.indexOf('function Test-UiMenuVisible'),asset.indexOf('function Perform-Step'));
+  assert.match(body, /AutomationElement\]::FromPoint/);
+  assert.match(body, /\$hit.Equals\(\$element\)/);
+  assert.match(body, /-not \$cur.IsOffscreen/);
+  assert.match(body, /Test-UiMenuVisible \$el \$rect/);
+  assert.match(body, /\$rect.Right -gt \$virtual.Left/);
+  assert.match(body, /UI_SNAPSHOT_FOREGROUND_CHANGED/);
+  assert.match(body, /\$value -ceq \[string\]\[char\]0xFFFC/);
+  assert.match(body, /\[string\]\$editValue.Current.Value -ceq ''/);
+});
