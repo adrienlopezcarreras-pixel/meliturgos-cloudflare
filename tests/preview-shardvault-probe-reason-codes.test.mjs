@@ -20,7 +20,7 @@ test('live probe reports only allowlisted reasons and exact HTTP status codes',(
   assert.equal(result.status,0,result.stderr);
   const line=result.stdout.split('\n').find(x=>x.startsWith('SHARDVAULT_SAFE_REASON_CODES:'));
   assert.ok(line,result.stdout);
-  assert.deepEqual(JSON.parse(line.split(': ')[1]),{PROBE_CONTENT_MISMATCH:1,READ_HTTP_429:1,UNCLASSIFIED:1,WRITE_HTTP_403:1});
+  assert.deepEqual(JSON.parse(line.slice('SHARDVAULT_SAFE_REASON_CODES:'.length).trim()),{PROBE_CONTENT_MISMATCH:1,READ_HTTP_429:1,UNCLASSIFIED:1,WRITE_HTTP_403:1});
   assert.doesNotMatch(result.stdout,/secret-id|secret.example|token/);
   assert.match(result.stdout,/"probe_attempted": 4/);
  }finally{rmSync(root,{recursive:true,force:true});}
