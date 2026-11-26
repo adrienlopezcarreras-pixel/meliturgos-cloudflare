@@ -291,12 +291,13 @@ export async function awaitCompanionProposalForMcp(env, {
     if (Number(row.expires_at || 0) <= Math.floor(Date.now() / 1000)) {
       return {
         request_id: requestId, computer_id: computerId, status: "EXPIRED",
-        device_reported: null, visually_verified: false
+        pending: false, device_reported: null, visually_verified: false
       };
     }
-    if (Date.now() >= deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, 400));
-  } while (Date.now() <= deadline);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(400, remaining)));
+  } while (true);
   const status = String(row.status || "UNKNOWN");
   const terminal = status.startsWith("REPORTED_") || status === "REVOKED";
   return {

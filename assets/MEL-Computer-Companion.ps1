@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.11"
+$Version = "1.5.12"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -3219,12 +3219,13 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   $items = New-Object System.Collections.Generic.List[object]
   $snapshotErrors = New-Object System.Collections.Generic.List[string]
   $observed = New-Object System.Collections.Generic.List[string]
-  $condition = [System.Windows.Automation.Condition]::TrueCondition
+  $condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
   $descendants = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
   # The focused editor may be exposed by UIA independently of the window's
   # descendant tree (e.g. modern, cross-process Windows app hosts).
-  $candidates = New-Object System.Collections.Generic.List[object]
-  foreach ($candidate in $descendants) { $candidates.Add($candidate) }
+  $focused = $null
+  $prioritizeFocused = $false
   try {
     $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
     if ($null -ne $focused) {
@@ -3232,12 +3233,19 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $focusedType = [string]$focusedControl.ControlType.ProgrammaticName
       if ($focusedControl.ProcessId -eq $root.Current.ProcessId -and
           $focusedType -in @('ControlType.Edit','ControlType.Document')) {
-        $candidates.Add($focused)
+        $prioritizeFocused = $true
       }
     }
   } catch {}
-  foreach ($el in $candidates) {
-    if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) { break }
+  $truncated = $false
+  $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
+  for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
+    if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
+      $truncated = $true
+      break
+    }
+    $el = if ($index -eq -1) { $focused } else { $descendants[$index] }
+    if ($index -ge 0 -and $prioritizeFocused -and $el.Equals($focused)) { continue }
     try {
       $cur = $el.Current
       $type = ([string]$cur.ControlType.ProgrammaticName) -replace '^ControlType\.', ''
@@ -3249,7 +3257,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $relevant = ($useful -contains $type) -and ($name.Length -gt 0 -or $type -in @('Edit','Document','ComboBox'))
       if ($visible -and $relevant -and -not ($type -eq 'Text' -and $name.Length -lt 2)) {
         $value = ''
-        if ($type -in @('Edit','Document','ComboBox')) {
+        if (-not $cur.IsPassword -and $type -in @('Edit','Document','ComboBox')) {
           try {
             $pattern = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
             $value = [string]$pattern.Current.Value
@@ -3284,7 +3292,6 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   if ($items.Count -eq 0) {
     throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
   }
-  $truncated = ($descendants.Count -gt $items.Count -or $clock.ElapsedMilliseconds -ge $budgetMs)
   $title = ''
   $process = ''
   try {

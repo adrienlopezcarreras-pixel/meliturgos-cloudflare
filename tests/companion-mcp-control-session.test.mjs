@@ -16,10 +16,10 @@ function extract(source, startToken, endToken) {
 }
 
 test('Companion heartbeat reports its real Windows session and interactive desktop status', () => {
-  assert.match(engine, /\$Version = "1\.5\.11"/);
+  assert.match(engine, /\$Version = "1\.5\.12"/);
   assert.match(engine, /windows_session_id\s*=\s*\[int\]\[System\.Diagnostics\.Process\]::GetCurrentProcess\(\)\.SessionId/);
   assert.match(engine, /windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.11"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.12"/);
   assert.match(worker, /patch\.windows_session_id=Number\.isSafeInteger\(sessionId\)&&sessionId>=0\?sessionId:null/);
   assert.match(worker, /patch\.windows_interactive=b\.windows_interactive===true/);
 });
@@ -91,8 +91,8 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(engine, /function Assert-FocusedEditable/);
   assert.match(engine, /Type-Text \$typedText/);
   assert.match(engine, /SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE/);
-  assert.match(engine, /\$Version = "1\.5\.11"/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.11"/);
+  assert.match(engine, /\$Version = "1\.5\.12"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.12"/);
 });
 
 test('UIA password fields never expose their value in MCP observations', () => {
@@ -114,6 +114,16 @@ test('UIA password fields never expose their value in MCP observations', () => {
   assert.equal(output.elements[1].width, 100);
   assert.equal(output.elements[1].height, 40);
   assert.equal(output.elements[2].value, null);
+});
+
+test('native snapshot prioritizes the focused editor and avoids reading password values', () => {
+  const start = engine.indexOf('function Get-UiSnapshot');
+  const end = engine.indexOf('function Perform-Step', start);
+  const snapshot = engine.slice(start, end);
+  assert.match(snapshot, /IsOffscreenProperty, \$false/);
+  assert.match(snapshot, /\$firstIndex = if \(\$prioritizeFocused\) \{ -1 \}/);
+  assert.match(snapshot, /-not \$cur\.IsPassword -and \$type -in/);
+  assert.doesNotMatch(snapshot, /foreach \(\$candidate in \$descendants\)/);
 });
 
 test('observation queues the Windows plan with registered JSON capabilities and apps', async () => {
