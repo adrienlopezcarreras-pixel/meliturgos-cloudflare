@@ -59,7 +59,7 @@ const ACT_TOOL = {
 };
 const AWAIT_TOOL = {
   name: "mel_await",
-  description: "Wait for the existing Companion to report the outcome of a signed request. The receipt is a device assertion, not independent visual proof. Call mel_observe to verify the visible effect.",
+  description: "Wait for the existing Companion to report the outcome of a signed request. The receipt is a device assertion, not independent visual proof. Set observe_after to include the on-screen UI state after completion, or call mel_observe separately.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "request_id"],
@@ -67,7 +67,8 @@ const AWAIT_TOOL = {
     properties: {
       computer_id: ID,
       request_id: { type: "string", pattern: "^[0-9a-f]{32}$" },
-      wait_ms: { type: "integer", minimum: 0, maximum: 20000 }
+      wait_ms: { type: "integer", minimum: 0, maximum: 20000 },
+      observe_after: { type: "boolean", description: "Include a text-only observation after completion." }
     }
   }
 };
@@ -146,11 +147,28 @@ function validAct(args) {
 }
 function validAwait(args) {
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  if (!Object.keys(args).every(k => ["computer_id", "request_id", "wait_ms"].includes(k))) return false;
+  if (!Object.keys(args).every(k => ["computer_id", "request_id", "wait_ms", "observe_after"].includes(k))) return false;
   return validId(args.computer_id) &&
+    (!Object.hasOwn(args, "observe_after") || typeof args.observe_after === "boolean") &&
     typeof args.request_id === "string" && /^[0-9a-f]{32}$/.test(args.request_id) &&
     (args.wait_ms === undefined || (Number.isInteger(args.wait_ms) && args.wait_ms >= 0 && args.wait_ms <= 20000));
 }
+async function observeCompletedAction(deps, computerId) {
+  if (typeof deps.observe !== "function") return null;
+  try {
+    const observation = await deps.observe({
+      computer_id: computerId, include_screenshot: false, timeoutMs: ACTION_RECEIPT_WAIT_MS
+    });
+    if (observation?.computer_id !== computerId ||
+        !observation.snapshot || typeof observation.snapshot !== "object") return null;
+    const { image_base64, image_mime_type, ...safeObservation } = observation;
+    return safeObservation;
+  } catch {
+    // A missing observation does not invalidate the action receipt.
+    return null;
+  }
+}
+
 function validHalt(args) {
   return exactKeys(args, ["computer_id"]) && validId(args.computer_id);
 }
@@ -284,18 +302,11 @@ export async function handleCompanionMcp(request, deps) {
               const outcome = { ...queued, status: receipt.status,
                 device_reported: receipt.device_reported, executed: completed,
                 instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
-              if (completed && observeAfter && !queued.idempotent_replay && typeof deps.observe === "function") {
-                try {
-                  const observation = await deps.observe({ computer_id: actionArgs.computer_id,
-                    include_screenshot: false, timeoutMs: ACTION_RECEIPT_WAIT_MS });
-                  if (observation?.computer_id === actionArgs.computer_id &&
-                      observation.snapshot && typeof observation.snapshot === "object") {
-                    const { image_base64, image_mime_type, ...safeObservation } = observation;
-                    outcome.observation = safeObservation;
-                    outcome.instruction = "Vérifier le résultat attendu dans l’observation.";
-                  }
-                } catch {
-                  // The action already ran. Return its receipt even when observation fails.
+              if (completed && observeAfter && !queued.idempotent_replay) {
+                const observation = await observeCompletedAction(deps, actionArgs.computer_id);
+                if (observation) {
+                  outcome.observation = observation;
+                  outcome.instruction = "Vérifier le résultat attendu dans l’observation.";
                 }
               }
               return textResult(id, outcome);
@@ -312,9 +323,16 @@ export async function handleCompanionMcp(request, deps) {
         if (!validAwait(args) || typeof deps.awaitProposal !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
-          const state = await deps.awaitProposal(args);
+          const { observe_after: observeAfter = false, ...receiptArgs } = args;
+          const state = await deps.awaitProposal(receiptArgs);
           if (!state || state.visually_verified !== false)
             throw new Error("INVALID_COMPANION_RECEIPT_STATE");
+          if (observeAfter && state.status === "REPORTED_COMPLETED" &&
+              state.request_id === receiptArgs.request_id && state.computer_id === receiptArgs.computer_id) {
+            const observation = await observeCompletedAction(deps, receiptArgs.computer_id);
+            if (observation) return textResult(id, { ...state, observation,
+              next_step: "Vérifier le résultat attendu dans l’observation." });
+          }
           return textResult(id, state);
         } catch (error) {
           return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_AWAIT_FAILED");
