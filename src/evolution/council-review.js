@@ -186,7 +186,10 @@ async function askModels(env, models, user, timeoutMs, system = SYSTEM) {
 async function askCompanion(adapter, user, timeoutMs, system = SYSTEM) {
   let timer;
   try {
-    const input = (system + '\n\n' + user).slice(0, COMPANION_INPUT_CHARS);
+    const input = system + '\n\n' + user;
+    // A verdict must cover the complete review, never a truncated prefix.
+    if (input.length > COMPANION_INPUT_CHARS)
+      return { model: COMPANION_MODEL, verdict: null, error: 'COUNCIL_COMPANION_INPUT_TOO_LARGE' };
     const out = await Promise.race([
       adapter.invoke({ input, context: { purpose: 'mel-council-review' } }),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('REVIEW_TIMEOUT')), timeoutMs); }),
