@@ -1,3 +1,4 @@
+import { awaitCompanionProposalForMcp } from '../src/devices/companion-mcp-control.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { maybeHandleComputerApi, COMPUTER_API_BASE } from '../src/devices/computer-companion-api.js';
@@ -371,7 +372,7 @@ test('Windows Companion 2.3.20 preserves interactive desktop geometry and engine
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.15"/);
+  assert.match(companion,/\$Version = "1\.5\.16"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -575,6 +576,34 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     assert.equal(response.status,204);
     const waiting=await DB.prepare('SELECT status FROM computer_signed_proposals WHERE nonce=?').bind(pending.request_id).first();
     assert.equal(waiting.status,'PENDING');
+    const blockedReceipt = {
+      computer_id: canonical.computer_id,
+      executed: false,
+      execution_verified: false,
+      issued_at: Math.floor(Date.now()/1000),
+      reason: 'SIGNED_PROPOSAL_FOREGROUND_CHANGED',
+      request_id: typed.request_id,
+      schema: canonical.schema,
+      status: 'blocked'
+    };
+    const blockedSignature = Buffer.from(await webcrypto.subtle.sign(
+      'HMAC', hmacKey, new TextEncoder().encode(JSON.stringify(blockedReceipt))
+    )).toString('hex');
+    for (const [reason, expected] of [
+      ['remote file C:\\secret.txt', 400],
+      ['NATIVE_ACTION_ERROR', 403],
+      [blockedReceipt.reason, 202]
+    ]) {
+      response = await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt', {
+        method:'POST', headers:deviceHeaders,
+        body:JSON.stringify({...blockedReceipt, reason, signature:blockedSignature})
+      }), env);
+      assert.equal(response.status, expected);
+    }
+    const reported = await awaitCompanionProposalForMcp(env, blockedReceipt);
+    assert.equal(reported.status, 'REPORTED_BLOCKED');
+    assert.equal(reported.reason, blockedReceipt.reason);
+
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/halt','POST',{computer_id:'pc-signed-route-test'}),env);
     assert.equal(response.status,200);
     const halted=await DB.prepare('SELECT status FROM computer_signed_proposals WHERE nonce=?').bind(pending.request_id).first();

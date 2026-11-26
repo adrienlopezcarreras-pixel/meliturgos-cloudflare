@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.15"
+$Version = "1.5.16"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -429,11 +429,17 @@ function Test-SignedProposal($Proposal, [byte[]]$Key) {
     return ($diff -eq 0)
   } finally { $hmac.Dispose() }
 }
-function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$Key,[string]$LocalVerification="") {
+function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$Key,[string]$LocalVerification="",[string]$Reason="") {
   if ($RequestId -notmatch '^[0-9a-f]{32}$') { return $false }
   $issued=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $executed=$Status -eq "completed"
   $canonical=[ordered]@{computer_id=$ComputerId;executed=[bool]$executed;execution_verified=[bool]$executed;issued_at=[long]$issued}
   if($LocalVerification -and $executed){$canonical["local_verification"]=$LocalVerification}
+  if($script:SignedProposalReceiptDiagnostics -and $Status -in @("blocked","failed")){
+    if($Reason -cnotmatch '^(SIGNED_PROPOSAL_[A-Z_]{1,64}|APP_OUTSIDE_LOCAL_ALLOWLIST|APP_NOT_MAPPED|REMOTE_ACCESS_DISABLED_LOCALLY)$'){
+      $Reason="NATIVE_ACTION_ERROR"
+    }
+    $canonical["reason"]=$Reason
+  }
   $canonical["request_id"]=$RequestId
   $canonical["schema"]="vi.companion.receipt.v1"
   $canonical["status"]=$Status
@@ -768,7 +774,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   }
   finally{
     try { Write-SignedProposalDiagnostic $requestId $status $reason $stage $authorized } catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
-    [void](Send-SignedProposalReceipt $requestId $status $Key $localVerification)
+    [void](Send-SignedProposalReceipt $requestId $status $Key $localVerification $reason)
   }
 }
 $script:SignedProposalActiveUntil = [DateTime]::MinValue
@@ -777,6 +783,7 @@ function Poll-SignedProposalOnce([int]$WaitMs = 0) {
     if(((Get-Date)-$script:SignedProposalCapabilitiesAt).TotalSeconds -ge 30){
       $caps=Invoke-MelJson -Path "/api/computer/v1/proposals/capabilities" -Method "GET" -TimeoutSec 8
       if($caps.ok -ne $true -or $caps.schema -ne "vi.companion.proposal-capabilities.v1" -or $caps.computer_id -cne $ComputerId){throw "SIGNED_PROPOSAL_CAPABILITIES_INVALID"}
+      $script:SignedProposalReceiptDiagnostics=$caps.receipt_diagnostics -eq $true
       $script:SignedProposalCapabilitiesAt=Get-Date
       if($caps.proposals_enabled -ne $true){$script:SignedProposalKey=$null;return}
     }
