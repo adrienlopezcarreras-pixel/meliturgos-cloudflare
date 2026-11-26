@@ -5,8 +5,8 @@ import { readCompanionStatusFromD1 } from '../src/devices/companion-mcp-d1-statu
 function fakeDb(rows) {
   return {
     prepare(sql) {
-      assert.match(sql, /SELECT name, halted, last_seen_at FROM computer_devices/);
-      assert.doesNotMatch(sql, /token_hash|metadata|commands/i);
+      assert.match(sql, /SELECT name, halted, last_seen_at,[\s\S]+FROM computer_devices/);
+      assert.doesNotMatch(sql, /token_hash|commands|SELECT\s+\*/i);
       return { all: async () => ({ results: rows }) };
     }
   };
@@ -42,4 +42,19 @@ test('D1 MCP status returns no credentials or command history', async () => {
   assert.ok(!JSON.stringify(status).includes('SECRET'));
   assert.deepEqual(Object.keys(status.devices[0]).sort(),
     ['halted', 'last_seen_at', 'name', 'online']);
+});
+
+test('status reports the version only from a recent direct engine heartbeat', async () => {
+  const now = 1_800_000_000_000;
+  const { devices } = await readCompanionStatusFromD1({
+    DB: fakeDb([
+      { engine_version: '1.5.17', engine_seen: now - 100 },
+      { engine_version: '1.5.17', engine_seen: now - 35_000 },
+      { engine_version: '1.5.17', engine_seen: now + 1 },
+      { engine_version: 'invalid', engine_seen: now }
+    ])
+  }, now);
+  assert.equal(devices[0].engine_version, '1.5.17');
+  assert.equal(devices[0].engine_heartbeat_at, now - 100);
+  assert.ok(devices.slice(1).every(device => !Object.hasOwn(device, 'engine_version')));
 });

@@ -66,8 +66,21 @@ export async function runCompanionCommand({ db, device, steps, sessionId, sleep,
   const deadline = now() + timeoutMs;
   while (now() < deadline) {
     await sleep(POLL_MS);
-    const row = await db.prepare('SELECT status,result_json,error_code FROM computer_commands WHERE id=?').bind(id).first();
-    if (row?.status === 'SUCCEEDED') return { ok: true, id, outputs: parseJson(row.result_json, {})?.outputs || [] };
+    const row = await db.prepare('SELECT status,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=?').bind(id).first();
+    if (row?.status === 'SUCCEEDED') {
+      const observedAt = now();
+      const { created_at: created, claimed_at: claimed, finished_at: finished } = row;
+      const hasTiming = [created, claimed, finished].every(Number.isSafeInteger) &&
+        created <= claimed && claimed <= finished && finished <= observedAt;
+      return {
+        ok: true, id, outputs: parseJson(row.result_json, {})?.outputs || [],
+        ...(hasTiming ? { timing_ms: {
+          queue_ms: claimed - created,
+          claim_to_result_ms: finished - claimed,
+          result_detection_ms: observedAt - finished
+        } } : {})
+      };
+    }
     if (row?.status === 'FAILED') return { ok: false, id, code: row.error_code || 'COMPUTER_COMMAND_FAILED' };
   }
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')")
