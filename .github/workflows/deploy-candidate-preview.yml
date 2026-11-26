@@ -906,7 +906,7 @@ jobs:
                   and d.get('representative_archive_source')=='CRITICAL_BUNDLE'
                   and d.get('representative_critical_status')=='COPIED')
               if valid:
-                  keys=('discovered','probed','representative_probed','representative_qualified',
+                  keys=('discovered','probe_attempted','probe_failed','probed','representative_probed','representative_qualified',
                         'representative_validated_count','representative_validated_endpoint_ids',
                         'required_bytes','representative_archive_bytes')
                   Path('shardvault-qualification-proof.json').write_text(
@@ -1041,6 +1041,24 @@ jobs:
                       buckets['probe_or_transport']+=1
                   else:
                       buckets['other']+=1
+              # Only fixed labels and bounded HTTP status codes may leave the runner.
+              import re
+              from collections import Counter
+              fixed_codes={'REDIRECT_LIMIT','WRITE_REMOTE_URL_MISSING','WRITE_REMOTE_ID_MISSING',
+                  'READ_REDIRECT_LOCATION_MISSING','READ_CONTENT_MISSING','PROBE_LENGTH_MISMATCH',
+                  'PROBE_CONTENT_MISMATCH','POLICY_HOST_MISMATCH','POLICY_TEMPLATE_MISMATCH',
+                  'POLICY_METHOD_MISMATCH','POLICY_FORMAT_INVALID','REPRESENTATIVE_DEADLINE_EXCEEDED',
+                  'REPRESENTATIVE_REASSEMBLY_MISMATCH','REPRESENTATIVE_HASH_MISMATCH',
+                  'PASTEHTML_CONTENT_MISSING','PASTEGG_CONTENT_MISSING','MARKDOWNPASTE_CONTENT_MISSING',
+                  'UDROP_CONTENT_MISSING','WAIFUVAULT_CONTENT_MISSING','TELEGRAPH_READ_FAILED',
+                  'TELEGRAPH_CONTENT_MISSING','EXCLUDED_ENDPOINT','CAPACITY_TOO_SMALL','RETENTION_TOO_SHORT'}
+              codes=Counter()
+              for entry in rejected if isinstance(rejected,list) else []:
+                  reason=str(entry.get('reason') or '') if isinstance(entry,dict) else ''
+                  match=re.fullmatch(r'(WRITE|READ|POLICY|TELEGRAPH_ACCOUNT)_HTTP_([1-5][0-9]{2})',reason)
+                  code=reason if reason in fixed_codes else (match.group(0) if match else 'UNCLASSIFIED')
+                  codes[code]+=1
+              print('SHARDVAULT_SAFE_REASON_CODES:',json.dumps(dict(sorted(codes.items()))))
               print('SHARDVAULT_REJECTION_CATEGORIES:',json.dumps({
                   'rejected_total':len(rejected) if isinstance(rejected,list) else 0,
                   'categories':buckets}))
