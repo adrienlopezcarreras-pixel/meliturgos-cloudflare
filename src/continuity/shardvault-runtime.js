@@ -1987,6 +1987,8 @@ async function writeDiscoveryStatus(env,result){
     searched_at:result?.searched_at||new Date().toISOString(),
     required_bytes:Number(result?.required_bytes)||0,
     discovered:Number(result?.discovered)||0,
+    probe_attempted:Number(result?.probe_attempted)||0,
+    probe_failed:Number(result?.probe_failed)||0,
     probed:Number(result?.probed)||0,
     representative_probed:Number(result?.representative_probed)||0,
     representative_qualified:Number(result?.representative_qualified)||0,
@@ -2290,7 +2292,7 @@ export async function searchAutonomousShardVaultRepositories(env,{maxNewEndpoint
     let report={
       selected:[],qualified:[],eligible:[],rejected:[],internet_sources:[],leads:[],
       generation:1,known_leads:0,new_leads:0,query_set:[],diversity:null,
-      discovered:0,probed:0,representative_probed:0,representative_qualified:0,
+      discovered:0,probe_attempted:0,probe_failed:0,probed:0,representative_probed:0,representative_qualified:0,
       probe_limit:0,probe_offset:Math.max(0,Math.trunc(Number(probeOffset)||0))
     };
 
@@ -2369,6 +2371,8 @@ export async function searchAutonomousShardVaultRepositories(env,{maxNewEndpoint
       representative_archive_bytes:Math.max(0,Number(last?.code_archive_probe?.bytes||0)),
       representative_critical_status:last?.code_archive_probe?.critical_status||null,
       discovered:report.discovered||0,
+      probe_attempted:report.probe_attempted||0,
+      probe_failed:report.probe_failed||0,
       probed:report.probed||0,
       representative_probed:Number(report?.representative_probed||0),
       representative_qualified:Number(report?.representative_qualified||0),
