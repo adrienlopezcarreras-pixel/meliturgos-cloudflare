@@ -25,13 +25,22 @@ async function boundedListJson(response) {
   try { value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(
     Buffer.concat(parts.map(part => Buffer.from(part)), total))); }
   catch { fail('ISOLATED_R2_LIST_RESPONSE_INVALID'); }
-  // A missing or non-boolean truncation marker is not a complete listing.
-  // Selecting a snapshot from such a response could silently skip pages.
-  if (value?.success !== true || !Array.isArray(value?.result)
-    || !value?.result_info || typeof value.result_info !== 'object'
-    || Array.isArray(value.result_info)
-    || typeof value.result_info.is_truncated !== 'boolean')
+  if (value?.success !== true || !Array.isArray(value?.result))
     fail('ISOLATED_R2_LIST_RESPONSE_INVALID');
+  const info = value.result_info;
+  // Cloudflare declares both pagination fields optional. A supplied cursor
+  // proves there is another page to inspect, even without a truncation flag.
+  // Never treat absent metadata alone as proof of a complete listing.
+  if (!info || typeof info !== 'object' || Array.isArray(info))
+    fail('ISOLATED_R2_LIST_PAGINATION_METADATA_MISSING');
+  if (info.cursor !== undefined && typeof info.cursor !== 'string')
+    fail('ISOLATED_R2_LIST_CURSOR_INVALID');
+  if (info.is_truncated === undefined && typeof info.cursor === 'string' && info.cursor.length > 0)
+    return {...value, result_info:{...info,is_truncated:true}};
+  if (typeof info.is_truncated !== 'boolean')
+    fail('ISOLATED_R2_LIST_TRUNCATION_UNCONFIRMED');
+  if (info.is_truncated === false && info.cursor)
+    fail('ISOLATED_R2_LIST_PAGINATION_CONTRADICTORY');
   return value;
 }
 

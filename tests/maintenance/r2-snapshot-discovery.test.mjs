@@ -82,12 +82,12 @@ test('missing, denied and garbled R2 listings fail closed with safe codes',async
 });
 test('ambiguous pagination metadata cannot masquerade as a complete object listing', async()=>{
   const valid=entry('recent','2026-11-03T20:30:00Z');
-  for(const result_info of [{}, {cursor:'next'}, {is_truncated:'false'}, {is_truncated:0}, {is_truncated:null}, []]) {
+  for(const result_info of [{}, {is_truncated:'false'}, {is_truncated:0}, {is_truncated:null}, []]) {
     await assert.rejects(discoverLatestEncryptedSnapshotKey({
       ...options,fetchImpl:async()=>new Response(JSON.stringify({
         success:true,result:[valid],result_info,
       }),{status:200}),
-    }),error=>error.code==='ISOLATED_R2_LIST_RESPONSE_INVALID');
+    }),error=>error.code===(Array.isArray(result_info)?'ISOLATED_R2_LIST_PAGINATION_METADATA_MISSING':'ISOLATED_R2_LIST_TRUNCATION_UNCONFIRMED'));
   }
   assert.equal(await discoverLatestEncryptedSnapshotKey({
     ...options,fetchImpl:async()=>page([valid],{is_truncated:false}),
@@ -152,4 +152,25 @@ test('auto restore checks decrypted snapshot age, not just the R2 object modific
   assert.match(runner,/const autoSelected=!key/);
   assert.match(runner,/if\(autoSelected\)requireFreshDecryptedSnapshot\(snapshot\)/);
   assert.ok(runner.indexOf('requireFreshDecryptedSnapshot(snapshot)')<runner.indexOf("stage='RESTORE'"));
+});
+
+test('optional truncation flag with a valid cursor continues until explicit completion',async()=>{
+  const recent=entry('recent','2026-11-03T20:30:00Z');
+  let calls=0;
+  const key=await discoverLatestEncryptedSnapshotKey({...options,fetchImpl:async url=>{
+    calls++;
+    if(calls===1)return new Response(JSON.stringify({success:true,result:[],result_info:{cursor:'next'}}));
+    assert.equal(new URL(url).searchParams.get('cursor'),'next');
+    return page([recent]);
+  }});
+  assert.equal(calls,2);
+  assert.equal(key,recent.key);
+});
+test('absent or contradictory pagination remains fail closed with content-free diagnostics',async()=>{
+  for(const [info,code] of [
+    [undefined,'ISOLATED_R2_LIST_PAGINATION_METADATA_MISSING'],
+    [{cursor:42},'ISOLATED_R2_LIST_CURSOR_INVALID'],
+    [{is_truncated:false,cursor:'next'},'ISOLATED_R2_LIST_PAGINATION_CONTRADICTORY'],
+    [{cursor:''},'ISOLATED_R2_LIST_TRUNCATION_UNCONFIRMED'],
+  ])await assert.rejects(discoverLatestEncryptedSnapshotKey({...options,fetchImpl:async()=>new Response(JSON.stringify({success:true,result:[],result_info:info}))}),e=>e.code===code&&e.message===code);
 });
