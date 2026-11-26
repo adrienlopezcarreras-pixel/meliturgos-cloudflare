@@ -166,7 +166,7 @@ async function readCommandScreenshot(env, device, commandId, captureOutput) {
  * Companion command queue. It returns UI Automation metadata and an optional PNG.
  * It refuses Session 0, a headless process, a stale heartbeat or a zero-sized screen.
  */
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   const sessionId = crypto.randomUUID();
   const steps = [{ action: "ui.snapshot" }];
@@ -177,7 +177,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     steps,
     sessionId,
     sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
-    timeoutMs: 45_000
+    timeoutMs
   });
   if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
   const outputs = Array.isArray(command.outputs) ? command.outputs : [];

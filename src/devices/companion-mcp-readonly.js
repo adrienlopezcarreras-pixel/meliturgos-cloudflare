@@ -30,7 +30,7 @@ const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","R
 const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one Windows app launch, click, double-click, scroll, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action. Set wait_ms to return a device receipt in this same call when available.",
+  description: "Request one Windows app launch, click, double-click, scroll, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action. Set wait_ms to return a device receipt in this same call when available. Set observe_after to request a text-only observation after a completed action.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -39,6 +39,7 @@ const ACT_TOOL = {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
+      observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
@@ -112,8 +113,11 @@ function validObserve(args) {
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
-  if (args && Object.hasOwn(args, "wait_ms")) keys.push("wait_ms");
+  for (const optional of ["wait_ms", "observe_after"]) {
+    if (args && Object.hasOwn(args, optional)) keys.push(optional);
+  }
   if (!exactKeys(args, keys) ||
+      (Object.hasOwn(args, "observe_after") && typeof args.observe_after !== "boolean") ||
       (Object.hasOwn(args, "wait_ms") && (!Number.isInteger(args.wait_ms) || args.wait_ms < 0 || args.wait_ms > ACTION_RECEIPT_WAIT_MS)) ||
       !validId(args.computer_id) ||
       typeof args.idempotency_key !== "string" ||
@@ -255,7 +259,7 @@ export async function handleCompanionMcp(request, deps) {
         if (!validAct(args) || typeof deps.act !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
-          const { wait_ms: waitMs = 0, ...actionArgs } = args;
+          const { observe_after: observeAfter = false, wait_ms: waitMs = observeAfter ? ACTION_RECEIPT_WAIT_MS : 0, ...actionArgs } = args;
           const proposal = await deps.act(actionArgs);
           if (!proposal || !/^[0-9a-f]{32}$/.test(String(proposal.request_id || "")) ||
               proposal.status !== "pending_native_confirmation")
@@ -276,10 +280,25 @@ export async function handleCompanionMcp(request, deps) {
               wait_ms: waitMs
             });
             if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false && receipt.pending === false) {
-              return textResult(id, { ...queued, status: receipt.status,
-                device_reported: receipt.device_reported,
-                executed: receipt.device_reported === "completed",
-                instruction: receipt.device_reported === "completed" ? "Appeler mel_observe pour vérifier le résultat visible." : null });
+              const completed = receipt.device_reported === "completed";
+              const outcome = { ...queued, status: receipt.status,
+                device_reported: receipt.device_reported, executed: completed,
+                instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
+              if (completed && observeAfter && !queued.idempotent_replay && typeof deps.observe === "function") {
+                try {
+                  const observation = await deps.observe({ computer_id: actionArgs.computer_id,
+                    include_screenshot: false, timeoutMs: ACTION_RECEIPT_WAIT_MS });
+                  if (observation?.computer_id === actionArgs.computer_id &&
+                      observation.snapshot && typeof observation.snapshot === "object") {
+                    const { image_base64, image_mime_type, ...safeObservation } = observation;
+                    outcome.observation = safeObservation;
+                    outcome.instruction = "Vérifier le résultat attendu dans l’observation.";
+                  }
+                } catch {
+                  // The action already ran. Return its receipt even when observation fails.
+                }
+              }
+              return textResult(id, outcome);
             }
           } catch {
             // A failed receipt lookup must still return the already queued request ID.

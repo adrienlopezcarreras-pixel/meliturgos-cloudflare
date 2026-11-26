@@ -206,6 +206,30 @@ test('mel_act can return a receipt in one call and preserves the queued ID on lo
   assert.equal(queued.executed, false);
 });
 
+test('mel_act observes the same device only after a completed action', async () => {
+  const input = { computer_id: 'pc-1', idempotency_key: 'observe-act-001',
+    action: 'windows.input.key', payload: { key: 'ENTER' }, observe_after: true };
+  let observed = 0;
+  for (const status of ['blocked', 'completed']) {
+    const response = await handleCompanionMcp(call('tools/call', 4, {
+      name: 'mel_act', arguments: input
+    }), { ...args,
+      awaitProposal: async ({ request_id }) => ({ request_id, pending: false,
+        status: 'REPORTED_' + status.toUpperCase(), device_reported: status, visually_verified: false }),
+      observe: async options => {
+        observed++;
+        assert.equal(options.computer_id, 'pc-1');
+        assert.equal(options.include_screenshot, false);
+        return { computer_id: 'pc-1', snapshot: { window_title: 'Downloads' } };
+      }
+    });
+    const outcome = JSON.parse((await response.json()).result.content[0].text);
+    assert.equal(outcome.observation?.snapshot.window_title, status === 'completed' ? 'Downloads' : undefined);
+    assert.equal(outcome.visually_verified, false);
+  }
+  assert.equal(observed, 1);
+});
+
 test('mel_await explicitly distinguishes device receipt from visual verification', async () => {
   const res = await handleCompanionMcp(call('tools/call', 5, {
     name: 'mel_await', arguments: { computer_id: 'pc-1', request_id: 'a'.repeat(32), wait_ms: 1000 }
