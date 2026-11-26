@@ -18,10 +18,10 @@ const STATUS_TOOL = {
 };
 const OBSERVE_TOOL = {
   name: "mel_observe",
-  description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and a screenshot image. Observation only; does not interact.",
+  description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and, by default, a screenshot. Set include_screenshot to false for a faster text-only observation. Observation only; does not interact.",
   inputSchema: {
     type: "object",
-    properties: { computer_id: ID },
+    properties: { computer_id: ID, include_screenshot: { type: "boolean" } },
     additionalProperties: false
   }
 };
@@ -106,8 +106,9 @@ function validId(value) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => k === "computer_id") &&
-    (args.computer_id === undefined || validId(args.computer_id));
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot"].includes(k)) &&
+    (args.computer_id === undefined || validId(args.computer_id)) &&
+    (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean");
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
@@ -236,11 +237,12 @@ export async function handleCompanionMcp(request, deps) {
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
           const observed = await deps.observe(args);
-          if (!observed || typeof observed.image_base64 !== "string" ||
-              observed.image_mime_type !== "image/png" ||
-              !observed.snapshot || typeof observed.snapshot !== "object")
+          if (!observed?.snapshot || typeof observed.snapshot !== "object")
             throw new Error("INVALID_OBSERVATION");
           const { image_base64, image_mime_type, ...safeObservation } = observed;
+          if (args.include_screenshot === false) return textResult(id, safeObservation);
+          if (typeof image_base64 !== "string" || image_mime_type !== "image/png")
+            throw new Error("INVALID_OBSERVATION");
           return response(result(id, { content: [
             { type: "text", text: JSON.stringify(safeObservation) },
             { type: "image", data: image_base64, mimeType: image_mime_type }
