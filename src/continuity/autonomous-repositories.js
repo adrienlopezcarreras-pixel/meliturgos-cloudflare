@@ -1451,7 +1451,8 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
         const br=bi<0?BOUNDED_PROVIDER_PRIORITY.length:bi;
         return ar-br||a.id.localeCompare(b.id);
       });
-  for(const c of probePool.slice(boundedProbeOffset,boundedProbeOffset+probeLimit)){try{probed.push(await probe(c,requiredBytes,policyMaxAgeDays,env));}catch(error){rejected.push({source:c.source,id:c.id,reason:String(error?.message||error)});}}
+  const probeBatch=probePool.slice(boundedProbeOffset,boundedProbeOffset+probeLimit);
+  for(const c of probeBatch){try{probed.push(await probe(c,requiredBytes,policyMaxAgeDays,env));}catch(error){rejected.push({source:c.source,id:c.id,reason:String(error?.message||error)});}}
   const representativeProofs=await readRepresentativeProofs(env);
   const qualified=[];
   let representativeProbed=0;
@@ -1472,6 +1473,8 @@ export async function discoverAutonomousRepositories(env,{masterKey,vaultId,requ
     eligible:eligibleRows.map(c=>endpointView(c,'reviewed_documentation_candidate')),
     rejected,
     discovered:loaded.candidates.length,
+    probe_attempted:probeBatch.length,
+    probe_failed:probeBatch.length-probed.length,
     probed:probed.length,
     representative_probed:representativeProbed,
     representative_qualified:qualified.length,
