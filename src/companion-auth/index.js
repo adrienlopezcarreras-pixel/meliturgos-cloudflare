@@ -1,4 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import { hasMatchingGrant, rememberConsentOptions } from './remember-consent.js';
 import { consentPage } from './consent-page.js';
 import { githubAuthorizationUrl } from './github-authorize.js';
 import { exchangeGitHubCode } from './github-exchange.js';
@@ -17,6 +18,19 @@ const oauth = new OAuthAuthorizationServer({
   scopesSupported: ['companion:status', 'companion:control', 'offline_access'],
   clientIdMetadataDocumentEnabled: true
 });
+
+async function continueToGitHub(api, request, env, headers, previousGrantId) {
+  const pkce = await createGitHubPkcePair();
+  const upstream = await api.beginUpstream(request, {
+    data: { codeVerifier: pkce.verifier, previousGrantId },
+    headers
+  });
+  const destination = githubAuthorizationUrl(upstream.state, pkce.challenge, env);
+  if (!destination) return new Response('GitHub OAuth configuration invalid', { status: 503 });
+  upstream.headers.set('Location', destination);
+  upstream.headers.set('Cache-Control', 'no-store');
+  return new Response(null, { status: 302, headers: upstream.headers });
+}
 
 /**
  * OAuth discovery, token and revocation endpoints are delegated to Cloudflare's
@@ -52,6 +66,11 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
+        if (data?.previousGrantId && !await hasMatchingGrant(api, original, owner.userId, data.previousGrantId)) {
+          headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
+          headers.set('Cache-Control', 'no-store');
+          return new Response(null, { status: 302, headers });
+        }
         stage = 'authorization_completion';
         const { redirectTo } = await api.completeAuthorization({
           request: original, userId: owner.userId, metadata: {},
@@ -74,22 +93,14 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (form.get('decision') === 'approve') {
           if (!githubLoginReady(this.env)) return new Response('Owner authentication is not configured', { status: 503 });
           try {
-            const approved = await api.approveConsent(request, String(form.get('handle') || ''));
+            const remember = await rememberConsentOptions(this.env);
+            const approved = await api.approveConsent(request, String(form.get('handle') || ''), { remember });
             if (!approved.request.scope.includes('companion:status')) {
               return new Response('Companion status permission is required', {
                 status: 400, headers: approved.headers
               });
             }
-            const pkce = await createGitHubPkcePair();
-            const upstream = await api.beginUpstream(approved.request, {
-              data: { codeVerifier: pkce.verifier },
-              headers: approved.headers
-            });
-            const destination = githubAuthorizationUrl(upstream.state, pkce.challenge, this.env);
-            if (!destination) return new Response('GitHub OAuth configuration invalid', { status: 503 });
-            upstream.headers.set('Location', destination);
-            upstream.headers.set('Cache-Control', 'no-store');
-            return new Response(null, { status: 302, headers: upstream.headers });
+            return await continueToGitHub(api, approved.request, this.env, approved.headers);
           } catch (error) {
             if (!(error instanceof AuthorizationError)) throw error;
             return new Response(error.description, { status: 400, headers: { 'Cache-Control': 'no-store' } });
@@ -113,6 +124,16 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (!(error instanceof AuthorizationError)) throw error;
         if (error.redirectTo) return Response.redirect(error.redirectTo, 302);
         return new Response(error.description, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+      }
+      if (!authRequest.scope.includes('companion:status')) {
+        return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
+      }
+      if (githubLoginReady(this.env) && url.searchParams.get('prompt') !== 'consent') {
+        const remember = await rememberConsentOptions(this.env);
+        if (await api.isConsentRemembered(request, authRequest, remember)) {
+          const grant = await hasMatchingGrant(api, authRequest, remember.subject);
+          if (grant) return continueToGitHub(api, authRequest, this.env, undefined, grant.id);
+        }
       }
       const details = await api.describeConsent(authRequest);
       const consent = await api.beginConsent(authRequest);

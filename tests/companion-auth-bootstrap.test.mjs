@@ -31,7 +31,7 @@ test('authorization route requires consent and verified GitHub owner before issu
   assert.match(source, /api\.beginConsent\(authRequest\)/);
   assert.match(source, /api\.denyConsent\(request,/);
   assert.match(source, /api\.approveConsent\(request,/);
-  assert.match(source, /api\.beginUpstream\(approved\.request,/);
+  assert.match(source, /api\.beginUpstream\(request,/);
   assert.match(source, /api\.finishUpstream\(request\)/);
   assert.match(source, /verifyGitHubOwner\(token, this\.env\)/);
   assert.match(source, /if \(!owner\) \{/);
@@ -51,7 +51,7 @@ test('unverified GitHub account returns an OAuth denial instead of issuing a gra
 });
 
 test('OAuth approval uses the browser-bound request scopes and requires status', () => {
-  assert.ok(source.includes("api.approveConsent(request, String(form.get('handle') || ''))"));
+  assert.ok(source.includes("api.approveConsent(request, String(form.get('handle') || ''), { remember })"));
   assert.ok(source.includes("approved.request.scope.includes('companion:status')"));
   assert.doesNotMatch(source, /form\.getAll\('scope'\)/);
 });
@@ -126,14 +126,14 @@ test('OAuth callbacks and redirect responses are never cacheable', () => {
 
 test('GitHub upstream authorization binds its PKCE verifier to Cloudflare state', () => {
   const pair = source.indexOf('createGitHubPkcePair()');
-  const begin = source.indexOf('api.beginUpstream(approved.request, {');
+  const begin = source.indexOf('api.beginUpstream(request, {');
   const beginEnd = source.indexOf('const destination = githubAuthorizationUrl(', begin);
   assert.ok(pair >= 0);
   assert.ok(begin > pair);
   assert.ok(beginEnd > begin);
-  assert.match(source.slice(begin, beginEnd), /data: \{ codeVerifier: pkce\.verifier \}/);
+  assert.match(source.slice(begin, beginEnd), /data: \{ codeVerifier: pkce\.verifier, previousGrantId \}/);
   assert.match(source, /exchangeGitHubCode\(url\.searchParams\.get\('code'\), data\?\.codeVerifier, this\.env\)/);
-  assert.match(source, /githubAuthorizationUrl\(upstream\.state, pkce\.challenge, this\.env\)/);
+  assert.match(source, /githubAuthorizationUrl\(upstream\.state, pkce\.challenge, env\)/);
 });
 
 test('GitHub owner mismatch denial is explicitly non-cacheable', () => {
