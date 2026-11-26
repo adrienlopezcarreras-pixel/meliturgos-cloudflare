@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.17"
+$Version = "1.5.18"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -670,6 +670,15 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
     $stage="local_consent"
     $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
+    $expectedProcess=([string]$payload.expected_process -replace '\.exe$','')
+    if($action -ne "windows.app.open" -and $expectedProcess){
+      [uint32]$foregroundPid=0
+      [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$foregroundPid)
+      $foregroundProcess=(Get-Process -Id $foregroundPid -ErrorAction Stop).ProcessName
+      if($foregroundProcess -ne $expectedProcess){
+        throw "SIGNED_PROPOSAL_EXPECTED_PROCESS_MISMATCH"
+      }
+    }
     $session=Get-SignedControlGrant
     $useSession=Test-SignedControlSession $session $foreground $action $launch
     if(-not $useSession -and $action -eq "windows.input.type"){
@@ -716,6 +725,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $hitPoint.X=[int]$payload.x; $hitPoint.Y=[int]$payload.y
       $hit=[MelNative]::WindowFromPoint($hitPoint)
       if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
+      $cursorPoint=New-Object MelNative+POINT
+      if(-not [MelNative]::GetCursorPos([ref]$cursorPoint) -or $cursorPoint.X -ne $hitPoint.X -or $cursorPoint.Y -ne $hitPoint.Y){
+        throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+      }
+      if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
       if($action -in @("windows.input.scroll","windows.input.horizontal_scroll")){
         $wheelFlag=if($action -eq "windows.input.horizontal_scroll"){0x1000}else{$MOUSE_WHEEL}
         [MelNative]::mouse_event($wheelFlag,0,0,$wheelDelta,[UIntPtr]::Zero)
@@ -729,7 +743,10 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
           $secondHit=[MelNative]::WindowFromPoint($hitPoint)
           if($secondHit -ne $hit){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
-          if(-not [MelNative]::SetCursorPos($hitPoint.X,$hitPoint.Y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
+          if(-not [MelNative]::GetCursorPos([ref]$cursorPoint) -or $cursorPoint.X -ne $hitPoint.X -or $cursorPoint.Y -ne $hitPoint.Y){
+            throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+          }
+          if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
           [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
           [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
         }
@@ -753,7 +770,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           [uint32]$activePid=0
           [void][MelNative]::GetWindowThreadProcessId($active,[ref]$activePid)
           $process=Get-Process -Id $activePid -ErrorAction SilentlyContinue
-          if($process -and $process.ProcessName -eq $payload.expected_process){
+          if($process -and $process.ProcessName -eq $expectedProcess){
             $localVerification="matched"
             break
           }
@@ -1247,20 +1264,32 @@ function Resolve-App([string]$app) {
   }
 }
 
+# Catalog duplicates with the same exact identity are harmless; distinct IDs
+# must still fail closed. Never accept a path or fuzzy display-name match.
+function Select-SignedAppEntry($entries,[string]$name) {
+  $matchesFound=@($entries | Where-Object { $_.Name -eq $name })
+  if ($matchesFound.Count -eq 0) { throw "SIGNED_PROPOSAL_APP_NOT_FOUND" }
+  if (@($matchesFound | Where-Object { [string]::IsNullOrWhiteSpace([string]$_.AppID) }).Count -gt 0) {
+    throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE"
+  }
+  $ids=@($matchesFound | ForEach-Object { [string]$_.AppID } | Sort-Object -CaseSensitive -Unique)
+  if ($ids.Count -ne 1) { throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE" }
+  return $matchesFound[0]
+}
+
 function Resolve-SignedApp([string]$name) {
   if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 200 -or $name -match '[\p{Cc}\p{Cf}]') {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
   }
   $name=$name.Trim()
+  if ($name -eq "Calculatrice") { $name="calculator" }
   if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
   if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
     return @{ name=$name; id=(Resolve-App $name) }
   }
   $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath -ErrorAction Stop | ConvertFrom-Json
   if ($current.allow_installed_apps -ne $true) { throw "SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED" }
-  $matchesFound=@(Get-StartApps -ErrorAction Stop | Where-Object { $_.Name -eq $name })
-  if ($matchesFound.Count -ne 1) { throw "SIGNED_PROPOSAL_APP_NAME_NOT_UNIQUE" }
-  $entry=$matchesFound[0]
+  $entry=Select-SignedAppEntry @(Get-StartApps -ErrorAction Stop) $name
   $shell=New-Object -ComObject Shell.Application -ErrorAction Stop
   $folder=$shell.NameSpace("shell:AppsFolder")
   if (-not $folder) { throw "SIGNED_PROPOSAL_APP_CATALOG_UNAVAILABLE" }
@@ -3331,10 +3360,26 @@ function Type-BrowserText([string]$text, [IntPtr]$window, [string]$browser) {
 # liens… avec leur centre en coordonnées écran. Permet à MEL de cliquer au bon
 # endroit sans deviner des coordonnées sur une image. Budget borné (temps et
 # nombre d'éléments) ; la valeur des champs est tronquée à 200 caractères.
-function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000) {
+# Some providers retain closed menu items with IsOffscreen=false.
+# Require positive UIA hit-test evidence for transient menu controls only.
+function Test-UiMenuVisible($element,$rect) {
+  try {
+    $point=[System.Windows.Point]::new(($rect.X+$rect.Width/2),($rect.Y+$rect.Height/2))
+    $hit=[System.Windows.Automation.AutomationElement]::FromPoint($point)
+    $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+    for ($depth=0; $null -ne $hit -and $depth -lt 24; $depth++) {
+      if ($hit.Equals($element)) { return $true }
+      $hit=$walker.GetParent($hit)
+    }
+  } catch {}
+  return $false
+}
+
+function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "") {
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
-  if ($hwnd -eq [IntPtr]::Zero) { $hwnd = [MelNative]::GetForegroundWindow() }
+  $trackForeground = $hwnd -eq [IntPtr]::Zero
+  if ($trackForeground) { $hwnd = [MelNative]::GetForegroundWindow() }
   if ($hwnd -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_NO_FOREGROUND_WINDOW" }
   $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
   if ($null -eq $root) { throw "UI_SNAPSHOT_WINDOW_UNREADABLE" }
@@ -3345,6 +3390,11 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   $observed = New-Object System.Collections.Generic.List[string]
   $condition = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+  if ($elementName) {
+    $nameCondition = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, $elementName)
+    $condition = [System.Windows.Automation.AndCondition]::new($condition, $nameCondition)
+  }
   $descendants = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
   # The focused editor may be exposed by UIA independently of the window's
   # descendant tree (e.g. modern, cross-process Windows app hosts).
@@ -3362,6 +3412,8 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     }
   } catch {}
   $truncated = $false
+  $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
+  if ($elementName) { $prioritizeFocused = $false }
   $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
   for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
     if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
@@ -3377,7 +3429,12 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $rect = $cur.BoundingRectangle
       $name = [string]$cur.Name
       if ($name.Length -gt 120) { $name = $name.Substring(0, 120) }
-      $visible = (-not $rect.IsEmpty) -and $rect.Width -gt 1 -and $rect.Height -gt 1
+      $visible = (-not $cur.IsOffscreen) -and (-not $rect.IsEmpty) -and $rect.Width -gt 1 -and $rect.Height -gt 1 -and
+        $rect.Right -gt $virtual.Left -and $rect.Bottom -gt $virtual.Top -and
+        $rect.Left -lt $virtual.Right -and $rect.Top -lt $virtual.Bottom
+      if ($visible -and $type -in @('Menu','MenuItem')) {
+        $visible=Test-UiMenuVisible $el $rect
+      }
       $relevant = ($useful -contains $type) -and ($name.Length -gt 0 -or $type -in @('Edit','Document','ComboBox'))
       if ($visible -and $relevant -and -not ($type -eq 'Text' -and $name.Length -lt 2)) {
         $value = ''
@@ -3390,6 +3447,14 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
             try {
               $textPattern = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
               $value = [string]$textPattern.DocumentRange.GetText(201)
+            } catch {}
+          }
+          # Normalize only an isolated embedded-object marker in an Edit
+          # whose ValuePattern independently reports an empty string.
+          if ($type -eq 'Edit' -and $value -ceq [string][char]0xFFFC) {
+            try {
+              $editValue=$el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+              if ([string]$editValue.Current.Value -ceq '') { $value='' }
             } catch {}
           }
           if ($value.Length -gt 200) { $value = $value.Substring(0, 200) }
@@ -3412,6 +3477,9 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     } catch {
       if ($snapshotErrors.Count -lt 5) { $snapshotErrors.Add([string]$_.Exception.Message) }
     }
+  }
+  if ($trackForeground -and [MelNative]::GetForegroundWindow() -ne $hwnd) {
+    throw "UI_SNAPSHOT_FOREGROUND_CHANGED"
   }
   if ($items.Count -eq 0) {
     throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
@@ -3506,8 +3574,16 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
       }
-      $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000
-      return @{ action=$action; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
+      $elementName = [string]$step.element_name
+      if ($elementName.Length -gt 120) { throw "UI_SNAPSHOT_ELEMENT_NAME_INVALID" }
+      try { $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName }
+      catch {
+        if ($_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
+        Assert-UnattendedCapturePermission
+        Assert-ActiveRemoteCommand $commandId
+        $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
+      }
+      return @{ action=$action; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission
