@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.14"
+$Version = "1.5.15"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -291,6 +291,63 @@ function Headers {
     "Authorization" = "Bearer $Token"
     "X-MEL-Computer-ID" = $ComputerId
   }
+}
+
+$script:ProposalWakeSocket = $null
+$script:ProposalWakeTask = $null
+$script:ProposalWakeRetryAt = [DateTime]::MinValue
+$script:ProposalWakeBuffer = New-Object 'byte[]' 64
+
+function Close-ProposalWake {
+  if ($null -ne $script:ProposalWakeSocket) {
+    $script:ProposalWakeSocket.Dispose()
+  }
+  $script:ProposalWakeSocket = $null
+  $script:ProposalWakeTask = $null
+}
+
+function Wait-ProposalWake([int]$DelayMs) {
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  do {
+    try {
+      $now = [DateTime]::UtcNow
+      if ($null -eq $script:ProposalWakeSocket -and $now -ge $script:ProposalWakeRetryAt) {
+        $script:ProposalWakeRetryAt = $now.AddSeconds(30)
+        $uri = [UriBuilder]::new("$Server/api/computer/v1/proposals/wake")
+        if ($uri.Scheme -eq "https") {
+          $uri.Scheme = "wss"
+          $script:ProposalWakeSocket = [System.Net.WebSockets.ClientWebSocket]::new()
+          foreach ($header in (Headers).GetEnumerator()) {
+            $script:ProposalWakeSocket.Options.SetRequestHeader($header.Key, $header.Value)
+          }
+          $script:ProposalWakeTask = $script:ProposalWakeSocket.ConnectAsync($uri.Uri, [Threading.CancellationToken]::None)
+        }
+      }
+      if ($null -ne $script:ProposalWakeTask -and $script:ProposalWakeTask.IsCompleted) {
+        $result = $script:ProposalWakeTask.GetAwaiter().GetResult() -as [System.Net.WebSockets.WebSocketReceiveResult]
+        if ($result -and $result.MessageType -ne [System.Net.WebSockets.WebSocketMessageType]::Text) {
+          Close-ProposalWake
+        } else {
+          $ready = $result -and $result.EndOfMessage -and $result.Count -eq 5 -and
+            [Text.Encoding]::ASCII.GetString($script:ProposalWakeBuffer, 0, 5) -ceq "ready"
+          $segment = [ArraySegment[byte]]::new($script:ProposalWakeBuffer)
+          $script:ProposalWakeTask = $script:ProposalWakeSocket.ReceiveAsync($segment, [Threading.CancellationToken]::None)
+          if ($ready) { return }
+        }
+      } elseif ($null -ne $script:ProposalWakeSocket -and
+          $script:ProposalWakeSocket.State -eq [System.Net.WebSockets.WebSocketState]::Connecting -and
+          $now -ge $script:ProposalWakeRetryAt.AddSeconds(-20)) {
+        Close-ProposalWake
+      }
+    } catch {
+      Close-ProposalWake
+    }
+    if (-not $Headless) { [System.Windows.Forms.Application]::DoEvents() }
+    $remaining = $DelayMs - [int]$clock.ElapsedMilliseconds
+    if ($remaining -gt 0 -and -not $script:MelExitRequested) {
+      Start-Sleep -Milliseconds ([Math]::Min(75, $remaining))
+    }
+  } while ($clock.ElapsedMilliseconds -lt $DelayMs -and -not $script:MelExitRequested)
 }
 
 function Invoke-MelJson {
@@ -4078,7 +4135,7 @@ while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   try {
     Update-CompanionSupervision
-    $proposalWait = if ([DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
+    $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
     Poll-SignedProposalOnce $proposalWait
     # Do not claim another action while a completed action has no receipt.
@@ -4096,9 +4153,10 @@ while (-not $script:MelExitRequested) {
     Start-Sleep -Seconds 3
   }
   $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
-  Start-Sleep -Milliseconds $idleDelay
+  Wait-ProposalWake $idleDelay
 }
 } finally {
+Close-ProposalWake
 Stop-DevExecutor
 Publish-DevExecutorView
 if ($script:MelPanel -and -not $script:MelPanel.IsDisposed) { $script:MelPanel.Close(); $script:MelPanel.Dispose() }

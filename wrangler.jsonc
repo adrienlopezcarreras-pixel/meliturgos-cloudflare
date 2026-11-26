@@ -7,6 +7,10 @@
     "global_fetch_strictly_public"
   ],
   "workers_dev": true,
+  "durable_objects": {
+    "bindings": [{ "name": "COMPANION_PROPOSAL_WAKE", "class_name": "CompanionProposalWake" }]
+  },
+  "migrations": [{ "tag": "companion-proposal-wake-v1", "new_sqlite_classes": ["CompanionProposalWake"] }],
   "secrets": {
     "required": [
       "MELITURGOS_PASSWORD",
@@ -108,6 +112,9 @@
   },
   "env": {
     "preview": {
+      "durable_objects": {
+        "bindings": [{ "name": "COMPANION_PROPOSAL_WAKE", "class_name": "CompanionProposalWake" }]
+      },
       "triggers": {
         "crons": []
       },

@@ -90,7 +90,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.14";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.15";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1091,6 +1091,21 @@ async function ownerSubmitProposal(request,env){
  const b=await request.json().catch(()=>null);
  return submitSignedProposalBody(env,b);
 }
+function proposalWakeStub(env,id){
+ const namespace=env.COMPANION_PROPOSAL_WAKE;
+ return namespace?.get(namespace.idFromName(id));
+}
+
+async function signalProposalReady(env,id){
+ if(!env.COMPANION_PROPOSAL_WAKE)return;
+ const timeout=AbortSignal.timeout(200);
+ try {
+  await proposalWakeStub(env,id).fetch("https://companion-wake.internal/notify",{method:"POST",signal:timeout});
+ } catch {
+  // The proposal is already durable and remains available through HTTP.
+ }
+}
+
 async function submitSignedProposalBody(env,b){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
  await tables(env);await proposalTables(env);
@@ -1128,6 +1143,7 @@ async function submitSignedProposalBody(env,b){
  const nonce=crypto.randomUUID().replace(/-/g,""),issued=Math.floor(Date.now()/1000);
  await env.DB.prepare("INSERT INTO computer_signed_proposals(nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES(?,?,?,?,?,?,?)")
   .bind(nonce,id,action,encoded,issued,issued+45,"PENDING").run();
+ await signalProposalReady(env,id);
  return json({ok:true,request_id:nonce,status:"pending_native_confirmation"});
 }
 // Call only after the MCP gateway has verified owner identity and
@@ -1245,6 +1261,15 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_API_BASE+"/heartbeat"&&request.method==="POST")return heartbeat(request,env,a);
  if(url.pathname===COMPUTER_ROUTES.companions&&request.method==="GET")return computerCompanions(env);
  if(url.pathname===COMPUTER_ROUTES.proposalKey&&request.method==="GET")return signedProposalDeviceKey(request,env,a);
+ if(url.pathname===COMPUTER_API_BASE+"/proposals/wake"&&request.method==="GET"){
+  if(!env.COMPANION_PROPOSAL_WAKE||env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")
+   return json({ok:false,code:"PROPOSAL_WAKE_UNAVAILABLE"},503);
+  if(a.device.halted||a.device.metadata?.remote_access_enabled!==true)
+   return json({ok:false,code:"COMPANION_DEVICE_NOT_READY"},409);
+  if(request.headers.get("upgrade")?.toLowerCase()!=="websocket")
+   return json({ok:false,code:"WEBSOCKET_REQUIRED"},426);
+  return proposalWakeStub(env,a.device.id).fetch("https://companion-wake.internal/connect",{headers:{upgrade:"websocket"}});
+ }
  if(url.pathname===COMPUTER_ROUTES.proposalNext&&request.method==="GET"){
   const rawWait=url.searchParams.get("wait_ms");
   if(rawWait!==null&&(!/^\d{1,4}$/.test(rawWait)||Number(rawWait)>1200))

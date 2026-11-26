@@ -371,7 +371,7 @@ test('Windows Companion 2.3.20 preserves interactive desktop geometry and engine
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.14"/);
+  assert.match(companion,/\$Version = "1\.5\.15"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -425,7 +425,15 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
   const { webcrypto }=await import('node:crypto');
   const DB=sqliteD1();
   try{
+    const wakeCalls=[];
     const env={
+      COMPANION_PROPOSAL_WAKE:{
+        idFromName: name => name,
+        get: id => ({fetch: async (url, init)=>{
+          wakeCalls.push({id,path:new URL(url).pathname,init});
+          return new Response(null,{status:204});
+        }})
+      },
       DB,
       MELITURGOS_USER:'adrien',
       MELITURGOS_PASSWORD:'test',
@@ -449,6 +457,12 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?')
       .bind(Date.now(),JSON.stringify({remote_access_enabled:true,windows_session_id:1,windows_interactive:true,screen:{x:0,y:0,width:1920,height:1080}}),'pc-signed-route-test').run();
 
+    const wakeUrl='https://mel.test/api/computer/v1/proposals/wake';
+    assert.equal((await maybeHandleComputerApi(new Request(wakeUrl,{headers:{upgrade:'websocket'}}),env)).status,401);
+    assert.equal((await maybeHandleComputerApi(new Request(wakeUrl,{headers:deviceHeaders}),env)).status,426);
+    assert.equal((await maybeHandleComputerApi(new Request(wakeUrl,{headers:{...deviceHeaders,upgrade:'websocket'}}),env)).status,204);
+    assert.deepEqual(wakeCalls.map(({id,path})=>[id,path]),[['pc-signed-route-test','/connect']]);
+
     let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/capabilities',{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
     const capabilities=await response.json();
@@ -468,6 +482,9 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     assert.equal(response.status,200);
     const submitted=await response.json();
     assert.equal(submitted.status,'pending_native_confirmation');
+    assert.equal(wakeCalls.at(-1).path,'/notify');
+    assert.equal(wakeCalls.at(-1).id,'pc-signed-route-test');
+    assert.equal(wakeCalls.at(-1).init.body,undefined);
     assert.match(submitted.request_id,/^[0-9a-f]{32}$/);
 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next?wait_ms=1201',{headers:deviceHeaders}),env);
