@@ -217,7 +217,7 @@ test('mel_act can return a receipt in one call and preserves the queued ID on lo
 
 test('mel_act observes the same device only after a completed action', async () => {
   const input = { computer_id: 'pc-1', idempotency_key: 'observe-act-001',
-    action: 'windows.input.key', payload: { key: 'ENTER' }, observe_after: true };
+    action: 'windows.input.key', payload: { key: 'ENTER' }, observe_after: true, wait_for_ui_change_ms: 1250 };
   let observed = 0;
   for (const status of ['blocked', 'completed']) {
     const response = await handleCompanionMcp(call('tools/call', 4, {
@@ -229,6 +229,7 @@ test('mel_act observes the same device only after a completed action', async () 
         observed++;
         assert.equal(options.computer_id, 'pc-1');
         assert.equal(options.include_screenshot, false);
+        assert.equal(options.wait_for_ui_change_ms, 1250);
         return { computer_id: 'pc-1', snapshot: { window_title: 'Downloads' } };
       }
     });

@@ -16,6 +16,10 @@ const STATUS_TOOL = {
   description: "Read the authenticated owner's MEL Companion connection status.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false }
 };
+const UI_CHANGE_WAIT = {
+  type: "integer", minimum: 0, maximum: 1500,
+  description: "Wait briefly for a native foreground or focus event before a text-only observation."
+};
 const OBSERVE_TOOL = {
   name: "mel_observe",
   description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and, by default, a screenshot. Set include_screenshot to false for a faster text-only observation. Observation only; does not interact.",
@@ -24,8 +28,7 @@ const OBSERVE_TOOL = {
     properties: {
       computer_id: ID,
       include_screenshot: { type: "boolean" },
-      wait_for_ui_change_ms: { type: "integer", minimum: 0, maximum: 1500,
-        description: "With include_screenshot=false, wait briefly for a native foreground or focus event before observing." }
+      wait_for_ui_change_ms: UI_CHANGE_WAIT
     },
     additionalProperties: false
   }
@@ -45,6 +48,7 @@ const ACT_TOOL = {
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
+      wait_for_ui_change_ms: UI_CHANGE_WAIT,
       action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
@@ -73,7 +77,8 @@ const AWAIT_TOOL = {
       computer_id: ID,
       request_id: { type: "string", pattern: "^[0-9a-f]{32}$" },
       wait_ms: { type: "integer", minimum: 0, maximum: 20000 },
-      observe_after: { type: "boolean", description: "Include a text-only observation after completion." }
+      observe_after: { type: "boolean", description: "Include a text-only observation after completion." },
+      wait_for_ui_change_ms: UI_CHANGE_WAIT
     }
   }
 };
@@ -110,21 +115,26 @@ function exactKeys(value, expected) {
 function validId(value) {
   return typeof value === "string" && /^[!-~]{1,128}$/.test(value);
 }
+function validUiChangeWait(args, canObserve) {
+  if (!Object.hasOwn(args, "wait_for_ui_change_ms")) return true;
+  const wait = args.wait_for_ui_change_ms;
+  return canObserve && Number.isInteger(wait) && wait >= UI_CHANGE_WAIT.minimum && wait <= UI_CHANGE_WAIT.maximum;
+}
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
   return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms"].includes(k)) &&
     (args.computer_id === undefined || validId(args.computer_id)) &&
     (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean") &&
-    (args.wait_for_ui_change_ms === undefined || (args.include_screenshot === false &&
-      Number.isInteger(args.wait_for_ui_change_ms) && args.wait_for_ui_change_ms >= 0 && args.wait_for_ui_change_ms <= 1500));
+    validUiChangeWait(args, args.include_screenshot === false);
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
-  for (const optional of ["wait_ms", "observe_after"]) {
+  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms"]) {
     if (args && Object.hasOwn(args, optional)) keys.push(optional);
   }
   if (!exactKeys(args, keys) ||
+      !validUiChangeWait(args, args.observe_after === true && args.wait_ms !== 0) ||
       (Object.hasOwn(args, "observe_after") && typeof args.observe_after !== "boolean") ||
       (Object.hasOwn(args, "wait_ms") && (!Number.isInteger(args.wait_ms) || args.wait_ms < 0 || args.wait_ms > ACTION_RECEIPT_WAIT_MS)) ||
       !validId(args.computer_id) ||
@@ -154,17 +164,19 @@ function validAct(args) {
 }
 function validAwait(args) {
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  if (!Object.keys(args).every(k => ["computer_id", "request_id", "wait_ms", "observe_after"].includes(k))) return false;
+  if (!Object.keys(args).every(k => ["computer_id", "request_id", "wait_ms", "observe_after", "wait_for_ui_change_ms"].includes(k))) return false;
   return validId(args.computer_id) &&
+    validUiChangeWait(args, args.observe_after === true) &&
     (!Object.hasOwn(args, "observe_after") || typeof args.observe_after === "boolean") &&
     typeof args.request_id === "string" && /^[0-9a-f]{32}$/.test(args.request_id) &&
     (args.wait_ms === undefined || (Number.isInteger(args.wait_ms) && args.wait_ms >= 0 && args.wait_ms <= 20000));
 }
-async function observeCompletedAction(deps, computerId) {
+async function observeCompletedAction(deps, computerId, uiChangeWaitMs) {
   if (typeof deps.observe !== "function") return null;
   try {
     const observation = await deps.observe({
-      computer_id: computerId, include_screenshot: false, timeoutMs: ACTION_RECEIPT_WAIT_MS
+      computer_id: computerId, include_screenshot: false, timeoutMs: ACTION_RECEIPT_WAIT_MS,
+      ...(uiChangeWaitMs > 0 ? { wait_for_ui_change_ms: uiChangeWaitMs } : {})
     });
     if (observation?.computer_id !== computerId ||
         !observation.snapshot || typeof observation.snapshot !== "object") return null;
@@ -284,7 +296,7 @@ export async function handleCompanionMcp(request, deps) {
         if (!validAct(args) || typeof deps.act !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
-          const { observe_after: observeAfter = false, wait_ms: waitMs = observeAfter ? ACTION_RECEIPT_WAIT_MS : 0, ...actionArgs } = args;
+          const { observe_after: observeAfter = false, wait_for_ui_change_ms: uiChangeWaitMs, wait_ms: waitMs = observeAfter ? ACTION_RECEIPT_WAIT_MS : 0, ...actionArgs } = args;
           const proposal = await deps.act(actionArgs);
           if (!proposal || !/^[0-9a-f]{32}$/.test(String(proposal.request_id || "")) ||
               proposal.status !== "pending_native_confirmation")
@@ -310,7 +322,7 @@ export async function handleCompanionMcp(request, deps) {
                 device_reported: receipt.device_reported, executed: completed,
                 instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
               if (completed && observeAfter && !queued.idempotent_replay) {
-                const observation = await observeCompletedAction(deps, actionArgs.computer_id);
+                const observation = await observeCompletedAction(deps, actionArgs.computer_id, uiChangeWaitMs);
                 if (observation) {
                   outcome.observation = observation;
                   outcome.instruction = "Vérifier le résultat attendu dans l’observation.";
@@ -330,13 +342,13 @@ export async function handleCompanionMcp(request, deps) {
         if (!validAwait(args) || typeof deps.awaitProposal !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
-          const { observe_after: observeAfter = false, ...receiptArgs } = args;
+          const { observe_after: observeAfter = false, wait_for_ui_change_ms: uiChangeWaitMs, ...receiptArgs } = args;
           const state = await deps.awaitProposal(receiptArgs);
           if (!state || state.visually_verified !== false)
             throw new Error("INVALID_COMPANION_RECEIPT_STATE");
           if (observeAfter && state.status === "REPORTED_COMPLETED" &&
               state.request_id === receiptArgs.request_id && state.computer_id === receiptArgs.computer_id) {
-            const observation = await observeCompletedAction(deps, receiptArgs.computer_id);
+            const observation = await observeCompletedAction(deps, receiptArgs.computer_id, uiChangeWaitMs);
             if (observation) return textResult(id, { ...state, observation,
               next_step: "Vérifier le résultat attendu dans l’observation." });
           }
