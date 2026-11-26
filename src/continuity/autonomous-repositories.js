@@ -923,6 +923,52 @@ async function verifyFeed(master,vaultId,payload){
   return b64u(await hmac(key,utf8(stable(unsigned))))===feedMac;
 }
 
+// Discovery and qualification are separate: bounded requests may reuse only
+// authenticated, recent candidate descriptions, never cached qualification claims.
+const DISCOVERED_CACHE_KEY='shardvault/discovery/candidate-cache.json';
+const DISCOVERED_CACHE_LIMIT=64, DISCOVERED_CACHE_TTL=24*60*60*1000;
+async function discoveryCacheMac(master,vaultId,payload){
+  const key=await hkdf(master,utf8(vaultId),utf8('MEL-ShardVault/v1/discovered-candidate-cache'));
+  return b64u(await hmac(key,utf8(stable(payload))));
+}
+export async function writeDiscoveredCandidateCache(env,master,vaultId,candidates,now=Date.now()){
+  if(!env?.MEDIA_BUCKET?.put)return;
+  try{
+    const rows=[];
+    for(const raw of candidates){
+      // Only public feed discoveries, not local configuration or built-ins.
+      if(raw.source==='builtin-documented'||raw.source==='configured')continue;
+      const c=normalize(raw,'cached-discovery');
+      if(c.authMode!=='none'||c.evidenceMode!=='mel_policy')continue;
+      if(!eligible(c).ok)continue;
+      for(const key of Object.keys(c))if(key.startsWith('representative'))delete c[key];
+      rows.push(c);
+      if(rows.length>=DISCOVERED_CACHE_LIMIT)break;
+    }
+    const payload={vaultId,createdAt:now,candidates:rows};
+    const mac=await discoveryCacheMac(master,vaultId,payload);
+    const serialized=JSON.stringify({payload,mac});
+    if(utf8(serialized).length<=256*1024)
+      await env.MEDIA_BUCKET.put(DISCOVERED_CACHE_KEY,serialized,{httpMetadata:{contentType:'application/json'}});
+  }catch{}
+}
+export async function readDiscoveredCandidateCache(env,master,vaultId,now=Date.now()){
+  if(!env?.MEDIA_BUCKET?.get)return [];
+  try{
+    const body=await env.MEDIA_BUCKET.get(DISCOVERED_CACHE_KEY);
+    if(!body||Number(body.size||0)>256*1024)return [];
+    const raw=await body.text();
+    if(utf8(raw).length>256*1024)return [];
+    const {payload,mac}=JSON.parse(raw);
+    if(payload?.vaultId!==vaultId||!Number.isSafeInteger(payload.createdAt)
+      ||payload.createdAt>now||now-payload.createdAt>DISCOVERED_CACHE_TTL
+      ||!Array.isArray(payload.candidates)||payload.candidates.length>DISCOVERED_CACHE_LIMIT
+      ||typeof mac!=='string'||await discoveryCacheMac(master,vaultId,payload)!==mac)return [];
+    return payload.candidates.map(row=>normalize(row,'cached-discovery'))
+      .filter(c=>c.authMode==='none'&&eligible(c).ok);
+  }catch{return [];}
+}
+
 async function loadCandidates(env,master,vaultId,{internetDiscovery=true}={}){
   const accepted=[],rejected=[];
   for(const raw of DOCUMENTED_CANDIDATES){
@@ -940,9 +986,18 @@ async function loadCandidates(env,master,vaultId,{internetDiscovery=true}={}){
       for(const raw of payload.candidates){try{accepted.push(normalize(raw,clean));}catch(error){rejected.push({source:clean,id:raw?.id||null,reason:String(error?.message||error)});}}
     }catch(error){rejected.push({source:String(url||'unknown'),reason:String(error?.message||error)});}
   }
-  const internet=internetDiscovery!==false&&String(env?.MEL_SHARDVAULT_INTERNET_DISCOVERY||'true')==='true'
-    ? await discoverInternetSources(env,accepted,rejected)
-    : {sources:[],leads:[]};
+  const allowInternet=String(env?.MEL_SHARDVAULT_INTERNET_DISCOVERY||'true')==='true';
+  let internet={sources:[],leads:[]};
+  if(internetDiscovery!==false&&allowInternet){
+    const before=accepted.length;
+    internet=await discoverInternetSources(env,accepted,rejected);
+    const discovered=accepted.slice(before);
+    if(discovered.length)await writeDiscoveredCandidateCache(env,master,vaultId,discovered);
+  }else if(allowInternet){
+    const knownIds=new Set(accepted.map(c=>c.id));
+    for(const c of await readDiscoveredCandidateCache(env,master,vaultId))
+      if(!knownIds.has(c.id)){accepted.push(c);knownIds.add(c.id);}
+  }
   const byId=new Map();for(const c of accepted)byId.set(c.id,c);
   return {
     candidates:[...byId.values()],
