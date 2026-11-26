@@ -371,7 +371,7 @@ test('Windows Companion 2.3.20 preserves interactive desktop geometry and engine
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.13"/);
+  assert.match(companion,/\$Version = "1\.5\.14"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -463,7 +463,7 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     assert.match(provisioned.key,/^[0-9a-f]{64}$/);
 
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/proposals/submit','POST',{
-      computer_id:'pc-signed-route-test',action:'windows.input.click',payload:{x:40,y:60}
+      computer_id:'pc-signed-route-test',action:'windows.input.click',payload:{x:40,y:60},expected_process:'explorer'
     }),env);
     assert.equal(response.status,200);
     const submitted=await response.json();
@@ -475,7 +475,7 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     const proposal=await response.json();
     assert.equal(proposal.nonce,submitted.request_id);
     assert.equal(proposal.action,'windows.input.click');
-    assert.deepEqual(proposal.payload,{x:40,y:60});
+    assert.deepEqual(proposal.payload,{x:40,y:60,expected_process:'explorer'});
     assert.equal(proposal.computer_id,'pc-signed-route-test');
     assert.match(proposal.signature,/^[0-9a-f]{64}$/);
 
@@ -491,6 +491,7 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
       executed:true,
       execution_verified:true,
       issued_at:Math.floor(Date.now()/1000),
+      local_verification:'matched',
       request_id:submitted.request_id,
       schema:'vi.companion.receipt.v1',
       status:'completed'

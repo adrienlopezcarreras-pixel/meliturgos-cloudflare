@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.13"
+$Version = "1.5.14"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -372,14 +372,19 @@ function Test-SignedProposal($Proposal, [byte[]]$Key) {
     return ($diff -eq 0)
   } finally { $hmac.Dispose() }
 }
-function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$Key) {
+function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$Key,[string]$LocalVerification="") {
   if ($RequestId -notmatch '^[0-9a-f]{32}$') { return $false }
   $issued=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $executed=$Status -eq "completed"
-  $canonical=[ordered]@{computer_id=$ComputerId;executed=[bool]$executed;execution_verified=[bool]$executed;issued_at=[long]$issued;request_id=$RequestId;schema="vi.companion.receipt.v1";status=$Status}
+  $canonical=[ordered]@{computer_id=$ComputerId;executed=[bool]$executed;execution_verified=[bool]$executed;issued_at=[long]$issued}
+  if($LocalVerification -and $executed){$canonical["local_verification"]=$LocalVerification}
+  $canonical["request_id"]=$RequestId
+  $canonical["schema"]="vi.companion.receipt.v1"
+  $canonical["status"]=$Status
   $hmac=New-Object System.Security.Cryptography.HMACSHA256 (,$Key)
   try{$signature=[BitConverter]::ToString($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $canonical -Compress)))).Replace("-","").ToLowerInvariant()}
   finally{$hmac.Dispose()}
-  $body=[ordered]@{computer_id=$ComputerId;executed=[bool]$executed;execution_verified=[bool]$executed;issued_at=[long]$issued;request_id=$RequestId;schema="vi.companion.receipt.v1";signature=$signature;status=$Status}
+  $body=$canonical
+  $body["signature"]=$signature
   try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
 }
 function Confirm-SignedTypedText([string]$Text) {
@@ -508,7 +513,7 @@ function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[stri
   Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED"
 }
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
-  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"
+  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""
   try {
     if(-not (Test-SignedProposal $Proposal $Key)){
       # The next request must fetch the current device key after a rotation.
@@ -674,6 +679,26 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     $status="completed"
     $stage="completed"
+    if([string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
+      $localVerification="unconfirmed"
+      try {
+        $clock=[System.Diagnostics.Stopwatch]::StartNew()
+        do {
+          if($script:MelExitRequested){break}
+          Assert-LocalRemoteAccess
+          $active=[MelNative]::GetForegroundWindow()
+          [uint32]$activePid=0
+          [void][MelNative]::GetWindowThreadProcessId($active,[ref]$activePid)
+          $process=Get-Process -Id $activePid -ErrorAction SilentlyContinue
+          if($process -and $process.ProcessName -eq $payload.expected_process){
+            $localVerification="matched"
+            break
+          }
+          [System.Windows.Forms.Application]::DoEvents()
+          Start-Sleep -Milliseconds 50
+        }while($clock.ElapsedMilliseconds -lt 1000)
+      } catch {}
+    }
   }catch{
     if($status -ne "owner_declined"){
       $status=if($authorized){"failed"}else{"blocked"}
@@ -686,7 +711,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   }
   finally{
     try { Write-SignedProposalDiagnostic $requestId $status $reason $stage $authorized } catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
-    [void](Send-SignedProposalReceipt $requestId $status $Key)
+    [void](Send-SignedProposalReceipt $requestId $status $Key $localVerification)
   }
 }
 function Poll-SignedProposalOnce {
