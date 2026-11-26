@@ -27,9 +27,10 @@ const OBSERVE_TOOL = {
 };
 
 const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S","CTRL+E","CTRL+L","CTRL+T","CTRL+W","CTRL+TAB","CTRL+SHIFT+TAB","ALT+LEFT","ALT+RIGHT","ALT+UP","F5","SHIFT+F10","F2","F3","SHIFT+F3","CTRL+G","CTRL+SHIFT+G","CTRL+J","CTRL+H","CTRL+SHIFT+T","CTRL+X","CTRL+Z","CTRL+Y","SHIFT+LEFT","SHIFT+RIGHT","SHIFT+HOME","SHIFT+END","CTRL+HOME","CTRL+END"]);
+const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one Windows app launch, click, double-click, scroll, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action.",
+  description: "Request one Windows app launch, click, double-click, scroll, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action. Set wait_ms to return a device receipt in this same call when available.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -37,6 +38,7 @@ const ACT_TOOL = {
     properties: {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
+      wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
       action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
@@ -108,7 +110,10 @@ function validObserve(args) {
     (args.computer_id === undefined || validId(args.computer_id));
 }
 function validAct(args) {
-  if (!exactKeys(args, ["computer_id", "idempotency_key", "action", "payload"]) ||
+  const keys = ["computer_id", "idempotency_key", "action", "payload"];
+  if (args && Object.hasOwn(args, "wait_ms")) keys.push("wait_ms");
+  if (!exactKeys(args, keys) ||
+      (Object.hasOwn(args, "wait_ms") && (!Number.isInteger(args.wait_ms) || args.wait_ms < 0 || args.wait_ms > ACTION_RECEIPT_WAIT_MS)) ||
       !validId(args.computer_id) ||
       typeof args.idempotency_key !== "string" ||
       !/^[A-Za-z0-9._:-]{8,128}$/.test(args.idempotency_key) ||
@@ -248,18 +253,36 @@ export async function handleCompanionMcp(request, deps) {
         if (!validAct(args) || typeof deps.act !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
-          const proposal = await deps.act(args);
+          const { wait_ms: waitMs = 0, ...actionArgs } = args;
+          const proposal = await deps.act(actionArgs);
           if (!proposal || !/^[0-9a-f]{32}$/.test(String(proposal.request_id || "")) ||
               proposal.status !== "pending_native_confirmation")
             throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
-          return textResult(id, {
+          const queued = {
             request_id: proposal.request_id,
             status: proposal.status,
             idempotent_replay: proposal.idempotent_replay === true,
             executed: false,
             visually_verified: false,
             instruction: "Attendre la confirmation native Windows puis appeler mel_await."
-          });
+          };
+          if (waitMs === 0 || typeof deps.awaitProposal !== "function") return textResult(id, queued);
+          try {
+            const receipt = await deps.awaitProposal({
+              computer_id: actionArgs.computer_id,
+              request_id: proposal.request_id,
+              wait_ms: waitMs
+            });
+            if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false && receipt.pending === false) {
+              return textResult(id, { ...queued, status: receipt.status,
+                device_reported: receipt.device_reported,
+                executed: receipt.device_reported === "completed",
+                instruction: receipt.device_reported === "completed" ? "Appeler mel_observe pour vérifier le résultat visible." : null });
+            }
+          } catch {
+            // A failed receipt lookup must still return the already queued request ID.
+          }
+          return textResult(id, queued);
         } catch (error) {
           return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_ACT_FAILED");
         }
