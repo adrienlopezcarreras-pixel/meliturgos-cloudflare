@@ -74,6 +74,15 @@ test('mel_observe can return UI metadata without an image', async () => {
   assert.equal(JSON.parse(content[0].text).snapshot.window_title, 'Downloads');
 });
 
+test('mel_observe bounds native event waits to text-only observations', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), args);
+  assert.equal((await observe({ include_screenshot: false, wait_for_ui_change_ms: 1500 })).status, 200);
+  assert.equal((await observe({ include_screenshot: false, wait_for_ui_change_ms: 1501 })).status, 400);
+  assert.equal((await observe({ wait_for_ui_change_ms: 500 })).status, 400);
+});
+
 test('mel_act rejects unexpected actions and unsafe arguments before calling Companion', async () => {
   let count = 0;
   const controlled = { ...args, act: async value => { count++; return args.act(value); } };

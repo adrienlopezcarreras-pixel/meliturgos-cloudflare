@@ -21,7 +21,12 @@ const OBSERVE_TOOL = {
   description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and, by default, a screenshot. Set include_screenshot to false for a faster text-only observation. Observation only; does not interact.",
   inputSchema: {
     type: "object",
-    properties: { computer_id: ID, include_screenshot: { type: "boolean" } },
+    properties: {
+      computer_id: ID,
+      include_screenshot: { type: "boolean" },
+      wait_for_ui_change_ms: { type: "integer", minimum: 0, maximum: 1500,
+        description: "With include_screenshot=false, wait briefly for a native foreground or focus event before observing." }
+    },
     additionalProperties: false
   }
 };
@@ -108,9 +113,11 @@ function validId(value) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms"].includes(k)) &&
     (args.computer_id === undefined || validId(args.computer_id)) &&
-    (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean");
+    (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean") &&
+    (args.wait_for_ui_change_ms === undefined || (args.include_screenshot === false &&
+      Number.isInteger(args.wait_for_ui_change_ms) && args.wait_for_ui_change_ms >= 0 && args.wait_for_ui_change_ms <= 1500));
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
