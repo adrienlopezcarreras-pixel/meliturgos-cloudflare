@@ -16,10 +16,10 @@ function extract(source, startToken, endToken) {
 }
 
 test('Companion heartbeat reports its real Windows session and interactive desktop status', () => {
-  assert.match(engine, /\$Version = "1\.5\.11"/);
+  assert.match(engine, /\$Version = "1\.5\.13"/);
   assert.match(engine, /windows_session_id\s*=\s*\[int\]\[System\.Diagnostics\.Process\]::GetCurrentProcess\(\)\.SessionId/);
   assert.match(engine, /windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.11"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.13"/);
   assert.match(worker, /patch\.windows_session_id=Number\.isSafeInteger\(sessionId\)&&sessionId>=0\?sessionId:null/);
   assert.match(worker, /patch\.windows_interactive=b\.windows_interactive===true/);
 });
@@ -91,8 +91,8 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(engine, /function Assert-FocusedEditable/);
   assert.match(engine, /Type-Text \$typedText/);
   assert.match(engine, /SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE/);
-  assert.match(engine, /\$Version = "1\.5\.11"/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.11"/);
+  assert.match(engine, /\$Version = "1\.5\.13"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.13"/);
 });
 
 test('UIA password fields never expose their value in MCP observations', () => {
@@ -116,6 +116,16 @@ test('UIA password fields never expose their value in MCP observations', () => {
   assert.equal(output.elements[2].value, null);
 });
 
+test('native snapshot prioritizes the focused editor and avoids reading password values', () => {
+  const start = engine.indexOf('function Get-UiSnapshot');
+  const end = engine.indexOf('function Perform-Step', start);
+  const snapshot = engine.slice(start, end);
+  assert.match(snapshot, /IsOffscreenProperty, \$false/);
+  assert.match(snapshot, /\$firstIndex = if \(\$prioritizeFocused\) \{ -1 \}/);
+  assert.match(snapshot, /-not \$cur\.IsPassword -and \$type -in/);
+  assert.doesNotMatch(snapshot, /foreach \(\$candidate in \$descendants\)/);
+});
+
 test('observation queues the Windows plan with registered JSON capabilities and apps', async () => {
   const row = {
     id: 'pc-1', platform: 'windows', last_seen_at: Date.now() - 1000,
@@ -127,6 +137,7 @@ test('observation queues the Windows plan with registered JSON capabilities and 
   };
   const reachedQueue = new Error('queue reached');
   let expectedSteps = ['ui.snapshot', 'screen.capture'];
+  let expectedWait;
   const DB = { prepare(sql) {
     if (sql.startsWith('SELECT')) return { bind: () => ({ first: async () => row }) };
     assert.match(sql, /INSERT INTO computer_commands/);
@@ -136,10 +147,12 @@ test('observation queues the Windows plan with registered JSON capabilities and 
       assert.deepEqual(plan.device.capabilities, ['computer.use']);
       assert.deepEqual(plan.sandbox.allowed_apps, ['notepad']);
       assert.deepEqual(plan.steps.map(step => step.action), expectedSteps);
+      assert.equal(plan.steps[0].wait_for_ui_change_ms, expectedWait);
       return { run: async () => { throw reachedQueue; } };
     } };
   } };
   await assert.rejects(observeCompanionForMcp({ DB }, { computer_id: 'pc-1' }), reachedQueue);
   expectedSteps = ['ui.snapshot'];
-  await assert.rejects(observeCompanionForMcp({ DB }, { computer_id: 'pc-1', include_screenshot: false }), reachedQueue);
+  expectedWait = 1250;
+  await assert.rejects(observeCompanionForMcp({ DB }, { computer_id: 'pc-1', include_screenshot: false, wait_for_ui_change_ms: expectedWait }), reachedQueue);
 });

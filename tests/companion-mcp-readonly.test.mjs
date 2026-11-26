@@ -74,6 +74,15 @@ test('mel_observe can return UI metadata without an image', async () => {
   assert.equal(JSON.parse(content[0].text).snapshot.window_title, 'Downloads');
 });
 
+test('mel_observe bounds native event waits to text-only observations', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), args);
+  assert.equal((await observe({ include_screenshot: false, wait_for_ui_change_ms: 1500 })).status, 200);
+  assert.equal((await observe({ include_screenshot: false, wait_for_ui_change_ms: 1501 })).status, 400);
+  assert.equal((await observe({ wait_for_ui_change_ms: 500 })).status, 400);
+});
+
 test('mel_act rejects unexpected actions and unsafe arguments before calling Companion', async () => {
   let count = 0;
   const controlled = { ...args, act: async value => { count++; return args.act(value); } };
@@ -204,6 +213,34 @@ test('mel_act can return a receipt in one call and preserves the queued ID on lo
   assert.equal(queued.request_id, completed.request_id);
   assert.equal(queued.status, 'pending_native_confirmation');
   assert.equal(queued.executed, false);
+});
+
+test('mel_act observes the same device only after a completed action', async () => {
+  const input = { computer_id: 'pc-1', idempotency_key: 'observe-act-001',
+    action: 'windows.input.key', payload: { key: 'ENTER' }, observe_after: true, wait_for_ui_change_ms: 1250 };
+  let observed = 0;
+  for (const status of ['blocked', 'completed']) {
+    const response = await handleCompanionMcp(call('tools/call', 4, {
+      name: 'mel_act', arguments: input
+    }), { ...args,
+      awaitProposal: async ({ request_id }) => ({ request_id, pending: false,
+        status: 'REPORTED_' + status.toUpperCase(), device_reported: status, visually_verified: false }),
+      observe: async options => {
+        observed++;
+        assert.equal(options.computer_id, 'pc-1');
+        assert.equal(options.include_screenshot, false);
+        assert.equal(options.wait_for_ui_change_ms, 1250);
+        return { computer_id: 'pc-1', snapshot: { window_title: 'Downloads' } };
+      }
+    });
+    const outcome = JSON.parse((await response.json()).result.content[0].text);
+    assert.equal(outcome.observation?.snapshot.window_title, status === 'completed' ? 'Downloads' : undefined);
+    assert.equal(outcome.visually_verified, false);
+    assert.ok(outcome.timing_ms.enqueue_ms >= 0);
+    assert.ok(outcome.timing_ms.receipt_ms >= 0);
+    assert.equal(Object.hasOwn(outcome.timing_ms, 'observation_ms'), status === 'completed');
+  }
+  assert.equal(observed, 1);
 });
 
 test('mel_await explicitly distinguishes device receipt from visual verification', async () => {

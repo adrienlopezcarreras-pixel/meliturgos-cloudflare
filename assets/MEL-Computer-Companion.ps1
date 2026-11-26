@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.11"
+$Version = "1.5.13"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -230,6 +230,36 @@ public static class MelNative {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  private delegate void WinEventCallback(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint threadId, uint timestamp);
+  [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEventCallback callback, uint process, uint thread, uint flags);
+  [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+
+  public sealed class UiChangeWatch : IDisposable {
+    private readonly WinEventCallback callback;
+    private readonly IntPtr foregroundHook;
+    private readonly IntPtr focusHook;
+    public string Change { get; private set; }
+    public bool Available { get { return foregroundHook != IntPtr.Zero && focusHook != IntPtr.Zero; } }
+
+    public UiChangeWatch() {
+      callback = OnEvent;
+      foregroundHook = SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, callback, 0, 0, 0);
+      focusHook = SetWinEventHook(0x8005, 0x8005, IntPtr.Zero, callback, 0, 0, 0);
+    }
+
+    private void OnEvent(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint threadId, uint timestamp) {
+      if (window == IntPtr.Zero || Change != null) return;
+      if (eventId == 0x0003) Change = "foreground";
+      else if (GetAncestor(window, 2) == GetForegroundWindow()) Change = "focus";
+    }
+
+    public void Dispose() {
+      if (foregroundHook != IntPtr.Zero) UnhookWinEvent(foregroundHook);
+      if (focusHook != IntPtr.Zero) UnhookWinEvent(focusHook);
+      GC.KeepAlive(callback);
+    }
+  }
+
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
@@ -3219,12 +3249,13 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   $items = New-Object System.Collections.Generic.List[object]
   $snapshotErrors = New-Object System.Collections.Generic.List[string]
   $observed = New-Object System.Collections.Generic.List[string]
-  $condition = [System.Windows.Automation.Condition]::TrueCondition
+  $condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
   $descendants = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
   # The focused editor may be exposed by UIA independently of the window's
   # descendant tree (e.g. modern, cross-process Windows app hosts).
-  $candidates = New-Object System.Collections.Generic.List[object]
-  foreach ($candidate in $descendants) { $candidates.Add($candidate) }
+  $focused = $null
+  $prioritizeFocused = $false
   try {
     $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
     if ($null -ne $focused) {
@@ -3232,12 +3263,19 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $focusedType = [string]$focusedControl.ControlType.ProgrammaticName
       if ($focusedControl.ProcessId -eq $root.Current.ProcessId -and
           $focusedType -in @('ControlType.Edit','ControlType.Document')) {
-        $candidates.Add($focused)
+        $prioritizeFocused = $true
       }
     }
   } catch {}
-  foreach ($el in $candidates) {
-    if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) { break }
+  $truncated = $false
+  $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
+  for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
+    if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
+      $truncated = $true
+      break
+    }
+    $el = if ($index -eq -1) { $focused } else { $descendants[$index] }
+    if ($index -ge 0 -and $prioritizeFocused -and $el.Equals($focused)) { continue }
     try {
       $cur = $el.Current
       $type = ([string]$cur.ControlType.ProgrammaticName) -replace '^ControlType\.', ''
@@ -3249,7 +3287,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $relevant = ($useful -contains $type) -and ($name.Length -gt 0 -or $type -in @('Edit','Document','ComboBox'))
       if ($visible -and $relevant -and -not ($type -eq 'Text' -and $name.Length -lt 2)) {
         $value = ''
-        if ($type -in @('Edit','Document','ComboBox')) {
+        if (-not $cur.IsPassword -and $type -in @('Edit','Document','ComboBox')) {
           try {
             $pattern = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
             $value = [string]$pattern.Current.Value
@@ -3284,7 +3322,6 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   if ($items.Count -eq 0) {
     throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
   }
-  $truncated = ($descendants.Count -gt $items.Count -or $clock.ElapsedMilliseconds -ge $budgetMs)
   $title = ''
   $process = ''
   try {
@@ -3360,8 +3397,23 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
   switch ($action) {
     "ui.snapshot" {
       Assert-UnattendedCapturePermission
+      $uiChange = $null
+      $waitMs = [int]$step.wait_for_ui_change_ms
+      if ($waitMs -gt 0 -and $waitMs -le 1500) {
+        $watch = [MelNative+UiChangeWatch]::new()
+        try {
+          $clock = [System.Diagnostics.Stopwatch]::StartNew()
+          while ($watch.Available -and -not $watch.Change -and $clock.ElapsedMilliseconds -lt $waitMs -and -not $script:MelExitRequested) {
+            [System.Windows.Forms.Application]::DoEvents()
+            if (-not $watch.Change) { Start-Sleep -Milliseconds 15 }
+          }
+          $uiChange = if ($watch.Change) { $watch.Change } elseif ($watch.Available) { "timeout" } else { "unavailable" }
+        } finally { $watch.Dispose() }
+        Assert-UnattendedCapturePermission
+        Assert-ActiveRemoteCommand $commandId
+      }
       $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000
-      return @{ action=$action; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
+      return @{ action=$action; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission

@@ -166,10 +166,10 @@ async function readCommandScreenshot(env, device, commandId, captureOutput) {
  * Companion command queue. It returns UI Automation metadata and an optional PNG.
  * It refuses Session 0, a headless process, a stale heartbeat or a zero-sized screen.
  */
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   const sessionId = crypto.randomUUID();
-  const steps = [{ action: "ui.snapshot" }];
+  const steps = [{ action: "ui.snapshot", ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}) }];
   if (include_screenshot) steps.push({ action: "screen.capture" });
   const command = await runCompanionCommand({
     db: env.DB,
@@ -177,7 +177,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     steps,
     sessionId,
     sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
-    timeoutMs: 45_000
+    timeoutMs
   });
   if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
   const outputs = Array.isArray(command.outputs) ? command.outputs : [];
@@ -191,7 +191,8 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     windows_user: device.user,
     command_id: command.id,
     observed_at: new Date().toISOString(),
-    snapshot: safeSnapshot(outputs[0])
+    snapshot: safeSnapshot(outputs[0]),
+    ...(wait_for_ui_change_ms > 0 ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
   };
   if (!include_screenshot) return observation;
   return { ...observation,
@@ -291,12 +292,13 @@ export async function awaitCompanionProposalForMcp(env, {
     if (Number(row.expires_at || 0) <= Math.floor(Date.now() / 1000)) {
       return {
         request_id: requestId, computer_id: computerId, status: "EXPIRED",
-        device_reported: null, visually_verified: false
+        pending: false, device_reported: null, visually_verified: false
       };
     }
-    if (Date.now() >= deadline) break;
-    await new Promise((resolve) => setTimeout(resolve, 400));
-  } while (Date.now() <= deadline);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(400, remaining)));
+  } while (true);
   const status = String(row.status || "UNKNOWN");
   const terminal = status.startsWith("REPORTED_") || status === "REVOKED";
   return {

@@ -268,6 +268,10 @@ export function normalizeComputerUseRequest(input = {}) {
       y: numeric(step?.y),
       delta_x: numeric(step?.delta_x),
       delta_y: numeric(step?.delta_y),
+      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT &&
+          Number.isInteger(step.wait_for_ui_change_ms) &&
+          step.wait_for_ui_change_ms > 0 && step.wait_for_ui_change_ms <= 1500
+        ? { wait_for_ui_change_ms: step.wait_for_ui_change_ms } : {}),
       key: boundedText(step?.key, 80),
       // Unmodified inspection HWND: a numeric handle is accepted only when exact in JS.
       tab_index: numeric(step?.tab_index),

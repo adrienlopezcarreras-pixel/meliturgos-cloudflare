@@ -16,12 +16,20 @@ const STATUS_TOOL = {
   description: "Read the authenticated owner's MEL Companion connection status.",
   inputSchema: { type: "object", properties: {}, additionalProperties: false }
 };
+const UI_CHANGE_WAIT = {
+  type: "integer", minimum: 0, maximum: 1500,
+  description: "Wait briefly for a native foreground or focus event before a text-only observation."
+};
 const OBSERVE_TOOL = {
   name: "mel_observe",
   description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and, by default, a screenshot. Set include_screenshot to false for a faster text-only observation. Observation only; does not interact.",
   inputSchema: {
     type: "object",
-    properties: { computer_id: ID, include_screenshot: { type: "boolean" } },
+    properties: {
+      computer_id: ID,
+      include_screenshot: { type: "boolean" },
+      wait_for_ui_change_ms: UI_CHANGE_WAIT
+    },
     additionalProperties: false
   }
 };
@@ -30,7 +38,7 @@ const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","R
 const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one Windows app launch, click, double-click, scroll, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action. Set wait_ms to return a device receipt in this same call when available.",
+  description: "Request one Windows app launch, click, double-click, scroll, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action. Set wait_ms to return a device receipt in this same call when available. Set observe_after to request a text-only observation after a completed action.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -39,6 +47,8 @@ const ACT_TOOL = {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
+      observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
+      wait_for_ui_change_ms: UI_CHANGE_WAIT,
       action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
@@ -58,7 +68,7 @@ const ACT_TOOL = {
 };
 const AWAIT_TOOL = {
   name: "mel_await",
-  description: "Wait for the existing Companion to report the outcome of a signed request. The receipt is a device assertion, not independent visual proof. Call mel_observe to verify the visible effect.",
+  description: "Wait for the existing Companion to report the outcome of a signed request. The receipt is a device assertion, not independent visual proof. Set observe_after to include the on-screen UI state after completion, or call mel_observe separately.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "request_id"],
@@ -66,7 +76,9 @@ const AWAIT_TOOL = {
     properties: {
       computer_id: ID,
       request_id: { type: "string", pattern: "^[0-9a-f]{32}$" },
-      wait_ms: { type: "integer", minimum: 0, maximum: 20000 }
+      wait_ms: { type: "integer", minimum: 0, maximum: 20000 },
+      observe_after: { type: "boolean", description: "Include a text-only observation after completion." },
+      wait_for_ui_change_ms: UI_CHANGE_WAIT
     }
   }
 };
@@ -103,17 +115,27 @@ function exactKeys(value, expected) {
 function validId(value) {
   return typeof value === "string" && /^[!-~]{1,128}$/.test(value);
 }
+function validUiChangeWait(args, canObserve) {
+  if (!Object.hasOwn(args, "wait_for_ui_change_ms")) return true;
+  const wait = args.wait_for_ui_change_ms;
+  return canObserve && Number.isInteger(wait) && wait >= UI_CHANGE_WAIT.minimum && wait <= UI_CHANGE_WAIT.maximum;
+}
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms"].includes(k)) &&
     (args.computer_id === undefined || validId(args.computer_id)) &&
-    (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean");
+    (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean") &&
+    validUiChangeWait(args, args.include_screenshot === false);
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
-  if (args && Object.hasOwn(args, "wait_ms")) keys.push("wait_ms");
+  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms"]) {
+    if (args && Object.hasOwn(args, optional)) keys.push(optional);
+  }
   if (!exactKeys(args, keys) ||
+      !validUiChangeWait(args, args.observe_after === true && args.wait_ms !== 0) ||
+      (Object.hasOwn(args, "observe_after") && typeof args.observe_after !== "boolean") ||
       (Object.hasOwn(args, "wait_ms") && (!Number.isInteger(args.wait_ms) || args.wait_ms < 0 || args.wait_ms > ACTION_RECEIPT_WAIT_MS)) ||
       !validId(args.computer_id) ||
       typeof args.idempotency_key !== "string" ||
@@ -142,11 +164,30 @@ function validAct(args) {
 }
 function validAwait(args) {
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  if (!Object.keys(args).every(k => ["computer_id", "request_id", "wait_ms"].includes(k))) return false;
+  if (!Object.keys(args).every(k => ["computer_id", "request_id", "wait_ms", "observe_after", "wait_for_ui_change_ms"].includes(k))) return false;
   return validId(args.computer_id) &&
+    validUiChangeWait(args, args.observe_after === true) &&
+    (!Object.hasOwn(args, "observe_after") || typeof args.observe_after === "boolean") &&
     typeof args.request_id === "string" && /^[0-9a-f]{32}$/.test(args.request_id) &&
     (args.wait_ms === undefined || (Number.isInteger(args.wait_ms) && args.wait_ms >= 0 && args.wait_ms <= 20000));
 }
+async function observeCompletedAction(deps, computerId, uiChangeWaitMs) {
+  if (typeof deps.observe !== "function") return null;
+  try {
+    const observation = await deps.observe({
+      computer_id: computerId, include_screenshot: false, timeoutMs: ACTION_RECEIPT_WAIT_MS,
+      ...(uiChangeWaitMs > 0 ? { wait_for_ui_change_ms: uiChangeWaitMs } : {})
+    });
+    if (observation?.computer_id !== computerId ||
+        !observation.snapshot || typeof observation.snapshot !== "object") return null;
+    const { image_base64, image_mime_type, ...safeObservation } = observation;
+    return safeObservation;
+  } catch {
+    // A missing observation does not invalidate the action receipt.
+    return null;
+  }
+}
+
 function validHalt(args) {
   return exactKeys(args, ["computer_id"]) && validId(args.computer_id);
 }
@@ -255,8 +296,10 @@ export async function handleCompanionMcp(request, deps) {
         if (!validAct(args) || typeof deps.act !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
-          const { wait_ms: waitMs = 0, ...actionArgs } = args;
+          const { observe_after: observeAfter = false, wait_for_ui_change_ms: uiChangeWaitMs, wait_ms: waitMs = observeAfter ? ACTION_RECEIPT_WAIT_MS : 0, ...actionArgs } = args;
+          const enqueueStarted = performance.now();
           const proposal = await deps.act(actionArgs);
+          const timing = { enqueue_ms: Math.round(performance.now() - enqueueStarted) };
           if (!proposal || !/^[0-9a-f]{32}$/.test(String(proposal.request_id || "")) ||
               proposal.status !== "pending_native_confirmation")
             throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
@@ -266,22 +309,36 @@ export async function handleCompanionMcp(request, deps) {
             idempotent_replay: proposal.idempotent_replay === true,
             executed: false,
             visually_verified: false,
-            instruction: "Attendre la confirmation native Windows puis appeler mel_await."
+            instruction: "Attendre la confirmation native Windows puis appeler mel_await.",
+            timing_ms: timing
           };
           if (waitMs === 0 || typeof deps.awaitProposal !== "function") return textResult(id, queued);
+          const receiptStarted = performance.now();
           try {
             const receipt = await deps.awaitProposal({
               computer_id: actionArgs.computer_id,
               request_id: proposal.request_id,
               wait_ms: waitMs
             });
+            timing.receipt_ms = Math.round(performance.now() - receiptStarted);
             if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false && receipt.pending === false) {
-              return textResult(id, { ...queued, status: receipt.status,
-                device_reported: receipt.device_reported,
-                executed: receipt.device_reported === "completed",
-                instruction: receipt.device_reported === "completed" ? "Appeler mel_observe pour vérifier le résultat visible." : null });
+              const completed = receipt.device_reported === "completed";
+              const outcome = { ...queued, status: receipt.status,
+                device_reported: receipt.device_reported, executed: completed,
+                instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
+              if (completed && observeAfter && !queued.idempotent_replay) {
+                const observationStarted = performance.now();
+                const observation = await observeCompletedAction(deps, actionArgs.computer_id, uiChangeWaitMs);
+                timing.observation_ms = Math.round(performance.now() - observationStarted);
+                if (observation) {
+                  outcome.observation = observation;
+                  outcome.instruction = "Vérifier le résultat attendu dans l’observation.";
+                }
+              }
+              return textResult(id, outcome);
             }
           } catch {
+            timing.receipt_ms = Math.round(performance.now() - receiptStarted);
             // A failed receipt lookup must still return the already queued request ID.
           }
           return textResult(id, queued);
@@ -293,10 +350,21 @@ export async function handleCompanionMcp(request, deps) {
         if (!validAwait(args) || typeof deps.awaitProposal !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
-          const state = await deps.awaitProposal(args);
+          const { observe_after: observeAfter = false, wait_for_ui_change_ms: uiChangeWaitMs, ...receiptArgs } = args;
+          const receiptStarted = performance.now();
+          const state = await deps.awaitProposal(receiptArgs);
+          const timing = { receipt_ms: Math.round(performance.now() - receiptStarted) };
           if (!state || state.visually_verified !== false)
             throw new Error("INVALID_COMPANION_RECEIPT_STATE");
-          return textResult(id, state);
+          if (observeAfter && state.status === "REPORTED_COMPLETED" &&
+              state.request_id === receiptArgs.request_id && state.computer_id === receiptArgs.computer_id) {
+            const observationStarted = performance.now();
+            const observation = await observeCompletedAction(deps, receiptArgs.computer_id, uiChangeWaitMs);
+            timing.observation_ms = Math.round(performance.now() - observationStarted);
+            if (observation) return textResult(id, { ...state, observation, timing_ms: timing,
+              next_step: "Vérifier le résultat attendu dans l’observation." });
+          }
+          return textResult(id, { ...state, timing_ms: timing });
         } catch (error) {
           return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_AWAIT_FAILED");
         }
