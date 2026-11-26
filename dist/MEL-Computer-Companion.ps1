@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.16"
+$Version = "1.5.17"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1252,6 +1252,7 @@ function Resolve-SignedApp([string]$name) {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
   }
   $name=$name.Trim()
+  if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
   if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
     return @{ name=$name; id=(Resolve-App $name) }
   }

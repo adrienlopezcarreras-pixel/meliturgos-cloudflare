@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.16"/);
+  assert.match(asset, /\$Version = "1\.5\.17"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -157,4 +157,14 @@ test('signed proposal diagnostics retain request identity and stage even on fail
   assert.match(body, /finally\{\s+try \{ Write-SignedProposalDiagnostic/);
   assert.match(asset, /issued_at -gt \(\$now \+ 5\)/);
   assert.match(asset, /\(\$now - \[long\]\$Proposal\.issued_at\) -ge 45/);
+});
+
+test('localized File Explorer names use the existing local Explorer grant', () => {
+  const resolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
+  const normalizeExplorer = 'if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }';
+  const normalizationIndex = resolver.indexOf(normalizeExplorer);
+  const aliasLookupIndex = resolver.indexOf('id=(Resolve-App $name)');
+  assert.ok(normalizationIndex >= 0 && normalizationIndex < aliasLookupIndex);
+  assert.ok(aliasLookupIndex < resolver.indexOf('Get-StartApps'));
+  assert.match(asset, /return -not \$launch\['item'\] -and \$current\.allowed_apps -contains \$launch\.name/);
 });
