@@ -172,6 +172,28 @@ test('mel_act accepts nonzero bounded wheel steps at an explicit target', async 
   }
 });
 
+test('mel_act can return a receipt in one call and preserves the queued ID on lookup failure', async () => {
+  const input = { computer_id: 'pc-1', idempotency_key: 'wait-act-001',
+    action: 'windows.input.key', payload: { key: 'ENTER' }, wait_ms: 6000 };
+  const invoke = dependencies => handleCompanionMcp(call('tools/call', 4, {
+    name: 'mel_act', arguments: input
+  }), dependencies);
+  const response = await invoke({ ...args, awaitProposal: async ({ computer_id, request_id, wait_ms }) => {
+    assert.equal(computer_id, input.computer_id);
+    assert.equal(wait_ms, input.wait_ms);
+    return { request_id, pending: false, status: 'REPORTED_COMPLETED',
+      device_reported: 'completed', visually_verified: false };
+  } });
+  const completed = JSON.parse((await response.json()).result.content[0].text);
+  assert.equal(completed.status, 'REPORTED_COMPLETED');
+  assert.equal(completed.visually_verified, false);
+  const fallback = await invoke({ ...args, awaitProposal: async () => { throw new Error('unavailable'); } });
+  const queued = JSON.parse((await fallback.json()).result.content[0].text);
+  assert.equal(queued.request_id, completed.request_id);
+  assert.equal(queued.status, 'pending_native_confirmation');
+  assert.equal(queued.executed, false);
+});
+
 test('mel_await explicitly distinguishes device receipt from visual verification', async () => {
   const res = await handleCompanionMcp(call('tools/call', 5, {
     name: 'mel_await', arguments: { computer_id: 'pc-1', request_id: 'a'.repeat(32), wait_ms: 1000 }
