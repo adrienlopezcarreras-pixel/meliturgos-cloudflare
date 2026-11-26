@@ -236,6 +236,9 @@ test('mel_act observes the same device only after a completed action', async () 
     const outcome = JSON.parse((await response.json()).result.content[0].text);
     assert.equal(outcome.observation?.snapshot.window_title, status === 'completed' ? 'Downloads' : undefined);
     assert.equal(outcome.visually_verified, false);
+    assert.ok(outcome.timing_ms.enqueue_ms >= 0);
+    assert.ok(outcome.timing_ms.receipt_ms >= 0);
+    assert.equal(Object.hasOwn(outcome.timing_ms, 'observation_ms'), status === 'completed');
   }
   assert.equal(observed, 1);
 });

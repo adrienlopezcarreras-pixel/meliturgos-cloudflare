@@ -297,7 +297,9 @@ export async function handleCompanionMcp(request, deps) {
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
           const { observe_after: observeAfter = false, wait_for_ui_change_ms: uiChangeWaitMs, wait_ms: waitMs = observeAfter ? ACTION_RECEIPT_WAIT_MS : 0, ...actionArgs } = args;
+          const enqueueStarted = performance.now();
           const proposal = await deps.act(actionArgs);
+          const timing = { enqueue_ms: Math.round(performance.now() - enqueueStarted) };
           if (!proposal || !/^[0-9a-f]{32}$/.test(String(proposal.request_id || "")) ||
               proposal.status !== "pending_native_confirmation")
             throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
@@ -307,22 +309,27 @@ export async function handleCompanionMcp(request, deps) {
             idempotent_replay: proposal.idempotent_replay === true,
             executed: false,
             visually_verified: false,
-            instruction: "Attendre la confirmation native Windows puis appeler mel_await."
+            instruction: "Attendre la confirmation native Windows puis appeler mel_await.",
+            timing_ms: timing
           };
           if (waitMs === 0 || typeof deps.awaitProposal !== "function") return textResult(id, queued);
+          const receiptStarted = performance.now();
           try {
             const receipt = await deps.awaitProposal({
               computer_id: actionArgs.computer_id,
               request_id: proposal.request_id,
               wait_ms: waitMs
             });
+            timing.receipt_ms = Math.round(performance.now() - receiptStarted);
             if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false && receipt.pending === false) {
               const completed = receipt.device_reported === "completed";
               const outcome = { ...queued, status: receipt.status,
                 device_reported: receipt.device_reported, executed: completed,
                 instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
               if (completed && observeAfter && !queued.idempotent_replay) {
+                const observationStarted = performance.now();
                 const observation = await observeCompletedAction(deps, actionArgs.computer_id, uiChangeWaitMs);
+                timing.observation_ms = Math.round(performance.now() - observationStarted);
                 if (observation) {
                   outcome.observation = observation;
                   outcome.instruction = "Vérifier le résultat attendu dans l’observation.";
@@ -331,6 +338,7 @@ export async function handleCompanionMcp(request, deps) {
               return textResult(id, outcome);
             }
           } catch {
+            timing.receipt_ms = Math.round(performance.now() - receiptStarted);
             // A failed receipt lookup must still return the already queued request ID.
           }
           return textResult(id, queued);
@@ -343,16 +351,20 @@ export async function handleCompanionMcp(request, deps) {
           return response(error(id, -32602, "Invalid arguments"), 400);
         try {
           const { observe_after: observeAfter = false, wait_for_ui_change_ms: uiChangeWaitMs, ...receiptArgs } = args;
+          const receiptStarted = performance.now();
           const state = await deps.awaitProposal(receiptArgs);
+          const timing = { receipt_ms: Math.round(performance.now() - receiptStarted) };
           if (!state || state.visually_verified !== false)
             throw new Error("INVALID_COMPANION_RECEIPT_STATE");
           if (observeAfter && state.status === "REPORTED_COMPLETED" &&
               state.request_id === receiptArgs.request_id && state.computer_id === receiptArgs.computer_id) {
+            const observationStarted = performance.now();
             const observation = await observeCompletedAction(deps, receiptArgs.computer_id, uiChangeWaitMs);
-            if (observation) return textResult(id, { ...state, observation,
+            timing.observation_ms = Math.round(performance.now() - observationStarted);
+            if (observation) return textResult(id, { ...state, observation, timing_ms: timing,
               next_step: "Vérifier le résultat attendu dans l’observation." });
           }
-          return textResult(id, state);
+          return textResult(id, { ...state, timing_ms: timing });
         } catch (error) {
           return toolError(id, /^[A-Z0-9_]{1,100}$/.test(String(error?.code || "")) ? error.code : "COMPANION_AWAIT_FAILED");
         }
