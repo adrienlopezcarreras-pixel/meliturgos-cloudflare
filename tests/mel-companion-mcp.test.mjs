@@ -266,8 +266,10 @@ test('proposal tool publishes distinct click, navigation-key and text-entry sche
  assert.deepEqual(proposal.inputSchema.required,['computer_id','action','payload']);
  assert.equal(proposal.inputSchema.properties.computer_id.pattern,'^[!-~]+$');
  assert.equal(proposal.inputSchema.additionalProperties,false);
- assert.equal(proposal.inputSchema.oneOf.length,3);
- const [click,key,typed]=proposal.inputSchema.oneOf;
+ assert.equal(proposal.inputSchema.oneOf.length,4);
+ const [click,scroll,key,typed]=proposal.inputSchema.oneOf;
+ assert.equal(scroll.properties.action.const,'windows.input.scroll');
+ assert.deepEqual(scroll.properties.payload.required,['x','y','notches']);
  assert.deepEqual(click.properties.action.enum,['windows.input.click','windows.input.double_click']);
  assert.deepEqual(click.properties.payload.required,['x','y']);
  assert.equal(click.properties.payload.properties.x.maximum,16384);

@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.10"
+$Version = "1.5.11"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -493,11 +493,17 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $app=[string]$payload.app
       $launch=Resolve-SignedApp $app
       $description="Ouvrir l’application $($launch.name)"
-    }elseif($action -in @("windows.input.click","windows.input.double_click")){
+    }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.scroll")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
       $clickLabel=if($action -eq "windows.input.double_click"){"Double-clic"}else{"Clic"}
       $description="$clickLabel à la position écran X=$($payload.x), Y=$($payload.y)"
+      if($action -eq "windows.input.scroll"){
+        if($payload.notches -isnot [int] -and $payload.notches -isnot [long]){throw "SIGNED_PROPOSAL_SCROLL_INVALID"}
+        if($payload.notches -eq 0 -or [Math]::Abs([double]$payload.notches) -gt 12){throw "SIGNED_PROPOSAL_SCROLL_INVALID"}
+        $wheelDelta=120 * [int]$payload.notches
+        $description="Molette ($($payload.notches) crans) à la position écran X=$($payload.x), Y=$($payload.y)"
+      }
     }elseif($action -eq "windows.input.key"){
       $keyName=([string]$payload.key).ToUpperInvariant()
       $send=switch($keyName){
@@ -523,6 +529,16 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         "CTRL+F" { "^f" }
         "CTRL+E" { "^e" }
         "CTRL+S" { "^s" }
+        "CTRL+L" { "^l" }
+        "CTRL+T" { "^t" }
+        "CTRL+W" { "^w" }
+        "CTRL+TAB" { "^{TAB}" }
+        "CTRL+SHIFT+TAB" { "^+{TAB}" }
+        "ALT+LEFT" { "%{LEFT}" }
+        "ALT+RIGHT" { "%{RIGHT}" }
+        "ALT+UP" { "%{UP}" }
+        "F5" { "{F5}" }
+        "SHIFT+F10" { "+{F10}" }
       }
       if($null -eq $send){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
       $description="Touche clavier : $($keyName.ToUpperInvariant())"
@@ -572,21 +588,25 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
       }
-    }elseif($action -in @("windows.input.click","windows.input.double_click")){
+    }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.scroll")){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
       $hitPoint=New-Object MelNative+POINT
       $hitPoint.X=[int]$payload.x; $hitPoint.Y=[int]$payload.y
       $hit=[MelNative]::WindowFromPoint($hitPoint)
       if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
-      [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 35;[MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
-      if($action -eq "windows.input.double_click"){
-        if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
-        $secondHit=[MelNative]::WindowFromPoint($hitPoint)
-        if($secondHit -ne $hit){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
-        if(-not [MelNative]::SetCursorPos($hitPoint.X,$hitPoint.Y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
-        [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
-        [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+      if($action -eq "windows.input.scroll"){
+        [MelNative]::mouse_event($MOUSE_WHEEL,0,0,$wheelDelta,[UIntPtr]::Zero)
+      }else{
+        [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero);Start-Sleep -Milliseconds 35;[MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+        if($action -eq "windows.input.double_click"){
+          if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+          $secondHit=[MelNative]::WindowFromPoint($hitPoint)
+          if($secondHit -ne $hit){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
+          if(-not [MelNative]::SetCursorPos($hitPoint.X,$hitPoint.Y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
+          [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
+          [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+        }
       }
     }elseif($action -eq "windows.input.key"){
       [System.Windows.Forms.SendKeys]::SendWait($send)
