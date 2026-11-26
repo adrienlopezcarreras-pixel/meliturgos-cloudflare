@@ -1097,12 +1097,12 @@ async function submitSignedProposalBody(env,b){
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
  if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
-    ||typeof action!=="string"||!["windows.app.open","windows.input.click","windows.input.double_click","windows.input.scroll","windows.input.key","windows.input.type"].includes(action)
+    ||typeof action!=="string"||!["windows.app.open","windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.key","windows.input.type"].includes(action)
     ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  if(action==="windows.app.open"&&(Object.keys(payload).some(k=>k!=="app")||!validCompanionAppName(payload.app)))
   return json({ok:false,code:"INVALID_APP"},400);
- if(["windows.input.click","windows.input.double_click","windows.input.scroll"].includes(action)){
-  const isScroll=action==="windows.input.scroll";
+ if(["windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll"].includes(action)){
+  const isScroll=["windows.input.scroll","windows.input.horizontal_scroll"].includes(action);
   const fields=isScroll?["x","y","notches"]:["x","y"];
   if(Object.keys(payload).some(k=>!fields.includes(k))||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||payload.x<0||payload.y<0||payload.x>16384||payload.y>16384)
    return json({ok:false,code:"INVALID_CLICK_COORDINATES"},400);
