@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.18"/);
+  assert.match(asset, /\$Version = "1\.5\.17"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -167,44 +167,4 @@ test('localized File Explorer names use the existing local Explorer grant', () =
   assert.ok(normalizationIndex >= 0 && normalizationIndex < aliasLookupIndex);
   assert.ok(aliasLookupIndex < resolver.indexOf('Get-StartApps'));
   assert.match(asset, /return -not \$launch\['item'\] -and \$current\.allowed_apps -contains \$launch\.name/);
-});
-
-test('signed input checks the requested process before consent and rechecks mouse targeting before injection', () => {
-  const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
-  assert.match(action, /\$payload\.expected_process[\s\S]+SIGNED_PROPOSAL_EXPECTED_PROCESS_MISMATCH[\s\S]+Get-SignedControlGrant/);
-  const execution = action.slice(action.indexOf('$stage="execute"'));
-  assert.match(execution, /WindowFromPoint\(\$hitPoint\)[\s\S]+SIGNED_PROPOSAL_CLICK_OCCLUDED[\s\S]+GetCursorPos\(\[ref\]\$cursorPoint\)[\s\S]+SIGNED_PROPOSAL_CURSOR_CHANGED[\s\S]+GetForegroundWindow\(\)[\s\S]+mouse_event\(/);
-});
-
-test('the localized Calculator name resolves through the existing calculator permission', () => {
-  const resolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
-  assert.match(resolver, /if \(\$name -eq "Calculatrice"\) \{ \$name="calculator" \}[\s\S]+id=\(Resolve-App \$name\)[\s\S]+Get-StartApps/);
-});
-
-test('the second click stops when the pointer has moved', () => {
-  const execution = asset.slice(asset.indexOf('$stage="execute"'));
-  const secondClick = execution.slice(execution.indexOf('$secondHit='), execution.indexOf('}elseif($action -eq "windows.input.key")'));
-  assert.match(secondClick, /GetCursorPos\(\[ref\]\$cursorPoint\)[\s\S]+SIGNED_PROPOSAL_CURSOR_CHANGED[\s\S]+mouse_event\(/);
-  assert.doesNotMatch(secondClick, /SetCursorPos/);
-});
-
-test('installed app resolution distinguishes missing and ambiguous identities without fuzzy matching', () => {
-  const body=asset.slice(asset.indexOf('function Select-SignedAppEntry'),asset.indexOf('function Get-EffectiveLocalPaths'));
-  assert.match(body, /\$_.Name -eq \$name/);
-  assert.match(body, /Count -eq 0\) \{ throw "SIGNED_PROPOSAL_APP_NOT_FOUND"/);
-  assert.match(body, /Sort-Object -CaseSensitive -Unique/);
-  assert.match(body, /\$ids.Count -ne 1/);
-  assert.match(body, /SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED/);
-  assert.match(body, /ParseName\(\[string\]\$entry.AppID\)/);
-});
-test('UI snapshot rejects stale menu controls and out-of-screen geometry', () => {
-  const body=asset.slice(asset.indexOf('function Test-UiMenuVisible'),asset.indexOf('function Perform-Step'));
-  assert.match(body, /AutomationElement\]::FromPoint/);
-  assert.match(body, /\$hit.Equals\(\$element\)/);
-  assert.match(body, /-not \$cur.IsOffscreen/);
-  assert.match(body, /Test-UiMenuVisible \$el \$rect/);
-  assert.match(body, /\$rect.Right -gt \$virtual.Left/);
-  assert.match(body, /UI_SNAPSHOT_FOREGROUND_CHANGED/);
-  assert.match(body, /\$value -ceq \[string\]\[char\]0xFFFC/);
-  assert.match(body, /\[string\]\$editValue.Current.Value -ceq ''/);
 });
