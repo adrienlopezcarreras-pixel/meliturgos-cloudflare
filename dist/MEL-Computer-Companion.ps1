@@ -714,7 +714,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     [void](Send-SignedProposalReceipt $requestId $status $Key $localVerification)
   }
 }
-function Poll-SignedProposalOnce {
+$script:SignedProposalActiveUntil = [DateTime]::MinValue
+function Poll-SignedProposalOnce([int]$WaitMs = 0) {
   try {
     if(((Get-Date)-$script:SignedProposalCapabilitiesAt).TotalSeconds -ge 30){
       $caps=Invoke-MelJson -Path "/api/computer/v1/proposals/capabilities" -Method "GET" -TimeoutSec 8
@@ -723,7 +724,7 @@ function Poll-SignedProposalOnce {
       if($caps.proposals_enabled -ne $true){$script:SignedProposalKey=$null;return}
     }
     if(-not $script:SignedProposalKey){$null=Get-SignedProposalKey}
-    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
+    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next?wait_ms=$WaitMs" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
     if([int]$response.StatusCode -eq 204){return}
     if([int]$response.StatusCode -ne 200){return}
     # The server signs UTF-8 JSON. Decode the raw bytes independently of the
@@ -731,7 +732,10 @@ function Poll-SignedProposalOnce {
     $json=[Text.UTF8Encoding]::new($false,$true).GetString($response.RawContentStream.ToArray())
     if([string]::IsNullOrWhiteSpace($json)){return}
     $proposal=ConvertFrom-Json -InputObject $json -ErrorAction Stop
-    if($null -ne $proposal -and [string]$proposal.nonce -cmatch '^[0-9a-f]{32}$'){Invoke-SignedProposal $proposal $script:SignedProposalKey}
+    if($null -ne $proposal -and [string]$proposal.nonce -cmatch '^[0-9a-f]{32}$'){
+      Invoke-SignedProposal $proposal $script:SignedProposalKey
+      $script:SignedProposalActiveUntil = [DateTime]::UtcNow.AddSeconds(10)
+    }
   }catch{return}
 }
 
@@ -4074,7 +4078,9 @@ while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   try {
     Update-CompanionSupervision
-    Poll-SignedProposalOnce
+    $proposalWait = if ([DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
+    $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
+    Poll-SignedProposalOnce $proposalWait
     # Do not claim another action while a completed action has no receipt.
     if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
@@ -4089,7 +4095,8 @@ while (-not $script:MelExitRequested) {
   } catch {
     Start-Sleep -Seconds 3
   }
-  Start-Sleep -Milliseconds 1200
+  $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
+  Start-Sleep -Milliseconds $idleDelay
 }
 } finally {
 Stop-DevExecutor

@@ -470,7 +470,10 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     assert.equal(submitted.status,'pending_native_confirmation');
     assert.match(submitted.request_id,/^[0-9a-f]{32}$/);
 
-    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next',{headers:deviceHeaders}),env);
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next?wait_ms=1201',{headers:deviceHeaders}),env);
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).code,'INVALID_PROPOSAL_WAIT');
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/next?wait_ms=900',{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
     const proposal=await response.json();
     assert.equal(proposal.nonce,submitted.request_id);

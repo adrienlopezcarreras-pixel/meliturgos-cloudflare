@@ -1139,13 +1139,22 @@ export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal)
  if(body?.ok!==true||body.status!=="pending_native_confirmation")throw new Error("SIGNED_PROPOSAL_REJECTED");
  return {request_id:body.request_id,status:body.status};
 }
-async function deviceNextProposal(env,a){
+async function deviceNextProposal(env,a,waitMs=0,signal){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  await proposalTables(env);
- const nowMs=Date.now(),now=Math.floor(nowMs/1000);
- const row=await env.DB.prepare("SELECT * FROM computer_signed_proposals WHERE device_id=? AND status='PENDING' AND expires_at>? ORDER BY issued_at ASC LIMIT 1").bind(a.device.id,now).first();
- if(!row)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ const deadline=Date.now()+waitMs;
+ let row,nowMs,now;
+ do {
+  if(signal?.aborted)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+  nowMs=Date.now();now=Math.floor(nowMs/1000);
+  row=await env.DB.prepare("SELECT * FROM computer_signed_proposals WHERE device_id=? AND status='PENDING' AND expires_at>? ORDER BY issued_at ASC LIMIT 1").bind(a.device.id,now).first();
+  if(row)break;
+  const remaining=deadline-Date.now();
+  if(remaining<=0)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+  await new Promise(resolve=>setTimeout(resolve,Math.min(300,remaining)));
+ }while(true);
+ if(signal?.aborted)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  // Verify signing is available before consuming the one-shot proposal.
  if(!await proposalDeviceKey(env,a.device.id))return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
  const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?) AND NOT EXISTS (SELECT 1 FROM computer_signed_proposals AS active WHERE active.device_id=? AND active.status IN ('CLAIMED','AUTHORIZED_ONCE') AND active.expires_at>?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs,a.device.id,now).run();
@@ -1237,7 +1246,10 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.companions&&request.method==="GET")return computerCompanions(env);
  if(url.pathname===COMPUTER_ROUTES.proposalKey&&request.method==="GET")return signedProposalDeviceKey(request,env,a);
  if(url.pathname===COMPUTER_ROUTES.proposalNext&&request.method==="GET"){
-  return deviceNextProposal(env,a);
+  const rawWait=url.searchParams.get("wait_ms");
+  if(rawWait!==null&&(!/^\d{1,4}$/.test(rawWait)||Number(rawWait)>1200))
+   return json({ok:false,code:"INVALID_PROPOSAL_WAIT"},400);
+  return deviceNextProposal(env,a,Number(rawWait||0),request.signal);
  }
  if(url.pathname===COMPUTER_ROUTES.proposalControlState&&request.method==="GET"){
   return deviceProposalState(env,a,url);
