@@ -160,6 +160,18 @@ test('mel_act accepts a signed double-click at one bounded screen position', asy
   }), args)).status, 400);
 });
 
+test('mel_act accepts nonzero bounded wheel steps at an explicit target', async () => {
+  const input = { computer_id: 'pc-1', idempotency_key: 'scroll-001',
+    action: 'windows.input.scroll', payload: { x: 320, y: 240, notches: -4 } };
+  const invoke = arguments_ => handleCompanionMcp(call('tools/call', 4, {
+    name: 'mel_act', arguments: arguments_
+  }), args);
+  assert.equal((await invoke(input)).status, 200);
+  for (const notches of [0, 13, -13, 1.5, '2', undefined]) {
+    assert.equal((await invoke({ ...input, payload: { ...input.payload, notches } })).status, 400);
+  }
+});
+
 test('mel_await explicitly distinguishes device receipt from visual verification', async () => {
   const res = await handleCompanionMcp(call('tools/call', 5, {
     name: 'mel_await', arguments: { computer_id: 'pc-1', request_id: 'a'.repeat(32), wait_ms: 1000 }
