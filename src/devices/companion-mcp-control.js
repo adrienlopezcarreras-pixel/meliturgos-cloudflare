@@ -167,11 +167,10 @@ async function readCommandScreenshot(env, device, commandId, captureOutput) {
  * Companion command queue. It returns UI Automation metadata and an optional PNG.
  * It refuses Session 0, a headless process, a stale heartbeat or a zero-sized screen.
  */
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, timeoutMs = 45_000 } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   const sessionId = crypto.randomUUID();
-  const steps = [{ action: "ui.snapshot", ...(element_name !== undefined ? { element_name } : {}),
-    ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}) }];
+  const steps = [{ action: "ui.snapshot", ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}) }];
   if (include_screenshot) steps.push({ action: "screen.capture" });
   const command = await runCompanionCommand({
     db: env.DB,
@@ -183,8 +182,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
   });
   if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
   const outputs = Array.isArray(command.outputs) ? command.outputs : [];
-  if (outputs.length !== steps.length || outputs[0]?.action !== "ui.snapshot" ||
-      (element_name !== undefined && outputs[0].element_name !== element_name)) {
+  if (outputs.length !== steps.length || outputs[0]?.action !== "ui.snapshot") {
     throw fail("COMPANION_OBSERVE_OUTPUT_INVALID");
   }
   const observation = {
@@ -195,7 +193,6 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     command_id: command.id,
     observed_at: new Date().toISOString(),
     snapshot: safeSnapshot(outputs[0]),
-    ...(command.timing_ms ? { command_timing_ms: command.timing_ms } : {}),
     ...(wait_for_ui_change_ms > 0 ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
   };
   if (!include_screenshot) return observation;

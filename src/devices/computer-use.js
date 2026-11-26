@@ -272,8 +272,6 @@ export function normalizeComputerUseRequest(input = {}) {
           Number.isInteger(step.wait_for_ui_change_ms) &&
           step.wait_for_ui_change_ms > 0 && step.wait_for_ui_change_ms <= 1500
         ? { wait_for_ui_change_ms: step.wait_for_ui_change_ms } : {}),
-      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && typeof step.element_name === "string" &&
-          step.element_name.trim() && step.element_name.length <= 120 ? { element_name: step.element_name } : {}),
       key: boundedText(step?.key, 80),
       // Unmodified inspection HWND: a numeric handle is accepted only when exact in JS.
       tab_index: numeric(step?.tab_index),
