@@ -1012,7 +1012,7 @@ jobs:
           from pathlib import Path
           try:
               d=json.loads(Path('shardvault-live-probe.json').read_text(encoding='utf-8'))
-              keys=('ok','required_bytes','discovered','probed','representative_probed',
+              keys=('ok','required_bytes','discovered','probe_attempted','probe_failed','probed','representative_probed',
                     'representative_qualified','representative_validated_count','active_external_count','cached_validated_staged','target_count','target_reached')
               print('SHARDVAULT_SAFE_COUNTS:', json.dumps({k:d.get(k) for k in keys}))
               activation=d.get('activation_cycle') or {}
