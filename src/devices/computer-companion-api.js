@@ -1,3 +1,4 @@
+import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
 import { requireAuth } from "../core/security.js";
@@ -90,7 +91,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.15";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.16";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1185,7 +1186,8 @@ async function deviceProposalReceipt(request,env,a){
   return json({ok:false,code:"OWNER_HALT_OR_DISABLED"},409);
  const b=await request.json().catch(()=>null);
  const hasVerification=b&&Object.hasOwn(b,"local_verification");
- const fields=["computer_id","executed","execution_verified","issued_at",...(hasVerification?["local_verification"]:[]),"request_id","schema","signature","status"];
+ const hasReason=b&&Object.hasOwn(b,"reason");
+ const fields=["computer_id","executed","execution_verified","issued_at",...(hasVerification?["local_verification"]:[]),...(hasReason?["reason"]:[]),"request_id","schema","signature","status"];
  if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).sort().join(",")!==fields.join(",")
   ||b.schema!=="vi.companion.receipt.v1"||b.computer_id!==a.device.id
   ||typeof b.request_id!=="string"||!/^[0-9a-f]{32}$/.test(b.request_id)
@@ -1193,6 +1195,7 @@ async function deviceProposalReceipt(request,env,a){
   ||!["queued","owner_declined","blocked","failed","completed","unverified"].includes(b.status)
   ||typeof b.issued_at!=="number"||!Number.isSafeInteger(b.issued_at)
   ||typeof b.executed!=="boolean"||typeof b.execution_verified!=="boolean"
+  ||(hasReason&&(!["blocked","failed"].includes(b.status)||typeof b.reason!=="string"||!isCompanionReceiptReason(b.reason)))
   ||(hasVerification&&(b.status!=="completed"||!["matched","unconfirmed"].includes(b.local_verification)))
   ||b.executed!==(b.status==="completed")||b.execution_verified!==(b.status==="completed"))
   return json({ok:false,code:"INVALID_COMPANION_RECEIPT"},400);
@@ -1200,7 +1203,7 @@ async function deviceProposalReceipt(request,env,a){
  if(b.issued_at>now||now-b.issued_at>=300)return json({ok:false,code:"COMPANION_RECEIPT_EXPIRED"},409);
  const key=await proposalDeviceKey(env,a.device.id);
  if(!key)return json({ok:false,code:"COMPANION_RECEIPT_KEY_UNAVAILABLE"},503);
- const canonical={computer_id:b.computer_id,executed:b.executed,execution_verified:b.execution_verified,issued_at:b.issued_at,...(hasVerification?{local_verification:b.local_verification}:{}),request_id:b.request_id,schema:b.schema,status:b.status};
+ const canonical={computer_id:b.computer_id,executed:b.executed,execution_verified:b.execution_verified,issued_at:b.issued_at,...(hasVerification?{local_verification:b.local_verification}:{}),...(hasReason?{reason:b.reason}:{}),request_id:b.request_id,schema:b.schema,status:b.status};
  const cryptoKey=await crypto.subtle.importKey("raw",key,{name:"HMAC",hash:"SHA-256"},false,["verify"]);
  const signature=new Uint8Array(b.signature.match(/../g).map(h=>parseInt(h,16)));
  const valid=await crypto.subtle.verify("HMAC",cryptoKey,signature,new TextEncoder().encode(JSON.stringify(canonical)));
@@ -1213,7 +1216,7 @@ async function deviceProposalReceipt(request,env,a){
   ?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"];
  const placeholders=prior.map(()=>"?").join(",");
  const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
-  .bind("REPORTED_"+b.status.toUpperCase()+(hasVerification?(b.local_verification==="matched"?"_WINDOW_MATCHED":"_WINDOW_UNCONFIRMED"):""),b.request_id,a.device.id,...prior,a.device.id,nowMs-35_000,nowMs).run();
+  .bind("REPORTED_"+b.status.toUpperCase()+(hasVerification?(b.local_verification==="matched"?"_WINDOW_MATCHED":"_WINDOW_UNCONFIRMED"):"")+(hasReason?":"+b.reason:""),b.request_id,a.device.id,...prior,a.device.id,nowMs-35_000,nowMs).run();
  if(Number(changed?.meta?.changes)!==1)return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
  return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
 }
@@ -1293,7 +1296,7 @@ export async function maybeHandleComputerApi(request,env){
    hasInteractiveWindowsSession(a.device)&&
    hasFreshComputerDeviceHeartbeat(a.device);
   return json({ok:true,schema:"vi.companion.proposal-capabilities.v1",
-   computer_id:a.device.id,proposals_enabled:enabled,
+   computer_id:a.device.id,proposals_enabled:enabled,receipt_diagnostics:true,
    required_routes:["/api/computer/v1/proposals/key",
     "/api/computer/v1/proposals/next",
     "/api/computer/v1/proposals/control-state",

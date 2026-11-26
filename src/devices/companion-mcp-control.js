@@ -1,3 +1,4 @@
+import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { runCompanionCommand } from "./computer-agent.js";
 import { proposeSignedCompanionActionForVerifiedOwner } from "./computer-companion-api.js";
 
@@ -300,7 +301,7 @@ export async function awaitCompanionProposalForMcp(env, {
     if (remaining <= 0) break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(400, remaining)));
   } while (true);
-  const reportedStatus = String(row.status || "UNKNOWN");
+  const [reportedStatus, reason] = String(row.status || "UNKNOWN").split(":");
   const localVerification = reportedStatus === "REPORTED_COMPLETED_WINDOW_MATCHED" ? "matched" :
     reportedStatus === "REPORTED_COMPLETED_WINDOW_UNCONFIRMED" ? "unconfirmed" : null;
   const status = localVerification ? "REPORTED_COMPLETED" : reportedStatus;
@@ -313,6 +314,7 @@ export async function awaitCompanionProposalForMcp(env, {
     device_reported: status.startsWith("REPORTED_") ? status.slice("REPORTED_".length).toLowerCase() : null,
     visually_verified: false,
     ...(localVerification ? { local_verification: localVerification } : {}),
+    ...(["REPORTED_BLOCKED", "REPORTED_FAILED"].includes(status) && isCompanionReceiptReason(reason) ? { reason } : {}),
     next_step: status === "REPORTED_COMPLETED" ? "Call mel_observe to verify the visible result." : null
   };
 }

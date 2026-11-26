@@ -327,6 +327,7 @@ export async function handleCompanionMcp(request, deps) {
               const completed = receipt.device_reported === "completed";
               const outcome = { ...queued, status: receipt.status,
                 device_reported: receipt.device_reported, executed: completed,
+                ...(receipt.reason ? { reason: receipt.reason } : {}),
                 ...(receipt.local_verification ? { local_verification: receipt.local_verification } : {}),
                 instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
               if (completed && observeAfter && !queued.idempotent_replay) {
