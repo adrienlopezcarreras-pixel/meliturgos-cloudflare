@@ -254,7 +254,8 @@ export async function proposeCompanionActionForMcp(env, args) {
     const proposal = await proposeSignedCompanionActionForVerifiedOwner(env, {
       computer_id: computerId,
       action: args.action,
-      payload: args.payload
+      payload: args.payload,
+      expected_process: args.expected_process
     });
     if (!proposal?.request_id || proposal.status !== "pending_native_confirmation") {
       throw fail("COMPANION_PROPOSAL_NOT_CREATED");
@@ -299,7 +300,10 @@ export async function awaitCompanionProposalForMcp(env, {
     if (remaining <= 0) break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(400, remaining)));
   } while (true);
-  const status = String(row.status || "UNKNOWN");
+  const reportedStatus = String(row.status || "UNKNOWN");
+  const localVerification = reportedStatus === "REPORTED_COMPLETED_WINDOW_MATCHED" ? "matched" :
+    reportedStatus === "REPORTED_COMPLETED_WINDOW_UNCONFIRMED" ? "unconfirmed" : null;
+  const status = localVerification ? "REPORTED_COMPLETED" : reportedStatus;
   const terminal = status.startsWith("REPORTED_") || status === "REVOKED";
   return {
     request_id: requestId,
@@ -308,6 +312,7 @@ export async function awaitCompanionProposalForMcp(env, {
     pending: !terminal,
     device_reported: status.startsWith("REPORTED_") ? status.slice("REPORTED_".length).toLowerCase() : null,
     visually_verified: false,
+    ...(localVerification ? { local_verification: localVerification } : {}),
     next_step: status === "REPORTED_COMPLETED" ? "Call mel_observe to verify the visible result." : null
   };
 }

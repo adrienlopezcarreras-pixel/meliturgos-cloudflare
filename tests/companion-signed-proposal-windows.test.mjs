@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.13"/);
+  assert.match(asset, /\$Version = "1\.5\.15"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -86,7 +86,7 @@ test('signed receipt uses the server receipt v1 canonical field order', () => {
 });
 
 test('signed proposal polling runs inside the existing Companion supervision loop', () => {
-  assert.match(asset, /Update-CompanionSupervision\s+Poll-SignedProposalOnce/);
+  assert.match(asset, /Update-CompanionSupervision\s+\$proposalWait[\s\S]*?Poll-SignedProposalOnce \$proposalWait/);
 });
 
 test('signed Windows input requires an STA PowerShell thread and C# launches it with -STA', async () => {

@@ -47,6 +47,7 @@ const ACT_TOOL = {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
+      expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Optional foreground process name to verify on Windows after execution." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
       action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.key", "windows.input.type"] },
@@ -130,10 +131,11 @@ function validObserve(args) {
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
-  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms"]) {
+  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process"]) {
     if (args && Object.hasOwn(args, optional)) keys.push(optional);
   }
   if (!exactKeys(args, keys) ||
+      (Object.hasOwn(args, "expected_process") && (typeof args.expected_process !== "string" || !/^[A-Za-z0-9_.-]{1,64}$/.test(args.expected_process))) ||
       !validUiChangeWait(args, args.observe_after === true && args.wait_ms !== 0) ||
       (Object.hasOwn(args, "observe_after") && typeof args.observe_after !== "boolean") ||
       (Object.hasOwn(args, "wait_ms") && (!Number.isInteger(args.wait_ms) || args.wait_ms < 0 || args.wait_ms > ACTION_RECEIPT_WAIT_MS)) ||
@@ -325,6 +327,7 @@ export async function handleCompanionMcp(request, deps) {
               const completed = receipt.device_reported === "completed";
               const outcome = { ...queued, status: receipt.status,
                 device_reported: receipt.device_reported, executed: completed,
+                ...(receipt.local_verification ? { local_verification: receipt.local_verification } : {}),
                 instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
               if (completed && observeAfter && !queued.idempotent_replay) {
                 const observationStarted = performance.now();

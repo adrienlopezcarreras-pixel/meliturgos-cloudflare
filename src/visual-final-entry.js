@@ -132,3 +132,5 @@ export default {
     return app.scheduled(controller, env, ctx);
   },
 };
+
+export { CompanionProposalWake } from "./devices/companion-proposal-wake.js";
