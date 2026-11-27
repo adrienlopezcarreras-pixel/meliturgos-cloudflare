@@ -715,6 +715,8 @@ function Assert-SignedDragPoint([IntPtr]$Foreground, $Point) {
   if ($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $Foreground) {
     throw "SIGNED_PROPOSAL_DRAG_OCCLUDED"
   }
+}
+
 function Get-SignedActivationTitle([IntPtr]$Window,[string]$ExpectedProcess) {
   if ($Window -eq [IntPtr]::Zero -or -not [MelNative]::IsWindowVisible($Window) -or [MelNative]::GetAncestor($Window,2) -ne $Window) {
     throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"

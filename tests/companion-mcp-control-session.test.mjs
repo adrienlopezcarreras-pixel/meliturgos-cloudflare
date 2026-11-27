@@ -179,3 +179,14 @@ test('Express resumes inside the retained event window and signals a reset or ga
   }
   assert.deepEqual(resumeExpressEvents({}), { status: 'unavailable' });
 });
+
+test('Express refuses to report continuity when a retained event is missing', async () => {
+  const { resumeExpressEvents } = await import('../src/devices/companion-mcp-control.js');
+  const epoch = 'a'.repeat(32);
+  const snapshot = { ui_event_epoch: epoch, ui_events: [
+    { sequence: 3, kind: 'focus' }, { sequence: 5, kind: 'foreground' }
+  ] };
+  assert.deepEqual(resumeExpressEvents(snapshot, { epoch, sequence: 2 }), {
+    status: 'gap', cursor: { epoch, sequence: 5 }, events: []
+  });
+});

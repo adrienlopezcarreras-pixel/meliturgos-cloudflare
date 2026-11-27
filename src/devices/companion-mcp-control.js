@@ -196,7 +196,11 @@ export function resumeExpressEvents(snapshot, previous) {
   if (previous.sequence > sequence || (events.length && previous.sequence < events[0].sequence - 1)) {
     return { status: "gap", cursor, events: [] };
   }
-  return { status: "continuous", cursor, events: events.filter(event => event.sequence > previous.sequence) };
+  const pending = events.filter(event => event.sequence > previous.sequence);
+  if (pending.some((event, index) => event.sequence !== previous.sequence + index + 1)) {
+    return { status: "gap", cursor, events: [] };
+  }
+  return { status: "continuous", cursor, events: pending };
 }
 
 export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, timeoutMs = 45_000 } = {}) {
