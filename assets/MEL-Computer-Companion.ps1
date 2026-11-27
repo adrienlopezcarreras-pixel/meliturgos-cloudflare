@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.19"
+$Version = "1.5.20"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -3375,7 +3375,7 @@ function Test-UiMenuVisible($element,$rect) {
   return $false
 }
 
-function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000) {
+function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "") {
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
   $trackForeground = $hwnd -eq [IntPtr]::Zero
@@ -3390,6 +3390,11 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   $observed = New-Object System.Collections.Generic.List[string]
   $condition = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+  if ($elementName) {
+    $nameCondition = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, $elementName)
+    $condition = [System.Windows.Automation.AndCondition]::new($condition, $nameCondition)
+  }
   $descendants = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
   # The focused editor may be exposed by UIA independently of the window's
   # descendant tree (e.g. modern, cross-process Windows app hosts).
@@ -3408,6 +3413,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   } catch {}
   $truncated = $false
   $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
+  if ($elementName) { $prioritizeFocused = $false }
   $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
   for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
     if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
@@ -3568,14 +3574,16 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
       }
-      try { $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 200 4000 }
+      $elementName = [string]$step.element_name
+      if ($elementName.Length -gt 120) { throw "UI_SNAPSHOT_ELEMENT_NAME_INVALID" }
+      try { $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName }
       catch {
         if ($_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
-        $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 200 4000
+        $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
       }
-      return @{ action=$action; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
+      return @{ action=$action; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission

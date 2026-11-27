@@ -294,3 +294,16 @@ test('MCP action publishes required routing fields in a single object schema', a
   assert.equal(Object.hasOwn(tool.inputSchema, 'oneOf'), false);
   assert.equal(tool.inputSchema.properties.payload.properties.app.type, 'string');
 });
+
+test('mel_observe forwards exact accessible names only on text observations', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.element_name, 'Enregistrer sous');
+    return { snapshot: { elements: [] } };
+  } });
+  assert.equal((await observe({ include_screenshot: false, element_name: 'Enregistrer sous' })).status, 200);
+  assert.equal((await observe({ include_screenshot: true, element_name: 'Enregistrer sous' })).status, 400);
+  assert.equal((await observe({ include_screenshot: false, element_name: '   ' })).status, 400);
+  assert.equal((await observe({ include_screenshot: false, element_name: 'a'.repeat(121) })).status, 400);
+});
