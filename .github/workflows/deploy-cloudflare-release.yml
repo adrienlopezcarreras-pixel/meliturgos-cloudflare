@@ -149,7 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_SHA="$(git rev-parse HEAD)"
-          if [ "$RELEASE_SHA" != "$EXPECTED_SHA" ]; then
+          if ! test "$RELEASE_SHA" = "$EXPECTED_SHA"; then
             echo "::error title=Release branch and expected SHA mismatch::Checked-out SHA: $RELEASE_SHA. Expected SHA: $EXPECTED_SHA. Select the matching release branch and SHA before retrying."
             exit 2
           fi
