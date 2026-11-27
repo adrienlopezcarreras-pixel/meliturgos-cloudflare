@@ -28,7 +28,7 @@ const OBSERVE_TOOL = {
     properties: {
       computer_id: ID,
       include_screenshot: { type: "boolean" },
-      observation_surface: { type: "string", enum: ["taskbar", "express", "monitors", "desktop", "start_menu"], description: "Inspect the taskbar, desktop icons, open Start menu, monitor geometry, or foreground metadata (express). Requires include_screenshot=false." },
+      observation_surface: { type: "string", enum: ["taskbar", "express", "monitors", "desktop", "start_menu", "context_menu"], description: "Inspect the taskbar, desktop icons, open Start or native context menu, monitor geometry, or foreground metadata (express). Requires include_screenshot=false." },
       event_stream_batches: {
         type: "integer", minimum: 1, maximum: 4,
         description: "Stream up to four Express event batches over SSE. Requires computer_id, a progress token and Accept: text/event-stream."
@@ -164,8 +164,8 @@ function validObserve(args) {
     (args.element_name === undefined || (args.include_screenshot === false &&
       typeof args.element_name === "string" && args.element_name.trim() !== "" && args.element_name.length <= 120)) &&
     (args.screenshot_scope === undefined || (args.screenshot_scope === "foreground" && args.include_screenshot !== false)) &&
-    (args.observation_surface === undefined || (["taskbar", "express", "monitors", "desktop", "start_menu"].includes(args.observation_surface) && args.include_screenshot === false &&
-      (!args.wait_for_ui_change_ms || (args.observation_surface === "express" && args.event_cursor)) && (["taskbar", "desktop", "start_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
+    (args.observation_surface === undefined || (["taskbar", "express", "monitors", "desktop", "start_menu", "context_menu"].includes(args.observation_surface) && args.include_screenshot === false &&
+      (!args.wait_for_ui_change_ms || (args.observation_surface === "express" && args.event_cursor)) && (["taskbar", "desktop", "start_menu", "context_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
     validUiChangeWait(args, args.include_screenshot === false);
 }
 function validAct(args) {
@@ -348,7 +348,7 @@ export async function handleCompanionMcp(request, deps) {
       return response(result(id, {
         protocolVersion: VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "mel-companion-control", version: "0.2.0" }
+        serverInfo: { name: "mel-companion-control", version: "0.3.0" }
       }));
     case "ping":
       return response(result(id, {}));

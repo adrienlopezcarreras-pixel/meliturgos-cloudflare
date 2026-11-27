@@ -497,3 +497,15 @@ test('subsequent element pages require a foreground window and text-only observa
   assert.equal((await observe({ ...options, element_page_window: undefined })).status, 400);
   assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
 });
+
+test('native context-menu observation is read-only and allows exact name filtering', async () => {
+  const options = { include_screenshot: false, observation_surface: 'context_menu', element_name: 'Copier' };
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async input => {
+    assert.deepEqual(input, options);
+    return { snapshot: { elements: [] }, observation_surface: 'context_menu' };
+  } });
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+});

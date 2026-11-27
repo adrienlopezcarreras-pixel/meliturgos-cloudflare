@@ -310,6 +310,23 @@ public static class MelNative {
   private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
 
+  public static IntPtr FindForegroundNativeMenu(IntPtr foreground) {
+    uint ownerPid;
+    if (foreground == IntPtr.Zero || GetForegroundWindow() != foreground ||
+        GetWindowThreadProcessId(foreground, out ownerPid) == 0) return IntPtr.Zero;
+    IntPtr menu = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr window, IntPtr ignored) {
+      uint pid;
+      if (!IsWindowVisible(window) || GetWindowThreadProcessId(window, out pid) == 0 ||
+          pid != ownerPid) return true;
+      var name = new StringBuilder(64);
+      if (GetClassName(window, name, name.Capacity) == 0 || name.ToString() != "#32768") return true;
+      menu = window;
+      return false;
+    }, IntPtr.Zero);
+    return GetForegroundWindow() == foreground ? menu : IntPtr.Zero;
+  }
+
   public static IntPtr[] ListTitledWindows() {
     var windows = new System.Collections.Generic.List<IntPtr>();
     EnumWindows(delegate(IntPtr window, IntPtr ignored) {
@@ -392,6 +409,7 @@ function Headers {
 $script:ProposalWakeSocket = $null
 $script:ProposalWakeTask = $null
 $script:ProposalWakeRetryAt = [DateTime]::MinValue
+$script:ProposalWakeLastFailure = $null
 $script:ProposalWakeBuffer = New-Object 'byte[]' 64
 
 function Close-ProposalWake {
@@ -422,20 +440,23 @@ function Wait-ProposalWake([int]$DelayMs) {
       if ($null -ne $script:ProposalWakeTask -and $script:ProposalWakeTask.IsCompleted) {
         $result = $script:ProposalWakeTask.GetAwaiter().GetResult() -as [System.Net.WebSockets.WebSocketReceiveResult]
         if ($result -and $result.MessageType -ne [System.Net.WebSockets.WebSocketMessageType]::Text) {
+          $script:ProposalWakeLastFailure = "socket_closed"
           Close-ProposalWake
         } else {
           $ready = $result -and $result.EndOfMessage -and $result.Count -eq 5 -and
             [Text.Encoding]::ASCII.GetString($script:ProposalWakeBuffer, 0, 5) -ceq "ready"
           $segment = [ArraySegment[byte]]::new($script:ProposalWakeBuffer)
           $script:ProposalWakeTask = $script:ProposalWakeSocket.ReceiveAsync($segment, [Threading.CancellationToken]::None)
-          if ($ready) { return }
+          if ($ready) { $script:ProposalWakeLastFailure = $null; return }
         }
       } elseif ($null -ne $script:ProposalWakeSocket -and
           $script:ProposalWakeSocket.State -eq [System.Net.WebSockets.WebSocketState]::Connecting -and
           $now -ge $script:ProposalWakeRetryAt.AddSeconds(-20)) {
+        $script:ProposalWakeLastFailure = "connect_timeout"
         Close-ProposalWake
       }
     } catch {
+      $script:ProposalWakeLastFailure = "transport_failure"
       Close-ProposalWake
     }
     if (-not $Headless) { [System.Windows.Forms.Application]::DoEvents() }
@@ -1421,6 +1442,8 @@ function Send-Heartbeat {
   }
   if ($null -eq $script:HeartbeatFailures) { $script:HeartbeatFailures = 0 }
   $diag = @{ last_error_code = [string]$script:HeartbeatLastError; http_ms = 0; engine_process_running = $true; consecutive_failures = [int]$script:HeartbeatFailures }
+  $diag.wake_state = if ($script:ProposalWakeSocket.State -eq [System.Net.WebSockets.WebSocketState]::Open) { "connected" } else { "http_fallback" }
+  $diag.wake_failure = $script:ProposalWakeLastFailure
   $body.heartbeat_diag = $diag
   $started = Get-Date
   try {
@@ -4013,6 +4036,11 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
           throw "UI_SNAPSHOT_START_MENU_UNAVAILABLE"
         }
       }
+      if ($surface -ceq "context_menu") {
+        $menuForeground = [MelNative]::GetForegroundWindow()
+        $rootWindow = [MelNative]::FindForegroundNativeMenu($menuForeground)
+        if ($rootWindow -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_CONTEXT_MENU_UNAVAILABLE" }
+      }
       $pageOffset = if ($null -ne $step.element_page_offset) { [int]$step.element_page_offset } else { -1 }
       if ($pageOffset -lt -1 -or $pageOffset -gt 10000 -or ($pageOffset -ge 0 -and $rootWindow -ne [IntPtr]::Zero)) {
         throw "UI_SNAPSHOT_PAGE_INVALID"
@@ -4026,6 +4054,9 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       }
       if ($surface -ceq "start_menu" -and [MelNative]::GetForegroundWindow() -ne $rootWindow) {
         throw "UI_SNAPSHOT_START_MENU_CHANGED"
+      }
+      if ($surface -ceq "context_menu" -and [MelNative]::FindForegroundNativeMenu($menuForeground) -ne $rootWindow) {
+        throw "UI_SNAPSHOT_CONTEXT_MENU_CHANGED"
       }
       if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
         throw "UI_SNAPSHOT_DESKTOP_CHANGED"

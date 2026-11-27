@@ -15,7 +15,11 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_direct_heartbeat_at') END AS engine_seen,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
-        THEN json_extract(metadata, '$.supervisor_heartbeat_at') END AS supervisor_seen
+        THEN json_extract(metadata, '$.supervisor_heartbeat_at') END AS supervisor_seen,
+      CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.heartbeat_diag.wake_state') END AS wake_state,
+      CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.heartbeat_diag.wake_failure') END AS wake_failure
       FROM computer_devices ORDER BY last_seen_at DESC, id ASC LIMIT ${DEVICE_LIMIT + 1}`
   ).all();
   if (!Array.isArray(result?.results)) throw new Error("COMPANION_STATUS_UNAVAILABLE");
@@ -40,6 +44,10 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       online,
       ...(row?.platform === "windows" ? { windows_presence: windowsPresence } : {}),
       last_seen_at: validTime ? lastSeen : 0,
+      ...(online && freshEngine && ["connected", "http_fallback"].includes(row?.wake_state)
+        ? { wake_state: row.wake_state,
+          ...(["socket_closed", "connect_timeout", "transport_failure"].includes(row.wake_failure)
+            ? { wake_failure: row.wake_failure } : {}) } : {}),
       ...(freshEngine && typeof version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(version)
         ? { engine_version: version, engine_heartbeat_at: engineSeen } : {})
     };

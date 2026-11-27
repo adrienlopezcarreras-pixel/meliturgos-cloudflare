@@ -721,6 +721,8 @@ async function heartbeat(request,env,a){
   const failures=Number(diag.consecutive_failures);
   patch.heartbeat_diag={
    source:engineBeat?"powershell":"windows",
+   ...(engineBeat&&["connected","http_fallback"].includes(diag.wake_state)?{wake_state:diag.wake_state}:{}),
+   ...(engineBeat&&["socket_closed","connect_timeout","transport_failure"].includes(diag.wake_failure)?{wake_failure:diag.wake_failure}:{}),
    received_at:now,
    last_error_code:code,
    http_ms:Number.isFinite(httpMs)&&httpMs>=0&&httpMs<=60000?Math.round(httpMs):null,
@@ -1124,9 +1126,11 @@ async function signalCompanionWorkReady(env,id){
  if(!env.COMPANION_PROPOSAL_WAKE)return;
  const timeout=AbortSignal.timeout(200);
  try {
-  await proposalWakeStub(env,id).fetch("https://companion-wake.internal/notify",{method:"POST",signal:timeout});
+  const response=await proposalWakeStub(env,id).fetch("https://companion-wake.internal/notify",{method:"POST",signal:timeout});
+  if(!response.ok)console.warn("COMPANION_WAKE_NOTIFY_REJECTED");
  } catch {
   // The queued work is already durable and remains available through HTTP.
+  console.warn("COMPANION_WAKE_NOTIFY_FAILED");
  }
 }
 

@@ -276,7 +276,7 @@ export function normalizeComputerUseRequest(input = {}) {
           step.element_name.trim() && step.element_name.length <= 120 ? { element_name: step.element_name } : {}),
       ...(step?.action === COMPUTER_USE_ACTIONS.SCREENSHOT && step.screenshot_scope === "foreground"
         ? { screenshot_scope: step.screenshot_scope } : {}),
-      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && ["taskbar", "express", "monitors", "desktop", "start_menu"].includes(step.observation_surface)
+      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && ["taskbar", "express", "monitors", "desktop", "start_menu", "context_menu"].includes(step.observation_surface)
         ? { observation_surface: step.observation_surface } : {}),
       ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && step.observation_surface === "express" &&
           typeof step.event_cursor?.epoch === "string" && /^[a-f0-9]{32}$/.test(step.event_cursor.epoch) &&
