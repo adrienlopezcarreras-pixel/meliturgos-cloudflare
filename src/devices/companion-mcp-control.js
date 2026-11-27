@@ -428,7 +428,9 @@ export async function awaitCompanionProposalForMcp(env, {
     reportedStatus === "REPORTED_COMPLETED_WINDOW_UNCONFIRMED" ? "unconfirmed" : null;
   const status = localVerification ? "REPORTED_COMPLETED" : reportedStatus;
   const terminal = status.startsWith("REPORTED_") || ["REVOKED", "REVOKED_AFTER_AUTHORIZATION"].includes(status);
-  const uncertainOutcome = status === "REPORTED_QUEUED" || status === "REVOKED_AFTER_AUTHORIZATION";
+  const uncertainOutcome = [
+    "REPORTED_QUEUED", "REPORTED_FAILED", "REPORTED_UNVERIFIED", "REVOKED_AFTER_AUTHORIZATION"
+  ].includes(status);
   return {
     request_id: requestId,
     computer_id: computerId,
@@ -448,6 +450,7 @@ export async function awaitCompanionProposalForMcp(env, {
       ? "Vérifier le résultat visible avec mel_observe."
       : uncertainOutcome ? "Vérifier le résultat visible avant toute relance. Le reçu ne confirme pas l’effet de l’action."
       : confirmation?.display === "window_foreground" ? "La fenêtre de confirmation a été observée au premier plan. Répondre localement si la demande est toujours affichée."
+      : confirmation?.display === "window_visible_background" ? "La fenêtre de confirmation a été observée en arrière-plan."
       : null
   };
 }

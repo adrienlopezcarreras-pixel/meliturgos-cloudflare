@@ -428,7 +428,8 @@ export async function handleCompanionMcp(request, deps) {
             status: "QUEUED",
             confirmation: "unknown",
             idempotent_replay: proposal.idempotent_replay === true,
-            executed: false,
+            executed: null,
+            pending: true,
             visually_verified: false,
             instruction: "Appeler mel_await avec cet identifiant pour connaître l’état de la demande.",
             timing_ms: timing
@@ -442,13 +443,16 @@ export async function handleCompanionMcp(request, deps) {
               wait_ms: queued.idempotent_replay ? 0 : waitMs
             });
             timing.receipt_ms = Math.round(performance.now() - receiptStarted);
-            if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false) {
+            if (receipt?.request_id === proposal.request_id && receipt.computer_id === actionArgs.computer_id &&
+                receipt.visually_verified === false) {
               const completed = receipt.device_reported === "completed";
               const uncertain = receipt.status === "RECEIPT_MISSING" || receipt.status === "AUTHORIZED_ONCE" ||
                 receipt.execution_outcome === "unknown";
               const outcome = { ...queued, status: receipt.status,
                 device_reported: receipt.device_reported,
-                executed: uncertain ? null : completed,
+                pending: receipt.pending,
+                ...(receipt.execution_outcome ? { execution_outcome: receipt.execution_outcome } : {}),
+                executed: receipt.pending || uncertain ? null : completed,
                 ...(receipt.reason ? { reason: receipt.reason } : {}),
                 ...(receipt.local_verification ? { local_verification: receipt.local_verification } : {}),
                 ...(receipt.expires_at ? { expires_at: receipt.expires_at } : {}),
@@ -485,10 +489,10 @@ export async function handleCompanionMcp(request, deps) {
           const receiptStarted = performance.now();
           const state = await deps.awaitProposal(receiptArgs);
           const timing = { receipt_ms: Math.round(performance.now() - receiptStarted) };
-          if (!state || state.visually_verified !== false)
+          if (!state || state.visually_verified !== false ||
+              state.request_id !== receiptArgs.request_id || state.computer_id !== receiptArgs.computer_id)
             throw new Error("INVALID_COMPANION_RECEIPT_STATE");
-          if (observeAfter && state.status === "REPORTED_COMPLETED" &&
-              state.request_id === receiptArgs.request_id && state.computer_id === receiptArgs.computer_id) {
+          if (observeAfter && state.status === "REPORTED_COMPLETED") {
             const observationStarted = performance.now();
             const observation = await observeCompletedAction(deps, receiptArgs.computer_id, uiChangeWaitMs);
             timing.observation_ms = Math.round(performance.now() - observationStarted);
