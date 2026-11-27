@@ -23,7 +23,9 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.heartbeat_diag.wake_failure') END AS wake_failure,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
-        THEN json_extract(metadata, '$.heartbeat_diag.receipt_delivery') END AS receipt_delivery
+        THEN json_extract(metadata, '$.heartbeat_diag.receipt_delivery') END AS receipt_delivery,
+      CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.heartbeat_diag.receipt_failure') END AS receipt_failure
       FROM computer_devices ORDER BY archived_at IS NOT NULL, last_seen_at DESC, id ASC LIMIT ${DEVICE_LIMIT + 1}`
   ).all();
   if (!Array.isArray(result?.results)) throw new Error("COMPANION_STATUS_UNAVAILABLE");
@@ -51,7 +53,10 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       ...(row?.platform === "windows" ? { windows_presence: windowsPresence } : {}),
       last_seen_at: validTime ? lastSeen : 0,
       ...(online && freshEngine && ["acknowledged", "retry_pending", "expired_or_device_changed", "quarantined"].includes(row?.receipt_delivery)
-        ? { receipt_delivery: row.receipt_delivery } : {}),
+        ? { receipt_delivery: row.receipt_delivery,
+          ...(row.receipt_delivery === "retry_pending" &&
+            ["ack_mismatch", "http_rejected", "transport_or_local_failure"].includes(row.receipt_failure)
+            ? { receipt_failure: row.receipt_failure } : {}) } : {}),
       ...(online && freshEngine && ["connected", "http_fallback"].includes(row?.wake_state)
         ? { wake_state: row.wake_state,
           ...(["socket_closed", "connect_timeout", "transport_failure"].includes(row.wake_failure)

@@ -1130,9 +1130,12 @@ function Flush-SignedProposalReceipt {
     [IO.File]::Delete($journal)
     $script:SignedReceiptRetryAt = [DateTime]::MinValue
     $script:SignedReceiptDeliveryState = "acknowledged"
+    $script:SignedReceiptFailure = $null
     return $true
   } catch {
     $script:SignedReceiptDeliveryState = "retry_pending"
+    $script:SignedReceiptFailure = if ($_.Exception.Message -ceq "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID") { "ack_mismatch" }
+      elseif ($_.Exception.Response) { "http_rejected" } else { "transport_or_local_failure" }
     Write-Warning "SIGNED_PROPOSAL_RECEIPT_DELIVERY_UNCONFIRMED"
     return $false
   }
@@ -1475,6 +1478,7 @@ function Send-Heartbeat {
   $diag.wake_state = if ($script:ProposalWakeSocket.State -eq [System.Net.WebSockets.WebSocketState]::Open) { "connected" } else { "http_fallback" }
   $diag.wake_failure = $script:ProposalWakeLastFailure
   $diag.receipt_delivery = $script:SignedReceiptDeliveryState
+  if ($script:SignedReceiptDeliveryState -eq "retry_pending") { $diag.receipt_failure = $script:SignedReceiptFailure }
   $body.heartbeat_diag = $diag
   $started = Get-Date
   try {

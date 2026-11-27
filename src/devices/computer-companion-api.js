@@ -753,6 +753,8 @@ async function heartbeat(request,env,a){
   const failures=Number(diag.consecutive_failures);
   patch.heartbeat_diag={
    source:engineBeat?"powershell":"windows",
+   ...(engineBeat&&["ack_mismatch","http_rejected","transport_or_local_failure"].includes(diag.receipt_failure)
+    ?{receipt_failure:diag.receipt_failure}:{}),
    ...(engineBeat&&["acknowledged","retry_pending","expired_or_device_changed","quarantined"].includes(diag.receipt_delivery)
     ?{receipt_delivery:diag.receipt_delivery}:{}),
    ...(engineBeat&&["connected","http_fallback"].includes(diag.wake_state)?{wake_state:diag.wake_state}:{}),
@@ -1276,8 +1278,16 @@ async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=fa
  const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload};
  const signature=await proposalSign(env,a.device.id,body);
  if(!signature)return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
+ if(signal?.aborted)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ nowMs=Date.now();now=Math.floor(nowMs/1000);
  const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?) AND NOT EXISTS (SELECT 1 FROM computer_signed_proposals AS active WHERE active.device_id=? AND active.status IN ('CLAIMED','AUTHORIZED_ONCE') AND active.expires_at>?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs,a.device.id,now).run();
  if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ if(signal?.aborted){
+  // This handler has never returned the signed proposal. Release only its claim.
+  await env.DB.prepare("UPDATE computer_signed_proposals SET status='PENDING' WHERE nonce=? AND device_id=? AND status='CLAIMED'")
+   .bind(row.nonce,a.device.id).run();
+  return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ }
  return json({...body,signature});
 }
 async function deviceProposalReceipt(request,env,a){
