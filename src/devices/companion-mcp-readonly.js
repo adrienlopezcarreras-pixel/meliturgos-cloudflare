@@ -28,7 +28,17 @@ const OBSERVE_TOOL = {
     properties: {
       computer_id: ID,
       include_screenshot: { type: "boolean" },
-      observation_surface: { type: "string", enum: ["taskbar", "express"], description: "Inspect the Windows taskbar or get foreground title and process without scanning controls (express). Requires include_screenshot=false." },
+      observation_surface: { type: "string", enum: ["taskbar", "express", "monitors", "desktop", "start_menu"], description: "Inspect the taskbar, desktop icons, open Start menu, monitor geometry, or foreground metadata (express). Requires include_screenshot=false." },
+      event_stream_batches: {
+        type: "integer", minimum: 1, maximum: 4,
+        description: "Stream up to four Express event batches over SSE. Requires computer_id, a progress token and Accept: text/event-stream."
+      },
+      event_source: { type: "string", enum: ["heartbeat"], description: "Read recent Express events already reported by the PC, without queuing an observation." },
+      event_cursor: {
+        type: "object", additionalProperties: false, required: ["epoch", "sequence"],
+        description: "Resume Express events using the cursor returned by an earlier observation of the same PC.",
+        properties: { epoch: { type: "string", pattern: "^[a-f0-9]{32}$" }, sequence: { type: "integer", minimum: 0 } }
+      },
       screenshot_scope: { type: "string", enum: ["foreground"], description: "Capture only the visible foreground window bounds." },
       element_name: { type: "string", minLength: 1, maxLength: 120, description: "Find visible UI Automation elements by their exact accessible name. Requires include_screenshot=false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT
@@ -50,20 +60,22 @@ const ACT_TOOL = {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
+      expected_window: { type: "string", pattern: "^[1-9][0-9]{0,18}$", description: "Foreground window handle from the latest observation. Requires expected_process." },
       expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Optional foreground process name to verify on Windows after execution." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
-      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
+      action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.window.close", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
-        description: "Provide app for app launch, x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
+        description: "Provide app for app launch, window_handle and expected_process for window activation or graceful close, x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
         additionalProperties: false,
         properties: {
           app: { type: "string", minLength: 1, maxLength: 200, description: "Exact Windows Start display name or Companion app alias." },
-          x: { type: "integer", minimum: 0, maximum: 16384 },
-          y: { type: "integer", minimum: 0, maximum: 16384 },
-          to_x: { type: "integer", minimum: 0, maximum: 16384 },
-          to_y: { type: "integer", minimum: 0, maximum: 16384 },
+          x: { type: "integer", minimum: -16384, maximum: 16384 },
+          y: { type: "integer", minimum: -16384, maximum: 16384 },
+          to_x: { type: "integer", minimum: -16384, maximum: 16384 },
+          to_y: { type: "integer", minimum: -16384, maximum: 16384 },
+          window_handle: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
           notches: { type: "integer", minimum: -12, maximum: 12, description: "Wheel notches, positive up and negative down. Zero is invalid." },
           key: { type: "string", enum: [...KEYS] },
           text: { type: "string", minLength: 1, maxLength: 4000 }
@@ -129,19 +141,29 @@ function validUiChangeWait(args, canObserve) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor", "event_stream_batches", "event_source"].includes(k)) &&
+    (args.event_source === undefined || (args.event_source === "heartbeat" &&
+      args.observation_surface === "express" && validId(args.computer_id) &&
+      args.event_stream_batches === undefined && !args.wait_for_ui_change_ms)) &&
+    (args.event_stream_batches === undefined ||
+      (args.observation_surface === "express" && validId(args.computer_id) &&
+       Number.isInteger(args.event_stream_batches) && args.event_stream_batches >= 1 && args.event_stream_batches <= 4)) &&
+    (args.event_cursor === undefined || (args.observation_surface === "express" &&
+      exactKeys(args.event_cursor, ["epoch", "sequence"]) &&
+      typeof args.event_cursor.epoch === "string" && /^[a-f0-9]{32}$/.test(args.event_cursor.epoch) &&
+      Number.isSafeInteger(args.event_cursor.sequence) && args.event_cursor.sequence >= 0)) &&
     (args.computer_id === undefined || validId(args.computer_id)) &&
     (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean") &&
     (args.element_name === undefined || (args.include_screenshot === false &&
       typeof args.element_name === "string" && args.element_name.trim() !== "" && args.element_name.length <= 120)) &&
     (args.screenshot_scope === undefined || (args.screenshot_scope === "foreground" && args.include_screenshot !== false)) &&
-    (args.observation_surface === undefined || (["taskbar", "express"].includes(args.observation_surface) && args.include_screenshot === false &&
-      !args.wait_for_ui_change_ms && (args.observation_surface !== "express" || args.element_name === undefined))) &&
+    (args.observation_surface === undefined || (["taskbar", "express", "monitors", "desktop", "start_menu"].includes(args.observation_surface) && args.include_screenshot === false &&
+      (!args.wait_for_ui_change_ms || (args.observation_surface === "express" && args.event_cursor)) && (["taskbar", "desktop", "start_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
     validUiChangeWait(args, args.include_screenshot === false);
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
-  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process"]) {
+  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process", "expected_window"]) {
     if (args && Object.hasOwn(args, optional)) keys.push(optional);
   }
   if (!exactKeys(args, keys) ||
@@ -153,6 +175,14 @@ function validAct(args) {
       typeof args.idempotency_key !== "string" ||
       !/^[A-Za-z0-9._:-]{8,128}$/.test(args.idempotency_key) ||
       !args.payload || typeof args.payload !== "object" || Array.isArray(args.payload)) return false;
+  if (Object.hasOwn(args, "expected_window") &&
+      (args.action === "windows.app.open" || !args.expected_process ||
+       typeof args.expected_window !== "string" || !/^[1-9][0-9]{0,18}$/.test(args.expected_window))) return false;
+  if (["windows.window.activate", "windows.window.close"].includes(args.action)) {
+    return args.expected_window === undefined && !!args.expected_process &&
+      exactKeys(args.payload, ["window_handle"]) && typeof args.payload.window_handle === "string" &&
+      /^[1-9][0-9]{0,18}$/.test(args.payload.window_handle);
+  }
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }
@@ -160,11 +190,11 @@ function validAct(args) {
     const isScroll = ["windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action);
     return exactKeys(args.payload, isScroll ? ["x", "y", "notches"] : ["x", "y"]) &&
       (!isScroll || (Number.isInteger(args.payload.notches) && args.payload.notches !== 0 && Math.abs(args.payload.notches) <= 12)) &&
-      ["x", "y"].every(k => Number.isInteger(args.payload[k]) && args.payload[k] >= 0 && args.payload[k] <= 16384);
+      ["x", "y"].every(k => Number.isInteger(args.payload[k]) && Math.abs(args.payload[k]) <= 16384);
   }
   if (args.action === "windows.input.drag") {
     return exactKeys(args.payload, ["x", "y", "to_x", "to_y"]) &&
-      Object.values(args.payload).every(value => Number.isInteger(value) && value >= 0 && value <= 16384) &&
+      Object.values(args.payload).every(value => Number.isInteger(value) && Math.abs(value) <= 16384) &&
       (args.payload.x !== args.payload.to_x || args.payload.y !== args.payload.to_y);
   }
   if (args.action === "windows.input.key") {
@@ -203,6 +233,50 @@ async function observeCompletedAction(deps, computerId, uiChangeWaitMs) {
     // A missing observation does not invalidate the action receipt.
     return null;
   }
+}
+
+function streamExpressEvents(id, args, observe, progressToken, signal) {
+  const { event_stream_batches: limit, event_cursor: initialCursor, wait_for_ui_change_ms: maxWait = 1500, ...target } = args;
+  const encoder = new TextEncoder();
+  const batches = [];
+  let cursor = initialCursor;
+  const cancellation = new AbortController();
+  const observationSignal = AbortSignal.any([signal, cancellation.signal]);
+
+  const send = (controller, message) => controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(message)}\n\n`));
+  const stream = new ReadableStream({
+    async pull(controller) {
+      if (cancellation.signal.aborted) return;
+      if (signal.aborted) { controller.close(); return; }
+      if (batches.length === limit || batches.at(-1)?.status === "unavailable") {
+        send(controller, result(id, { content: [{ type: "text", text: JSON.stringify({ batches, cursor }) }] }));
+        controller.close();
+        return;
+      }
+      try {
+        const observation = await observe({
+          ...target, timeoutMs: 7000, signal: observationSignal,
+          ...(cursor ? { event_cursor: cursor, wait_for_ui_change_ms: maxWait } : {})
+        });
+        if (cancellation.signal.aborted) return;
+        if (signal.aborted) { controller.close(); return; }
+        const batch = observation?.event_history;
+        if (!batch || observation.computer_id !== target.computer_id) throw new Error("INVALID_EVENT_BATCH");
+        batches.push(batch);
+        cursor = batch.cursor;
+        send(controller, { jsonrpc: "2.0", method: "notifications/progress",
+          params: { progressToken, progress: batches.length, total: limit, message: JSON.stringify(batch) } });
+      } catch {
+        if (cancellation.signal.aborted) return;
+        if (!signal.aborted) send(controller, result(id, {
+          isError: true, content: [{ type: "text", text: JSON.stringify({ code: "COMPANION_EVENT_STREAM_INTERRUPTED", batches, cursor }) }]
+        }));
+        controller.close();
+      }
+    },
+    cancel() { cancellation.abort(); }
+  });
+  return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
 }
 
 function validHalt(args) {
@@ -293,6 +367,15 @@ export async function handleCompanionMcp(request, deps) {
       if (name === OBSERVE_TOOL.name) {
         if (!validObserve(args) || typeof deps.observe !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
+        if (args.event_stream_batches !== undefined) {
+          const token = body.params?._meta?.progressToken;
+          const accept = request.headers.get("accept") || "";
+          if (!accept.split(",").some(type => type.trim().toLowerCase() === "text/event-stream") ||
+              !(typeof token === "string" || (typeof token === "number" && Number.isFinite(token)))) {
+            return response(error(id, -32602, "Event streams require SSE and a progress token"), 400);
+          }
+          return streamExpressEvents(id, args, deps.observe, token, request.signal);
+        }
         try {
           const observed = await deps.observe(args);
           if (!observed?.snapshot || typeof observed.snapshot !== "object")

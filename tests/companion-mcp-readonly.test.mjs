@@ -88,7 +88,7 @@ test('mel_act rejects unexpected actions and unsafe arguments before calling Com
   const controlled = { ...args, act: async value => { count++; return args.act(value); } };
   const invalid = [
     { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'system.exec', payload: { command: 'whoami' } },
-    { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'windows.input.click', payload: { x: -1, y: 20 } },
+    { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'windows.input.click', payload: { x: -16385, y: 20 } },
     { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'windows.input.key', payload: { key: 'CTRL+ALT+DELETE' } },
     { computer_id: 'pc-1', idempotency_key: 'short', action: 'windows.input.click', payload: { x: 1, y: 2 } }
   ];
@@ -175,7 +175,7 @@ test('mel_act accepts a signed double-click at one bounded screen position', asy
   const result = await handleCompanionMcp(call('tools/call', 4, { name: 'mel_act', arguments: input }), args);
   assert.equal(result.status, 200);
   assert.equal(JSON.parse((await result.json()).result.content[0].text).executed, false);
-  const invalid = { ...input, payload: { x: -1, y: 240 } };
+  const invalid = { ...input, payload: { x: -16385, y: 240 } };
   assert.equal((await handleCompanionMcp(call('tools/call', 4, {
     name: 'mel_act', arguments: invalid
   }), args)).status, 400);
@@ -332,4 +332,141 @@ test('Express uses an explicit text-only request without a tree filter or event 
   assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
   assert.equal((await observe({ ...options, element_name: 'Save' })).status, 400);
   assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
+});
+
+test('monitor layout is explicitly requested without screenshots or UI Automation filters', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.observation_surface, 'monitors');
+    return { snapshot: { monitors: [{ x: -1920, y: 0, width: 1920, height: 1080, primary: false }] } };
+  } });
+  const options = { observation_surface: 'monitors', include_screenshot: false };
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+  assert.equal((await observe({ ...options, element_name: 'Save' })).status, 400);
+  assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
+});
+
+test('desktop icons can be inspected by name without a capture or an event wait', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.observation_surface, 'desktop');
+    assert.equal(options.element_name, 'Corbeille');
+    return { observation_surface: 'desktop', snapshot: { elements: [] } };
+  } });
+  const options = { observation_surface: 'desktop', include_screenshot: false, element_name: 'Corbeille' };
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+  assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
+});
+
+test('Start menu observation is an explicit text-only request', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.observation_surface, 'start_menu');
+    return { observation_surface: 'start_menu', snapshot: { elements: [] } };
+  } });
+  const options = { observation_surface: 'start_menu', include_screenshot: false };
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+  assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
+});
+
+test('Express may wait for the next event only with a valid resume cursor', async () => {
+  const cursor = { epoch: 'a'.repeat(32), sequence: 4 };
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.deepEqual(options.event_cursor, cursor);
+    assert.equal(options.wait_for_ui_change_ms, 1500);
+    return { observation_surface: 'express' };
+  } });
+  const options = { observation_surface: 'express', include_screenshot: false, wait_for_ui_change_ms: 1500 };
+  assert.equal((await observe(options)).status, 400);
+  assert.equal((await observe({ ...options, event_cursor: cursor })).status, 200);
+  assert.equal((await observe({ ...options, event_cursor: cursor, wait_for_ui_change_ms: 1501 })).status, 400);
+});
+
+test('a signed pointer action can target a monitor left of the primary display', async () => {
+  const input = {
+    computer_id: 'pc-1', idempotency_key: 'multi-screen-1',
+    action: 'windows.input.click', payload: { x: -1024, y: 200 }
+  };
+  const response = await handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_act', arguments: input
+  }), { ...args, propose: async options => {
+    assert.deepEqual(options.payload, input.payload);
+    return { status: 'pending_native_confirmation', request_id: 'a'.repeat(32) };
+  } });
+  assert.equal(response.status, 200);
+});
+
+test('Express streams bounded batches with resume cursors and the original RPC response', async () => {
+  const epoch = 'a'.repeat(32);
+  const requested = [];
+  const params = {
+    name: 'mel_observe', _meta: { progressToken: 'express-1' },
+    arguments: { computer_id: 'pc-1', observation_surface: 'express', include_screenshot: false, event_stream_batches: 2 }
+  };
+  const deps = { ...args, observe: async options => {
+    requested.push(options);
+    const sequence = requested.length;
+    return { computer_id: 'pc-1', snapshot: { window_title: 'private' },
+      event_history: { status: 'continuous', cursor: { epoch, sequence }, events: [{ sequence, kind: 'focus' }] } };
+  } };
+  assert.equal((await handleCompanionMcp(call('tools/call', 42, params), deps)).status, 400);
+  const response = await handleCompanionMcp(call('tools/call', 42, params, {
+    headers: { accept: 'application/json, text/event-stream' }
+  }), deps);
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  const body = await response.text();
+  assert.doesNotMatch(body, /private/);
+  const messages = body.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+  assert.deepEqual(messages.slice(0, 2).map(message => [message.method, message.params.progress]), [
+    ['notifications/progress', 1], ['notifications/progress', 2]
+  ]);
+  assert.equal(messages[2].id, 42);
+  assert.deepEqual(JSON.parse(messages[2].result.content[0].text).cursor, { epoch, sequence: 2 });
+  assert.equal(requested[0].event_cursor, undefined);
+  assert.deepEqual(requested[1].event_cursor, { epoch, sequence: 1 });
+  assert.equal(requested[1].wait_for_ui_change_ms, 1500);
+});
+
+test('cancelling the Express response aborts the current observation and prevents another', async () => {
+  let start, stop;
+  const started = new Promise(resolve => { start = resolve; });
+  const stopped = new Promise(resolve => { stop = resolve; });
+  let calls = 0;
+  const response = await handleCompanionMcp(call('tools/call', 42, {
+    name: 'mel_observe', _meta: { progressToken: 'cancel-1' },
+    arguments: { computer_id: 'pc-1', observation_surface: 'express', include_screenshot: false, event_stream_batches: 2 }
+  }, { headers: { accept: 'text/event-stream' } }), { ...args, observe: ({ signal }) => new Promise((resolve, reject) => {
+    calls++;
+    signal.addEventListener('abort', () => { stop(); reject(signal.reason); }, { once: true });
+    start();
+  }) });
+  const reader = response.body.getReader();
+  const read = reader.read();
+  await started;
+  await reader.cancel();
+  await stopped;
+  assert.equal((await read).done, true);
+  assert.equal(calls, 1);
+});
+
+test('a heartbeat event read requires an explicit PC and the text-only Express surface', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.event_source, 'heartbeat');
+    return { snapshot: {}, event_history: { status: 'unavailable' } };
+  } });
+  const options = { computer_id: 'pc-1', observation_surface: 'express', include_screenshot: false, event_source: 'heartbeat' };
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, computer_id: undefined })).status, 400);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+  assert.equal((await observe({ ...options, event_stream_batches: 2 })).status, 400);
 });

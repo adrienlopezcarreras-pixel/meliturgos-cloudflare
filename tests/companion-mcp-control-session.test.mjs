@@ -16,10 +16,10 @@ function extract(source, startToken, endToken) {
 }
 
 test('Companion heartbeat reports its real Windows session and interactive desktop status', () => {
-  assert.match(engine, /\$Version = "1\.5\.21"/);
+  assert.match(engine, /\$Version = "1\.5\.22"/);
   assert.match(engine, /windows_session_id\s*=\s*\[int\]\[System\.Diagnostics\.Process\]::GetCurrentProcess\(\)\.SessionId/);
   assert.match(engine, /windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.21"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.22"/);
   assert.match(worker, /patch\.windows_session_id=Number\.isSafeInteger\(sessionId\)&&sessionId>=0\?sessionId:null/);
   assert.match(worker, /patch\.windows_interactive=b\.windows_interactive===true/);
 });
@@ -91,8 +91,8 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(engine, /function Assert-FocusedEditable/);
   assert.match(engine, /Type-Text \$typedText/);
   assert.match(engine, /SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE/);
-  assert.match(engine, /\$Version = "1\.5\.21"/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.21"/);
+  assert.match(engine, /\$Version = "1\.5\.22"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.22"/);
 });
 
 test('UIA password fields never expose their value in MCP observations', () => {
@@ -160,4 +160,33 @@ test('observation queues the Windows plan with registered JSON capabilities and 
   expectedSteps = ['ui.snapshot'];
   expectedWait = 1250;
   await assert.rejects(observeCompanionForMcp({ DB }, { computer_id: 'pc-1', include_screenshot: false, wait_for_ui_change_ms: expectedWait }), reachedQueue);
+});
+
+test('Express resumes inside the retained event window and signals a reset or gap', async () => {
+  const { resumeExpressEvents } = await import('../src/devices/companion-mcp-control.js');
+  const epoch = 'a'.repeat(32);
+  const snapshot = { ui_event_epoch: epoch, ui_events: [
+    { sequence: 3, kind: 'focus' }, { sequence: 4, kind: 'foreground' }
+  ] };
+  assert.equal(resumeExpressEvents(snapshot).status, 'initial');
+  assert.deepEqual(resumeExpressEvents(snapshot, { epoch, sequence: 3 }), {
+    status: 'continuous', cursor: { epoch, sequence: 4 }, events: [snapshot.ui_events[1]]
+  });
+  for (const [cursor, status] of [
+    [{ epoch, sequence: 1 }, 'gap'], [{ epoch: 'b'.repeat(32), sequence: 4 }, 'reset']
+  ]) {
+    assert.deepEqual(resumeExpressEvents(snapshot, cursor), { status, cursor: { epoch, sequence: 4 }, events: [] });
+  }
+  assert.deepEqual(resumeExpressEvents({}), { status: 'unavailable' });
+});
+
+test('Express refuses to report continuity when a retained event is missing', async () => {
+  const { resumeExpressEvents } = await import('../src/devices/companion-mcp-control.js');
+  const epoch = 'a'.repeat(32);
+  const snapshot = { ui_event_epoch: epoch, ui_events: [
+    { sequence: 3, kind: 'focus' }, { sequence: 5, kind: 'foreground' }
+  ] };
+  assert.deepEqual(resumeExpressEvents(snapshot, { epoch, sequence: 2 }), {
+    status: 'gap', cursor: { epoch, sequence: 5 }, events: []
+  });
 });
