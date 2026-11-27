@@ -597,9 +597,9 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
   }catch{return $false}
 }
 
-function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized) {
+function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized,[string]$ConsentPath) {
   if ($RequestId -cnotmatch '^[0-9a-f]{32}$') { return }
-  $diagnostic=[ordered]@{ request_id=$RequestId; status=$Status; reason=$Reason; stage=$Stage; authorized=$Authorized; engine_version=$Version; computer_id=$ComputerId; at=[DateTime]::UtcNow.ToString("o") }
+  $diagnostic=[ordered]@{ request_id=$RequestId; status=$Status; reason=$Reason; stage=$Stage; authorized=$Authorized; consent_path=$ConsentPath; engine_version=$Version; computer_id=$ComputerId; at=[DateTime]::UtcNow.ToString("o") }
   $json=ConvertTo-Json -InputObject $diagnostic -Compress
   foreach ($root in @((Split-Path -Parent $ConfigPath),(Join-Path ([IO.Path]::GetTempPath()) "MEL-Companion-Diagnostics"))) {
     try {
@@ -615,7 +615,7 @@ function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[stri
   Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED"
 }
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
-  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""
+  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""; $consentPath="not_evaluated"
   try {
     if(-not (Test-SignedProposal $Proposal $Key)){
       # The next request must fetch the current device key after a rotation.
@@ -720,6 +720,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     $session=Get-SignedControlGrant
     $useSession=Test-SignedControlSession $session $foreground $action $launch
+    $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession -and $action -eq "windows.input.type"){
       if(-not (Confirm-SignedTypedText $typedText)){$status="owner_declined";return}
     }elseif(-not $useSession){
@@ -829,7 +830,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
   }
   finally{
-    try { Write-SignedProposalDiagnostic $requestId $status $reason $stage $authorized } catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
+    try { Write-SignedProposalDiagnostic $requestId $status $reason $stage $authorized $consentPath } catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
     [void](Send-SignedProposalReceipt $requestId $status $Key $localVerification $reason)
   }
 }

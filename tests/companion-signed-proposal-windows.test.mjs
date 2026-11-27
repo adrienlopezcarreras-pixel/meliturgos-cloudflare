@@ -218,3 +218,11 @@ test('a shared Windows app frame can reuse only the identified Calculator permis
   assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
   assert.match(policy, /allowed_apps -contains \$app/);
 });
+
+test('local diagnostics identify the consent path without recording the grant', () => {
+  const diagnostics = asset.slice(asset.indexOf('function Write-SignedProposalDiagnostic'), asset.indexOf('function Invoke-SignedProposal'));
+  assert.match(diagnostics, /consent_path=\$ConsentPath/);
+  assert.doesNotMatch(diagnostics, /grant\.id|\$typedText|\$session/);
+  assert.match(asset, /\$consentPath=if\(\$useSession\)\{"persistent_grant"\}elseif\(\$session\)\{"prompt_grant_not_applicable"\}else\{"prompt_no_valid_grant"\}/);
+  assert.match(asset, /Write-SignedProposalDiagnostic \$requestId \$status \$reason \$stage \$authorized \$consentPath/);
+});
