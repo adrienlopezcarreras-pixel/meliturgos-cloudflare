@@ -13,7 +13,9 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_version') END AS engine_version,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
-        THEN json_extract(metadata, '$.engine_direct_heartbeat_at') END AS engine_seen
+        THEN json_extract(metadata, '$.engine_direct_heartbeat_at') END AS engine_seen,
+      CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.supervisor_heartbeat_at') END AS supervisor_seen
       FROM computer_devices ORDER BY last_seen_at DESC, id ASC LIMIT ${DEVICE_LIMIT + 1}`
   ).all();
   if (!Array.isArray(result?.results)) throw new Error("COMPANION_STATUS_UNAVAILABLE");
@@ -24,12 +26,19 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
     const version = row?.engine_version;
     const freshEngine = Number.isSafeInteger(engineSeen) && engineSeen > 0 &&
       engineSeen <= now && now - engineSeen < 35_000;
+    const online = validTime && now - lastSeen < 35_000;
+    const supervisorSeen = row?.supervisor_seen;
+    const freshSupervisor = Number.isSafeInteger(supervisorSeen) && supervisorSeen > 0 &&
+      supervisorSeen <= now && now - supervisorSeen < 35_000;
+    const windowsPresence = !online ? "offline" : freshEngine ? "engine_online" :
+      freshSupervisor ? "supervisor_only" : "engine_unconfirmed";
     return {
       name: String(row?.name || "").slice(0, 120),
       ...(typeof row?.id === "string" && row.id ? { computer_id: row.id } : {}),
       ...(typeof row?.platform === "string" && row.platform ? { platform: row.platform.slice(0, 32) } : {}),
       halted: Number(row?.halted) === 1,
-      online: validTime && now - lastSeen < 35_000,
+      online,
+      ...(row?.platform === "windows" ? { windows_presence: windowsPresence } : {}),
       last_seen_at: validTime ? lastSeen : 0,
       ...(freshEngine && typeof version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(version)
         ? { engine_version: version, engine_heartbeat_at: engineSeen } : {})

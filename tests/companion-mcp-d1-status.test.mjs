@@ -71,3 +71,16 @@ test('status identifies same-name registrations and reports when the device list
   assert.equal(status.devices[0].platform, 'windows');
   assert.equal((await readCompanionStatusFromD1({ DB: fakeDb(rows.slice(0, 20)) })).truncated, false);
 });
+
+test('Windows availability distinguishes the engine, supervisor and stale PC', async () => {
+  const now = 1_800_000_000_000;
+  const fresh = { platform: 'windows', last_seen_at: now - 1 };
+  const { devices } = await readCompanionStatusFromD1({ DB: fakeDb([
+    { ...fresh, engine_seen: now - 1 },
+    { ...fresh, supervisor_seen: now - 1 },
+    { ...fresh, supervisor_seen: now + 1 },
+    { ...fresh, last_seen_at: now - 50_000 }
+  ]) }, now);
+  assert.deepEqual(devices.map(device => device.windows_presence),
+    ['engine_online', 'supervisor_only', 'engine_unconfirmed', 'offline']);
+});
