@@ -269,6 +269,41 @@ public static class MelNative {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  private delegate bool ChildWindowCallback(IntPtr window, IntPtr parameter);
+  [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, ChildWindowCallback callback, IntPtr parameter);
+  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
+  [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
+  [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  private static extern int GetPackageFamilyName(IntPtr process, ref uint length, StringBuilder name);
+
+  public static bool IsHostedCalculator(IntPtr frame, uint frameProcessId) {
+    int visibleApps = 0;
+    bool calculator = false;
+    EnumChildWindows(frame, delegate (IntPtr child, IntPtr ignored) {
+      if (!IsWindowVisible(child)) return true;
+      var className = new StringBuilder(256);
+      if (GetClassName(child, className, className.Capacity) == 0 ||
+          className.ToString() != "Windows.UI.Core.CoreWindow") return true;
+      visibleApps++;
+      uint processId;
+      if (GetWindowThreadProcessId(child, out processId) == 0 || processId == frameProcessId)
+        return true;
+      IntPtr process = OpenProcess(0x1000, false, processId); // PROCESS_QUERY_LIMITED_INFORMATION
+      if (process == IntPtr.Zero) return true;
+      try {
+        var family = new StringBuilder(128);
+        uint length = (uint)family.Capacity;
+        if (GetPackageFamilyName(process, ref length, family) == 0 &&
+            family.ToString() == "Microsoft.WindowsCalculator_8wekyb3d8bbwe") calculator = true;
+      } finally {
+        CloseHandle(process);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return visibleApps == 1 && calculator;
+  }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
 }
 "@
@@ -552,7 +587,10 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
     [uint32]$targetPid=0
     [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$targetPid)
     $processName=(Get-Process -Id $targetPid -ErrorAction Stop).ProcessName
-    $app=if($processName -in @("CalculatorApp","calc")){"calculator"}else{$processName}
+    $app=if($processName -in @("CalculatorApp","calc") -or
+      ($processName -eq "ApplicationFrameHost" -and [MelNative]::IsHostedCalculator($foreground, $targetPid))){
+      "calculator"
+    }else{$processName}
     return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox") -and
       $current.allowed_apps -contains $app
   }catch{return $false}
