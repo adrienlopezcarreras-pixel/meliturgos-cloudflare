@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.23"
+$Version = "1.5.24"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -304,6 +304,8 @@ public static class MelNative {
   }
 
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)]
   public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
@@ -963,6 +965,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
       }
+      $localVerification="unconfirmed"
     }elseif($action -eq "windows.input.drag"){
       Assert-SignedDragPoint $foreground $dragStart
       Assert-SignedDragPoint $foreground $dragEnd
@@ -1004,9 +1007,33 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         # The application can display a save dialog or refuse closure.
         $localVerification="unconfirmed"
       } else {
-        [void][MelNative]::SetForegroundWindow($activationWindow)
-        if ([MelNative]::GetForegroundWindow() -ne $activationWindow) {
-          throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+        if ([MelNative]::IsIconic($activationWindow)) {
+          # SW_RESTORE targets only the explicitly authorized window.
+          if (-not [MelNative]::ShowWindowAsync($activationWindow,9)) {
+            throw "SIGNED_PROPOSAL_ACTIVATION_RESTORE_FAILED"
+          }
+        }
+        $active = [MelNative]::GetForegroundWindow()
+        if ($active -ne $foreground -and $active -ne $activationWindow) {
+          throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
+        }
+        if ($active -ne $activationWindow) {
+          [void][MelNative]::SetForegroundWindow($activationWindow)
+        }
+        $activationClock = [System.Diagnostics.Stopwatch]::StartNew()
+        while ([MelNative]::GetForegroundWindow() -ne $activationWindow -or [MelNative]::IsIconic($activationWindow)) {
+          $active = [MelNative]::GetForegroundWindow()
+          if ($active -ne $foreground -and $active -ne $activationWindow) {
+            throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
+          }
+          Assert-LocalRemoteAccess
+          if ($script:MelExitRequested -or $activationClock.ElapsedMilliseconds -ge 400) {
+            throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+          }
+          Start-Sleep -Milliseconds 25
+        }
+        if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
+          throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
         }
         $localVerification="matched"
       }
@@ -1051,7 +1078,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     $status="completed"
     $stage="completed"
-    if([string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
+    if(-not $isWindowAction -and [string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
       $localVerification="unconfirmed"
       try {
         $clock=[System.Diagnostics.Stopwatch]::StartNew()

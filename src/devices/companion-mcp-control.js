@@ -453,6 +453,8 @@ export async function awaitCompanionProposalForMcp(env, {
     ...(["REPORTED_BLOCKED", "REPORTED_FAILED"].includes(status) && isCompanionReceiptReason(reason) ? { reason } : {}),
     next_step: status === "REPORTED_COMPLETED"
       ? "Vérifier le résultat visible avec mel_observe."
+      : reason === "SIGNED_PROPOSAL_CLICK_OCCLUDED" && ["REPORTED_BLOCKED", "REPORTED_FAILED"].includes(status)
+        ? "Actualiser mel_observe. Pour sélectionner une application ouverte, utiliser windows.window.activate avec le handle et le processus de snapshot.open_windows. Vérifier le premier plan avant toute saisie."
       : uncertainOutcome ? "Vérifier le résultat visible avant toute relance. Le reçu ne confirme pas l’effet de l’action."
       : confirmation?.display === "window_foreground" ? "La fenêtre de confirmation a été observée au premier plan. Répondre localement si la demande est toujours affichée."
       : confirmation?.display === "window_visible_background" ? "La fenêtre de confirmation a été observée en arrière-plan."
