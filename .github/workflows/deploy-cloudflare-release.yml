@@ -149,7 +149,10 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_SHA="$(git rev-parse HEAD)"
-          test "$RELEASE_SHA" = "$EXPECTED_SHA"
+          if [ "$RELEASE_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error title=Release branch and expected SHA mismatch::Checked-out SHA: $RELEASE_SHA. Expected SHA: $EXPECTED_SHA. Select the matching release branch and SHA before retrying."
+            exit 2
+          fi
           git fetch origin main
           SOURCE_SHA="$(git rev-parse FETCH_HEAD)"
           # Automatic releases deploy main content only: the pointer must be main itself or a
