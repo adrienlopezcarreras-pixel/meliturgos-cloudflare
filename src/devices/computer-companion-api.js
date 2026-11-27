@@ -91,7 +91,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.19";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.20";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1097,13 +1097,13 @@ function proposalWakeStub(env,id){
  return namespace?.get(namespace.idFromName(id));
 }
 
-async function signalProposalReady(env,id){
+async function signalCompanionWorkReady(env,id){
  if(!env.COMPANION_PROPOSAL_WAKE)return;
  const timeout=AbortSignal.timeout(200);
  try {
   await proposalWakeStub(env,id).fetch("https://companion-wake.internal/notify",{method:"POST",signal:timeout});
  } catch {
-  // The proposal is already durable and remains available through HTTP.
+  // The queued work is already durable and remains available through HTTP.
  }
 }
 
@@ -1144,7 +1144,7 @@ async function submitSignedProposalBody(env,b){
  const nonce=crypto.randomUUID().replace(/-/g,""),issued=Math.floor(Date.now()/1000);
  await env.DB.prepare("INSERT INTO computer_signed_proposals(nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES(?,?,?,?,?,?,?)")
   .bind(nonce,id,action,encoded,issued,issued+45,"PENDING").run();
- await signalProposalReady(env,id);
+ await signalCompanionWorkReady(env,id);
  return json({ok:true,request_id:nonce,status:"pending_native_confirmation"});
 }
 // Call only after the MCP gateway has verified owner identity and
@@ -1313,3 +1313,5 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.screenshot&&request.method==="POST")return uploadShot(request,env,a,url);
  return json({ok:false,code:"COMPUTER_ROUTE_NOT_FOUND"},404);
 }
+
+export { signalCompanionWorkReady };

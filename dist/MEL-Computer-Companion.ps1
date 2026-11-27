@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.19"
+$Version = "1.5.20"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -230,6 +230,7 @@ public static class MelNative {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
   private delegate void WinEventCallback(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint threadId, uint timestamp);
   [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEventCallback callback, uint process, uint thread, uint flags);
   [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
@@ -1153,7 +1154,7 @@ function Update-CompanionSupervision([switch]$DuringCommand, [switch]$SkipNetwor
   }
 }
 
-function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen) {
+function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen, [switch]$Compact) {
   if ($bounds.Width -le 0 -or $bounds.Height -le 0) { throw "SCREENSHOT_DIMENSIONS_INVALID" }
   $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -1162,9 +1163,9 @@ function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Fo
   } finally { $g.Dispose() }
 
   try {
-    # Server rejects captures above 5 MiB. Keep the whole virtual desktop;
-    # progressively shrink large PNGs instead of sending an oversized payload.
+    # Keep the capture bounds fixed while reducing the encoded image size.
     $maxBytes = 5 * 1024 * 1024
+    if ($Compact) { $maxBytes = 500 * 1024 }
     $scale = 1.0
     for ($attempt = 0; $attempt -lt 9; $attempt++) {
       $scaled = $null
@@ -1185,21 +1186,42 @@ function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Fo
         try {
           $candidate.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
           if ($ms.Length -le $maxBytes) { return ,$ms.ToArray() }
+          $encodedBytes = $ms.Length
         } finally { $ms.Dispose() }
       } finally {
         if ($null -ne $scaled) { $scaled.Dispose() }
       }
-      $scale *= 0.72
+      if ($Compact) {
+        # PNG size is not strictly proportional to pixel area. Leave room for
+        # encoding overhead and guarantee progress if the estimate is too high.
+        $ratio = 0.9 * [Math]::Sqrt($maxBytes / [double]$encodedBytes)
+        $scale *= [Math]::Max(0.15, [Math]::Min(0.85, $ratio))
+      } else {
+        $scale *= 0.72
+      }
     }
     throw "SCREENSHOT_SIZE_LIMIT_EXCEEDED"
   } finally { $bmp.Dispose() }
 }
 
-function Upload-Screenshot([string]$commandId) {
+function Upload-Screenshot([string]$commandId, [switch]$ForegroundOnly) {
   # Preserve the original virtual-screen geometry even when PNG size limits force downscaling.
   Assert-LocalRemoteAccess
   $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-  [byte[]]$bytes = Capture-PngBytes $bounds
+  $window = [IntPtr]::Zero
+  if ($ForegroundOnly) {
+    $window = [MelNative]::GetForegroundWindow()
+    $rect = New-Object MelNative+RECT
+    if ($window -eq [IntPtr]::Zero -or -not [MelNative]::GetWindowRect($window, [ref]$rect)) {
+      throw "SCREENSHOT_FOREGROUND_UNAVAILABLE"
+    }
+    $windowBounds = [System.Drawing.Rectangle]::FromLTRB($rect.Left, $rect.Top, $rect.Right, $rect.Bottom)
+    $bounds = [System.Drawing.Rectangle]::Intersect($bounds, $windowBounds)
+  }
+  [byte[]]$bytes = Capture-PngBytes $bounds -Compact
+  if ($ForegroundOnly -and [MelNative]::GetForegroundWindow() -ne $window) {
+    throw "SCREENSHOT_FOREGROUND_CHANGED"
+  }
   if ($bytes.Length -lt 8 -or $bytes.Length -gt (5 * 1024 * 1024)) { throw "SCREENSHOT_BINARY_PAYLOAD_INVALID" }
   Assert-LocalRemoteAccess
   $uri = "$Server/api/computer/v1/screenshot?command_id=$([uri]::EscapeDataString($commandId))"
@@ -3413,7 +3435,7 @@ function Test-UiMenuVisible($element,$rect) {
   return $false
 }
 
-function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000) {
+function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "") {
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
   $trackForeground = $hwnd -eq [IntPtr]::Zero
@@ -3428,6 +3450,11 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   $observed = New-Object System.Collections.Generic.List[string]
   $condition = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+  if ($elementName) {
+    $nameCondition = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, $elementName)
+    $condition = [System.Windows.Automation.AndCondition]::new($condition, $nameCondition)
+  }
   $descendants = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
   # The focused editor may be exposed by UIA independently of the window's
   # descendant tree (e.g. modern, cross-process Windows app hosts).
@@ -3446,6 +3473,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   } catch {}
   $truncated = $false
   $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
+  if ($elementName) { $prioritizeFocused = $false }
   $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
   for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
     if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
@@ -3606,23 +3634,36 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
       }
-      try { $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 200 4000 }
+      $elementName = [string]$step.element_name
+      if ($elementName.Length -gt 120) { throw "UI_SNAPSHOT_ELEMENT_NAME_INVALID" }
+      $surface = [string]$step.observation_surface
+      $rootWindow = [IntPtr]::Zero
+      if ($surface -ceq "taskbar") {
+        $rootWindow = [MelNative]::FindWindow("Shell_TrayWnd", $null)
+        [uint32]$taskbarPid = 0
+        if ($rootWindow -eq [IntPtr]::Zero -or [MelNative]::GetWindowThreadProcessId($rootWindow, [ref]$taskbarPid) -eq 0 -or
+            (Get-Process -Id $taskbarPid -ErrorAction Stop).ProcessName -ne "explorer") {
+          throw "UI_SNAPSHOT_TASKBAR_UNAVAILABLE"
+        }
+      }
+      try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName }
       catch {
         if ($_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
-        $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 200 4000
+        $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
       }
-      return @{ action=$action; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
+      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission
-      $shot = Upload-Screenshot $commandId
+      $foregroundOnly = [string]$step.screenshot_scope -ceq "foreground"
+      $shot = Upload-Screenshot $commandId -ForegroundOnly:$foregroundOnly
       if ([string]$shot.key -eq '' -or [string]$shot.view_url -eq '' -or
           [string]$shot.key -notlike "computer/screenshots/$ComputerId/*" -or
           $null -eq $shot.screen_bounds -or [int]$shot.screen_bounds.width -le 0 -or
           [int]$shot.screen_bounds.height -le 0) { throw "SCREENSHOT_UPLOAD_UNCONFIRMED" }
-      return @{ action=$action; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
+      return @{ action=$action; screenshot_scope=[string]$step.screenshot_scope; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
     }
     "cursor.move" {
       if (-not [MelNative]::SetCursorPos([int]$step.x, [int]$step.y)) { throw "CURSOR_MOVE_FAILED" }

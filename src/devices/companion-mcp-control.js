@@ -1,6 +1,6 @@
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { runCompanionCommand } from "./computer-agent.js";
-import { proposeSignedCompanionActionForVerifiedOwner } from "./computer-companion-api.js";
+import { proposeSignedCompanionActionForVerifiedOwner, signalCompanionWorkReady } from "./computer-companion-api.js";
 
 const HEARTBEAT_MAX_AGE_MS = 20_000;
 const DEVICE_ONLINE_MAX_AGE_MS = 35_000;
@@ -90,12 +90,14 @@ function safeSnapshot(snapshot = {}) {
   const safeElements = elements.slice(0, 150).map((element) => {
     const type = safeText(element?.type, 60);
     const name = safeText(element?.name, 180);
-    const sensitive = element?.is_password === true || /password|passcode|mot de passe|secret|token/i.test(type + " " + name + " " + safeText(element?.id, 120));
+    const automationId = safeText(element?.id, 120);
+    const sensitive = element?.is_password === true || /password|passcode|mot de passe|secret|token/i.test(type + " " + name + " " + automationId);
     return {
       index: Number.isInteger(element?.i) ? element.i : null,
       type,
       name,
       value: sensitive ? null : safeText(element?.value, 500),
+      ...(automationId && !sensitive ? { automation_id: automationId } : {}),
       x: Number.isFinite(Number(element?.x)) ? Number(element.x) : null,
       y: Number.isFinite(Number(element?.y)) ? Number(element.y) : null,
       width: Number.isFinite(Number(element?.width ?? element?.w)) ? Number(element?.width ?? element?.w) : null,
@@ -167,22 +169,26 @@ async function readCommandScreenshot(env, device, commandId, captureOutput) {
  * Companion command queue. It returns UI Automation metadata and an optional PNG.
  * It refuses Session 0, a headless process, a stale heartbeat or a zero-sized screen.
  */
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, timeoutMs = 45_000 } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   const sessionId = crypto.randomUUID();
-  const steps = [{ action: "ui.snapshot", ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}) }];
-  if (include_screenshot) steps.push({ action: "screen.capture" });
+  const steps = [{ action: "ui.snapshot", ...(observation_surface ? { observation_surface } : {}), ...(element_name !== undefined ? { element_name } : {}),
+    ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}) }];
+  if (include_screenshot) steps.push({ action: "screen.capture", ...(screenshot_scope ? { screenshot_scope } : {}) });
   const command = await runCompanionCommand({
     db: env.DB,
     device,
     steps,
     sessionId,
     sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
-    timeoutMs
+    timeoutMs,
+    notifyReady: () => signalCompanionWorkReady(env, device.id)
   });
   if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
   const outputs = Array.isArray(command.outputs) ? command.outputs : [];
-  if (outputs.length !== steps.length || outputs[0]?.action !== "ui.snapshot") {
+  if (outputs.length !== steps.length || outputs[0]?.action !== "ui.snapshot" ||
+      (element_name !== undefined && outputs[0].element_name !== element_name) ||
+      (observation_surface !== undefined && outputs[0].observation_surface !== observation_surface)) {
     throw fail("COMPANION_OBSERVE_OUTPUT_INVALID");
   }
   const observation = {
@@ -193,12 +199,18 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     command_id: command.id,
     observed_at: new Date().toISOString(),
     snapshot: safeSnapshot(outputs[0]),
+    ...(observation_surface ? { observation_surface } : {}),
+    ...(command.timing_ms ? { command_timing_ms: command.timing_ms } : {}),
     ...(wait_for_ui_change_ms > 0 ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
   };
   if (!include_screenshot) return observation;
+  if (screenshot_scope && outputs[1]?.screenshot_scope !== screenshot_scope) {
+    throw fail("COMPANION_SCREENSHOT_SCOPE_UNAVAILABLE");
+  }
   return { ...observation,
     image_base64: await readCommandScreenshot(env, device, command.id, outputs[1]),
-    image_mime_type: "image/png"
+    image_mime_type: "image/png",
+    ...(screenshot_scope ? { screenshot_bounds: outputs[1]?.screen_bounds } : {})
   };
 }
 

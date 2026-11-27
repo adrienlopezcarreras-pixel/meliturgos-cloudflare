@@ -29,9 +29,10 @@ Write-Host 'COMPANION_PNG_BINARY_PAYLOAD_OK'
 
 # Exercise the real Upload-Screenshot function with controlled Windows PowerShell stubs.
 # The capture may change the owner's local permission; no request may be sent then.
-$start = $source.IndexOf('function Upload-Screenshot([string]$commandId) {')
+$start = $source.IndexOf('function Upload-Screenshot(')
+if ($start -lt 0) { throw 'COMPANION_UPLOAD_HANDLER_MISSING' }
 $end = $source.IndexOf('function Key-Token(', $start)
-if ($start -lt 0 -or $end -le $start) { throw 'COMPANION_UPLOAD_HANDLER_MISSING' }
+if ($end -le $start) { throw 'COMPANION_UPLOAD_HANDLER_INVALID' }
 . ([ScriptBlock]::Create($source.Substring($start, $end - $start)))
 $Server = 'https://mel.test'
 $script:accessAllowed = $true

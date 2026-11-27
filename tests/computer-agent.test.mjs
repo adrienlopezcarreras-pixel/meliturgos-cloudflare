@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { runComputerAgent, actionToSteps, parseAgentAction, describeSnapshot } from '../src/devices/computer-agent.js';
+import { runCompanionCommand, runComputerAgent, actionToSteps, parseAgentAction, describeSnapshot } from '../src/devices/computer-agent.js';
 import { evaluateComputerUsePlan } from '../src/devices/computer-use.js';
 
 async function setup({ remote = true, fresh = true } = {}) {
@@ -303,4 +303,42 @@ test('the agent opens a named website first and the policy allows exactly that o
   const plan = JSON.parse(row.plan_json);
   assert.deepEqual(plan.sandbox.allowed_origins, ['https://wikipedia.org']);
   db.close();
+});
+
+test('command timing separates queue, claimed execution and result detection', async () => {
+  const db = await setup();
+  let clock = 1_000;
+  const result = await runCompanionCommand({
+    db,
+    device: { id: 'PC-1', capabilities: ['computer.use'], allowed_apps: [], allowed_paths: [] },
+    steps: [{ action: 'ui.snapshot' }],
+    sessionId: 'timing-test',
+    now: () => clock,
+    sleep: async () => {
+      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',claimed_at=?,finished_at=?,result_json=?")
+        .bind(1_100, 1_350, '{"outputs":[]}').run();
+      clock = 1_400;
+    }
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.timing_ms, { queue_ms: 100, claim_to_result_ms: 250, result_detection_ms: 50 });
+});
+
+test('Companion observation can wake Windows after the command is durable', async () => {
+  const db = await setup();
+  const { ok, outputs } = await runCompanionCommand({
+    db,
+    device: { id: 'PC-1', capabilities: ['computer.use'], allowed_apps: [], allowed_paths: [] },
+    steps: [{ action: 'ui.snapshot' }],
+    sessionId: 'wake-test',
+    sleep: async () => {},
+    notifyReady: async () => {
+      const row = await db.prepare("SELECT id FROM computer_commands WHERE status='PENDING'").first();
+      assert.ok(row?.id);
+      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=? WHERE id=?")
+        .bind('{"outputs":[{"action":"ui.snapshot"}]}', row.id).run();
+    }
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(outputs, [{ action: 'ui.snapshot' }]);
 });
