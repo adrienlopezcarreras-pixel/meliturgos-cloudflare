@@ -486,10 +486,10 @@ function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$
   $body["signature"]=$signature
   try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
 }
-function Confirm-SignedTypedText([string]$Text) {
+function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,[IntPtr]$Foreground,[string]$RequestId,[string]$ConsentPath) {
   $form = New-Object System.Windows.Forms.Form
-  $form.Text = "Confirmer la saisie clavier"
-  $form.StartPosition = "CenterScreen"
+  $form.Text = "Autoriser cette action MEL ?"
+  $form.StartPosition = "Manual"
   $form.Size = New-Object System.Drawing.Size(760,560)
   $form.MinimumSize = New-Object System.Drawing.Size(560,420)
   $form.TopMost = $true
@@ -525,10 +525,45 @@ function Confirm-SignedTypedText([string]$Text) {
   $allow.Anchor = "Bottom,Right"
 
   $form.Controls.AddRange(@($label,$preview,$deny,$allow))
+  if (-not $Text) {
+    $label.Text = "MEL Companion demande une autorisation à usage unique : " + $Description
+    $preview.Visible = $false
+    $allow.Text = "Autoriser"
+    $form.MinimumSize = New-Object System.Drawing.Size(560,220)
+    $form.Height = 220
+  }
   $form.CancelButton = $deny
+  $area = [System.Windows.Forms.Screen]::FromHandle($Foreground).WorkingArea
+  $form.Location = New-Object System.Drawing.Point(
+    ([int]($area.Left + [Math]::Max(0, ($area.Width - $form.Width) / 2))),
+    ([int]($area.Top + [Math]::Max(0, ($area.Height - $form.Height) / 2)))
+  )
+  $timer = New-Object System.Windows.Forms.Timer
+  $timer.Interval = 200
+  $form.Tag = @{ Expiration=$Expires; RequestId=$RequestId; ConsentPath=$ConsentPath; DenyButton=$deny }
+  $timer.Add_Tick({
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { $form.Close() }
+  }.GetNewClosure())
+  $form.Add_Shown({
+    param($sender, $eventArgs)
+    $sender.Tag.DenyButton.Select()
+    $onScreen = [System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.Bounds.IntersectsWith($sender.Bounds) }
+    $display = if (-not $sender.Visible -or -not $onScreen) { "window_not_visible" }
+      elseif ([MelNative]::GetForegroundWindow() -eq $sender.Handle) { "window_foreground" }
+      else { "window_visible_background" }
+    try { Write-SignedProposalDiagnostic $sender.Tag.RequestId "pending" $display "local_consent" $false $sender.Tag.ConsentPath }
+    catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
+  })
   try {
-    return ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::Yes)
+    try { Write-SignedProposalDiagnostic $RequestId "pending" "dialog_requested" "local_consent" $false $ConsentPath }
+    catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
+    $timer.Start()
+    $choice = $form.ShowDialog()
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
+    return ($choice -eq [System.Windows.Forms.DialogResult]::Yes)
   } finally {
+    $timer.Dispose()
     $form.Dispose()
   }
 }
@@ -604,7 +639,7 @@ function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[stri
   foreach ($root in @((Split-Path -Parent $ConfigPath),(Join-Path ([IO.Path]::GetTempPath()) "MEL-Companion-Diagnostics"))) {
     try {
       [void][IO.Directory]::CreateDirectory($root)
-      $target=Join-Path $root "signed-control-last-result.json"
+      $target=Join-Path $root $(if ($Status -eq "pending") {"signed-control-consent-display.json"}else{"signed-control-last-result.json"})
       [IO.File]::WriteAllText($target,$json,[Text.Encoding]::UTF8)
       if($Status -in @("failed","blocked")){
         [IO.File]::WriteAllText((Join-Path $root "signed-control-last-error.json"),$json,[Text.Encoding]::UTF8)
@@ -721,12 +756,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $session=Get-SignedControlGrant
     $useSession=Test-SignedControlSession $session $foreground $action $launch
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
-    if(-not $useSession -and $action -eq "windows.input.type"){
-      if(-not (Confirm-SignedTypedText $typedText)){$status="owner_declined";return}
-    }elseif(-not $useSession){
-      $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
-      $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
-      if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
+    if(-not $useSession){
+      $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
+      if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath)){
+        $status="owner_declined";return
+      }
     }
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
