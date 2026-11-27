@@ -376,11 +376,25 @@ export async function awaitCompanionProposalForMcp(env, {
     reportedStatus === "REPORTED_COMPLETED_WINDOW_UNCONFIRMED" ? "unconfirmed" : null;
   const status = localVerification ? "REPORTED_COMPLETED" : reportedStatus;
   const terminal = status.startsWith("REPORTED_") || status === "REVOKED";
+  let confirmation;
+  if (status === "CLAIMED") {
+    const device = await env.DB.prepare("SELECT halted,metadata FROM computer_devices WHERE id=? LIMIT 1").bind(computerId).first();
+    const metadata = parseJson(device?.metadata);
+    const progress = metadata.signed_consent_progress;
+    const now = Date.now();
+    const reportedAt = progress?.reported_at;
+    if (device && Number(device.halted) !== 1 && metadata.remote_access_enabled === true &&
+        progress?.request_id === requestId && Number.isSafeInteger(reportedAt) &&
+        reportedAt <= now && now - reportedAt < HEARTBEAT_MAX_AGE_MS) {
+      confirmation = { display: progress.display, consent_path: progress.consent_path, reported_at: reportedAt };
+    }
+  }
   return {
     request_id: requestId,
     computer_id: computerId,
     status,
     pending: !terminal,
+    ...(confirmation ? { confirmation } : {}),
     device_reported: status.startsWith("REPORTED_") ? status.slice("REPORTED_".length).toLowerCase() : null,
     visually_verified: false,
     ...(localVerification ? { local_verification: localVerification } : {}),

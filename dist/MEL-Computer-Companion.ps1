@@ -708,6 +708,11 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
 
 function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized,[string]$ConsentPath) {
   if ($RequestId -cnotmatch '^[0-9a-f]{32}$') { return }
+  if ($Stage -eq "local_consent" -and $Status -eq "pending") {
+    $script:SignedConsentProgress = @{ request_id=$RequestId; display=$Reason; consent_path=$ConsentPath }
+  } elseif ($script:SignedConsentProgress -and $script:SignedConsentProgress.request_id -ceq $RequestId) {
+    $script:SignedConsentProgress = $null
+  }
   $diagnostic=[ordered]@{ request_id=$RequestId; status=$Status; reason=$Reason; stage=$Stage; authorized=$Authorized; consent_path=$ConsentPath; engine_version=$Version; computer_id=$ComputerId; at=[DateTime]::UtcNow.ToString("o") }
   $json=ConvertTo-Json -InputObject $diagnostic -Compress
   foreach ($root in @((Split-Path -Parent $ConfigPath),(Join-Path ([IO.Path]::GetTempPath()) "MEL-Companion-Diagnostics"))) {
@@ -1368,6 +1373,9 @@ function Send-Heartbeat {
     $body.ui_events = @($script:ExpressUiWatch.ReadRecent() | ForEach-Object {
       @{ sequence=$_.Sequence; kind=$_.Kind }
     })
+  }
+  if ($remoteEnabled -and $body.windows_interactive -and $script:SignedConsentProgress) {
+    $body.signed_consent_progress = $script:SignedConsentProgress
   }
   if ($null -eq $script:HeartbeatFailures) { $script:HeartbeatFailures = 0 }
   $diag = @{ last_error_code = [string]$script:HeartbeatLastError; http_ms = 0; engine_process_running = $true; consecutive_failures = [int]$script:HeartbeatFailures }

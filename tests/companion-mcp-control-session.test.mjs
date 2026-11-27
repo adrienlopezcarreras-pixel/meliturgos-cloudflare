@@ -190,3 +190,21 @@ test('Express refuses to report continuity when a retained event is missing', as
     status: 'gap', cursor: { epoch, sequence: 5 }, events: []
   });
 });
+
+test('receipt lookup only reports a fresh confirmation for the matching claimed request', async () => {
+  const { awaitCompanionProposalForMcp } = await import('../src/devices/companion-mcp-control.js');
+  const requestId = 'a'.repeat(32);
+  const progress = { request_id: requestId, display: 'window_foreground',
+    consent_path: 'prompt_grant_not_applicable', reported_at: Date.now() };
+  const DB = { prepare: sql => ({ bind: () => ({ first: async () =>
+    sql.includes('computer_signed_proposals') ? { status: 'CLAIMED', expires_at: Date.now() / 1000 + 30 } :
+      { halted: 0, metadata: JSON.stringify({ remote_access_enabled: true, signed_consent_progress: progress }) }
+  }) }) };
+  const read = () => awaitCompanionProposalForMcp({ DB }, { computer_id: 'pc-1', request_id: requestId });
+  assert.equal((await read()).confirmation.display, 'window_foreground');
+  progress.request_id = 'b'.repeat(32);
+  assert.equal((await read()).confirmation, undefined);
+  progress.request_id = requestId;
+  progress.reported_at -= 60_000;
+  assert.equal((await read()).confirmation, undefined);
+});

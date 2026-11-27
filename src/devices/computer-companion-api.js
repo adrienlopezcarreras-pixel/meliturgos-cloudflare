@@ -701,6 +701,16 @@ async function heartbeat(request,env,a){
     patch.ui_event_history={ui_event_epoch:b.ui_event_epoch,ui_events,received_at:now};
   }
  }
+ if(engineBeat||b.remote_access_enabled===false){
+  patch.signed_consent_progress=null;
+  const progress=b.signed_consent_progress;
+  if(engineBeat&&!a.device.halted&&b.remote_access_enabled===true&&patch.windows_interactive&&patch.windows_session_id>0&&
+     typeof progress?.request_id==="string"&&/^[a-f0-9]{32}$/.test(progress.request_id)&&
+     ["dialog_requested","window_foreground","window_visible_background","window_not_visible"].includes(progress.display)&&
+     ["prompt_no_valid_grant","prompt_grant_not_applicable"].includes(progress.consent_path)){
+   patch.signed_consent_progress={request_id:progress.request_id,display:progress.display,consent_path:progress.consent_path,reported_at:now};
+  }
+ }
  if(supervisorBeat)patch.supervisor_heartbeat_at=now;
  const diag=b.heartbeat_diag;
  if(diag&&typeof diag==="object"){
