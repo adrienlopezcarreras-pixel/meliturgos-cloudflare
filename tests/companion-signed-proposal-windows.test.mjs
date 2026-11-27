@@ -23,7 +23,7 @@ test('proposal HMAC is verified before the native owner prompt', () => {
   const end = asset.indexOf('function Poll-SignedProposalOnce', start);
   const body = asset.slice(start, end);
   assert.ok(start >= 0 && end > start);
-  assert.ok(body.indexOf('Test-SignedProposal') < body.indexOf('MessageBox]::Show'));
+  assert.ok(body.indexOf('Test-SignedProposal') < body.indexOf('Confirm-SignedAction'));
   assert.match(asset, /vi\.companion\.signed-request\.v1/);
   assert.match(asset, /HMACSHA256/);
   assert.match(asset, /FixedTime|\$diff -eq 0/);
@@ -33,12 +33,12 @@ test('native confirmation precedes one-use server authorization and input inject
   const start = asset.indexOf('function Invoke-SignedProposal');
   const end = asset.indexOf('function Poll-SignedProposalOnce', start);
   const body = asset.slice(start, end);
-  const prompt = body.indexOf('MessageBox]::Show');
+  const prompt = body.indexOf('Confirm-SignedAction');
   const approval = body.indexOf('/proposals/control-state?request_id=');
   const click = body.indexOf('mouse_event($MOUSE_LEFTDOWN');
   const key = body.indexOf('SendWait($send)');
   assert.ok(prompt >= 0 && approval > prompt && click > approval && key > approval);
-  assert.match(body, /DialogResult\]::Yes/);
+  assert.match(asset, /DialogResult\]::Yes/);
   assert.match(body, /SIGNED_PROPOSAL_NOT_AUTHORIZED_ONCE/);
   const focusGuards = body.match(/if\(\$script:MelExitRequested -or \(\$action -ne "windows\.app\.open" -and \[MelNative\]::GetForegroundWindow\(\) -ne \$foreground\)\)\{throw "SIGNED_PROPOSAL_(?:FOREGROUND_CHANGED|STOP_OR_FOCUS_CHANGED)"\}/g);
   assert.equal(focusGuards?.length, 2);
@@ -55,7 +55,7 @@ test('only constrained click, navigation-key and text-entry actions are admitted
   assert.match(body, /windows\.input\.type/);
   assert.match(body, /SIGNED_PROPOSAL_KEY_NOT_ALLOWED/);
   assert.match(body, /SIGNED_PROPOSAL_TEXT_INVALID/);
-  assert.match(body, /Confirm-SignedTypedText/);
+  assert.match(body, /Confirm-SignedAction/);
   assert.match(body, /Assert-FocusedEditable/);
   assert.match(body, /SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID/);
 });
@@ -217,4 +217,24 @@ test('a shared Windows app frame can reuse only the identified Calculator permis
   const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
   assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
   assert.match(policy, /allowed_apps -contains \$app/);
+});
+
+test('local diagnostics identify the consent path without recording the grant', () => {
+  const diagnostics = asset.slice(asset.indexOf('function Write-SignedProposalDiagnostic'), asset.indexOf('function Invoke-SignedProposal'));
+  assert.match(diagnostics, /consent_path=\$ConsentPath/);
+  assert.doesNotMatch(diagnostics, /grant\.id|\$typedText|\$session/);
+  assert.match(asset, /\$consentPath=if\(\$useSession\)\{"persistent_grant"\}elseif\(\$session\)\{"prompt_grant_not_applicable"\}else\{"prompt_no_valid_grant"\}/);
+  assert.match(asset, /Write-SignedProposalDiagnostic \$requestId \$status \$reason \$stage \$authorized \$consentPath/);
+});
+
+test('the shared consent dialog distinguishes presentation from request and expires locally', () => {
+  const prompt = asset.slice(asset.indexOf('function Confirm-SignedAction'), asset.indexOf('function Assert-FocusedEditable'));
+  assert.match(prompt, /Screen\]::FromHandle\(\$Foreground\)\.WorkingArea/);
+  assert.match(prompt, /\$form\.TopMost = \$true/);
+  assert.match(prompt, /\$form\.Add_Shown/);
+  assert.match(prompt, /window_visible_background/);
+  assert.match(prompt, /dialog_requested/);
+  assert.match(prompt, /\$timer\.Add_Tick[\s\S]*-ge \$Expires\) \{ \$form\.Close\(\)/);
+  assert.match(prompt, /ShowDialog\(\)[\s\S]*SIGNED_PROPOSAL_EXPIRED[\s\S]*DialogResult\]::Yes/);
+  assert.match(asset, /signed-control-consent-display\.json/);
 });
