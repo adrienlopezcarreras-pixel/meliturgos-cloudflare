@@ -3738,11 +3738,14 @@ function Test-UiMenuVisible($element,$rect) {
   return $false
 }
 
-function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "") {
+function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "", [int]$pageOffset = -1, [string]$pageWindow = "") {
   Initialize-UiAutomation
   $trackForeground = $hwnd -eq [IntPtr]::Zero
   if ($trackForeground) { $hwnd = [MelNative]::GetForegroundWindow() }
   if ($hwnd -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_NO_FOREGROUND_WINDOW" }
+  if ($pageOffset -gt 0 -and $pageWindow -cne $hwnd.ToInt64().ToString()) {
+    throw "UI_SNAPSHOT_PAGE_WINDOW_CHANGED"
+  }
   $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
   if ($null -eq $root) { throw "UI_SNAPSHOT_WINDOW_UNREADABLE" }
   $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -3762,7 +3765,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   # descendant tree (e.g. modern, cross-process Windows app hosts).
   $focused = $null
   $prioritizeFocused = $false
-  if (-not $elementName) {
+  if (-not $elementName -and $pageOffset -lt 0) {
     try {
       $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
       if ($null -ne $focused) {
@@ -3777,7 +3780,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   }
   $truncated = $false
   $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
-  $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
+  $firstIndex = if ($pageOffset -ge 0) { $pageOffset } elseif ($prioritizeFocused) { -1 } else { 0 }
   for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
     if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
       $truncated = $true
@@ -3801,6 +3804,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $relevant = ($useful -contains $type) -and ($name.Length -gt 0 -or $type -in @('Edit','Document','ComboBox'))
       if ($visible -and $relevant -and -not ($type -eq 'Text' -and $name.Length -lt 2)) {
         $value = ''
+        $valueTruncated = $false
         if (-not $cur.IsPassword -and $type -in @('Edit','Document','ComboBox')) {
           try {
             $pattern = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -3809,7 +3813,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
           if ($type -in @('Document','Edit') -and -not $value) {
             try {
               $textPattern = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
-              $value = [string]$textPattern.DocumentRange.GetText(201)
+              $value = [string]$textPattern.DocumentRange.GetText(501)
             } catch {}
           }
           # Normalize only an isolated embedded-object marker in an Edit
@@ -3820,7 +3824,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
               if ([string]$editValue.Current.Value -ceq '') { $value='' }
             } catch {}
           }
-          if ($value.Length -gt 200) { $value = $value.Substring(0, 200) }
+          if ($value.Length -gt 500) { $value = $value.Substring(0, 500); $valueTruncated = $true }
         }
         $items.Add([ordered]@{
           i = $items.Count + 1
@@ -3835,6 +3839,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
           focused = [bool]$cur.HasKeyboardFocus
           is_password = [bool]$cur.IsPassword
           value = $value
+          value_truncated = $valueTruncated
         })
       }
     } catch {
@@ -3844,7 +3849,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   if ($trackForeground -and [MelNative]::GetForegroundWindow() -ne $hwnd) {
     throw "UI_SNAPSHOT_FOREGROUND_CHANGED"
   }
-  if ($items.Count -eq 0 -and (-not $elementName -or $descendants.Count -gt 0)) {
+  if ($pageOffset -lt 0 -and $items.Count -eq 0 -and (-not $elementName -or $descendants.Count -gt 0)) {
     throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
   }
   $title = ''
@@ -3873,6 +3878,10 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     elements = $items.ToArray()
     truncated = $truncated
     elapsed_ms = [int]$clock.ElapsedMilliseconds
+    element_page = if ($pageOffset -ge 0) {
+      @{ offset=$pageOffset; window_handle=$hwnd.ToInt64().ToString();
+        next_offset=$(if ($truncated -and $index -gt $pageOffset -and $index -le 10000) { $index } else { $null }) }
+    }
     open_windows_truncated = ($windowHandles.Count -gt 15)
     open_windows = @($windows)
   }
@@ -4004,9 +4013,13 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
           throw "UI_SNAPSHOT_START_MENU_UNAVAILABLE"
         }
       }
-      try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName }
+      $pageOffset = if ($null -ne $step.element_page_offset) { [int]$step.element_page_offset } else { -1 }
+      if ($pageOffset -lt -1 -or $pageOffset -gt 10000 -or ($pageOffset -ge 0 -and $rootWindow -ne [IntPtr]::Zero)) {
+        throw "UI_SNAPSHOT_PAGE_INVALID"
+      }
+      try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName $pageOffset ([string]$step.element_page_window) }
       catch {
-        if ($rootWindow -ne [IntPtr]::Zero -or $_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
+        if ($pageOffset -ge 0 -or $rootWindow -ne [IntPtr]::Zero -or $_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
         $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
@@ -4017,7 +4030,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
         throw "UI_SNAPSHOT_DESKTOP_CHANGED"
       }
-      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows }
+      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows; element_page=$snapshot.element_page }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission

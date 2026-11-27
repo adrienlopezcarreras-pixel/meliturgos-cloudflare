@@ -40,6 +40,8 @@ const OBSERVE_TOOL = {
         properties: { epoch: { type: "string", pattern: "^[a-f0-9]{32}$" }, sequence: { type: "integer", minimum: 0 } }
       },
       screenshot_scope: { type: "string", enum: ["foreground"], description: "Capture only the visible foreground window bounds." },
+      element_page_offset: { type: "integer", minimum: 0, maximum: 10000, description: "Text-only foreground observation offset. Start at 0 and use the returned next offset." },
+      element_page_window: { type: "string", pattern: "^[1-9][0-9]{0,18}$", description: "Window handle returned on the first page. Required for subsequent pages." },
       element_name: { type: "string", minLength: 1, maxLength: 120, description: "Find visible UI Automation elements by their exact accessible name. Requires include_screenshot=false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT
     },
@@ -141,7 +143,12 @@ function validUiChangeWait(args, canObserve) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor", "event_stream_batches", "event_source"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor", "event_stream_batches", "event_source", "element_page_offset", "element_page_window"].includes(k)) &&
+    (args.element_page_offset === undefined ? args.element_page_window === undefined :
+      Number.isInteger(args.element_page_offset) && args.element_page_offset >= 0 && args.element_page_offset <= 10000 &&
+      args.include_screenshot === false && args.observation_surface === undefined && !args.wait_for_ui_change_ms &&
+      (args.element_page_offset === 0 ? args.element_page_window === undefined :
+        typeof args.element_page_window === "string" && /^[1-9][0-9]{0,18}$/.test(args.element_page_window))) &&
     (args.event_source === undefined || (args.event_source === "heartbeat" &&
       args.observation_surface === "express" && validId(args.computer_id) &&
       args.event_stream_batches === undefined && !args.wait_for_ui_change_ms)) &&

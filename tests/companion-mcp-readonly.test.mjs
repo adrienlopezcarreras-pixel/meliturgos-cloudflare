@@ -484,3 +484,16 @@ test('an authorized action without a receipt remains uncertain and should be ins
   assert.equal(outcome.executed, null);
   assert.match(outcome.instruction, /avant toute relance/);
 });
+
+test('subsequent element pages require a foreground window and text-only observation', async () => {
+  const options = { include_screenshot: false, element_page_offset: 150, element_page_window: '123' };
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async input => {
+    assert.deepEqual(input, options);
+    return { snapshot: {}, element_page: { offset: 150, window_handle: '123', next_offset: null } };
+  } });
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, element_page_window: undefined })).status, 400);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+});

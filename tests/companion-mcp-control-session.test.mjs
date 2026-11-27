@@ -126,7 +126,7 @@ test('native snapshot prioritizes the focused editor and avoids reading password
   const end = engine.indexOf('function Perform-Step', start);
   const snapshot = engine.slice(start, end);
   assert.match(snapshot, /IsOffscreenProperty, \$false/);
-  assert.match(snapshot, /\$firstIndex = if \(\$prioritizeFocused\) \{ -1 \}/);
+  assert.match(snapshot, /elseif \(\$prioritizeFocused\) \{ -1 \}/);
   assert.match(snapshot, /-not \$cur\.IsPassword -and \$type -in/);
   assert.doesNotMatch(snapshot, /foreach \(\$candidate in \$descendants\)/);
 });

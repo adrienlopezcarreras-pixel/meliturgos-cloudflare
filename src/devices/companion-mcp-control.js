@@ -100,6 +100,7 @@ function safeSnapshot(snapshot = {}) {
       value: sensitive ? null : (typeof element?.value === "string"
         ? element.value.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 500)
         : ""),
+      ...(!sensitive && element?.value_truncated === true ? { value_truncated: true } : {}),
       ...(automationId && !sensitive ? { automation_id: automationId } : {}),
       x: Number.isFinite(Number(element?.x)) ? Number(element.x) : null,
       y: Number.isFinite(Number(element?.y)) ? Number(element.y) : null,
@@ -207,7 +208,7 @@ export function resumeExpressEvents(snapshot, previous) {
   return { status: "continuous", cursor, events: pending };
 }
 
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, event_source, signal, timeoutMs = 45_000 } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, event_source, element_page_offset, element_page_window, signal, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   if (observation_surface === "express" && event_source === "heartbeat") {
     const history = device.ui_event_history;
@@ -224,6 +225,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
   }
   const sessionId = crypto.randomUUID();
   const steps = [{ action: "ui.snapshot", ...(observation_surface ? { observation_surface } : {}), ...(element_name !== undefined ? { element_name } : {}),
+    ...(element_page_offset !== undefined ? { element_page_offset, element_page_window } : {}),
     ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}),
     ...(observation_surface === "express" && event_cursor ? { event_cursor } : {}) }];
   if (include_screenshot) steps.push({ action: "screen.capture", ...(screenshot_scope ? { screenshot_scope } : {}) });
@@ -244,6 +246,15 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
       (observation_surface !== undefined && outputs[0].observation_surface !== observation_surface)) {
     throw fail("COMPANION_OBSERVE_OUTPUT_INVALID");
   }
+  const page = outputs[0].element_page;
+  if (element_page_offset !== undefined &&
+      (page?.offset !== element_page_offset || typeof page.window_handle !== "string" ||
+       !/^[1-9][0-9]{0,18}$/.test(page.window_handle) ||
+       (element_page_window !== undefined && page.window_handle !== element_page_window) ||
+       (page.next_offset !== null && (!Number.isInteger(page.next_offset) ||
+         page.next_offset <= page.offset || page.next_offset > 10000)))) {
+    throw fail("COMPANION_ELEMENT_PAGE_INVALID");
+  }
   const snapshot = safeSnapshot(outputs[0]);
   const observation = {
     computer_id: device.id,
@@ -253,6 +264,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     command_id: command.id,
     observed_at: new Date().toISOString(),
     snapshot,
+    ...(element_page_offset !== undefined ? { element_page: { offset: page.offset, window_handle: page.window_handle, next_offset: page.next_offset } } : {}),
     ...(observation_surface === "express" ? { event_history: resumeExpressEvents(snapshot, event_cursor) } : {}),
     ...(observation_surface ? { observation_surface } : {}),
     ...(command.timing_ms ? { command_timing_ms: command.timing_ms } : {}),

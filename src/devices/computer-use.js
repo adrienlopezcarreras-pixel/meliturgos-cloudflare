@@ -282,6 +282,11 @@ export function normalizeComputerUseRequest(input = {}) {
           typeof step.event_cursor?.epoch === "string" && /^[a-f0-9]{32}$/.test(step.event_cursor.epoch) &&
           Number.isSafeInteger(step.event_cursor.sequence) && step.event_cursor.sequence >= 0
         ? { event_cursor: { epoch: step.event_cursor.epoch, sequence: step.event_cursor.sequence } } : {}),
+      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT &&
+          Number.isInteger(step.element_page_offset) && step.element_page_offset >= 0 && step.element_page_offset <= 10000
+        ? { element_page_offset: step.element_page_offset,
+          element_page_window: typeof step.element_page_window === "string" && /^[1-9][0-9]{0,18}$/.test(step.element_page_window)
+            ? step.element_page_window : undefined } : {}),
       key: boundedText(step?.key, 80),
       // Unmodified inspection HWND: a numeric handle is accepted only when exact in JS.
       tab_index: numeric(step?.tab_index),
