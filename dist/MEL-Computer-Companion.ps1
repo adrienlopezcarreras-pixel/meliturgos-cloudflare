@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.26"
+$Version = "1.5.27"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -313,6 +313,34 @@ public static class MelNative {
 
   private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
+
+  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+  [StructLayout(LayoutKind.Sequential)] private struct GuiThreadInfo {
+    public uint Size, Flags;
+    public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+    public RECT CaretRect;
+  }
+  [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+
+  public static bool IsOwnedClickSurface(IntPtr foreground, IntPtr root) {
+    if (root == IntPtr.Zero || foreground == IntPtr.Zero ||
+        GetForegroundWindow() != foreground || !IsWindowVisible(root)) return false;
+    if (root == foreground) return true;
+    uint foregroundPid, rootPid;
+    uint thread = GetWindowThreadProcessId(foreground, out foregroundPid);
+    if (thread == 0 || GetWindowThreadProcessId(root, out rootPid) != thread || rootPid != foregroundPid)
+      return false;
+    IntPtr owner = GetWindow(root, 4); // GW_OWNER
+    for (int depth = 0; owner != IntPtr.Zero && depth < 8; depth++) {
+      if (owner == foreground) return true;
+      owner = GetWindow(owner, 4);
+    }
+    var name = new StringBuilder(64);
+    if (GetClassName(root, name, name.Capacity) == 0 || name.ToString() != "#32768") return false;
+    var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+    return GetGUIThreadInfo(thread, ref info) && (info.Flags & 0x1C) != 0 &&
+      (info.MenuOwner == foreground || GetAncestor(info.MenuOwner, 2) == foreground);
+  }
 
   public static IntPtr FindForegroundNativeMenu(IntPtr foreground) {
     uint ownerPid;
@@ -1078,7 +1106,9 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
            $hit -ne $taskbarHit -or [MelNative]::GetAncestor($hit,2) -ne $taskbar){
           throw "SIGNED_PROPOSAL_TASKBAR_TARGET_CHANGED"
         }
-      }elseif($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){
+      }elseif($hit -eq [IntPtr]::Zero -or
+        ([MelNative]::GetAncestor($hit,2) -ne $foreground -and
+          ($action -cne "windows.input.click" -or -not [MelNative]::IsOwnedClickSurface($foreground,[MelNative]::GetAncestor($hit,2))))){
         throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"
       }
       $cursorPoint=New-Object MelNative+POINT
@@ -1086,6 +1116,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
       }
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+      if([MelNative]::WindowFromPoint($hitPoint) -ne $hit){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
       if($action -in @("windows.input.scroll","windows.input.horizontal_scroll")){
         $wheelFlag=if($action -eq "windows.input.horizontal_scroll"){0x1000}else{$MOUSE_WHEEL}
         [MelNative]::mouse_event($wheelFlag,0,0,$wheelDelta,[UIntPtr]::Zero)
