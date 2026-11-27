@@ -345,6 +345,7 @@ test('monitor layout is explicitly requested without screenshots or UI Automatio
   assert.equal((await observe(options)).status, 200);
   assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
   assert.equal((await observe({ ...options, element_name: 'Save' })).status, 400);
+  assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
 });
 
 test('desktop icons can be inspected by name without a capture or an event wait', async () => {
