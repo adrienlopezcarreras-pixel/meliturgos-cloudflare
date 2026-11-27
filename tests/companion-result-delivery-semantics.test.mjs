@@ -6,10 +6,12 @@ test('Windows companion journals a single encrypted terminal outcome and replays
  const ps=readFileSync(new URL('../dist/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
  assert.match(ps,/ProtectedData]::Protect/);
  assert.match(ps,/ProtectedData]::Unprotect/);
- assert.match(ps,/function Save-CommandResult\(\$body\)/);
- const save=ps.split('function Save-CommandResult($body) {')[1]?.split('\nfunction Flush-CommandResult')[0];
+ const save = ps.match(/function Save-CommandResult\(\$body,\[string\]\$Journal = \$script:ResultJournal\) \{([\s\S]*?)\nfunction Flush-CommandResult/)?.[1];
  assert.ok(save);
- assert.ok(save.indexOf('COMPUTER_RESULT_PENDING_ALREADY') < save.indexOf('[System.IO.File]::WriteAllBytes($temp,$encrypted)'));
+ const duplicateGuard = save.indexOf('COMPUTER_RESULT_PENDING_ALREADY');
+ const write = save.indexOf('[System.IO.File]::WriteAllBytes($temp,$encrypted)');
+ assert.ok(duplicateGuard >= 0 && write > duplicateGuard);
+ assert.match(save,/\[System.IO.File\]::Move\(\$temp,\$Journal\)/);
  assert.match(save,/finally \{/);
  assert.match(save,/\[System.IO.File\]::Delete\(\$temp\)/);
  assert.match(ps,/function Flush-CommandResult/);

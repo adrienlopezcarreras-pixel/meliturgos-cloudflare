@@ -372,7 +372,7 @@ test('Windows Companion 2.3.20 preserves interactive desktop geometry and engine
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.22"/);
+  assert.match(companion,/\$Version = "1\.5\.23"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -545,8 +545,8 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
       method:'POST',headers:deviceHeaders,body:JSON.stringify(receipt)
     }),env);
-    assert.equal(response.status,409);
-    assert.equal((await response.json()).code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
+    assert.equal(response.status,202);
+    assert.equal((await response.json()).request_id,receipt.request_id);
 
     // Unicode text entry uses the same signed, one-use proposal channel.
     const typedText='Bonjour, Jérusalem !\nVérité interdite — 2026';

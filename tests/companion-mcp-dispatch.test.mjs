@@ -8,7 +8,7 @@ const env = {
 };
 const callbacks = {
   observe: async () => ({ computer_id: 'pc-1', snapshot: {}, image_base64: 'aGVsbG8=', image_mime_type: 'image/png' }),
-  act: async () => ({ request_id: 'a'.repeat(32), status: 'pending_native_confirmation' }),
+  act: async () => ({ request_id: 'a'.repeat(32), status: 'QUEUED' }),
   awaitProposal: async () => ({ status: 'REPORTED_COMPLETED', visually_verified: false }),
   halt: async () => ({ halted: true, rearm: 'LOCAL_PC_ONLY' })
 };

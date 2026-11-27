@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.22"/);
+  assert.match(asset, /\$Version = "1\.5\.23"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -82,7 +82,8 @@ test('signed receipt uses the server receipt v1 canonical field order', () => {
     prior = next;
   }
   assert.match(body, /vi\.companion\.receipt\.v1/);
-  assert.match(body, /\/proposals\/receipt/);
+  assert.match(body, /Save-CommandResult \$body \$script:SignedReceiptJournal/);
+  assert.match(asset, /function Flush-SignedProposalReceipt[\s\S]*\/proposals\/receipt/);
 });
 
 test('signed proposal polling runs inside the existing Companion supervision loop', () => {
@@ -234,7 +235,10 @@ test('the shared consent dialog distinguishes presentation from request and expi
   assert.match(prompt, /\$form\.Add_Shown/);
   assert.match(prompt, /window_visible_background/);
   assert.match(prompt, /dialog_requested/);
-  assert.match(prompt, /\$timer\.Add_Tick[\s\S]*-ge \$Expires\) \{ \$form\.Close\(\)/);
+  assert.match(prompt, /\$timer\.Add_Tick\(\{ Update-SignedConsentDialog \$form/);
+  const tick = asset.slice(asset.indexOf('function Update-SignedConsentDialog'), asset.indexOf('function Confirm-SignedAction'));
+  assert.match(tick, /-ge \$Dialog\.Tag\.Expiration[\s\S]*\$Dialog\.Close\(\)/);
+  assert.match(tick, /Send-Heartbeat -TimeoutSec 1/);
   assert.match(prompt, /ShowDialog\(\)[\s\S]*SIGNED_PROPOSAL_EXPIRED[\s\S]*DialogResult\]::Yes/);
   assert.match(asset, /signed-control-consent-display\.json/);
 });

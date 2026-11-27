@@ -97,7 +97,10 @@ function safeSnapshot(snapshot = {}) {
       index: Number.isInteger(element?.i) ? element.i : null,
       type,
       name,
-      value: sensitive ? null : safeText(element?.value, 500),
+      value: sensitive ? null : (typeof element?.value === "string"
+        ? element.value.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 500)
+        : ""),
+      ...(!sensitive && element?.value_truncated === true ? { value_truncated: true } : {}),
       ...(automationId && !sensitive ? { automation_id: automationId } : {}),
       x: Number.isFinite(Number(element?.x)) ? Number(element.x) : null,
       y: Number.isFinite(Number(element?.y)) ? Number(element.y) : null,
@@ -125,6 +128,7 @@ function safeSnapshot(snapshot = {}) {
     process: safeText(snapshot.process, 120),
     truncated: snapshot.truncated === true,
     elapsed_ms: Number.isFinite(Number(snapshot.elapsed_ms)) ? Number(snapshot.elapsed_ms) : null,
+    ...(snapshot.open_windows_truncated === true || windows.length > 15 ? { open_windows_truncated: true } : {}),
     open_windows: windows.slice(0, 15).map((window) => ({
       process: safeText(window?.process, 100),
       title: safeText(window?.title, 180),
@@ -204,7 +208,7 @@ export function resumeExpressEvents(snapshot, previous) {
   return { status: "continuous", cursor, events: pending };
 }
 
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, event_source, signal, timeoutMs = 45_000 } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, event_source, element_page_offset, element_page_window, signal, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   if (observation_surface === "express" && event_source === "heartbeat") {
     const history = device.ui_event_history;
@@ -221,6 +225,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
   }
   const sessionId = crypto.randomUUID();
   const steps = [{ action: "ui.snapshot", ...(observation_surface ? { observation_surface } : {}), ...(element_name !== undefined ? { element_name } : {}),
+    ...(element_page_offset !== undefined ? { element_page_offset, element_page_window } : {}),
     ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}),
     ...(observation_surface === "express" && event_cursor ? { event_cursor } : {}) }];
   if (include_screenshot) steps.push({ action: "screen.capture", ...(screenshot_scope ? { screenshot_scope } : {}) });
@@ -241,6 +246,15 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
       (observation_surface !== undefined && outputs[0].observation_surface !== observation_surface)) {
     throw fail("COMPANION_OBSERVE_OUTPUT_INVALID");
   }
+  const page = outputs[0].element_page;
+  if (element_page_offset !== undefined &&
+      (page?.offset !== element_page_offset || typeof page.window_handle !== "string" ||
+       !/^[1-9][0-9]{0,18}$/.test(page.window_handle) ||
+       (element_page_window !== undefined && page.window_handle !== element_page_window) ||
+       (page.next_offset !== null && (!Number.isInteger(page.next_offset) ||
+         page.next_offset <= page.offset || page.next_offset > 10000)))) {
+    throw fail("COMPANION_ELEMENT_PAGE_INVALID");
+  }
   const snapshot = safeSnapshot(outputs[0]);
   const observation = {
     computer_id: device.id,
@@ -250,6 +264,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     command_id: command.id,
     observed_at: new Date().toISOString(),
     snapshot,
+    ...(element_page_offset !== undefined ? { element_page: { offset: page.offset, window_handle: page.window_handle, next_offset: page.next_offset } } : {}),
     ...(observation_surface === "express" ? { event_history: resumeExpressEvents(snapshot, event_cursor) } : {}),
     ...(observation_surface ? { observation_surface } : {}),
     ...(command.timing_ms ? { command_timing_ms: command.timing_ms } : {}),
@@ -298,23 +313,38 @@ export async function proposeCompanionActionForMcp(env, args) {
   const now = Date.now();
   await env.DB.prepare("DELETE FROM companion_mcp_idempotency WHERE created_at<?")
     .bind(now - IDEMPOTENCY_RETENTION_MS).run();
-  const inserted = await env.DB.prepare(
-    "INSERT OR IGNORE INTO companion_mcp_idempotency(owner_id,computer_id,idempotency_key,request_id,status,created_at) VALUES(?,?,?,NULL,'CREATING',?)"
-  ).bind(ownerId, computerId, idempotencyKey, now).run();
-  if (Number(inserted?.meta?.changes) !== 1) {
-    const prior = await env.DB.prepare(
-      "SELECT request_id,status FROM companion_mcp_idempotency WHERE owner_id=? AND computer_id=? AND idempotency_key=? LIMIT 1"
-    ).bind(ownerId, computerId, idempotencyKey).first();
+  const identity = [ownerId, computerId, idempotencyKey];
+  const lookup = () => env.DB.prepare(
+    "SELECT request_id,status FROM companion_mcp_idempotency WHERE owner_id=? AND computer_id=? AND idempotency_key=? LIMIT 1"
+  ).bind(...identity).first();
+  const replay = async (prior) => {
     if (!prior) throw fail("COMPANION_IDEMPOTENCY_LOOKUP_FAILED");
     if (prior.request_id) {
+      const existing = await env.DB.prepare(
+        "SELECT action,payload_json FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1"
+      ).bind(prior.request_id, computerId).first();
+      if (!existing) throw fail("COMPANION_IDEMPOTENCY_PROPOSAL_NOT_FOUND");
+      const original = parseJson(existing.payload_json, null);
+      const expected = {
+        ...args.payload,
+        ...(args.expected_window !== undefined ? { expected_window: args.expected_window } : {}),
+        ...(args.expected_process !== undefined ? { expected_process: args.expected_process } : {})
+      };
+      const fields = Object.keys(expected);
+      if (existing.action !== args.action || !original || Object.keys(original).length !== fields.length ||
+          !fields.every(key => Object.hasOwn(original, key) && original[key] === expected[key])) {
+        throw fail("COMPANION_IDEMPOTENCY_PAYLOAD_MISMATCH");
+      }
       return {
         request_id: String(prior.request_id),
-        status: "pending_native_confirmation",
+        status: "QUEUED",
         idempotent_replay: true
       };
     }
     return { request_id: null, status: String(prior.status || "CREATING"), idempotent_replay: true };
-  }
+  };
+  const prior = await lookup();
+  if (prior) return replay(prior);
   try {
     const proposal = await proposeSignedCompanionActionForVerifiedOwner(env, {
       computer_id: computerId,
@@ -322,19 +352,24 @@ export async function proposeCompanionActionForMcp(env, args) {
       payload: args.payload,
       expected_window: args.expected_window,
       expected_process: args.expected_process
+    }, async (fields) => {
+      const [nonce] = fields;
+      const [reservation] = await env.DB.batch([
+        env.DB.prepare(`INSERT INTO companion_mcp_idempotency
+          (owner_id,computer_id,idempotency_key,request_id,status,created_at)
+          VALUES(?,?,?,?,'CREATED',?) ON CONFLICT(owner_id,computer_id,idempotency_key) DO NOTHING`)
+          .bind(...identity, nonce, Date.now()),
+        env.DB.prepare(`INSERT INTO computer_signed_proposals
+          (nonce,device_id,action,payload_json,issued_at,expires_at,status)
+          SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM companion_mcp_idempotency
+            WHERE owner_id=? AND computer_id=? AND idempotency_key=? AND request_id=?)`)
+          .bind(...fields, ...identity, nonce)
+      ]);
+      return Number(reservation?.meta?.changes) === 1;
     });
-    if (!proposal?.request_id || proposal.status !== "pending_native_confirmation") {
-      throw fail("COMPANION_PROPOSAL_NOT_CREATED");
-    }
-    const updated = await env.DB.prepare(
-      "UPDATE companion_mcp_idempotency SET request_id=?,status='CREATED' WHERE owner_id=? AND computer_id=? AND idempotency_key=? AND status='CREATING'"
-    ).bind(proposal.request_id, ownerId, computerId, idempotencyKey).run();
-    if (Number(updated?.meta?.changes) !== 1) throw fail("COMPANION_IDEMPOTENCY_COMMIT_FAILED");
-    return { request_id: proposal.request_id, status: proposal.status, idempotent_replay: false };
+    return { ...proposal, idempotent_replay: false };
   } catch (error) {
-    await env.DB.prepare(
-      "UPDATE companion_mcp_idempotency SET status='FAILED' WHERE owner_id=? AND computer_id=? AND idempotency_key=? AND status='CREATING'"
-    ).bind(ownerId, computerId, idempotencyKey).run();
+    if (error?.code === "COMPANION_IDEMPOTENCY_CONFLICT") return replay(await lookup());
     throw fail(error?.code || "COMPANION_PROPOSAL_NOT_CREATED");
   }
 }
@@ -349,38 +384,79 @@ export async function awaitCompanionProposalForMcp(env, {
   const waitMs = Math.max(0, Math.min(PROPOSAL_WAIT_MAX_MS, Number(wait_ms) || 0));
   const deadline = Date.now() + waitMs;
   let row = null;
+  let confirmation;
   do {
     row = await env.DB.prepare(
-      "SELECT status,issued_at,expires_at FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1"
+      `SELECT proposal.status,proposal.issued_at,proposal.expires_at,
+              device.halted,device.metadata AS consent_metadata
+       FROM computer_signed_proposals AS proposal
+       LEFT JOIN computer_devices AS device ON device.id=proposal.device_id AND proposal.status='CLAIMED'
+       WHERE proposal.nonce=? AND proposal.device_id=? LIMIT 1`
     ).bind(requestId, computerId).first();
     if (!row) throw fail("COMPANION_PROPOSAL_NOT_FOUND");
+    confirmation = undefined;
     const status = String(row.status || "");
-    if (status.startsWith("REPORTED_") || status === "REVOKED") break;
+    if (status.startsWith("REPORTED_") || ["REVOKED", "REVOKED_AFTER_AUTHORIZATION"].includes(status)) break;
     if (Number(row.expires_at || 0) <= Math.floor(Date.now() / 1000)) {
+      const mayHaveExecuted = status === "AUTHORIZED_ONCE";
       return {
-        request_id: requestId, computer_id: computerId, status: "EXPIRED",
-        pending: false, device_reported: null, visually_verified: false
+        request_id: requestId, computer_id: computerId,
+        status: mayHaveExecuted ? "RECEIPT_MISSING" : "EXPIRED",
+        pending: false, device_reported: null, visually_verified: false,
+        ...(mayHaveExecuted ? {
+          next_step: "Vérifier le résultat visible et rechercher le reçu avec le même identifiant avant toute relance."
+        } : {})
       };
+    }
+    if (status === "CLAIMED") {
+      const metadata = parseJson(row.consent_metadata) || {};
+      const progress = metadata.signed_consent_progress;
+      const now = Date.now();
+      const reportedAt = progress?.reported_at;
+      if (row.halted != null && Number(row.halted) !== 1 && metadata.remote_access_enabled === true &&
+          progress?.request_id === requestId && Number.isSafeInteger(reportedAt) &&
+          reportedAt <= now && now - reportedAt < HEARTBEAT_MAX_AGE_MS) {
+        confirmation = { display: progress.display, consent_path: progress.consent_path, consent_reason: progress.consent_reason ?? null, reported_at: reportedAt };
+        if (confirmation.display === "window_foreground") break;
+      }
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(400, remaining)));
   } while (true);
+  const checkedAt = Math.floor(Date.now() / 1000);
+  const issuedAt = row.issued_at;
+  const proposalAgeMs = Number.isSafeInteger(issuedAt) && issuedAt > 0 && issuedAt <= checkedAt
+    ? (checkedAt - issuedAt) * 1000 : null;
   const [reportedStatus, reason] = String(row.status || "UNKNOWN").split(":");
   const localVerification = reportedStatus === "REPORTED_COMPLETED_WINDOW_MATCHED" ? "matched" :
     reportedStatus === "REPORTED_COMPLETED_WINDOW_UNCONFIRMED" ? "unconfirmed" : null;
   const status = localVerification ? "REPORTED_COMPLETED" : reportedStatus;
-  const terminal = status.startsWith("REPORTED_") || status === "REVOKED";
+  const terminal = status.startsWith("REPORTED_") || ["REVOKED", "REVOKED_AFTER_AUTHORIZATION"].includes(status);
+  const uncertainOutcome = [
+    "REPORTED_QUEUED", "REPORTED_FAILED", "REPORTED_UNVERIFIED", "REVOKED_AFTER_AUTHORIZATION"
+  ].includes(status);
   return {
     request_id: requestId,
     computer_id: computerId,
     status,
     pending: !terminal,
+    ...(proposalAgeMs !== null ? { proposal_age_ms: proposalAgeMs } : {}),
+    ...(uncertainOutcome ? { execution_outcome: "unknown" } : {}),
+    ...(status === "AUTHORIZED_ONCE" ? { execution_outcome: "awaiting_receipt" } : {}),
+    ...(!terminal && Number.isSafeInteger(row.expires_at) && row.expires_at > 0
+      ? { expires_at: new Date(row.expires_at * 1000).toISOString() } : {}),
+    ...(confirmation ? { confirmation } : {}),
     device_reported: status.startsWith("REPORTED_") ? status.slice("REPORTED_".length).toLowerCase() : null,
     visually_verified: false,
     ...(localVerification ? { local_verification: localVerification } : {}),
     ...(["REPORTED_BLOCKED", "REPORTED_FAILED"].includes(status) && isCompanionReceiptReason(reason) ? { reason } : {}),
-    next_step: status === "REPORTED_COMPLETED" ? "Call mel_observe to verify the visible result." : null
+    next_step: status === "REPORTED_COMPLETED"
+      ? "Vérifier le résultat visible avec mel_observe."
+      : uncertainOutcome ? "Vérifier le résultat visible avant toute relance. Le reçu ne confirme pas l’effet de l’action."
+      : confirmation?.display === "window_foreground" ? "La fenêtre de confirmation a été observée au premier plan. Répondre localement si la demande est toujours affichée."
+      : confirmation?.display === "window_visible_background" ? "La fenêtre de confirmation a été observée en arrière-plan."
+      : null
   };
 }
 
@@ -401,7 +477,7 @@ export async function haltCompanionForMcp(env, { computer_id = "" } = {}) {
     issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL
   )`).run();
   const revoked = await env.DB.prepare(
-    "UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
+    "UPDATE computer_signed_proposals SET status=CASE WHEN status='AUTHORIZED_ONCE' THEN 'REVOKED_AFTER_AUTHORIZATION' ELSE 'REVOKED' END WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
   ).bind(computerId).run();
   if (revoked?.success === false) throw fail("COMPANION_PROPOSAL_REVOKE_FAILED");
   const cancelled = await env.DB.prepare(

@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.22"
+$Version = "1.5.23"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -310,13 +310,30 @@ public static class MelNative {
   private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
 
+  public static IntPtr FindForegroundNativeMenu(IntPtr foreground) {
+    uint ownerPid;
+    if (foreground == IntPtr.Zero || GetForegroundWindow() != foreground ||
+        GetWindowThreadProcessId(foreground, out ownerPid) == 0) return IntPtr.Zero;
+    IntPtr menu = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr window, IntPtr ignored) {
+      uint pid;
+      if (!IsWindowVisible(window) || GetWindowThreadProcessId(window, out pid) == 0 ||
+          pid != ownerPid) return true;
+      var name = new StringBuilder(64);
+      if (GetClassName(window, name, name.Capacity) == 0 || name.ToString() != "#32768") return true;
+      menu = window;
+      return false;
+    }, IntPtr.Zero);
+    return GetForegroundWindow() == foreground ? menu : IntPtr.Zero;
+  }
+
   public static IntPtr[] ListTitledWindows() {
     var windows = new System.Collections.Generic.List<IntPtr>();
     EnumWindows(delegate(IntPtr window, IntPtr ignored) {
       if (IsWindowVisible(window) && GetWindowText(window, new StringBuilder(2), 2) > 0) {
         windows.Add(window);
       }
-      return windows.Count < 15;
+      return windows.Count < 16;
     }, IntPtr.Zero);
     return windows.ToArray();
   }
@@ -392,6 +409,7 @@ function Headers {
 $script:ProposalWakeSocket = $null
 $script:ProposalWakeTask = $null
 $script:ProposalWakeRetryAt = [DateTime]::MinValue
+$script:ProposalWakeLastFailure = $null
 $script:ProposalWakeBuffer = New-Object 'byte[]' 64
 
 function Close-ProposalWake {
@@ -422,20 +440,23 @@ function Wait-ProposalWake([int]$DelayMs) {
       if ($null -ne $script:ProposalWakeTask -and $script:ProposalWakeTask.IsCompleted) {
         $result = $script:ProposalWakeTask.GetAwaiter().GetResult() -as [System.Net.WebSockets.WebSocketReceiveResult]
         if ($result -and $result.MessageType -ne [System.Net.WebSockets.WebSocketMessageType]::Text) {
+          $script:ProposalWakeLastFailure = "socket_closed"
           Close-ProposalWake
         } else {
           $ready = $result -and $result.EndOfMessage -and $result.Count -eq 5 -and
             [Text.Encoding]::ASCII.GetString($script:ProposalWakeBuffer, 0, 5) -ceq "ready"
           $segment = [ArraySegment[byte]]::new($script:ProposalWakeBuffer)
           $script:ProposalWakeTask = $script:ProposalWakeSocket.ReceiveAsync($segment, [Threading.CancellationToken]::None)
-          if ($ready) { return }
+          if ($ready) { $script:ProposalWakeLastFailure = $null; return }
         }
       } elseif ($null -ne $script:ProposalWakeSocket -and
           $script:ProposalWakeSocket.State -eq [System.Net.WebSockets.WebSocketState]::Connecting -and
           $now -ge $script:ProposalWakeRetryAt.AddSeconds(-20)) {
+        $script:ProposalWakeLastFailure = "connect_timeout"
         Close-ProposalWake
       }
     } catch {
+      $script:ProposalWakeLastFailure = "transport_failure"
       Close-ProposalWake
     }
     if (-not $Headless) { [System.Windows.Forms.Application]::DoEvents() }
@@ -544,9 +565,33 @@ function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$
   finally{$hmac.Dispose()}
   $body=$canonical
   $body["signature"]=$signature
-  try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
+  try {
+    Save-CommandResult $body $script:SignedReceiptJournal
+    return (Flush-SignedProposalReceipt)
+  } catch {
+    Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_FAILED"
+    return $false
+  }
 }
-function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,[IntPtr]$Foreground,[string]$RequestId,[string]$ConsentPath) {
+function Update-SignedConsentDialog($Dialog) {
+  if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Dialog.Tag.Expiration -or $script:MelExitRequested) {
+    $Dialog.Close()
+    return
+  }
+  $remaining = [Math]::Max(0, $Dialog.Tag.Expiration - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+  $caption = "Autoriser cette action MEL ? ($remaining s)"
+  if ($Dialog.Text -cne $caption) { $Dialog.Text = $caption }
+  if (((Get-Date) - $script:SupervisionHeartbeatAt).TotalSeconds -lt 10) { return }
+  $script:SupervisionHeartbeatAt = Get-Date
+  Send-Heartbeat -TimeoutSec 1
+  try { Assert-LocalRemoteAccess }
+  catch {
+    $Dialog.Tag.Stopped = $true
+    $Dialog.Close()
+  }
+}
+
+function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,[IntPtr]$Foreground,[string]$RequestId,[string]$ConsentPath,[string]$ConsentReason) {
   $form = New-Object System.Windows.Forms.Form
   $form.Text = "Autoriser cette action MEL ?"
   $form.StartPosition = "Manual"
@@ -600,10 +645,8 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
   )
   $timer = New-Object System.Windows.Forms.Timer
   $timer.Interval = 200
-  $form.Tag = @{ Expiration=$Expires; RequestId=$RequestId; ConsentPath=$ConsentPath; DenyButton=$deny }
-  $timer.Add_Tick({
-    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { $form.Close() }
-  }.GetNewClosure())
+  $form.Tag = @{ ConsentReason=$ConsentReason; Expiration=$Expires; RequestId=$RequestId; ConsentPath=$ConsentPath; DenyButton=$deny }
+  $timer.Add_Tick({ Update-SignedConsentDialog $form }.GetNewClosure())
   $form.Add_Shown({
     param($sender, $eventArgs)
     $sender.Tag.DenyButton.Select()
@@ -611,15 +654,16 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
     $display = if (-not $sender.Visible -or -not $onScreen) { "window_not_visible" }
       elseif ([MelNative]::GetForegroundWindow() -eq $sender.Handle) { "window_foreground" }
       else { "window_visible_background" }
-    try { Write-SignedProposalDiagnostic $sender.Tag.RequestId "pending" $display "local_consent" $false $sender.Tag.ConsentPath }
+    try { Write-SignedProposalDiagnostic $sender.Tag.RequestId "pending" $display "local_consent" $false $sender.Tag.ConsentPath $sender.Tag.ConsentReason }
     catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
   })
   try {
-    try { Write-SignedProposalDiagnostic $RequestId "pending" "dialog_requested" "local_consent" $false $ConsentPath }
+    try { Write-SignedProposalDiagnostic $RequestId "pending" "dialog_requested" "local_consent" $false $ConsentPath $ConsentReason }
     catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
     $timer.Start()
     $choice = $form.ShowDialog()
+    if ($form.Tag.Stopped -or $script:MelExitRequested) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
     return ($choice -eq [System.Windows.Forms.DialogResult]::Yes)
   } finally {
@@ -678,7 +722,8 @@ function Save-SignedControlGrant {
   }
 }
 
-function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch) {
+function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason) {
+  if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
   if ($action -eq "windows.input.drag" -or -not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
@@ -695,11 +740,19 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
     }else{$processName}
     return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox") -and
       $current.allowed_apps -contains $app
-  }catch{return $false}
+  }catch{
+    if ($ConsentReason) { $ConsentReason.Value = "target_or_configuration_unreadable" }
+    return $false
+  }
 }
 
-function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized,[string]$ConsentPath) {
+function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized,[string]$ConsentPath,[string]$ConsentReason) {
   if ($RequestId -cnotmatch '^[0-9a-f]{32}$') { return }
+  if ($Stage -eq "local_consent" -and $Status -eq "pending") {
+    $script:SignedConsentProgress = @{ request_id=$RequestId; display=$Reason; consent_path=$ConsentPath; consent_reason=$ConsentReason }
+  } elseif ($script:SignedConsentProgress -and $script:SignedConsentProgress.request_id -ceq $RequestId) {
+    $script:SignedConsentProgress = $null
+  }
   $diagnostic=[ordered]@{ request_id=$RequestId; status=$Status; reason=$Reason; stage=$Stage; authorized=$Authorized; consent_path=$ConsentPath; engine_version=$Version; computer_id=$ComputerId; at=[DateTime]::UtcNow.ToString("o") }
   $json=ConvertTo-Json -InputObject $diagnostic -Compress
   foreach ($root in @((Split-Path -Parent $ConfigPath),(Join-Path ([IO.Path]::GetTempPath()) "MEL-Companion-Diagnostics"))) {
@@ -871,11 +924,12 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }
     $session=Get-SignedControlGrant
-    $useSession=-not $isWindowAction -and (Test-SignedControlSession $session $foreground $action $launch)
+    $consentReason=if($session){"single_use_action"}else{"grant_missing_or_invalid"}
+    $useSession=-not $isWindowAction -and $session -and (Test-SignedControlSession $session $foreground $action $launch ([ref]$consentReason))
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
-      if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath)){
+      if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath $consentReason)){
         $status="owner_declined";return
       }
     }
@@ -1008,7 +1062,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           [uint32]$activePid=0
           [void][MelNative]::GetWindowThreadProcessId($active,[ref]$activePid)
           $process=Get-Process -Id $activePid -ErrorAction SilentlyContinue
-          if($process -and $process.ProcessName -eq $expectedProcess){
+          if($process -and $process.ProcessName -eq $expectedProcess -and
+             (-not $payload.expected_window -or $active.ToInt64().ToString() -ceq [string]$payload.expected_window)){
             $localVerification="matched"
             break
           }
@@ -1033,8 +1088,62 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   }
 }
 $script:SignedProposalActiveUntil = [DateTime]::MinValue
+function Flush-SignedProposalReceipt {
+  $journal = $script:SignedReceiptJournal
+  if (-not [IO.File]::Exists($journal)) { return $true }
+  if ([DateTime]::UtcNow -lt $script:SignedReceiptRetryAt) { return $false }
+  $script:SignedReceiptRetryAt = [DateTime]::UtcNow.AddSeconds(5)
+  try {
+    $encrypted = [IO.File]::ReadAllBytes($journal)
+    try {
+      $bytes = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+      $body = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+      if ($body.schema -cne "vi.companion.receipt.v1" -or $body.request_id -cnotmatch '^[a-f0-9]{32}$' -or
+          $body.signature -cnotmatch '^[a-f0-9]{64}$' -or $body.issued_at -isnot [ValueType] -or
+          $body.executed -isnot [bool]) {
+        throw "SIGNED_PROPOSAL_RECEIPT_JOURNAL_INVALID"
+      }
+    } catch {
+      $quarantine = $journal + ".invalid"
+      if ([IO.File]::Exists($quarantine)) {
+        [IO.File]::Replace($journal,$quarantine,[NullString]::Value)
+      } else {
+        [IO.File]::Move($journal,$quarantine)
+      }
+      $script:SignedReceiptRetryAt = [DateTime]::MinValue
+      $script:SignedReceiptDeliveryState = "quarantined"
+      Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_QUARANTINED"
+      return $true
+    }
+    if ($body.computer_id -cne $ComputerId -or
+        [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
+      [IO.File]::Delete($journal)
+      $script:SignedReceiptDeliveryState = "expired_or_device_changed"
+      Write-Warning "SIGNED_PROPOSAL_RECEIPT_EXPIRED_OR_DEVICE_CHANGED"
+      return $true
+    }
+    Assert-LocalRemoteAccess
+    $ack = Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 2
+    if ($ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or $ack.executed -cne $body.executed) {
+      throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
+    }
+    [IO.File]::Delete($journal)
+    $script:SignedReceiptRetryAt = [DateTime]::MinValue
+    $script:SignedReceiptDeliveryState = "acknowledged"
+    $script:SignedReceiptFailure = $null
+    return $true
+  } catch {
+    $script:SignedReceiptDeliveryState = "retry_pending"
+    $script:SignedReceiptFailure = if ($_.Exception.Message -ceq "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID") { "ack_mismatch" }
+      elseif ($_.Exception.Response) { "http_rejected" } else { "transport_or_local_failure" }
+    Write-Warning "SIGNED_PROPOSAL_RECEIPT_DELIVERY_UNCONFIRMED"
+    return $false
+  }
+}
+
 function Poll-SignedProposalOnce([int]$WaitMs = 0) {
   try {
+    if (-not (Flush-SignedProposalReceipt)) { return }
     if(((Get-Date)-$script:SignedProposalCapabilitiesAt).TotalSeconds -ge 30){
       $caps=Invoke-MelJson -Path "/api/computer/v1/proposals/capabilities" -Method "GET" -TimeoutSec 8
       if($caps.ok -ne $true -or $caps.schema -ne "vi.companion.proposal-capabilities.v1" -or $caps.computer_id -cne $ComputerId){throw "SIGNED_PROPOSAL_CAPABILITIES_INVALID"}
@@ -1361,8 +1470,15 @@ function Send-Heartbeat {
       @{ sequence=$_.Sequence; kind=$_.Kind }
     })
   }
+  if ($remoteEnabled -and $body.windows_interactive -and $script:SignedConsentProgress) {
+    $body.signed_consent_progress = $script:SignedConsentProgress
+  }
   if ($null -eq $script:HeartbeatFailures) { $script:HeartbeatFailures = 0 }
   $diag = @{ last_error_code = [string]$script:HeartbeatLastError; http_ms = 0; engine_process_running = $true; consecutive_failures = [int]$script:HeartbeatFailures }
+  $diag.wake_state = if ($script:ProposalWakeSocket.State -eq [System.Net.WebSockets.WebSocketState]::Open) { "connected" } else { "http_fallback" }
+  $diag.wake_failure = $script:ProposalWakeLastFailure
+  $diag.receipt_delivery = $script:SignedReceiptDeliveryState
+  if ($script:SignedReceiptDeliveryState -eq "retry_pending") { $diag.receipt_failure = $script:SignedReceiptFailure }
   $body.heartbeat_diag = $diag
   $started = Get-Date
   try {
@@ -3680,11 +3796,14 @@ function Test-UiMenuVisible($element,$rect) {
   return $false
 }
 
-function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "") {
+function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "", [int]$pageOffset = -1, [string]$pageWindow = "") {
   Initialize-UiAutomation
   $trackForeground = $hwnd -eq [IntPtr]::Zero
   if ($trackForeground) { $hwnd = [MelNative]::GetForegroundWindow() }
   if ($hwnd -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_NO_FOREGROUND_WINDOW" }
+  if ($pageOffset -gt 0 -and $pageWindow -cne $hwnd.ToInt64().ToString()) {
+    throw "UI_SNAPSHOT_PAGE_WINDOW_CHANGED"
+  }
   $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
   if ($null -eq $root) { throw "UI_SNAPSHOT_WINDOW_UNREADABLE" }
   $clock = [System.Diagnostics.Stopwatch]::StartNew()
@@ -3704,7 +3823,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   # descendant tree (e.g. modern, cross-process Windows app hosts).
   $focused = $null
   $prioritizeFocused = $false
-  if (-not $elementName) {
+  if (-not $elementName -and $pageOffset -lt 0) {
     try {
       $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
       if ($null -ne $focused) {
@@ -3719,7 +3838,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   }
   $truncated = $false
   $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
-  $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
+  $firstIndex = if ($pageOffset -ge 0) { $pageOffset } elseif ($prioritizeFocused) { -1 } else { 0 }
   for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
     if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
       $truncated = $true
@@ -3743,6 +3862,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $relevant = ($useful -contains $type) -and ($name.Length -gt 0 -or $type -in @('Edit','Document','ComboBox'))
       if ($visible -and $relevant -and -not ($type -eq 'Text' -and $name.Length -lt 2)) {
         $value = ''
+        $valueTruncated = $false
         if (-not $cur.IsPassword -and $type -in @('Edit','Document','ComboBox')) {
           try {
             $pattern = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -3751,7 +3871,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
           if ($type -in @('Document','Edit') -and -not $value) {
             try {
               $textPattern = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
-              $value = [string]$textPattern.DocumentRange.GetText(201)
+              $value = [string]$textPattern.DocumentRange.GetText(501)
             } catch {}
           }
           # Normalize only an isolated embedded-object marker in an Edit
@@ -3762,7 +3882,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
               if ([string]$editValue.Current.Value -ceq '') { $value='' }
             } catch {}
           }
-          if ($value.Length -gt 200) { $value = $value.Substring(0, 200) }
+          if ($value.Length -gt 500) { $value = $value.Substring(0, 500); $valueTruncated = $true }
         }
         $items.Add([ordered]@{
           i = $items.Count + 1
@@ -3777,6 +3897,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
           focused = [bool]$cur.HasKeyboardFocus
           is_password = [bool]$cur.IsPassword
           value = $value
+          value_truncated = $valueTruncated
         })
       }
     } catch {
@@ -3786,7 +3907,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   if ($trackForeground -and [MelNative]::GetForegroundWindow() -ne $hwnd) {
     throw "UI_SNAPSHOT_FOREGROUND_CHANGED"
   }
-  if ($items.Count -eq 0 -and (-not $elementName -or $descendants.Count -gt 0)) {
+  if ($pageOffset -lt 0 -and $items.Count -eq 0 -and (-not $elementName -or $descendants.Count -gt 0)) {
     throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
   }
   $title = ''
@@ -3797,7 +3918,8 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   } catch {}
   $windows = @()
   try {
-    foreach ($listedWindow in [MelNative]::ListTitledWindows()) {
+    $windowHandles = [MelNative]::ListTitledWindows()
+    foreach ($listedWindow in ($windowHandles | Select-Object -First 15)) {
       [uint32]$listedPid = 0
       [void][MelNative]::GetWindowThreadProcessId($listedWindow,[ref]$listedPid)
       $listedProcess = Get-Process -Id $listedPid -ErrorAction SilentlyContinue
@@ -3808,12 +3930,19 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       }
     }
   } catch {}
+  $pageInfo = $null
+  if ($pageOffset -ge 0) {
+    $nextOffset = if ($truncated -and $index -gt $pageOffset -and $index -le 10000) { $index } else { $null }
+    $pageInfo = @{ offset=$pageOffset; window_handle=$hwnd.ToInt64().ToString(); next_offset=$nextOffset }
+  }
   return [ordered]@{
     window_title = $title
     process = $process
     elements = $items.ToArray()
     truncated = $truncated
     elapsed_ms = [int]$clock.ElapsedMilliseconds
+    element_page = $pageInfo
+    open_windows_truncated = ($windowHandles.Count -gt 15)
     open_windows = @($windows)
   }
 }
@@ -3944,9 +4073,18 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
           throw "UI_SNAPSHOT_START_MENU_UNAVAILABLE"
         }
       }
-      try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName }
+      if ($surface -ceq "context_menu") {
+        $menuForeground = [MelNative]::GetForegroundWindow()
+        $rootWindow = [MelNative]::FindForegroundNativeMenu($menuForeground)
+        if ($rootWindow -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_CONTEXT_MENU_UNAVAILABLE" }
+      }
+      $pageOffset = if ($null -ne $step.element_page_offset) { [int]$step.element_page_offset } else { -1 }
+      if ($pageOffset -lt -1 -or $pageOffset -gt 10000 -or ($pageOffset -ge 0 -and $rootWindow -ne [IntPtr]::Zero)) {
+        throw "UI_SNAPSHOT_PAGE_INVALID"
+      }
+      try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName $pageOffset ([string]$step.element_page_window) }
       catch {
-        if ($rootWindow -ne [IntPtr]::Zero -or $_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
+        if ($pageOffset -ge 0 -or $rootWindow -ne [IntPtr]::Zero -or $_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
         $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
@@ -3954,10 +4092,13 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       if ($surface -ceq "start_menu" -and [MelNative]::GetForegroundWindow() -ne $rootWindow) {
         throw "UI_SNAPSHOT_START_MENU_CHANGED"
       }
+      if ($surface -ceq "context_menu" -and [MelNative]::FindForegroundNativeMenu($menuForeground) -ne $rootWindow) {
+        throw "UI_SNAPSHOT_CONTEXT_MENU_CHANGED"
+      }
       if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
         throw "UI_SNAPSHOT_DESKTOP_CHANGED"
       }
-      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
+      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows; element_page=$snapshot.element_page }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission
@@ -4474,18 +4615,20 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
 # One command is executed at a time. Keep its terminal outcome until MEL confirms it.
 # DPAPI protects the local record for the signed-in Windows user.
 $script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
-function Save-CommandResult($body) {
-  if ([System.IO.File]::Exists($script:ResultJournal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
-  $folder = Split-Path -Parent $script:ResultJournal
+$script:SignedReceiptJournal = $script:ResultJournal + ".signed"
+$script:SignedReceiptRetryAt = [DateTime]::MinValue
+function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
+  if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
+  $folder = Split-Path -Parent $Journal
   [void][System.IO.Directory]::CreateDirectory($folder)
   $json = $body | ConvertTo-Json -Depth 12 -Compress
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
   $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-  $temp = $script:ResultJournal + ".tmp"
+  $temp = $Journal + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
   [System.IO.File]::WriteAllBytes($temp,$encrypted)
   try {
-    if ([System.IO.File]::Exists($script:ResultJournal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
-    [System.IO.File]::Move($temp,$script:ResultJournal)
+    if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
+    [System.IO.File]::Move($temp,$Journal)
   } finally {
     if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
   }

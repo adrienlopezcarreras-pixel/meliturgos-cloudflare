@@ -276,12 +276,17 @@ export function normalizeComputerUseRequest(input = {}) {
           step.element_name.trim() && step.element_name.length <= 120 ? { element_name: step.element_name } : {}),
       ...(step?.action === COMPUTER_USE_ACTIONS.SCREENSHOT && step.screenshot_scope === "foreground"
         ? { screenshot_scope: step.screenshot_scope } : {}),
-      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && ["taskbar", "express", "monitors", "desktop", "start_menu"].includes(step.observation_surface)
+      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && ["taskbar", "express", "monitors", "desktop", "start_menu", "context_menu"].includes(step.observation_surface)
         ? { observation_surface: step.observation_surface } : {}),
       ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && step.observation_surface === "express" &&
           typeof step.event_cursor?.epoch === "string" && /^[a-f0-9]{32}$/.test(step.event_cursor.epoch) &&
           Number.isSafeInteger(step.event_cursor.sequence) && step.event_cursor.sequence >= 0
         ? { event_cursor: { epoch: step.event_cursor.epoch, sequence: step.event_cursor.sequence } } : {}),
+      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT &&
+          Number.isInteger(step.element_page_offset) && step.element_page_offset >= 0 && step.element_page_offset <= 10000
+        ? { element_page_offset: step.element_page_offset,
+          element_page_window: typeof step.element_page_window === "string" && /^[1-9][0-9]{0,18}$/.test(step.element_page_window)
+            ? step.element_page_window : undefined } : {}),
       key: boundedText(step?.key, 80),
       // Unmodified inspection HWND: a numeric handle is accepted only when exact in JS.
       tab_index: numeric(step?.tab_index),

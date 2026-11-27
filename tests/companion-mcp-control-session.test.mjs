@@ -16,10 +16,10 @@ function extract(source, startToken, endToken) {
 }
 
 test('Companion heartbeat reports its real Windows session and interactive desktop status', () => {
-  assert.match(engine, /\$Version = "1\.5\.22"/);
+  assert.match(engine, /\$Version = "1\.5\.23"/);
   assert.match(engine, /windows_session_id\s*=\s*\[int\]\[System\.Diagnostics\.Process\]::GetCurrentProcess\(\)\.SessionId/);
   assert.match(engine, /windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.22"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.23"/);
   assert.match(worker, /patch\.windows_session_id=Number\.isSafeInteger\(sessionId\)&&sessionId>=0\?sessionId:null/);
   assert.match(worker, /patch\.windows_interactive=b\.windows_interactive===true/);
 });
@@ -61,7 +61,7 @@ test('MCP observer refuses Session 0, non-interactive processes and missing scre
 
 test('idempotency table is keyed by owner, device and caller-supplied key', () => {
   assert.match(control, /PRIMARY KEY\(owner_id, computer_id, idempotency_key\)/);
-  assert.match(control, /INSERT OR IGNORE INTO companion_mcp_idempotency/);
+  assert.match(control, /ON CONFLICT\(owner_id,computer_id,idempotency_key\) DO NOTHING/);
   assert.match(control, /idempotent_replay: true/);
   assert.match(control, /IDEMPOTENCY_RETENTION_MS/);
 });
@@ -91,8 +91,8 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(engine, /function Assert-FocusedEditable/);
   assert.match(engine, /Type-Text \$typedText/);
   assert.match(engine, /SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE/);
-  assert.match(engine, /\$Version = "1\.5\.22"/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.22"/);
+  assert.match(engine, /\$Version = "1\.5\.23"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.23"/);
 });
 
 test('UIA password fields never expose their value in MCP observations', () => {
@@ -126,7 +126,7 @@ test('native snapshot prioritizes the focused editor and avoids reading password
   const end = engine.indexOf('function Perform-Step', start);
   const snapshot = engine.slice(start, end);
   assert.match(snapshot, /IsOffscreenProperty, \$false/);
-  assert.match(snapshot, /\$firstIndex = if \(\$prioritizeFocused\) \{ -1 \}/);
+  assert.match(snapshot, /elseif \(\$prioritizeFocused\) \{ -1 \}/);
   assert.match(snapshot, /-not \$cur\.IsPassword -and \$type -in/);
   assert.doesNotMatch(snapshot, /foreach \(\$candidate in \$descendants\)/);
 });
@@ -189,4 +189,22 @@ test('Express refuses to report continuity when a retained event is missing', as
   assert.deepEqual(resumeExpressEvents(snapshot, { epoch, sequence: 2 }), {
     status: 'gap', cursor: { epoch, sequence: 5 }, events: []
   });
+});
+
+test('receipt lookup only reports a fresh confirmation for the matching claimed request', async () => {
+  const { awaitCompanionProposalForMcp } = await import('../src/devices/companion-mcp-control.js');
+  const requestId = 'a'.repeat(32);
+  const progress = { request_id: requestId, display: 'window_foreground',
+    consent_path: 'prompt_grant_not_applicable', reported_at: Date.now() };
+  const DB = { prepare: sql => ({ bind: () => ({ first: async () =>
+    ({ status: 'CLAIMED', expires_at: Math.floor(Date.now() / 1000) + 30, halted: 0,
+      consent_metadata: JSON.stringify({ remote_access_enabled: true, signed_consent_progress: progress }) })
+  }) }) };
+  const read = () => awaitCompanionProposalForMcp({ DB }, { computer_id: 'pc-1', request_id: requestId });
+  assert.equal((await read()).confirmation.display, 'window_foreground');
+  progress.request_id = 'b'.repeat(32);
+  assert.equal((await read()).confirmation, undefined);
+  progress.request_id = requestId;
+  progress.reported_at -= 60_000;
+  assert.equal((await read()).confirmation, undefined);
 });

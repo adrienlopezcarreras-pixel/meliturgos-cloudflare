@@ -140,8 +140,8 @@ test('proposal signing and provisioning derive the same key', async () => {
 
 test('owner STOP and revoke invalidate pending and already claimed signed proposals', () => {
  const stop=source.slice(source.indexOf('async function ownerHalt('),source.indexOf('const PC_CONTROL_ACTIONS='));
- assert.match(stop,/UPDATE computer_signed_proposals SET status='REVOKED'/);
- assert.match(stop,/status IN \('PENDING','CLAIMED','AUTHORIZED_ONCE'\)/);
+ assert.match(stop,/revokeOpenCompanionProposals\(env,id\)/);
+ assert.match(source,/status IN \('PENDING','CLAIMED','AUTHORIZED_ONCE'\)/);
  const revoke=source.slice(source.indexOf('async function ownerRevoke('),source.indexOf('async function asset('));
  assert.match(revoke,/DELETE FROM computer_signed_proposals WHERE device_id=\?/);
 });
@@ -185,7 +185,7 @@ test('execution receipts require one-use post-confirmation authorization', () =>
  assert.ok(receipt.includes('...prior,a.device.id'));
 });
 
-test('signed receipt behavior rejects forgery and replay, acknowledges only authorized execution', async () => {
+test('signed receipt behavior rejects forgery and conflicting outcomes, acknowledges retries', async () => {
  const body=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
  assert.ok(body.startsWith('async function deviceProposalReceipt('));
  const keyBytes=new Uint8Array(32).fill(17);
@@ -196,14 +196,18 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
    request_id:nonce,schema:'vi.companion.receipt.v1',status:'unverified'};
  const sign=async value=>Buffer.from(await webcrypto.subtle.sign('HMAC',key,new TextEncoder().encode(JSON.stringify(value)))).toString('hex');
  const receipt={...canonical,signature:await sign(canonical)};
- const responses=[];
  let current='AUTHORIZED_ONCE';
  const env={COMPANION_SIGNED_PROPOSALS_ENABLED:'true',DB:{
-   prepare(sql){return {bind(...args){return {async run(){
+   prepare(sql){return {bind(...args){return {
+   async first(){
+     if(!sql.includes("SELECT status FROM computer_signed_proposals"))throw Error("unexpected read");
+     return {status:current};
+   },
+   async run(){
      if(!sql.includes('UPDATE computer_signed_proposals'))throw Error('unexpected query');
      const expected=args.slice(3,-1);
      if(!expected.includes(current))return {meta:{changes:0}};
-     current='REPORTED_UNVERIFIED';
+     current=args[0];
      return {meta:{changes:1}};
    }}}}}
  }};
@@ -225,8 +229,12 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  assert.equal(ok.value.status,'acknowledged');
  assert.equal(ok.value.executed,false);
  const replay=await call(receipt);
- assert.equal(replay.status,409);
- assert.equal(replay.value.code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
+ assert.equal(replay.status,202);
+ assert.equal(replay.value.request_id,nonce);
+ const conflict={...canonical,status:'completed',executed:true,execution_verified:true};
+ const conflicting=await call({...conflict,signature:await sign(conflict)});
+ assert.equal(conflicting.status,409);
+ assert.equal(conflicting.value.code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
  current='CLAIMED';
  const beforeAuthorization=await call(receipt);
  assert.equal(beforeAuthorization.status,409);
@@ -250,7 +258,8 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  assert.equal(declined.status,202);
  assert.equal(declined.value.status,'acknowledged');
  const declineReplay=await call({...declinedPayload,signature:await sign(declinedPayload)});
- assert.equal(declineReplay.status,409);
+ assert.equal(declineReplay.status,202);
+ assert.equal(declineReplay.value.executed,false);
 });
 
 test('proposal HKDF fallback derives a domain-separated 32-byte master from the existing MEL backup key', async () => {
@@ -359,7 +368,7 @@ test('revoking local remote consent retires all in-flight signed proposals befor
   assert.equal(await helper(env,'pc-consent-1'),true);
   assert.equal(calls.length,2);
   assert.match(calls[0].sql,/CREATE TABLE IF NOT EXISTS computer_signed_proposals/);
-  assert.ok(calls[1].sql.includes("status='REVOKED'"));
+  assert.ok(calls[1].sql.includes("WHEN status='AUTHORIZED_ONCE' THEN 'REVOKED_AFTER_AUTHORIZATION' ELSE 'REVOKED' END"));
   assert.ok(calls[1].sql.includes("status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"));
   assert.deepEqual(calls[1].args,['pc-consent-1']);
 
@@ -381,13 +390,13 @@ test('proposal claim, authorization and receipt atomically require current remot
 
 
 test('OAuth-authorized proposal adapter reuses the native proposal validation path', () => {
-  assert.match(source, /async function submitSignedProposalBody\(env,b\)/);
-  assert.match(source, /export async function proposeSignedCompanionActionForVerifiedOwner\(env,proposal\)/);
+  assert.match(source, /async function submitSignedProposalBody\(env,b,acceptedStatus="QUEUED",persistProposal\)/);
+  assert.match(source, /export async function proposeSignedCompanionActionForVerifiedOwner\(env,proposal,persistProposal\)/);
   const adapter = source.slice(source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner('),
     source.indexOf('async function deviceNextProposal(', source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner(')));
-  assert.match(adapter, /submitSignedProposalBody\(env,proposal\)/);
+  assert.match(adapter, /submitSignedProposalBody\(env,proposal,"QUEUED",persistProposal\)/);
   assert.match(adapter, /SIGNED_PROPOSAL_REJECTED/);
-  assert.match(adapter, /pending_native_confirmation/);
+  assert.match(adapter, /QUEUED/);
 });
 
 test('OAuth proposal adapter reuses the same gated native validation path', () => {
@@ -398,8 +407,8 @@ test('OAuth proposal adapter reuses the same gated native validation path', () =
  assert.match(submit,/hasFreshComputerDeviceHeartbeat\(device\)/);
  assert.match(submit,/device\.metadata\?\.remote_access_enabled!==true/);
  assert.match(submit,/proposalDeviceKey\(env,id\)/);
- assert.match(adapter,/submitSignedProposalBody\(env,proposal\)/);
- assert.match(adapter,/pending_native_confirmation/);
+ assert.match(adapter,/submitSignedProposalBody\(env,proposal,"QUEUED",persistProposal\)/);
+ assert.match(adapter,/QUEUED/);
  assert.match(adapter,/SIGNED_PROPOSAL_REJECTED/);
  const ownerRoute=source.slice(source.indexOf('async function ownerSubmitProposal('),source.indexOf('async function submitSignedProposalBody('));
  assert.match(ownerRoute,/requireAuth\(request,env\)/);
@@ -412,5 +421,5 @@ test('shared proposal adapter independently enforces feature gate and initialize
  const owner=source.slice(source.indexOf('async function ownerSubmitProposal('),source.indexOf('async function submitSignedProposalBody('));
  assert.match(owner,/requireAuth\(request,env\)/);
  const adapter=source.slice(source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner('),source.indexOf('async function deviceNextProposal('));
- assert.match(adapter,/submitSignedProposalBody\(env,proposal\)/);
+ assert.match(adapter,/submitSignedProposalBody\(env,proposal,"QUEUED",persistProposal\)/);
 });

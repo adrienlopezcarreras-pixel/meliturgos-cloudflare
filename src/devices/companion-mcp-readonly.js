@@ -10,6 +10,7 @@
 import { validCompanionAppName } from "./companion-app-name.js";
 
 const VERSION = "2025-03-26";
+const SERVER_VERSION = "0.3.0";
 const ID = { type: "string", minLength: 1, maxLength: 128 };
 const STATUS_TOOL = {
   name: "mel_companion_status",
@@ -28,7 +29,7 @@ const OBSERVE_TOOL = {
     properties: {
       computer_id: ID,
       include_screenshot: { type: "boolean" },
-      observation_surface: { type: "string", enum: ["taskbar", "express", "monitors", "desktop", "start_menu"], description: "Inspect the taskbar, desktop icons, open Start menu, monitor geometry, or foreground metadata (express). Requires include_screenshot=false." },
+      observation_surface: { type: "string", enum: ["taskbar", "express", "monitors", "desktop", "start_menu", "context_menu"], description: "Inspect the taskbar, desktop icons, open Start or native context menu, monitor geometry, or foreground metadata (express). Requires include_screenshot=false." },
       event_stream_batches: {
         type: "integer", minimum: 1, maximum: 4,
         description: "Stream up to four Express event batches over SSE. Requires computer_id, a progress token and Accept: text/event-stream."
@@ -40,6 +41,8 @@ const OBSERVE_TOOL = {
         properties: { epoch: { type: "string", pattern: "^[a-f0-9]{32}$" }, sequence: { type: "integer", minimum: 0 } }
       },
       screenshot_scope: { type: "string", enum: ["foreground"], description: "Capture only the visible foreground window bounds." },
+      element_page_offset: { type: "integer", minimum: 0, maximum: 10000, description: "Text-only foreground observation offset. Start at 0 and use the returned next offset." },
+      element_page_window: { type: "string", pattern: "^[1-9][0-9]{0,18}$", description: "Window handle returned on the first page. Required for subsequent pages." },
       element_name: { type: "string", minLength: 1, maxLength: 120, description: "Find visible UI Automation elements by their exact accessible name. Requires include_screenshot=false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT
     },
@@ -141,7 +144,12 @@ function validUiChangeWait(args, canObserve) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor", "event_stream_batches", "event_source"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor", "event_stream_batches", "event_source", "element_page_offset", "element_page_window"].includes(k)) &&
+    (args.element_page_offset === undefined ? args.element_page_window === undefined :
+      Number.isInteger(args.element_page_offset) && args.element_page_offset >= 0 && args.element_page_offset <= 10000 &&
+      args.include_screenshot === false && args.observation_surface === undefined && !args.wait_for_ui_change_ms &&
+      (args.element_page_offset === 0 ? args.element_page_window === undefined :
+        typeof args.element_page_window === "string" && /^[1-9][0-9]{0,18}$/.test(args.element_page_window))) &&
     (args.event_source === undefined || (args.event_source === "heartbeat" &&
       args.observation_surface === "express" && validId(args.computer_id) &&
       args.event_stream_batches === undefined && !args.wait_for_ui_change_ms)) &&
@@ -157,8 +165,8 @@ function validObserve(args) {
     (args.element_name === undefined || (args.include_screenshot === false &&
       typeof args.element_name === "string" && args.element_name.trim() !== "" && args.element_name.length <= 120)) &&
     (args.screenshot_scope === undefined || (args.screenshot_scope === "foreground" && args.include_screenshot !== false)) &&
-    (args.observation_surface === undefined || (["taskbar", "express", "monitors", "desktop", "start_menu"].includes(args.observation_surface) && args.include_screenshot === false &&
-      (!args.wait_for_ui_change_ms || (args.observation_surface === "express" && args.event_cursor)) && (["taskbar", "desktop", "start_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
+    (args.observation_surface === undefined || (["taskbar", "express", "monitors", "desktop", "start_menu", "context_menu"].includes(args.observation_surface) && args.include_screenshot === false &&
+      (!args.wait_for_ui_change_ms || (args.observation_surface === "express" && args.event_cursor)) && (["taskbar", "desktop", "start_menu", "context_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
     validUiChangeWait(args, args.include_screenshot === false);
 }
 function validAct(args) {
@@ -279,6 +287,21 @@ function streamExpressEvents(id, args, observe, progressToken, signal) {
   return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
 }
 
+function availableTools(deps) {
+  const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
+  const complete = deps.controlAuthorized === true &&
+    ["observe", "act", "awaitProposal", "halt"].every(key => typeof deps[key] === "function");
+  return complete ? [...statusTools, ...TOOLS] : statusTools;
+}
+
+async function toolInventory(deps) {
+  const tools = availableTools(deps).map(({ name, inputSchema }) => ({ name, inputSchema }));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(tools)));
+  return { server_version: SERVER_VERSION,
+    tools_sha256: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join(""),
+    tool_names: tools.map(tool => tool.name) };
+}
+
 function validHalt(args) {
   return exactKeys(args, ["computer_id"]) && validId(args.computer_id);
 }
@@ -341,15 +364,12 @@ export async function handleCompanionMcp(request, deps) {
       return response(result(id, {
         protocolVersion: VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "mel-companion-control", version: "0.2.0" }
+        serverInfo: { name: "mel-companion-control", version: SERVER_VERSION }
       }));
     case "ping":
       return response(result(id, {}));
     case "tools/list": {
-      const complete = deps.controlAuthorized === true &&
-        ["observe", "act", "awaitProposal", "halt"].every(k => typeof deps[k] === "function");
-      const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
-      return response(result(id, { tools: complete ? [...statusTools, ...TOOLS] : statusTools }));
+      return response(result(id, { tools: availableTools(deps) }));
     }
     case "tools/call": {
       const name = body.params?.name;
@@ -358,7 +378,7 @@ export async function handleCompanionMcp(request, deps) {
         if (!exactKeys(args, [])) return response(error(id, -32602, "Invalid arguments"), 400);
         try {
           const status = await deps.readStatus();
-          return textResult(id, status);
+          return textResult(id, { ...status, mcp_schema: await toolInventory(deps) });
         } catch {
           return toolError(id, "COMPANION_STATUS_UNAVAILABLE");
         }
@@ -401,33 +421,46 @@ export async function handleCompanionMcp(request, deps) {
           const proposal = await deps.act(actionArgs);
           const timing = { enqueue_ms: Math.round(performance.now() - enqueueStarted) };
           if (!proposal || !/^[0-9a-f]{32}$/.test(String(proposal.request_id || "")) ||
-              proposal.status !== "pending_native_confirmation")
+              proposal.status !== "QUEUED")
             throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
           const queued = {
             request_id: proposal.request_id,
-            status: proposal.status,
+            status: "QUEUED",
+            confirmation: "unknown",
             idempotent_replay: proposal.idempotent_replay === true,
-            executed: false,
+            executed: null,
+            pending: true,
             visually_verified: false,
-            instruction: "Attendre la confirmation native Windows puis appeler mel_await.",
+            instruction: "Appeler mel_await avec cet identifiant pour connaître l’état de la demande.",
             timing_ms: timing
           };
-          if (waitMs === 0 || typeof deps.awaitProposal !== "function") return textResult(id, queued);
+          if ((!queued.idempotent_replay && waitMs === 0) || typeof deps.awaitProposal !== "function") return textResult(id, queued);
           const receiptStarted = performance.now();
           try {
             const receipt = await deps.awaitProposal({
               computer_id: actionArgs.computer_id,
               request_id: proposal.request_id,
-              wait_ms: waitMs
+              wait_ms: queued.idempotent_replay ? 0 : waitMs
             });
             timing.receipt_ms = Math.round(performance.now() - receiptStarted);
-            if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false && receipt.pending === false) {
+            if (receipt?.request_id === proposal.request_id && receipt.computer_id === actionArgs.computer_id &&
+                receipt.visually_verified === false) {
               const completed = receipt.device_reported === "completed";
+              const uncertain = receipt.status === "RECEIPT_MISSING" || receipt.status === "AUTHORIZED_ONCE" ||
+                receipt.execution_outcome === "unknown";
               const outcome = { ...queued, status: receipt.status,
-                device_reported: receipt.device_reported, executed: completed,
+                device_reported: receipt.device_reported,
+                pending: receipt.pending,
+                ...(receipt.execution_outcome ? { execution_outcome: receipt.execution_outcome } : {}),
+                executed: receipt.pending || uncertain ? null : completed,
                 ...(receipt.reason ? { reason: receipt.reason } : {}),
                 ...(receipt.local_verification ? { local_verification: receipt.local_verification } : {}),
-                instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
+                ...(receipt.expires_at ? { expires_at: receipt.expires_at } : {}),
+                ...(Number.isSafeInteger(receipt.proposal_age_ms) ? { proposal_age_ms: receipt.proposal_age_ms } : {}),
+                ...(receipt.confirmation ? { confirmation: receipt.confirmation } : {}),
+                instruction: receipt.next_step || (completed || uncertain
+                  ? "Vérifier le résultat visible et consulter le même identifiant avant toute relance."
+                  : receipt.pending ? queued.instruction : null) };
               if (completed && observeAfter && !queued.idempotent_replay) {
                 const observationStarted = performance.now();
                 const observation = await observeCompletedAction(deps, actionArgs.computer_id, uiChangeWaitMs);
@@ -456,10 +489,10 @@ export async function handleCompanionMcp(request, deps) {
           const receiptStarted = performance.now();
           const state = await deps.awaitProposal(receiptArgs);
           const timing = { receipt_ms: Math.round(performance.now() - receiptStarted) };
-          if (!state || state.visually_verified !== false)
+          if (!state || state.visually_verified !== false ||
+              state.request_id !== receiptArgs.request_id || state.computer_id !== receiptArgs.computer_id)
             throw new Error("INVALID_COMPANION_RECEIPT_STATE");
-          if (observeAfter && state.status === "REPORTED_COMPLETED" &&
-              state.request_id === receiptArgs.request_id && state.computer_id === receiptArgs.computer_id) {
+          if (observeAfter && state.status === "REPORTED_COMPLETED") {
             const observationStarted = performance.now();
             const observation = await observeCompletedAction(deps, receiptArgs.computer_id, uiChangeWaitMs);
             timing.observation_ms = Math.round(performance.now() - observationStarted);
