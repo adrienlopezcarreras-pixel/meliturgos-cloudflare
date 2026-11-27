@@ -4,18 +4,20 @@
  * after a separately verified OAuth owner identity has been established.
  * Never accept a computer_id or database selector from the MCP caller.
  */
+const DEVICE_LIMIT = 20;
+
 export async function readCompanionStatusFromD1(env, now = Date.now()) {
   if (!env?.DB?.prepare) throw new Error("COMPANION_DB_UNAVAILABLE");
   const result = await env.DB.prepare(
-    `SELECT name, halted, last_seen_at,
+    `SELECT name, halted, last_seen_at, id, platform,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_version') END AS engine_version,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_direct_heartbeat_at') END AS engine_seen
-      FROM computer_devices ORDER BY last_seen_at DESC LIMIT 20`
+      FROM computer_devices ORDER BY last_seen_at DESC, id ASC LIMIT ${DEVICE_LIMIT + 1}`
   ).all();
   if (!Array.isArray(result?.results)) throw new Error("COMPANION_STATUS_UNAVAILABLE");
-  const devices = result.results.map(row => {
+  const devices = result.results.slice(0, DEVICE_LIMIT).map(row => {
     const lastSeen = Number(row?.last_seen_at);
     const validTime = Number.isFinite(lastSeen) && lastSeen > 0 && lastSeen <= now;
     const engineSeen = row?.engine_seen;
@@ -24,6 +26,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       engineSeen <= now && now - engineSeen < 35_000;
     return {
       name: String(row?.name || "").slice(0, 120),
+      ...(typeof row?.id === "string" && row.id ? { computer_id: row.id } : {}),
+      ...(typeof row?.platform === "string" && row.platform ? { platform: row.platform.slice(0, 32) } : {}),
       halted: Number(row?.halted) === 1,
       online: validTime && now - lastSeen < 35_000,
       last_seen_at: validTime ? lastSeen : 0,
@@ -31,5 +35,5 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         ? { engine_version: version, engine_heartbeat_at: engineSeen } : {})
     };
   });
-  return { devices };
+  return { devices, truncated: result.results.length > DEVICE_LIMIT };
 }
