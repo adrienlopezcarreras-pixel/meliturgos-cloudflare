@@ -848,21 +848,28 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         default { "Clic" }
       }
       $description="$clickLabel à la position écran X=$($payload.x), Y=$($payload.y)"
-      if($isTaskbarClick){
-        if(-not $payload.expected_window -or -not $payload.expected_process){throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"}
-        $taskbar=[MelNative]::FindWindow("Shell_TrayWnd",$null)
-        [uint32]$shellPid=0
-        if($taskbar -eq [IntPtr]::Zero -or [MelNative]::GetWindowThreadProcessId($taskbar,[ref]$shellPid) -eq 0 -or
-           (Get-Process -Id $shellPid -ErrorAction Stop).ProcessName -ne "explorer"){
-          throw "SIGNED_PROPOSAL_TASKBAR_UNAVAILABLE"
+      # Older connectors expose only the generic left click. Recognize a shell
+      # target before consent, never after a normal click has been authorized.
+      $legacyTaskbarCandidate=$action -ceq "windows.input.click" -and [bool]$payload.expected_process
+      if($isTaskbarClick -or $legacyTaskbarCandidate){
+        if($isTaskbarClick -and (-not $payload.expected_window -or -not $payload.expected_process)){
+          throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"
         }
+        $taskbar=[MelNative]::FindWindow("Shell_TrayWnd",$null)
         $taskbarPoint=New-Object MelNative+POINT
         $taskbarPoint.X=[int]$payload.x; $taskbarPoint.Y=[int]$payload.y
         $taskbarHit=[MelNative]::WindowFromPoint($taskbarPoint)
-        if($taskbarHit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($taskbarHit,2) -ne $taskbar){
-          throw "SIGNED_PROPOSAL_TASKBAR_TARGET_CHANGED"
+        $hitsTaskbar=$taskbar -ne [IntPtr]::Zero -and $taskbarHit -ne [IntPtr]::Zero -and [MelNative]::GetAncestor($taskbarHit,2) -eq $taskbar
+        if($isTaskbarClick -and -not $hitsTaskbar){throw "SIGNED_PROPOSAL_TASKBAR_TARGET_CHANGED"}
+        if($hitsTaskbar){
+          [uint32]$shellPid=0
+          if([MelNative]::GetWindowThreadProcessId($taskbar,[ref]$shellPid) -eq 0 -or
+             (Get-Process -Id $shellPid -ErrorAction Stop).ProcessName -ne "explorer"){
+            throw "SIGNED_PROPOSAL_TASKBAR_UNAVAILABLE"
+          }
+          $isTaskbarClick=$true
+          $description="Cliquer sur la barre des tâches Windows à X=$($payload.x), Y=$($payload.y)"
         }
-        $description="Cliquer sur la barre des tâches Windows à X=$($payload.x), Y=$($payload.y)"
       }
       if($action -in @("windows.input.scroll","windows.input.horizontal_scroll")){
         if($payload.notches -isnot [int] -and $payload.notches -isnot [long]){throw "SIGNED_PROPOSAL_SCROLL_INVALID"}
@@ -1065,7 +1072,9 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $hitPoint.X=[int]$payload.x; $hitPoint.Y=[int]$payload.y
       $hit=[MelNative]::WindowFromPoint($hitPoint)
       if($isTaskbarClick){
+        [uint32]$currentShellPid=0
         if([MelNative]::FindWindow("Shell_TrayWnd",$null) -ne $taskbar -or
+           [MelNative]::GetWindowThreadProcessId($taskbar,[ref]$currentShellPid) -eq 0 -or $currentShellPid -ne $shellPid -or
            $hit -ne $taskbarHit -or [MelNative]::GetAncestor($hit,2) -ne $taskbar){
           throw "SIGNED_PROPOSAL_TASKBAR_TARGET_CHANGED"
         }
