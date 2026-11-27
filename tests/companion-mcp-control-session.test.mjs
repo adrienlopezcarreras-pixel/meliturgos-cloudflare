@@ -161,3 +161,21 @@ test('observation queues the Windows plan with registered JSON capabilities and 
   expectedWait = 1250;
   await assert.rejects(observeCompanionForMcp({ DB }, { computer_id: 'pc-1', include_screenshot: false, wait_for_ui_change_ms: expectedWait }), reachedQueue);
 });
+
+test('Express resumes inside the retained event window and signals a reset or gap', async () => {
+  const { resumeExpressEvents } = await import('../src/devices/companion-mcp-control.js');
+  const epoch = 'a'.repeat(32);
+  const snapshot = { ui_event_epoch: epoch, ui_events: [
+    { sequence: 3, kind: 'focus' }, { sequence: 4, kind: 'foreground' }
+  ] };
+  assert.equal(resumeExpressEvents(snapshot).status, 'initial');
+  assert.deepEqual(resumeExpressEvents(snapshot, { epoch, sequence: 3 }), {
+    status: 'continuous', cursor: { epoch, sequence: 4 }, events: [snapshot.ui_events[1]]
+  });
+  for (const [cursor, status] of [
+    [{ epoch, sequence: 1 }, 'gap'], [{ epoch: 'b'.repeat(32), sequence: 4 }, 'reset']
+  ]) {
+    assert.deepEqual(resumeExpressEvents(snapshot, cursor), { status, cursor: { epoch, sequence: 4 }, events: [] });
+  }
+  assert.deepEqual(resumeExpressEvents({}), { status: 'unavailable' });
+});

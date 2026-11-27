@@ -177,7 +177,21 @@ async function readCommandScreenshot(env, device, commandId, captureOutput) {
  * Companion command queue. It returns UI Automation metadata and an optional PNG.
  * It refuses Session 0, a headless process, a stale heartbeat or a zero-sized screen.
  */
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, timeoutMs = 45_000 } = {}) {
+export function resumeExpressEvents(snapshot, previous) {
+  if (!snapshot.ui_events) return { status: "unavailable" };
+  const epoch = snapshot.ui_event_epoch;
+  const events = snapshot.ui_events;
+  const sequence = events.at(-1)?.sequence ?? 0;
+  const cursor = { epoch, sequence };
+  if (!previous) return { status: "initial", cursor, events };
+  if (previous.epoch !== epoch) return { status: "reset", cursor, events: [] };
+  if (previous.sequence > sequence || (events.length && previous.sequence < events[0].sequence - 1)) {
+    return { status: "gap", cursor, events: [] };
+  }
+  return { status: "continuous", cursor, events: events.filter(event => event.sequence > previous.sequence) };
+}
+
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   const sessionId = crypto.randomUUID();
   const steps = [{ action: "ui.snapshot", ...(observation_surface ? { observation_surface } : {}), ...(element_name !== undefined ? { element_name } : {}),
@@ -199,6 +213,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
       (observation_surface !== undefined && outputs[0].observation_surface !== observation_surface)) {
     throw fail("COMPANION_OBSERVE_OUTPUT_INVALID");
   }
+  const snapshot = safeSnapshot(outputs[0]);
   const observation = {
     computer_id: device.id,
     computer_name: device.name,
@@ -206,7 +221,8 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     windows_user: device.user,
     command_id: command.id,
     observed_at: new Date().toISOString(),
-    snapshot: safeSnapshot(outputs[0]),
+    snapshot,
+    ...(observation_surface === "express" ? { event_history: resumeExpressEvents(snapshot, event_cursor) } : {}),
     ...(observation_surface ? { observation_surface } : {}),
     ...(command.timing_ms ? { command_timing_ms: command.timing_ms } : {}),
     ...(wait_for_ui_change_ms > 0 ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
