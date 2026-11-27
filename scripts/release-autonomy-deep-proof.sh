@@ -225,6 +225,11 @@ test "$BACKUP_READY" = "1"
 node -e 'const d=require("./production-launch-backup.json"); if(d?.ok!==true||d?.backup?.ok!==true) throw new Error("PRODUCTION_RELEASE_BACKUP_FAILED"); console.log("Production release backup phase passed: "+String(d?.backup?.status||d?.status||"OK"));'
 
 
+# Defer this unrelated autonomy proof only for the explicit owner-approved
+# Companion desktop release. Do not manufacture a successful Teacher receipt.
+if [ "${COMPANION_DESKTOP_RELEASE:-false}" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] && [ "${APPROVAL:-}" = "DEPLOY_APPROVED" ] && [ "${AUTONOMOUS_DISPATCH:-false}" = "false" ] && [ "${COMPANION_MCP_STATUS_ONLY:-false}" != "true" ]; then
+  echo "GEN2-42 Teacher handoff proof DEFERRED_FOR_COMPANION_DESKTOP_RELEASE; not verified."
+else
 CAPABILITY_WATCH_READY=0
 for CAPABILITY_WATCH_ATTEMPT in $(seq 1 3); do
   CAPABILITY_WATCH_CODE="$(curl --silent --show-error --max-time 90 \
@@ -308,6 +313,7 @@ if(d?.production_activation_allowed!==false || d?.auto_approval_allowed!==false)
 if(stopped) console.log('GEN2-42 production Teacher pause verified: '+d.pause_kind+'; no execution attempted.');
 else console.log('GEN2-42 production Teacher handoff proof passed: '+String(d.status)+' teacher_proven='+teacherProvenCount+' blocked='+blockedCount+' open='+openCount);
 NODE
+fi
 
 
 # Backend roadmap certification drills are authenticated, bounded and idempotent.
