@@ -261,6 +261,8 @@ public static class MelNative {
     }
   }
 
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+
   private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
 
@@ -286,7 +288,7 @@ public static class MelNative {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
   private delegate bool ChildWindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, ChildWindowCallback callback, IntPtr parameter);
-  [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
   [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint processId);
   [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
@@ -628,6 +630,23 @@ function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[stri
   }
   Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED"
 }
+function Get-SignedActivationTitle([IntPtr]$Window,[string]$ExpectedProcess) {
+  if ($Window -eq [IntPtr]::Zero -or -not [MelNative]::IsWindowVisible($Window) -or [MelNative]::GetAncestor($Window,2) -ne $Window) {
+    throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"
+  }
+  [uint32]$targetPid=0
+  [void][MelNative]::GetWindowThreadProcessId($Window,[ref]$targetPid)
+  $process=Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+  if (-not $process -or $process.ProcessName -ne $ExpectedProcess) {
+    throw "SIGNED_PROPOSAL_EXPECTED_PROCESS_MISMATCH"
+  }
+  $title=New-Object System.Text.StringBuilder 181
+  if ([MelNative]::GetWindowText($Window,$title,$title.Capacity) -le 0) {
+    throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"
+  }
+  return $title.ToString()
+}
+
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""
   try {
@@ -644,6 +663,15 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $app=[string]$payload.app
       $launch=Resolve-SignedApp $app
       $description="Ouvrir l’application $($launch.name)"
+    }elseif($action -eq "windows.window.activate"){
+      [long]$targetHandle=0
+      if (-not [long]::TryParse([string]$payload.window_handle,[ref]$targetHandle) -or $targetHandle -le 0) {
+        throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"
+      }
+      $activationWindow=[IntPtr]$targetHandle
+      $activationProcess=([string]$payload.expected_process -replace '\.exe$','')
+      $activationTitle=Get-SignedActivationTitle $activationWindow $activationProcess
+      $description="Activer la fenêtre « $activationTitle » ($activationProcess)"
     }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
@@ -727,7 +755,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       throw "SIGNED_PROPOSAL_EXPECTED_WINDOW_MISMATCH"
     }
     $expectedProcess=([string]$payload.expected_process -replace '\.exe$','')
-    if($action -ne "windows.app.open" -and $expectedProcess){
+    if($action -notin @("windows.app.open","windows.window.activate") -and $expectedProcess){
       [uint32]$foregroundPid=0
       [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$foregroundPid)
       $foregroundProcess=(Get-Process -Id $foregroundPid -ErrorAction Stop).ProcessName
@@ -736,7 +764,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }
     $session=Get-SignedControlGrant
-    $useSession=Test-SignedControlSession $session $foreground $action $launch
+    $useSession=$action -ne "windows.window.activate" -and (Test-SignedControlSession $session $foreground $action $launch)
     if(-not $useSession -and $action -eq "windows.input.type"){
       if(-not (Confirm-SignedTypedText $typedText)){$status="owner_declined";return}
     }elseif(-not $useSession){
@@ -774,6 +802,15 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
       }
+    }elseif($action -eq "windows.window.activate"){
+      if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
+        throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
+      }
+      [void][MelNative]::SetForegroundWindow($activationWindow)
+      if ([MelNative]::GetForegroundWindow() -ne $activationWindow) {
+        throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+      }
+      $localVerification="matched"
     }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}

@@ -54,15 +54,16 @@ const ACT_TOOL = {
       expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Optional foreground process name to verify on Windows after execution." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
-      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.key", "windows.input.type"] },
+      action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
-        description: "Provide app for app launch, x and y for a click or scroll, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
+        description: "Provide app for app launch, window_handle and expected_process for window activation, x and y for a click or scroll, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
         additionalProperties: false,
         properties: {
           app: { type: "string", minLength: 1, maxLength: 200, description: "Exact Windows Start display name or Companion app alias." },
           x: { type: "integer", minimum: 0, maximum: 16384 },
           y: { type: "integer", minimum: 0, maximum: 16384 },
+          window_handle: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
           notches: { type: "integer", minimum: -12, maximum: 12, description: "Wheel notches, positive up and negative down. Zero is invalid." },
           key: { type: "string", enum: [...KEYS] },
           text: { type: "string", minLength: 1, maxLength: 4000 }
@@ -155,6 +156,11 @@ function validAct(args) {
   if (Object.hasOwn(args, "expected_window") &&
       (args.action === "windows.app.open" || !args.expected_process ||
        typeof args.expected_window !== "string" || !/^[1-9][0-9]{0,18}$/.test(args.expected_window))) return false;
+  if (args.action === "windows.window.activate") {
+    return args.expected_window === undefined && !!args.expected_process &&
+      exactKeys(args.payload, ["window_handle"]) && typeof args.payload.window_handle === "string" &&
+      /^[1-9][0-9]{0,18}$/.test(args.payload.window_handle);
+  }
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }

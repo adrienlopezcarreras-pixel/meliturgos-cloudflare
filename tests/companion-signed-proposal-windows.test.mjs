@@ -218,3 +218,13 @@ test('a shared Windows app frame can reuse only the identified Calculator permis
   assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
   assert.match(policy, /allowed_apps -contains \$app/);
 });
+
+test('explicit window activation checks the target again after single-use authorization', () => {
+  const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'));
+  assert.match(action, /\$useSession=\$action -ne "windows.window.activate"/);
+  const authorization = action.indexOf('/proposals/control-state?request_id=');
+  const setter = action.indexOf('SetForegroundWindow($activationWindow)');
+  assert.ok(authorization >= 0 && setter > authorization);
+  assert.match(action.slice(authorization, setter), /Get-SignedActivationTitle \$activationWindow \$activationProcess/);
+  assert.match(action.slice(setter), /GetForegroundWindow\(\) -ne \$activationWindow/);
+});
