@@ -147,7 +147,7 @@ function validObserve(args) {
       typeof args.element_name === "string" && args.element_name.trim() !== "" && args.element_name.length <= 120)) &&
     (args.screenshot_scope === undefined || (args.screenshot_scope === "foreground" && args.include_screenshot !== false)) &&
     (args.observation_surface === undefined || (["taskbar", "express", "monitors", "desktop", "start_menu"].includes(args.observation_surface) && args.include_screenshot === false &&
-      !args.wait_for_ui_change_ms && (["taskbar", "desktop", "start_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
+      (!args.wait_for_ui_change_ms || (args.observation_surface === "express" && args.event_cursor)) && (["taskbar", "desktop", "start_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
     validUiChangeWait(args, args.include_screenshot === false);
 }
 function validAct(args) {

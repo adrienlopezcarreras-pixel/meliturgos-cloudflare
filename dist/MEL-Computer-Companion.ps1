@@ -273,6 +273,7 @@ public static class MelNative {
     private readonly System.Collections.Generic.Queue<UiEvent> events =
       new System.Collections.Generic.Queue<UiEvent>(16);
     private long sequence;
+    public long Sequence { get { return sequence; } }
     public string Epoch { get; private set; }
     public UiEvent[] ReadRecent() { return events.ToArray(); }
     public bool Available { get { return foregroundHook != IntPtr.Zero && focusHook != IntPtr.Zero; } }
@@ -3835,6 +3836,22 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     "ui.snapshot" {
       Assert-UnattendedCapturePermission
       if ([string]$step.observation_surface -ceq "express") {
+        $watch = $script:ExpressUiWatch
+        $cursor = $step.event_cursor
+        $waitMs = [int]$step.wait_for_ui_change_ms
+        if ($watch -and $watch.Available -and $cursor -and $watch.Epoch -ceq [string]$cursor.epoch -and
+            $waitMs -gt 0 -and $waitMs -le 1500) {
+          $waitClock = [System.Diagnostics.Stopwatch]::StartNew()
+          while ($watch.Sequence -eq [long]$cursor.sequence -and $waitClock.ElapsedMilliseconds -lt $waitMs -and
+              -not $script:MelExitRequested) {
+            [System.Windows.Forms.Application]::DoEvents()
+            if ($watch.Sequence -ne [long]$cursor.sequence -or $script:MelExitRequested) { break }
+            $remaining = $waitMs - [int]$waitClock.ElapsedMilliseconds
+            if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(15, $remaining)) }
+          }
+          Assert-UnattendedCapturePermission
+          Assert-ActiveRemoteCommand $commandId
+        }
         return (Get-ExpressUiSnapshot)
       }
       if ([string]$step.observation_surface -ceq "monitors") {

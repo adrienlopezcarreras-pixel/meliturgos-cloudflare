@@ -373,3 +373,18 @@ test('Start menu observation is an explicit text-only request', async () => {
   assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
   assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
 });
+
+test('Express may wait for the next event only with a valid resume cursor', async () => {
+  const cursor = { epoch: 'a'.repeat(32), sequence: 4 };
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.deepEqual(options.event_cursor, cursor);
+    assert.equal(options.wait_for_ui_change_ms, 1500);
+    return { observation_surface: 'express' };
+  } });
+  const options = { observation_surface: 'express', include_screenshot: false, wait_for_ui_change_ms: 1500 };
+  assert.equal((await observe(options)).status, 400);
+  assert.equal((await observe({ ...options, event_cursor: cursor })).status, 200);
+  assert.equal((await observe({ ...options, event_cursor: cursor, wait_for_ui_change_ms: 1501 })).status, 400);
+});

@@ -203,7 +203,8 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
   const device = await getCompanionDevice(env, computer_id);
   const sessionId = crypto.randomUUID();
   const steps = [{ action: "ui.snapshot", ...(observation_surface ? { observation_surface } : {}), ...(element_name !== undefined ? { element_name } : {}),
-    ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}) }];
+    ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}),
+    ...(observation_surface === "express" && event_cursor ? { event_cursor } : {}) }];
   if (include_screenshot) steps.push({ action: "screen.capture", ...(screenshot_scope ? { screenshot_scope } : {}) });
   const command = await runCompanionCommand({
     db: env.DB,
@@ -233,7 +234,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     ...(observation_surface === "express" ? { event_history: resumeExpressEvents(snapshot, event_cursor) } : {}),
     ...(observation_surface ? { observation_surface } : {}),
     ...(command.timing_ms ? { command_timing_ms: command.timing_ms } : {}),
-    ...(wait_for_ui_change_ms > 0 ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
+    ...(wait_for_ui_change_ms > 0 && observation_surface !== "express" ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
   };
   if (!include_screenshot) return observation;
   if (screenshot_scope && outputs[1]?.screenshot_scope !== screenshot_scope) {
