@@ -313,13 +313,11 @@ export async function proposeCompanionActionForMcp(env, args) {
   const now = Date.now();
   await env.DB.prepare("DELETE FROM companion_mcp_idempotency WHERE created_at<?")
     .bind(now - IDEMPOTENCY_RETENTION_MS).run();
-  const inserted = await env.DB.prepare(
-    "INSERT OR IGNORE INTO companion_mcp_idempotency(owner_id,computer_id,idempotency_key,request_id,status,created_at) VALUES(?,?,?,NULL,'CREATING',?)"
-  ).bind(ownerId, computerId, idempotencyKey, now).run();
-  if (Number(inserted?.meta?.changes) !== 1) {
-    const prior = await env.DB.prepare(
-      "SELECT request_id,status FROM companion_mcp_idempotency WHERE owner_id=? AND computer_id=? AND idempotency_key=? LIMIT 1"
-    ).bind(ownerId, computerId, idempotencyKey).first();
+  const identity = [ownerId, computerId, idempotencyKey];
+  const lookup = () => env.DB.prepare(
+    "SELECT request_id,status FROM companion_mcp_idempotency WHERE owner_id=? AND computer_id=? AND idempotency_key=? LIMIT 1"
+  ).bind(...identity).first();
+  const replay = async (prior) => {
     if (!prior) throw fail("COMPANION_IDEMPOTENCY_LOOKUP_FAILED");
     if (prior.request_id) {
       const existing = await env.DB.prepare(
@@ -344,7 +342,9 @@ export async function proposeCompanionActionForMcp(env, args) {
       };
     }
     return { request_id: null, status: String(prior.status || "CREATING"), idempotent_replay: true };
-  }
+  };
+  const prior = await lookup();
+  if (prior) return replay(prior);
   try {
     const proposal = await proposeSignedCompanionActionForVerifiedOwner(env, {
       computer_id: computerId,
@@ -352,19 +352,24 @@ export async function proposeCompanionActionForMcp(env, args) {
       payload: args.payload,
       expected_window: args.expected_window,
       expected_process: args.expected_process
+    }, async (fields) => {
+      const [nonce] = fields;
+      const [reservation] = await env.DB.batch([
+        env.DB.prepare(`INSERT INTO companion_mcp_idempotency
+          (owner_id,computer_id,idempotency_key,request_id,status,created_at)
+          VALUES(?,?,?,?,'CREATED',?) ON CONFLICT(owner_id,computer_id,idempotency_key) DO NOTHING`)
+          .bind(...identity, nonce, Date.now()),
+        env.DB.prepare(`INSERT INTO computer_signed_proposals
+          (nonce,device_id,action,payload_json,issued_at,expires_at,status)
+          SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM companion_mcp_idempotency
+            WHERE owner_id=? AND computer_id=? AND idempotency_key=? AND request_id=?)`)
+          .bind(...fields, ...identity, nonce)
+      ]);
+      return Number(reservation?.meta?.changes) === 1;
     });
-    if (!proposal?.request_id || proposal.status !== "QUEUED") {
-      throw fail("COMPANION_PROPOSAL_NOT_CREATED");
-    }
-    const updated = await env.DB.prepare(
-      "UPDATE companion_mcp_idempotency SET request_id=?,status='CREATED' WHERE owner_id=? AND computer_id=? AND idempotency_key=? AND status='CREATING'"
-    ).bind(proposal.request_id, ownerId, computerId, idempotencyKey).run();
-    if (Number(updated?.meta?.changes) !== 1) throw fail("COMPANION_IDEMPOTENCY_COMMIT_FAILED");
-    return { request_id: proposal.request_id, status: proposal.status, idempotent_replay: false };
+    return { ...proposal, idempotent_replay: false };
   } catch (error) {
-    await env.DB.prepare(
-      "UPDATE companion_mcp_idempotency SET status='FAILED' WHERE owner_id=? AND computer_id=? AND idempotency_key=? AND status='CREATING'"
-    ).bind(ownerId, computerId, idempotencyKey).run();
+    if (error?.code === "COMPANION_IDEMPOTENCY_CONFLICT") return replay(await lookup());
     throw fail(error?.code || "COMPANION_PROPOSAL_NOT_CREATED");
   }
 }
