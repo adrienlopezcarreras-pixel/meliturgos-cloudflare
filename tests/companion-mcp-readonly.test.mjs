@@ -333,3 +333,17 @@ test('Express uses an explicit text-only request without a tree filter or event 
   assert.equal((await observe({ ...options, element_name: 'Save' })).status, 400);
   assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
 });
+
+test('desktop icons can be inspected by name without a capture or an event wait', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.observation_surface, 'desktop');
+    assert.equal(options.element_name, 'Corbeille');
+    return { observation_surface: 'desktop', snapshot: { elements: [] } };
+  } });
+  const options = { observation_surface: 'desktop', include_screenshot: false, element_name: 'Corbeille' };
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+  assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
+});

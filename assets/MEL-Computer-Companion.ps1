@@ -231,6 +231,32 @@ public static class MelNative {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
+  [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+
+  public static IntPtr FindDesktopIconView() {
+    IntPtr shell = GetShellWindow();
+    uint shellPid;
+    if (shell == IntPtr.Zero || GetWindowThreadProcessId(shell, out shellPid) == 0) return IntPtr.Zero;
+    IntPtr host = shell;
+    IntPtr worker = IntPtr.Zero;
+    while (host != IntPtr.Zero) {
+      uint pid;
+      if (GetWindowThreadProcessId(host, out pid) != 0 && pid == shellPid) {
+        IntPtr view = FindWindowEx(host, IntPtr.Zero, "SHELLDLL_DefView", null);
+        if (view != IntPtr.Zero) {
+          IntPtr icons = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
+          if (icons != IntPtr.Zero && IsWindowVisible(icons) &&
+              GetWindowThreadProcessId(icons, out pid) != 0 && pid == shellPid) return icons;
+        }
+      }
+      worker = FindWindowEx(IntPtr.Zero, worker, "WorkerW", null);
+      host = worker;
+    }
+    return IntPtr.Zero;
+  }
+
   private delegate void WinEventCallback(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint threadId, uint timestamp);
   [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEventCallback callback, uint process, uint thread, uint flags);
   [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
@@ -3672,12 +3698,19 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
           throw "UI_SNAPSHOT_TASKBAR_UNAVAILABLE"
         }
       }
+      if ($surface -ceq "desktop") {
+        $rootWindow = [MelNative]::FindDesktopIconView()
+        if ($rootWindow -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_DESKTOP_UNAVAILABLE" }
+      }
       try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName }
       catch {
-        if ($_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
+        if ($rootWindow -ne [IntPtr]::Zero -or $_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
         $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
+      }
+      if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
+        throw "UI_SNAPSHOT_DESKTOP_CHANGED"
       }
       return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
     }
