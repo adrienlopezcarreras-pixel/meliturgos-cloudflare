@@ -544,7 +544,13 @@ function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$
   finally{$hmac.Dispose()}
   $body=$canonical
   $body["signature"]=$signature
-  try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
+  try {
+    Save-CommandResult $body $script:SignedReceiptJournal
+    return (Flush-SignedProposalReceipt)
+  } catch {
+    Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_FAILED"
+    return $false
+  }
 }
 function Update-SignedConsentDialog($Dialog) {
   if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Dialog.Tag.Expiration -or $script:MelExitRequested) {
@@ -556,7 +562,7 @@ function Update-SignedConsentDialog($Dialog) {
   Send-Heartbeat -TimeoutSec 1
 }
 
-function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,[IntPtr]$Foreground,[string]$RequestId,[string]$ConsentPath) {
+function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,[IntPtr]$Foreground,[string]$RequestId,[string]$ConsentPath,[string]$ConsentReason) {
   $form = New-Object System.Windows.Forms.Form
   $form.Text = "Autoriser cette action MEL ?"
   $form.StartPosition = "Manual"
@@ -610,7 +616,7 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
   )
   $timer = New-Object System.Windows.Forms.Timer
   $timer.Interval = 200
-  $form.Tag = @{ Expiration=$Expires; RequestId=$RequestId; ConsentPath=$ConsentPath; DenyButton=$deny }
+  $form.Tag = @{ ConsentReason=$ConsentReason; Expiration=$Expires; RequestId=$RequestId; ConsentPath=$ConsentPath; DenyButton=$deny }
   $timer.Add_Tick({ Update-SignedConsentDialog $form }.GetNewClosure())
   $form.Add_Shown({
     param($sender, $eventArgs)
@@ -619,11 +625,11 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
     $display = if (-not $sender.Visible -or -not $onScreen) { "window_not_visible" }
       elseif ([MelNative]::GetForegroundWindow() -eq $sender.Handle) { "window_foreground" }
       else { "window_visible_background" }
-    try { Write-SignedProposalDiagnostic $sender.Tag.RequestId "pending" $display "local_consent" $false $sender.Tag.ConsentPath }
+    try { Write-SignedProposalDiagnostic $sender.Tag.RequestId "pending" $display "local_consent" $false $sender.Tag.ConsentPath $sender.Tag.ConsentReason }
     catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
   })
   try {
-    try { Write-SignedProposalDiagnostic $RequestId "pending" "dialog_requested" "local_consent" $false $ConsentPath }
+    try { Write-SignedProposalDiagnostic $RequestId "pending" "dialog_requested" "local_consent" $false $ConsentPath $ConsentReason }
     catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
     $timer.Start()
@@ -686,7 +692,8 @@ function Save-SignedControlGrant {
   }
 }
 
-function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch) {
+function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason) {
+  if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
   if ($action -eq "windows.input.drag" -or -not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
@@ -703,13 +710,16 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
     }else{$processName}
     return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox") -and
       $current.allowed_apps -contains $app
-  }catch{return $false}
+  }catch{
+    if ($ConsentReason) { $ConsentReason.Value = "target_or_configuration_unreadable" }
+    return $false
+  }
 }
 
-function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized,[string]$ConsentPath) {
+function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized,[string]$ConsentPath,[string]$ConsentReason) {
   if ($RequestId -cnotmatch '^[0-9a-f]{32}$') { return }
   if ($Stage -eq "local_consent" -and $Status -eq "pending") {
-    $script:SignedConsentProgress = @{ request_id=$RequestId; display=$Reason; consent_path=$ConsentPath }
+    $script:SignedConsentProgress = @{ request_id=$RequestId; display=$Reason; consent_path=$ConsentPath; consent_reason=$ConsentReason }
   } elseif ($script:SignedConsentProgress -and $script:SignedConsentProgress.request_id -ceq $RequestId) {
     $script:SignedConsentProgress = $null
   }
@@ -884,11 +894,12 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }
     $session=Get-SignedControlGrant
-    $useSession=-not $isWindowAction -and (Test-SignedControlSession $session $foreground $action $launch)
+    $consentReason=if($session){"single_use_action"}else{"grant_missing_or_invalid"}
+    $useSession=-not $isWindowAction -and $session -and (Test-SignedControlSession $session $foreground $action $launch ([ref]$consentReason))
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
-      if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath)){
+      if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath $consentReason)){
         $status="owner_declined";return
       }
     }
@@ -1046,8 +1057,38 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   }
 }
 $script:SignedProposalActiveUntil = [DateTime]::MinValue
+function Flush-SignedProposalReceipt {
+  $journal = $script:SignedReceiptJournal
+  if (-not [IO.File]::Exists($journal)) { return $true }
+  if ([DateTime]::UtcNow -lt $script:SignedReceiptRetryAt) { return $false }
+  $script:SignedReceiptRetryAt = [DateTime]::UtcNow.AddSeconds(5)
+  try {
+    $encrypted = [IO.File]::ReadAllBytes($journal)
+    $bytes = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $body = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    if ($body.computer_id -cne $ComputerId -or
+        [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
+      [IO.File]::Delete($journal)
+      Write-Warning "SIGNED_PROPOSAL_RECEIPT_EXPIRED_OR_DEVICE_CHANGED"
+      return $true
+    }
+    Assert-LocalRemoteAccess
+    $ack = Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 2
+    if ($ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or $ack.executed -cne $body.executed) {
+      throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
+    }
+    [IO.File]::Delete($journal)
+    $script:SignedReceiptRetryAt = [DateTime]::MinValue
+    return $true
+  } catch {
+    Write-Warning "SIGNED_PROPOSAL_RECEIPT_DELIVERY_UNCONFIRMED"
+    return $false
+  }
+}
+
 function Poll-SignedProposalOnce([int]$WaitMs = 0) {
   try {
+    if (-not (Flush-SignedProposalReceipt)) { return }
     if(((Get-Date)-$script:SignedProposalCapabilitiesAt).TotalSeconds -ge 30){
       $caps=Invoke-MelJson -Path "/api/computer/v1/proposals/capabilities" -Method "GET" -TimeoutSec 8
       if($caps.ok -ne $true -or $caps.schema -ne "vi.companion.proposal-capabilities.v1" -or $caps.computer_id -cne $ComputerId){throw "SIGNED_PROPOSAL_CAPABILITIES_INVALID"}
@@ -4490,18 +4531,20 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
 # One command is executed at a time. Keep its terminal outcome until MEL confirms it.
 # DPAPI protects the local record for the signed-in Windows user.
 $script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
-function Save-CommandResult($body) {
-  if ([System.IO.File]::Exists($script:ResultJournal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
-  $folder = Split-Path -Parent $script:ResultJournal
+$script:SignedReceiptJournal = $script:ResultJournal + ".signed"
+$script:SignedReceiptRetryAt = [DateTime]::MinValue
+function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
+  if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
+  $folder = Split-Path -Parent $Journal
   [void][System.IO.Directory]::CreateDirectory($folder)
   $json = $body | ConvertTo-Json -Depth 12 -Compress
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
   $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-  $temp = $script:ResultJournal + ".tmp"
+  $temp = $Journal + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
   [System.IO.File]::WriteAllBytes($temp,$encrypted)
   try {
-    if ([System.IO.File]::Exists($script:ResultJournal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
-    [System.IO.File]::Move($temp,$script:ResultJournal)
+    if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
+    [System.IO.File]::Move($temp,$Journal)
   } finally {
     if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
   }

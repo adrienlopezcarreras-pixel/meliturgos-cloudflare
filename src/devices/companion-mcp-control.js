@@ -386,7 +386,7 @@ export async function awaitCompanionProposalForMcp(env, {
     if (device && Number(device.halted) !== 1 && metadata.remote_access_enabled === true &&
         progress?.request_id === requestId && Number.isSafeInteger(reportedAt) &&
         reportedAt <= now && now - reportedAt < HEARTBEAT_MAX_AGE_MS) {
-      confirmation = { display: progress.display, consent_path: progress.consent_path, reported_at: reportedAt };
+      confirmation = { display: progress.display, consent_path: progress.consent_path, consent_reason: progress.consent_reason ?? null, reported_at: reportedAt };
     }
   }
   return {

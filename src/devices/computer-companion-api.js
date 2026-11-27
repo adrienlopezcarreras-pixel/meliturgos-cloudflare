@@ -708,7 +708,8 @@ async function heartbeat(request,env,a){
      typeof progress?.request_id==="string"&&/^[a-f0-9]{32}$/.test(progress.request_id)&&
      ["dialog_requested","window_foreground","window_visible_background","window_not_visible"].includes(progress.display)&&
      ["prompt_no_valid_grant","prompt_grant_not_applicable"].includes(progress.consent_path)){
-   patch.signed_consent_progress={request_id:progress.request_id,display:progress.display,consent_path:progress.consent_path,reported_at:now};
+   patch.signed_consent_progress={request_id:progress.request_id,display:progress.display,consent_path:progress.consent_path,
+    consent_reason:["single_use_action","grant_missing_or_invalid","action_or_target_outside_grant","target_or_configuration_unreadable"].includes(progress.consent_reason)?progress.consent_reason:null,reported_at:now};
   }
  }
  if(supervisorBeat)patch.supervisor_heartbeat_at=now;
@@ -1265,10 +1266,14 @@ async function deviceProposalReceipt(request,env,a){
  // Declines and blocks may be reported before authorization; they never attest input.
  const prior=b.status==="completed"||b.status==="unverified"||b.status==="failed"
   ?["AUTHORIZED_ONCE"]:["CLAIMED","AUTHORIZED_ONCE"];
+ const reportedStatus="REPORTED_"+b.status.toUpperCase()+(hasVerification?(b.local_verification==="matched"?"_WINDOW_MATCHED":"_WINDOW_UNCONFIRMED"):"")+(hasReason?":"+b.reason:"");
  const placeholders=prior.map(()=>"?").join(",");
  const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status=? WHERE nonce=? AND device_id=? AND status IN ("+placeholders+") AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND json_extract(metadata,'$.remote_access_enabled')=1 AND last_seen_at>? AND last_seen_at<=?)")
-  .bind("REPORTED_"+b.status.toUpperCase()+(hasVerification?(b.local_verification==="matched"?"_WINDOW_MATCHED":"_WINDOW_UNCONFIRMED"):"")+(hasReason?":"+b.reason:""),b.request_id,a.device.id,...prior,a.device.id,nowMs-35_000,nowMs).run();
- if(Number(changed?.meta?.changes)!==1)return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
+  .bind(reportedStatus,b.request_id,a.device.id,...prior,a.device.id,nowMs-35_000,nowMs).run();
+ if(Number(changed?.meta?.changes)!==1){
+  const previous=await env.DB.prepare("SELECT status FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1").bind(b.request_id,a.device.id).first();
+  if(previous?.status!==reportedStatus)return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
+ }
  return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
 }
 async function deviceProposalState(env,a,url){

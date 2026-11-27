@@ -82,7 +82,8 @@ test('signed receipt uses the server receipt v1 canonical field order', () => {
     prior = next;
   }
   assert.match(body, /vi\.companion\.receipt\.v1/);
-  assert.match(body, /\/proposals\/receipt/);
+  assert.match(body, /Save-CommandResult \$body \$script:SignedReceiptJournal/);
+  assert.match(asset, /function Flush-SignedProposalReceipt[\s\S]*\/proposals\/receipt/);
 });
 
 test('signed proposal polling runs inside the existing Companion supervision loop', () => {

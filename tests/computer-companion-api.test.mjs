@@ -545,8 +545,8 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/receipt',{
       method:'POST',headers:deviceHeaders,body:JSON.stringify(receipt)
     }),env);
-    assert.equal(response.status,409);
-    assert.equal((await response.json()).code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
+    assert.equal(response.status,202);
+    assert.equal((await response.json()).request_id,receipt.request_id);
 
     // Unicode text entry uses the same signed, one-use proposal channel.
     const typedText='Bonjour, Jérusalem !\nVérité interdite — 2026';
