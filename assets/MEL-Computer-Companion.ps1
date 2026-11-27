@@ -1089,8 +1089,25 @@ function Flush-SignedProposalReceipt {
   $script:SignedReceiptRetryAt = [DateTime]::UtcNow.AddSeconds(5)
   try {
     $encrypted = [IO.File]::ReadAllBytes($journal)
-    $bytes = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-    $body = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    try {
+      $bytes = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+      $body = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+      if ($body.schema -cne "vi.companion.receipt.v1" -or $body.request_id -cnotmatch '^[a-f0-9]{32}$' -or
+          $body.signature -cnotmatch '^[a-f0-9]{64}$' -or $body.issued_at -isnot [ValueType] -or
+          $body.executed -isnot [bool]) {
+        throw "SIGNED_PROPOSAL_RECEIPT_JOURNAL_INVALID"
+      }
+    } catch {
+      $quarantine = $journal + ".invalid"
+      if ([IO.File]::Exists($quarantine)) {
+        [IO.File]::Replace($journal,$quarantine,[NullString]::Value)
+      } else {
+        [IO.File]::Move($journal,$quarantine)
+      }
+      $script:SignedReceiptRetryAt = [DateTime]::MinValue
+      Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_QUARANTINED"
+      return $true
+    }
     if ($body.computer_id -cne $ComputerId -or
         [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
       [IO.File]::Delete($journal)
