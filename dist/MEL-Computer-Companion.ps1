@@ -867,6 +867,9 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $activationWindow=[IntPtr]$targetHandle
       $activationProcess=([string]$payload.expected_process -replace '\.exe$','')
       $activationTitle=Get-SignedActivationTitle $activationWindow $activationProcess
+      [uint32]$activationPid=0
+      $activationThread=[MelNative]::GetWindowThreadProcessId($activationWindow,[ref]$activationPid)
+      if($activationThread -eq 0){throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"}
       $windowVerb=if($action -eq "windows.window.close"){"Demander la fermeture de"}else{"Activer"}
       $description="$windowVerb la fenêtre « $activationTitle » ($activationProcess)"
       if($isGeometryAction){
@@ -1073,7 +1076,10 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
       }
     }elseif($isWindowAction){
-      if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
+      [uint32]$currentActivationPid=0
+      $currentActivationThread=[MelNative]::GetWindowThreadProcessId($activationWindow,[ref]$currentActivationPid)
+      if ($currentActivationThread -ne $activationThread -or $currentActivationPid -ne $activationPid -or
+          (Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
         throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
       }
       if($isGeometryAction){
@@ -1130,7 +1136,9 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           }
           Start-Sleep -Milliseconds 25
         }
-        if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
+        $currentActivationThread=[MelNative]::GetWindowThreadProcessId($activationWindow,[ref]$currentActivationPid)
+        if ($currentActivationThread -ne $activationThread -or $currentActivationPid -ne $activationPid -or
+            (Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
           throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
         }
         $localVerification="matched"
@@ -4080,7 +4088,8 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       if ($listedProcess -and [MelNative]::GetWindowText($listedWindow,$listedTitle,$listedTitle.Capacity) -gt 0) {
         $windowRect=New-Object MelNative+RECT
         $entry=[ordered]@{ process=[string]$listedProcess.ProcessName; title=$listedTitle.ToString();
-          window_handle=$listedWindow.ToInt64().ToString(); foreground=($listedWindow -eq [MelNative]::GetForegroundWindow()) }
+          window_handle=$listedWindow.ToInt64().ToString(); foreground=($listedWindow -eq [MelNative]::GetForegroundWindow())
+          minimized=[MelNative]::IsIconic($listedWindow); maximized=[MelNative]::IsZoomed($listedWindow) }
         if([MelNative]::GetWindowRect($listedWindow,[ref]$windowRect)){
           $entry.geometry=@{x=$windowRect.Left;y=$windowRect.Top;width=($windowRect.Right-$windowRect.Left);height=($windowRect.Bottom-$windowRect.Top)}
         }
