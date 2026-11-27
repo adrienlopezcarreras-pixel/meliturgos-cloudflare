@@ -502,10 +502,10 @@ function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$
   $body["signature"]=$signature
   try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
 }
-function Confirm-SignedTypedText([string]$Text) {
+function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,[IntPtr]$Foreground,[string]$RequestId,[string]$ConsentPath) {
   $form = New-Object System.Windows.Forms.Form
-  $form.Text = "Confirmer la saisie clavier"
-  $form.StartPosition = "CenterScreen"
+  $form.Text = "Autoriser cette action MEL ?"
+  $form.StartPosition = "Manual"
   $form.Size = New-Object System.Drawing.Size(760,560)
   $form.MinimumSize = New-Object System.Drawing.Size(560,420)
   $form.TopMost = $true
@@ -541,10 +541,45 @@ function Confirm-SignedTypedText([string]$Text) {
   $allow.Anchor = "Bottom,Right"
 
   $form.Controls.AddRange(@($label,$preview,$deny,$allow))
+  if (-not $Text) {
+    $label.Text = "MEL Companion demande une autorisation à usage unique : " + $Description
+    $preview.Visible = $false
+    $allow.Text = "Autoriser"
+    $form.MinimumSize = New-Object System.Drawing.Size(560,220)
+    $form.Height = 220
+  }
   $form.CancelButton = $deny
+  $area = [System.Windows.Forms.Screen]::FromHandle($Foreground).WorkingArea
+  $form.Location = New-Object System.Drawing.Point(
+    ([int]($area.Left + [Math]::Max(0, ($area.Width - $form.Width) / 2))),
+    ([int]($area.Top + [Math]::Max(0, ($area.Height - $form.Height) / 2)))
+  )
+  $timer = New-Object System.Windows.Forms.Timer
+  $timer.Interval = 200
+  $form.Tag = @{ Expiration=$Expires; RequestId=$RequestId; ConsentPath=$ConsentPath; DenyButton=$deny }
+  $timer.Add_Tick({
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { $form.Close() }
+  }.GetNewClosure())
+  $form.Add_Shown({
+    param($sender, $eventArgs)
+    $sender.Tag.DenyButton.Select()
+    $onScreen = [System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.Bounds.IntersectsWith($sender.Bounds) }
+    $display = if (-not $sender.Visible -or -not $onScreen) { "window_not_visible" }
+      elseif ([MelNative]::GetForegroundWindow() -eq $sender.Handle) { "window_foreground" }
+      else { "window_visible_background" }
+    try { Write-SignedProposalDiagnostic $sender.Tag.RequestId "pending" $display "local_consent" $false $sender.Tag.ConsentPath }
+    catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
+  })
   try {
-    return ($form.ShowDialog() -eq [System.Windows.Forms.DialogResult]::Yes)
+    try { Write-SignedProposalDiagnostic $RequestId "pending" "dialog_requested" "local_consent" $false $ConsentPath }
+    catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
+    $timer.Start()
+    $choice = $form.ShowDialog()
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
+    return ($choice -eq [System.Windows.Forms.DialogResult]::Yes)
   } finally {
+    $timer.Dispose()
     $form.Dispose()
   }
 }
@@ -613,14 +648,14 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
   }catch{return $false}
 }
 
-function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized) {
+function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[string]$Reason,[string]$Stage,[bool]$Authorized,[string]$ConsentPath) {
   if ($RequestId -cnotmatch '^[0-9a-f]{32}$') { return }
-  $diagnostic=[ordered]@{ request_id=$RequestId; status=$Status; reason=$Reason; stage=$Stage; authorized=$Authorized; engine_version=$Version; computer_id=$ComputerId; at=[DateTime]::UtcNow.ToString("o") }
+  $diagnostic=[ordered]@{ request_id=$RequestId; status=$Status; reason=$Reason; stage=$Stage; authorized=$Authorized; consent_path=$ConsentPath; engine_version=$Version; computer_id=$ComputerId; at=[DateTime]::UtcNow.ToString("o") }
   $json=ConvertTo-Json -InputObject $diagnostic -Compress
   foreach ($root in @((Split-Path -Parent $ConfigPath),(Join-Path ([IO.Path]::GetTempPath()) "MEL-Companion-Diagnostics"))) {
     try {
       [void][IO.Directory]::CreateDirectory($root)
-      $target=Join-Path $root "signed-control-last-result.json"
+      $target=Join-Path $root $(if ($Status -eq "pending") {"signed-control-consent-display.json"}else{"signed-control-last-result.json"})
       [IO.File]::WriteAllText($target,$json,[Text.Encoding]::UTF8)
       if($Status -in @("failed","blocked")){
         [IO.File]::WriteAllText((Join-Path $root "signed-control-last-error.json"),$json,[Text.Encoding]::UTF8)
@@ -648,7 +683,7 @@ function Get-SignedActivationTitle([IntPtr]$Window,[string]$ExpectedProcess) {
 }
 
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
-  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""
+  $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""; $consentPath="not_evaluated"
   try {
     if(-not (Test-SignedProposal $Proposal $Key)){
       # The next request must fetch the current device key after a rotation.
@@ -771,6 +806,13 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
       $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
       if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
+    $useSession=Test-SignedControlSession $session $foreground $action $launch
+    $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
+    if(-not $useSession){
+      $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
+      if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath)){
+        $status="owner_declined";return
+      }
     }
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
@@ -883,7 +925,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
   }
   finally{
-    try { Write-SignedProposalDiagnostic $requestId $status $reason $stage $authorized } catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
+    try { Write-SignedProposalDiagnostic $requestId $status $reason $stage $authorized $consentPath } catch { Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED" }
     [void](Send-SignedProposalReceipt $requestId $status $Key $localVerification $reason)
   }
 }
@@ -3705,6 +3747,20 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       Assert-UnattendedCapturePermission
       if ([string]$step.observation_surface -ceq "express") {
         return (Get-ExpressUiSnapshot)
+      }
+      if ([string]$step.observation_surface -ceq "monitors") {
+        Assert-ActiveRemoteCommand $commandId
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $screens = [System.Windows.Forms.Screen]::AllScreens
+        $monitors = @($screens | Select-Object -First 16 | ForEach-Object {
+          @{
+            x=$_.Bounds.X; y=$_.Bounds.Y
+            width=$_.Bounds.Width; height=$_.Bounds.Height
+            primary=$_.Primary
+          }
+        })
+        return @{ action=$action; observation_surface="monitors"; monitors=$monitors;
+          truncated=($screens.Count -gt 16); elapsed_ms=$clock.ElapsedMilliseconds }
       }
       $uiChange = $null
       $waitMs = [int]$step.wait_for_ui_change_ms

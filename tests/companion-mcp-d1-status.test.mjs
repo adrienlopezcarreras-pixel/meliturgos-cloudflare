@@ -58,3 +58,16 @@ test('status reports the version only from a recent direct engine heartbeat', as
   assert.equal(devices[0].engine_heartbeat_at, now - 100);
   assert.ok(devices.slice(1).every(device => !Object.hasOwn(device, 'engine_version')));
 });
+
+test('status identifies same-name registrations and reports when the device list is capped', async () => {
+  const rows = Array.from({ length: 21 }, (_, index) => ({
+    id: `device-${index}`, name: 'Shared name', platform: 'windows'
+  }));
+  const status = await readCompanionStatusFromD1({ DB: fakeDb(rows) });
+  assert.equal(status.truncated, true);
+  assert.equal(status.devices.length, 20);
+  assert.deepEqual(status.devices.slice(0, 2).map(device => device.computer_id),
+    ['device-0', 'device-1']);
+  assert.equal(status.devices[0].platform, 'windows');
+  assert.equal((await readCompanionStatusFromD1({ DB: fakeDb(rows.slice(0, 20)) })).truncated, false);
+});

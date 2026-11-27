@@ -106,6 +106,11 @@ function safeSnapshot(snapshot = {}) {
       enabled: element?.enabled !== false
     };
   });
+  const monitors = Array.isArray(snapshot.monitors) ? snapshot.monitors.slice(0, 16)
+    .filter(monitor => monitor &&
+      [monitor.x, monitor.y, monitor.width, monitor.height].every(Number.isSafeInteger) &&
+      monitor.width > 0 && monitor.height > 0)
+    .map(({ x, y, width, height, primary }) => ({ x, y, width, height, primary: primary === true })) : undefined;
   const windows = Array.isArray(snapshot.open_windows) ? snapshot.open_windows : [];
   return {
     window_title: safeText(snapshot.window_title, 240),
@@ -118,6 +123,7 @@ function safeSnapshot(snapshot = {}) {
       ...(typeof window?.window_handle === "string" && /^[1-9][0-9]{0,18}$/.test(window.window_handle)
         ? { window_handle: window.window_handle, foreground: window.foreground === true } : {})
     })),
+    ...(monitors ? { monitors } : {}),
     elements: safeElements
   };
 }

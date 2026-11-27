@@ -333,3 +333,17 @@ test('Express uses an explicit text-only request without a tree filter or event 
   assert.equal((await observe({ ...options, element_name: 'Save' })).status, 400);
   assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
 });
+
+test('monitor layout is explicitly requested without screenshots or UI Automation filters', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.observation_surface, 'monitors');
+    return { snapshot: { monitors: [{ x: -1920, y: 0, width: 1920, height: 1080, primary: false }] } };
+  } });
+  const options = { observation_surface: 'monitors', include_screenshot: false };
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+  assert.equal((await observe({ ...options, element_name: 'Save' })).status, 400);
+  assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
+});

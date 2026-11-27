@@ -85,7 +85,7 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(worker, /windows\.input\.type/);
   assert.match(worker, /INVALID_TYPED_TEXT/);
   assert.match(worker, /encodedBytes|new TextEncoder\(\)\.encode\(encoded\)/);
-  assert.match(engine, /function Confirm-SignedTypedText/);
+  assert.match(engine, /function Confirm-SignedAction/);
   assert.match(engine, /TextBox/);
   assert.match(engine, /ReadOnly = \$true/);
   assert.match(engine, /function Assert-FocusedEditable/);
