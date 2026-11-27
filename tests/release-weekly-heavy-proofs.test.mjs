@@ -25,3 +25,35 @@ test('manual Companion release defers only the live media proof', () => {
   assert.match(wf, /\.conclusion == "success"/);
   assert.match(wf, /Prove MEL-MEDIA-02 12\/12 live on exact deployed SHA\s+if: env\.MEDIA_PROOF_DUE == 'true'/);
 });
+
+test('production Companion probe rejects a Basic challenge and missing control scope', async () => {
+  const { verifyProductionCompanionMcp } = await import('../scripts/verify-production-companion-mcp.mjs');
+  const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+  const metadataUrl = new URL('/.well-known/oauth-protected-resource/mcp', resource).href;
+  const mock = (authorization, scopes) => async url => url === resource
+    ? new Response(null, { status: 401, headers: { 'www-authenticate': authorization } })
+    : Response.json({
+      resource,
+      authorization_servers: ['https://mel-companion-auth.adrien-lopezcarreras.workers.dev'],
+      scopes_supported: scopes
+    });
+  const bearer = `Bearer resource_metadata="${metadataUrl}"`;
+  const both = ['companion:status', 'companion:control'];
+  await verifyProductionCompanionMcp({ desktop: true, request: mock(bearer, both) });
+  await assert.rejects(verifyProductionCompanionMcp({ desktop: true, request: mock('Basic realm="MELITURGOS"', both) }),
+    /COMPANION_BEARER_CHALLENGE_MISMATCH/);
+  await assert.rejects(verifyProductionCompanionMcp({ desktop: true, request: mock(bearer, ['companion:status']) }),
+    /COMPANION_METADATA_MISMATCH/);
+});
+
+test('ordinary production releases retain Companion HTTP and desktop access', () => {
+  const wf = readFileSync('.github/workflows/deploy-cloudflare-release.yml', 'utf8');
+  const deploy = wf.indexOf('- name: Deploy exact approved SHA to production');
+  const verification = wf.indexOf('- name: Verify production Companion OAuth discovery');
+  const rollback = wf.indexOf('- name: Automatic rollback on failed production verification');
+  assert.ok(deploy >= 0 && deploy < verification && verification < rollback);
+  const release = wf.slice(deploy, verification);
+  assert.match(release, /COMPANION_MCP_DESKTOP_ENABLED=true[\s\S]+COMPANION_MCP_STATUS_ONLY.*"true"[\s\S]+COMPANION_MCP_DESKTOP_ENABLED=false/);
+  assert.match(release, /--var "COMPANION_MCP_HTTP_ENABLED:true"/);
+  assert.match(wf.slice(verification, rollback), /verify-production-companion-mcp\.mjs "\$EXPECTED_COMPANION_DESKTOP"/);
+});
