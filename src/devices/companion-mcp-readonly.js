@@ -421,7 +421,7 @@ export async function handleCompanionMcp(request, deps) {
           const proposal = await deps.act(actionArgs);
           const timing = { enqueue_ms: Math.round(performance.now() - enqueueStarted) };
           if (!proposal || !/^[0-9a-f]{32}$/.test(String(proposal.request_id || "")) ||
-              proposal.status !== "pending_native_confirmation")
+              proposal.status !== "QUEUED")
             throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
           const queued = {
             request_id: proposal.request_id,

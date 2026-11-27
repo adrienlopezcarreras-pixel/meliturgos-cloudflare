@@ -1158,7 +1158,7 @@ async function ownerSubmitProposal(request,env){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
  await tables(env);await proposalTables(env);
  const b=await request.json().catch(()=>null);
- return submitSignedProposalBody(env,b);
+ return submitSignedProposalBody(env,b,"pending_native_confirmation");
 }
 function proposalWakeStub(env,id){
  const namespace=env.COMPANION_PROPOSAL_WAKE;
@@ -1177,7 +1177,7 @@ async function signalCompanionWorkReady(env,id){
  }
 }
 
-async function submitSignedProposalBody(env,b){
+async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED"){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
  await tables(env);await proposalTables(env);
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
@@ -1240,7 +1240,7 @@ async function submitSignedProposalBody(env,b){
  await env.DB.prepare("INSERT INTO computer_signed_proposals(nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES(?,?,?,?,?,?,?)")
   .bind(nonce,id,action,encoded,issued,issued+45,"PENDING").run();
  await signalCompanionWorkReady(env,id);
- return json({ok:true,request_id:nonce,status:"pending_native_confirmation"});
+ return json({ok:true,request_id:nonce,status:acceptedStatus});
 }
 // Call only after the MCP gateway has verified owner identity and
 // companion:control. This function does not authenticate external requests.
@@ -1251,7 +1251,7 @@ export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal)
   const code=typeof body?.code==="string"&&/^[A-Z0-9_]{1,100}$/.test(body.code)?body.code:"SIGNED_PROPOSAL_REJECTED";
   throw Object.assign(new Error(code),{code});
  }
- if(body?.ok!==true||body.status!=="pending_native_confirmation")throw new Error("SIGNED_PROPOSAL_REJECTED");
+ if(body?.ok!==true||body.status!=="QUEUED")throw new Error("SIGNED_PROPOSAL_REJECTED");
  return {request_id:body.request_id,status:body.status};
 }
 async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=false){

@@ -339,7 +339,7 @@ export async function proposeCompanionActionForMcp(env, args) {
       }
       return {
         request_id: String(prior.request_id),
-        status: "pending_native_confirmation",
+        status: "QUEUED",
         idempotent_replay: true
       };
     }
@@ -353,7 +353,7 @@ export async function proposeCompanionActionForMcp(env, args) {
       expected_window: args.expected_window,
       expected_process: args.expected_process
     });
-    if (!proposal?.request_id || proposal.status !== "pending_native_confirmation") {
+    if (!proposal?.request_id || proposal.status !== "QUEUED") {
       throw fail("COMPANION_PROPOSAL_NOT_CREATED");
     }
     const updated = await env.DB.prepare(
