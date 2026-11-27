@@ -887,20 +887,18 @@ jobs:
           test -f predeploy-backup-verified.marker
           touch production-deploy-started.marker
           test -s media-vault-release-secrets.json
-          COMPANION_MCP_HTTP_ENABLED=false
-          COMPANION_MCP_DESKTOP_ENABLED=false
+          # Production already grants Companion desktop access through owner OAuth.
+          # Ordinary releases preserve that deployment mode.
+          COMPANION_MCP_DESKTOP_ENABLED=true
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] &&
              [ "$APPROVAL" = "DEPLOY_APPROVED" ] &&
              [ "$AUTONOMOUS_DISPATCH" = "false" ] &&
              [ "$COMPANION_MCP_STATUS_ONLY" = "true" ]; then
-            COMPANION_MCP_HTTP_ENABLED=true
+            COMPANION_MCP_DESKTOP_ENABLED=false
           fi
-          if [ "$COMPANION_DESKTOP_RELEASE" = "true" ]; then
-            COMPANION_MCP_HTTP_ENABLED=true
-            COMPANION_MCP_DESKTOP_ENABLED=true
-          fi
+          echo "EXPECTED_COMPANION_DESKTOP=${COMPANION_MCP_DESKTOP_ENABLED}" >> "$GITHUB_ENV"
           npx wrangler deploy \
-            --var "COMPANION_MCP_HTTP_ENABLED:${COMPANION_MCP_HTTP_ENABLED}" \
+            --var "COMPANION_MCP_HTTP_ENABLED:true" \
             --var "COMPANION_MCP_DESKTOP_ENABLED:${COMPANION_MCP_DESKTOP_ENABLED}" \
             --keep-vars \
             --secrets-file media-vault-release-secrets.json \
@@ -949,6 +947,12 @@ jobs:
           done
           test "${AUTH_READY}" = "1"
           echo "Production owner auth binding and exact SHA verified immediately after deploy."
+
+      - name: Verify production Companion OAuth discovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-production-companion-mcp.mjs "$EXPECTED_COMPANION_DESKTOP"
 
       - name: Verify bundled Workers AI zero-cost proof
         shell: bash
