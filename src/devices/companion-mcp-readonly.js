@@ -425,6 +425,7 @@ export async function handleCompanionMcp(request, deps) {
             throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
           const queued = {
             request_id: proposal.request_id,
+            action: actionArgs.action,
             status: "QUEUED",
             confirmation: "unknown",
             idempotent_replay: proposal.idempotent_replay === true,

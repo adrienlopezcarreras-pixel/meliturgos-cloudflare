@@ -387,7 +387,7 @@ export async function awaitCompanionProposalForMcp(env, {
   let confirmation;
   do {
     row = await env.DB.prepare(
-      `SELECT proposal.status,proposal.issued_at,proposal.expires_at,
+      `SELECT proposal.status,proposal.action,proposal.issued_at,proposal.expires_at,
               device.halted,device.metadata AS consent_metadata
        FROM computer_signed_proposals AS proposal
        LEFT JOIN computer_devices AS device ON device.id=proposal.device_id AND proposal.status='CLAIMED'
@@ -402,6 +402,7 @@ export async function awaitCompanionProposalForMcp(env, {
       return {
         request_id: requestId, computer_id: computerId,
         status: mayHaveExecuted ? "RECEIPT_MISSING" : "EXPIRED",
+        action: row.action,
         pending: false, device_reported: null, visually_verified: false,
         ...(mayHaveExecuted ? {
           next_step: "Vérifier le résultat visible et rechercher le reçu avec le même identifiant avant toute relance."
@@ -440,6 +441,7 @@ export async function awaitCompanionProposalForMcp(env, {
     request_id: requestId,
     computer_id: computerId,
     status,
+    action: row.action,
     pending: !terminal,
     ...(proposalAgeMs !== null ? { proposal_age_ms: proposalAgeMs } : {}),
     ...(uncertainOutcome ? { execution_outcome: "unknown" } : {}),
@@ -455,6 +457,10 @@ export async function awaitCompanionProposalForMcp(env, {
       ? "Vérifier le résultat visible avec mel_observe."
       : reason === "SIGNED_PROPOSAL_CLICK_OCCLUDED" && ["REPORTED_BLOCKED", "REPORTED_FAILED"].includes(status)
         ? "Actualiser mel_observe. Pour sélectionner une application ouverte, utiliser windows.window.activate avec le handle et le processus de snapshot.open_windows. Vérifier le premier plan avant toute saisie."
+      : reason === "SIGNED_PROPOSAL_EXPECTED_PROCESS_MISMATCH" && ["REPORTED_BLOCKED", "REPORTED_FAILED"].includes(status)
+        ? (row.action === "windows.window.activate" || row.action === "windows.window.close"
+          ? "Le processus ne correspond pas à la fenêtre ciblée. Actualiser mel_observe et reprendre le handle et le processus sur la même ligne de snapshot.open_windows."
+          : "Le processus au premier plan ne correspond pas à la saisie demandée. Actualiser mel_observe, activer explicitement la fenêtre voulue et vérifier son premier plan avant toute autre entrée.")
       : uncertainOutcome ? "Vérifier le résultat visible avant toute relance. Le reçu ne confirme pas l’effet de l’action."
       : confirmation?.display === "window_foreground" ? "La fenêtre de confirmation a été observée au premier plan. Répondre localement si la demande est toujours affichée."
       : confirmation?.display === "window_visible_background" ? "La fenêtre de confirmation a été observée en arrière-plan."
