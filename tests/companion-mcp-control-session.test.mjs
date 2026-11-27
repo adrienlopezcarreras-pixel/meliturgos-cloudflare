@@ -16,17 +16,17 @@ function extract(source, startToken, endToken) {
 }
 
 test('Companion heartbeat reports its real Windows session and interactive desktop status', () => {
-  assert.match(engine, /\$Version = "1\.5\.26"/);
+  assert.match(engine, /\$Version = "1\.5\.27"/);
   assert.match(engine, /windows_session_id\s*=\s*\[int\]\[System\.Diagnostics\.Process\]::GetCurrentProcess\(\)\.SessionId/);
   assert.match(engine, /windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.26"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.27"/);
   assert.match(worker, /patch\.windows_session_id=Number\.isSafeInteger\(sessionId\)&&sessionId>=0\?sessionId:null/);
   assert.match(worker, /patch\.windows_interactive=b\.windows_interactive===true/);
 });
 
 test('MCP observer refuses Session 0, non-interactive processes and missing screen dimensions', () => {
   const source = extract(control, 'function rowToDevice(', '\nasync function getCompanionDevice');
-  const rowToDevice = new Function('fail', 'safeText', 'parseJson', 'DEVICE_ONLINE_MAX_AGE_MS', 'HEARTBEAT_MAX_AGE_MS', source + '; return rowToDevice;')(
+  const rowToDevice = new Function('fail', 'safeText', 'parseJson', 'DEVICE_ONLINE_MAX_AGE_MS', 'COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS', source + '; return rowToDevice;')(
     code => { const error = new Error(code); error.code = code; throw error; },
     value => typeof value === 'string' ? value.trim() : '',
     value => { try { return JSON.parse(value); } catch { return {}; } },
@@ -91,8 +91,8 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(engine, /function Assert-FocusedEditable/);
   assert.match(engine, /Type-Text \$typedText/);
   assert.match(engine, /SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE/);
-  assert.match(engine, /\$Version = "1\.5\.26"/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.26"/);
+  assert.match(engine, /\$Version = "1\.5\.27"/);
+  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.27"/);
 });
 
 test('UIA password fields never expose their value in MCP observations', () => {

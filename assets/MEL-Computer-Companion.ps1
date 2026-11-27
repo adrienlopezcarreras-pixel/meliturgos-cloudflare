@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.26"
+$Version = "1.5.27"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -305,6 +305,8 @@ public static class MelNative {
     }
   }
 
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
@@ -313,6 +315,34 @@ public static class MelNative {
 
   private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
+
+  [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+  [StructLayout(LayoutKind.Sequential)] private struct GuiThreadInfo {
+    public uint Size, Flags;
+    public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+    public RECT CaretRect;
+  }
+  [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+
+  public static bool IsOwnedClickSurface(IntPtr foreground, IntPtr root) {
+    if (root == IntPtr.Zero || foreground == IntPtr.Zero ||
+        GetForegroundWindow() != foreground || !IsWindowVisible(root)) return false;
+    if (root == foreground) return true;
+    uint foregroundPid, rootPid;
+    uint thread = GetWindowThreadProcessId(foreground, out foregroundPid);
+    if (thread == 0 || GetWindowThreadProcessId(root, out rootPid) != thread || rootPid != foregroundPid)
+      return false;
+    IntPtr owner = GetWindow(root, 4); // GW_OWNER
+    for (int depth = 0; owner != IntPtr.Zero && depth < 8; depth++) {
+      if (owner == foreground) return true;
+      owner = GetWindow(owner, 4);
+    }
+    var name = new StringBuilder(64);
+    if (GetClassName(root, name, name.Capacity) == 0 || name.ToString() != "#32768") return false;
+    var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf(typeof(GuiThreadInfo)) };
+    return GetGUIThreadInfo(thread, ref info) && (info.Flags & 0x1C) != 0 &&
+      (info.MenuOwner == foreground || GetAncestor(info.MenuOwner, 2) == foreground);
+  }
 
   public static IntPtr FindForegroundNativeMenu(IntPtr foreground) {
     uint ownerPid;
@@ -813,7 +843,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $action=[string]$Proposal.action; $payload=$Proposal.payload
     $isAltTab=$action -ceq "windows.input.key" -and [string]$payload.key -eq "ALT+TAB"
     $isTaskbarClick=$action -ceq "windows.taskbar.click"
-    $isWindowAction=$action -in @("windows.window.activate","windows.window.close")
+    $isGeometryAction=$action -in @("windows.window.move","windows.window.resize")
+    $isWindowAction=$isGeometryAction -or $action -in @("windows.window.activate","windows.window.close")
     if($action -eq "windows.app.open"){
       $app=[string]$payload.app
       $launch=Resolve-SignedApp $app
@@ -836,8 +867,28 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $activationWindow=[IntPtr]$targetHandle
       $activationProcess=([string]$payload.expected_process -replace '\.exe$','')
       $activationTitle=Get-SignedActivationTitle $activationWindow $activationProcess
+      [uint32]$activationPid=0
+      $activationThread=[MelNative]::GetWindowThreadProcessId($activationWindow,[ref]$activationPid)
+      if($activationThread -eq 0){throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"}
       $windowVerb=if($action -eq "windows.window.close"){"Demander la fermeture de"}else{"Activer"}
       $description="$windowVerb la fenêtre « $activationTitle » ($activationProcess)"
+      if($isGeometryAction){
+        if([MelNative]::GetForegroundWindow() -ne $activationWindow -or [MelNative]::IsIconic($activationWindow) -or [MelNative]::IsZoomed($activationWindow)){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_REQUIRES_RESTORED_FOREGROUND"
+        }
+        $beforeRect=New-Object MelNative+RECT
+        if(-not [MelNative]::GetWindowRect($activationWindow,[ref]$beforeRect)){throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_UNAVAILABLE"}
+        $moving=$action -eq "windows.window.move"
+        $x=if($moving){[int]$payload.x}else{$beforeRect.Left}
+        $y=if($moving){[int]$payload.y}else{$beforeRect.Top}
+        $width=if($moving){$beforeRect.Right-$beforeRect.Left}else{[int]$payload.width}
+        $height=if($moving){$beforeRect.Bottom-$beforeRect.Top}else{[int]$payload.height}
+        $bounds=[System.Drawing.Rectangle]::new($x,$y,$width,$height)
+        if($width -lt 64 -or $height -lt 64 -or -not [System.Windows.Forms.Screen]::FromRectangle($bounds).WorkingArea.Contains($bounds)){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_OUTSIDE_WORK_AREA"
+        }
+        $description="Modifier la fenêtre « $activationTitle » : X=$x, Y=$y, largeur=$width, hauteur=$height"
+      }
     }elseif($action -in @("windows.input.click","windows.taskbar.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
@@ -1025,10 +1076,35 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
       }
     }elseif($isWindowAction){
-      if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
+      [uint32]$currentActivationPid=0
+      $currentActivationThread=[MelNative]::GetWindowThreadProcessId($activationWindow,[ref]$currentActivationPid)
+      if ($currentActivationThread -ne $activationThread -or $currentActivationPid -ne $activationPid -or
+          (Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
         throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
       }
-      if ($action -eq "windows.window.close") {
+      if($isGeometryAction){
+        $currentRect=New-Object MelNative+RECT
+        if([MelNative]::GetForegroundWindow() -ne $activationWindow -or [MelNative]::IsIconic($activationWindow) -or [MelNative]::IsZoomed($activationWindow) -or
+           -not [MelNative]::GetWindowRect($activationWindow,[ref]$currentRect) -or
+           $currentRect.Left -ne $beforeRect.Left -or $currentRect.Top -ne $beforeRect.Top -or
+           $currentRect.Right -ne $beforeRect.Right -or $currentRect.Bottom -ne $beforeRect.Bottom){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_CHANGED"
+        }
+        if(-not [System.Windows.Forms.Screen]::FromRectangle($bounds).WorkingArea.Contains($bounds)){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_OUTSIDE_WORK_AREA"
+        }
+        # Keep z-order and focus. Preserve the dimension not requested.
+        $flags=if($moving){0x15}else{0x16}
+        if(-not [MelNative]::SetWindowPos($activationWindow,[IntPtr]::Zero,$x,$y,$width,$height,$flags)){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_FAILED"
+        }
+        $localVerification="unconfirmed"
+        if([MelNative]::GetWindowRect($activationWindow,[ref]$currentRect) -and
+           $currentRect.Left -eq $x -and $currentRect.Top -eq $y -and
+           ($currentRect.Right-$currentRect.Left) -eq $width -and ($currentRect.Bottom-$currentRect.Top) -eq $height){
+          $localVerification="matched"
+        }
+      }elseif ($action -eq "windows.window.close") {
         if (-not [MelNative]::PostMessage($activationWindow,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) {
           throw "SIGNED_PROPOSAL_WINDOW_CLOSE_REQUEST_FAILED"
         }
@@ -1060,7 +1136,9 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           }
           Start-Sleep -Milliseconds 25
         }
-        if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
+        $currentActivationThread=[MelNative]::GetWindowThreadProcessId($activationWindow,[ref]$currentActivationPid)
+        if ($currentActivationThread -ne $activationThread -or $currentActivationPid -ne $activationPid -or
+            (Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
           throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
         }
         $localVerification="matched"
@@ -1078,7 +1156,9 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
            $hit -ne $taskbarHit -or [MelNative]::GetAncestor($hit,2) -ne $taskbar){
           throw "SIGNED_PROPOSAL_TASKBAR_TARGET_CHANGED"
         }
-      }elseif($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){
+      }elseif($hit -eq [IntPtr]::Zero -or
+        ([MelNative]::GetAncestor($hit,2) -ne $foreground -and
+          ($action -cne "windows.input.click" -or -not [MelNative]::IsOwnedClickSurface($foreground,[MelNative]::GetAncestor($hit,2))))){
         throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"
       }
       $cursorPoint=New-Object MelNative+POINT
@@ -1086,6 +1166,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
       }
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+      if([MelNative]::WindowFromPoint($hitPoint) -ne $hit){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
       if($action -in @("windows.input.scroll","windows.input.horizontal_scroll")){
         $wheelFlag=if($action -eq "windows.input.horizontal_scroll"){0x1000}else{$MOUSE_WHEEL}
         [MelNative]::mouse_event($wheelFlag,0,0,$wheelDelta,[UIntPtr]::Zero)
@@ -4005,8 +4086,14 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $listedProcess = Get-Process -Id $listedPid -ErrorAction SilentlyContinue
       $listedTitle = New-Object System.Text.StringBuilder 181
       if ($listedProcess -and [MelNative]::GetWindowText($listedWindow,$listedTitle,$listedTitle.Capacity) -gt 0) {
-        $windows += [ordered]@{ process=[string]$listedProcess.ProcessName; title=$listedTitle.ToString();
-          window_handle=$listedWindow.ToInt64().ToString(); foreground=($listedWindow -eq [MelNative]::GetForegroundWindow()) }
+        $windowRect=New-Object MelNative+RECT
+        $entry=[ordered]@{ process=[string]$listedProcess.ProcessName; title=$listedTitle.ToString();
+          window_handle=$listedWindow.ToInt64().ToString(); foreground=($listedWindow -eq [MelNative]::GetForegroundWindow())
+          minimized=[MelNative]::IsIconic($listedWindow); maximized=[MelNative]::IsZoomed($listedWindow) }
+        if([MelNative]::GetWindowRect($listedWindow,[ref]$windowRect)){
+          $entry.geometry=@{x=$windowRect.Left;y=$windowRect.Top;width=($windowRect.Right-$windowRect.Left);height=($windowRect.Bottom-$windowRect.Top)}
+        }
+        $windows += $entry
       }
     }
   } catch {}

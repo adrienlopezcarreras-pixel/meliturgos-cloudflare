@@ -67,15 +67,17 @@ const ACT_TOOL = {
       expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Process name from the latest observation. Required for activation or close and identifies the target window process. For input, identifies the expected foreground process." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
-      action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.window.close", "windows.input.click", "windows.taskbar.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
+      action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.window.close", "windows.window.move", "windows.window.resize", "windows.input.click", "windows.taskbar.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
-        description: "Provide app for app launch, window_handle for window activation or graceful close (expected_process belongs at the top level), x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
+        description: "Provide app for app launch, window_handle for window actions, plus x and y for move or width and height for resize (expected_process belongs at the top level), x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
         additionalProperties: false,
         properties: {
           app: { type: "string", minLength: 1, maxLength: 200, description: "Exact Windows Start display name or Companion app alias." },
           x: { type: "integer", minimum: -16384, maximum: 16384 },
           y: { type: "integer", minimum: -16384, maximum: 16384 },
+          width: { type: "integer", minimum: 64, maximum: 16384 },
+          height: { type: "integer", minimum: 64, maximum: 16384 },
           to_x: { type: "integer", minimum: -16384, maximum: 16384 },
           to_y: { type: "integer", minimum: -16384, maximum: 16384 },
           window_handle: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
@@ -186,10 +188,14 @@ function validAct(args) {
   if (Object.hasOwn(args, "expected_window") &&
       (args.action === "windows.app.open" || !args.expected_process ||
        typeof args.expected_window !== "string" || !/^[1-9][0-9]{0,18}$/.test(args.expected_window))) return false;
-  if (["windows.window.activate", "windows.window.close"].includes(args.action)) {
+  if (["windows.window.activate", "windows.window.close", "windows.window.move", "windows.window.resize"].includes(args.action)) {
+    const fields = args.action === "windows.window.move" ? ["x", "y"] :
+      args.action === "windows.window.resize" ? ["width", "height"] : [];
+    const minimum = args.action === "windows.window.resize" ? 64 : -16384;
     return args.expected_window === undefined && !!args.expected_process &&
-      exactKeys(args.payload, ["window_handle"]) && typeof args.payload.window_handle === "string" &&
-      /^[1-9][0-9]{0,18}$/.test(args.payload.window_handle);
+      exactKeys(args.payload, ["window_handle", ...fields]) && typeof args.payload.window_handle === "string" &&
+      /^[1-9][0-9]{0,18}$/.test(args.payload.window_handle) &&
+      fields.every(field => Number.isInteger(args.payload[field]) && args.payload[field] >= minimum && args.payload[field] <= 16384);
   }
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);

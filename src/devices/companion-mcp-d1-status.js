@@ -5,6 +5,7 @@
  * Never accept a computer_id or database selector from the MCP caller.
  */
 const DEVICE_LIMIT = 20;
+export const COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS = 20_000;
 
 export async function readCompanionStatusFromD1(env, now = Date.now()) {
   if (!env?.DB?.prepare) throw new Error("COMPANION_DB_UNAVAILABLE");
@@ -16,6 +17,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         THEN json_extract(metadata, '$.engine_version') END AS engine_version,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_direct_heartbeat_at') END AS engine_seen,
+      CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.engine_heartbeat_at') END AS observation_engine_seen,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.supervisor_heartbeat_at') END AS supervisor_seen,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
@@ -34,6 +37,9 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
     const validTime = Number.isFinite(lastSeen) && lastSeen > 0 && lastSeen <= now;
     const engineSeen = row?.engine_seen;
     const version = row?.engine_version;
+    const observationSeen = row?.observation_engine_seen;
+    const observationAge = Number.isSafeInteger(observationSeen) && observationSeen > 0 && observationSeen <= now
+      ? now - observationSeen : null;
     const freshEngine = Number.isSafeInteger(engineSeen) && engineSeen > 0 &&
       engineSeen <= now && now - engineSeen < 35_000;
     const online = validTime && now - lastSeen < 35_000;
@@ -50,7 +56,9 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       ...(Number.isSafeInteger(row?.archived_at) && row.archived_at > 0 && row.archived_at <= now
         ? { archived: true, archived_at: row.archived_at } : {}),
       online,
-      ...(row?.platform === "windows" ? { windows_presence: windowsPresence } : {}),
+      ...(row?.platform === "windows" ? { windows_presence: windowsPresence,
+        observation_heartbeat_age_ms: observationAge,
+        observation_heartbeat_fresh: observationAge !== null && observationAge <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS } : {}),
       last_seen_at: validTime ? lastSeen : 0,
       ...(online && freshEngine && ["acknowledged", "retry_pending", "expired_or_device_changed", "quarantined"].includes(row?.receipt_delivery)
         ? { receipt_delivery: row.receipt_delivery,
