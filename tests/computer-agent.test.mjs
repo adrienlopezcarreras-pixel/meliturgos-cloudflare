@@ -342,3 +342,17 @@ test('Companion observation can wake Windows after the command is durable', asyn
   assert.equal(ok, true);
   assert.deepEqual(outputs, [{ action: 'ui.snapshot' }]);
 });
+
+test('disconnecting an observation cancels its queued command', async () => {
+  const db = await setup();
+  const cancellation = new AbortController();
+  const result = await runCompanionCommand({
+    db, device: { id: 'PC-1', capabilities: ['computer.use'], allowed_apps: [], allowed_paths: [] },
+    steps: [{ action: 'ui.snapshot' }], sessionId: 'cancel-test',
+    signal: cancellation.signal, sleep: async () => cancellation.abort()
+  });
+  assert.equal(result.code, 'COMPUTER_COMMAND_CANCELLED');
+  const row = await db.prepare('SELECT status,error_code FROM computer_commands WHERE id=?').bind(result.id).first();
+  assert.equal(row.status, 'FAILED');
+  assert.equal(row.error_code, result.code);
+});
