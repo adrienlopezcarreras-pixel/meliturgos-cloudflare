@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.22"
+$Version = "1.5.23"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -546,6 +546,16 @@ function Send-SignedProposalReceipt([string]$RequestId,[string]$Status,[byte[]]$
   $body["signature"]=$signature
   try{$null=Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 8;return $true}catch{return $false}
 }
+function Update-SignedConsentDialog($Dialog) {
+  if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Dialog.Tag.Expiration -or $script:MelExitRequested) {
+    $Dialog.Close()
+    return
+  }
+  if (((Get-Date) - $script:SupervisionHeartbeatAt).TotalSeconds -lt 10) { return }
+  $script:SupervisionHeartbeatAt = Get-Date
+  Send-Heartbeat -TimeoutSec 1
+}
+
 function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,[IntPtr]$Foreground,[string]$RequestId,[string]$ConsentPath) {
   $form = New-Object System.Windows.Forms.Form
   $form.Text = "Autoriser cette action MEL ?"
@@ -601,9 +611,7 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
   $timer = New-Object System.Windows.Forms.Timer
   $timer.Interval = 200
   $form.Tag = @{ Expiration=$Expires; RequestId=$RequestId; ConsentPath=$ConsentPath; DenyButton=$deny }
-  $timer.Add_Tick({
-    if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { $form.Close() }
-  }.GetNewClosure())
+  $timer.Add_Tick({ Update-SignedConsentDialog $form }.GetNewClosure())
   $form.Add_Shown({
     param($sender, $eventArgs)
     $sender.Tag.DenyButton.Select()
