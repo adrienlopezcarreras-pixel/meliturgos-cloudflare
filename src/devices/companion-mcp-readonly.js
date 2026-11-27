@@ -28,7 +28,7 @@ const OBSERVE_TOOL = {
     properties: {
       computer_id: ID,
       include_screenshot: { type: "boolean" },
-      observation_surface: { type: "string", enum: ["taskbar", "express", "monitors"], description: "Inspect the Windows taskbar get foreground title and process (express), or list monitor geometry (monitors). Requires include_screenshot=false." },
+      observation_surface: { type: "string", enum: ["taskbar", "express", "monitors", "desktop", "start_menu"], description: "Inspect the taskbar, desktop icons, open Start menu, monitor geometry, or foreground metadata (express). Requires include_screenshot=false." },
       event_cursor: {
         type: "object", additionalProperties: false, required: ["epoch", "sequence"],
         description: "Resume Express events using the cursor returned by an earlier observation of the same PC.",
@@ -146,8 +146,8 @@ function validObserve(args) {
     (args.element_name === undefined || (args.include_screenshot === false &&
       typeof args.element_name === "string" && args.element_name.trim() !== "" && args.element_name.length <= 120)) &&
     (args.screenshot_scope === undefined || (args.screenshot_scope === "foreground" && args.include_screenshot !== false)) &&
-    (args.observation_surface === undefined || (["taskbar", "express", "monitors"].includes(args.observation_surface) && args.include_screenshot === false &&
-      !args.wait_for_ui_change_ms && (args.observation_surface === "taskbar" || args.element_name === undefined))) &&
+    (args.observation_surface === undefined || (["taskbar", "express", "monitors", "desktop", "start_menu"].includes(args.observation_surface) && args.include_screenshot === false &&
+      !args.wait_for_ui_change_ms && (["taskbar", "desktop", "start_menu"].includes(args.observation_surface) || args.element_name === undefined))) &&
     validUiChangeWait(args, args.include_screenshot === false);
 }
 function validAct(args) {
