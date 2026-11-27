@@ -379,11 +379,17 @@ export async function awaitCompanionProposalForMcp(env, {
   const waitMs = Math.max(0, Math.min(PROPOSAL_WAIT_MAX_MS, Number(wait_ms) || 0));
   const deadline = Date.now() + waitMs;
   let row = null;
+  let confirmation;
   do {
     row = await env.DB.prepare(
-      "SELECT status,issued_at,expires_at FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1"
+      `SELECT proposal.status,proposal.issued_at,proposal.expires_at,
+              device.halted,device.metadata AS consent_metadata
+       FROM computer_signed_proposals AS proposal
+       LEFT JOIN computer_devices AS device ON device.id=proposal.device_id AND proposal.status='CLAIMED'
+       WHERE proposal.nonce=? AND proposal.device_id=? LIMIT 1`
     ).bind(requestId, computerId).first();
     if (!row) throw fail("COMPANION_PROPOSAL_NOT_FOUND");
+    confirmation = undefined;
     const status = String(row.status || "");
     if (status.startsWith("REPORTED_") || ["REVOKED", "REVOKED_AFTER_AUTHORIZATION"].includes(status)) break;
     if (Number(row.expires_at || 0) <= Math.floor(Date.now() / 1000)) {
@@ -396,6 +402,18 @@ export async function awaitCompanionProposalForMcp(env, {
           next_step: "Vérifier le résultat visible et rechercher le reçu avec le même identifiant avant toute relance."
         } : {})
       };
+    }
+    if (status === "CLAIMED") {
+      const metadata = parseJson(row.consent_metadata) || {};
+      const progress = metadata.signed_consent_progress;
+      const now = Date.now();
+      const reportedAt = progress?.reported_at;
+      if (row.halted != null && Number(row.halted) !== 1 && metadata.remote_access_enabled === true &&
+          progress?.request_id === requestId && Number.isSafeInteger(reportedAt) &&
+          reportedAt <= now && now - reportedAt < HEARTBEAT_MAX_AGE_MS) {
+        confirmation = { display: progress.display, consent_path: progress.consent_path, consent_reason: progress.consent_reason ?? null, reported_at: reportedAt };
+        if (confirmation.display === "window_foreground") break;
+      }
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
@@ -411,19 +429,6 @@ export async function awaitCompanionProposalForMcp(env, {
   const status = localVerification ? "REPORTED_COMPLETED" : reportedStatus;
   const terminal = status.startsWith("REPORTED_") || ["REVOKED", "REVOKED_AFTER_AUTHORIZATION"].includes(status);
   const uncertainOutcome = status === "REPORTED_QUEUED" || status === "REVOKED_AFTER_AUTHORIZATION";
-  let confirmation;
-  if (status === "CLAIMED") {
-    const device = await env.DB.prepare("SELECT halted,metadata FROM computer_devices WHERE id=? LIMIT 1").bind(computerId).first();
-    const metadata = parseJson(device?.metadata);
-    const progress = metadata.signed_consent_progress;
-    const now = Date.now();
-    const reportedAt = progress?.reported_at;
-    if (device && Number(device.halted) !== 1 && metadata.remote_access_enabled === true &&
-        progress?.request_id === requestId && Number.isSafeInteger(reportedAt) &&
-        reportedAt <= now && now - reportedAt < HEARTBEAT_MAX_AGE_MS) {
-      confirmation = { display: progress.display, consent_path: progress.consent_path, consent_reason: progress.consent_reason ?? null, reported_at: reportedAt };
-    }
-  }
   return {
     request_id: requestId,
     computer_id: computerId,
