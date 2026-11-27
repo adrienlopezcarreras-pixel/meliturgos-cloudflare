@@ -1181,7 +1181,7 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
  if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
-    ||typeof action!=="string"||!["windows.app.open","windows.window.activate","windows.window.close","windows.input.click","windows.taskbar.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.drag","windows.input.key","windows.input.type"].includes(action)
+    ||typeof action!=="string"||!["windows.app.open","windows.window.activate","windows.window.close","windows.window.move","windows.window.resize","windows.input.click","windows.taskbar.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.drag","windows.input.key","windows.input.type"].includes(action)
     ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  if(action==="windows.app.open"&&(Object.keys(payload).some(k=>k!=="app")||!validCompanionAppName(payload.app)))
   return json({ok:false,code:"INVALID_APP"},400);
@@ -1207,11 +1207,17 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  const expected=b.expected_process;
  if(expected!==undefined&&(typeof expected!=="string"||!/^[A-Za-z0-9_.-]{1,64}$/.test(expected)))
   return json({ok:false,code:"INVALID_EXPECTED_PROCESS"},400);
- const isWindowAction=["windows.window.activate","windows.window.close"].includes(action);
- if(isWindowAction&&(expected===undefined||b.expected_window!==undefined||
-    Object.keys(payload).length!==1||typeof payload.window_handle!=="string"||
-    !/^[1-9][0-9]{0,18}$/.test(payload.window_handle)))
-  return json({ok:false,code:"INVALID_WINDOW_ACTIVATION_TARGET"},400);
+ const isWindowAction=["windows.window.activate","windows.window.close","windows.window.move","windows.window.resize"].includes(action);
+ const isGeometryAction=action==="windows.window.move"||action==="windows.window.resize";
+ if(isWindowAction){
+  const fields=action==="windows.window.move"?["x","y"]:action==="windows.window.resize"?["width","height"]:[];
+  const minimum=action==="windows.window.resize"?64:-16384;
+  if(expected===undefined||b.expected_window!==undefined||
+     Object.keys(payload).length!==fields.length+1||typeof payload.window_handle!=="string"||
+     !/^[1-9][0-9]{0,18}$/.test(payload.window_handle)||
+     !fields.every(field=>Number.isInteger(payload[field])&&payload[field]>=minimum&&payload[field]<=16384))
+   return json({ok:false,code:"INVALID_WINDOW_ACTIVATION_TARGET"},400);
+ }
  const expectedWindow=b.expected_window;
  const isTaskbarClick=action==="windows.taskbar.click";
  const isAltTab=action==="windows.input.key"&&payload.key.toUpperCase()==="ALT+TAB";
@@ -1233,7 +1239,7 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  if(expectedWindow!==undefined||isWindowAction){
   const engineSeen=Number(device.metadata?.engine_direct_heartbeat_at);
   const now=Date.now();
-  if(!versionAtLeast(device.metadata?.engine_version,isAltTab?"1.5.26":isTaskbarClick?"1.5.25":"1.5.22")||
+  if(!versionAtLeast(device.metadata?.engine_version,isGeometryAction?"1.5.27":isAltTab?"1.5.26":isTaskbarClick?"1.5.25":"1.5.22")||
      !Number.isSafeInteger(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>=35_000)
    return json({ok:false,code:"COMPANION_EXPECTED_WINDOW_UNSUPPORTED"},409);
  }
@@ -1283,7 +1289,7 @@ async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=fa
  if(signal?.aborted)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  const payload=parse(row.payload_json,{});
  // Older motors could ignore expected_window on otherwise supported actions.
- if(!supportsWindowBinding&&(["windows.window.activate","windows.window.close"].includes(row.action)||payload.expected_window!==undefined))
+ if(!supportsWindowBinding&&(["windows.window.activate","windows.window.close","windows.window.move","windows.window.resize"].includes(row.action)||payload.expected_window!==undefined))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  // Sign first so a signing failure leaves the proposal eligible for claim.
  const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload};

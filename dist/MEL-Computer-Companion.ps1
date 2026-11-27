@@ -305,6 +305,8 @@ public static class MelNative {
     }
   }
 
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
@@ -841,7 +843,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $action=[string]$Proposal.action; $payload=$Proposal.payload
     $isAltTab=$action -ceq "windows.input.key" -and [string]$payload.key -eq "ALT+TAB"
     $isTaskbarClick=$action -ceq "windows.taskbar.click"
-    $isWindowAction=$action -in @("windows.window.activate","windows.window.close")
+    $isGeometryAction=$action -in @("windows.window.move","windows.window.resize")
+    $isWindowAction=$isGeometryAction -or $action -in @("windows.window.activate","windows.window.close")
     if($action -eq "windows.app.open"){
       $app=[string]$payload.app
       $launch=Resolve-SignedApp $app
@@ -866,6 +869,23 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $activationTitle=Get-SignedActivationTitle $activationWindow $activationProcess
       $windowVerb=if($action -eq "windows.window.close"){"Demander la fermeture de"}else{"Activer"}
       $description="$windowVerb la fenêtre « $activationTitle » ($activationProcess)"
+      if($isGeometryAction){
+        if([MelNative]::GetForegroundWindow() -ne $activationWindow -or [MelNative]::IsIconic($activationWindow) -or [MelNative]::IsZoomed($activationWindow)){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_REQUIRES_RESTORED_FOREGROUND"
+        }
+        $beforeRect=New-Object MelNative+RECT
+        if(-not [MelNative]::GetWindowRect($activationWindow,[ref]$beforeRect)){throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_UNAVAILABLE"}
+        $moving=$action -eq "windows.window.move"
+        $x=if($moving){[int]$payload.x}else{$beforeRect.Left}
+        $y=if($moving){[int]$payload.y}else{$beforeRect.Top}
+        $width=if($moving){$beforeRect.Right-$beforeRect.Left}else{[int]$payload.width}
+        $height=if($moving){$beforeRect.Bottom-$beforeRect.Top}else{[int]$payload.height}
+        $bounds=[System.Drawing.Rectangle]::new($x,$y,$width,$height)
+        if($width -lt 64 -or $height -lt 64 -or -not [System.Windows.Forms.Screen]::FromRectangle($bounds).WorkingArea.Contains($bounds)){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_OUTSIDE_WORK_AREA"
+        }
+        $description="Modifier la fenêtre « $activationTitle » : X=$x, Y=$y, largeur=$width, hauteur=$height"
+      }
     }elseif($action -in @("windows.input.click","windows.taskbar.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
@@ -1056,7 +1076,29 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
         throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
       }
-      if ($action -eq "windows.window.close") {
+      if($isGeometryAction){
+        $currentRect=New-Object MelNative+RECT
+        if([MelNative]::GetForegroundWindow() -ne $activationWindow -or [MelNative]::IsIconic($activationWindow) -or [MelNative]::IsZoomed($activationWindow) -or
+           -not [MelNative]::GetWindowRect($activationWindow,[ref]$currentRect) -or
+           $currentRect.Left -ne $beforeRect.Left -or $currentRect.Top -ne $beforeRect.Top -or
+           $currentRect.Right -ne $beforeRect.Right -or $currentRect.Bottom -ne $beforeRect.Bottom){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_CHANGED"
+        }
+        if(-not [System.Windows.Forms.Screen]::FromRectangle($bounds).WorkingArea.Contains($bounds)){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_OUTSIDE_WORK_AREA"
+        }
+        # Keep z-order and focus. Preserve the dimension not requested.
+        $flags=if($moving){0x15}else{0x16}
+        if(-not [MelNative]::SetWindowPos($activationWindow,[IntPtr]::Zero,$x,$y,$width,$height,$flags)){
+          throw "SIGNED_PROPOSAL_WINDOW_GEOMETRY_FAILED"
+        }
+        $localVerification="unconfirmed"
+        if([MelNative]::GetWindowRect($activationWindow,[ref]$currentRect) -and
+           $currentRect.Left -eq $x -and $currentRect.Top -eq $y -and
+           ($currentRect.Right-$currentRect.Left) -eq $width -and ($currentRect.Bottom-$currentRect.Top) -eq $height){
+          $localVerification="matched"
+        }
+      }elseif ($action -eq "windows.window.close") {
         if (-not [MelNative]::PostMessage($activationWindow,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) {
           throw "SIGNED_PROPOSAL_WINDOW_CLOSE_REQUEST_FAILED"
         }
@@ -4036,8 +4078,13 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $listedProcess = Get-Process -Id $listedPid -ErrorAction SilentlyContinue
       $listedTitle = New-Object System.Text.StringBuilder 181
       if ($listedProcess -and [MelNative]::GetWindowText($listedWindow,$listedTitle,$listedTitle.Capacity) -gt 0) {
-        $windows += [ordered]@{ process=[string]$listedProcess.ProcessName; title=$listedTitle.ToString();
+        $windowRect=New-Object MelNative+RECT
+        $entry=[ordered]@{ process=[string]$listedProcess.ProcessName; title=$listedTitle.ToString();
           window_handle=$listedWindow.ToInt64().ToString(); foreground=($listedWindow -eq [MelNative]::GetForegroundWindow()) }
+        if([MelNative]::GetWindowRect($listedWindow,[ref]$windowRect)){
+          $entry.geometry=@{x=$windowRect.Left;y=$windowRect.Top;width=($windowRect.Right-$windowRect.Left);height=($windowRect.Bottom-$windowRect.Top)}
+        }
+        $windows += $entry
       }
     }
   } catch {}

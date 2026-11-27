@@ -132,6 +132,9 @@ function safeSnapshot(snapshot = {}) {
     open_windows: windows.slice(0, 15).map((window) => ({
       process: safeText(window?.process, 100),
       title: safeText(window?.title, 180),
+      ...(["x", "y", "width", "height"].every(key => Number.isSafeInteger(window?.geometry?.[key]) &&
+          Math.abs(window.geometry[key]) <= 32768) && window.geometry.width > 0 && window.geometry.height > 0
+        ? { geometry: { x: window.geometry.x, y: window.geometry.y, width: window.geometry.width, height: window.geometry.height } } : {}),
       ...(typeof window?.window_handle === "string" && /^[1-9][0-9]{0,18}$/.test(window.window_handle)
         ? { window_handle: window.window_handle, foreground: window.foreground === true } : {})
     })),
