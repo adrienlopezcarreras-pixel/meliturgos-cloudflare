@@ -276,7 +276,7 @@ export function normalizeComputerUseRequest(input = {}) {
           step.element_name.trim() && step.element_name.length <= 120 ? { element_name: step.element_name } : {}),
       ...(step?.action === COMPUTER_USE_ACTIONS.SCREENSHOT && step.screenshot_scope === "foreground"
         ? { screenshot_scope: step.screenshot_scope } : {}),
-      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && step.observation_surface === "taskbar"
+      ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && ["taskbar", "express"].includes(step.observation_surface)
         ? { observation_surface: step.observation_surface } : {}),
       key: boundedText(step?.key, 80),
       // Unmodified inspection HWND: a numeric handle is accepted only when exact in JS.

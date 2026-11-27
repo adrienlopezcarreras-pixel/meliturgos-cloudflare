@@ -319,3 +319,17 @@ test('foreground capture is an explicit screenshot option', async () => {
   assert.equal((await observe({ include_screenshot: false, screenshot_scope: 'foreground' })).status, 400);
   assert.equal((await observe({ screenshot_scope: 'unknown' })).status, 400);
 });
+
+test('Express uses an explicit text-only request without a tree filter or event wait', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.observation_surface, 'express');
+    return { snapshot: { elements: [] }, observation_surface: 'express' };
+  } });
+  const options = { observation_surface: 'express', include_screenshot: false };
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+  assert.equal((await observe({ ...options, element_name: 'Save' })).status, 400);
+  assert.equal((await observe({ ...options, wait_for_ui_change_ms: 50 })).status, 400);
+});

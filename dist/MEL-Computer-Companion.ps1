@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.20"
+$Version = "1.5.21"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -857,6 +857,29 @@ function Poll-SignedProposalOnce([int]$WaitMs = 0) {
       $script:SignedProposalActiveUntil = [DateTime]::UtcNow.AddSeconds(10)
     }
   }catch{return}
+}
+
+function Get-ExpressUiSnapshot {
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  $window = [MelNative]::GetForegroundWindow()
+  [uint32]$processId = 0
+  if ($window -eq [IntPtr]::Zero -or [MelNative]::GetWindowThreadProcessId($window, [ref]$processId) -eq 0) {
+    throw "UI_SNAPSHOT_NO_FOREGROUND_WINDOW"
+  }
+  $title = New-Object Text.StringBuilder 512
+  [void][MelNative]::GetWindowText($window, $title, $title.Capacity)
+  $process = (Get-Process -Id $processId -ErrorAction Stop).ProcessName
+  if ([MelNative]::GetForegroundWindow() -ne $window) { throw "UI_SNAPSHOT_FOREGROUND_CHANGED" }
+  return @{
+    action = "ui.snapshot"
+    observation_surface = "express"
+    window_title = $title.ToString()
+    process = $process
+    elapsed_ms = $clock.ElapsedMilliseconds
+    truncated = $false
+    elements = @()
+    open_windows = @()
+  }
 }
 
 function Active-Window {
@@ -3619,6 +3642,9 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
   switch ($action) {
     "ui.snapshot" {
       Assert-UnattendedCapturePermission
+      if ([string]$step.observation_surface -ceq "express") {
+        return (Get-ExpressUiSnapshot)
+      }
       $uiChange = $null
       $waitMs = [int]$step.wait_for_ui_change_ms
       if ($waitMs -gt 0 -and $waitMs -le 1500) {
