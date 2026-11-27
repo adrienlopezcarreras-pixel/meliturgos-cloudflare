@@ -97,7 +97,9 @@ function safeSnapshot(snapshot = {}) {
       index: Number.isInteger(element?.i) ? element.i : null,
       type,
       name,
-      value: sensitive ? null : safeText(element?.value, 500),
+      value: sensitive ? null : (typeof element?.value === "string"
+        ? element.value.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 500)
+        : ""),
       ...(automationId && !sensitive ? { automation_id: automationId } : {}),
       x: Number.isFinite(Number(element?.x)) ? Number(element.x) : null,
       y: Number.isFinite(Number(element?.y)) ? Number(element.y) : null,
@@ -125,6 +127,7 @@ function safeSnapshot(snapshot = {}) {
     process: safeText(snapshot.process, 120),
     truncated: snapshot.truncated === true,
     elapsed_ms: Number.isFinite(Number(snapshot.elapsed_ms)) ? Number(snapshot.elapsed_ms) : null,
+    ...(snapshot.open_windows_truncated === true || windows.length > 15 ? { open_windows_truncated: true } : {}),
     open_windows: windows.slice(0, 15).map((window) => ({
       process: safeText(window?.process, 100),
       title: safeText(window?.title, 180),

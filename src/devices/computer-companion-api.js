@@ -1199,8 +1199,11 @@ async function submitSignedProposalBody(env,b){
 // companion:control. This function does not authenticate external requests.
 export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal){
  const response=await submitSignedProposalBody(env,proposal);
- if(!response.ok)throw new Error("SIGNED_PROPOSAL_REJECTED");
  const body=await response.json();
+ if(!response.ok){
+  const code=typeof body?.code==="string"&&/^[A-Z0-9_]{1,100}$/.test(body.code)?body.code:"SIGNED_PROPOSAL_REJECTED";
+  throw Object.assign(new Error(code),{code});
+ }
  if(body?.ok!==true||body.status!=="pending_native_confirmation")throw new Error("SIGNED_PROPOSAL_REJECTED");
  return {request_id:body.request_id,status:body.status};
 }
@@ -1224,13 +1227,12 @@ async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=fa
  // Older motors could ignore expected_window on otherwise supported actions.
  if(!supportsWindowBinding&&(["windows.window.activate","windows.window.close"].includes(row.action)||payload.expected_window!==undefined))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
- // Verify signing is available before consuming the one-shot proposal.
- if(!await proposalDeviceKey(env,a.device.id))return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
- const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?) AND NOT EXISTS (SELECT 1 FROM computer_signed_proposals AS active WHERE active.device_id=? AND active.status IN ('CLAIMED','AUTHORIZED_ONCE') AND active.expires_at>?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs,a.device.id,now).run();
- if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ // Sign first so a signing failure leaves the proposal eligible for claim.
  const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload};
  const signature=await proposalSign(env,a.device.id,body);
  if(!signature)return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
+ const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?) AND NOT EXISTS (SELECT 1 FROM computer_signed_proposals AS active WHERE active.device_id=? AND active.status IN ('CLAIMED','AUTHORIZED_ONCE') AND active.expires_at>?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs,a.device.id,now).run();
+ if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  return json({...body,signature});
 }
 async function deviceProposalReceipt(request,env,a){
@@ -1261,6 +1263,12 @@ async function deviceProposalReceipt(request,env,a){
  const valid=await crypto.subtle.verify("HMAC",cryptoKey,signature,new TextEncoder().encode(JSON.stringify(canonical)));
  if(!valid)return json({ok:false,code:"COMPANION_RECEIPT_BAD_SIGNATURE"},403);
  await proposalTables(env);
+ if(b.status==="queued"){
+  const row=await env.DB.prepare("SELECT status FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1").bind(b.request_id,a.device.id).first();
+  if(row?.status!=="CLAIMED"&&row?.status!=="AUTHORIZED_ONCE")
+   return json({ok:false,code:"COMPANION_RECEIPT_REJECTED_OR_REPLAYED"},409);
+  return json({status:"acknowledged",request_id:b.request_id,executed:false},202);
+ }
  // Native attestation remains a device claim, not independent visual proof.
  // An execution report requires the one-use post-confirmation authorization.
  // Declines and blocks may be reported before authorization; they never attest input.

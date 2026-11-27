@@ -413,13 +413,13 @@ export async function handleCompanionMcp(request, deps) {
             instruction: "Appeler mel_await avec cet identifiant pour connaître l’état de la demande.",
             timing_ms: timing
           };
-          if (waitMs === 0 || typeof deps.awaitProposal !== "function") return textResult(id, queued);
+          if ((!queued.idempotent_replay && waitMs === 0) || typeof deps.awaitProposal !== "function") return textResult(id, queued);
           const receiptStarted = performance.now();
           try {
             const receipt = await deps.awaitProposal({
               computer_id: actionArgs.computer_id,
               request_id: proposal.request_id,
-              wait_ms: waitMs
+              wait_ms: queued.idempotent_replay ? 0 : waitMs
             });
             timing.receipt_ms = Math.round(performance.now() - receiptStarted);
             if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false && receipt.pending === false) {

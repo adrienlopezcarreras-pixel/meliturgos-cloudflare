@@ -316,7 +316,7 @@ public static class MelNative {
       if (IsWindowVisible(window) && GetWindowText(window, new StringBuilder(2), 2) > 0) {
         windows.Add(window);
       }
-      return windows.Count < 15;
+      return windows.Count < 16;
     }, IntPtr.Zero);
     return windows.ToArray();
   }
@@ -1032,7 +1032,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           [uint32]$activePid=0
           [void][MelNative]::GetWindowThreadProcessId($active,[ref]$activePid)
           $process=Get-Process -Id $activePid -ErrorAction SilentlyContinue
-          if($process -and $process.ProcessName -eq $expectedProcess){
+          if($process -and $process.ProcessName -eq $expectedProcess -and
+             (-not $payload.expected_window -or $active.ToInt64().ToString() -ceq [string]$payload.expected_window)){
             $localVerification="matched"
             break
           }
@@ -3854,7 +3855,8 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   } catch {}
   $windows = @()
   try {
-    foreach ($listedWindow in [MelNative]::ListTitledWindows()) {
+    $windowHandles = [MelNative]::ListTitledWindows()
+    foreach ($listedWindow in ($windowHandles | Select-Object -First 15)) {
       [uint32]$listedPid = 0
       [void][MelNative]::GetWindowThreadProcessId($listedWindow,[ref]$listedPid)
       $listedProcess = Get-Process -Id $listedPid -ErrorAction SilentlyContinue
@@ -3871,6 +3873,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     elements = $items.ToArray()
     truncated = $truncated
     elapsed_ms = [int]$clock.ElapsedMilliseconds
+    open_windows_truncated = ($windowHandles.Count -gt 15)
     open_windows = @($windows)
   }
 }
@@ -4014,7 +4017,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
         throw "UI_SNAPSHOT_DESKTOP_CHANGED"
       }
-      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
+      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission
