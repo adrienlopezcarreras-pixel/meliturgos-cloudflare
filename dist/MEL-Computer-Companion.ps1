@@ -3895,16 +3895,18 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       }
     }
   } catch {}
+  $pageInfo = $null
+  if ($pageOffset -ge 0) {
+    $nextOffset = if ($truncated -and $index -gt $pageOffset -and $index -le 10000) { $index } else { $null }
+    $pageInfo = @{ offset=$pageOffset; window_handle=$hwnd.ToInt64().ToString(); next_offset=$nextOffset }
+  }
   return [ordered]@{
     window_title = $title
     process = $process
     elements = $items.ToArray()
     truncated = $truncated
     elapsed_ms = [int]$clock.ElapsedMilliseconds
-    element_page = if ($pageOffset -ge 0) {
-      @{ offset=$pageOffset; window_handle=$hwnd.ToInt64().ToString();
-        next_offset=$(if ($truncated -and $index -gt $pageOffset -and $index -le 10000) { $index } else { $null }) }
-    }
+    element_page = $pageInfo
     open_windows_truncated = ($windowHandles.Count -gt 15)
     open_windows = @($windows)
   }

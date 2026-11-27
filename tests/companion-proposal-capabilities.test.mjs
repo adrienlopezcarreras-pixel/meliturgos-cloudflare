@@ -185,7 +185,7 @@ test('execution receipts require one-use post-confirmation authorization', () =>
  assert.ok(receipt.includes('...prior,a.device.id'));
 });
 
-test('signed receipt behavior rejects forgery and replay, acknowledges only authorized execution', async () => {
+test('signed receipt behavior rejects forgery and conflicting outcomes, acknowledges retries', async () => {
  const body=source.slice(source.indexOf('async function deviceProposalReceipt('),source.indexOf('async function deviceProposalState('));
  assert.ok(body.startsWith('async function deviceProposalReceipt('));
  const keyBytes=new Uint8Array(32).fill(17);
@@ -196,14 +196,18 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
    request_id:nonce,schema:'vi.companion.receipt.v1',status:'unverified'};
  const sign=async value=>Buffer.from(await webcrypto.subtle.sign('HMAC',key,new TextEncoder().encode(JSON.stringify(value)))).toString('hex');
  const receipt={...canonical,signature:await sign(canonical)};
- const responses=[];
  let current='AUTHORIZED_ONCE';
  const env={COMPANION_SIGNED_PROPOSALS_ENABLED:'true',DB:{
-   prepare(sql){return {bind(...args){return {async run(){
+   prepare(sql){return {bind(...args){return {
+   async first(){
+     if(!sql.includes("SELECT status FROM computer_signed_proposals"))throw Error("unexpected read");
+     return {status:current};
+   },
+   async run(){
      if(!sql.includes('UPDATE computer_signed_proposals'))throw Error('unexpected query');
      const expected=args.slice(3,-1);
      if(!expected.includes(current))return {meta:{changes:0}};
-     current='REPORTED_UNVERIFIED';
+     current=args[0];
      return {meta:{changes:1}};
    }}}}}
  }};
@@ -225,8 +229,12 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  assert.equal(ok.value.status,'acknowledged');
  assert.equal(ok.value.executed,false);
  const replay=await call(receipt);
- assert.equal(replay.status,409);
- assert.equal(replay.value.code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
+ assert.equal(replay.status,202);
+ assert.equal(replay.value.request_id,nonce);
+ const conflict={...canonical,status:'completed',executed:true,execution_verified:true};
+ const conflicting=await call({...conflict,signature:await sign(conflict)});
+ assert.equal(conflicting.status,409);
+ assert.equal(conflicting.value.code,'COMPANION_RECEIPT_REJECTED_OR_REPLAYED');
  current='CLAIMED';
  const beforeAuthorization=await call(receipt);
  assert.equal(beforeAuthorization.status,409);
@@ -250,7 +258,8 @@ test('signed receipt behavior rejects forgery and replay, acknowledges only auth
  assert.equal(declined.status,202);
  assert.equal(declined.value.status,'acknowledged');
  const declineReplay=await call({...declinedPayload,signature:await sign(declinedPayload)});
- assert.equal(declineReplay.status,409);
+ assert.equal(declineReplay.status,202);
+ assert.equal(declineReplay.value.executed,false);
 });
 
 test('proposal HKDF fallback derives a domain-separated 32-byte master from the existing MEL backup key', async () => {
