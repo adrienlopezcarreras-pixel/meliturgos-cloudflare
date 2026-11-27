@@ -1124,8 +1124,7 @@ function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Fo
   } finally { $g.Dispose() }
 
   try {
-    # Server rejects captures above 5 MiB. Keep the whole virtual desktop;
-    # progressively shrink large PNGs instead of sending an oversized payload.
+    # Keep the capture bounds fixed while reducing the encoded image size.
     $maxBytes = 5 * 1024 * 1024
     if ($Compact) { $maxBytes = 500 * 1024 }
     $scale = 1.0
@@ -1148,11 +1147,19 @@ function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Fo
         try {
           $candidate.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
           if ($ms.Length -le $maxBytes) { return ,$ms.ToArray() }
+          $encodedBytes = $ms.Length
         } finally { $ms.Dispose() }
       } finally {
         if ($null -ne $scaled) { $scaled.Dispose() }
       }
-      $scale *= 0.72
+      if ($Compact) {
+        # PNG size is not strictly proportional to pixel area. Leave room for
+        # encoding overhead and guarantee progress if the estimate is too high.
+        $ratio = 0.9 * [Math]::Sqrt($maxBytes / [double]$encodedBytes)
+        $scale *= [Math]::Max(0.15, [Math]::Min(0.85, $ratio))
+      } else {
+        $scale *= 0.72
+      }
     }
     throw "SCREENSHOT_SIZE_LIMIT_EXCEEDED"
   } finally { $bmp.Dispose() }

@@ -15,6 +15,8 @@ test('Companion asset and packaged script use the same bounded PNG capture path'
  assert.match(capture,/\$maxBytes = 5 \* 1024 \* 1024/);
  assert.match(capture,/if \(\$ms\.Length -le \$maxBytes\) \{ return ,\$ms\.ToArray\(\) \}/);
  assert.match(capture,/\$scale \*= 0\.72/);
+ assert.match(capture, /\$encodedBytes = \$ms\.Length/);
+ assert.match(capture, /Sqrt\(\$maxBytes \/ \[double\]\$encodedBytes\)/);
  assert.match(capture,/for \(\$attempt = 0; \$attempt -lt 9; \$attempt\+\+\)/);
  assert.match(capture,/InterpolationMode\]::HighQualityBicubic/);
  assert.match(capture,/\$scaledGraphics\.DrawImage\(\$bmp, 0, 0, \$width, \$height\)/);
