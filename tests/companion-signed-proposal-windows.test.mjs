@@ -226,3 +226,15 @@ test('local diagnostics identify the consent path without recording the grant', 
   assert.match(asset, /\$consentPath=if\(\$useSession\)\{"persistent_grant"\}elseif\(\$session\)\{"prompt_grant_not_applicable"\}else\{"prompt_no_valid_grant"\}/);
   assert.match(asset, /Write-SignedProposalDiagnostic \$requestId \$status \$reason \$stage \$authorized \$consentPath/);
 });
+
+test('the shared consent dialog distinguishes presentation from request and expires locally', () => {
+  const prompt = asset.slice(asset.indexOf('function Confirm-SignedAction'), asset.indexOf('function Assert-FocusedEditable'));
+  assert.match(prompt, /Screen\]::FromHandle\(\$Foreground\)\.WorkingArea/);
+  assert.match(prompt, /\$form\.TopMost = \$true/);
+  assert.match(prompt, /\$form\.Add_Shown/);
+  assert.match(prompt, /window_visible_background/);
+  assert.match(prompt, /dialog_requested/);
+  assert.match(prompt, /\$timer\.Add_Tick[\s\S]*-ge \$Expires\) \{ \$form\.Close\(\)/);
+  assert.match(prompt, /ShowDialog\(\)[\s\S]*SIGNED_PROPOSAL_EXPIRED[\s\S]*DialogResult\]::Yes/);
+  assert.match(asset, /signed-control-consent-display\.json/);
+});
