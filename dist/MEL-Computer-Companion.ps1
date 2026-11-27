@@ -231,6 +231,32 @@ public static class MelNative {
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
+  [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+
+  public static IntPtr FindDesktopIconView() {
+    IntPtr shell = GetShellWindow();
+    uint shellPid;
+    if (shell == IntPtr.Zero || GetWindowThreadProcessId(shell, out shellPid) == 0) return IntPtr.Zero;
+    IntPtr host = shell;
+    IntPtr worker = IntPtr.Zero;
+    while (host != IntPtr.Zero) {
+      uint pid;
+      if (GetWindowThreadProcessId(host, out pid) != 0 && pid == shellPid) {
+        IntPtr view = FindWindowEx(host, IntPtr.Zero, "SHELLDLL_DefView", null);
+        if (view != IntPtr.Zero) {
+          IntPtr icons = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
+          if (icons != IntPtr.Zero && IsWindowVisible(icons) &&
+              GetWindowThreadProcessId(icons, out pid) != 0 && pid == shellPid) return icons;
+        }
+      }
+      worker = FindWindowEx(IntPtr.Zero, worker, "WorkerW", null);
+      host = worker;
+    }
+    return IntPtr.Zero;
+  }
+
   private delegate void WinEventCallback(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint threadId, uint timestamp);
   [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEventCallback callback, uint process, uint thread, uint flags);
   [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
@@ -240,18 +266,34 @@ public static class MelNative {
     private readonly IntPtr foregroundHook;
     private readonly IntPtr focusHook;
     public string Change { get; private set; }
+    public sealed class UiEvent {
+      public long Sequence { get; set; }
+      public string Kind { get; set; }
+    }
+    private readonly System.Collections.Generic.Queue<UiEvent> events =
+      new System.Collections.Generic.Queue<UiEvent>(16);
+    private long sequence;
+    public long Sequence { get { return sequence; } }
+    public string Epoch { get; private set; }
+    public UiEvent[] ReadRecent() { return events.ToArray(); }
     public bool Available { get { return foregroundHook != IntPtr.Zero && focusHook != IntPtr.Zero; } }
 
     public UiChangeWatch() {
+      Epoch = Guid.NewGuid().ToString("N");
       callback = OnEvent;
       foregroundHook = SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, callback, 0, 0, 0);
       focusHook = SetWinEventHook(0x8005, 0x8005, IntPtr.Zero, callback, 0, 0, 0);
     }
 
     private void OnEvent(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint threadId, uint timestamp) {
-      if (window == IntPtr.Zero || Change != null) return;
-      if (eventId == 0x0003) Change = "foreground";
-      else if (GetAncestor(window, 2) == GetForegroundWindow()) Change = "focus";
+      if (window == IntPtr.Zero) return;
+      string kind = null;
+      if (eventId == 0x0003) kind = "foreground";
+      else if (GetAncestor(window, 2) == GetForegroundWindow()) kind = "focus";
+      if (kind == null) return;
+      if (Change == null) Change = kind;
+      if (events.Count == 16) events.Dequeue();
+      events.Enqueue(new UiEvent { Sequence = ++sequence, Kind = kind });
     }
 
     public void Dispose() {
@@ -262,6 +304,8 @@ public static class MelNative {
   }
 
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
   private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
@@ -584,9 +628,15 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
   }
 }
 
-function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
+function Initialize-UiAutomation {
+  if ($script:UiAutomationReady) { return }
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+  $script:UiAutomationReady = $true
+}
+
+function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
+  Initialize-UiAutomation
   if ([MelNative]::GetForegroundWindow() -ne $ExpectedForeground) {
     throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
   }
@@ -629,7 +679,7 @@ function Save-SignedControlGrant {
 }
 
 function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch) {
-  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
+  if ($action -eq "windows.input.drag" -or -not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     if ($current.remote_access_enabled -ne $true) { return $false }
@@ -665,6 +715,16 @@ function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[stri
   }
   Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED"
 }
+function Assert-SignedDragPoint([IntPtr]$Foreground, $Point) {
+  if ($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $Foreground) {
+    throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
+  }
+  $hit = [MelNative]::WindowFromPoint($Point)
+  if ($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $Foreground) {
+    throw "SIGNED_PROPOSAL_DRAG_OCCLUDED"
+  }
+}
+
 function Get-SignedActivationTitle([IntPtr]$Window,[string]$ExpectedProcess) {
   if ($Window -eq [IntPtr]::Zero -or -not [MelNative]::IsWindowVisible($Window) -or [MelNative]::GetAncestor($Window,2) -ne $Window) {
     throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"
@@ -694,11 +754,22 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
     $action=[string]$Proposal.action; $payload=$Proposal.payload
+    $isWindowAction=$action -in @("windows.window.activate","windows.window.close")
     if($action -eq "windows.app.open"){
       $app=[string]$payload.app
       $launch=Resolve-SignedApp $app
       $description="Ouvrir l’application $($launch.name)"
-    }elseif($action -eq "windows.window.activate"){
+    }elseif($action -eq "windows.input.drag"){
+      $virtual = [System.Windows.Forms.SystemInformation]::VirtualScreen
+      $dragStart = New-Object MelNative+POINT
+      $dragEnd = New-Object MelNative+POINT
+      $dragStart.X = [int]$payload.x; $dragStart.Y = [int]$payload.y
+      $dragEnd.X = [int]$payload.to_x; $dragEnd.Y = [int]$payload.to_y
+      foreach ($point in @($dragStart,$dragEnd)) {
+        if (-not $virtual.Contains($point.X,$point.Y)) { throw "SIGNED_PROPOSAL_DRAG_BOUNDS_INVALID" }
+      }
+      $description = "Glisser dans la même fenêtre de ($($dragStart.X), $($dragStart.Y)) à ($($dragEnd.X), $($dragEnd.Y))"
+    }elseif($isWindowAction){
       [long]$targetHandle=0
       if (-not [long]::TryParse([string]$payload.window_handle,[ref]$targetHandle) -or $targetHandle -le 0) {
         throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"
@@ -706,7 +777,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $activationWindow=[IntPtr]$targetHandle
       $activationProcess=([string]$payload.expected_process -replace '\.exe$','')
       $activationTitle=Get-SignedActivationTitle $activationWindow $activationProcess
-      $description="Activer la fenêtre « $activationTitle » ($activationProcess)"
+      $windowVerb=if($action -eq "windows.window.close"){"Demander la fermeture de"}else{"Activer"}
+      $description="$windowVerb la fenêtre « $activationTitle » ($activationProcess)"
     }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
@@ -790,7 +862,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       throw "SIGNED_PROPOSAL_EXPECTED_WINDOW_MISMATCH"
     }
     $expectedProcess=([string]$payload.expected_process -replace '\.exe$','')
-    if($action -notin @("windows.app.open","windows.window.activate") -and $expectedProcess){
+    if($action -ne "windows.app.open" -and -not $isWindowAction -and $expectedProcess){
       [uint32]$foregroundPid=0
       [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$foregroundPid)
       $foregroundProcess=(Get-Process -Id $foregroundPid -ErrorAction Stop).ProcessName
@@ -799,14 +871,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }
     $session=Get-SignedControlGrant
-    $useSession=$action -ne "windows.window.activate" -and (Test-SignedControlSession $session $foreground $action $launch)
-    if(-not $useSession -and $action -eq "windows.input.type"){
-      if(-not (Confirm-SignedTypedText $typedText)){$status="owner_declined";return}
-    }elseif(-not $useSession){
-      $message="MEL Companion demande votre autorisation explicite :"+[Environment]::NewLine+[Environment]::NewLine+$description+[Environment]::NewLine+[Environment]::NewLine+"Cette action sera exécutée une seule fois."
-      $choice=[System.Windows.Forms.MessageBox]::Show($message,"Autoriser cette action MEL ?",[System.Windows.Forms.MessageBoxButtons]::YesNo,[System.Windows.Forms.MessageBoxIcon]::Question,[System.Windows.Forms.MessageBoxDefaultButton]::Button2)
-      if($choice -ne [System.Windows.Forms.DialogResult]::Yes){$status="owner_declined";return}
-    $useSession=Test-SignedControlSession $session $foreground $action $launch
+    $useSession=-not $isWindowAction -and (Test-SignedControlSession $session $foreground $action $launch)
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
@@ -844,15 +909,53 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
       }
-    }elseif($action -eq "windows.window.activate"){
+    }elseif($action -eq "windows.input.drag"){
+      Assert-SignedDragPoint $foreground $dragStart
+      Assert-SignedDragPoint $foreground $dragEnd
+      if (-not [MelNative]::SetCursorPos($dragStart.X,$dragStart.Y)) { throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED" }
+      $dragPoint = New-Object MelNative+POINT
+      $dragPoint.X = $dragStart.X; $dragPoint.Y = $dragStart.Y
+      $dragCursor = New-Object MelNative+POINT
+      Assert-SignedDragPoint $foreground $dragPoint
+      if (-not [MelNative]::GetCursorPos([ref]$dragCursor) -or $dragCursor.X -ne $dragPoint.X -or $dragCursor.Y -ne $dragPoint.Y) {
+        throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+      }
+      [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
+      try {
+        for ($step = 1; $step -le 8; $step++) {
+          Start-Sleep -Milliseconds 20
+          if (-not [MelNative]::GetCursorPos([ref]$dragCursor) -or $dragCursor.X -ne $dragPoint.X -or $dragCursor.Y -ne $dragPoint.Y) {
+            throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+          }
+          $dragPoint.X = $dragStart.X + [int](($dragEnd.X - $dragStart.X) * $step / 8)
+          $dragPoint.Y = $dragStart.Y + [int](($dragEnd.Y - $dragStart.Y) * $step / 8)
+          Assert-SignedDragPoint $foreground $dragPoint
+          if (-not [MelNative]::SetCursorPos($dragPoint.X,$dragPoint.Y)) { throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED" }
+        }
+        Assert-SignedDragPoint $foreground $dragEnd
+        if (-not [MelNative]::GetCursorPos([ref]$dragCursor) -or $dragCursor.X -ne $dragEnd.X -or $dragCursor.Y -ne $dragEnd.Y) {
+          throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+        }
+      } finally {
+        [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+      }
+    }elseif($isWindowAction){
       if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
         throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
       }
-      [void][MelNative]::SetForegroundWindow($activationWindow)
-      if ([MelNative]::GetForegroundWindow() -ne $activationWindow) {
-        throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+      if ($action -eq "windows.window.close") {
+        if (-not [MelNative]::PostMessage($activationWindow,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) {
+          throw "SIGNED_PROPOSAL_WINDOW_CLOSE_REQUEST_FAILED"
+        }
+        # The application can display a save dialog or refuse closure.
+        $localVerification="unconfirmed"
+      } else {
+        [void][MelNative]::SetForegroundWindow($activationWindow)
+        if ([MelNative]::GetForegroundWindow() -ne $activationWindow) {
+          throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+        }
+        $localVerification="matched"
       }
-      $localVerification="matched"
     }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
@@ -940,7 +1043,7 @@ function Poll-SignedProposalOnce([int]$WaitMs = 0) {
       if($caps.proposals_enabled -ne $true){$script:SignedProposalKey=$null;return}
     }
     if(-not $script:SignedProposalKey){$null=Get-SignedProposalKey}
-    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next?wait_ms=$WaitMs" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
+    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next?wait_ms=$WaitMs&window_binding=1" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
     if([int]$response.StatusCode -eq 204){return}
     if([int]$response.StatusCode -ne 200){return}
     # The server signs UTF-8 JSON. Decode the raw bytes independently of the
@@ -966,7 +1069,7 @@ function Get-ExpressUiSnapshot {
   [void][MelNative]::GetWindowText($window, $title, $title.Capacity)
   $process = (Get-Process -Id $processId -ErrorAction Stop).ProcessName
   if ([MelNative]::GetForegroundWindow() -ne $window) { throw "UI_SNAPSHOT_FOREGROUND_CHANGED" }
-  return @{
+  $snapshot = @{
     action = "ui.snapshot"
     observation_surface = "express"
     window_title = $title.ToString()
@@ -976,6 +1079,13 @@ function Get-ExpressUiSnapshot {
     elements = @()
     open_windows = @()
   }
+  if ($script:ExpressUiWatch -and $script:ExpressUiWatch.Available) {
+    $snapshot.ui_event_epoch = $script:ExpressUiWatch.Epoch
+    $snapshot.ui_events = @($script:ExpressUiWatch.ReadRecent() | ForEach-Object {
+      @{ sequence=$_.Sequence; kind=$_.Kind }
+    })
+  }
+  return $snapshot
 }
 
 function Active-Window {
@@ -1234,6 +1344,22 @@ function Send-Heartbeat {
     screen = @{ x=$bounds.X; y=$bounds.Y; width=$bounds.Width; height=$bounds.Height }
     active_window = (Active-Window)
     dev_executor = @{ status = $executorStatus; heartbeat_at = $script:DevExecutorLastHeartbeat }
+  }
+  if ($remoteEnabled -and $body.windows_interactive -and -not $script:MelExitRequested) {
+    if (-not $script:ExpressUiWatch) {
+      try { $script:ExpressUiWatch = [MelNative+UiChangeWatch]::new() }
+      catch { Write-Warning "COMPANION_UI_EVENT_WATCH_UNAVAILABLE" }
+    }
+  } elseif ($script:ExpressUiWatch) {
+    $script:ExpressUiWatch.Dispose()
+    $script:ExpressUiWatch = $null
+  }
+  if ($remoteEnabled -and $body.windows_interactive -and -not $script:MelExitRequested -and
+      $script:ExpressUiWatch -and $script:ExpressUiWatch.Available) {
+    $body.ui_event_epoch = $script:ExpressUiWatch.Epoch
+    $body.ui_events = @($script:ExpressUiWatch.ReadRecent() | ForEach-Object {
+      @{ sequence=$_.Sequence; kind=$_.Kind }
+    })
   }
   if ($null -eq $script:HeartbeatFailures) { $script:HeartbeatFailures = 0 }
   $diag = @{ last_error_code = [string]$script:HeartbeatLastError; http_ms = 0; engine_process_running = $true; consecutive_failures = [int]$script:HeartbeatFailures }
@@ -3555,8 +3681,7 @@ function Test-UiMenuVisible($element,$rect) {
 }
 
 function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "") {
-  Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
-  Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+  Initialize-UiAutomation
   $trackForeground = $hwnd -eq [IntPtr]::Zero
   if ($trackForeground) { $hwnd = [MelNative]::GetForegroundWindow() }
   if ($hwnd -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_NO_FOREGROUND_WINDOW" }
@@ -3579,20 +3704,21 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   # descendant tree (e.g. modern, cross-process Windows app hosts).
   $focused = $null
   $prioritizeFocused = $false
-  try {
-    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-    if ($null -ne $focused) {
-      $focusedControl = $focused.Current
-      $focusedType = [string]$focusedControl.ControlType.ProgrammaticName
-      if ($focusedControl.ProcessId -eq $root.Current.ProcessId -and
-          $focusedType -in @('ControlType.Edit','ControlType.Document')) {
-        $prioritizeFocused = $true
+  if (-not $elementName) {
+    try {
+      $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+      if ($null -ne $focused) {
+        $focusedControl = $focused.Current
+        $focusedType = [string]$focusedControl.ControlType.ProgrammaticName
+        if ($focusedControl.ProcessId -eq $root.Current.ProcessId -and
+            $focusedType -in @('ControlType.Edit','ControlType.Document')) {
+          $prioritizeFocused = $true
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
   $truncated = $false
   $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
-  if ($elementName) { $prioritizeFocused = $false }
   $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
   for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
     if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
@@ -3660,7 +3786,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   if ($trackForeground -and [MelNative]::GetForegroundWindow() -ne $hwnd) {
     throw "UI_SNAPSHOT_FOREGROUND_CHANGED"
   }
-  if ($items.Count -eq 0) {
+  if ($items.Count -eq 0 -and (-not $elementName -or $descendants.Count -gt 0)) {
     throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
   }
   $title = ''
@@ -3746,6 +3872,22 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     "ui.snapshot" {
       Assert-UnattendedCapturePermission
       if ([string]$step.observation_surface -ceq "express") {
+        $watch = $script:ExpressUiWatch
+        $cursor = $step.event_cursor
+        $waitMs = [int]$step.wait_for_ui_change_ms
+        if ($watch -and $watch.Available -and $cursor -and $watch.Epoch -ceq [string]$cursor.epoch -and
+            $waitMs -gt 0 -and $waitMs -le 1500) {
+          $waitClock = [System.Diagnostics.Stopwatch]::StartNew()
+          while ($watch.Sequence -eq [long]$cursor.sequence -and $waitClock.ElapsedMilliseconds -lt $waitMs -and
+              -not $script:MelExitRequested) {
+            [System.Windows.Forms.Application]::DoEvents()
+            if ($watch.Sequence -ne [long]$cursor.sequence -or $script:MelExitRequested) { break }
+            $remaining = $waitMs - [int]$waitClock.ElapsedMilliseconds
+            if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(15, $remaining)) }
+          }
+          Assert-UnattendedCapturePermission
+          Assert-ActiveRemoteCommand $commandId
+        }
         return (Get-ExpressUiSnapshot)
       }
       if ([string]$step.observation_surface -ceq "monitors") {
@@ -3789,12 +3931,31 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
           throw "UI_SNAPSHOT_TASKBAR_UNAVAILABLE"
         }
       }
+      if ($surface -ceq "desktop") {
+        $rootWindow = [MelNative]::FindDesktopIconView()
+        if ($rootWindow -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_DESKTOP_UNAVAILABLE" }
+      }
+      if ($surface -ceq "start_menu") {
+        $rootWindow = [MelNative]::GetForegroundWindow()
+        [uint32]$startPid = 0
+        if ($rootWindow -eq [IntPtr]::Zero -or
+            [MelNative]::GetWindowThreadProcessId($rootWindow, [ref]$startPid) -eq 0 -or
+            (Get-Process -Id $startPid -ErrorAction SilentlyContinue).ProcessName -ne "StartMenuExperienceHost") {
+          throw "UI_SNAPSHOT_START_MENU_UNAVAILABLE"
+        }
+      }
       try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName }
       catch {
-        if ($_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
+        if ($rootWindow -ne [IntPtr]::Zero -or $_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
         $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
+      }
+      if ($surface -ceq "start_menu" -and [MelNative]::GetForegroundWindow() -ne $rootWindow) {
+        throw "UI_SNAPSHOT_START_MENU_CHANGED"
+      }
+      if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
+        throw "UI_SNAPSHOT_DESKTOP_CHANGED"
       }
       return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows=$snapshot.open_windows }
     }
@@ -4428,6 +4589,7 @@ function Start-HiddenImageEngine {
 try { Start-HiddenImageEngine } catch {}
 if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
 $script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
+$script:ExpressUiWatch = $null
 try {
 while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
@@ -4454,6 +4616,7 @@ while (-not $script:MelExitRequested) {
   Wait-ProposalWake $idleDelay
 }
 } finally {
+if ($script:ExpressUiWatch) { $script:ExpressUiWatch.Dispose() }
 Close-ProposalWake
 Stop-DevExecutor
 Publish-DevExecutorView

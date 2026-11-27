@@ -47,7 +47,8 @@ export async function selectAgentDevice(db, now = Date.now()) {
 }
 
 // Met une commande en file pour le Companion et attend son résultat.
-export async function runCompanionCommand({ db, device, steps, sessionId, sleep, now = () => Date.now(), timeoutMs = COMMAND_TIMEOUT_MS, notifyReady }) {
+export async function runCompanionCommand({ db, device, steps, sessionId, sleep, now = () => Date.now(), timeoutMs = COMMAND_TIMEOUT_MS, notifyReady, signal }) {
+  if (signal?.aborted) return { ok: false, code: 'COMPUTER_COMMAND_CANCELLED' };
   const numbered = steps.map((step, index) => ({ ...step, id: `step-${index + 1}` }));
   const approvals = numbered
     .filter(step => classifyComputerUseAction(step.action) === COMPUTER_USE_RISK.SENSITIVE)
@@ -64,12 +65,13 @@ export async function runCompanionCommand({ db, device, steps, sessionId, sleep,
   await db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)')
     .bind(id, device.id, sessionId, JSON.stringify(plan.request), 'PENDING', now()).run();
   const deadline = now() + timeoutMs;
-  await notifyReady?.();
+  if (!signal?.aborted) await notifyReady?.();
   // Wake-assisted requests can complete before the ordinary polling interval.
   // Probe early once, then keep the normal cadence for slow or offline PCs.
   let pollDelay = notifyReady ? POLL_MS / 2 : POLL_MS;
-  while (now() < deadline) {
+  while (!signal?.aborted && now() < deadline) {
     await sleep(Math.min(pollDelay, deadline - now()));
+    if (signal?.aborted) break;
     pollDelay = POLL_MS;
     const row = await db.prepare('SELECT status,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=?').bind(id).first();
     if (row?.status === 'SUCCEEDED') {
@@ -88,9 +90,10 @@ export async function runCompanionCommand({ db, device, steps, sessionId, sleep,
     }
     if (row?.status === 'FAILED') return { ok: false, id, code: row.error_code || 'COMPUTER_COMMAND_FAILED' };
   }
+  const code = signal?.aborted ? 'COMPUTER_COMMAND_CANCELLED' : 'COMPUTER_AGENT_TIMEOUT';
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')")
-    .bind(now(), 'COMPUTER_AGENT_TIMEOUT', id).run();
-  return { ok: false, id, code: 'COMPUTER_AGENT_TIMEOUT' };
+    .bind(now(), code, id).run();
+  return { ok: false, id, code };
 }
 
 export function describeSnapshot(snapshot = {}) {

@@ -689,6 +689,18 @@ async function heartbeat(request,env,a){
    patch.windows_session_id=Number.isSafeInteger(sessionId)&&sessionId>=0?sessionId:null;
    patch.windows_interactive=b.windows_interactive===true;
  }
+ if(engineBeat||b.remote_access_enabled===false){
+  patch.ui_event_history=null;
+  if(engineBeat&&!a.device.halted&&b.remote_access_enabled===true&&patch.windows_interactive&&patch.windows_session_id>0&&
+     typeof b.ui_event_epoch==="string"&&/^[a-f0-9]{32}$/.test(b.ui_event_epoch)&&
+     Array.isArray(b.ui_events)&&b.ui_events.length<=16){
+   const ui_events=b.ui_events
+    .filter(event=>Number.isSafeInteger(event?.sequence)&&event.sequence>0&&["foreground","focus"].includes(event.kind))
+    .map(({sequence,kind})=>({sequence,kind}));
+   if(ui_events.length===b.ui_events.length&&ui_events.every((event,index)=>index===0||event.sequence===ui_events[index-1].sequence+1))
+    patch.ui_event_history={ui_event_epoch:b.ui_event_epoch,ui_events,received_at:now};
+  }
+ }
  if(supervisorBeat)patch.supervisor_heartbeat_at=now;
  const diag=b.heartbeat_diag;
  if(diag&&typeof diag==="object"){
@@ -1113,17 +1125,24 @@ async function submitSignedProposalBody(env,b){
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
  if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
-    ||typeof action!=="string"||!["windows.app.open","windows.window.activate","windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.key","windows.input.type"].includes(action)
+    ||typeof action!=="string"||!["windows.app.open","windows.window.activate","windows.window.close","windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.drag","windows.input.key","windows.input.type"].includes(action)
     ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  if(action==="windows.app.open"&&(Object.keys(payload).some(k=>k!=="app")||!validCompanionAppName(payload.app)))
   return json({ok:false,code:"INVALID_APP"},400);
  if(["windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll"].includes(action)){
   const isScroll=["windows.input.scroll","windows.input.horizontal_scroll"].includes(action);
   const fields=isScroll?["x","y","notches"]:["x","y"];
-  if(Object.keys(payload).some(k=>!fields.includes(k))||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||payload.x<0||payload.y<0||payload.x>16384||payload.y>16384)
+  if(Object.keys(payload).some(k=>!fields.includes(k))||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||Math.abs(payload.x)>16384||Math.abs(payload.y)>16384)
    return json({ok:false,code:"INVALID_CLICK_COORDINATES"},400);
   if(isScroll&&(!Number.isInteger(payload.notches)||payload.notches===0||Math.abs(payload.notches)>12))
    return json({ok:false,code:"INVALID_SCROLL_NOTCHES"},400);
+ }
+ if(action==="windows.input.drag"){
+  const fields=["x","y","to_x","to_y"];
+  if(Object.keys(payload).length!==fields.length ||
+     !fields.every(key=>Number.isInteger(payload[key])&&Math.abs(payload[key])<=16384) ||
+     (payload.x===payload.to_x&&payload.y===payload.to_y))
+   return json({ok:false,code:"INVALID_DRAG_COORDINATES"},400);
  }
  if(action==="windows.input.key"&&(Object.keys(payload).some(k=>k!=="key")||typeof payload.key!=="string"||payload.key.length<1||payload.key.length>64))
   return json({ok:false,code:"INVALID_KEY"},400);
@@ -1132,7 +1151,8 @@ async function submitSignedProposalBody(env,b){
  const expected=b.expected_process;
  if(expected!==undefined&&(typeof expected!=="string"||!/^[A-Za-z0-9_.-]{1,64}$/.test(expected)))
   return json({ok:false,code:"INVALID_EXPECTED_PROCESS"},400);
- if(action==="windows.window.activate"&&(expected===undefined||b.expected_window!==undefined||
+ const isWindowAction=["windows.window.activate","windows.window.close"].includes(action);
+ if(isWindowAction&&(expected===undefined||b.expected_window!==undefined||
     Object.keys(payload).length!==1||typeof payload.window_handle!=="string"||
     !/^[1-9][0-9]{0,18}$/.test(payload.window_handle)))
   return json({ok:false,code:"INVALID_WINDOW_ACTIVATION_TARGET"},400);
@@ -1150,7 +1170,7 @@ async function submitSignedProposalBody(env,b){
   return json({ok:false,code:"COMPANION_DEVICE_NOT_READY"},409);
  if(!hasInteractiveWindowsSession(device))
   return json({ok:false,code:"COMPANION_INTERACTIVE_SESSION_UNVERIFIED"},409);
- if(expectedWindow!==undefined||action==="windows.window.activate"){
+ if(expectedWindow!==undefined||isWindowAction){
   const engineSeen=Number(device.metadata?.engine_direct_heartbeat_at);
   const now=Date.now();
   if(device.metadata?.engine_version!==CURRENT_COMPANION_ENGINE_VERSION||
@@ -1173,7 +1193,7 @@ export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal)
  if(body?.ok!==true||body.status!=="pending_native_confirmation")throw new Error("SIGNED_PROPOSAL_REJECTED");
  return {request_id:body.request_id,status:body.status};
 }
-async function deviceNextProposal(env,a,waitMs=0,signal){
+async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=false){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  await proposalTables(env);
@@ -1189,11 +1209,15 @@ async function deviceNextProposal(env,a,waitMs=0,signal){
   await new Promise(resolve=>setTimeout(resolve,Math.min(300,remaining)));
  }while(true);
  if(signal?.aborted)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ const payload=parse(row.payload_json,{});
+ // Older motors could ignore expected_window on otherwise supported actions.
+ if(!supportsWindowBinding&&(["windows.window.activate","windows.window.close"].includes(row.action)||payload.expected_window!==undefined))
+  return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  // Verify signing is available before consuming the one-shot proposal.
  if(!await proposalDeviceKey(env,a.device.id))return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
  const changed=await env.DB.prepare("UPDATE computer_signed_proposals SET status='CLAIMED' WHERE nonce=? AND device_id=? AND status='PENDING' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?) AND NOT EXISTS (SELECT 1 FROM computer_signed_proposals AS active WHERE active.device_id=? AND active.status IN ('CLAIMED','AUTHORIZED_ONCE') AND active.expires_at>?)").bind(row.nonce,a.device.id,now,a.device.id,nowMs-35_000,nowMs,a.device.id,now).run();
  if(Number(changed?.meta?.changes)!==1)return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
- const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload:parse(row.payload_json,{})};
+ const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload};
  const signature=await proposalSign(env,a.device.id,body);
  if(!signature)return json({ok:false,code:"COMPANION_SIGNING_UNAVAILABLE"},503);
  return json({...body,signature});
@@ -1294,7 +1318,7 @@ export async function maybeHandleComputerApi(request,env){
   const rawWait=url.searchParams.get("wait_ms");
   if(rawWait!==null&&(!/^\d{1,4}$/.test(rawWait)||Number(rawWait)>1200))
    return json({ok:false,code:"INVALID_PROPOSAL_WAIT"},400);
-  return deviceNextProposal(env,a,Number(rawWait||0),request.signal);
+  return deviceNextProposal(env,a,Number(rawWait||0),request.signal,url.searchParams.get("window_binding")==="1");
  }
  if(url.pathname===COMPUTER_ROUTES.proposalControlState&&request.method==="GET"){
   return deviceProposalState(env,a,url);

@@ -238,3 +238,33 @@ test('the shared consent dialog distinguishes presentation from request and expi
   assert.match(prompt, /ShowDialog\(\)[\s\S]*SIGNED_PROPOSAL_EXPIRED[\s\S]*DialogResult\]::Yes/);
   assert.match(asset, /signed-control-consent-display\.json/);
 });
+
+test('a signed drag checks the foreground throughout and always releases the button', () => {
+  const execute = asset.indexOf('$stage="execute"');
+  const start = asset.indexOf('$action -eq "windows.input.drag"', execute);
+  const end = asset.indexOf('}elseif', start);
+  assert.ok(execute >= 0 && start > execute && end > start);
+  const drag = asset.slice(start, end);
+  assert.match(drag, /Assert-SignedDragPoint \$foreground \$dragEnd/);
+  assert.match(drag, /for \([\s\S]*Assert-SignedDragPoint \$foreground \$dragPoint/);
+  assert.match(drag, /finally \{\s+\[MelNative\]::mouse_event\(\$MOUSE_LEFTUP/);
+  assert.match(asset, /if \(\$action -eq "windows.input.drag" -or -not \$session/);
+});
+
+test('explicit window activation checks the target again after single-use authorization', () => {
+  const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'));
+  assert.match(action, /\$useSession=-not \$isWindowAction/);
+  const authorization = action.indexOf('/proposals/control-state?request_id=');
+  const setter = action.indexOf('SetForegroundWindow($activationWindow)');
+  assert.ok(authorization >= 0 && setter > authorization);
+  assert.match(action.slice(authorization, setter), /Get-SignedActivationTitle \$activationWindow \$activationProcess/);
+  assert.match(action.slice(setter), /GetForegroundWindow\(\) -ne \$activationWindow/);
+});
+
+test('Express reports a bounded Windows event history with a restart identifier', () => {
+  assert.match(asset, /Epoch = Guid\.NewGuid\(\)\.ToString\("N"\)/);
+  assert.match(asset, /if \(events\.Count == 16\) events\.Dequeue\(\)/);
+  assert.match(asset, /Sequence = \+\+sequence, Kind = kind/);
+  assert.match(asset, /\$snapshot\.ui_event_epoch = \$script:ExpressUiWatch\.Epoch/);
+  assert.match(asset, /finally \{\s*if \(\$script:ExpressUiWatch\) \{ \$script:ExpressUiWatch\.Dispose\(\)/);
+});
