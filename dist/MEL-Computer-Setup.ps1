@@ -1,6 +1,13 @@
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Security
 
+# An existing enrollment must be repaired or updated in place.
+$melDir = Join-Path $env:LOCALAPPDATA "MEL"
+$configPath = Join-Path $melDir "computer.json"
+if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+  throw "MEL_SETUP_ALREADY_PAIRED : utilisez la mise à jour du Companion pour conserver le PC et ses autorisations."
+}
+
 function Read-PlainFromSecure([Security.SecureString]$secure) {
   $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
   try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
@@ -77,7 +84,6 @@ try {
     throw "PAIRING_FAILED"
   }
 
-  $melDir = Join-Path $env:LOCALAPPDATA "MEL"
   New-Item -ItemType Directory -Force -Path $melDir | Out-Null
 
   $config = @{
@@ -88,7 +94,6 @@ try {
     allowed_paths = $allowedPaths
     installed_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   }
-  $configPath = Join-Path $melDir "computer.json"
   $config | ConvertTo-Json -Depth 6 | Set-Content -Encoding UTF8 $configPath
 
   $companionPath = Join-Path $melDir "MEL-Computer-Companion.ps1"

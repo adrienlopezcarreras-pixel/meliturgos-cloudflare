@@ -27,3 +27,17 @@ test('Companion asset and packaged script use the same bounded PNG capture path'
  assert.match(request,/Capture-PngBytes/);
  assert.match(request,/Invoke-RestMethod -Uri \$uri -Method Post/);
 });
+
+test('desktop captures use the compact PNG budget while browser captures keep the default budget', async () => {
+ const asset = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+ assert.match(asset, /if \(\$Compact\) \{ \$maxBytes = 1024 \* 1024 \}/);
+ assert.match(asset, /function Upload-Screenshot[\s\S]+?Capture-PngBytes \$bounds -Compact/);
+ assert.match(asset, /function Upload-BrowserScreenshot[\s\S]+?Capture-PngBytes \$bounds\r?\n/);
+});
+
+test('setup stops before pairing when a local Companion registration already exists', async () => {
+ const setup = await readFile(new URL('../assets/MEL-Computer-Setup.ps1', import.meta.url), 'utf8');
+ const packaged = await readFile(new URL('../dist/MEL-Computer-Setup.ps1', import.meta.url), 'utf8');
+ assert.equal(setup, packaged);
+ assert.match(setup, /Test-Path -LiteralPath \$configPath -PathType Leaf[\s\S]+MEL_SETUP_ALREADY_PAIRED[\s\S]+Read-Host[\s\S]+\/pair-code/);
+});

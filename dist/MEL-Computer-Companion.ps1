@@ -1115,7 +1115,7 @@ function Update-CompanionSupervision([switch]$DuringCommand, [switch]$SkipNetwor
   }
 }
 
-function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen) {
+function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen, [switch]$Compact) {
   if ($bounds.Width -le 0 -or $bounds.Height -le 0) { throw "SCREENSHOT_DIMENSIONS_INVALID" }
   $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
   $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -1127,6 +1127,7 @@ function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Fo
     # Server rejects captures above 5 MiB. Keep the whole virtual desktop;
     # progressively shrink large PNGs instead of sending an oversized payload.
     $maxBytes = 5 * 1024 * 1024
+    if ($Compact) { $maxBytes = 1024 * 1024 }
     $scale = 1.0
     for ($attempt = 0; $attempt -lt 9; $attempt++) {
       $scaled = $null
@@ -1161,7 +1162,7 @@ function Upload-Screenshot([string]$commandId) {
   # Preserve the original virtual-screen geometry even when PNG size limits force downscaling.
   Assert-LocalRemoteAccess
   $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-  [byte[]]$bytes = Capture-PngBytes $bounds
+  [byte[]]$bytes = Capture-PngBytes $bounds -Compact
   if ($bytes.Length -lt 8 -or $bytes.Length -gt (5 * 1024 * 1024)) { throw "SCREENSHOT_BINARY_PAYLOAD_INVALID" }
   Assert-LocalRemoteAccess
   $uri = "$Server/api/computer/v1/screenshot?command_id=$([uri]::EscapeDataString($commandId))"
