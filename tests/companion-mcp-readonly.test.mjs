@@ -402,3 +402,34 @@ test('a signed pointer action can target a monitor left of the primary display',
   } });
   assert.equal(response.status, 200);
 });
+
+test('Express streams bounded batches with resume cursors and the original RPC response', async () => {
+  const epoch = 'a'.repeat(32);
+  const requested = [];
+  const params = {
+    name: 'mel_observe', _meta: { progressToken: 'express-1' },
+    arguments: { computer_id: 'pc-1', observation_surface: 'express', include_screenshot: false, event_stream_batches: 2 }
+  };
+  const deps = { ...args, observe: async options => {
+    requested.push(options);
+    const sequence = requested.length;
+    return { computer_id: 'pc-1', snapshot: { window_title: 'private' },
+      event_history: { status: 'continuous', cursor: { epoch, sequence }, events: [{ sequence, kind: 'focus' }] } };
+  } };
+  assert.equal((await handleCompanionMcp(call('tools/call', 42, params), deps)).status, 400);
+  const response = await handleCompanionMcp(call('tools/call', 42, params, {
+    headers: { accept: 'application/json, text/event-stream' }
+  }), deps);
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  const body = await response.text();
+  assert.doesNotMatch(body, /private/);
+  const messages = body.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+  assert.deepEqual(messages.slice(0, 2).map(message => [message.method, message.params.progress]), [
+    ['notifications/progress', 1], ['notifications/progress', 2]
+  ]);
+  assert.equal(messages[2].id, 42);
+  assert.deepEqual(JSON.parse(messages[2].result.content[0].text).cursor, { epoch, sequence: 2 });
+  assert.equal(requested[0].event_cursor, undefined);
+  assert.deepEqual(requested[1].event_cursor, { epoch, sequence: 1 });
+  assert.equal(requested[1].wait_for_ui_change_ms, 1500);
+});

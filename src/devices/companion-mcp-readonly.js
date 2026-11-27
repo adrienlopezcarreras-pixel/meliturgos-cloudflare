@@ -29,6 +29,10 @@ const OBSERVE_TOOL = {
       computer_id: ID,
       include_screenshot: { type: "boolean" },
       observation_surface: { type: "string", enum: ["taskbar", "express", "monitors", "desktop", "start_menu"], description: "Inspect the taskbar, desktop icons, open Start menu, monitor geometry, or foreground metadata (express). Requires include_screenshot=false." },
+      event_stream_batches: {
+        type: "integer", minimum: 1, maximum: 4,
+        description: "Stream up to four Express event batches over SSE. Requires computer_id, a progress token and Accept: text/event-stream."
+      },
       event_cursor: {
         type: "object", additionalProperties: false, required: ["epoch", "sequence"],
         description: "Resume Express events using the cursor returned by an earlier observation of the same PC.",
@@ -136,7 +140,10 @@ function validUiChangeWait(args, canObserve) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor", "event_stream_batches"].includes(k)) &&
+    (args.event_stream_batches === undefined ||
+      (args.observation_surface === "express" && validId(args.computer_id) &&
+       Number.isInteger(args.event_stream_batches) && args.event_stream_batches >= 1 && args.event_stream_batches <= 4)) &&
     (args.event_cursor === undefined || (args.observation_surface === "express" &&
       exactKeys(args.event_cursor, ["epoch", "sequence"]) &&
       typeof args.event_cursor.epoch === "string" && /^[a-f0-9]{32}$/.test(args.event_cursor.epoch) &&
@@ -222,6 +229,49 @@ async function observeCompletedAction(deps, computerId, uiChangeWaitMs) {
     // A missing observation does not invalidate the action receipt.
     return null;
   }
+}
+
+function streamExpressEvents(id, args, observe, progressToken, signal) {
+  const { event_stream_batches: limit, event_cursor: initialCursor, wait_for_ui_change_ms: maxWait = 1500, ...target } = args;
+  const encoder = new TextEncoder();
+  const batches = [];
+  let cursor = initialCursor;
+  let cancelled = false;
+
+  const send = (controller, message) => controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(message)}\n\n`));
+  const stream = new ReadableStream({
+    async pull(controller) {
+      if (cancelled) return;
+      if (signal.aborted) { controller.close(); return; }
+      if (batches.length === limit || batches.at(-1)?.status === "unavailable") {
+        send(controller, result(id, { content: [{ type: "text", text: JSON.stringify({ batches, cursor }) }] }));
+        controller.close();
+        return;
+      }
+      try {
+        const observation = await observe({
+          ...target, timeoutMs: 7000,
+          ...(cursor ? { event_cursor: cursor, wait_for_ui_change_ms: maxWait } : {})
+        });
+        if (cancelled) return;
+        if (signal.aborted) { controller.close(); return; }
+        const batch = observation?.event_history;
+        if (!batch || observation.computer_id !== target.computer_id) throw new Error("INVALID_EVENT_BATCH");
+        batches.push(batch);
+        cursor = batch.cursor;
+        send(controller, { jsonrpc: "2.0", method: "notifications/progress",
+          params: { progressToken, progress: batches.length, total: limit, message: JSON.stringify(batch) } });
+      } catch {
+        if (cancelled) return;
+        if (!signal.aborted) send(controller, result(id, {
+          isError: true, content: [{ type: "text", text: JSON.stringify({ code: "COMPANION_EVENT_STREAM_INTERRUPTED", batches, cursor }) }]
+        }));
+        controller.close();
+      }
+    },
+    cancel() { cancelled = true; }
+  });
+  return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
 }
 
 function validHalt(args) {
@@ -312,6 +362,15 @@ export async function handleCompanionMcp(request, deps) {
       if (name === OBSERVE_TOOL.name) {
         if (!validObserve(args) || typeof deps.observe !== "function")
           return response(error(id, -32602, "Invalid arguments"), 400);
+        if (args.event_stream_batches !== undefined) {
+          const token = body.params?._meta?.progressToken;
+          const accept = request.headers.get("accept") || "";
+          if (!accept.split(",").some(type => type.trim().toLowerCase() === "text/event-stream") ||
+              !(typeof token === "string" || (typeof token === "number" && Number.isFinite(token)))) {
+            return response(error(id, -32602, "Event streams require SSE and a progress token"), 400);
+          }
+          return streamExpressEvents(id, args, deps.observe, token, request.signal);
+        }
         try {
           const observed = await deps.observe(args);
           if (!observed?.snapshot || typeof observed.snapshot !== "object")
