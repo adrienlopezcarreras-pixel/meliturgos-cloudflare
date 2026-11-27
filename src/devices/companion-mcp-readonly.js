@@ -50,13 +50,14 @@ const ACT_TOOL = {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
+      expected_window: { type: "string", pattern: "^[1-9][0-9]{0,18}$", description: "Foreground window handle from the latest observation. Requires expected_process." },
       expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Optional foreground process name to verify on Windows after execution." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
-      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
+      action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
-        description: "Provide app for app launch, x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
+        description: "Provide app for app launch, window_handle and expected_process for window activation, x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
         additionalProperties: false,
         properties: {
           app: { type: "string", minLength: 1, maxLength: 200, description: "Exact Windows Start display name or Companion app alias." },
@@ -64,6 +65,7 @@ const ACT_TOOL = {
           y: { type: "integer", minimum: 0, maximum: 16384 },
           to_x: { type: "integer", minimum: 0, maximum: 16384 },
           to_y: { type: "integer", minimum: 0, maximum: 16384 },
+          window_handle: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
           notches: { type: "integer", minimum: -12, maximum: 12, description: "Wheel notches, positive up and negative down. Zero is invalid." },
           key: { type: "string", enum: [...KEYS] },
           text: { type: "string", minLength: 1, maxLength: 4000 }
@@ -141,7 +143,7 @@ function validObserve(args) {
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
-  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process"]) {
+  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process", "expected_window"]) {
     if (args && Object.hasOwn(args, optional)) keys.push(optional);
   }
   if (!exactKeys(args, keys) ||
@@ -153,6 +155,14 @@ function validAct(args) {
       typeof args.idempotency_key !== "string" ||
       !/^[A-Za-z0-9._:-]{8,128}$/.test(args.idempotency_key) ||
       !args.payload || typeof args.payload !== "object" || Array.isArray(args.payload)) return false;
+  if (Object.hasOwn(args, "expected_window") &&
+      (args.action === "windows.app.open" || !args.expected_process ||
+       typeof args.expected_window !== "string" || !/^[1-9][0-9]{0,18}$/.test(args.expected_window))) return false;
+  if (args.action === "windows.window.activate") {
+    return args.expected_window === undefined && !!args.expected_process &&
+      exactKeys(args.payload, ["window_handle"]) && typeof args.payload.window_handle === "string" &&
+      /^[1-9][0-9]{0,18}$/.test(args.payload.window_handle);
+  }
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }

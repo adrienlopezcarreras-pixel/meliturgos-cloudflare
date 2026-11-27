@@ -119,7 +119,9 @@ function safeSnapshot(snapshot = {}) {
     elapsed_ms: Number.isFinite(Number(snapshot.elapsed_ms)) ? Number(snapshot.elapsed_ms) : null,
     open_windows: windows.slice(0, 15).map((window) => ({
       process: safeText(window?.process, 100),
-      title: safeText(window?.title, 180)
+      title: safeText(window?.title, 180),
+      ...(typeof window?.window_handle === "string" && /^[1-9][0-9]{0,18}$/.test(window.window_handle)
+        ? { window_handle: window.window_handle, foreground: window.foreground === true } : {})
     })),
     ...(monitors ? { monitors } : {}),
     elements: safeElements
@@ -274,6 +276,7 @@ export async function proposeCompanionActionForMcp(env, args) {
       computer_id: computerId,
       action: args.action,
       payload: args.payload,
+      expected_window: args.expected_window,
       expected_process: args.expected_process
     });
     if (!proposal?.request_id || proposal.status !== "pending_native_confirmation") {

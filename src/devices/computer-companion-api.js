@@ -91,7 +91,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.21";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.22";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1113,7 +1113,7 @@ async function submitSignedProposalBody(env,b){
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
  if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
-    ||typeof action!=="string"||!["windows.app.open","windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.drag","windows.input.key","windows.input.type"].includes(action)
+    ||typeof action!=="string"||!["windows.app.open","windows.window.activate","windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.drag","windows.input.key","windows.input.type"].includes(action)
     ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  if(action==="windows.app.open"&&(Object.keys(payload).some(k=>k!=="app")||!validCompanionAppName(payload.app)))
   return json({ok:false,code:"INVALID_APP"},400);
@@ -1139,7 +1139,17 @@ async function submitSignedProposalBody(env,b){
  const expected=b.expected_process;
  if(expected!==undefined&&(typeof expected!=="string"||!/^[A-Za-z0-9_.-]{1,64}$/.test(expected)))
   return json({ok:false,code:"INVALID_EXPECTED_PROCESS"},400);
- const encoded=JSON.stringify(expected===undefined?payload:{...payload,expected_process:expected});
+ if(action==="windows.window.activate"&&(expected===undefined||b.expected_window!==undefined||
+    Object.keys(payload).length!==1||typeof payload.window_handle!=="string"||
+    !/^[1-9][0-9]{0,18}$/.test(payload.window_handle)))
+  return json({ok:false,code:"INVALID_WINDOW_ACTIVATION_TARGET"},400);
+ const expectedWindow=b.expected_window;
+ if(expectedWindow!==undefined&&(action==="windows.app.open"||expected===undefined||
+    typeof expectedWindow!=="string"||!/^[1-9][0-9]{0,18}$/.test(expectedWindow)))
+  return json({ok:false,code:"INVALID_EXPECTED_WINDOW"},400);
+ const encoded=JSON.stringify({...payload,
+   ...(expected===undefined?{}:{expected_process:expected}),
+   ...(expectedWindow===undefined?{}:{expected_window:expectedWindow})});
  if(new TextEncoder().encode(encoded).byteLength>20000)return json({ok:false,code:"PROPOSAL_TOO_LARGE"},413);
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();
  const device=normalizeDevice(row);
@@ -1147,6 +1157,13 @@ async function submitSignedProposalBody(env,b){
   return json({ok:false,code:"COMPANION_DEVICE_NOT_READY"},409);
  if(!hasInteractiveWindowsSession(device))
   return json({ok:false,code:"COMPANION_INTERACTIVE_SESSION_UNVERIFIED"},409);
+ if(expectedWindow!==undefined||action==="windows.window.activate"){
+  const engineSeen=Number(device.metadata?.engine_direct_heartbeat_at);
+  const now=Date.now();
+  if(device.metadata?.engine_version!==CURRENT_COMPANION_ENGINE_VERSION||
+     !Number.isSafeInteger(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>=35_000)
+   return json({ok:false,code:"COMPANION_EXPECTED_WINDOW_UNSUPPORTED"},409);
+ }
  if(!await proposalDeviceKey(env,id))return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
  const nonce=crypto.randomUUID().replace(/-/g,""),issued=Math.floor(Date.now()/1000);
  await env.DB.prepare("INSERT INTO computer_signed_proposals(nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES(?,?,?,?,?,?,?)")
