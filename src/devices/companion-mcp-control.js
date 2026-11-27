@@ -1,3 +1,4 @@
+import { COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS } from "./companion-mcp-d1-status.js";
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { runCompanionCommand } from "./computer-agent.js";
 import { proposeSignedCompanionActionForVerifiedOwner, signalCompanionWorkReady } from "./computer-companion-api.js";
@@ -41,7 +42,7 @@ function rowToDevice(row, now = Date.now()) {
   if (String(row.platform || "").toLowerCase() !== "windows") throw fail("COMPANION_WINDOWS_REQUIRED");
   if (!lastSeen || lastSeen > now || now - lastSeen > DEVICE_ONLINE_MAX_AGE_MS) throw fail("COMPANION_DEVICE_OFFLINE");
   if (metadata.remote_access_enabled !== true) throw fail("COMPANION_REMOTE_ACCESS_DISABLED");
-  if (!engineSeen || engineSeen > now || now - engineSeen > HEARTBEAT_MAX_AGE_MS) throw fail("COMPANION_ENGINE_OFFLINE");
+  if (!engineSeen || engineSeen > now || now - engineSeen > COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS) throw fail("COMPANION_ENGINE_OFFLINE");
   const sessionId = Number(metadata.windows_session_id);
   if (!Number.isSafeInteger(sessionId) || sessionId <= 0 || metadata.windows_interactive !== true) {
     throw fail("COMPANION_INTERACTIVE_SESSION_UNVERIFIED");

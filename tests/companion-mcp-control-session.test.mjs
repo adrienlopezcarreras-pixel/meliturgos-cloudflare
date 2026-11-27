@@ -26,7 +26,7 @@ test('Companion heartbeat reports its real Windows session and interactive deskt
 
 test('MCP observer refuses Session 0, non-interactive processes and missing screen dimensions', () => {
   const source = extract(control, 'function rowToDevice(', '\nasync function getCompanionDevice');
-  const rowToDevice = new Function('fail', 'safeText', 'parseJson', 'DEVICE_ONLINE_MAX_AGE_MS', 'HEARTBEAT_MAX_AGE_MS', source + '; return rowToDevice;')(
+  const rowToDevice = new Function('fail', 'safeText', 'parseJson', 'DEVICE_ONLINE_MAX_AGE_MS', 'COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS', source + '; return rowToDevice;')(
     code => { const error = new Error(code); error.code = code; throw error; },
     value => typeof value === 'string' ? value.trim() : '',
     value => { try { return JSON.parse(value); } catch { return {}; } },
