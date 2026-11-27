@@ -3702,12 +3702,24 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
         $rootWindow = [MelNative]::FindDesktopIconView()
         if ($rootWindow -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_DESKTOP_UNAVAILABLE" }
       }
+      if ($surface -ceq "start_menu") {
+        $rootWindow = [MelNative]::GetForegroundWindow()
+        [uint32]$startPid = 0
+        if ($rootWindow -eq [IntPtr]::Zero -or
+            [MelNative]::GetWindowThreadProcessId($rootWindow, [ref]$startPid) -eq 0 -or
+            (Get-Process -Id $startPid -ErrorAction SilentlyContinue).ProcessName -ne "StartMenuExperienceHost") {
+          throw "UI_SNAPSHOT_START_MENU_UNAVAILABLE"
+        }
+      }
       try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName }
       catch {
         if ($rootWindow -ne [IntPtr]::Zero -or $_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
         Assert-UnattendedCapturePermission
         Assert-ActiveRemoteCommand $commandId
         $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
+      }
+      if ($surface -ceq "start_menu" -and [MelNative]::GetForegroundWindow() -ne $rootWindow) {
+        throw "UI_SNAPSHOT_START_MENU_CHANGED"
       }
       if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
         throw "UI_SNAPSHOT_DESKTOP_CHANGED"
