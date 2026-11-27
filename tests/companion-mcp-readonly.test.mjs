@@ -433,3 +433,25 @@ test('Express streams bounded batches with resume cursors and the original RPC r
   assert.deepEqual(requested[1].event_cursor, { epoch, sequence: 1 });
   assert.equal(requested[1].wait_for_ui_change_ms, 1500);
 });
+
+test('cancelling the Express response aborts the current observation and prevents another', async () => {
+  let start, stop;
+  const started = new Promise(resolve => { start = resolve; });
+  const stopped = new Promise(resolve => { stop = resolve; });
+  let calls = 0;
+  const response = await handleCompanionMcp(call('tools/call', 42, {
+    name: 'mel_observe', _meta: { progressToken: 'cancel-1' },
+    arguments: { computer_id: 'pc-1', observation_surface: 'express', include_screenshot: false, event_stream_batches: 2 }
+  }, { headers: { accept: 'text/event-stream' } }), { ...args, observe: ({ signal }) => new Promise((resolve, reject) => {
+    calls++;
+    signal.addEventListener('abort', () => { stop(); reject(signal.reason); }, { once: true });
+    start();
+  }) });
+  const reader = response.body.getReader();
+  const read = reader.read();
+  await started;
+  await reader.cancel();
+  await stopped;
+  assert.equal((await read).done, true);
+  assert.equal(calls, 1);
+});

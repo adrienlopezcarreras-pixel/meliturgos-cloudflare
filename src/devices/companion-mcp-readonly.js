@@ -236,12 +236,13 @@ function streamExpressEvents(id, args, observe, progressToken, signal) {
   const encoder = new TextEncoder();
   const batches = [];
   let cursor = initialCursor;
-  let cancelled = false;
+  const cancellation = new AbortController();
+  const observationSignal = AbortSignal.any([signal, cancellation.signal]);
 
   const send = (controller, message) => controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(message)}\n\n`));
   const stream = new ReadableStream({
     async pull(controller) {
-      if (cancelled) return;
+      if (cancellation.signal.aborted) return;
       if (signal.aborted) { controller.close(); return; }
       if (batches.length === limit || batches.at(-1)?.status === "unavailable") {
         send(controller, result(id, { content: [{ type: "text", text: JSON.stringify({ batches, cursor }) }] }));
@@ -250,10 +251,10 @@ function streamExpressEvents(id, args, observe, progressToken, signal) {
       }
       try {
         const observation = await observe({
-          ...target, timeoutMs: 7000,
+          ...target, timeoutMs: 7000, signal: observationSignal,
           ...(cursor ? { event_cursor: cursor, wait_for_ui_change_ms: maxWait } : {})
         });
-        if (cancelled) return;
+        if (cancellation.signal.aborted) return;
         if (signal.aborted) { controller.close(); return; }
         const batch = observation?.event_history;
         if (!batch || observation.computer_id !== target.computer_id) throw new Error("INVALID_EVENT_BATCH");
@@ -262,14 +263,14 @@ function streamExpressEvents(id, args, observe, progressToken, signal) {
         send(controller, { jsonrpc: "2.0", method: "notifications/progress",
           params: { progressToken, progress: batches.length, total: limit, message: JSON.stringify(batch) } });
       } catch {
-        if (cancelled) return;
+        if (cancellation.signal.aborted) return;
         if (!signal.aborted) send(controller, result(id, {
           isError: true, content: [{ type: "text", text: JSON.stringify({ code: "COMPANION_EVENT_STREAM_INTERRUPTED", batches, cursor }) }]
         }));
         controller.close();
       }
     },
-    cancel() { cancelled = true; }
+    cancel() { cancellation.abort(); }
   });
   return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
 }
