@@ -238,3 +238,15 @@ test('the shared consent dialog distinguishes presentation from request and expi
   assert.match(prompt, /ShowDialog\(\)[\s\S]*SIGNED_PROPOSAL_EXPIRED[\s\S]*DialogResult\]::Yes/);
   assert.match(asset, /signed-control-consent-display\.json/);
 });
+
+test('a signed drag checks the foreground throughout and always releases the button', () => {
+  const execute = asset.indexOf('$stage="execute"');
+  const start = asset.indexOf('$action -eq "windows.input.drag"', execute);
+  const end = asset.indexOf('}elseif', start);
+  assert.ok(execute >= 0 && start > execute && end > start);
+  const drag = asset.slice(start, end);
+  assert.match(drag, /Assert-SignedDragPoint \$foreground \$dragEnd/);
+  assert.match(drag, /for \([\s\S]*Assert-SignedDragPoint \$foreground \$dragPoint/);
+  assert.match(drag, /finally \{\s+\[MelNative\]::mouse_event\(\$MOUSE_LEFTUP/);
+  assert.match(asset, /if \(\$action -eq "windows.input.drag" -or -not \$session/);
+});

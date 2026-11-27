@@ -53,15 +53,17 @@ const ACT_TOOL = {
       expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Optional foreground process name to verify on Windows after execution." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
-      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.key", "windows.input.type"] },
+      action: { type: "string", enum: ["windows.app.open", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
-        description: "Provide app for app launch, x and y for a click or scroll, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
+        description: "Provide app for app launch, x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
         additionalProperties: false,
         properties: {
           app: { type: "string", minLength: 1, maxLength: 200, description: "Exact Windows Start display name or Companion app alias." },
           x: { type: "integer", minimum: 0, maximum: 16384 },
           y: { type: "integer", minimum: 0, maximum: 16384 },
+          to_x: { type: "integer", minimum: 0, maximum: 16384 },
+          to_y: { type: "integer", minimum: 0, maximum: 16384 },
           notches: { type: "integer", minimum: -12, maximum: 12, description: "Wheel notches, positive up and negative down. Zero is invalid." },
           key: { type: "string", enum: [...KEYS] },
           text: { type: "string", minLength: 1, maxLength: 4000 }
@@ -159,6 +161,11 @@ function validAct(args) {
     return exactKeys(args.payload, isScroll ? ["x", "y", "notches"] : ["x", "y"]) &&
       (!isScroll || (Number.isInteger(args.payload.notches) && args.payload.notches !== 0 && Math.abs(args.payload.notches) <= 12)) &&
       ["x", "y"].every(k => Number.isInteger(args.payload[k]) && args.payload[k] >= 0 && args.payload[k] <= 16384);
+  }
+  if (args.action === "windows.input.drag") {
+    return exactKeys(args.payload, ["x", "y", "to_x", "to_y"]) &&
+      Object.values(args.payload).every(value => Number.isInteger(value) && value >= 0 && value <= 16384) &&
+      (args.payload.x !== args.payload.to_x || args.payload.y !== args.payload.to_y);
   }
   if (args.action === "windows.input.key") {
     return exactKeys(args.payload, ["key"]) &&

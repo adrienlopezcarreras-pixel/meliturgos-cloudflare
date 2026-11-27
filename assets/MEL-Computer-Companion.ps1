@@ -613,7 +613,7 @@ function Save-SignedControlGrant {
 }
 
 function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch) {
-  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
+  if ($action -eq "windows.input.drag" -or -not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     if ($current.remote_access_enabled -ne $true) { return $false }
@@ -649,6 +649,16 @@ function Write-SignedProposalDiagnostic([string]$RequestId,[string]$Status,[stri
   }
   Write-Warning "SIGNED_PROPOSAL_DIAGNOSTIC_WRITE_FAILED"
 }
+function Assert-SignedDragPoint([IntPtr]$Foreground, $Point) {
+  if ($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $Foreground) {
+    throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
+  }
+  $hit = [MelNative]::WindowFromPoint($Point)
+  if ($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $Foreground) {
+    throw "SIGNED_PROPOSAL_DRAG_OCCLUDED"
+  }
+}
+
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""; $consentPath="not_evaluated"
   try {
@@ -665,6 +675,16 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $app=[string]$payload.app
       $launch=Resolve-SignedApp $app
       $description="Ouvrir l’application $($launch.name)"
+    }elseif($action -eq "windows.input.drag"){
+      $virtual = [System.Windows.Forms.SystemInformation]::VirtualScreen
+      $dragStart = New-Object MelNative+POINT
+      $dragEnd = New-Object MelNative+POINT
+      $dragStart.X = [int]$payload.x; $dragStart.Y = [int]$payload.y
+      $dragEnd.X = [int]$payload.to_x; $dragEnd.Y = [int]$payload.to_y
+      foreach ($point in @($dragStart,$dragEnd)) {
+        if (-not $virtual.Contains($point.X,$point.Y)) { throw "SIGNED_PROPOSAL_DRAG_BOUNDS_INVALID" }
+      }
+      $description = "Glisser dans la même fenêtre de ($($dragStart.X), $($dragStart.Y)) à ($($dragEnd.X), $($dragEnd.Y))"
     }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
@@ -791,6 +811,36 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         $current['item'].InvokeVerb()
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
+      }
+    }elseif($action -eq "windows.input.drag"){
+      Assert-SignedDragPoint $foreground $dragStart
+      Assert-SignedDragPoint $foreground $dragEnd
+      if (-not [MelNative]::SetCursorPos($dragStart.X,$dragStart.Y)) { throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED" }
+      $dragPoint = New-Object MelNative+POINT
+      $dragPoint.X = $dragStart.X; $dragPoint.Y = $dragStart.Y
+      $dragCursor = New-Object MelNative+POINT
+      Assert-SignedDragPoint $foreground $dragPoint
+      if (-not [MelNative]::GetCursorPos([ref]$dragCursor) -or $dragCursor.X -ne $dragPoint.X -or $dragCursor.Y -ne $dragPoint.Y) {
+        throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+      }
+      [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
+      try {
+        for ($step = 1; $step -le 8; $step++) {
+          Start-Sleep -Milliseconds 20
+          if (-not [MelNative]::GetCursorPos([ref]$dragCursor) -or $dragCursor.X -ne $dragPoint.X -or $dragCursor.Y -ne $dragPoint.Y) {
+            throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+          }
+          $dragPoint.X = $dragStart.X + [int](($dragEnd.X - $dragStart.X) * $step / 8)
+          $dragPoint.Y = $dragStart.Y + [int](($dragEnd.Y - $dragStart.Y) * $step / 8)
+          Assert-SignedDragPoint $foreground $dragPoint
+          if (-not [MelNative]::SetCursorPos($dragPoint.X,$dragPoint.Y)) { throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED" }
+        }
+        Assert-SignedDragPoint $foreground $dragEnd
+        if (-not [MelNative]::GetCursorPos([ref]$dragCursor) -or $dragCursor.X -ne $dragEnd.X -or $dragCursor.Y -ne $dragEnd.Y) {
+          throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+        }
+      } finally {
+        [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
       }
     }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
