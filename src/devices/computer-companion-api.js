@@ -1097,7 +1097,7 @@ function proposalWakeStub(env,id){
  return namespace?.get(namespace.idFromName(id));
 }
 
-export async function signalCompanionWorkReady(env,id){
+async function signalCompanionWorkReady(env,id){
  if(!env.COMPANION_PROPOSAL_WAKE)return;
  const timeout=AbortSignal.timeout(200);
  try {
@@ -1313,3 +1313,5 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.screenshot&&request.method==="POST")return uploadShot(request,env,a,url);
  return json({ok:false,code:"COMPUTER_ROUTE_NOT_FOUND"},404);
 }
+
+export { signalCompanionWorkReady };
