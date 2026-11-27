@@ -1105,12 +1105,14 @@ function Flush-SignedProposalReceipt {
         [IO.File]::Move($journal,$quarantine)
       }
       $script:SignedReceiptRetryAt = [DateTime]::MinValue
+      $script:SignedReceiptDeliveryState = "quarantined"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_QUARANTINED"
       return $true
     }
     if ($body.computer_id -cne $ComputerId -or
         [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
       [IO.File]::Delete($journal)
+      $script:SignedReceiptDeliveryState = "expired_or_device_changed"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_EXPIRED_OR_DEVICE_CHANGED"
       return $true
     }
@@ -1121,8 +1123,10 @@ function Flush-SignedProposalReceipt {
     }
     [IO.File]::Delete($journal)
     $script:SignedReceiptRetryAt = [DateTime]::MinValue
+    $script:SignedReceiptDeliveryState = "acknowledged"
     return $true
   } catch {
+    $script:SignedReceiptDeliveryState = "retry_pending"
     Write-Warning "SIGNED_PROPOSAL_RECEIPT_DELIVERY_UNCONFIRMED"
     return $false
   }
@@ -1464,6 +1468,7 @@ function Send-Heartbeat {
   $diag = @{ last_error_code = [string]$script:HeartbeatLastError; http_ms = 0; engine_process_running = $true; consecutive_failures = [int]$script:HeartbeatFailures }
   $diag.wake_state = if ($script:ProposalWakeSocket.State -eq [System.Net.WebSockets.WebSocketState]::Open) { "connected" } else { "http_fallback" }
   $diag.wake_failure = $script:ProposalWakeLastFailure
+  $diag.receipt_delivery = $script:SignedReceiptDeliveryState
   $body.heartbeat_diag = $diag
   $started = Get-Date
   try {

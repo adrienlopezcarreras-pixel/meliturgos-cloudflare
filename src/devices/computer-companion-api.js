@@ -753,6 +753,8 @@ async function heartbeat(request,env,a){
   const failures=Number(diag.consecutive_failures);
   patch.heartbeat_diag={
    source:engineBeat?"powershell":"windows",
+   ...(engineBeat&&["acknowledged","retry_pending","expired_or_device_changed","quarantined"].includes(diag.receipt_delivery)
+    ?{receipt_delivery:diag.receipt_delivery}:{}),
    ...(engineBeat&&["connected","http_fallback"].includes(diag.wake_state)?{wake_state:diag.wake_state}:{}),
    ...(engineBeat&&["socket_closed","connect_timeout","transport_failure"].includes(diag.wake_failure)?{wake_failure:diag.wake_failure}:{}),
    received_at:now,
