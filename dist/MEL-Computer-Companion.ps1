@@ -304,6 +304,8 @@ public static class MelNative {
   }
 
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 
   private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
@@ -752,6 +754,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
     $action=[string]$Proposal.action; $payload=$Proposal.payload
+    $isWindowAction=$action -in @("windows.window.activate","windows.window.close")
     if($action -eq "windows.app.open"){
       $app=[string]$payload.app
       $launch=Resolve-SignedApp $app
@@ -766,7 +769,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         if (-not $virtual.Contains($point.X,$point.Y)) { throw "SIGNED_PROPOSAL_DRAG_BOUNDS_INVALID" }
       }
       $description = "Glisser dans la même fenêtre de ($($dragStart.X), $($dragStart.Y)) à ($($dragEnd.X), $($dragEnd.Y))"
-    }elseif($action -eq "windows.window.activate"){
+    }elseif($isWindowAction){
       [long]$targetHandle=0
       if (-not [long]::TryParse([string]$payload.window_handle,[ref]$targetHandle) -or $targetHandle -le 0) {
         throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"
@@ -774,7 +777,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $activationWindow=[IntPtr]$targetHandle
       $activationProcess=([string]$payload.expected_process -replace '\.exe$','')
       $activationTitle=Get-SignedActivationTitle $activationWindow $activationProcess
-      $description="Activer la fenêtre « $activationTitle » ($activationProcess)"
+      $windowVerb=if($action -eq "windows.window.close"){"Demander la fermeture de"}else{"Activer"}
+      $description="$windowVerb la fenêtre « $activationTitle » ($activationProcess)"
     }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
@@ -858,7 +862,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       throw "SIGNED_PROPOSAL_EXPECTED_WINDOW_MISMATCH"
     }
     $expectedProcess=([string]$payload.expected_process -replace '\.exe$','')
-    if($action -notin @("windows.app.open","windows.window.activate") -and $expectedProcess){
+    if($action -ne "windows.app.open" -and -not $isWindowAction -and $expectedProcess){
       [uint32]$foregroundPid=0
       [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$foregroundPid)
       $foregroundProcess=(Get-Process -Id $foregroundPid -ErrorAction Stop).ProcessName
@@ -867,7 +871,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }
     $session=Get-SignedControlGrant
-    $useSession=$action -ne "windows.window.activate" -and (Test-SignedControlSession $session $foreground $action $launch)
+    $useSession=-not $isWindowAction -and (Test-SignedControlSession $session $foreground $action $launch)
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
@@ -935,15 +939,23 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       } finally {
         [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
       }
-    }elseif($action -eq "windows.window.activate"){
+    }elseif($isWindowAction){
       if ((Get-SignedActivationTitle $activationWindow $activationProcess) -cne $activationTitle) {
         throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_CHANGED"
       }
-      [void][MelNative]::SetForegroundWindow($activationWindow)
-      if ([MelNative]::GetForegroundWindow() -ne $activationWindow) {
-        throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+      if ($action -eq "windows.window.close") {
+        if (-not [MelNative]::PostMessage($activationWindow,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) {
+          throw "SIGNED_PROPOSAL_WINDOW_CLOSE_REQUEST_FAILED"
+        }
+        # The application can display a save dialog or refuse closure.
+        $localVerification="unconfirmed"
+      } else {
+        [void][MelNative]::SetForegroundWindow($activationWindow)
+        if ([MelNative]::GetForegroundWindow() -ne $activationWindow) {
+          throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+        }
+        $localVerification="matched"
       }
-      $localVerification="matched"
     }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}

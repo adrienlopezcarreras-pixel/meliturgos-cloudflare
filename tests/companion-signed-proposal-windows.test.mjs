@@ -253,7 +253,7 @@ test('a signed drag checks the foreground throughout and always releases the but
 
 test('explicit window activation checks the target again after single-use authorization', () => {
   const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'));
-  assert.match(action, /\$useSession=\$action -ne "windows.window.activate"/);
+  assert.match(action, /\$useSession=-not \$isWindowAction/);
   const authorization = action.indexOf('/proposals/control-state?request_id=');
   const setter = action.indexOf('SetForegroundWindow($activationWindow)');
   assert.ok(authorization >= 0 && setter > authorization);
