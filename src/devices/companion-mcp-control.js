@@ -107,6 +107,13 @@ function safeSnapshot(snapshot = {}) {
     };
   });
   const windows = Array.isArray(snapshot.open_windows) ? snapshot.open_windows : [];
+  const eventEpoch = snapshot.ui_event_epoch;
+  const uiEvents = snapshot.observation_surface === "express" &&
+    typeof eventEpoch === "string" && /^[a-f0-9]{32}$/.test(eventEpoch) &&
+    Array.isArray(snapshot.ui_events) ? snapshot.ui_events.slice(-16)
+      .filter(event => Number.isSafeInteger(event?.sequence) && event.sequence > 0 &&
+        ["foreground", "focus"].includes(event.kind))
+      .map(({ sequence, kind }) => ({ sequence, kind })) : undefined;
   return {
     window_title: safeText(snapshot.window_title, 240),
     process: safeText(snapshot.process, 120),
@@ -116,6 +123,7 @@ function safeSnapshot(snapshot = {}) {
       process: safeText(window?.process, 100),
       title: safeText(window?.title, 180)
     })),
+    ...(uiEvents ? { ui_event_epoch: eventEpoch, ui_events: uiEvents } : {}),
     elements: safeElements
   };
 }

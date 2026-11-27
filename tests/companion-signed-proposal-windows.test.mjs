@@ -218,3 +218,11 @@ test('a shared Windows app frame can reuse only the identified Calculator permis
   assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
   assert.match(policy, /allowed_apps -contains \$app/);
 });
+
+test('Express reports a bounded Windows event history with a restart identifier', () => {
+  assert.match(asset, /Epoch = Guid\.NewGuid\(\)\.ToString\("N"\)/);
+  assert.match(asset, /if \(events\.Count == 16\) events\.Dequeue\(\)/);
+  assert.match(asset, /Sequence = \+\+sequence, Kind = kind/);
+  assert.match(asset, /\$snapshot\.ui_event_epoch = \$script:ExpressUiWatch\.Epoch/);
+  assert.match(asset, /finally \{\s*if \(\$script:ExpressUiWatch\) \{ \$script:ExpressUiWatch\.Dispose\(\)/);
+});
