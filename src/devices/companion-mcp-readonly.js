@@ -54,7 +54,7 @@ const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","R
 const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one Windows app launch, click, double-click, scroll, allowlisted keyboard shortcut, or Unicode text entry (up to 4,000 characters) through the existing signed-proposal queue. Text is shown in full in a native Windows confirmation window and is only pasted into a verified editable field after local approval. A queued request is not an executed action. Set wait_ms to return a device receipt in this same call when available. Set observe_after to request a text-only observation after a completed action.",
+  description: "Request one signed Windows action. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. Queue acceptance and a device receipt do not verify a visible result.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -64,13 +64,13 @@ const ACT_TOOL = {
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
       expected_window: { type: "string", pattern: "^[1-9][0-9]{0,18}$", description: "Foreground window handle from the latest observation. Requires expected_process." },
-      expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Optional foreground process name to verify on Windows after execution." },
+      expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Process name from the latest observation. Required for activation or close and identifies the target window process. For input, identifies the expected foreground process." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
       action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.window.close", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
-        description: "Provide app for app launch, window_handle and expected_process for window activation or graceful close, x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
+        description: "Provide app for app launch, window_handle for window activation or graceful close (expected_process belongs at the top level), x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
         additionalProperties: false,
         properties: {
           app: { type: "string", minLength: 1, maxLength: 200, description: "Exact Windows Start display name or Companion app alias." },
