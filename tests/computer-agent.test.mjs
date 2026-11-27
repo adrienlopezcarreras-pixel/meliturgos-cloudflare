@@ -323,3 +323,22 @@ test('command timing separates queue, claimed execution and result detection', a
   assert.equal(result.ok, true);
   assert.deepEqual(result.timing_ms, { queue_ms: 100, claim_to_result_ms: 250, result_detection_ms: 50 });
 });
+
+test('Companion observation can wake Windows after the command is durable', async () => {
+  const db = await setup();
+  const { ok, outputs } = await runCompanionCommand({
+    db,
+    device: { id: 'PC-1', capabilities: ['computer.use'], allowed_apps: [], allowed_paths: [] },
+    steps: [{ action: 'ui.snapshot' }],
+    sessionId: 'wake-test',
+    sleep: async () => {},
+    notifyReady: async () => {
+      const row = await db.prepare("SELECT id FROM computer_commands WHERE status='PENDING'").first();
+      assert.ok(row?.id);
+      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=? WHERE id=?")
+        .bind('{"outputs":[{"action":"ui.snapshot"}]}', row.id).run();
+    }
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(outputs, [{ action: 'ui.snapshot' }]);
+});
