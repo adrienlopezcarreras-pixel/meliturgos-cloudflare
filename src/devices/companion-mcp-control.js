@@ -1,6 +1,6 @@
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { runCompanionCommand } from "./computer-agent.js";
-import { proposeSignedCompanionActionForVerifiedOwner } from "./computer-companion-api.js";
+import { proposeSignedCompanionActionForVerifiedOwner, signalCompanionWorkReady } from "./computer-companion-api.js";
 
 const HEARTBEAT_MAX_AGE_MS = 20_000;
 const DEVICE_ONLINE_MAX_AGE_MS = 35_000;
@@ -178,7 +178,8 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     steps,
     sessionId,
     sleep: milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)),
-    timeoutMs
+    timeoutMs,
+    notifyReady: () => signalCompanionWorkReady(env, device.id)
   });
   if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
   const outputs = Array.isArray(command.outputs) ? command.outputs : [];
