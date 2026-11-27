@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.16"/);
+  assert.match(asset, /\$Version = "1\.5\.19"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -178,4 +178,43 @@ test('UI snapshot rejects stale menu controls and out-of-screen geometry', () =>
   assert.match(body, /UI_SNAPSHOT_FOREGROUND_CHANGED/);
   assert.match(body, /\$value -ceq \[string\]\[char\]0xFFFC/);
   assert.match(body, /\[string\]\$editValue.Current.Value -ceq ''/);
+});
+
+test('localized File Explorer names use the existing local Explorer grant', () => {
+  const resolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
+  const normalizeExplorer = 'if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }';
+  const normalizationIndex = resolver.indexOf(normalizeExplorer);
+  const aliasLookupIndex = resolver.indexOf('id=(Resolve-App $name)');
+  assert.ok(normalizationIndex >= 0 && normalizationIndex < aliasLookupIndex);
+  assert.ok(aliasLookupIndex < resolver.indexOf('Get-StartApps'));
+  assert.match(asset, /return -not \$launch\['item'\] -and \$current\.allowed_apps -contains \$launch\.name/);
+});
+
+test('signed input checks the requested process before consent and rechecks mouse targeting before injection', () => {
+  const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
+  assert.match(action, /\$payload\.expected_process[\s\S]+SIGNED_PROPOSAL_EXPECTED_PROCESS_MISMATCH[\s\S]+Get-SignedControlGrant/);
+  const execution = action.slice(action.indexOf('$stage="execute"'));
+  assert.match(execution, /WindowFromPoint\(\$hitPoint\)[\s\S]+SIGNED_PROPOSAL_CLICK_OCCLUDED[\s\S]+GetCursorPos\(\[ref\]\$cursorPoint\)[\s\S]+SIGNED_PROPOSAL_CURSOR_CHANGED[\s\S]+GetForegroundWindow\(\)[\s\S]+mouse_event\(/);
+});
+
+test('the localized Calculator name resolves through the existing calculator permission', () => {
+  const resolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
+  assert.match(resolver, /if \(\$name -eq "Calculatrice"\) \{ \$name="calculator" \}[\s\S]+id=\(Resolve-App \$name\)[\s\S]+Get-StartApps/);
+});
+
+test('the second click stops when the pointer has moved', () => {
+  const execution = asset.slice(asset.indexOf('$stage="execute"'));
+  const secondClick = execution.slice(execution.indexOf('$secondHit='), execution.indexOf('}elseif($action -eq "windows.input.key")'));
+  assert.match(secondClick, /GetCursorPos\(\[ref\]\$cursorPoint\)[\s\S]+SIGNED_PROPOSAL_CURSOR_CHANGED[\s\S]+mouse_event\(/);
+  assert.doesNotMatch(secondClick, /SetCursorPos/);
+});
+
+test('a shared Windows app frame can reuse only the identified Calculator permission', () => {
+  const native = asset.slice(asset.indexOf('public static bool IsHostedCalculator'), asset.indexOf('public struct POINT'));
+  assert.match(native, /EnumChildWindows\(frame/);
+  assert.match(native, /GetPackageFamilyName\(process[\s\S]+Microsoft\.WindowsCalculator_8wekyb3d8bbwe/);
+  assert.match(native, /return visibleApps == 1 && calculator/);
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
+  assert.match(policy, /allowed_apps -contains \$app/);
 });
