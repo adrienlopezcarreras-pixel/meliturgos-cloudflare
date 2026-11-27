@@ -1120,7 +1120,7 @@ async function submitSignedProposalBody(env,b){
  if(["windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll"].includes(action)){
   const isScroll=["windows.input.scroll","windows.input.horizontal_scroll"].includes(action);
   const fields=isScroll?["x","y","notches"]:["x","y"];
-  if(Object.keys(payload).some(k=>!fields.includes(k))||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||payload.x<0||payload.y<0||payload.x>16384||payload.y>16384)
+  if(Object.keys(payload).some(k=>!fields.includes(k))||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||Math.abs(payload.x)>16384||Math.abs(payload.y)>16384)
    return json({ok:false,code:"INVALID_CLICK_COORDINATES"},400);
   if(isScroll&&(!Number.isInteger(payload.notches)||payload.notches===0||Math.abs(payload.notches)>12))
    return json({ok:false,code:"INVALID_SCROLL_NOTCHES"},400);
@@ -1128,7 +1128,7 @@ async function submitSignedProposalBody(env,b){
  if(action==="windows.input.drag"){
   const fields=["x","y","to_x","to_y"];
   if(Object.keys(payload).length!==fields.length ||
-     !fields.every(key=>Number.isInteger(payload[key])&&payload[key]>=0&&payload[key]<=16384) ||
+     !fields.every(key=>Number.isInteger(payload[key])&&Math.abs(payload[key])<=16384) ||
      (payload.x===payload.to_x&&payload.y===payload.to_y))
    return json({ok:false,code:"INVALID_DRAG_COORDINATES"},400);
  }

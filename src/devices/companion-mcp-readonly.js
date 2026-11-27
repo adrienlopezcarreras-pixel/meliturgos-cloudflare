@@ -66,10 +66,10 @@ const ACT_TOOL = {
         additionalProperties: false,
         properties: {
           app: { type: "string", minLength: 1, maxLength: 200, description: "Exact Windows Start display name or Companion app alias." },
-          x: { type: "integer", minimum: 0, maximum: 16384 },
-          y: { type: "integer", minimum: 0, maximum: 16384 },
-          to_x: { type: "integer", minimum: 0, maximum: 16384 },
-          to_y: { type: "integer", minimum: 0, maximum: 16384 },
+          x: { type: "integer", minimum: -16384, maximum: 16384 },
+          y: { type: "integer", minimum: -16384, maximum: 16384 },
+          to_x: { type: "integer", minimum: -16384, maximum: 16384 },
+          to_y: { type: "integer", minimum: -16384, maximum: 16384 },
           window_handle: { type: "string", pattern: "^[1-9][0-9]{0,18}$" },
           notches: { type: "integer", minimum: -12, maximum: 12, description: "Wheel notches, positive up and negative down. Zero is invalid." },
           key: { type: "string", enum: [...KEYS] },
@@ -179,11 +179,11 @@ function validAct(args) {
     const isScroll = ["windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action);
     return exactKeys(args.payload, isScroll ? ["x", "y", "notches"] : ["x", "y"]) &&
       (!isScroll || (Number.isInteger(args.payload.notches) && args.payload.notches !== 0 && Math.abs(args.payload.notches) <= 12)) &&
-      ["x", "y"].every(k => Number.isInteger(args.payload[k]) && args.payload[k] >= 0 && args.payload[k] <= 16384);
+      ["x", "y"].every(k => Number.isInteger(args.payload[k]) && Math.abs(args.payload[k]) <= 16384);
   }
   if (args.action === "windows.input.drag") {
     return exactKeys(args.payload, ["x", "y", "to_x", "to_y"]) &&
-      Object.values(args.payload).every(value => Number.isInteger(value) && value >= 0 && value <= 16384) &&
+      Object.values(args.payload).every(value => Number.isInteger(value) && Math.abs(value) <= 16384) &&
       (args.payload.x !== args.payload.to_x || args.payload.y !== args.payload.to_y);
   }
   if (args.action === "windows.input.key") {

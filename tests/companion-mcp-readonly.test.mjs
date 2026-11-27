@@ -88,7 +88,7 @@ test('mel_act rejects unexpected actions and unsafe arguments before calling Com
   const controlled = { ...args, act: async value => { count++; return args.act(value); } };
   const invalid = [
     { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'system.exec', payload: { command: 'whoami' } },
-    { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'windows.input.click', payload: { x: -1, y: 20 } },
+    { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'windows.input.click', payload: { x: -16385, y: 20 } },
     { computer_id: 'pc-1', idempotency_key: 'request-key-1', action: 'windows.input.key', payload: { key: 'CTRL+ALT+DELETE' } },
     { computer_id: 'pc-1', idempotency_key: 'short', action: 'windows.input.click', payload: { x: 1, y: 2 } }
   ];
@@ -175,7 +175,7 @@ test('mel_act accepts a signed double-click at one bounded screen position', asy
   const result = await handleCompanionMcp(call('tools/call', 4, { name: 'mel_act', arguments: input }), args);
   assert.equal(result.status, 200);
   assert.equal(JSON.parse((await result.json()).result.content[0].text).executed, false);
-  const invalid = { ...input, payload: { x: -1, y: 240 } };
+  const invalid = { ...input, payload: { x: -16385, y: 240 } };
   assert.equal((await handleCompanionMcp(call('tools/call', 4, {
     name: 'mel_act', arguments: invalid
   }), args)).status, 400);
@@ -387,4 +387,18 @@ test('Express may wait for the next event only with a valid resume cursor', asyn
   assert.equal((await observe(options)).status, 400);
   assert.equal((await observe({ ...options, event_cursor: cursor })).status, 200);
   assert.equal((await observe({ ...options, event_cursor: cursor, wait_for_ui_change_ms: 1501 })).status, 400);
+});
+
+test('a signed pointer action can target a monitor left of the primary display', async () => {
+  const input = {
+    computer_id: 'pc-1', idempotency_key: 'multi-screen-1',
+    action: 'windows.input.click', payload: { x: -1024, y: 200 }
+  };
+  const response = await handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_act', arguments: input
+  }), { ...args, propose: async options => {
+    assert.deepEqual(options.payload, input.payload);
+    return { status: 'pending_native_confirmation', request_id: 'a'.repeat(32) };
+  } });
+  assert.equal(response.status, 200);
 });
