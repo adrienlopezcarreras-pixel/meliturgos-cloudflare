@@ -218,3 +218,15 @@ test('a shared Windows app frame can reuse only the identified Calculator permis
   assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
   assert.match(policy, /allowed_apps -contains \$app/);
 });
+
+test('a signed drag checks the foreground throughout and always releases the button', () => {
+  const execute = asset.indexOf('$stage="execute"');
+  const start = asset.indexOf('$action -eq "windows.input.drag"', execute);
+  const end = asset.indexOf('}elseif', start);
+  assert.ok(execute >= 0 && start > execute && end > start);
+  const drag = asset.slice(start, end);
+  assert.match(drag, /Assert-SignedDragPoint \$foreground \$dragEnd/);
+  assert.match(drag, /for \([\s\S]*Assert-SignedDragPoint \$foreground \$dragPoint/);
+  assert.match(drag, /finally \{\s+\[MelNative\]::mouse_event\(\$MOUSE_LEFTUP/);
+  assert.match(asset, /if \(\$action -eq "windows.input.drag" -or -not \$session/);
+});
