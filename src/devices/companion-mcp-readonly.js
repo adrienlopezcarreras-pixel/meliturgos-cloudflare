@@ -50,7 +50,7 @@ const OBSERVE_TOOL = {
   }
 };
 
-const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S","CTRL+E","CTRL+L","CTRL+T","CTRL+W","CTRL+TAB","CTRL+SHIFT+TAB","ALT+LEFT","ALT+RIGHT","ALT+UP","F5","SHIFT+F10","F2","F3","SHIFT+F3","CTRL+G","CTRL+SHIFT+G","CTRL+J","CTRL+H","CTRL+SHIFT+T","CTRL+X","CTRL+Z","CTRL+Y","SHIFT+LEFT","SHIFT+RIGHT","SHIFT+HOME","SHIFT+END","CTRL+HOME","CTRL+END"]);
+const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","RIGHT","UP","DOWN","HOME","END","PAGEUP","PAGEDOWN","SHIFT+TAB","F10","CTRL+A","CTRL+C","CTRL+V","CTRL+F","CTRL+S","CTRL+E","CTRL+L","CTRL+T","CTRL+W","CTRL+TAB","CTRL+SHIFT+TAB","ALT+TAB","ALT+LEFT","ALT+RIGHT","ALT+UP","F5","SHIFT+F10","F2","F3","SHIFT+F3","CTRL+G","CTRL+SHIFT+G","CTRL+J","CTRL+H","CTRL+SHIFT+T","CTRL+X","CTRL+Z","CTRL+Y","SHIFT+LEFT","SHIFT+RIGHT","SHIFT+HOME","SHIFT+END","CTRL+HOME","CTRL+END"]);
 const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
@@ -194,7 +194,7 @@ function validAct(args) {
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }
-  if (args.action === "windows.taskbar.click" && args.expected_window === undefined) return false;
+  if ((args.action === "windows.taskbar.click" || (args.action === "windows.input.key" && args.payload.key === "ALT+TAB")) && args.expected_window === undefined) return false;
   if (["windows.input.click", "windows.taskbar.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action)) {
     const isScroll = ["windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action);
     return exactKeys(args.payload, isScroll ? ["x", "y", "notches"] : ["x", "y"]) &&
