@@ -29,6 +29,11 @@ const OBSERVE_TOOL = {
       computer_id: ID,
       include_screenshot: { type: "boolean" },
       observation_surface: { type: "string", enum: ["taskbar", "express", "monitors"], description: "Inspect the Windows taskbar get foreground title and process (express), or list monitor geometry (monitors). Requires include_screenshot=false." },
+      event_cursor: {
+        type: "object", additionalProperties: false, required: ["epoch", "sequence"],
+        description: "Resume Express events using the cursor returned by an earlier observation of the same PC.",
+        properties: { epoch: { type: "string", pattern: "^[a-f0-9]{32}$" }, sequence: { type: "integer", minimum: 0 } }
+      },
       screenshot_scope: { type: "string", enum: ["foreground"], description: "Capture only the visible foreground window bounds." },
       element_name: { type: "string", minLength: 1, maxLength: 120, description: "Find visible UI Automation elements by their exact accessible name. Requires include_screenshot=false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT
@@ -131,7 +136,11 @@ function validUiChangeWait(args, canObserve) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor"].includes(k)) &&
+    (args.event_cursor === undefined || (args.observation_surface === "express" &&
+      exactKeys(args.event_cursor, ["epoch", "sequence"]) &&
+      typeof args.event_cursor.epoch === "string" && /^[a-f0-9]{32}$/.test(args.event_cursor.epoch) &&
+      Number.isSafeInteger(args.event_cursor.sequence) && args.event_cursor.sequence >= 0)) &&
     (args.computer_id === undefined || validId(args.computer_id)) &&
     (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean") &&
     (args.element_name === undefined || (args.include_screenshot === false &&

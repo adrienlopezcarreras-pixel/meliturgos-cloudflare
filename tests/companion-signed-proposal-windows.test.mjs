@@ -260,3 +260,11 @@ test('explicit window activation checks the target again after single-use author
   assert.match(action.slice(authorization, setter), /Get-SignedActivationTitle \$activationWindow \$activationProcess/);
   assert.match(action.slice(setter), /GetForegroundWindow\(\) -ne \$activationWindow/);
 });
+
+test('Express reports a bounded Windows event history with a restart identifier', () => {
+  assert.match(asset, /Epoch = Guid\.NewGuid\(\)\.ToString\("N"\)/);
+  assert.match(asset, /if \(events\.Count == 16\) events\.Dequeue\(\)/);
+  assert.match(asset, /Sequence = \+\+sequence, Kind = kind/);
+  assert.match(asset, /\$snapshot\.ui_event_epoch = \$script:ExpressUiWatch\.Epoch/);
+  assert.match(asset, /finally \{\s*if \(\$script:ExpressUiWatch\) \{ \$script:ExpressUiWatch\.Dispose\(\)/);
+});

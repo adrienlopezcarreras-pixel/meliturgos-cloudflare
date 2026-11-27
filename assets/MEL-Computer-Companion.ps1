@@ -240,18 +240,33 @@ public static class MelNative {
     private readonly IntPtr foregroundHook;
     private readonly IntPtr focusHook;
     public string Change { get; private set; }
+    public sealed class UiEvent {
+      public long Sequence { get; set; }
+      public string Kind { get; set; }
+    }
+    private readonly System.Collections.Generic.Queue<UiEvent> events =
+      new System.Collections.Generic.Queue<UiEvent>(16);
+    private long sequence;
+    public string Epoch { get; private set; }
+    public UiEvent[] ReadRecent() { return events.ToArray(); }
     public bool Available { get { return foregroundHook != IntPtr.Zero && focusHook != IntPtr.Zero; } }
 
     public UiChangeWatch() {
+      Epoch = Guid.NewGuid().ToString("N");
       callback = OnEvent;
       foregroundHook = SetWinEventHook(0x0003, 0x0003, IntPtr.Zero, callback, 0, 0, 0);
       focusHook = SetWinEventHook(0x8005, 0x8005, IntPtr.Zero, callback, 0, 0, 0);
     }
 
     private void OnEvent(IntPtr hook, uint eventId, IntPtr window, int objectId, int childId, uint threadId, uint timestamp) {
-      if (window == IntPtr.Zero || Change != null) return;
-      if (eventId == 0x0003) Change = "foreground";
-      else if (GetAncestor(window, 2) == GetForegroundWindow()) Change = "focus";
+      if (window == IntPtr.Zero) return;
+      string kind = null;
+      if (eventId == 0x0003) kind = "foreground";
+      else if (GetAncestor(window, 2) == GetForegroundWindow()) kind = "focus";
+      if (kind == null) return;
+      if (Change == null) Change = kind;
+      if (events.Count == 16) events.Dequeue();
+      events.Enqueue(new UiEvent { Sequence = ++sequence, Kind = kind });
     }
 
     public void Dispose() {
@@ -1007,7 +1022,7 @@ function Get-ExpressUiSnapshot {
   [void][MelNative]::GetWindowText($window, $title, $title.Capacity)
   $process = (Get-Process -Id $processId -ErrorAction Stop).ProcessName
   if ([MelNative]::GetForegroundWindow() -ne $window) { throw "UI_SNAPSHOT_FOREGROUND_CHANGED" }
-  return @{
+  $snapshot = @{
     action = "ui.snapshot"
     observation_surface = "express"
     window_title = $title.ToString()
@@ -1017,6 +1032,13 @@ function Get-ExpressUiSnapshot {
     elements = @()
     open_windows = @()
   }
+  if ($script:ExpressUiWatch -and $script:ExpressUiWatch.Available) {
+    $snapshot.ui_event_epoch = $script:ExpressUiWatch.Epoch
+    $snapshot.ui_events = @($script:ExpressUiWatch.ReadRecent() | ForEach-Object {
+      @{ sequence=$_.Sequence; kind=$_.Kind }
+    })
+  }
+  return $snapshot
 }
 
 function Active-Window {
@@ -4469,7 +4491,12 @@ function Start-HiddenImageEngine {
 try { Start-HiddenImageEngine } catch {}
 if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
 $script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
+$script:ExpressUiWatch = $null
 try {
+  if (-not $Headless -and [Environment]::UserInteractive) {
+    try { $script:ExpressUiWatch = [MelNative+UiChangeWatch]::new() }
+    catch { Write-Warning "COMPANION_UI_EVENT_WATCH_UNAVAILABLE" }
+  }
 while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   try {
@@ -4495,6 +4522,7 @@ while (-not $script:MelExitRequested) {
   Wait-ProposalWake $idleDelay
 }
 } finally {
+if ($script:ExpressUiWatch) { $script:ExpressUiWatch.Dispose() }
 Close-ProposalWake
 Stop-DevExecutor
 Publish-DevExecutorView
