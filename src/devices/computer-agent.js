@@ -65,8 +65,12 @@ export async function runCompanionCommand({ db, device, steps, sessionId, sleep,
     .bind(id, device.id, sessionId, JSON.stringify(plan.request), 'PENDING', now()).run();
   const deadline = now() + timeoutMs;
   await notifyReady?.();
+  // Wake-assisted requests can complete before the ordinary polling interval.
+  // Probe early once, then keep the normal cadence for slow or offline PCs.
+  let pollDelay = notifyReady ? POLL_MS / 2 : POLL_MS;
   while (now() < deadline) {
-    await sleep(POLL_MS);
+    await sleep(Math.min(pollDelay, deadline - now()));
+    pollDelay = POLL_MS;
     const row = await db.prepare('SELECT status,result_json,error_code,created_at,claimed_at,finished_at FROM computer_commands WHERE id=?').bind(id).first();
     if (row?.status === 'SUCCEEDED') {
       const observedAt = now();
