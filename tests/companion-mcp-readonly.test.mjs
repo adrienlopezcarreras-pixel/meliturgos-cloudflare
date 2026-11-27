@@ -18,11 +18,11 @@ const args = {
     image_base64: 'aGVsbG8=', image_mime_type: 'image/png'
   }),
   act: async input => ({
-    request_id: 'a'.repeat(32), status: 'pending_native_confirmation',
+    request_id: 'a'.repeat(32), status: 'QUEUED',
     idempotent_replay: false, received: input
   }),
   awaitProposal: async () => ({
-    request_id: 'a'.repeat(32), status: 'REPORTED_COMPLETED',
+    computer_id: 'pc-1', request_id: 'a'.repeat(32), status: 'REPORTED_COMPLETED',
     device_reported: 'completed', visually_verified: false,
     next_step: 'Call mel_observe to verify the visible result.'
   }),
@@ -111,7 +111,7 @@ test('mel_act accepts bounded Unicode text entry and rejects oversized or contro
   }), args);
   assert.equal(valid.status, 200);
   const value = JSON.parse((await valid.json()).result.content[0].text);
-  assert.equal(value.executed, false);
+  assert.equal(value.executed, null);
   const invalidTexts = ['x'.repeat(4001), 'bad' + String.fromCharCode(0) + 'text', 'bad' + String.fromCharCode(7) + 'text'];
   for (const text of invalidTexts) {
     const response = await handleCompanionMcp(call('tools/call', 32, {
@@ -139,7 +139,7 @@ test('mel_act queues approved app identifiers for native confirmation', async ()
     assert.equal(response.status, 200);
     const value = JSON.parse((await response.json()).result.content[0].text);
     assert.equal(value.status, 'QUEUED');
-    assert.equal(value.executed, false);
+    assert.equal(value.executed, null);
   }
   assert.equal((await request({ app: ' ' })).status, 400);
   assert.equal((await request({ app: 'notepad', arguments: ['file.txt'] })).status, 400);
@@ -158,13 +158,13 @@ test('mel_act queues explicit editing shortcuts for native confirmation', async 
   }
 });
 
-test('mel_act reports a pending native confirmation, never execution', async () => {
+test('mel_act reports queueing with confirmation and execution still unknown', async () => {
   const input = { computer_id: 'pc-1', idempotency_key: 'task-20261123-001',
     action: 'windows.input.click', payload: { x: 320, y: 240 } };
   const res = await handleCompanionMcp(call('tools/call', 4, { name: 'mel_act', arguments: input }), args);
   const value = JSON.parse((await res.json()).result.content[0].text);
   assert.equal(value.status, 'QUEUED');
-  assert.equal(value.executed, false);
+  assert.equal(value.executed, null);
   assert.equal(value.visually_verified, false);
   assert.equal(value.idempotent_replay, false);
 });
@@ -174,7 +174,7 @@ test('mel_act accepts a signed double-click at one bounded screen position', asy
     action: 'windows.input.double_click', payload: { x: 320, y: 240 } };
   const result = await handleCompanionMcp(call('tools/call', 4, { name: 'mel_act', arguments: input }), args);
   assert.equal(result.status, 200);
-  assert.equal(JSON.parse((await result.json()).result.content[0].text).executed, false);
+  assert.equal(JSON.parse((await result.json()).result.content[0].text).executed, null);
   const invalid = { ...input, payload: { x: -16385, y: 240 } };
   assert.equal((await handleCompanionMcp(call('tools/call', 4, {
     name: 'mel_act', arguments: invalid
@@ -202,7 +202,7 @@ test('mel_act can return a receipt in one call and preserves the queued ID on lo
   const response = await invoke({ ...args, awaitProposal: async ({ computer_id, request_id, wait_ms }) => {
     assert.equal(computer_id, input.computer_id);
     assert.equal(wait_ms, input.wait_ms);
-    return { request_id, pending: false, status: 'REPORTED_COMPLETED',
+    return { computer_id, request_id, pending: false, status: 'REPORTED_COMPLETED',
       device_reported: 'completed', visually_verified: false };
   } });
   const completed = JSON.parse((await response.json()).result.content[0].text);
@@ -212,7 +212,7 @@ test('mel_act can return a receipt in one call and preserves the queued ID on lo
   const queued = JSON.parse((await fallback.json()).result.content[0].text);
   assert.equal(queued.request_id, completed.request_id);
   assert.equal(queued.status, 'QUEUED');
-  assert.equal(queued.executed, false);
+  assert.equal(queued.executed, null);
 });
 
 test('mel_act observes the same device only after a completed action', async () => {
@@ -223,7 +223,7 @@ test('mel_act observes the same device only after a completed action', async () 
     const response = await handleCompanionMcp(call('tools/call', 4, {
       name: 'mel_act', arguments: input
     }), { ...args,
-      awaitProposal: async ({ request_id }) => ({ request_id, pending: false,
+      awaitProposal: async ({ computer_id, request_id }) => ({ computer_id, request_id, pending: false,
         status: 'REPORTED_' + status.toUpperCase(), device_reported: status, visually_verified: false }),
       observe: async options => {
         observed++;
@@ -399,7 +399,7 @@ test('a signed pointer action can target a monitor left of the primary display',
     name: 'mel_act', arguments: input
   }), { ...args, propose: async options => {
     assert.deepEqual(options.payload, input.payload);
-    return { status: 'pending_native_confirmation', request_id: 'a'.repeat(32) };
+    return { status: 'QUEUED', request_id: 'a'.repeat(32) };
   } });
   assert.equal(response.status, 200);
 });
@@ -476,7 +476,7 @@ test('an authorized action without a receipt remains uncertain and should be ins
     name: 'mel_act', arguments: { computer_id: 'pc-1', idempotency_key: 'missing-receipt-1',
       action: 'windows.input.click', payload: { x: 10, y: 20 }, wait_ms: 500 }
   }), { ...args, awaitProposal: async () => ({
-    request_id: 'a'.repeat(32), status: 'RECEIPT_MISSING', pending: false, device_reported: null,
+    computer_id: 'pc-1', request_id: 'a'.repeat(32), status: 'RECEIPT_MISSING', pending: false, device_reported: null,
     visually_verified: false, next_step: 'Vérifier le résultat visible avant toute relance.'
   }) });
   const outcome = JSON.parse((await result.json()).result.content[0].text);

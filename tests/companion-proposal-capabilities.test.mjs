@@ -140,8 +140,8 @@ test('proposal signing and provisioning derive the same key', async () => {
 
 test('owner STOP and revoke invalidate pending and already claimed signed proposals', () => {
  const stop=source.slice(source.indexOf('async function ownerHalt('),source.indexOf('const PC_CONTROL_ACTIONS='));
- assert.match(stop,/UPDATE computer_signed_proposals SET status='REVOKED'/);
- assert.match(stop,/status IN \('PENDING','CLAIMED','AUTHORIZED_ONCE'\)/);
+ assert.match(stop,/revokeOpenCompanionProposals\(env,id\)/);
+ assert.match(source,/status IN \('PENDING','CLAIMED','AUTHORIZED_ONCE'\)/);
  const revoke=source.slice(source.indexOf('async function ownerRevoke('),source.indexOf('async function asset('));
  assert.match(revoke,/DELETE FROM computer_signed_proposals WHERE device_id=\?/);
 });
@@ -368,7 +368,7 @@ test('revoking local remote consent retires all in-flight signed proposals befor
   assert.equal(await helper(env,'pc-consent-1'),true);
   assert.equal(calls.length,2);
   assert.match(calls[0].sql,/CREATE TABLE IF NOT EXISTS computer_signed_proposals/);
-  assert.ok(calls[1].sql.includes("status='REVOKED'"));
+  assert.ok(calls[1].sql.includes("WHEN status='AUTHORIZED_ONCE' THEN 'REVOKED_AFTER_AUTHORIZATION' ELSE 'REVOKED' END"));
   assert.ok(calls[1].sql.includes("status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"));
   assert.deepEqual(calls[1].args,['pc-consent-1']);
 
@@ -390,13 +390,13 @@ test('proposal claim, authorization and receipt atomically require current remot
 
 
 test('OAuth-authorized proposal adapter reuses the native proposal validation path', () => {
-  assert.match(source, /async function submitSignedProposalBody\(env,b\)/);
-  assert.match(source, /export async function proposeSignedCompanionActionForVerifiedOwner\(env,proposal\)/);
+  assert.match(source, /async function submitSignedProposalBody\(env,b,acceptedStatus="QUEUED",persistProposal\)/);
+  assert.match(source, /export async function proposeSignedCompanionActionForVerifiedOwner\(env,proposal,persistProposal\)/);
   const adapter = source.slice(source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner('),
     source.indexOf('async function deviceNextProposal(', source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner(')));
-  assert.match(adapter, /submitSignedProposalBody\(env,proposal\)/);
+  assert.match(adapter, /submitSignedProposalBody\(env,proposal,"QUEUED",persistProposal\)/);
   assert.match(adapter, /SIGNED_PROPOSAL_REJECTED/);
-  assert.match(adapter, /pending_native_confirmation/);
+  assert.match(adapter, /QUEUED/);
 });
 
 test('OAuth proposal adapter reuses the same gated native validation path', () => {
@@ -407,8 +407,8 @@ test('OAuth proposal adapter reuses the same gated native validation path', () =
  assert.match(submit,/hasFreshComputerDeviceHeartbeat\(device\)/);
  assert.match(submit,/device\.metadata\?\.remote_access_enabled!==true/);
  assert.match(submit,/proposalDeviceKey\(env,id\)/);
- assert.match(adapter,/submitSignedProposalBody\(env,proposal\)/);
- assert.match(adapter,/pending_native_confirmation/);
+ assert.match(adapter,/submitSignedProposalBody\(env,proposal,"QUEUED",persistProposal\)/);
+ assert.match(adapter,/QUEUED/);
  assert.match(adapter,/SIGNED_PROPOSAL_REJECTED/);
  const ownerRoute=source.slice(source.indexOf('async function ownerSubmitProposal('),source.indexOf('async function submitSignedProposalBody('));
  assert.match(ownerRoute,/requireAuth\(request,env\)/);
@@ -421,5 +421,5 @@ test('shared proposal adapter independently enforces feature gate and initialize
  const owner=source.slice(source.indexOf('async function ownerSubmitProposal('),source.indexOf('async function submitSignedProposalBody('));
  assert.match(owner,/requireAuth\(request,env\)/);
  const adapter=source.slice(source.indexOf('export async function proposeSignedCompanionActionForVerifiedOwner('),source.indexOf('async function deviceNextProposal('));
- assert.match(adapter,/submitSignedProposalBody\(env,proposal\)/);
+ assert.match(adapter,/submitSignedProposalBody\(env,proposal,"QUEUED",persistProposal\)/);
 });

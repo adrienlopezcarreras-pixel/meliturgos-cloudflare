@@ -11,7 +11,7 @@ const request = (method = 'tools/list', params = undefined) => new Request('http
 const env = { MCP_RESOURCE_URL: 'https://mel.test/mcp', MCP_OAUTH_OWNER_SUB: 'github%3A325292704' };
 const callbacks = {
   observe: async () => ({ computer_id: 'pc-1', snapshot: {}, image_base64: 'aGVsbG8=', image_mime_type: 'image/png' }),
-  act: async () => ({ request_id: 'b'.repeat(32), status: 'pending_native_confirmation', idempotent_replay: false }),
+  act: async () => ({ request_id: 'b'.repeat(32), status: 'QUEUED', idempotent_replay: false }),
   awaitProposal: async () => ({ status: 'REPORTED_COMPLETED', visually_verified: false }),
   halt: async () => ({ halted: true, rearm: 'LOCAL_PC_ONLY' })
 };
@@ -76,7 +76,7 @@ test('authorized MCP dispatches act through the signed-proposal adapter without 
   assert.equal(res.status, 200);
   assert.equal(submitted.idempotency_key, 'mcp-task-2026-001');
   const value = JSON.parse((await res.json()).result.content[0].text);
-  assert.equal(value.executed, false);
+  assert.equal(value.executed, null);
   assert.equal(value.visually_verified, false);
 });
 

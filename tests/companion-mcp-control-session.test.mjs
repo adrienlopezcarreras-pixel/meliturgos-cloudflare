@@ -61,7 +61,7 @@ test('MCP observer refuses Session 0, non-interactive processes and missing scre
 
 test('idempotency table is keyed by owner, device and caller-supplied key', () => {
   assert.match(control, /PRIMARY KEY\(owner_id, computer_id, idempotency_key\)/);
-  assert.match(control, /INSERT OR IGNORE INTO companion_mcp_idempotency/);
+  assert.match(control, /ON CONFLICT\(owner_id,computer_id,idempotency_key\) DO NOTHING/);
   assert.match(control, /idempotent_replay: true/);
   assert.match(control, /IDEMPOTENCY_RETENTION_MS/);
 });
@@ -197,8 +197,8 @@ test('receipt lookup only reports a fresh confirmation for the matching claimed 
   const progress = { request_id: requestId, display: 'window_foreground',
     consent_path: 'prompt_grant_not_applicable', reported_at: Date.now() };
   const DB = { prepare: sql => ({ bind: () => ({ first: async () =>
-    sql.includes('computer_signed_proposals') ? { status: 'CLAIMED', expires_at: Date.now() / 1000 + 30 } :
-      { halted: 0, metadata: JSON.stringify({ remote_access_enabled: true, signed_consent_progress: progress }) }
+    ({ status: 'CLAIMED', expires_at: Math.floor(Date.now() / 1000) + 30, halted: 0,
+      consent_metadata: JSON.stringify({ remote_access_enabled: true, signed_consent_progress: progress }) })
   }) }) };
   const read = () => awaitCompanionProposalForMcp({ DB }, { computer_id: 'pc-1', request_id: requestId });
   assert.equal((await read()).confirmation.display, 'window_foreground');

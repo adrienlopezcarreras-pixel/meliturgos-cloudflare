@@ -306,9 +306,7 @@ async function ownerHalt(request,env,halted){
   return json({ok:false,code:"COMPUTER_ASSOCIATION_ARCHIVED"},409);
  if(halted){
   // A later RESUME must never revive an earlier signed proposal.
-  await proposalTables(env);
-  const cancelled=await env.DB.prepare("UPDATE computer_signed_proposals SET status=CASE WHEN status='AUTHORIZED_ONCE' THEN 'REVOKED_AFTER_AUTHORIZATION' ELSE 'REVOKED' END WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')").bind(id).run();
-  if(!cancelled||cancelled.success===false)
+  if(!await revokeOpenCompanionProposals(env,id))
    return json({ok:false,code:"COMPANION_PROPOSAL_STOP_REVOCATION_FAILED"},503);
  }
  let cancelledPending=0;
