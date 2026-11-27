@@ -33,6 +33,7 @@ const OBSERVE_TOOL = {
         type: "integer", minimum: 1, maximum: 4,
         description: "Stream up to four Express event batches over SSE. Requires computer_id, a progress token and Accept: text/event-stream."
       },
+      event_source: { type: "string", enum: ["heartbeat"], description: "Read recent Express events already reported by the PC, without queuing an observation." },
       event_cursor: {
         type: "object", additionalProperties: false, required: ["epoch", "sequence"],
         description: "Resume Express events using the cursor returned by an earlier observation of the same PC.",
@@ -140,7 +141,10 @@ function validUiChangeWait(args, canObserve) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor", "event_stream_batches"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope", "observation_surface", "event_cursor", "event_stream_batches", "event_source"].includes(k)) &&
+    (args.event_source === undefined || (args.event_source === "heartbeat" &&
+      args.observation_surface === "express" && validId(args.computer_id) &&
+      args.event_stream_batches === undefined && !args.wait_for_ui_change_ms)) &&
     (args.event_stream_batches === undefined ||
       (args.observation_surface === "express" && validId(args.computer_id) &&
        Number.isInteger(args.event_stream_batches) && args.event_stream_batches >= 1 && args.event_stream_batches <= 4)) &&

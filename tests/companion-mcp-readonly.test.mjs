@@ -455,3 +455,17 @@ test('cancelling the Express response aborts the current observation and prevent
   assert.equal((await read).done, true);
   assert.equal(calls, 1);
 });
+
+test('a heartbeat event read requires an explicit PC and the text-only Express surface', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.event_source, 'heartbeat');
+    return { snapshot: {}, event_history: { status: 'unavailable' } };
+  } });
+  const options = { computer_id: 'pc-1', observation_surface: 'express', include_screenshot: false, event_source: 'heartbeat' };
+  assert.equal((await observe(options)).status, 200);
+  assert.equal((await observe({ ...options, computer_id: undefined })).status, 400);
+  assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
+  assert.equal((await observe({ ...options, event_stream_batches: 2 })).status, 400);
+});

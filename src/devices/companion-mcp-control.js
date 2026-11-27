@@ -62,7 +62,8 @@ function rowToDevice(row, now = Date.now()) {
     user: safeText(metadata.user, 80),
     screen: { x: Number(screen.x) || 0, y: Number(screen.y) || 0, width, height },
     last_seen_at: lastSeen,
-    engine_heartbeat_at: engineSeen
+    engine_heartbeat_at: engineSeen,
+    ui_event_history: metadata.ui_event_history
   };
 }
 
@@ -203,8 +204,21 @@ export function resumeExpressEvents(snapshot, previous) {
   return { status: "continuous", cursor, events: pending };
 }
 
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, signal, timeoutMs = 45_000 } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, event_source, signal, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
+  if (observation_surface === "express" && event_source === "heartbeat") {
+    const history = device.ui_event_history;
+    const now = Date.now();
+    const receivedAt = history?.received_at;
+    const snapshot = receivedAt > 0 && receivedAt <= now && now - receivedAt < HEARTBEAT_MAX_AGE_MS
+      ? safeSnapshot({ ...history, observation_surface: "express" }) : {};
+    return {
+      computer_id: device.id, observation_surface, event_source,
+      snapshot: {},
+      event_history: resumeExpressEvents(snapshot, event_cursor),
+      ...(snapshot.ui_events ? { event_received_at: receivedAt } : {})
+    };
+  }
   const sessionId = crypto.randomUUID();
   const steps = [{ action: "ui.snapshot", ...(observation_surface ? { observation_surface } : {}), ...(element_name !== undefined ? { element_name } : {}),
     ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}),

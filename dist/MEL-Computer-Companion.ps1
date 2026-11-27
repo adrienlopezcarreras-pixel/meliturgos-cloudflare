@@ -1345,6 +1345,22 @@ function Send-Heartbeat {
     active_window = (Active-Window)
     dev_executor = @{ status = $executorStatus; heartbeat_at = $script:DevExecutorLastHeartbeat }
   }
+  if ($remoteEnabled -and $body.windows_interactive -and -not $script:MelExitRequested) {
+    if (-not $script:ExpressUiWatch) {
+      try { $script:ExpressUiWatch = [MelNative+UiChangeWatch]::new() }
+      catch { Write-Warning "COMPANION_UI_EVENT_WATCH_UNAVAILABLE" }
+    }
+  } elseif ($script:ExpressUiWatch) {
+    $script:ExpressUiWatch.Dispose()
+    $script:ExpressUiWatch = $null
+  }
+  if ($remoteEnabled -and $body.windows_interactive -and -not $script:MelExitRequested -and
+      $script:ExpressUiWatch -and $script:ExpressUiWatch.Available) {
+    $body.ui_event_epoch = $script:ExpressUiWatch.Epoch
+    $body.ui_events = @($script:ExpressUiWatch.ReadRecent() | ForEach-Object {
+      @{ sequence=$_.Sequence; kind=$_.Kind }
+    })
+  }
   if ($null -eq $script:HeartbeatFailures) { $script:HeartbeatFailures = 0 }
   $diag = @{ last_error_code = [string]$script:HeartbeatLastError; http_ms = 0; engine_process_running = $true; consecutive_failures = [int]$script:HeartbeatFailures }
   $body.heartbeat_diag = $diag
@@ -4575,10 +4591,6 @@ if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
 $script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
 $script:ExpressUiWatch = $null
 try {
-  if (-not $Headless -and [Environment]::UserInteractive) {
-    try { $script:ExpressUiWatch = [MelNative+UiChangeWatch]::new() }
-    catch { Write-Warning "COMPANION_UI_EVENT_WATCH_UNAVAILABLE" }
-  }
 while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   try {

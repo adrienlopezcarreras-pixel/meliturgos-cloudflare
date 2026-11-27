@@ -689,6 +689,18 @@ async function heartbeat(request,env,a){
    patch.windows_session_id=Number.isSafeInteger(sessionId)&&sessionId>=0?sessionId:null;
    patch.windows_interactive=b.windows_interactive===true;
  }
+ if(engineBeat||b.remote_access_enabled===false){
+  patch.ui_event_history=null;
+  if(engineBeat&&!a.device.halted&&b.remote_access_enabled===true&&patch.windows_interactive&&patch.windows_session_id>0&&
+     typeof b.ui_event_epoch==="string"&&/^[a-f0-9]{32}$/.test(b.ui_event_epoch)&&
+     Array.isArray(b.ui_events)&&b.ui_events.length<=16){
+   const ui_events=b.ui_events
+    .filter(event=>Number.isSafeInteger(event?.sequence)&&event.sequence>0&&["foreground","focus"].includes(event.kind))
+    .map(({sequence,kind})=>({sequence,kind}));
+   if(ui_events.length===b.ui_events.length&&ui_events.every((event,index)=>index===0||event.sequence===ui_events[index-1].sequence+1))
+    patch.ui_event_history={ui_event_epoch:b.ui_event_epoch,ui_events,received_at:now};
+  }
+ }
  if(supervisorBeat)patch.supervisor_heartbeat_at=now;
  const diag=b.heartbeat_diag;
  if(diag&&typeof diag==="object"){
