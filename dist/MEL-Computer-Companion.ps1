@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.16"
+$Version = "1.5.19"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -670,6 +670,15 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
     $stage="local_consent"
     $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
+    $expectedProcess=([string]$payload.expected_process -replace '\.exe$','')
+    if($action -ne "windows.app.open" -and $expectedProcess){
+      [uint32]$foregroundPid=0
+      [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$foregroundPid)
+      $foregroundProcess=(Get-Process -Id $foregroundPid -ErrorAction Stop).ProcessName
+      if($foregroundProcess -ne $expectedProcess){
+        throw "SIGNED_PROPOSAL_EXPECTED_PROCESS_MISMATCH"
+      }
+    }
     $session=Get-SignedControlGrant
     $useSession=Test-SignedControlSession $session $foreground $action $launch
     if(-not $useSession -and $action -eq "windows.input.type"){
@@ -716,6 +725,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $hitPoint.X=[int]$payload.x; $hitPoint.Y=[int]$payload.y
       $hit=[MelNative]::WindowFromPoint($hitPoint)
       if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
+      $cursorPoint=New-Object MelNative+POINT
+      if(-not [MelNative]::GetCursorPos([ref]$cursorPoint) -or $cursorPoint.X -ne $hitPoint.X -or $cursorPoint.Y -ne $hitPoint.Y){
+        throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+      }
+      if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
       if($action -in @("windows.input.scroll","windows.input.horizontal_scroll")){
         $wheelFlag=if($action -eq "windows.input.horizontal_scroll"){0x1000}else{$MOUSE_WHEEL}
         [MelNative]::mouse_event($wheelFlag,0,0,$wheelDelta,[UIntPtr]::Zero)
@@ -729,7 +743,10 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           if($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
           $secondHit=[MelNative]::WindowFromPoint($hitPoint)
           if($secondHit -ne $hit){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
-          if(-not [MelNative]::SetCursorPos($hitPoint.X,$hitPoint.Y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
+          if(-not [MelNative]::GetCursorPos([ref]$cursorPoint) -or $cursorPoint.X -ne $hitPoint.X -or $cursorPoint.Y -ne $hitPoint.Y){
+            throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
+          }
+          if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
           [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
           [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
         }
@@ -753,7 +770,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           [uint32]$activePid=0
           [void][MelNative]::GetWindowThreadProcessId($active,[ref]$activePid)
           $process=Get-Process -Id $activePid -ErrorAction SilentlyContinue
-          if($process -and $process.ProcessName -eq $payload.expected_process){
+          if($process -and $process.ProcessName -eq $expectedProcess){
             $localVerification="matched"
             break
           }
@@ -1265,6 +1282,8 @@ function Resolve-SignedApp([string]$name) {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
   }
   $name=$name.Trim()
+  if ($name -eq "Calculatrice") { $name="calculator" }
+  if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
   if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
     return @{ name=$name; id=(Resolve-App $name) }
   }
