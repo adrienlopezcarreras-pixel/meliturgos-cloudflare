@@ -50,6 +50,7 @@ const ACT_TOOL = {
       computer_id: ID,
       idempotency_key: { type: "string", minLength: 8, maxLength: 128 },
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
+      expected_window: { type: "string", pattern: "^[1-9][0-9]{0,18}$", description: "Foreground window handle from the latest observation. Requires expected_process." },
       expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Optional foreground process name to verify on Windows after execution." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
@@ -139,7 +140,7 @@ function validObserve(args) {
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
-  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process"]) {
+  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process", "expected_window"]) {
     if (args && Object.hasOwn(args, optional)) keys.push(optional);
   }
   if (!exactKeys(args, keys) ||
@@ -151,6 +152,9 @@ function validAct(args) {
       typeof args.idempotency_key !== "string" ||
       !/^[A-Za-z0-9._:-]{8,128}$/.test(args.idempotency_key) ||
       !args.payload || typeof args.payload !== "object" || Array.isArray(args.payload)) return false;
+  if (Object.hasOwn(args, "expected_window") &&
+      (args.action === "windows.app.open" || !args.expected_process ||
+       typeof args.expected_window !== "string" || !/^[1-9][0-9]{0,18}$/.test(args.expected_window))) return false;
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }

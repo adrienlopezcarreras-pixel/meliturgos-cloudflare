@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.21"
+$Version = "1.5.22"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -259,6 +259,20 @@ public static class MelNative {
       if (focusHook != IntPtr.Zero) UnhookWinEvent(focusHook);
       GC.KeepAlive(callback);
     }
+  }
+
+  private delegate bool WindowCallback(IntPtr window, IntPtr parameter);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
+
+  public static IntPtr[] ListTitledWindows() {
+    var windows = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows(delegate(IntPtr window, IntPtr ignored) {
+      if (IsWindowVisible(window) && GetWindowText(window, new StringBuilder(2), 2) > 0) {
+        windows.Add(window);
+      }
+      return windows.Count < 15;
+    }, IntPtr.Zero);
+    return windows.ToArray();
   }
 
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
@@ -709,6 +723,9 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }else{throw "SIGNED_PROPOSAL_ACTION_NOT_ALLOWED"}
     $stage="local_consent"
     $foreground=[MelNative]::GetForegroundWindow(); if($foreground -eq [IntPtr]::Zero){throw "SIGNED_PROPOSAL_FOREGROUND_REQUIRED"}
+    if ($null -ne $payload.expected_window -and [string]$payload.expected_window -cne $foreground.ToInt64().ToString()) {
+      throw "SIGNED_PROPOSAL_EXPECTED_WINDOW_MISMATCH"
+    }
     $expectedProcess=([string]$payload.expected_process -replace '\.exe$','')
     if($action -ne "windows.app.open" -and $expectedProcess){
       [uint32]$foregroundPid=0
@@ -3575,8 +3592,15 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   } catch {}
   $windows = @()
   try {
-    Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -First 15 | ForEach-Object {
-      $windows += [ordered]@{ process = [string]$_.ProcessName; title = [string]$_.MainWindowTitle }
+    foreach ($listedWindow in [MelNative]::ListTitledWindows()) {
+      [uint32]$listedPid = 0
+      [void][MelNative]::GetWindowThreadProcessId($listedWindow,[ref]$listedPid)
+      $listedProcess = Get-Process -Id $listedPid -ErrorAction SilentlyContinue
+      $listedTitle = New-Object System.Text.StringBuilder 181
+      if ($listedProcess -and [MelNative]::GetWindowText($listedWindow,$listedTitle,$listedTitle.Capacity) -gt 0) {
+        $windows += [ordered]@{ process=[string]$listedProcess.ProcessName; title=$listedTitle.ToString();
+          window_handle=$listedWindow.ToInt64().ToString(); foreground=($listedWindow -eq [MelNative]::GetForegroundWindow()) }
+      }
     }
   } catch {}
   return [ordered]@{
