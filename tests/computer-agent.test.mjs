@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { runComputerAgent, actionToSteps, parseAgentAction, describeSnapshot } from '../src/devices/computer-agent.js';
+import { runCompanionCommand, runComputerAgent, actionToSteps, parseAgentAction, describeSnapshot } from '../src/devices/computer-agent.js';
 import { evaluateComputerUsePlan } from '../src/devices/computer-use.js';
 
 async function setup({ remote = true, fresh = true } = {}) {
@@ -303,4 +303,23 @@ test('the agent opens a named website first and the policy allows exactly that o
   const plan = JSON.parse(row.plan_json);
   assert.deepEqual(plan.sandbox.allowed_origins, ['https://wikipedia.org']);
   db.close();
+});
+
+test('Companion observation can wake Windows after the command is durable', async () => {
+  const db = await setup();
+  const { ok, outputs } = await runCompanionCommand({
+    db,
+    device: { id: 'PC-1', capabilities: ['computer.use'], allowed_apps: [], allowed_paths: [] },
+    steps: [{ action: 'ui.snapshot' }],
+    sessionId: 'wake-test',
+    sleep: async () => {},
+    notifyReady: async () => {
+      const row = await db.prepare("SELECT id FROM computer_commands WHERE status='PENDING'").first();
+      assert.ok(row?.id);
+      await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=? WHERE id=?")
+        .bind('{"outputs":[{"action":"ui.snapshot"}]}', row.id).run();
+    }
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(outputs, [{ action: 'ui.snapshot' }]);
 });
