@@ -307,7 +307,7 @@ async function ownerHalt(request,env,halted){
  if(halted){
   // A later RESUME must never revive an earlier signed proposal.
   await proposalTables(env);
-  const cancelled=await env.DB.prepare("UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')").bind(id).run();
+  const cancelled=await env.DB.prepare("UPDATE computer_signed_proposals SET status=CASE WHEN status='AUTHORIZED_ONCE' THEN 'REVOKED_AFTER_AUTHORIZATION' ELSE 'REVOKED' END WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')").bind(id).run();
   if(!cancelled||cancelled.success===false)
    return json({ok:false,code:"COMPANION_PROPOSAL_STOP_REVOCATION_FAILED"},503);
  }
@@ -1147,7 +1147,7 @@ async function proposalTables(env){
 async function revokeOpenCompanionProposals(env,computerId){
  await proposalTables(env);
  const result=await env.DB.prepare(
-  "UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
+  "UPDATE computer_signed_proposals SET status=CASE WHEN status='AUTHORIZED_ONCE' THEN 'REVOKED_AFTER_AUTHORIZATION' ELSE 'REVOKED' END WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
  ).bind(computerId).run();
  return !!result&&result.success!==false;
 }

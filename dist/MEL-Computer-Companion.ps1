@@ -584,6 +584,11 @@ function Update-SignedConsentDialog($Dialog) {
   if (((Get-Date) - $script:SupervisionHeartbeatAt).TotalSeconds -lt 10) { return }
   $script:SupervisionHeartbeatAt = Get-Date
   Send-Heartbeat -TimeoutSec 1
+  try { Assert-LocalRemoteAccess }
+  catch {
+    $Dialog.Tag.Stopped = $true
+    $Dialog.Close()
+  }
 }
 
 function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,[IntPtr]$Foreground,[string]$RequestId,[string]$ConsentPath,[string]$ConsentReason) {
@@ -658,6 +663,7 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
     if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
     $timer.Start()
     $choice = $form.ShowDialog()
+    if ($form.Tag.Stopped -or $script:MelExitRequested) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() -ge $Expires) { throw "SIGNED_PROPOSAL_EXPIRED" }
     return ($choice -eq [System.Windows.Forms.DialogResult]::Yes)
   } finally {

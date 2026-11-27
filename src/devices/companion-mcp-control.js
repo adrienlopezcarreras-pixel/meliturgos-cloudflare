@@ -370,7 +370,7 @@ export async function awaitCompanionProposalForMcp(env, {
     ).bind(requestId, computerId).first();
     if (!row) throw fail("COMPANION_PROPOSAL_NOT_FOUND");
     const status = String(row.status || "");
-    if (status.startsWith("REPORTED_") || status === "REVOKED") break;
+    if (status.startsWith("REPORTED_") || ["REVOKED", "REVOKED_AFTER_AUTHORIZATION"].includes(status)) break;
     if (Number(row.expires_at || 0) <= Math.floor(Date.now() / 1000)) {
       const mayHaveExecuted = status === "AUTHORIZED_ONCE";
       return {
@@ -390,8 +390,8 @@ export async function awaitCompanionProposalForMcp(env, {
   const localVerification = reportedStatus === "REPORTED_COMPLETED_WINDOW_MATCHED" ? "matched" :
     reportedStatus === "REPORTED_COMPLETED_WINDOW_UNCONFIRMED" ? "unconfirmed" : null;
   const status = localVerification ? "REPORTED_COMPLETED" : reportedStatus;
-  const terminal = status.startsWith("REPORTED_") || status === "REVOKED";
-  const reportedQueued = status === "REPORTED_QUEUED";
+  const terminal = status.startsWith("REPORTED_") || ["REVOKED", "REVOKED_AFTER_AUTHORIZATION"].includes(status);
+  const uncertainOutcome = status === "REPORTED_QUEUED" || status === "REVOKED_AFTER_AUTHORIZATION";
   let confirmation;
   if (status === "CLAIMED") {
     const device = await env.DB.prepare("SELECT halted,metadata FROM computer_devices WHERE id=? LIMIT 1").bind(computerId).first();
@@ -410,7 +410,7 @@ export async function awaitCompanionProposalForMcp(env, {
     computer_id: computerId,
     status,
     pending: !terminal,
-    ...(reportedQueued ? { execution_outcome: "unknown" } : {}),
+    ...(uncertainOutcome ? { execution_outcome: "unknown" } : {}),
     ...(status === "AUTHORIZED_ONCE" ? { execution_outcome: "awaiting_receipt" } : {}),
     ...(!terminal && Number.isSafeInteger(row.expires_at) && row.expires_at > 0
       ? { expires_at: new Date(row.expires_at * 1000).toISOString() } : {}),
@@ -421,7 +421,7 @@ export async function awaitCompanionProposalForMcp(env, {
     ...(["REPORTED_BLOCKED", "REPORTED_FAILED"].includes(status) && isCompanionReceiptReason(reason) ? { reason } : {}),
     next_step: status === "REPORTED_COMPLETED"
       ? "Vérifier le résultat visible avec mel_observe."
-      : reportedQueued ? "Ancien reçu de mise en file. Vérifier le résultat visible avant toute relance."
+      : uncertainOutcome ? "Vérifier le résultat visible avant toute relance. Le reçu ne confirme pas l’effet de l’action."
       : confirmation?.display === "window_foreground" ? "La fenêtre de confirmation a été observée au premier plan. Répondre localement si la demande est toujours affichée."
       : null
   };
@@ -444,7 +444,7 @@ export async function haltCompanionForMcp(env, { computer_id = "" } = {}) {
     issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,status TEXT NOT NULL
   )`).run();
   const revoked = await env.DB.prepare(
-    "UPDATE computer_signed_proposals SET status='REVOKED' WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
+    "UPDATE computer_signed_proposals SET status=CASE WHEN status='AUTHORIZED_ONCE' THEN 'REVOKED_AFTER_AUTHORIZATION' ELSE 'REVOKED' END WHERE device_id=? AND status IN ('PENDING','CLAIMED','AUTHORIZED_ONCE')"
   ).bind(computerId).run();
   if (revoked?.success === false) throw fail("COMPANION_PROPOSAL_REVOKE_FAILED");
   const cancelled = await env.DB.prepare(
