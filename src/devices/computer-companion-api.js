@@ -1353,19 +1353,22 @@ async function deviceProposalState(env,a,url){
  if(!/^[0-9a-f]{32}$/.test(id||""))return json({ok:true,permitted:false,code:"INVALID_REQUEST_ID"});
  await proposalTables(env);
  const row=await env.DB.prepare("SELECT status,expires_at FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
- const nowMs=Date.now(),now=Math.floor(nowMs/1000);
  const current=await env.DB.prepare("SELECT halted,metadata,last_seen_at FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
+ const nowMs=Date.now(),now=Math.floor(nowMs/1000);
  const settings=parse(current?.metadata,{});
  const eligible=Number(current?.halted)===0&&settings.remote_access_enabled===true&&
   hasInteractiveWindowsSession({metadata:settings})&&
   hasFreshComputerDeviceHeartbeat({last_seen_at:Number(current?.last_seen_at||0)},nowMs)&&
   row?.status==="CLAIMED"&&Number(row.expires_at)>now;
+ if(row?.status==="AUTHORIZED_ONCE")return json({ok:true,permitted:false,code:"PROPOSAL_ALREADY_CONSUMED"});
  if(!eligible)return json({ok:true,permitted:false,code:"PROPOSAL_EXPIRED_OR_REVOKED"});
  // One successful pre-input authorization per proposal. Replays fail closed.
- const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=?)")
+ const used=await env.DB.prepare("UPDATE computer_signed_proposals SET status='AUTHORIZED_ONCE' WHERE nonce=? AND device_id=? AND status='CLAIMED' AND expires_at>? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND json_extract(metadata,'$.remote_access_enabled')=1 AND json_extract(metadata,'$.windows_session_id')>0 AND json_extract(metadata,'$.windows_interactive')=1 AND last_seen_at>? AND last_seen_at<=MAX(?,COALESCE(CAST(unixepoch('subsec')*1000 AS INTEGER),0)))")
   .bind(id,a.device.id,now,a.device.id,nowMs-35_000,nowMs).run();
- const permitted=Number(used?.meta?.changes)===1;
- return json({ok:true,permitted,code:permitted?"AUTHORIZED":"PROPOSAL_ALREADY_CONSUMED"});
+ if(Number(used?.meta?.changes)===1)return json({ok:true,permitted:true,code:"AUTHORIZED"});
+ const latest=await env.DB.prepare("SELECT status FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1")
+  .bind(id,a.device.id).first();
+ return json({ok:true,permitted:false,code:latest?.status==="AUTHORIZED_ONCE"?"PROPOSAL_ALREADY_CONSUMED":"PROPOSAL_EXPIRED_OR_REVOKED"});
 }
 export async function maybeHandleComputerApi(request,env){
  const url=new URL(request.url);if(!url.pathname.startsWith(COMPUTER_API_BASE+"/"))return null;

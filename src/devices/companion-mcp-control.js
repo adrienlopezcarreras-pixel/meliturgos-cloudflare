@@ -436,7 +436,7 @@ export async function awaitCompanionProposalForMcp(env, {
   const terminal = status.startsWith("REPORTED_") || ["REVOKED", "REVOKED_AFTER_AUTHORIZATION"].includes(status);
   const uncertainOutcome = [
     "REPORTED_QUEUED", "REPORTED_FAILED", "REPORTED_UNVERIFIED", "REVOKED_AFTER_AUTHORIZATION"
-  ].includes(status);
+  ].includes(status) || (status === "REPORTED_BLOCKED" && reason === "SIGNED_PROPOSAL_ALREADY_CONSUMED");
   return {
     request_id: requestId,
     computer_id: computerId,
