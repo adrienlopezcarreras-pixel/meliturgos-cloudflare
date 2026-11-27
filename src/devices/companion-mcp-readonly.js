@@ -54,7 +54,7 @@ const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","R
 const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one signed Windows action. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. Queue acceptance and a device receipt do not verify a visible result.",
+  description: "Request one signed Windows action. For a physical click on the primary taskbar, use windows.taskbar.click with coordinates from a fresh taskbar observation and the current foreground process and window handle. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. Queue acceptance and a device receipt do not verify a visible result.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -67,7 +67,7 @@ const ACT_TOOL = {
       expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Process name from the latest observation. Required for activation or close and identifies the target window process. For input, identifies the expected foreground process." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
-      action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.window.close", "windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
+      action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.window.close", "windows.input.click", "windows.taskbar.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
       payload: {
         type: "object",
         description: "Provide app for app launch, window_handle for window activation or graceful close (expected_process belongs at the top level), x and y for a click or scroll, x, y, to_x and to_y for a same-window drag, signed notches for scroll (positive up), key for a shortcut, or text for typing.",
@@ -194,7 +194,8 @@ function validAct(args) {
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }
-  if (["windows.input.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action)) {
+  if (args.action === "windows.taskbar.click" && args.expected_window === undefined) return false;
+  if (["windows.input.click", "windows.taskbar.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action)) {
     const isScroll = ["windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action);
     return exactKeys(args.payload, isScroll ? ["x", "y", "notches"] : ["x", "y"]) &&
       (!isScroll || (Number.isInteger(args.payload.notches) && args.payload.notches !== 0 && Math.abs(args.payload.notches) <= 12)) &&
@@ -425,6 +426,7 @@ export async function handleCompanionMcp(request, deps) {
             throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
           const queued = {
             request_id: proposal.request_id,
+            action: actionArgs.action,
             status: "QUEUED",
             confirmation: "unknown",
             idempotent_replay: proposal.idempotent_replay === true,

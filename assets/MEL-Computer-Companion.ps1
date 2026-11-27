@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.24"
+$Version = "1.5.25"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -809,6 +809,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
     $action=[string]$Proposal.action; $payload=$Proposal.payload
+    $isTaskbarClick=$action -ceq "windows.taskbar.click"
     $isWindowAction=$action -in @("windows.window.activate","windows.window.close")
     if($action -eq "windows.app.open"){
       $app=[string]$payload.app
@@ -834,7 +835,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $activationTitle=Get-SignedActivationTitle $activationWindow $activationProcess
       $windowVerb=if($action -eq "windows.window.close"){"Demander la fermeture de"}else{"Activer"}
       $description="$windowVerb la fenêtre « $activationTitle » ($activationProcess)"
-    }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
+    }elseif($action -in @("windows.input.click","windows.taskbar.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
       if([long]$payload.x -lt $virtual.Left -or [long]$payload.y -lt $virtual.Top -or [long]$payload.x -ge ($virtual.Left+$virtual.Width) -or [long]$payload.y -ge ($virtual.Top+$virtual.Height)){throw "SIGNED_PROPOSAL_CLICK_BOUNDS_INVALID"}
       $clickLabel=switch($action){
@@ -844,6 +845,22 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         default { "Clic" }
       }
       $description="$clickLabel à la position écran X=$($payload.x), Y=$($payload.y)"
+      if($isTaskbarClick){
+        if(-not $payload.expected_window -or -not $payload.expected_process){throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"}
+        $taskbar=[MelNative]::FindWindow("Shell_TrayWnd",$null)
+        [uint32]$shellPid=0
+        if($taskbar -eq [IntPtr]::Zero -or [MelNative]::GetWindowThreadProcessId($taskbar,[ref]$shellPid) -eq 0 -or
+           (Get-Process -Id $shellPid -ErrorAction Stop).ProcessName -ne "explorer"){
+          throw "SIGNED_PROPOSAL_TASKBAR_UNAVAILABLE"
+        }
+        $taskbarPoint=New-Object MelNative+POINT
+        $taskbarPoint.X=[int]$payload.x; $taskbarPoint.Y=[int]$payload.y
+        $taskbarHit=[MelNative]::WindowFromPoint($taskbarPoint)
+        if($taskbarHit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($taskbarHit,2) -ne $taskbar){
+          throw "SIGNED_PROPOSAL_TASKBAR_TARGET_CHANGED"
+        }
+        $description="Cliquer sur la barre des tâches Windows à X=$($payload.x), Y=$($payload.y)"
+      }
       if($action -in @("windows.input.scroll","windows.input.horizontal_scroll")){
         if($payload.notches -isnot [int] -and $payload.notches -isnot [long]){throw "SIGNED_PROPOSAL_SCROLL_INVALID"}
         if($payload.notches -eq 0 -or [Math]::Abs([double]$payload.notches) -gt 12){throw "SIGNED_PROPOSAL_SCROLL_INVALID"}
@@ -927,7 +944,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     $session=Get-SignedControlGrant
     $consentReason=if($session){"single_use_action"}else{"grant_missing_or_invalid"}
-    $useSession=-not $isWindowAction -and $session -and (Test-SignedControlSession $session $foreground $action $launch ([ref]$consentReason))
+    $useSession=-not $isWindowAction -and -not $isTaskbarClick -and $session -and (Test-SignedControlSession $session $foreground $action $launch ([ref]$consentReason))
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
@@ -1037,13 +1054,20 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         }
         $localVerification="matched"
       }
-    }elseif($action -in @("windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
+    }elseif($action -in @("windows.input.click","windows.taskbar.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll")){
       if(-not [MelNative]::SetCursorPos([int]$payload.x,[int]$payload.y)){throw "SIGNED_PROPOSAL_CURSOR_MOVE_FAILED"}
       if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
       $hitPoint=New-Object MelNative+POINT
       $hitPoint.X=[int]$payload.x; $hitPoint.Y=[int]$payload.y
       $hit=[MelNative]::WindowFromPoint($hitPoint)
-      if($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"}
+      if($isTaskbarClick){
+        if([MelNative]::FindWindow("Shell_TrayWnd",$null) -ne $taskbar -or
+           $hit -ne $taskbarHit -or [MelNative]::GetAncestor($hit,2) -ne $taskbar){
+          throw "SIGNED_PROPOSAL_TASKBAR_TARGET_CHANGED"
+        }
+      }elseif($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit,2) -ne $foreground){
+        throw "SIGNED_PROPOSAL_CLICK_OCCLUDED"
+      }
       $cursorPoint=New-Object MelNative+POINT
       if(-not [MelNative]::GetCursorPos([ref]$cursorPoint) -or $cursorPoint.X -ne $hitPoint.X -or $cursorPoint.Y -ne $hitPoint.Y){
         throw "SIGNED_PROPOSAL_CURSOR_CHANGED"
@@ -1078,7 +1102,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     $status="completed"
     $stage="completed"
-    if(-not $isWindowAction -and [string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
+    if($isTaskbarClick){$localVerification="unconfirmed"}
+    if(-not $isWindowAction -and -not $isTaskbarClick -and [string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
       $localVerification="unconfirmed"
       try {
         $clock=[System.Diagnostics.Stopwatch]::StartNew()
