@@ -90,12 +90,14 @@ function safeSnapshot(snapshot = {}) {
   const safeElements = elements.slice(0, 150).map((element) => {
     const type = safeText(element?.type, 60);
     const name = safeText(element?.name, 180);
-    const sensitive = element?.is_password === true || /password|passcode|mot de passe|secret|token/i.test(type + " " + name + " " + safeText(element?.id, 120));
+    const automationId = safeText(element?.id, 120);
+    const sensitive = element?.is_password === true || /password|passcode|mot de passe|secret|token/i.test(type + " " + name + " " + automationId);
     return {
       index: Number.isInteger(element?.i) ? element.i : null,
       type,
       name,
       value: sensitive ? null : safeText(element?.value, 500),
+      ...(automationId && !sensitive ? { automation_id: automationId } : {}),
       x: Number.isFinite(Number(element?.x)) ? Number(element.x) : null,
       y: Number.isFinite(Number(element?.y)) ? Number(element.y) : null,
       width: Number.isFinite(Number(element?.width ?? element?.w)) ? Number(element?.width ?? element?.w) : null,
