@@ -1025,7 +1025,7 @@ function Poll-SignedProposalOnce([int]$WaitMs = 0) {
       if($caps.proposals_enabled -ne $true){$script:SignedProposalKey=$null;return}
     }
     if(-not $script:SignedProposalKey){$null=Get-SignedProposalKey}
-    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next?wait_ms=$WaitMs" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
+    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next?wait_ms=$WaitMs&window_binding=1" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
     if([int]$response.StatusCode -eq 204){return}
     if([int]$response.StatusCode -ne 200){return}
     # The server signs UTF-8 JSON. Decode the raw bytes independently of the
