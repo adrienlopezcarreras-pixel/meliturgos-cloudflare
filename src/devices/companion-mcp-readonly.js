@@ -452,6 +452,7 @@ export async function handleCompanionMcp(request, deps) {
                 ...(receipt.reason ? { reason: receipt.reason } : {}),
                 ...(receipt.local_verification ? { local_verification: receipt.local_verification } : {}),
                 ...(receipt.expires_at ? { expires_at: receipt.expires_at } : {}),
+                ...(Number.isSafeInteger(receipt.proposal_age_ms) ? { proposal_age_ms: receipt.proposal_age_ms } : {}),
                 ...(receipt.confirmation ? { confirmation: receipt.confirmation } : {}),
                 instruction: receipt.next_step || (completed || uncertain
                   ? "Vérifier le résultat visible et consulter le même identifiant avant toute relance."

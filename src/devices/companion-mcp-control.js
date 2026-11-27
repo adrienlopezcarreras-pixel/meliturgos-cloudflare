@@ -322,6 +322,21 @@ export async function proposeCompanionActionForMcp(env, args) {
     ).bind(ownerId, computerId, idempotencyKey).first();
     if (!prior) throw fail("COMPANION_IDEMPOTENCY_LOOKUP_FAILED");
     if (prior.request_id) {
+      const existing = await env.DB.prepare(
+        "SELECT action,payload_json FROM computer_signed_proposals WHERE nonce=? AND device_id=? LIMIT 1"
+      ).bind(prior.request_id, computerId).first();
+      if (!existing) throw fail("COMPANION_IDEMPOTENCY_PROPOSAL_NOT_FOUND");
+      const original = parseJson(existing.payload_json, null);
+      const expected = {
+        ...args.payload,
+        ...(args.expected_window !== undefined ? { expected_window: args.expected_window } : {}),
+        ...(args.expected_process !== undefined ? { expected_process: args.expected_process } : {})
+      };
+      const fields = Object.keys(expected);
+      if (existing.action !== args.action || !original || Object.keys(original).length !== fields.length ||
+          !fields.every(key => Object.hasOwn(original, key) && original[key] === expected[key])) {
+        throw fail("COMPANION_IDEMPOTENCY_PAYLOAD_MISMATCH");
+      }
       return {
         request_id: String(prior.request_id),
         status: "pending_native_confirmation",
@@ -386,6 +401,10 @@ export async function awaitCompanionProposalForMcp(env, {
     if (remaining <= 0) break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(400, remaining)));
   } while (true);
+  const checkedAt = Math.floor(Date.now() / 1000);
+  const issuedAt = row.issued_at;
+  const proposalAgeMs = Number.isSafeInteger(issuedAt) && issuedAt > 0 && issuedAt <= checkedAt
+    ? (checkedAt - issuedAt) * 1000 : null;
   const [reportedStatus, reason] = String(row.status || "UNKNOWN").split(":");
   const localVerification = reportedStatus === "REPORTED_COMPLETED_WINDOW_MATCHED" ? "matched" :
     reportedStatus === "REPORTED_COMPLETED_WINDOW_UNCONFIRMED" ? "unconfirmed" : null;
@@ -410,6 +429,7 @@ export async function awaitCompanionProposalForMcp(env, {
     computer_id: computerId,
     status,
     pending: !terminal,
+    ...(proposalAgeMs !== null ? { proposal_age_ms: proposalAgeMs } : {}),
     ...(uncertainOutcome ? { execution_outcome: "unknown" } : {}),
     ...(status === "AUTHORIZED_ONCE" ? { execution_outcome: "awaiting_receipt" } : {}),
     ...(!terminal && Number.isSafeInteger(row.expires_at) && row.expires_at > 0
