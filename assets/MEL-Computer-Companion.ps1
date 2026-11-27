@@ -3671,20 +3671,21 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   # descendant tree (e.g. modern, cross-process Windows app hosts).
   $focused = $null
   $prioritizeFocused = $false
-  try {
-    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-    if ($null -ne $focused) {
-      $focusedControl = $focused.Current
-      $focusedType = [string]$focusedControl.ControlType.ProgrammaticName
-      if ($focusedControl.ProcessId -eq $root.Current.ProcessId -and
-          $focusedType -in @('ControlType.Edit','ControlType.Document')) {
-        $prioritizeFocused = $true
+  if (-not $elementName) {
+    try {
+      $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+      if ($null -ne $focused) {
+        $focusedControl = $focused.Current
+        $focusedType = [string]$focusedControl.ControlType.ProgrammaticName
+        if ($focusedControl.ProcessId -eq $root.Current.ProcessId -and
+            $focusedType -in @('ControlType.Edit','ControlType.Document')) {
+          $prioritizeFocused = $true
+        }
       }
-    }
-  } catch {}
+    } catch {}
+  }
   $truncated = $false
   $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
-  if ($elementName) { $prioritizeFocused = $false }
   $firstIndex = if ($prioritizeFocused) { -1 } else { 0 }
   for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
     if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
@@ -3752,7 +3753,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   if ($trackForeground -and [MelNative]::GetForegroundWindow() -ne $hwnd) {
     throw "UI_SNAPSHOT_FOREGROUND_CHANGED"
   }
-  if ($items.Count -eq 0) {
+  if ($items.Count -eq 0 -and (-not $elementName -or $descendants.Count -gt 0)) {
     throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
   }
   $title = ''
