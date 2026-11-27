@@ -3645,6 +3645,20 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       if ([string]$step.observation_surface -ceq "express") {
         return (Get-ExpressUiSnapshot)
       }
+      if ([string]$step.observation_surface -ceq "monitors") {
+        Assert-ActiveRemoteCommand $commandId
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $screens = [System.Windows.Forms.Screen]::AllScreens
+        $monitors = @($screens | Select-Object -First 16 | ForEach-Object {
+          @{
+            x=$_.Bounds.X; y=$_.Bounds.Y
+            width=$_.Bounds.Width; height=$_.Bounds.Height
+            primary=$_.Primary
+          }
+        })
+        return @{ action=$action; observation_surface="monitors"; monitors=$monitors;
+          truncated=($screens.Count -gt 16); elapsed_ms=$clock.ElapsedMilliseconds }
+      }
       $uiChange = $null
       $waitMs = [int]$step.wait_for_ui_change_ms
       if ($waitMs -gt 0 -and $waitMs -le 1500) {
