@@ -10,6 +10,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
   if (!env?.DB?.prepare) throw new Error("COMPANION_DB_UNAVAILABLE");
   const result = await env.DB.prepare(
     `SELECT name, halted, last_seen_at, id, platform,
+      CASE WHEN json_valid(metadata)
+        THEN json_extract(metadata, '$.association_archived_at') END AS archived_at,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_version') END AS engine_version,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
@@ -20,7 +22,7 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         THEN json_extract(metadata, '$.heartbeat_diag.wake_state') END AS wake_state,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.heartbeat_diag.wake_failure') END AS wake_failure
-      FROM computer_devices ORDER BY last_seen_at DESC, id ASC LIMIT ${DEVICE_LIMIT + 1}`
+      FROM computer_devices ORDER BY archived_at IS NOT NULL, last_seen_at DESC, id ASC LIMIT ${DEVICE_LIMIT + 1}`
   ).all();
   if (!Array.isArray(result?.results)) throw new Error("COMPANION_STATUS_UNAVAILABLE");
   const devices = result.results.slice(0, DEVICE_LIMIT).map(row => {
@@ -41,6 +43,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       ...(typeof row?.id === "string" && row.id ? { computer_id: row.id } : {}),
       ...(typeof row?.platform === "string" && row.platform ? { platform: row.platform.slice(0, 32) } : {}),
       halted: Number(row?.halted) === 1,
+      ...(Number.isSafeInteger(row?.archived_at) && row.archived_at > 0 && row.archived_at <= now
+        ? { archived: true, archived_at: row.archived_at } : {}),
       online,
       ...(row?.platform === "windows" ? { windows_presence: windowsPresence } : {}),
       last_seen_at: validTime ? lastSeen : 0,

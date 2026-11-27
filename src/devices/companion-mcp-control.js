@@ -409,6 +409,8 @@ export async function awaitCompanionProposalForMcp(env, {
     computer_id: computerId,
     status,
     pending: !terminal,
+    ...(!terminal && Number.isSafeInteger(row.expires_at) && row.expires_at > 0
+      ? { expires_at: new Date(row.expires_at * 1000).toISOString() } : {}),
     ...(confirmation ? { confirmation } : {}),
     device_reported: status.startsWith("REPORTED_") ? status.slice("REPORTED_".length).toLowerCase() : null,
     visually_verified: false,

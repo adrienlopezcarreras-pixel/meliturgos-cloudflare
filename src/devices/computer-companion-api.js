@@ -65,6 +65,7 @@ export const COMPUTER_ROUTES=Object.freeze({
  proposalReceipt:"/api/computer/v1/proposals/receipt",
  proposalSubmit:"/api/computer/v1/proposals/submit",
  revoke:"/api/computer/v1/revoke",
+ archiveDevice:"/api/computer/v1/archive-device",
  status:"/api/computer/v1/status",
  controlState:"/api/computer/v1/control-state",
  commands:"/api/computer/v1/commands",
@@ -265,13 +266,44 @@ async function ownerDesktopViewRequest(request,env){
   status:"PENDING",expires_at:expiresAt},202);
 }
 
+async function ownerArchiveDevice(request,env){
+ const auth=requireAuth(request,env);
+ if(!auth.ok)return auth.response;
+ const input=await request.json().catch(()=>null);
+ if(!input||typeof input.computer_id!=="string"||!/^[A-Za-z0-9_.-]{1,128}$/.test(input.computer_id)||
+    typeof input.archived!=="boolean")
+  return json({ok:false,code:"COMPUTER_ARCHIVE_INPUT_INVALID"},400);
+ await tables(env);
+ const id=input.computer_id;
+ const now=Date.now();
+ // Only explicitly stopped, inactive registrations may be archived.
+ // Restoring visibility keeps the device stopped until it is rearmed separately.
+ const statement=input.archived
+  ? env.DB.prepare(`UPDATE computer_devices
+    SET metadata=json_set(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,
+      '$.association_archived_at',COALESCE(json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.association_archived_at'),?))
+    WHERE id=? AND halted=1 AND last_seen_at<=?
+      AND COALESCE(json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.engine_direct_heartbeat_at'),0)<=?`)
+    .bind(now,id,now-35_000,now-35_000)
+  : env.DB.prepare(`UPDATE computer_devices
+    SET metadata=json_remove(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.association_archived_at')
+    WHERE id=? AND halted=1`).bind(id);
+ const changed=await statement.run();
+ if(Number(changed?.meta?.changes)!==1)return json({ok:false,code:"COMPUTER_ARCHIVE_REQUIRES_STOPPED_INACTIVE_DEVICE"},409);
+ return json({ok:true,computer_id:id,archived:input.archived,halted:true});
+}
+
 async function ownerHalt(request,env,halted){
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);
  const b=await request.json().catch(()=>({}));const id=safe(b.computer_id);
- const updated=await env.DB.prepare("UPDATE computer_devices SET halted=? WHERE id=?").bind(halted?1:0,id).run();
+ const updated=await env.DB.prepare(`UPDATE computer_devices SET halted=? WHERE id=?
+   AND (?=1 OR json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.association_archived_at') IS NULL)`)
+   .bind(halted?1:0,id,halted?1:0).run();
  if(!updated||updated.success===false)return json({ok:false,code:"COMPUTER_HALT_WRITE_UNCONFIRMED"},503);
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=?").bind(id).first();
  if(!row)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
+ if(!halted&&Number(row.halted)===1&&parse(row.metadata,{})?.association_archived_at)
+  return json({ok:false,code:"COMPUTER_ASSOCIATION_ARCHIVED"},409);
  if(halted){
   // A later RESUME must never revive an earlier signed proposal.
   await proposalTables(env);
@@ -782,10 +814,17 @@ async function heartbeat(request,env,a){
  if(b.screen&&typeof b.screen==="object")patch.screen=b.screen;
  if(b.active_window!==undefined)patch.active_window=b.active_window||null;
  metadata={...metadata,...patch};
+ const heartbeatMetadata=JSON.stringify(metadata);
+ const metadataWithArchive=`CASE
+  WHEN json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.association_archived_at') IS NULL
+  THEN json_remove(?,'$.association_archived_at')
+  ELSE json_set(?,'$.association_archived_at',json_extract(metadata,'$.association_archived_at')) END`;
  if(supervisorBeat){
-  await env.DB.prepare("UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?").bind(now,JSON.stringify(metadata),a.device.id).run();
+  await env.DB.prepare(`UPDATE computer_devices SET last_seen_at=?,metadata=${metadataWithArchive} WHERE id=?`)
+   .bind(now,heartbeatMetadata,heartbeatMetadata,a.device.id).run();
  }else{
-  await env.DB.prepare("UPDATE computer_devices SET metadata=? WHERE id=?").bind(JSON.stringify(metadata),a.device.id).run();
+  await env.DB.prepare(`UPDATE computer_devices SET metadata=${metadataWithArchive} WHERE id=?`)
+   .bind(heartbeatMetadata,heartbeatMetadata,a.device.id).run();
  }
  if(b.remote_access_enabled===false){
   if(!await revokeOpenCompanionProposals(env,a.device.id))
@@ -1315,6 +1354,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.pair&&request.method==="POST")return pair(request,env);
  if(url.pathname===COMPUTER_ROUTES.proposalSubmit&&request.method==="POST")return ownerSubmitProposal(request,env);
  if(url.pathname===COMPUTER_ROUTES.revoke&&request.method==="POST")return ownerRevoke(request,env);
+ if(url.pathname===COMPUTER_ROUTES.archiveDevice&&request.method==="POST")return ownerArchiveDevice(request,env);
  if(url.pathname===COMPUTER_ROUTES.status&&request.method==="GET")return ownerStatus(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.commands&&request.method==="POST")return ownerCommand(request,env);
  if(url.pathname===COMPUTER_ROUTES.desktopViewRequest&&request.method==="POST")return ownerDesktopViewRequest(request,env);

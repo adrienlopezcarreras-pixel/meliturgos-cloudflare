@@ -578,6 +578,9 @@ function Update-SignedConsentDialog($Dialog) {
     $Dialog.Close()
     return
   }
+  $remaining = [Math]::Max(0, $Dialog.Tag.Expiration - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+  $caption = "Autoriser cette action MEL ? ($remaining s)"
+  if ($Dialog.Text -cne $caption) { $Dialog.Text = $caption }
   if (((Get-Date) - $script:SupervisionHeartbeatAt).TotalSeconds -lt 10) { return }
   $script:SupervisionHeartbeatAt = Get-Date
   Send-Heartbeat -TimeoutSec 1
