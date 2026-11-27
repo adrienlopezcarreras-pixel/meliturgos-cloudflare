@@ -10,6 +10,7 @@
 import { validCompanionAppName } from "./companion-app-name.js";
 
 const VERSION = "2025-03-26";
+const SERVER_VERSION = "0.3.0";
 const ID = { type: "string", minLength: 1, maxLength: 128 };
 const STATUS_TOOL = {
   name: "mel_companion_status",
@@ -286,6 +287,21 @@ function streamExpressEvents(id, args, observe, progressToken, signal) {
   return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
 }
 
+function availableTools(deps) {
+  const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
+  const complete = deps.controlAuthorized === true &&
+    ["observe", "act", "awaitProposal", "halt"].every(key => typeof deps[key] === "function");
+  return complete ? [...statusTools, ...TOOLS] : statusTools;
+}
+
+async function toolInventory(deps) {
+  const tools = availableTools(deps).map(({ name, inputSchema }) => ({ name, inputSchema }));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(tools)));
+  return { server_version: SERVER_VERSION,
+    tools_sha256: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join(""),
+    tool_names: tools.map(tool => tool.name) };
+}
+
 function validHalt(args) {
   return exactKeys(args, ["computer_id"]) && validId(args.computer_id);
 }
@@ -348,15 +364,12 @@ export async function handleCompanionMcp(request, deps) {
       return response(result(id, {
         protocolVersion: VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "mel-companion-control", version: "0.3.0" }
+        serverInfo: { name: "mel-companion-control", version: SERVER_VERSION }
       }));
     case "ping":
       return response(result(id, {}));
     case "tools/list": {
-      const complete = deps.controlAuthorized === true &&
-        ["observe", "act", "awaitProposal", "halt"].every(k => typeof deps[k] === "function");
-      const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
-      return response(result(id, { tools: complete ? [...statusTools, ...TOOLS] : statusTools }));
+      return response(result(id, { tools: availableTools(deps) }));
     }
     case "tools/call": {
       const name = body.params?.name;
@@ -365,7 +378,7 @@ export async function handleCompanionMcp(request, deps) {
         if (!exactKeys(args, [])) return response(error(id, -32602, "Invalid arguments"), 400);
         try {
           const status = await deps.readStatus();
-          return textResult(id, status);
+          return textResult(id, { ...status, mcp_schema: await toolInventory(deps) });
         } catch {
           return toolError(id, "COMPANION_STATUS_UNAVAILABLE");
         }
