@@ -92,7 +92,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.25";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.26";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1214,7 +1214,8 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
   return json({ok:false,code:"INVALID_WINDOW_ACTIVATION_TARGET"},400);
  const expectedWindow=b.expected_window;
  const isTaskbarClick=action==="windows.taskbar.click";
- if(isTaskbarClick&&expectedWindow===undefined)
+ const isAltTab=action==="windows.input.key"&&payload.key.toUpperCase()==="ALT+TAB";
+ if((isTaskbarClick||isAltTab)&&expectedWindow===undefined)
   return json({ok:false,code:"INVALID_EXPECTED_WINDOW"},400);
  if(expectedWindow!==undefined&&(action==="windows.app.open"||expected===undefined||
     typeof expectedWindow!=="string"||!/^[1-9][0-9]{0,18}$/.test(expectedWindow)))
@@ -1232,7 +1233,7 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  if(expectedWindow!==undefined||isWindowAction){
   const engineSeen=Number(device.metadata?.engine_direct_heartbeat_at);
   const now=Date.now();
-  if(!versionAtLeast(device.metadata?.engine_version,isTaskbarClick?"1.5.25":"1.5.22")||
+  if(!versionAtLeast(device.metadata?.engine_version,isAltTab?"1.5.26":isTaskbarClick?"1.5.25":"1.5.22")||
      !Number.isSafeInteger(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>=35_000)
    return json({ok:false,code:"COMPANION_EXPECTED_WINDOW_UNSUPPORTED"},409);
  }

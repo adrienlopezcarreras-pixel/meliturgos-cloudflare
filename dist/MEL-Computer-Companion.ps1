@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.25"
+$Version = "1.5.26"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -228,6 +228,8 @@ public static class MelNative {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
@@ -809,6 +811,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
     $action=[string]$Proposal.action; $payload=$Proposal.payload
+    $isAltTab=$action -ceq "windows.input.key" -and [string]$payload.key -eq "ALT+TAB"
     $isTaskbarClick=$action -ceq "windows.taskbar.click"
     $isWindowAction=$action -in @("windows.window.activate","windows.window.close")
     if($action -eq "windows.app.open"){
@@ -921,7 +924,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         "CTRL+HOME" { "^{HOME}" }
         "CTRL+END" { "^{END}" }
       }
-      if($null -eq $send){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
+      if($isAltTab -and (-not $payload.expected_window -or -not $payload.expected_process)){throw "SIGNED_PROPOSAL_ACTIVATION_TARGET_INVALID"}
+      if(-not $isAltTab -and $null -eq $send){throw "SIGNED_PROPOSAL_KEY_NOT_ALLOWED"}
       $description="Touche clavier : $($keyName.ToUpperInvariant())"
     }elseif($action -eq "windows.input.type"){
       $typedText=[string]$payload.text
@@ -944,7 +948,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     $session=Get-SignedControlGrant
     $consentReason=if($session){"single_use_action"}else{"grant_missing_or_invalid"}
-    $useSession=-not $isWindowAction -and -not $isTaskbarClick -and $session -and (Test-SignedControlSession $session $foreground $action $launch ([ref]$consentReason))
+    $useSession=-not $isWindowAction -and -not $isTaskbarClick -and -not $isAltTab -and $session -and (Test-SignedControlSession $session $foreground $action $launch ([ref]$consentReason))
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
@@ -1095,7 +1099,22 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         }
       }
     }elseif($action -eq "windows.input.key"){
-      [System.Windows.Forms.SendKeys]::SendWait($send)
+      if($isAltTab){
+        foreach($key in @(0x09,0x10,0x11,0x12,0x5B,0x5C)){
+          if([MelNative]::GetAsyncKeyState($key) -band 0x8000){throw "SIGNED_PROPOSAL_KEY_ALREADY_PRESSED"}
+        }
+        if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+        [MelNative]::keybd_event(0x12,0,0,[UIntPtr]::Zero)
+        try {
+          [MelNative]::keybd_event(0x09,0,0,[UIntPtr]::Zero)
+        } finally {
+          [MelNative]::keybd_event(0x09,0,2,[UIntPtr]::Zero)
+          [MelNative]::keybd_event(0x12,0,2,[UIntPtr]::Zero)
+        }
+        $localVerification="unconfirmed"
+      }else{
+        [System.Windows.Forms.SendKeys]::SendWait($send)
+      }
     }else{
       Assert-FocusedEditable $foreground
       Type-Text $typedText
@@ -1103,7 +1122,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $status="completed"
     $stage="completed"
     if($isTaskbarClick){$localVerification="unconfirmed"}
-    if(-not $isWindowAction -and -not $isTaskbarClick -and [string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
+    if(-not $isWindowAction -and -not $isTaskbarClick -and -not $isAltTab -and [string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
       $localVerification="unconfirmed"
       try {
         $clock=[System.Diagnostics.Stopwatch]::StartNew()
