@@ -626,9 +626,15 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
   }
 }
 
-function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
+function Initialize-UiAutomation {
+  if ($script:UiAutomationReady) { return }
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+  $script:UiAutomationReady = $true
+}
+
+function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
+  Initialize-UiAutomation
   if ([MelNative]::GetForegroundWindow() -ne $ExpectedForeground) {
     throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
   }
@@ -3647,8 +3653,7 @@ function Test-UiMenuVisible($element,$rect) {
 }
 
 function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "") {
-  Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
-  Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+  Initialize-UiAutomation
   $trackForeground = $hwnd -eq [IntPtr]::Zero
   if ($trackForeground) { $hwnd = [MelNative]::GetForegroundWindow() }
   if ($hwnd -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_NO_FOREGROUND_WINDOW" }
