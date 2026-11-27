@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.21"/);
+  assert.match(asset, /\$Version = "1\.5\.22"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
