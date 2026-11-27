@@ -208,3 +208,13 @@ test('the second click stops when the pointer has moved', () => {
   assert.match(secondClick, /GetCursorPos\(\[ref\]\$cursorPoint\)[\s\S]+SIGNED_PROPOSAL_CURSOR_CHANGED[\s\S]+mouse_event\(/);
   assert.doesNotMatch(secondClick, /SetCursorPos/);
 });
+
+test('a shared Windows app frame can reuse only the identified Calculator permission', () => {
+  const native = asset.slice(asset.indexOf('public static bool IsHostedCalculator'), asset.indexOf('public struct POINT'));
+  assert.match(native, /EnumChildWindows\(frame/);
+  assert.match(native, /GetPackageFamilyName\(process[\s\S]+Microsoft\.WindowsCalculator_8wekyb3d8bbwe/);
+  assert.match(native, /return visibleApps == 1 && calculator/);
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
+  assert.match(policy, /allowed_apps -contains \$app/);
+});
