@@ -138,7 +138,7 @@ test('mel_act queues approved app identifiers for native confirmation', async ()
     const response = await request({ app });
     assert.equal(response.status, 200);
     const value = JSON.parse((await response.json()).result.content[0].text);
-    assert.equal(value.status, 'pending_native_confirmation');
+    assert.equal(value.status, 'QUEUED');
     assert.equal(value.executed, false);
   }
   assert.equal((await request({ app: ' ' })).status, 400);
@@ -154,7 +154,7 @@ test('mel_act queues explicit editing shortcuts for native confirmation', async 
       }
     }), args);
     assert.equal(response.status, 200);
-    assert.equal(JSON.parse((await response.json()).result.content[0].text).status, 'pending_native_confirmation');
+    assert.equal(JSON.parse((await response.json()).result.content[0].text).status, 'QUEUED');
   }
 });
 
@@ -163,7 +163,7 @@ test('mel_act reports a pending native confirmation, never execution', async () 
     action: 'windows.input.click', payload: { x: 320, y: 240 } };
   const res = await handleCompanionMcp(call('tools/call', 4, { name: 'mel_act', arguments: input }), args);
   const value = JSON.parse((await res.json()).result.content[0].text);
-  assert.equal(value.status, 'pending_native_confirmation');
+  assert.equal(value.status, 'QUEUED');
   assert.equal(value.executed, false);
   assert.equal(value.visually_verified, false);
   assert.equal(value.idempotent_replay, false);
@@ -211,7 +211,7 @@ test('mel_act can return a receipt in one call and preserves the queued ID on lo
   const fallback = await invoke({ ...args, awaitProposal: async () => { throw new Error('unavailable'); } });
   const queued = JSON.parse((await fallback.json()).result.content[0].text);
   assert.equal(queued.request_id, completed.request_id);
-  assert.equal(queued.status, 'pending_native_confirmation');
+  assert.equal(queued.status, 'QUEUED');
   assert.equal(queued.executed, false);
 });
 
@@ -469,4 +469,18 @@ test('a heartbeat event read requires an explicit PC and the text-only Express s
   assert.equal((await observe({ ...options, computer_id: undefined })).status, 400);
   assert.equal((await observe({ ...options, include_screenshot: true })).status, 400);
   assert.equal((await observe({ ...options, event_stream_batches: 2 })).status, 400);
+});
+
+test('an authorized action without a receipt remains uncertain and should be inspected before retrying', async () => {
+  const result = await handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_act', arguments: { computer_id: 'pc-1', idempotency_key: 'missing-receipt-1',
+      action: 'windows.input.click', payload: { x: 10, y: 20 }, wait_ms: 500 }
+  }), { ...args, awaitProposal: async () => ({
+    request_id: 'a'.repeat(32), status: 'RECEIPT_MISSING', pending: false, device_reported: null,
+    visually_verified: false, next_step: 'Vérifier le résultat visible avant toute relance.'
+  }) });
+  const outcome = JSON.parse((await result.json()).result.content[0].text);
+  assert.equal(outcome.status, 'RECEIPT_MISSING');
+  assert.equal(outcome.executed, null);
+  assert.match(outcome.instruction, /avant toute relance/);
 });

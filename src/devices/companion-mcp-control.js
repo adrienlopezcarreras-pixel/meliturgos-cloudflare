@@ -357,9 +357,14 @@ export async function awaitCompanionProposalForMcp(env, {
     const status = String(row.status || "");
     if (status.startsWith("REPORTED_") || status === "REVOKED") break;
     if (Number(row.expires_at || 0) <= Math.floor(Date.now() / 1000)) {
+      const mayHaveExecuted = status === "AUTHORIZED_ONCE";
       return {
-        request_id: requestId, computer_id: computerId, status: "EXPIRED",
-        pending: false, device_reported: null, visually_verified: false
+        request_id: requestId, computer_id: computerId,
+        status: mayHaveExecuted ? "RECEIPT_MISSING" : "EXPIRED",
+        pending: false, device_reported: null, visually_verified: false,
+        ...(mayHaveExecuted ? {
+          next_step: "Vérifier le résultat visible et rechercher le reçu avec le même identifiant avant toute relance."
+        } : {})
       };
     }
     const remaining = deadline - Date.now();

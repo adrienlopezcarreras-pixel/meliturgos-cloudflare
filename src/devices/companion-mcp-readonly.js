@@ -405,11 +405,12 @@ export async function handleCompanionMcp(request, deps) {
             throw Object.assign(new Error("INVALID_PROPOSAL"), { code: "COMPANION_PROPOSAL_NOT_READY" });
           const queued = {
             request_id: proposal.request_id,
-            status: proposal.status,
+            status: "QUEUED",
+            confirmation: "unknown",
             idempotent_replay: proposal.idempotent_replay === true,
             executed: false,
             visually_verified: false,
-            instruction: "Attendre la confirmation native Windows puis appeler mel_await.",
+            instruction: "Appeler mel_await avec cet identifiant pour connaître l’état de la demande.",
             timing_ms: timing
           };
           if (waitMs === 0 || typeof deps.awaitProposal !== "function") return textResult(id, queued);
@@ -424,10 +425,12 @@ export async function handleCompanionMcp(request, deps) {
             if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false && receipt.pending === false) {
               const completed = receipt.device_reported === "completed";
               const outcome = { ...queued, status: receipt.status,
-                device_reported: receipt.device_reported, executed: completed,
+                device_reported: receipt.device_reported,
+                executed: receipt.status === "RECEIPT_MISSING" ? null : completed,
                 ...(receipt.reason ? { reason: receipt.reason } : {}),
                 ...(receipt.local_verification ? { local_verification: receipt.local_verification } : {}),
-                instruction: completed ? "Appeler mel_observe pour vérifier le résultat visible." : null };
+                instruction: completed || receipt.status === "RECEIPT_MISSING" ? receipt.next_step ||
+                  "Appeler mel_observe pour vérifier le résultat visible." : null };
               if (completed && observeAfter && !queued.idempotent_replay) {
                 const observationStarted = performance.now();
                 const observation = await observeCompletedAction(deps, actionArgs.computer_id, uiChangeWaitMs);
