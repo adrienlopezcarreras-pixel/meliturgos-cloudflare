@@ -169,12 +169,12 @@ async function readCommandScreenshot(env, device, commandId, captureOutput) {
  * Companion command queue. It returns UI Automation metadata and an optional PNG.
  * It refuses Session 0, a headless process, a stale heartbeat or a zero-sized screen.
  */
-export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, timeoutMs = 45_000 } = {}) {
+export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   const sessionId = crypto.randomUUID();
   const steps = [{ action: "ui.snapshot", ...(element_name !== undefined ? { element_name } : {}),
     ...(wait_for_ui_change_ms > 0 ? { wait_for_ui_change_ms } : {}) }];
-  if (include_screenshot) steps.push({ action: "screen.capture" });
+  if (include_screenshot) steps.push({ action: "screen.capture", ...(screenshot_scope ? { screenshot_scope } : {}) });
   const command = await runCompanionCommand({
     db: env.DB,
     device,
@@ -201,9 +201,13 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     ...(wait_for_ui_change_ms > 0 ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
   };
   if (!include_screenshot) return observation;
+  if (screenshot_scope && outputs[1]?.screenshot_scope !== screenshot_scope) {
+    throw fail("COMPANION_SCREENSHOT_SCOPE_UNAVAILABLE");
+  }
   return { ...observation,
     image_base64: await readCommandScreenshot(env, device, command.id, outputs[1]),
-    image_mime_type: "image/png"
+    image_mime_type: "image/png",
+    ...(screenshot_scope ? { screenshot_bounds: outputs[1]?.screen_bounds } : {})
   };
 }
 

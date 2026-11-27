@@ -30,7 +30,7 @@ test('Companion asset and packaged script use the same bounded PNG capture path'
 
 test('desktop captures use the compact PNG budget while browser captures keep the default budget', async () => {
  const asset = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
- assert.match(asset, /if \(\$Compact\) \{ \$maxBytes = 1024 \* 1024 \}/);
+ assert.match(asset, /if \(\$Compact\) \{ \$maxBytes = 500 \* 1024 \}/);
  assert.match(asset, /function Upload-Screenshot[\s\S]+?Capture-PngBytes \$bounds -Compact/);
  assert.match(asset, /function Upload-BrowserScreenshot[\s\S]+?Capture-PngBytes \$bounds\r?\n/);
 });

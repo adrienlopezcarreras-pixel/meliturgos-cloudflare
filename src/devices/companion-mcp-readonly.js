@@ -28,6 +28,7 @@ const OBSERVE_TOOL = {
     properties: {
       computer_id: ID,
       include_screenshot: { type: "boolean" },
+      screenshot_scope: { type: "string", enum: ["foreground"], description: "Capture only the visible foreground window bounds." },
       element_name: { type: "string", minLength: 1, maxLength: 120, description: "Find visible UI Automation elements by their exact accessible name. Requires include_screenshot=false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT
     },
@@ -125,11 +126,12 @@ function validUiChangeWait(args, canObserve) {
 function validObserve(args) {
   if (args === undefined) return true;
   if (!args || typeof args !== "object" || Array.isArray(args)) return false;
-  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name"].includes(k)) &&
+  return Object.keys(args).every(k => ["computer_id", "include_screenshot", "wait_for_ui_change_ms", "element_name", "screenshot_scope"].includes(k)) &&
     (args.computer_id === undefined || validId(args.computer_id)) &&
     (args.include_screenshot === undefined || typeof args.include_screenshot === "boolean") &&
     (args.element_name === undefined || (args.include_screenshot === false &&
       typeof args.element_name === "string" && args.element_name.trim() !== "" && args.element_name.length <= 120)) &&
+    (args.screenshot_scope === undefined || (args.screenshot_scope === "foreground" && args.include_screenshot !== false)) &&
     validUiChangeWait(args, args.include_screenshot === false);
 }
 function validAct(args) {

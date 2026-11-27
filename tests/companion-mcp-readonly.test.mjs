@@ -307,3 +307,15 @@ test('mel_observe forwards exact accessible names only on text observations', as
   assert.equal((await observe({ include_screenshot: false, element_name: '   ' })).status, 400);
   assert.equal((await observe({ include_screenshot: false, element_name: 'a'.repeat(121) })).status, 400);
 });
+
+test('foreground capture is an explicit screenshot option', async () => {
+  const observe = arguments_ => handleCompanionMcp(call('tools/call', 3, {
+    name: 'mel_observe', arguments: arguments_
+  }), { ...args, observe: async options => {
+    assert.equal(options.screenshot_scope, 'foreground');
+    return { snapshot: {}, image_base64: 'AA==', image_mime_type: 'image/png' };
+  } });
+  assert.equal((await observe({ screenshot_scope: 'foreground' })).status, 200);
+  assert.equal((await observe({ include_screenshot: false, screenshot_scope: 'foreground' })).status, 400);
+  assert.equal((await observe({ screenshot_scope: 'unknown' })).status, 400);
+});

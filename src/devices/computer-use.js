@@ -274,6 +274,8 @@ export function normalizeComputerUseRequest(input = {}) {
         ? { wait_for_ui_change_ms: step.wait_for_ui_change_ms } : {}),
       ...(step?.action === COMPUTER_USE_ACTIONS.UI_SNAPSHOT && typeof step.element_name === "string" &&
           step.element_name.trim() && step.element_name.length <= 120 ? { element_name: step.element_name } : {}),
+      ...(step?.action === COMPUTER_USE_ACTIONS.SCREENSHOT && step.screenshot_scope === "foreground"
+        ? { screenshot_scope: step.screenshot_scope } : {}),
       key: boundedText(step?.key, 80),
       // Unmodified inspection HWND: a numeric handle is accepted only when exact in JS.
       tab_index: numeric(step?.tab_index),

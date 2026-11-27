@@ -1127,7 +1127,7 @@ function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Fo
     # Server rejects captures above 5 MiB. Keep the whole virtual desktop;
     # progressively shrink large PNGs instead of sending an oversized payload.
     $maxBytes = 5 * 1024 * 1024
-    if ($Compact) { $maxBytes = 1024 * 1024 }
+    if ($Compact) { $maxBytes = 500 * 1024 }
     $scale = 1.0
     for ($attempt = 0; $attempt -lt 9; $attempt++) {
       $scaled = $null
@@ -1158,11 +1158,24 @@ function Capture-PngBytes([System.Drawing.Rectangle]$bounds = [System.Windows.Fo
   } finally { $bmp.Dispose() }
 }
 
-function Upload-Screenshot([string]$commandId) {
+function Upload-Screenshot([string]$commandId, [switch]$ForegroundOnly) {
   # Preserve the original virtual-screen geometry even when PNG size limits force downscaling.
   Assert-LocalRemoteAccess
   $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $window = [IntPtr]::Zero
+  if ($ForegroundOnly) {
+    $window = [MelNative]::GetForegroundWindow()
+    $rect = New-Object MelNative+RECT
+    if ($window -eq [IntPtr]::Zero -or -not [MelNative]::GetWindowRect($window, [ref]$rect)) {
+      throw "SCREENSHOT_FOREGROUND_UNAVAILABLE"
+    }
+    $windowBounds = [System.Drawing.Rectangle]::FromLTRB($rect.Left, $rect.Top, $rect.Right, $rect.Bottom)
+    $bounds = [System.Drawing.Rectangle]::Intersect($bounds, $windowBounds)
+  }
   [byte[]]$bytes = Capture-PngBytes $bounds -Compact
+  if ($ForegroundOnly -and [MelNative]::GetForegroundWindow() -ne $window) {
+    throw "SCREENSHOT_FOREGROUND_CHANGED"
+  }
   if ($bytes.Length -lt 8 -or $bytes.Length -gt (5 * 1024 * 1024)) { throw "SCREENSHOT_BINARY_PAYLOAD_INVALID" }
   Assert-LocalRemoteAccess
   $uri = "$Server/api/computer/v1/screenshot?command_id=$([uri]::EscapeDataString($commandId))"
@@ -3588,12 +3601,13 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission
-      $shot = Upload-Screenshot $commandId
+      $foregroundOnly = [string]$step.screenshot_scope -ceq "foreground"
+      $shot = Upload-Screenshot $commandId -ForegroundOnly:$foregroundOnly
       if ([string]$shot.key -eq '' -or [string]$shot.view_url -eq '' -or
           [string]$shot.key -notlike "computer/screenshots/$ComputerId/*" -or
           $null -eq $shot.screen_bounds -or [int]$shot.screen_bounds.width -le 0 -or
           [int]$shot.screen_bounds.height -le 0) { throw "SCREENSHOT_UPLOAD_UNCONFIRMED" }
-      return @{ action=$action; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
+      return @{ action=$action; screenshot_scope=[string]$step.screenshot_scope; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
     }
     "cursor.move" {
       if (-not [MelNative]::SetCursorPos([int]$step.x, [int]$step.y)) { throw "CURSOR_MOVE_FAILED" }
