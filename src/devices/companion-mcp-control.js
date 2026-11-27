@@ -391,6 +391,7 @@ export async function awaitCompanionProposalForMcp(env, {
     reportedStatus === "REPORTED_COMPLETED_WINDOW_UNCONFIRMED" ? "unconfirmed" : null;
   const status = localVerification ? "REPORTED_COMPLETED" : reportedStatus;
   const terminal = status.startsWith("REPORTED_") || status === "REVOKED";
+  const reportedQueued = status === "REPORTED_QUEUED";
   let confirmation;
   if (status === "CLAIMED") {
     const device = await env.DB.prepare("SELECT halted,metadata FROM computer_devices WHERE id=? LIMIT 1").bind(computerId).first();
@@ -409,6 +410,8 @@ export async function awaitCompanionProposalForMcp(env, {
     computer_id: computerId,
     status,
     pending: !terminal,
+    ...(reportedQueued ? { execution_outcome: "unknown" } : {}),
+    ...(status === "AUTHORIZED_ONCE" ? { execution_outcome: "awaiting_receipt" } : {}),
     ...(!terminal && Number.isSafeInteger(row.expires_at) && row.expires_at > 0
       ? { expires_at: new Date(row.expires_at * 1000).toISOString() } : {}),
     ...(confirmation ? { confirmation } : {}),
@@ -416,7 +419,11 @@ export async function awaitCompanionProposalForMcp(env, {
     visually_verified: false,
     ...(localVerification ? { local_verification: localVerification } : {}),
     ...(["REPORTED_BLOCKED", "REPORTED_FAILED"].includes(status) && isCompanionReceiptReason(reason) ? { reason } : {}),
-    next_step: status === "REPORTED_COMPLETED" ? "Call mel_observe to verify the visible result." : null
+    next_step: status === "REPORTED_COMPLETED"
+      ? "Vérifier le résultat visible avec mel_observe."
+      : reportedQueued ? "Ancien reçu de mise en file. Vérifier le résultat visible avant toute relance."
+      : confirmation?.display === "window_foreground" ? "La fenêtre de confirmation a été observée au premier plan. Répondre localement si la demande est toujours affichée."
+      : null
   };
 }
 

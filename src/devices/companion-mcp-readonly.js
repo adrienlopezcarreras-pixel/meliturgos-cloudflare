@@ -442,15 +442,20 @@ export async function handleCompanionMcp(request, deps) {
               wait_ms: queued.idempotent_replay ? 0 : waitMs
             });
             timing.receipt_ms = Math.round(performance.now() - receiptStarted);
-            if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false && receipt.pending === false) {
+            if (receipt?.request_id === proposal.request_id && receipt.visually_verified === false) {
               const completed = receipt.device_reported === "completed";
+              const uncertain = receipt.status === "RECEIPT_MISSING" || receipt.status === "AUTHORIZED_ONCE" ||
+                receipt.execution_outcome === "unknown";
               const outcome = { ...queued, status: receipt.status,
                 device_reported: receipt.device_reported,
-                executed: receipt.status === "RECEIPT_MISSING" ? null : completed,
+                executed: uncertain ? null : completed,
                 ...(receipt.reason ? { reason: receipt.reason } : {}),
                 ...(receipt.local_verification ? { local_verification: receipt.local_verification } : {}),
-                instruction: completed || receipt.status === "RECEIPT_MISSING" ? receipt.next_step ||
-                  "Appeler mel_observe pour vérifier le résultat visible." : null };
+                ...(receipt.expires_at ? { expires_at: receipt.expires_at } : {}),
+                ...(receipt.confirmation ? { confirmation: receipt.confirmation } : {}),
+                instruction: receipt.next_step || (completed || uncertain
+                  ? "Vérifier le résultat visible et consulter le même identifiant avant toute relance."
+                  : receipt.pending ? queued.instruction : null) };
               if (completed && observeAfter && !queued.idempotent_replay) {
                 const observationStarted = performance.now();
                 const observation = await observeCompletedAction(deps, actionArgs.computer_id, uiChangeWaitMs);
