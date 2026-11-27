@@ -92,7 +92,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.24";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.25";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1181,11 +1181,11 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  const id=b.computer_id,action=b.action,payload=b.payload;
  if(typeof id!=="string"||id.length<1||id.length>128||/[^\x21-\x7e]/.test(id)
-    ||typeof action!=="string"||!["windows.app.open","windows.window.activate","windows.window.close","windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.drag","windows.input.key","windows.input.type"].includes(action)
+    ||typeof action!=="string"||!["windows.app.open","windows.window.activate","windows.window.close","windows.input.click","windows.taskbar.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll","windows.input.drag","windows.input.key","windows.input.type"].includes(action)
     ||!payload||typeof payload!=="object"||Array.isArray(payload))return json({ok:false,code:"INVALID_PROPOSAL"},400);
  if(action==="windows.app.open"&&(Object.keys(payload).some(k=>k!=="app")||!validCompanionAppName(payload.app)))
   return json({ok:false,code:"INVALID_APP"},400);
- if(["windows.input.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll"].includes(action)){
+ if(["windows.input.click","windows.taskbar.click","windows.input.double_click","windows.input.right_click","windows.input.middle_click","windows.input.scroll","windows.input.horizontal_scroll"].includes(action)){
   const isScroll=["windows.input.scroll","windows.input.horizontal_scroll"].includes(action);
   const fields=isScroll?["x","y","notches"]:["x","y"];
   if(Object.keys(payload).some(k=>!fields.includes(k))||!Number.isInteger(payload.x)||!Number.isInteger(payload.y)||Math.abs(payload.x)>16384||Math.abs(payload.y)>16384)
@@ -1213,6 +1213,9 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
     !/^[1-9][0-9]{0,18}$/.test(payload.window_handle)))
   return json({ok:false,code:"INVALID_WINDOW_ACTIVATION_TARGET"},400);
  const expectedWindow=b.expected_window;
+ const isTaskbarClick=action==="windows.taskbar.click";
+ if(isTaskbarClick&&expectedWindow===undefined)
+  return json({ok:false,code:"INVALID_EXPECTED_WINDOW"},400);
  if(expectedWindow!==undefined&&(action==="windows.app.open"||expected===undefined||
     typeof expectedWindow!=="string"||!/^[1-9][0-9]{0,18}$/.test(expectedWindow)))
   return json({ok:false,code:"INVALID_EXPECTED_WINDOW"},400);
@@ -1229,7 +1232,7 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  if(expectedWindow!==undefined||isWindowAction){
   const engineSeen=Number(device.metadata?.engine_direct_heartbeat_at);
   const now=Date.now();
-  if(!versionAtLeast(device.metadata?.engine_version,"1.5.22")||
+  if(!versionAtLeast(device.metadata?.engine_version,isTaskbarClick?"1.5.25":"1.5.22")||
      !Number.isSafeInteger(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>=35_000)
    return json({ok:false,code:"COMPANION_EXPECTED_WINDOW_UNSUPPORTED"},409);
  }
