@@ -252,7 +252,7 @@ test('a signed drag checks the foreground throughout and always releases the but
   assert.match(drag, /Assert-SignedDragPoint \$foreground \$dragEnd/);
   assert.match(drag, /for \([\s\S]*Assert-SignedDragPoint \$foreground \$dragPoint/);
   assert.match(drag, /finally \{\s+\[MelNative\]::mouse_event\(\$MOUSE_LEFTUP/);
-  assert.match(asset, /if \(\$action -eq "windows.input.drag" -or -not \$session/);
+  assert.match(asset, /\$action -eq "windows.input.drag"\) \{\s+if \(\$session -cne \(Get-SignedControlGrant -Extended\)\)/);
 });
 
 test('explicit window activation checks the target again after single-use authorization', () => {
