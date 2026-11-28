@@ -1,0 +1,69 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline/promises';
+
+const repository = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
+const workflow = 'deploy-cloudflare-release.yml';
+const validityMs = 15 * 60_000;
+
+function gh(args) {
+  return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
+}
+
+function verifyPointer(branch, sha) {
+  if (!/^release\/[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/.test(branch) || !/^[a-f0-9]{40}$/.test(sha)) {
+    throw new Error('Une branche release/* et le SHA Git complet sont requis.');
+  }
+  const actual = gh(['api', `repos/${repository}/git/ref/heads/${branch}`, '--jq', '.object.sha']);
+  if (actual !== sha) throw new Error('La branche de release ne pointe plus sur le SHA demandé.');
+  const status = gh(['api', `repos/${repository}/compare/${sha}...main`, '--jq', '.status']);
+  if (!['identical', 'ahead'].includes(status)) throw new Error('Le SHA de release doit appartenir à main.');
+}
+
+function digest(plan) {
+  return createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+}
+
+async function main([command, path, branch, sha, ...extra]) {
+  if (!path || extra.length || !['prepare', 'approve'].includes(command)) {
+    throw new Error('Usage : prepare <fichier> <branche release/*> <SHA> | approve <fichier>');
+  }
+  if (command === 'prepare') {
+    verifyPointer(branch ?? '', sha ?? '');
+    const plan = { repository, workflow, branch, sha, mode: 'companion_desktop', expiresAt: Date.now() + validityMs };
+    writeFileSync(path, JSON.stringify(plan, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    console.log('Plan enregistré pour validation locale par le propriétaire.');
+    return;
+  }
+  if (branch || sha || !process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error('La validation propriétaire exige un terminal interactif.');
+  }
+  const plan = JSON.parse(readFileSync(path, 'utf8'));
+  if (plan.repository !== repository || plan.workflow !== workflow || plan.mode !== 'companion_desktop' ||
+      !Number.isSafeInteger(plan.expiresAt) || plan.expiresAt <= Date.now() || plan.expiresAt > Date.now() + validityMs) {
+    throw new Error('Plan invalide ou expiré.');
+  }
+  verifyPointer(plan.branch, plan.sha);
+  const fingerprint = digest(plan).slice(0, 12);
+  console.log(JSON.stringify(plan, null, 2));
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  let answer;
+  try {
+    answer = await terminal.question(`Pour autoriser ce déploiement Production, saisissez ${fingerprint} : `);
+  } finally {
+    terminal.close();
+  }
+  if (answer !== fingerprint || Date.now() >= plan.expiresAt) throw new Error('Validation absente ou expirée.');
+  verifyPointer(plan.branch, plan.sha);
+  if (Date.now() >= plan.expiresAt) throw new Error('Validation expirée.');
+  gh(['workflow', 'run', workflow, '--repo', repository, '--ref', 'main',
+    '-f', `release_branch=${plan.branch}`, '-f', `expected_sha=${plan.sha}`,
+    '-f', 'approval=DEPLOY_APPROVED', '-f', 'companion_desktop_release=true']);
+  console.log('Demande transmise à GitHub Actions. La publication reste à confirmer dans le workflow.');
+}
+
+main(process.argv.slice(2)).catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
