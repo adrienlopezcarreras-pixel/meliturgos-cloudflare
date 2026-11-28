@@ -705,6 +705,10 @@ async function heartbeat(request,env,a){
  const patch={};
  if(supervisorBeat&&b.version!==undefined)patch.version=b.version||null;
  if(engineBeat)patch.engine_version=b.engine_version.trim();
+ if(engineBeat||b.remote_access_enabled===false){
+  patch.local_control_grant=engineBeat&&b.remote_access_enabled===true&&
+   ["active","legacy","inactive"].includes(b.local_control_grant)?b.local_control_grant:null;
+ }
  // Only the authenticated engine publishes its currently consented local roots.
  if(engineBeat&&Array.isArray(b.allowed_paths))patch.allowed_paths=b.allowed_paths.filter(p=>typeof p==="string"&&/^[A-Za-z]:\\/.test(p)&&p.length<=4096&&!p.includes("\u0000")).slice(0,64);
  if(b.engine_refresh_status!==undefined)patch.engine_refresh_status=safe(b.engine_refresh_status,80)||null;

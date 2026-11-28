@@ -545,6 +545,8 @@ static class MelApp
                 {"device", ComputerId}, {"server", Server}, {"scope", "desktop_v2"}, {"id", Guid.NewGuid().ToString("N")}
             });
         }
+        if (signedControlEnabled && !HasSignedControlGrant(true))
+            throw new InvalidOperationException("L’autorisation locale n’a pas été enregistrée.");
         RestartCompanion();
     }
 

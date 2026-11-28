@@ -195,6 +195,7 @@ function New-MelTrayIcon {
     try {
       Assert-LocalRemoteAccess
       Save-SignedControlGrant
+      if(-not (Get-SignedControlGrant -Extended)){throw "SIGNED_CONTROL_GRANT_NOT_PERSISTED"}
     }catch{
       [void][System.Windows.Forms.MessageBox]::Show("Impossible d’activer le pilotage. Vérifiez que l’accès à distance est autorisé.")
     }
@@ -1648,6 +1649,10 @@ function Send-Heartbeat {
   $diag.wake_failure = $script:ProposalWakeLastFailure
   $diag.receipt_delivery = $script:SignedReceiptDeliveryState
   if ($script:SignedReceiptDeliveryState -eq "retry_pending") { $diag.receipt_failure = $script:SignedReceiptFailure }
+  $body.local_control_grant = if($body.remote_access_enabled -ne $true){"inactive"}
+    elseif(Get-SignedControlGrant -Extended){"active"}
+    elseif(Get-SignedControlGrant){"legacy"}
+    else{"inactive"}
   $body.heartbeat_diag = $diag
   $started = Get-Date
   try {
