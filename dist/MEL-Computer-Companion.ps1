@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.27"
+$Version = "1.5.28"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -177,7 +177,7 @@ function New-MelTrayIcon {
 
   $open = $menu.Items.Add("Ouvrir MEL")
   $panel = $menu.Items.Add("Companion MEL")
-  $startControl = $menu.Items.Add("Autoriser le pilotage jusqu’à révocation")
+  $startControl = $menu.Items.Add("Autoriser les applications cochées et la barre des tâches jusqu’à révocation")
   $stopControl = $menu.Items.Add("Révoquer le pilotage")
   [void]$menu.Items.Add("-")
   $quit = $menu.Items.Add("Quitter")
@@ -191,10 +191,11 @@ function New-MelTrayIcon {
   $open.add_Click({ Open-MelUi })
   $panel.add_Click({ Show-MelTrayPanel })
   $startControl.add_Click({
-    if(Get-SignedControlGrant){return}
+    if(Get-SignedControlGrant -Extended){return}
     try {
       Assert-LocalRemoteAccess
       Save-SignedControlGrant
+      if(-not (Get-SignedControlGrant -Extended)){throw "SIGNED_CONTROL_GRANT_NOT_PERSISTED"}
     }catch{
       [void][System.Windows.Forms.MessageBox]::Show("Impossible d’activer le pilotage. Vérifiez que l’accès à distance est autorisé.")
     }
@@ -732,17 +733,17 @@ function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
   }
 }
 
-function Get-SignedControlGrant {
+function Get-SignedControlGrant([switch]$Extended) {
   try {
     $grant=Get-Content -Raw -Encoding UTF8 -LiteralPath $SignedControlGrantPath -ErrorAction Stop | ConvertFrom-Json
-    if ($grant.device -ceq $ComputerId -and $grant.server -ceq $Server -and $grant.id -cmatch '^[a-f0-9]{32}$') {
+    if ($grant.device -ceq $ComputerId -and $grant.server -ceq $Server -and $grant.id -cmatch '^[a-f0-9]{32}$' -and (-not $Extended -or $grant.scope -ceq "desktop_v2")) {
       return [string]$grant.id
     }
   }catch{return}
 }
 
 function Save-SignedControlGrant {
-  $grant=@{ device=$ComputerId; server=$Server; id=[Guid]::NewGuid().ToString("N") }
+  $grant=@{ device=$ComputerId; server=$Server; scope="desktop_v2"; id=[Guid]::NewGuid().ToString("N") }
   $temp=$SignedControlGrantPath + "." + $grant.id + ".tmp"
   try {
     [IO.File]::WriteAllText($temp, ($grant | ConvertTo-Json -Compress))
@@ -756,12 +757,16 @@ function Save-SignedControlGrant {
   }
 }
 
-function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason) {
+function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason,[switch]$Taskbar,[switch]$WindowTarget,[switch]$AltTab) {
   if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
-  if ($action -eq "windows.input.drag" -or -not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
+  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     if ($current.remote_access_enabled -ne $true) { return $false }
+    if ($Taskbar -or $WindowTarget -or $AltTab -or $action -eq "windows.input.drag") {
+      if ($session -cne (Get-SignedControlGrant -Extended)) { return $false }
+      if ($Taskbar) { return $current.allowed_apps -contains "explorer" }
+    }
     if ($action -eq "windows.app.open") {
       return -not $launch['item'] -and $current.allowed_apps -contains $launch.name
     }
@@ -1006,9 +1011,12 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     $session=Get-SignedControlGrant
     $consentReason=if($session){"single_use_action"}else{"grant_missing_or_invalid"}
-    $useSession=-not $isWindowAction -and -not $isTaskbarClick -and -not $isAltTab -and $session -and (Test-SignedControlSession $session $foreground $action $launch ([ref]$consentReason))
+    $grantTarget=if($isWindowAction){$activationWindow}else{$foreground}
+    $useSession=$session -and
+      (Test-SignedControlSession $session $grantTarget $action $launch ([ref]$consentReason) -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
+      if(Get-SignedControlGrant -Extended){throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"}
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
       if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath $consentReason)){
         $status="owner_declined";return
@@ -1032,7 +1040,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     Assert-LocalRemoteAccess
     [System.Windows.Forms.Application]::DoEvents()
     if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
-    if($useSession -and -not (Test-SignedControlSession $session $foreground $action $launch)){
+    if($useSession -and -not (Test-SignedControlSession $session $grantTarget $action $launch -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)){
       throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
     }
     $stage="execute"
@@ -1125,8 +1133,9 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
           [void][MelNative]::SetForegroundWindow($activationWindow)
         }
         $activationClock = [System.Diagnostics.Stopwatch]::StartNew()
-        while ([MelNative]::GetForegroundWindow() -ne $activationWindow -or [MelNative]::IsIconic($activationWindow)) {
+        while ($true) {
           $active = [MelNative]::GetForegroundWindow()
+          if ($active -eq $activationWindow -and -not [MelNative]::IsIconic($activationWindow)) { break }
           if ($active -ne $foreground -and $active -ne $activationWindow) {
             throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
           }
@@ -1640,6 +1649,10 @@ function Send-Heartbeat {
   $diag.wake_failure = $script:ProposalWakeLastFailure
   $diag.receipt_delivery = $script:SignedReceiptDeliveryState
   if ($script:SignedReceiptDeliveryState -eq "retry_pending") { $diag.receipt_failure = $script:SignedReceiptFailure }
+  $body.local_control_grant = if($body.remote_access_enabled -ne $true){"inactive"}
+    elseif(Get-SignedControlGrant -Extended){"active"}
+    elseif(Get-SignedControlGrant){"legacy"}
+    else{"inactive"}
   $body.heartbeat_diag = $diag
   $started = Get-Date
   try {
@@ -4069,7 +4082,8 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     throw "UI_SNAPSHOT_FOREGROUND_CHANGED"
   }
   if ($pageOffset -lt 0 -and $items.Count -eq 0 -and (-not $elementName -or $descendants.Count -gt 0)) {
-    throw ('UI_SNAPSHOT_NO_CONTROLS: descendants=' + $descendants.Count + '; controls=' + ($observed -join ' | ') + '; errors=' + ($snapshotErrors -join ' | ') + '; interactive=' + [Environment]::UserInteractive)
+    # Window inventory remains useful when the foreground exposes no UIA controls.
+    $truncated = $true
   }
   $title = ''
   $process = ''

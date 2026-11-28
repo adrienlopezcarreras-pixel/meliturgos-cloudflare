@@ -18,6 +18,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_direct_heartbeat_at') END AS engine_seen,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.local_control_grant') END AS local_control_grant,
+      CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.engine_heartbeat_at') END AS observation_engine_seen,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.supervisor_heartbeat_at') END AS supervisor_seen,
@@ -65,6 +67,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
           ...(row.receipt_delivery === "retry_pending" &&
             ["ack_mismatch", "http_rejected", "transport_or_local_failure"].includes(row.receipt_failure)
             ? { receipt_failure: row.receipt_failure } : {}) } : {}),
+      ...(online && freshEngine && Number(row?.halted) !== 1 && ["active", "legacy", "inactive"].includes(row?.local_control_grant)
+        ? { local_control_grant: row.local_control_grant } : {}),
       ...(online && freshEngine && ["connected", "http_fallback"].includes(row?.wake_state)
         ? { wake_state: row.wake_state,
           ...(["socket_closed", "connect_timeout", "transport_failure"].includes(row.wake_failure)

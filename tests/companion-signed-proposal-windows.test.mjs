@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.27"/);
+  assert.match(asset, /\$Version = "1\.5\.28"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -252,17 +252,17 @@ test('a signed drag checks the foreground throughout and always releases the but
   assert.match(drag, /Assert-SignedDragPoint \$foreground \$dragEnd/);
   assert.match(drag, /for \([\s\S]*Assert-SignedDragPoint \$foreground \$dragPoint/);
   assert.match(drag, /finally \{\s+\[MelNative\]::mouse_event\(\$MOUSE_LEFTUP/);
-  assert.match(asset, /if \(\$action -eq "windows.input.drag" -or -not \$session/);
+  assert.match(asset, /\$action -eq "windows.input.drag"\) \{\s+if \(\$session -cne \(Get-SignedControlGrant -Extended\)\)/);
 });
 
 test('explicit window activation checks the target again after single-use authorization', () => {
   const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'));
-  assert.match(action, /\$useSession=-not \$isWindowAction/);
+  assert.match(action, /-Taskbar:\$isTaskbarClick -WindowTarget:\$isWindowAction/);
   const authorization = action.indexOf('/proposals/control-state?request_id=');
   const setter = action.indexOf('SetForegroundWindow($activationWindow)');
   assert.ok(authorization >= 0 && setter > authorization);
   assert.match(action.slice(authorization, setter), /Get-SignedActivationTitle \$activationWindow \$activationProcess/);
-  assert.match(action.slice(setter), /GetForegroundWindow\(\) -ne \$activationWindow/);
+  assert.match(action.slice(setter), /\$active -eq \$activationWindow -and -not \[MelNative\]::IsIconic/);
 });
 
 test('Express reports a bounded Windows event history with a restart identifier', () => {
