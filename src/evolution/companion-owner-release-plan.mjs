@@ -26,11 +26,24 @@ function checkPlan(p) {
     || p.expiresAt !== p.createdAt + TTL || p.fingerprint !== fingerprint(p)) fail('RELEASE_PLAN_INVALID');
   return p;
 }
-function exactRun(p, run) {
-  return Boolean(run && Number.isSafeInteger(run.id) && run.id > 0 && run.repository === p.repository
-    && run.workflow === p.workflow && run.plan_id === p.id && run.release_branch === p.branch
-    && run.expected_sha === p.sha && run.mode === p.mode && run.event === 'workflow_dispatch');
+// GitHub's head_sha is the workflow ref (main), not the release candidate.
+// The immutable workflow run title binds the actual dispatch inputs to this
+// plan. Never manufacture this evidence from the expected plan alone.
+export function expectedOwnerRunName(p) {
+  checkPlan(p);
+  return 'MEL owner '+p.id+' '+p.sha+' '+p.branch+' d1a0s0b0m0o0p1';
 }
+function exactRun(p, run) {
+  if (!run || !Number.isSafeInteger(run.id) || run.id <= 0) return false;
+  const createdAt = Date.parse(run.created_at);
+  const workflowPath = '.github/workflows/'+p.workflow;
+  return run.repository?.full_name === p.repository
+    && [workflowPath,workflowPath+'@refs/heads/main'].includes(run.path)
+    && run.head_branch === 'main' && run.event === 'workflow_dispatch'
+    && run.display_title === expectedOwnerRunName(p)
+    && Number.isFinite(createdAt) && createdAt >= Math.floor(p.createdAt/1000)*1000;
+}
+
 function live(p, now) {
   if (!Number.isSafeInteger(now) || now < p.createdAt || now >= p.expiresAt) fail('RELEASE_PLAN_EXPIRED');
 }
@@ -94,7 +107,7 @@ export function createOwnerReleaseService({ store, verifyPointer, authenticateOw
     let receipt;
     try {
       live(row.plan,now());
-      receipt = await dispatch({plan:row.plan,ref:'main',inputs:{release_branch:row.plan.branch,expected_sha:row.plan.sha,approval:'DEPLOY_APPROVED',companion_desktop_release:true,autonomous_release:false,companion_mcp_status_only:false}});
+      receipt = await dispatch({plan:row.plan,ref:'main',inputs:{release_branch:row.plan.branch,expected_sha:row.plan.sha,approval:'DEPLOY_APPROVED',companion_desktop_release:true,autonomous_release:false,companion_mcp_status_only:false,full_r2_backup:false,owner_max_autorelease:false,owner_start_after_verified_release:false,expected_owner_control_version:'',owner_release_plan_id:row.plan.id}});
     } catch { return claimed; }
     if (Number.isSafeInteger(receipt?.workflow_run_id) && receipt.workflow_run_id > 0) {
       claimed = await move(claimed,{runHint:receipt.workflow_run_id});
@@ -107,8 +120,10 @@ export function createOwnerReleaseService({ store, verifyPointer, authenticateOw
     if (typeof findRun !== 'function') return row;
     let found;
     try { found = await findRun({plan:row.plan,runHint:row.runId || row.runHint}); } catch { return row; }
-    if (!Array.isArray(found) || found.length !== 1 || !exactRun(row.plan,found[0])) return row;
-    const run = found[0];
+    if (!Array.isArray(found)) return row;
+    const matched = found.filter(run => exactRun(row.plan,run));
+    if (matched.length !== 1) return row;
+    const run = matched[0];
     if ((row.runId && row.runId !== run.id) || (row.runHint && row.runHint !== run.id)) return row;
     return move(row,{state:'submitted',runId:run.id,workflowResult:{status:run.status || 'unknown',conclusion:run.conclusion || null}});
   }
