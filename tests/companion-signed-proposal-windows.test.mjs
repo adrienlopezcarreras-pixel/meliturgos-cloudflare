@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.29"/);
+  assert.match(asset, /\$Version = "1\.5\.30"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -271,4 +271,16 @@ test('Express reports a bounded Windows event history with a restart identifier'
   assert.match(asset, /Sequence = \+\+sequence, Kind = kind/);
   assert.match(asset, /\$snapshot\.ui_event_epoch = \$script:ExpressUiWatch\.Epoch/);
   assert.match(asset, /finally \{\s*if \(\$script:ExpressUiWatch\) \{ \$script:ExpressUiWatch\.Dispose\(\)/);
+});
+
+
+test('French and English application labels retain the exact local allowlist', () => {
+  const resolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
+  for (const label of ['Bloc-notes','Bloc notes','Calculatrice','Explorateur','Explorateur de fichiers','File Explorer','Windows Explorer','Explorateur Windows','Microsoft Edge','Google Chrome','Mozilla Firefox']) {
+    assert.ok(resolver.indexOf('"'+label+'"') >= 0 && resolver.indexOf('"'+label+'"') < resolver.indexOf('id=(Resolve-App $name)'), label);
+  }
+  assert.match(resolver, /\$name=\$name\.ToLowerInvariant\(\)/);
+  assert.ok(resolver.indexOf('id=(Resolve-App $name)') < resolver.indexOf('Get-StartApps'));
+  const allowed = asset.slice(asset.indexOf('function Resolve-App'), asset.indexOf('function Select-SignedAppEntry'));
+  assert.match(allowed, /APP_OUTSIDE_LOCAL_ALLOWLIST/);
 });

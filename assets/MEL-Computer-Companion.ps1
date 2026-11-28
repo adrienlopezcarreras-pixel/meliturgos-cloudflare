@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.29"
+$Version = "1.5.30"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1877,9 +1877,17 @@ function Resolve-SignedApp([string]$name) {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
   }
   $name=$name.Trim()
+  # Exact aliases for the six locally authorized applications only.
+  # All aliases still pass through Resolve-App and the same local allowlist.
+  if ($name -in @("Bloc-notes","Bloc notes")) { $name="notepad" }
   if ($name -eq "Calculatrice") { $name="calculator" }
+  if ($name -in @("Explorateur","Windows Explorer","Explorateur Windows")) { $name="explorer" }
+  if ($name -eq "Microsoft Edge") { $name="msedge" }
+  if ($name -eq "Google Chrome") { $name="chrome" }
+  if ($name -eq "Mozilla Firefox") { $name="firefox" }
   if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
   if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
+    $name=$name.ToLowerInvariant()
     return @{ name=$name; id=(Resolve-App $name) }
   }
   $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath -ErrorAction Stop | ConvertFrom-Json
