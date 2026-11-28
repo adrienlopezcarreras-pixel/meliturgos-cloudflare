@@ -506,7 +506,7 @@ static class MelApp
 
     static readonly string SignedControlGrantPath = Path.Combine(MelDir, "signed-control-grant.json");
 
-    public static bool HasSignedControlGrant()
+    public static bool HasSignedControlGrant(bool extended = false)
     {
         try
         {
@@ -514,7 +514,8 @@ static class MelApp
             var id = S(grant, "id");
             Guid parsedId;
             return S(grant, "device") == ComputerId && S(grant, "server") == Server &&
-                Guid.TryParseExact(id, "N", out parsedId) && id == parsedId.ToString("N");
+                Guid.TryParseExact(id, "N", out parsedId) && id == parsedId.ToString("N") &&
+                (!extended || S(grant, "scope") == "desktop_v2");
         }
         catch { return false; }
     }
@@ -538,10 +539,10 @@ static class MelApp
         if (!signedControlEnabled) File.Delete(SignedControlGrantPath);
         WriteConfigAtomically(next);
         Config = next;
-        if (signedControlEnabled && !HasSignedControlGrant())
+        if (signedControlEnabled && !HasSignedControlGrant(true))
         {
             WriteJsonAtomically(SignedControlGrantPath, new Dictionary<string, object> {
-                {"device", ComputerId}, {"server", Server}, {"id", Guid.NewGuid().ToString("N")}
+                {"device", ComputerId}, {"server", Server}, {"scope", "desktop_v2"}, {"id", Guid.NewGuid().ToString("N")}
             });
         }
         RestartCompanion();
@@ -1504,8 +1505,8 @@ class PermissionsForm : Form
         };
         content.Controls.Add(remoteAccess);
         signedControl=new CheckBox {
-            Text="Autoriser le pilotage sans confirmation pour les applications cochées, jusqu’à révocation",
-            Checked=remoteAccess.Checked && MelApp.HasSignedControlGrant(),
+            Text="Autoriser le pilotage sans confirmation des applications cochées et de la barre des tâches (Explorateur coché), jusqu’à révocation",
+            Checked=remoteAccess.Checked && MelApp.HasSignedControlGrant(true),
             Enabled=remoteAccess.Checked,
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
             Size=new Size(740,52),Location=new Point(24,430)
