@@ -756,13 +756,13 @@ function Save-SignedControlGrant {
   }
 }
 
-function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason,[switch]$Taskbar,[switch]$WindowTarget) {
+function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason,[switch]$Taskbar,[switch]$WindowTarget,[switch]$AltTab) {
   if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
-  if ($action -eq "windows.input.drag" -or -not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
+  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
     if ($current.remote_access_enabled -ne $true) { return $false }
-    if ($Taskbar -or $WindowTarget) {
+    if ($Taskbar -or $WindowTarget -or $AltTab -or $action -eq "windows.input.drag") {
       if ($session -cne (Get-SignedControlGrant -Extended)) { return $false }
       if ($Taskbar) { return $current.allowed_apps -contains "explorer" }
     }
@@ -1011,10 +1011,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $session=Get-SignedControlGrant
     $consentReason=if($session){"single_use_action"}else{"grant_missing_or_invalid"}
     $grantTarget=if($isWindowAction){$activationWindow}else{$foreground}
-    $useSession=$action -ne "windows.window.close" -and -not $isAltTab -and $session -and
-      (Test-SignedControlSession $session $grantTarget $action $launch ([ref]$consentReason) -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction)
+    $useSession=$session -and
+      (Test-SignedControlSession $session $grantTarget $action $launch ([ref]$consentReason) -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
+      if(Get-SignedControlGrant -Extended){throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"}
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
       if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath $consentReason)){
         $status="owner_declined";return
@@ -1038,7 +1039,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     Assert-LocalRemoteAccess
     [System.Windows.Forms.Application]::DoEvents()
     if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_STOP_OR_FOCUS_CHANGED"}
-    if($useSession -and -not (Test-SignedControlSession $session $grantTarget $action $launch -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction)){
+    if($useSession -and -not (Test-SignedControlSession $session $grantTarget $action $launch -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)){
       throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
     }
     $stage="execute"
