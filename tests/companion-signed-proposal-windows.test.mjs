@@ -284,3 +284,16 @@ test('French and English application labels retain the exact local allowlist', (
   const allowed = asset.slice(asset.indexOf('function Resolve-App'), asset.indexOf('function Select-SignedAppEntry'));
   assert.match(allowed, /APP_OUTSIDE_LOCAL_ALLOWLIST/);
 });
+
+
+test('Alt+Tab modifier checks never overwrite the PowerShell signing key', () => {
+  const start = asset.indexOf('function Invoke-SignedProposal(');
+  const end = asset.indexOf('$script:SignedProposalActiveUntil', start);
+  assert.ok(start >= 0 && end > start);
+  const body = asset.slice(start, end);
+  assert.match(body, /foreach\(\$modifierVirtualKey in @\(0x09,0x10,0x11,0x12,0x5B,0x5C\)\)/);
+  assert.match(body, /GetAsyncKeyState\(\$modifierVirtualKey\)/);
+  assert.doesNotMatch(body, /foreach\s*\(\s*\$key\s+in\b/i);
+  assert.match(body, /Test-SignedProposal \$Proposal \$Key/);
+  assert.match(body, /Send-SignedProposalReceipt \$requestId \$status \$Key/);
+});

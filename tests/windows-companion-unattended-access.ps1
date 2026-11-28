@@ -105,3 +105,29 @@ try {
   Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue
 }
 Write-Host 'COMPANION_EXACT_FR_EN_APP_ALIASES_AND_DENIALS_OK'
+
+
+# PowerShell variables are case-insensitive. The modifier loop must not mutate
+# the signing-key parameter. Parse the real function, and execute just the
+# loop header with a harmless body (no keyboard input, no device credentials).
+$parseTokens = $null
+$parseErrors = $null
+$engineAst = [System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$parseTokens,[ref]$parseErrors)
+if ($parseErrors.Count -ne 0) { throw 'SIGNED_ENGINE_PARSE_FAILED' }
+$proposalAst = $engineAst.Find({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-SignedProposal'
+},$true)
+if (-not $proposalAst) { throw 'SIGNED_PROPOSAL_AST_MISSING' }
+$loops = @($proposalAst.FindAll({
+  param($node)
+  $node -is [System.Management.Automation.Language.ForEachStatementAst]
+},$true))
+if (@($loops | Where-Object { $_.Variable.VariablePath.UserPath -ieq 'Key' }).Count -ne 0) { throw 'SIGNED_PROPOSAL_SIGNING_KEY_SHADOWED' }
+$modifierLoop = @($loops | Where-Object { $_.Variable.VariablePath.UserPath -ceq 'modifierVirtualKey' })
+if ($modifierLoop.Count -ne 1) { throw 'SIGNED_PROPOSAL_MODIFIER_LOOP_MISSING' }
+$fixture = [scriptblock]::Create('param([byte[]]$Key) foreach (' + $modifierLoop[0].Variable.Extent.Text + ' in ' + $modifierLoop[0].Condition.Extent.Text + ') { $null = 0 }; [Convert]::ToBase64String($Key)')
+$fakeKey = [byte[]](1..32)
+$expected = [Convert]::ToBase64String($fakeKey)
+if ((& $fixture $fakeKey) -cne $expected) { throw 'SIGNED_PROPOSAL_SIGNING_KEY_MUTATED' }
+Write-Host 'COMPANION_ALT_TAB_SIGNING_KEY_UNCHANGED_OK'

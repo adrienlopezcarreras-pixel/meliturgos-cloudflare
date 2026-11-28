@@ -1199,8 +1199,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }elseif($action -eq "windows.input.key"){
       if($isAltTab){
-        foreach($key in @(0x09,0x10,0x11,0x12,0x5B,0x5C)){
-          if([MelNative]::GetAsyncKeyState($key) -band 0x8000){throw "SIGNED_PROPOSAL_KEY_ALREADY_PRESSED"}
+        foreach($modifierVirtualKey in @(0x09,0x10,0x11,0x12,0x5B,0x5C)){
+          if([MelNative]::GetAsyncKeyState($modifierVirtualKey) -band 0x8000){throw "SIGNED_PROPOSAL_KEY_ALREADY_PRESSED"}
         }
         if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
         [MelNative]::keybd_event(0x12,0,0,[UIntPtr]::Zero)
