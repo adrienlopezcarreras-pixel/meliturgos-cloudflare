@@ -1119,29 +1119,46 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         # The application can display a save dialog or refuse closure.
         $localVerification="unconfirmed"
       } else {
+        # Never make a native activation request from an unexpected foreground.
+        # A null foreground can occur during an asynchronous Windows transition.
+        # After requesting activation, observe passively; never retry native input.
+        $active = [MelNative]::GetForegroundWindow()
+        if ($active -ne $foreground -and $active -ne $activationWindow) {
+          throw "SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_BEFORE"
+        }
         if ([MelNative]::IsIconic($activationWindow)) {
           # SW_RESTORE targets only the explicitly authorized window.
           if (-not [MelNative]::ShowWindowAsync($activationWindow,9)) {
             throw "SIGNED_PROPOSAL_ACTIVATION_RESTORE_FAILED"
           }
+          $active = [MelNative]::GetForegroundWindow()
         }
-        $active = [MelNative]::GetForegroundWindow()
-        if ($active -ne $foreground -and $active -ne $activationWindow) {
-          throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
+        if ($active -ne [IntPtr]::Zero -and $active -ne $foreground -and $active -ne $activationWindow) {
+          throw "SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_AFTER_RESTORE"
         }
-        if ($active -ne $activationWindow) {
+        if ($active -eq $foreground -and $active -ne $activationWindow) {
+          Assert-LocalRemoteAccess
+          if ($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground) {
+            throw "SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_BEFORE"
+          }
           [void][MelNative]::SetForegroundWindow($activationWindow)
         }
         $activationClock = [System.Diagnostics.Stopwatch]::StartNew()
+        $stableSamples=0
         while ($true) {
-          $active = [MelNative]::GetForegroundWindow()
-          if ($active -eq $activationWindow -and -not [MelNative]::IsIconic($activationWindow)) { break }
-          if ($active -ne $foreground -and $active -ne $activationWindow) {
-            throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
-          }
           Assert-LocalRemoteAccess
-          if ($script:MelExitRequested -or $activationClock.ElapsedMilliseconds -ge 400) {
+          if ($script:MelExitRequested -or $activationClock.ElapsedMilliseconds -ge 1000) {
             throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+          }
+          $active = [MelNative]::GetForegroundWindow()
+          if ($active -eq $activationWindow -and -not [MelNative]::IsIconic($activationWindow)) {
+            $stableSamples++
+            if ($stableSamples -ge 2) { break }
+          } else {
+            $stableSamples=0
+            if ($active -ne [IntPtr]::Zero -and $active -ne $foreground -and $active -ne $activationWindow) {
+              throw "SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_DURING_VERIFY"
+            }
           }
           Start-Sleep -Milliseconds 25
         }

@@ -131,3 +131,19 @@ $fakeKey = [byte[]](1..32)
 $expected = [Convert]::ToBase64String($fakeKey)
 if ((& $fixture $fakeKey) -cne $expected) { throw 'SIGNED_PROPOSAL_SIGNING_KEY_MUTATED' }
 Write-Host 'COMPANION_ALT_TAB_SIGNING_KEY_UNCHANGED_OK'
+
+
+# No real window control: validate the exact passive foreground predicate.
+$activationStart=$source.IndexOf('# Never make a native activation request')
+$activationEnd=$source.IndexOf('$currentActivationThread=', $activationStart)
+if ($activationStart -lt 0 -or $activationEnd -le $activationStart) { throw 'SIGNED_ACTIVATION_SECTION_MISSING' }
+$activationSource=$source.Substring($activationStart,$activationEnd-$activationStart)
+$predicate='(?m)if \((\$active -ne \[IntPtr\]::Zero -and \$active -ne \$foreground -and \$active -ne \$activationWindow)\) \{'
+$predicates=[regex]::Matches($activationSource,$predicate)
+if ($predicates.Count -ne 2) { throw 'SIGNED_ACTIVATION_FOREIGN_WINDOW_GUARD_MISSING' }
+$check=[scriptblock]::Create('param([IntPtr]$active,[IntPtr]$foreground,[IntPtr]$activationWindow) ('+$predicates[0].Groups[1].Value+')')
+$original=[IntPtr]101
+$target=[IntPtr]202
+if ((& $check ([IntPtr]::Zero) $original $target) -or (& $check $original $original $target) -or (& $check $target $original $target)) { throw 'SIGNED_ACTIVATION_EXPECTED_TRANSITION_REJECTED' }
+if (-not (& $check ([IntPtr]303) $original $target)) { throw 'SIGNED_ACTIVATION_FOREIGN_WINDOW_NOT_BLOCKED' }
+Write-Host 'COMPANION_ACTIVATION_PASSIVE_FOREGROUND_GUARD_OK'
