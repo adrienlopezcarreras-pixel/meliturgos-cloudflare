@@ -297,3 +297,20 @@ test('Alt+Tab modifier checks never overwrite the PowerShell signing key', () =>
   assert.match(body, /Test-SignedProposal \$Proposal \$Key/);
   assert.match(body, /Send-SignedProposalReceipt \$requestId \$status \$Key/);
 });
+
+
+test('activation tolerates only null foreground during passive verification and never retries input', () => {
+  const start = asset.indexOf('# Never make a native activation request');
+  const end = asset.indexOf('$currentActivationThread=', start);
+  assert.ok(start >= 0 && end > start);
+  const body = asset.slice(start, end);
+  const loop = body.slice(body.indexOf('while ($true)'));
+  assert.match(body, /SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_BEFORE[\s\S]+ShowWindowAsync/);
+  assert.equal((body.match(/::SetForegroundWindow\(/g)||[]).length,1);
+  assert.doesNotMatch(loop, /SetForegroundWindow|ShowWindowAsync|mouse_event|keybd_event|SendKeys/);
+  assert.match(loop, /Assert-LocalRemoteAccess/);
+  assert.match(loop, /ElapsedMilliseconds -ge 1000/);
+  assert.match(loop, /\$active -ne \[IntPtr\]::Zero -and \$active -ne \$foreground -and \$active -ne \$activationWindow/);
+  assert.match(loop, /SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_DURING_VERIFY/);
+  assert.match(loop, /\$stableSamples -ge 2/);
+});
