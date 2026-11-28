@@ -51,3 +51,99 @@ finally {
   Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue
 }
 Write-Host 'COMPANION_UNATTENDED_OWNER_OPT_IN_AND_REVOKE_OK'
+
+
+# Exercise the actual resolver in Windows PowerShell using temporary permissions.
+# Never launch an executable or query the installed-app catalog in these cases.
+$aliasStart = $source.IndexOf('function Resolve-App(')
+$aliasEnd = $source.IndexOf('function Get-EffectiveLocalPaths(', $aliasStart)
+if ($aliasStart -lt 0 -or $aliasEnd -le $aliasStart) { throw 'SIGNED_APP_RESOLVER_MISSING' }
+. ([ScriptBlock]::Create($source.Substring($aliasStart,$aliasEnd-$aliasStart)))
+$ConfigPath = Join-Path ([IO.Path]::GetTempPath()) ('mel-alias-permissions-' + [guid]::NewGuid().ToString('N') + '.json')
+$cases = @(
+  @{alias='Bloc-notes';id='notepad';exe='notepad.exe'},
+  @{alias='Bloc notes';id='notepad';exe='notepad.exe'},
+  @{alias='Notepad';id='notepad';exe='notepad.exe'},
+  @{alias='Calculatrice';id='calculator';exe='calc.exe'},
+  @{alias='Calculator';id='calculator';exe='calc.exe'},
+  @{alias='Explorateur';id='explorer';exe='explorer.exe'},
+  @{alias='Explorateur de fichiers';id='explorer';exe='explorer.exe'},
+  @{alias='Explorateur Windows';id='explorer';exe='explorer.exe'},
+  @{alias='Windows Explorer';id='explorer';exe='explorer.exe'},
+  @{alias='File Explorer';id='explorer';exe='explorer.exe'},
+  @{alias='Explorer';id='explorer';exe='explorer.exe'},
+  @{alias='Microsoft Edge';id='msedge';exe='msedge.exe'},
+  @{alias='msedge';id='msedge';exe='msedge.exe'},
+  @{alias='Google Chrome';id='chrome';exe='chrome.exe'},
+  @{alias='Chrome';id='chrome';exe='chrome.exe'},
+  @{alias='Mozilla Firefox';id='firefox';exe='firefox.exe'},
+  @{alias='Firefox';id='firefox';exe='firefox.exe'}
+)
+try {
+  foreach ($case in $cases) {
+    @{allowed_apps=@($case.id);allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+    $resolved = Resolve-SignedApp $case.alias
+    if ($resolved.name -cne $case.id -or $resolved.id -cne $case.exe -or $resolved.ContainsKey('item')) { throw "SIGNED_APP_ALIAS_WRONG:$($case.alias)" }
+    @{allowed_apps=@();allow_installed_apps=$true} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+    try {
+      $null = Resolve-SignedApp $case.alias
+      throw "SIGNED_APP_ALIAS_BYPASSED_ALLOWLIST:$($case.alias)"
+    } catch {
+      if ($_.Exception.Message -ne 'APP_OUTSIDE_LOCAL_ALLOWLIST') { throw }
+    }
+  }
+  @{allowed_apps=@('notepad');allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  foreach ($unknown in @('notepad.exe','Bloc-notes inconnu','C:\Windows\notepad.exe')) {
+    try {
+      $null=Resolve-SignedApp $unknown
+      throw "SIGNED_APP_ALIAS_FUZZY_MATCH:$unknown"
+    } catch {
+      if ($_.Exception.Message -ne 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { throw }
+    }
+  }
+} finally {
+  Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue
+}
+Write-Host 'COMPANION_EXACT_FR_EN_APP_ALIASES_AND_DENIALS_OK'
+
+
+# PowerShell variables are case-insensitive. The modifier loop must not mutate
+# the signing-key parameter. Parse the real function, and execute just the
+# loop header with a harmless body (no keyboard input, no device credentials).
+$parseTokens = $null
+$parseErrors = $null
+$engineAst = [System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$parseTokens,[ref]$parseErrors)
+if ($parseErrors.Count -ne 0) { throw 'SIGNED_ENGINE_PARSE_FAILED' }
+$proposalAst = $engineAst.Find({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-SignedProposal'
+},$true)
+if (-not $proposalAst) { throw 'SIGNED_PROPOSAL_AST_MISSING' }
+$loops = @($proposalAst.FindAll({
+  param($node)
+  $node -is [System.Management.Automation.Language.ForEachStatementAst]
+},$true))
+if (@($loops | Where-Object { $_.Variable.VariablePath.UserPath -ieq 'Key' }).Count -ne 0) { throw 'SIGNED_PROPOSAL_SIGNING_KEY_SHADOWED' }
+$modifierLoop = @($loops | Where-Object { $_.Variable.VariablePath.UserPath -ceq 'modifierVirtualKey' })
+if ($modifierLoop.Count -ne 1) { throw 'SIGNED_PROPOSAL_MODIFIER_LOOP_MISSING' }
+$fixture = [scriptblock]::Create('param([byte[]]$Key) foreach (' + $modifierLoop[0].Variable.Extent.Text + ' in ' + $modifierLoop[0].Condition.Extent.Text + ') { $null = 0 }; [Convert]::ToBase64String($Key)')
+$fakeKey = [byte[]](1..32)
+$expected = [Convert]::ToBase64String($fakeKey)
+if ((& $fixture $fakeKey) -cne $expected) { throw 'SIGNED_PROPOSAL_SIGNING_KEY_MUTATED' }
+Write-Host 'COMPANION_ALT_TAB_SIGNING_KEY_UNCHANGED_OK'
+
+
+# No real window control: validate the exact passive foreground predicate.
+$activationStart=$source.IndexOf('# Never make a native activation request')
+$activationEnd=$source.IndexOf('$currentActivationThread=', $activationStart)
+if ($activationStart -lt 0 -or $activationEnd -le $activationStart) { throw 'SIGNED_ACTIVATION_SECTION_MISSING' }
+$activationSource=$source.Substring($activationStart,$activationEnd-$activationStart)
+$predicate='(?m)if \((\$active -ne \[IntPtr\]::Zero -and \$active -ne \$foreground -and \$active -ne \$activationWindow)\) \{'
+$predicates=[regex]::Matches($activationSource,$predicate)
+if ($predicates.Count -ne 2) { throw 'SIGNED_ACTIVATION_FOREIGN_WINDOW_GUARD_MISSING' }
+$check=[scriptblock]::Create('param([IntPtr]$active,[IntPtr]$foreground,[IntPtr]$activationWindow) ('+$predicates[0].Groups[1].Value+')')
+$original=[IntPtr]101
+$target=[IntPtr]202
+if ((& $check ([IntPtr]::Zero) $original $target) -or (& $check $original $original $target) -or (& $check $target $original $target)) { throw 'SIGNED_ACTIVATION_EXPECTED_TRANSITION_REJECTED' }
+if (-not (& $check ([IntPtr]303) $original $target)) { throw 'SIGNED_ACTIVATION_FOREIGN_WINDOW_NOT_BLOCKED' }
+Write-Host 'COMPANION_ACTIVATION_PASSIVE_FOREGROUND_GUARD_OK'

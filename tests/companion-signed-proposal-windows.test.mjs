@@ -7,7 +7,7 @@ const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', im
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.29"/);
+  assert.match(asset, /\$Version = "1\.5\.30"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -271,4 +271,46 @@ test('Express reports a bounded Windows event history with a restart identifier'
   assert.match(asset, /Sequence = \+\+sequence, Kind = kind/);
   assert.match(asset, /\$snapshot\.ui_event_epoch = \$script:ExpressUiWatch\.Epoch/);
   assert.match(asset, /finally \{\s*if \(\$script:ExpressUiWatch\) \{ \$script:ExpressUiWatch\.Dispose\(\)/);
+});
+
+
+test('French and English application labels retain the exact local allowlist', () => {
+  const resolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
+  for (const label of ['Bloc-notes','Bloc notes','Calculatrice','Explorateur','Explorateur de fichiers','File Explorer','Windows Explorer','Explorateur Windows','Microsoft Edge','Google Chrome','Mozilla Firefox']) {
+    assert.ok(resolver.indexOf('"'+label+'"') >= 0 && resolver.indexOf('"'+label+'"') < resolver.indexOf('id=(Resolve-App $name)'), label);
+  }
+  assert.match(resolver, /\$name=\$name\.ToLowerInvariant\(\)/);
+  assert.ok(resolver.indexOf('id=(Resolve-App $name)') < resolver.indexOf('Get-StartApps'));
+  const allowed = asset.slice(asset.indexOf('function Resolve-App'), asset.indexOf('function Select-SignedAppEntry'));
+  assert.match(allowed, /APP_OUTSIDE_LOCAL_ALLOWLIST/);
+});
+
+
+test('Alt+Tab modifier checks never overwrite the PowerShell signing key', () => {
+  const start = asset.indexOf('function Invoke-SignedProposal(');
+  const end = asset.indexOf('$script:SignedProposalActiveUntil', start);
+  assert.ok(start >= 0 && end > start);
+  const body = asset.slice(start, end);
+  assert.match(body, /foreach\(\$modifierVirtualKey in @\(0x09,0x10,0x11,0x12,0x5B,0x5C\)\)/);
+  assert.match(body, /GetAsyncKeyState\(\$modifierVirtualKey\)/);
+  assert.doesNotMatch(body, /foreach\s*\(\s*\$key\s+in\b/i);
+  assert.match(body, /Test-SignedProposal \$Proposal \$Key/);
+  assert.match(body, /Send-SignedProposalReceipt \$requestId \$status \$Key/);
+});
+
+
+test('activation tolerates only null foreground during passive verification and never retries input', () => {
+  const start = asset.indexOf('# Never make a native activation request');
+  const end = asset.indexOf('$currentActivationThread=', start);
+  assert.ok(start >= 0 && end > start);
+  const body = asset.slice(start, end);
+  const loop = body.slice(body.indexOf('while ($true)'));
+  assert.match(body, /SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_BEFORE[\s\S]+ShowWindowAsync/);
+  assert.equal((body.match(/::SetForegroundWindow\(/g)||[]).length,1);
+  assert.doesNotMatch(loop, /SetForegroundWindow|ShowWindowAsync|mouse_event|keybd_event|SendKeys/);
+  assert.match(loop, /Assert-LocalRemoteAccess/);
+  assert.match(loop, /ElapsedMilliseconds -ge 1000/);
+  assert.match(loop, /\$active -ne \[IntPtr\]::Zero -and \$active -ne \$foreground -and \$active -ne \$activationWindow/);
+  assert.match(loop, /SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_DURING_VERIFY/);
+  assert.match(loop, /\$stableSamples -ge 2/);
 });
