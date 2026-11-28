@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.28"
+$Version = "1.5.29"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -150,7 +150,7 @@ function Update-DevExecutorPanel {
   $controls.start.Enabled = -not $view.running
 }
 
-function New-MelTrayIcon {
+function New-MelTrayIcon([switch]$GrantRecovery) {
   $bmp = New-Object System.Drawing.Bitmap 32,32
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   try {
@@ -184,7 +184,7 @@ function New-MelTrayIcon {
 
   $notify = New-Object System.Windows.Forms.NotifyIcon
   $notify.Icon = $icon
-  $notify.Text = "MEL Companion"
+  $notify.Text = if($GrantRecovery){"MEL Companion — autorisation à renouveler"}else{"MEL Companion"}
   $notify.ContextMenuStrip = $menu
   $notify.Visible = $true
 
@@ -4912,6 +4912,12 @@ function Start-HiddenImageEngine {
 
 try { Start-HiddenImageEngine } catch {}
 if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
+elseif (-not $Headless -and [Environment]::UserInteractive -and
+        (Get-SignedControlGrant) -and -not (Get-SignedControlGrant -Extended)) {
+  # A native launcher can update the engine without updating its permissions UI.
+  # Offer the existing local opt-in. The old grant keeps its original scope.
+  $trayResources = New-MelTrayIcon -GrantRecovery
+}
 $script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
 $script:ExpressUiWatch = $null
 try {
