@@ -1,11 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
 const repository = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const workflow = 'deploy-cloudflare-release.yml';
 const validityMs = 15 * 60_000;
+const journalDirectory = join(homedir(), '.mel', 'owner-release-journal');
 
 function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
@@ -22,12 +25,26 @@ function verifyPointer(branch, sha) {
 }
 
 function digest(plan) {
-  return createHash('sha256').update(JSON.stringify(plan)).digest('hex');
+  return createHash('sha256').update(JSON.stringify([plan.repository, plan.workflow, plan.branch, plan.sha, plan.mode, plan.expiresAt])).digest('hex');
+}
+
+function claimDecision(plan, command) {
+  mkdirSync(journalDirectory, { recursive: true, mode: 0o700 });
+  const file = join(journalDirectory, digest(plan) + '.jsonl');
+  try {
+    writeFileSync(file, JSON.stringify({
+      at: new Date().toISOString(), state: command === 'approve' ? 'approved' : 'revoked', plan
+    }) + '\n', { flag: 'wx', mode: 0o600, flush: true });
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new Error('Ce plan a déjà fait l’objet d’une décision locale.');
+    throw error;
+  }
+  return file;
 }
 
 async function main([command, path, branch, sha, ...extra]) {
-  if (!path || extra.length || !['prepare', 'approve'].includes(command)) {
-    throw new Error('Usage : prepare <fichier> <branche release/*> <SHA> | approve <fichier>');
+  if (!path || extra.length || !['prepare', 'approve', 'revoke'].includes(command)) {
+    throw new Error('Usage : prepare <fichier> <branche release/*> <SHA> | approve <fichier> | revoke <fichier>');
   }
   if (command === 'prepare') {
     verifyPointer(branch ?? '', sha ?? '');
@@ -44,22 +61,33 @@ async function main([command, path, branch, sha, ...extra]) {
       !Number.isSafeInteger(plan.expiresAt) || plan.expiresAt <= Date.now() || plan.expiresAt > Date.now() + validityMs) {
     throw new Error('Plan invalide ou expiré.');
   }
-  verifyPointer(plan.branch, plan.sha);
+  if (command === 'approve') verifyPointer(plan.branch, plan.sha);
   const fingerprint = digest(plan).slice(0, 12);
   console.log(JSON.stringify(plan, null, 2));
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   let answer;
   try {
-    answer = await terminal.question(`Pour autoriser ce déploiement Production, saisissez ${fingerprint} : `);
+    answer = await terminal.question(`${command === 'approve' ? 'Pour autoriser ce déploiement Production' : 'Pour révoquer ce plan'}, saisissez ${fingerprint} : `);
   } finally {
     terminal.close();
   }
   if (answer !== fingerprint || Date.now() >= plan.expiresAt) throw new Error('Validation absente ou expirée.');
-  verifyPointer(plan.branch, plan.sha);
+  if (command === 'approve') verifyPointer(plan.branch, plan.sha);
   if (Date.now() >= plan.expiresAt) throw new Error('Validation expirée.');
-  gh(['workflow', 'run', workflow, '--repo', repository, '--ref', 'main',
-    '-f', `release_branch=${plan.branch}`, '-f', `expected_sha=${plan.sha}`,
-    '-f', 'approval=DEPLOY_APPROVED', '-f', 'companion_desktop_release=true']);
+  const journal = claimDecision(plan, command);
+  if (command === 'revoke') {
+    console.log('Plan révoqué avant soumission.');
+    return;
+  }
+  try {
+    gh(['workflow', 'run', workflow, '--repo', repository, '--ref', 'main',
+      '-f', `release_branch=${plan.branch}`, '-f', `expected_sha=${plan.sha}`,
+      '-f', 'approval=DEPLOY_APPROVED', '-f', 'companion_desktop_release=true']);
+  } catch {
+    appendFileSync(journal, JSON.stringify({ at: new Date().toISOString(), state: 'dispatch_unconfirmed' }) + '\n');
+    throw new Error('Soumission incertaine. Vérifiez GitHub Actions avant de préparer un nouveau plan.');
+  }
+  appendFileSync(journal, JSON.stringify({ at: new Date().toISOString(), state: 'submitted' }) + '\n');
   console.log('Demande transmise à GitHub Actions. La publication reste à confirmer dans le workflow.');
 }
 
