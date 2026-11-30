@@ -2704,11 +2704,11 @@ class Program
             return;
         }
 
-        bool created; mutex=new Mutex(true,"MEL.Companion.Desktop.v2",out created);
+        bool created; mutex=new Mutex(true,@"Global\MEL.Companion.Desktop.v2",out created);
         if (!created)
         {
             if (args == null || !Array.Exists(args, a => a == "--background"))
-                MessageBox.Show("MEL Companion est deja lance dans cette session. Verifiez la zone de notification Windows.", "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("MEL Companion est deja lance dans une autre session Windows. Verifiez la zone de notification.", "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
