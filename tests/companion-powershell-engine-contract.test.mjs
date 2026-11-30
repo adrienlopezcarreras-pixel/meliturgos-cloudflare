@@ -117,9 +117,9 @@ test('PIPE_DRAIN_TIMEOUT has deterministic Windows coverage and an exact 48-case
   const releaseWorkflow = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
   assert.match(runtimeSource, /Get-MelPowerShellPipeDrainFailure/);
   assert.match(runtimeSource, /PIPE_DRAIN_TIMEOUT/);
-  assert.match(runtimeSource, /WINDOWS_POWERSHELL_ENGINE_TESTS=' \+ \$passed \+ '\/47'/);
-  assert.match(triadWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=47\/47/);
-  assert.match(releaseWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=47\/47/);
+  assert.match(runtimeSource, /WINDOWS_POWERSHELL_ENGINE_TESTS=' \+ \$passed \+ '\/48'/);
+  assert.match(triadWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=47\/48/);
+  assert.match(releaseWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=47\/48/);
 });
 
 test('all termination paths close the job and bound both pipe readers before retrieving results', () => {
