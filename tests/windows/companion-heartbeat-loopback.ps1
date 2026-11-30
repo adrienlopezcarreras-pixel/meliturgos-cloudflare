@@ -169,8 +169,21 @@ try {
   if ($server.RequestCount -ne 2) { throw "HEARTBEAT_RECOVERY_REQUEST_COUNT_INVALID:$($server.RequestCount)" }
   if ($server.WorkerError) { throw "HEARTBEAT_LOOPBACK_SERVER_ERROR:$($server.WorkerError)" }
 
+  # Endurance: exercise 250 consecutive real Heartbeat() requests against the
+  # same local 200 responder. No production endpoint, token or persisted config.
+  $cycles = 250
+  for ($cycle = 1; $cycle -le $cycles; $cycle++) {
+    if (!(Invoke-MelHeartbeat)) { throw "HEARTBEAT_ENDURANCE_CYCLE_FAILED:$cycle" }
+    if ((Get-MelStaticField 'LastHeartbeatFailures') -ne 0) { throw "HEARTBEAT_ENDURANCE_FAILURE_COUNTER_CHANGED:$cycle" }
+    if ((Get-MelStaticField 'LastHeartbeatServerOk') -ne $true) { throw "HEARTBEAT_ENDURANCE_SERVER_STATE_CHANGED:$cycle" }
+  }
+  $expectedRequests = 2 + $cycles
+  if ($server.RequestCount -ne $expectedRequests) { throw "HEARTBEAT_ENDURANCE_REQUEST_COUNT_INVALID:$($server.RequestCount)" }
+  if ($server.WorkerError) { throw "HEARTBEAT_ENDURANCE_SERVER_ERROR:$($server.WorkerError)" }
+
   Write-Output 'REAL_HEARTBEAT_503_BACKOFF_SUPPRESSES_EARLY_RETRY_PASS'
   Write-Output 'REAL_HEARTBEAT_200_RECOVERY_RESETS_FAILURE_STATE_PASS'
+  Write-Output 'REAL_HEARTBEAT_250_SUCCESSFUL_HEARTBEATS_ENDURANCE_PASS'
   Write-Output 'REAL_HEARTBEAT_LOOPBACK_ONLY_NO_PRODUCTION_TRAFFIC_PASS'
 } finally {
   $server.Dispose()
