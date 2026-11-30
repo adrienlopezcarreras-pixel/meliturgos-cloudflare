@@ -1601,7 +1601,7 @@ class PermissionsForm : Form
         var header=Caption("Autorisations locales",15,true);
         header.Dock=DockStyle.None;header.SetBounds(22,18,700,50);content.Controls.Add(header);
         generalAccess=new CheckBox {
-            Text="Accès général permanent : applications, disques locaux et pilotage ordinaire",
+            Text="Accès général permanent (PowerShell nécessite toujours sa propre autorisation)",
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
             Size=new Size(740,52),Location=new Point(24,70)
         };
@@ -1622,7 +1622,7 @@ class PermissionsForm : Form
         }
         int pathHeadingY=755;
         installedApps=new CheckBox {
-            Text="Toutes les applications installées (autres applications : confirmation locale)",
+            Text="Toutes les applications installées (PowerShell reste soumis à sa case dédiée)",
             Checked=MelApp.ConfigBool("allow_installed_apps"),
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
             Size=new Size(740,52),Location=new Point(24,366)
@@ -1697,7 +1697,7 @@ class PermissionsForm : Form
         // One explicit local selection grants the three existing permission scopes.
         // Do not infer expanded consent from a legacy remote-access switch alone.
         generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
-            installedApps.Checked && allLocalPaths.Checked && appBoxes.All(cb=>cb.Checked);
+            installedApps.Checked && allLocalPaths.Checked && appBoxes.Where(cb=>!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)).All(cb=>cb.Checked);
         generalAccess.CheckedChanged+=delegate {
             if(syncingGeneralAccess) return;
             syncingGeneralAccess=true;
@@ -1707,7 +1707,7 @@ class PermissionsForm : Form
                 signedControl.Checked=enabled;
                 installedApps.Checked=enabled;
                 allLocalPaths.Checked=enabled;
-                foreach(var cb in appBoxes) cb.Checked=enabled;
+                // PowerShell is deliberately excluded from broad grants; its own checkbox is the only opt-in.\n                foreach(var cb in appBoxes) if(!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)) cb.Checked=enabled;
                 foreach(var cb in pathBoxes) cb.Checked=enabled;
             } finally {syncingGeneralAccess=false;}
         };
@@ -1716,7 +1716,7 @@ class PermissionsForm : Form
             syncingGeneralAccess=true;
             try {
                 generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
-                    installedApps.Checked && allLocalPaths.Checked && appBoxes.All(cb=>cb.Checked);
+                    installedApps.Checked && allLocalPaths.Checked && appBoxes.Where(cb=>!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)).All(cb=>cb.Checked);
             } finally {syncingGeneralAccess=false;}
         };
         remoteAccess.CheckedChanged+=syncGeneral;
@@ -1745,7 +1745,7 @@ class PermissionsForm : Form
             if (!generalAccess.Checked && remoteAccess.Checked && ((installedApps.Checked && !MelApp.ConfigBool("allow_installed_apps")) || (allLocalPaths.Checked && !MelApp.ConfigBool("allow_all_local_paths")))) {
                 if (MessageBox.Show("Cette autorisation élargit les accès de MEL aux applications et fichiers accessibles à votre compte. Vous pouvez la révoquer ici. Continuer ?", "Autorisation étendue MEL", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
-            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!apps.Contains(app)) apps.Add(app);
+            // The broad installed-apps switch must not silently authorize PowerShell.\n            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!String.Equals(app,"powershell",StringComparison.OrdinalIgnoreCase) && !apps.Contains(app)) apps.Add(app);
             var profile=computeProfile.SelectedIndex==1?"balanced":computeProfile.SelectedIndex==2?"performance":"light";
             MelApp.SavePermissions(apps,allowedPaths,remoteAccess!=null&&remoteAccess.Checked,
                 localCompute!=null&&localCompute.Checked,profile,
