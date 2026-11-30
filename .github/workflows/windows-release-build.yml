@@ -122,6 +122,7 @@ jobs:
             'windows-companion/MEL-Sauvegarde-Locale-D1.ps1',
             'windows-companion/MEL-PowerShell-Engine.psm1',
             'windows-companion/MEL-PowerShell-Worker.ps1',
+            'windows-companion/Test-MEL-PowerShell-Engine.ps1',
             'dist/MEL-Waveshare-Flash.ps1',
             'tools/android-companion/MEL-Android-WiFi-Pairing.ps1',
             'scripts/build-windows-release.ps1',
@@ -172,12 +173,12 @@ jobs:
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
-          foreach ($name in @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1')) {
+          foreach ($name in @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')) {
             if (!(Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) { throw "WINDOWS_POWERSHELL_ENGINE_NOT_PACKAGED:$name" }
           }
-          Import-Module -Name (Join-Path $stage 'MEL-PowerShell-Engine.psm1') -Force -ErrorAction Stop
-          $probe = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
-          if ($probe.status -ne 'SUCCEEDED' -or $probe.result.ok -ne $true) { throw "WINDOWS_POWERSHELL_ENGINE_PACKAGE_SMOKE_FAILED:$($probe.error_code)" }
+          $testScript = Join-Path $stage 'Test-MEL-PowerShell-Engine.ps1'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $testScript
+          if ($LASTEXITCODE -ne 0) { throw "WINDOWS_POWERSHELL_ENGINE_PACKAGE_TEST_FAILED:$LASTEXITCODE" }
 
       - name: Prove Windows release includes read-only MCP bridge
         shell: pwsh
