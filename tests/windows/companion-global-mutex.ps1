@@ -10,27 +10,32 @@ using System.Threading;
 class MutexProbe {
   static int Main(string[] args) {
     bool created = false;
+    bool owns = false;
     try {
-      using (var mutex = new Mutex(true, @"Global\MEL.Companion.Desktop.v2", out created)) {
+      using (var mutex = new Mutex(false, @"Global\MEL.Companion.Desktop.v2", out created)) {
         if (args.Length > 0 && args[0] == "owner") {
-          Console.WriteLine(created ? "OWNER" : "BLOCKED");
+          try { owns = mutex.WaitOne(0); }
+          catch (AbandonedMutexException) { owns = true; }
+          Console.WriteLine(owns ? "OWNER" : "BLOCKED");
           Console.Out.Flush();
-          if (!created) return 2;
+          if (!owns) return 2;
           Thread.Sleep(15000);
           mutex.ReleaseMutex();
           return 0;
         }
         if (args.Length > 0 && args[0] == "recover") {
-          bool recovered = false;
-          try { recovered = mutex.WaitOne(0); }
-          catch (AbandonedMutexException) { recovered = true; }
-          Console.WriteLine(recovered ? "OWNER_RECOVERED" : "STILL_BLOCKED");
-          if (!recovered) return 4;
+          try { owns = mutex.WaitOne(0); }
+          catch (AbandonedMutexException) { owns = true; }
+          Console.WriteLine(owns ? "OWNER_RECOVERED" : "STILL_BLOCKED");
+          if (!owns) return 4;
           mutex.ReleaseMutex();
           return 0;
         }
-        Console.WriteLine(created ? "UNEXPECTED_OWNER" : "BLOCKED");
-        return created ? 3 : 0;
+        try { owns = mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { owns = true; }
+        Console.WriteLine(owns ? "UNEXPECTED_OWNER" : "BLOCKED");
+        if (owns) mutex.ReleaseMutex();
+        return owns ? 3 : 0;
       }
     } catch (Exception ex) {
       Console.Error.WriteLine("MUTEX_PROBE_ERROR:" + ex.GetType().Name + ":" + ex.Message);
@@ -44,7 +49,7 @@ Add-Type -TypeDefinition $probe -Language CSharp -OutputAssembly $exe -OutputTyp
 $owner = Start-Process -FilePath $exe -ArgumentList 'owner' -PassThru -RedirectStandardOutput $ownerOut
 try {
   $deadline = [Diagnostics.Stopwatch]::StartNew()
-  while (-not (Test-Path $ownerOut) -or (Get-Content -Raw $ownerOut) -notmatch 'OWNER') {
+  while (-not (Test-Path $ownerOut) -or (Get-Content -Raw $ownerOut) -notmatch '^OWNER\s*$') {
     if ($deadline.ElapsedMilliseconds -gt 10000) { throw 'GLOBAL_MUTEX_OWNER_NOT_READY' }
     Start-Sleep -Milliseconds 50
     if ($owner.HasExited) { throw 'GLOBAL_MUTEX_OWNER_EXITED_EARLY' }
