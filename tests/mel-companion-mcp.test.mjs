@@ -449,3 +449,27 @@ test('PowerShell MCP never reports queued success when the local opt-in is missi
  assert.match(results[0].result.content[0].text,/MEL_POWERSHELL_HTTP_403:POWERSHELL_LOCAL_OPT_IN_REQUIRED/);
  assert.equal(JSON.stringify(results).includes('"queued":true'),false);
 });
+
+test('PowerShell MCP reports uncertain execution when the device fails without an output record',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:214,method:'tools/call',
+  params:{name:'mel_companion_powershell_wait',arguments:{
+   computer_id:'win-test',
+   command_id:'00000000-0000-4000-8000-000000000001',
+   wait_ms:0
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+  MEL_MCP_TEST_POWERSHELL_FAILED:'1',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.equal(data.status,'FAILED');
+ assert.equal(data.executed,null);
+ assert.equal(data.execution_state,'UNKNOWN');
+ assert.equal(data.verified,false);
+ assert.equal(data.device_reported,true);
+ assert.equal(data.error_code,'SYSTEM_EXEC_TIMEOUT');
+});
