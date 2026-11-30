@@ -1799,6 +1799,12 @@ function Send-Heartbeat {
     active_window = (Active-Window)
     dev_executor = @{ status = $executorStatus; heartbeat_at = $script:DevExecutorLastHeartbeat }
   }
+  # Publish the complete locally saved application allowlist with the Engine
+  # heartbeat. PowerShell remains opt-in: it is sent only when its dedicated
+  # checkbox is present in the persisted owner configuration.
+  if ($null -ne $localConfig -and $localConfig.PSObject.Properties.Name -contains 'allowed_apps') {
+    $body.allowed_apps = @($localConfig.allowed_apps)
+  }
   if ($remoteEnabled -and $body.windows_interactive -and -not $script:MelExitRequested) {
     if (-not $script:ExpressUiWatch) {
       try { $script:ExpressUiWatch = [MelNative+UiChangeWatch]::new() }
