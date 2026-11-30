@@ -502,7 +502,7 @@ test('system.exec rechecks remote command authorization and kills descendants on
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
   assert.ok(fixture.includes('revocation-fixture-001'));
   assert.ok(fixture.includes('COMPUTER_REMOTE_COMMAND_REVOKED'));
-  assert.ok(fixture.includes('REVOCATION_DESCENDANT_STILL_RUNNING'));
+  assert.ok(fixture.includes('REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
   assert.ok(fixture.includes('PASS: owner revocation during system.exec terminates the real child process tree'));
 });
 
