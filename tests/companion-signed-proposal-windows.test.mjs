@@ -398,3 +398,17 @@ test('system.exec bounds inherited pipes when the parent exits before its child'
   assert.ok(fixture.includes('INHERITED_PIPE_DESCENDANT_STILL_RUNNING'));
   assert.ok(fixture.includes('PASS: normal parent exit cannot hang on inherited stdout/stderr handles'));
 });
+
+
+test('system.exec fixture covers stdout/stderr caps and non-zero exits', async () => {
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('OUTPUT_LIMIT_HELPER_FAILED'));
+  assert.ok(fixture.includes('STDOUT_CAP_FAILED'));
+  assert.ok(fixture.includes('STDERR_CAP_FAILED'));
+  assert.ok(fixture.includes('SYSTEM_EXEC_NONZERO_EXIT_CODE_23'));
+  assert.ok(fixture.includes('PASS: stdout/stderr caps and non-zero exit policy are enforced.'));
+  const exec = asset.slice(asset.indexOf('function PcControl-SystemExec('), asset.indexOf('function Perform-PcControl('));
+  assert.ok(exec.includes('PcControl-LimitText $out 65536'));
+  assert.ok(exec.includes('PcControl-LimitText $err 32768'));
+  assert.ok(exec.includes('SYSTEM_EXEC_NONZERO_EXIT_CODE_'));
+});
