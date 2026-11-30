@@ -1032,6 +1032,20 @@ async function result(request,env,a){
   const current=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
   if(!current||current.status!=="RUNNING")return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
   const plan=parse(current.plan_json,{});
+  // The result endpoint is a second revocation fence: a missed local
+  // checkpoint must not let a device report success after its exact grant
+  // was revoked or expired.
+  if(requiresPowerShellPermission(plan)){
+   const grant=await checkPowerShellGrant(env,a.device.id,plan);
+   if(!grant.ok){
+    const code=grant.code||"PERMISSION_GRANT_REVOKED";
+    try{
+     if(!await failComputerCommand(env,id,a.device.id,COMPUTER_COMMAND_STATUS.RUNNING,code))
+      return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
+    }catch{return json({ok:false,code:"PERMISSION_BROKER_UNAVAILABLE"},503);}
+    return json({ok:false,code},409);
+   }
+  }
   // A late Ollama result is evidence of a finished local call, NOT a timely
   // MEL response. Mark it failed instead of creating a false SUCCEEDED proof.
   const aiResultVerdict=evaluateOptionalAiResultDeadline({plan,now:Date.now()});
