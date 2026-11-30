@@ -58,6 +58,7 @@ static class MelApp
     static int EngineRefreshBusy;
     static bool EngineRefreshRestartPending;
     static int ConsecutiveEngineOfflineHeartbeats;
+    static int CompanionRecoveryBusy;
     static DateTime NextCompanionRecoveryUtc = DateTime.MinValue;
     static DateTime CompanionStartedUtc = DateTime.MinValue;
     static bool? LastEngineOnlineReported;
@@ -778,27 +779,32 @@ static class MelApp
 
     static void RecoverStalledCompanionIfNeeded()
     {
-        bool running = CompanionRunning();
-        bool refreshing = Volatile.Read(ref EngineRefreshBusy) != 0 || EngineRefreshRestartPending;
-        DateTime now = DateTime.UtcNow;
-        if (LastEngineOnlineReported != false ||
-            !ShouldRecoverStalledCompanion(now, CompanionStartedUtc, ConsecutiveEngineOfflineHeartbeats,
-                NextCompanionRecoveryUtc, running, Exiting, refreshing)) return;
-
-        int pid = 0;
-        try { pid = CompanionProcess.Id; } catch { }
-        NextCompanionRecoveryUtc = now.AddSeconds(EngineRecoveryCooldownSeconds);
-        LogEngineRecovery("ENGINE_HEARTBEAT_STALE_RESTART_REQUESTED", pid);
-        if (!StopCompanionTree())
+        if (Interlocked.Exchange(ref CompanionRecoveryBusy, 1) != 0) return;
+        try
         {
-            LogEngineRecovery("ENGINE_HEARTBEAT_STALE_STOP_UNCONFIRMED", pid);
-            return;
+            bool running = CompanionRunning();
+            bool refreshing = Volatile.Read(ref EngineRefreshBusy) != 0 || EngineRefreshRestartPending;
+            DateTime now = DateTime.UtcNow;
+            if (LastEngineOnlineReported != false ||
+                !ShouldRecoverStalledCompanion(now, CompanionStartedUtc, ConsecutiveEngineOfflineHeartbeats,
+                    NextCompanionRecoveryUtc, running, Exiting, refreshing)) return;
+
+            int pid = 0;
+            try { pid = CompanionProcess.Id; } catch { }
+            NextCompanionRecoveryUtc = now.AddSeconds(EngineRecoveryCooldownSeconds);
+            LogEngineRecovery("ENGINE_HEARTBEAT_STALE_RESTART_REQUESTED", pid);
+            if (!StopCompanionTree())
+            {
+                LogEngineRecovery("ENGINE_HEARTBEAT_STALE_STOP_UNCONFIRMED", pid);
+                return;
+            }
+            ConsecutiveEngineOfflineHeartbeats = 0;
+            LastEngineOnlineReported = null;
+            StartCompanion();
+            LogEngineRecovery(CompanionRunning() ? "ENGINE_HEARTBEAT_STALE_RESTART_STARTED" :
+                "ENGINE_HEARTBEAT_STALE_RESTART_FAILED", pid);
         }
-        ConsecutiveEngineOfflineHeartbeats = 0;
-        LastEngineOnlineReported = null;
-        StartCompanion();
-        LogEngineRecovery(CompanionRunning() ? "ENGINE_HEARTBEAT_STALE_RESTART_STARTED" :
-            "ENGINE_HEARTBEAT_STALE_RESTART_FAILED", pid);
+        finally { Interlocked.Exchange(ref CompanionRecoveryBusy, 0); }
     }
 
     public static void EnsureCompanion()
