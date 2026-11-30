@@ -3922,9 +3922,10 @@ function PcControl-SystemExec($payload) {
     $outTask = [MelPcBoundedReader]::ReadAsync($p.StandardOutput,65536)
     $errTask = [MelPcBoundedReader]::ReadAsync($p.StandardError,32768)
     $timedOut = $false
-    while (-not $p.WaitForExit(250)) {
+    while (-not $p.HasExited) {
       $remainingMs = $timeoutMs - $executionClock.ElapsedMilliseconds
       if ($remainingMs -le 0) { $timedOut = $true; break }
+      if ($p.WaitForExit([int][Math]::Min(250,$remainingMs))) { break }
       Update-CompanionSupervision -DuringCommand -SkipNetworkHeartbeat:($remainingMs -lt 6000)
     }
     if ($timedOut) {
@@ -3934,6 +3935,10 @@ function PcControl-SystemExec($payload) {
     }
 
     $p.WaitForExit()
+    # system.exec is synchronous. Any descendants left after the owning
+    # PowerShell process exits are detached work; terminate them so inherited
+    # stdout/stderr handles cannot keep the pipe readers blocked indefinitely.
+    [void][MelPcJobObject]::Terminate($job,0)
     $out = $outTask.GetAwaiter().GetResult()
     $err = $errTask.GetAwaiter().GetResult()
     if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) {
