@@ -48,3 +48,13 @@ test('real heartbeat loopback performs 250 consecutive successful requests after
   assert.match(script, /HEARTBEAT_ENDURANCE_REQUEST_COUNT_INVALID/);
   assert.match(script, /REAL_HEARTBEAT_250_SUCCESSFUL_HEARTBEATS_ENDURANCE_PASS/);
 });
+
+test('real heartbeat harness simulates TCP connection refusal then server restart recovery', () => {
+  assert.match(script, /\$server\.Dispose\(\)\s*\$transportFailure = Invoke-MelHeartbeat/);
+  assert.match(script, /HEARTBEAT_CONNECTION_REFUSED_FAILURE_COUNT_INVALID/);
+  assert.match(script, /HEARTBEAT_CONNECTION_REFUSED_RETRY_DEADLINE_MISSING/);
+  assert.match(script, /\[MelHeartbeatLoopbackServer\]::new\(200\)/);
+  assert.match(script, /HEARTBEAT_CONNECTION_RECOVERY_FAILED/);
+  assert.match(script, /REAL_HEARTBEAT_CONNECTION_REFUSED_BACKOFF_PASS/);
+  assert.match(script, /REAL_HEARTBEAT_CONNECTION_RECOVERY_AFTER_SERVER_RESTART_PASS/);
+});
