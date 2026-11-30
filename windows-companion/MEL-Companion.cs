@@ -55,6 +55,8 @@ static class MelApp
     public static Process AdbWifiProcess;
     public static System.Threading.Timer SupervisorTimer;
     static int SupervisorBusy;
+    static int EngineRestartFailures;
+    static DateTime NextEngineRestartUtc = DateTime.MinValue;
     static int EngineRefreshBusy;
     static bool EngineRefreshRestartPending;
     public static DateTime LastEngineRefreshUtc = DateTime.MinValue;
@@ -753,11 +755,45 @@ static class MelApp
         catch { return false; }
     }
 
+    static void ScheduleEngineRestartBackoff()
+    {
+        EngineRestartFailures = Math.Min(EngineRestartFailures + 1, 7);
+        var delaySeconds = Math.Min(300, 5 * (1 << (EngineRestartFailures - 1)));
+        NextEngineRestartUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
+        LastEngineStartError = "ENGINE_RESTART_BACKOFF_" + delaySeconds + "S";
+        try
+        {
+            Directory.CreateDirectory(MelDir);
+            File.AppendAllText(Path.Combine(MelDir, "companion-startup.log"),
+                DateTime.UtcNow.ToString("o") + " [engine-supervisor] restart_backoff_seconds=" + delaySeconds + Environment.NewLine);
+        }
+        catch { }
+    }
+
     public static void EnsureCompanion()
     {
-        if (CompanionRunning()) return;
-        CompanionProcess = null;
+        if (CompanionRunning())
+        {
+            EngineRestartFailures = 0;
+            NextEngineRestartUtc = DateTime.MinValue;
+            return;
+        }
+        if (DateTime.UtcNow < NextEngineRestartUtc) return;
+        if (CompanionProcess != null)
+        {
+            try { CompanionProcess.Dispose(); } catch { }
+            CompanionProcess = null;
+            ScheduleEngineRestartBackoff();
+            return;
+        }
         StartCompanion();
+        if (CompanionRunning())
+        {
+            EngineRestartFailures = 0;
+            NextEngineRestartUtc = DateTime.MinValue;
+            return;
+        }
+        ScheduleEngineRestartBackoff();
     }
 
     static DateTime NextAdbMonitorStartUtc = DateTime.MinValue;
