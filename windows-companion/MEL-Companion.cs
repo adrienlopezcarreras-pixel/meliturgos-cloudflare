@@ -627,7 +627,7 @@ static class MelApp
     {
         Directory.CreateDirectory(MelDir);
         InstallEmbeddedEngine();
-        // Install the PowerShell diagnostic engine only as a complete pair.
+        // Install the PowerShell diagnostic engine only as a complete bundle.
         // It is never executed during installation or startup.
         var packagedEngineDirectory = Path.GetDirectoryName(Application.ExecutablePath);
         var powerShellEngineFiles = new string[] { "MEL-PowerShell-Engine.psm1", "MEL-PowerShell-Worker.ps1", "Test-MEL-PowerShell-Engine.ps1" };
