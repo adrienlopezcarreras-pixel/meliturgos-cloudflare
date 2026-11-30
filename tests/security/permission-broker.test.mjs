@@ -104,6 +104,20 @@ test('permission resources are explicit and PowerShell grants remain exact-devic
   assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'})).ok,false);
 });
 
+test('permission owner and actor are derived from authenticated credentials, never request JSON',async()=>{
+  const e=env();
+  const response=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    owner:'danielle',actor:'danielle',scope:'companion:powershell',
+    resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+  },{'idempotency-key':'broker-owner-spoof-denied-0001'}),e);
+  assert.equal(response.status,201);
+  const grant=(await response.json()).grant;
+  assert.equal(grant.owner,'adrien');
+  assert.equal(grant.issued_by,'adrien');
+  assert.equal(e.DB.audit[0].owner_id,'adrien');
+  assert.equal(e.DB.audit[0].actor_id,'adrien');
+});
+
 test('grant, list, authorize and revoke form one working permission lifecycle',async()=>{
   const e=env();
   const create=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
