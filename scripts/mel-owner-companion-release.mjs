@@ -76,6 +76,13 @@ async function main([command, path, branch, sha, ...extra]) {
     return;
   }
 
+  if (command === 'approve' && !['prepared', 'approved'].includes(current.state)) {
+    throw new Error('RELEASE_PLAN_NOT_APPROVABLE:' + current.state);
+  }
+  if (command === 'revoke' && !['prepared', 'approved'].includes(current.state)) {
+    throw new Error('RELEASE_PLAN_NOT_REVOCABLE:' + current.state);
+  }
+
   const assertion = await askForOwnerConfirmation(plan, command);
   if (command === 'revoke') {
     const row = await service.revoke(plan.id, plan.fingerprint, assertion);
