@@ -198,7 +198,7 @@ try {
   function global:Get-CimInstance {
     [CmdletBinding()]
     param([string]$ClassName,[string]$Filter)
-    if($Filter -match 'ProcessId=(\\d+)') {
+    if($Filter -match 'ProcessId=(\d+)') {
       $id=[int]$Matches[1]
       if($global:MelPidReuseCurrent.ContainsKey($id)) {
         return [pscustomobject]@{ProcessId=$id;ParentProcessId=7000;CreationDate=$global:MelPidReuseCurrent[$id]}
