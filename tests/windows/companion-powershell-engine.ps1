@@ -234,8 +234,23 @@ exit 0
   } finally {
     Remove-Job -Job $normalExitJob -Force -ErrorAction SilentlyContinue
   }
+  # Deterministically hold one pipe-drain task open and exercise the same
+  # decision helper used by Invoke-MelPowerShellTask. No orphan process,
+  # network access, production configuration or OAuth is involved.
+  $drainModule = Get-Module MEL-PowerShell-Engine
+  $pendingDrain = New-Object 'System.Threading.Tasks.TaskCompletionSource[object]'
+  $completedDrain = [System.Threading.Tasks.Task]::FromResult([object]$null)
+  $drainClock = [Diagnostics.Stopwatch]::StartNew()
+  $drainFailure = & $drainModule {
+    param($tasks)
+    Get-MelPowerShellPipeDrainFailure -Tasks $tasks -TimeoutMilliseconds 200 -Operation 'version' -RequestId ('a' * 32) -DurationMs 200
+  } ([System.Threading.Tasks.Task[]]@($pendingDrain.Task,$completedDrain))
+  $drainClock.Stop()
+  Assert-Test '46_PIPE_DRAIN_TIMEOUT_ERROR_CODE' ($drainFailure.status -eq 'TERMINATION_UNCONFIRMED' -and $drainFailure.error_code -eq 'PIPE_DRAIN_TIMEOUT')
+  Assert-Test '47_PIPE_DRAIN_TIMEOUT_BOUNDED' ($drainClock.ElapsedMilliseconds -ge 150 -and $drainClock.ElapsedMilliseconds -lt 2000 -and $drainFailure.request_id -eq ('a' * 32))
+  $pendingDrain.SetResult($null)
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/45')
-if ($passed -ne 45) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/47')
+if ($passed -ne 47) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
