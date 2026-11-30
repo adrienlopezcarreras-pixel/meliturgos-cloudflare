@@ -97,7 +97,7 @@ jobs:
       - name: MCP owner consent and proposal contracts
         run: node --test tests/mel-companion-mcp.test.mjs
       - name: Owner release lifecycle, D1 CAS and CLI identity contracts
-        run: node --test tests/companion-owner-release-plan.test.mjs tests/companion-owner-release-d1.test.mjs tests/owner-release-cli-auth.test.mjs
+        run: node --test tests/companion-owner-release-plan.test.mjs tests/companion-owner-release-d1.test.mjs tests/owner-release-cli-auth.test.mjs tests/companion-owner-release-gh.test.mjs
       - name: Repository syntax
         run: npm run check
 
