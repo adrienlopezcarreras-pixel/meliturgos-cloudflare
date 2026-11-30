@@ -46,4 +46,13 @@ $noChild = @(
 )
 Assert-TerminalCase 'invalid child PID is rejected' $false 'Windows PowerShell 5.1' 100 $noChild
 
+
+$separateWindows = @(
+  [pscustomobject]@{ ProcessId=150; ParentProcessId=100; Name='OpenConsole.exe' },
+  [pscustomobject]@{ ProcessId=200; ParentProcessId=150; Name='powershell.exe' },
+  [pscustomobject]@{ ProcessId=450; ParentProcessId=400; Name='OpenConsole.exe' },
+  [pscustomobject]@{ ProcessId=500; ParentProcessId=450; Name='cmd.exe' }
+)
+Assert-TerminalCase 'PowerShell in its own Terminal window is admitted when CMD is in a separate window' $true 'Windows PowerShell 5.1' 100 $separateWindows
+
 Write-Output 'PASS: signed PowerShell terminal classifier Windows fixture complete'
