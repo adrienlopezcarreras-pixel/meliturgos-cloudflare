@@ -16,6 +16,7 @@ on:
       - 'scripts/mel-dev-bridge.mjs'
       - 'windows-companion/MEL-Companion.cs'
       - 'tests/windows-companion-unattended-access.ps1'
+      - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
       - 'tests/companion-signed-proposal-windows.test.mjs'
       - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
   workflow_dispatch:
@@ -48,6 +49,9 @@ jobs:
       - name: Verify local grants and exact app aliases on Windows PowerShell
         shell: powershell
         run: .\\tests\\windows-companion-unattended-access.ps1
+      - name: System.exec liveness, pipe draining, owner stop and timeout smoke
+        shell: powershell
+        run: .\\tests\\windows\\companion-system-exec-liveness-smoke.ps1
       - name: Engine parses and assets/dist are identical
         shell: powershell
         run: |
