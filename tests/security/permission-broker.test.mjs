@@ -302,8 +302,10 @@ test('grants are bound to owner, scope, device and expiry; idempotency is safe',
   assert.equal((await replay.json()).replayed,true);
   assert.equal(e.DB.grants.length,1);
 
+  // Reuse the key with a different, otherwise valid implemented request.
+  // Unsupported scopes are rejected before idempotency lookup by design.
   const mismatch=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
-    scope:'companion:control',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+    scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600
   },{'idempotency-key':key}),e);
   assert.equal(mismatch.status,409);
 
