@@ -61,6 +61,7 @@ test('Miniflare D1 runtime preserves owner-release CAS and exact-run reconciliat
   const mf=new Miniflare({
     workers:[{
       name:'owner-release-d1-test',
+      config:{},
       modules:true,
       script:'export default { async fetch() { return new Response("ok"); } }',
       d1Databases:{DB:'owner-release-d1-test-db'}
