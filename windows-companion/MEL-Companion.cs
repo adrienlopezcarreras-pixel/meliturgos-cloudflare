@@ -1996,20 +1996,60 @@ class MainForm : Form
                         if (process == null) message = "Impossible de démarrer le diagnostic PowerShell.";
                         else
                         {
-                            var stdoutTask = process.StandardOutput.ReadToEndAsync();
-                            var stderrTask = process.StandardError.ReadToEndAsync();
-                            if (!process.WaitForExit(15000))
+                            var stdoutBuffer = new StringBuilder();
+                            var stderrBuffer = new StringBuilder();
+                            var outputLock = new object();
+                            var stdoutTruncated = new bool[] { false };
+                            var stderrTruncated = new bool[] { false };
+                            Thread stdoutDrain = new Thread(delegate() {
+                                char[] buffer = new char[4096];
+                                int count;
+                                while ((count = process.StandardOutput.Read(buffer, 0, buffer.Length)) > 0)
+                                {
+                                    lock (outputLock)
+                                    {
+                                        int remaining = 65536 - stdoutBuffer.Length;
+                                        if (remaining > 0) stdoutBuffer.Append(buffer, 0, Math.Min(remaining, count));
+                                        if (count > remaining) stdoutTruncated[0] = true;
+                                    }
+                                }
+                            });
+                            Thread stderrDrain = new Thread(delegate() {
+                                char[] buffer = new char[4096];
+                                int count;
+                                while ((count = process.StandardError.Read(buffer, 0, buffer.Length)) > 0)
+                                {
+                                    lock (outputLock)
+                                    {
+                                        int remaining = 32768 - stderrBuffer.Length;
+                                        if (remaining > 0) stderrBuffer.Append(buffer, 0, Math.Min(remaining, count));
+                                        if (count > remaining) stderrTruncated[0] = true;
+                                    }
+                                }
+                            });
+                            stdoutDrain.IsBackground = true;
+                            stderrDrain.IsBackground = true;
+                            stdoutDrain.Start();
+                            stderrDrain.Start();
+                            bool timedOut = !process.WaitForExit(15000);
+                            if (timedOut)
                             {
                                 try { process.Kill(); } catch { }
                                 process.WaitForExit(5000);
-                                try { stdoutTask.GetAwaiter().GetResult(); } catch { }
-                                try { stderrTask.GetAwaiter().GetResult(); } catch { }
-                                message = "Le diagnostic PowerShell a dépassé 15 secondes.";
                             }
+                            bool stdoutDrained = stdoutDrain.Join(5000);
+                            bool stderrDrained = stderrDrain.Join(5000);
+                            string stdout;
+                            string stderr;
+                            lock (outputLock) { stdout = stdoutBuffer.ToString(); stderr = stderrBuffer.ToString(); }
+                            if (timedOut)
+                                message = "Le diagnostic PowerShell a dépassé 15 secondes.";
+                            else if (!stdoutDrained || !stderrDrained)
+                                message = "Le diagnostic PowerShell n'a pas fermé ses flux de sortie.";
+                            else if (stdoutTruncated[0] || stderrTruncated[0])
+                                message = "Échec du diagnostic PowerShell : sortie supérieure aux limites autorisées.";
                             else
                             {
-                                string stdout = stdoutTask.GetAwaiter().GetResult();
-                                string stderr = stderrTask.GetAwaiter().GetResult();
                                 ok = process.ExitCode == 0 && stdout.IndexOf("MEL_POWERSHELL_ENGINE_OK", StringComparison.Ordinal) >= 0;
                                 message = ok ? stdout.Trim() : "Échec du diagnostic PowerShell. " + (string.IsNullOrWhiteSpace(stderr) ? "Code " + process.ExitCode : stderr.Trim());
                             }
