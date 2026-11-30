@@ -244,6 +244,15 @@ function Invoke-MelPowerShellTask {
       $exitCode = $process.ExitCode
       $status = if ($exitCode -eq 0) { 'SUCCEEDED' } else { 'FAILED' }
       if ($exitCode -ne 0) { $errorCode = 'WORKER_EXIT_NONZERO' }
+
+      # A worker may exit normally while a detached descendant still owns an
+      # inherited stdout/stderr handle. Close the kill-on-close Job Object now,
+      # before awaiting pipe readers, so those handles cannot deadlock the
+      # synchronous caller beyond its timeout.
+      if ($jobHandle -ne [IntPtr]::Zero) {
+        [MelCompanionJobObject]::Close($jobHandle)
+        $jobHandle = [IntPtr]::Zero
+      }
     }
 
     $stdoutRead = $stdoutTask.GetAwaiter().GetResult()
