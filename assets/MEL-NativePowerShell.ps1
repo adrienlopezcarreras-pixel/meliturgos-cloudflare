@@ -29,11 +29,15 @@ function Invoke-MelNativePowerShell {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit($TimeoutMs)) {
-            try { $process.Kill() } catch {}
-            return @{success=$false; operation=$Operation; error='EXECUTION_TIMEOUT'; duration_ms=$timer.ElapsedMilliseconds}
+            try {
+                $process.Kill()
+                [void]$process.WaitForExit(2000)
+            } catch {}
+            return @{success=$false; operation=$Operation; error='EXECUTION_TIMEOUT'; timed_out=$true; duration_ms=$timer.ElapsedMilliseconds}
         }
         if (-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout,$stderr),1000)) {
-            return @{success=$false; operation=$Operation; error='OUTPUT_TIMEOUT'; duration_ms=$timer.ElapsedMilliseconds}
+            try { if (-not $process.HasExited) { $process.Kill(); [void]$process.WaitForExit(2000) } } catch {}
+            return @{success=$false; operation=$Operation; error='OUTPUT_TIMEOUT'; timed_out=$false; duration_ms=$timer.ElapsedMilliseconds}
         }
         $out = $stdout.Result
         $err = $stderr.Result
