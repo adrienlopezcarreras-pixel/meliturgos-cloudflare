@@ -15,7 +15,7 @@ test('engine accepts only fixed diagnostic operations', () => {
 });
 
 test('engine launches Windows PowerShell non-interactively without shell command interpolation', () => {
-  assert.match(moduleSource, /-NoLogo -NoProfile -NonInteractive -File/);
+  assert.match(moduleSource, /-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File/);
   assert.match(moduleSource, /UseShellExecute = \$false/);
   assert.doesNotMatch(moduleSource, /-Command\s*\+/);
 });
