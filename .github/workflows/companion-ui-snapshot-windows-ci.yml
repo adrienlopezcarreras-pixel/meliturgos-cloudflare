@@ -16,6 +16,7 @@ on:
       - 'scripts/mel-dev-bridge.mjs'
       - 'windows-companion/MEL-Companion.cs'
       - 'tests/windows-companion-unattended-access.ps1'
+      - 'tests/windows/companion-engine-watchdog.ps1'
       - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
       - 'tests/companion-signed-proposal-windows.test.mjs'
       - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
@@ -43,6 +44,9 @@ jobs:
       - name: Dev Executor controls with real Windows Node processes
         shell: powershell
         run: .\tests\windows\companion-dev-executor-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
+      - name: Verify native recovery policy for a stalled PowerShell engine
+        shell: powershell
+        run: .\tests\windows\companion-engine-watchdog.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
       - name: Run signed proposal and local allowlist contract tests
         shell: pwsh
         run: node --test tests/companion-signed-proposal-windows.test.mjs
