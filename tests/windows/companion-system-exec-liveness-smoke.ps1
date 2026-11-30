@@ -343,43 +343,12 @@ try {
   # receives an acknowledgement and removes the journal.
   $journalPath=(Join-Path $MelDir 'restart-result.bin').Replace("'","''")
   $ackPath=(Join-Path $MelDir 'restart-result-ack.json').Replace("'","''")
-  $journalFunctions=@'
-function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
-  if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
-  $folder = Split-Path -Parent $Journal
-  [void][System.IO.Directory]::CreateDirectory($folder)
-  $json = $body | ConvertTo-Json -Depth 12 -Compress
-  $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-  $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-  $temp = $Journal + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
-  [System.IO.File]::WriteAllBytes($temp,$encrypted)
-  try {
-    if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
-    [System.IO.File]::Move($temp,$Journal)
-  } finally {
-    if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
-  }
-}
-function Flush-CommandResult {
-  if (-not [System.IO.File]::Exists($script:ResultJournal)) { return $true }
-  try {
-    $encrypted = [System.IO.File]::ReadAllBytes($script:ResultJournal)
-    $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
-    $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
-    $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
-    if ($null -eq $ack -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
-    [System.IO.File]::Delete($script:ResultJournal)
-    return $true
-  } catch {
-    Write-Warning ("MEL_RESULT_DELIVERY_UNCONFIRMED: " + $_.Exception.GetType().FullName + ": " + $_.Exception.Message)
-    return $false
-  }
-}
-function Submit-CommandResult($body) {
-  Save-CommandResult $body
-  return Flush-CommandResult
-}
-'@
+  $journalFunctions=(@('Save-CommandResult','Flush-CommandResult','Submit-CommandResult') | ForEach-Object {
+    $name=$_
+    $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    if($null -eq $node){throw ('MISSING_REAL_JOURNAL_HELPER:'+ $name)}
+    $node.Extent.Text
+  }) -join [Environment]::NewLine
   $resultBody=@{command_id='restart-fixture-001';ok=$true;result=@{outputs=@(@{action='system.info';fixture=$true})}}
   . ([ScriptBlock]::Create($journalFunctions))
   $script:ResultJournal=$journalPath
