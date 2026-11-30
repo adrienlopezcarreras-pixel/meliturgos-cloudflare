@@ -6,7 +6,7 @@ const moduleSource = await readFile(new URL('../windows-companion/MEL-PowerShell
 const workerSource = await readFile(new URL('../windows-companion/MEL-PowerShell-Worker.ps1', import.meta.url), 'utf8');
 const buildSource = await readFile(new URL('../scripts/build-windows-release.ps1', import.meta.url), 'utf8');
 const installerSource = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
-const companionSource = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+const engineTestSource = await readFile(new URL('../windows-companion/Test-MEL-PowerShell-Engine.ps1', import.meta.url), 'utf8');
 const workflowSource = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
 
 test('engine accepts only fixed diagnostic operations', () => {
@@ -43,11 +43,13 @@ test('worker response is correlated to the exact request and operation', () => {
   assert.match(moduleSource, /result\.operation -cne \$Operation/);
 });
 
-test('engine is packaged, installed as a complete pair and exposed to the local Companion panel', () => {
+test('engine is packaged, installed as a complete bundle and exposed in the native desktop panel', () => {
   assert.match(buildSource, /MEL-PowerShell-Engine\.psm1/);
   assert.match(buildSource, /MEL-PowerShell-Worker\.ps1/);
+  assert.match(buildSource, /Test-MEL-PowerShell-Engine\.ps1/);
   assert.match(installerSource, /powerShellEngineBundleComplete/);
-  assert.match(companionSource, /Import-Module -Name \$PowerShellEngineModulePath/);
-  assert.match(companionSource, /Invoke-MelPowerShellTask -Operation version/);
-  assert.match(workflowSource, /WINDOWS_POWERSHELL_ENGINE_PACKAGE_SMOKE_FAILED/);
+  assert.match(installerSource, /TestPowerShellEngine\(\)/);
+  assert.match(installerSource, /ActionButton\("Tester PowerShell"/);
+  assert.match(engineTestSource, /Invoke-MelPowerShellTask -Operation version/);
+  assert.match(workflowSource, /WINDOWS_POWERSHELL_ENGINE_PACKAGE_TEST_FAILED/);
 });
