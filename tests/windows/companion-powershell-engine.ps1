@@ -285,15 +285,15 @@ exit 0
   [GC]::Collect()
   $handlesBefore = (Get-Process -Id $PID).HandleCount
   $repeatResults = @()
-  for ($repeatIndex = 0; $repeatIndex -lt 25; $repeatIndex++) {
+  for ($repeatIndex = 0; $repeatIndex -lt 100; $repeatIndex++) {
     $repeatResults += Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
   }
   [GC]::Collect()
   [GC]::WaitForPendingFinalizers()
   [GC]::Collect()
   $handlesAfter = (Get-Process -Id $PID).HandleCount
-  Assert-Test '50_REPEATED_25_INVOCATIONS_ALL_SUCCEED' (@($repeatResults | Where-Object { $_.status -ne 'SUCCEEDED' -or $_.result.ok -ne $true }).Count -eq 0)
-  Assert-Test '51_REPEATED_25_INVOCATIONS_UNIQUE_REQUEST_IDS' (@($repeatResults.request_id | Select-Object -Unique).Count -eq 25)
+  Assert-Test '50_REPEATED_100_INVOCATIONS_ALL_SUCCEED' (@($repeatResults | Where-Object { $_.status -ne 'SUCCEEDED' -or $_.result.ok -ne $true }).Count -eq 0)
+  Assert-Test '51_REPEATED_100_INVOCATIONS_UNIQUE_REQUEST_IDS' (@($repeatResults.request_id | Select-Object -Unique).Count -eq 100)
   Assert-Test '52_HANDLE_COUNT_GROWTH_BOUNDED' (($handlesAfter - $handlesBefore) -le 8)
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
