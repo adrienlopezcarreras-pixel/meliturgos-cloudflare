@@ -52,7 +52,7 @@ async function main([command, path, branch, sha, ...extra]) {
   if (command === 'prepare') {
     if (!branch || !sha || existsSync(path)) throw new Error('RELEASE_PLAN_PATH_OR_CANDIDATE_INVALID');
     const row = await service.prepare(branch, sha);
-    writeFileSync(path, JSON.stringify(row.plan, null, 2) + '\\n', { flag: 'wx', mode: 0o600 });
+    writeFileSync(path, JSON.stringify(row.plan, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     console.log(JSON.stringify({ state: row.state, plan: row.plan }, null, 2));
     console.log('Plan préparé et journalisé localement. Aucun workflow n’a été déclenché.');
     return;
