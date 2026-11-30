@@ -1,0 +1,119 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { maybeHandlePermissionBroker, assertPermissionGrant } from '../../src/security/permission-broker.js';
+
+class Statement {
+  constructor(db, sql) { this.db = db; this.sql = sql; this.args = []; }
+  bind(...args) { this.args = args; return this; }
+  async run() {
+    const s = this.sql;
+    if (s.startsWith('CREATE TABLE') || s.startsWith('CREATE INDEX')) return { success: true };
+    if (s.includes('INSERT INTO permission_grants')) {
+      const [id, owner, scope, resource, device, status, actor, created, expires, revoked, idem, hash] = this.args;
+      if (this.db.grants.some(x => x.owner_id === owner && x.idempotency_key === idem)) {
+        throw new Error('UNIQUE constraint failed');
+      }
+      this.db.grants.push({ grant_id:id, owner_id:owner, scope, resource, device_id:device, status, issued_by:actor, created_at:created, expires_at:expires, revoked_at:revoked, idempotency_key:idem, request_hash:hash });
+      return { success:true, meta:{changes:1} };
+    }
+    if (s.includes('INSERT INTO permission_audit')) {
+      const [id, owner, actor, grant, action, at, details] = this.args;
+      this.db.audit.push({ event_id:id, owner_id:owner, actor_id:actor, grant_id:grant, action, event_at:at, details_json:details });
+      return { success:true, meta:{changes:1} };
+    }
+    if (s.includes("UPDATE permission_grants SET status='REVOKED'")) {
+      const [at, id, owner] = this.args;
+      const row = this.db.grants.find(x => x.grant_id === id && x.owner_id === owner && x.status === 'ACTIVE');
+      if (row) { row.status='REVOKED'; row.revoked_at=at; }
+      return { success:true, meta:{changes:row?1:0} };
+    }
+    return { success:true, meta:{changes:0} };
+  }
+  async first() {
+    const s=this.sql, a=this.args;
+    if (s.includes('idempotency_key=?')) return this.db.grants.find(x=>x.owner_id===a[0]&&x.idempotency_key===a[1]) || null;
+    if (s.includes('WHERE grant_id=? AND owner_id=?')) return this.db.grants.find(x=>x.grant_id===a[0]&&x.owner_id===a[1]) || null;
+    if (s.includes('WHERE grant_id=?')) return this.db.grants.find(x=>x.grant_id===a[0]) || null;
+    if (s.includes("status='ACTIVE'")) {
+      const [owner,scope,now,resource,device]=a;
+      return this.db.grants.find(x=>x.owner_id===owner&&x.scope===scope&&x.status==='ACTIVE'&&x.expires_at>now&&
+        (x.resource===resource||x.resource==='*')&&(!x.device_id||x.device_id===device)) || null;
+    }
+    return null;
+  }
+  async all() {
+    if (this.sql.includes('FROM permission_grants')) return { results:this.db.grants.filter(x=>x.owner_id===this.args[0]).sort((a,b)=>b.created_at-a.created_at) };
+    if (this.sql.includes('FROM permission_audit')) return { results:this.db.audit.filter(x=>x.owner_id===this.args[0]) };
+    return { results:[] };
+  }
+}
+class FakeD1 {
+  constructor(){ this.grants=[]; this.audit=[]; }
+  prepare(sql){ return new Statement(this,sql); }
+}
+function env() { return { DB:new FakeD1(), MELITURGOS_USER:'adrien', MELITURGOS_PASSWORD:'secret' }; }
+function request(path, method='GET', body, extra={}) {
+  const headers = new Headers({ authorization:'Basic '+btoa('adrien:secret'), ...extra });
+  if (body !== undefined) headers.set('content-type','application/json');
+  return new Request('https://mel.test'+path,{ method, headers, ...(body===undefined?{}:{body:JSON.stringify(body)}) });
+}
+
+test('permission broker denies unauthenticated owners before touching D1', async()=>{
+  const e=env();
+  const r=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants'),e);
+  assert.equal(r.status,401);
+  assert.equal(e.DB.grants.length,0);
+});
+
+test('grant, list, authorize and revoke form one working permission lifecycle',async()=>{
+  const e=env();
+  const create=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+  },{'idempotency-key':'broker-test-grant-0001'}),e);
+  assert.equal(create.status,201);
+  const created=await create.json();
+  assert.equal(created.grant.status,'ACTIVE');
+  assert.equal(created.grant.owner,'adrien');
+  assert.equal(e.DB.audit[0].action,'GRANT_CREATED');
+
+  const listed=await (await maybeHandlePermissionBroker(request('/api/permissions/v1/grants'),e)).json();
+  assert.equal(listed.grants.length,1);
+
+  const allowed=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'
+  }),e);
+  assert.equal(allowed.status,200);
+  assert.equal((await allowed.json()).authorized,true);
+  assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'})).ok,true);
+
+  const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+created.grant.id+'/revoke','POST',{}),e);
+  assert.equal(revoked.status,200);
+  assert.equal((await revoked.json()).grant.status,'REVOKED');
+  assert.equal(e.DB.audit.at(-1).action,'GRANT_REVOKED');
+
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'
+  }),e);
+  assert.equal(denied.status,403);
+  assert.equal((await denied.json()).authorized,false);
+});
+
+test('grant creation rejects unknown scopes and invalid idempotency keys',async()=>{
+  const e=env();
+  const badScope=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'*',resource:'*',ttl_seconds:3600
+  },{'idempotency-key':'broker-test-invalid-scope'}),e);
+  assert.equal(badScope.status,403);
+  const badKey=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:powershell',resource:'*',ttl_seconds:3600
+  },{'idempotency-key':'x'}),e);
+  assert.equal(badKey.status,400);
+  assert.equal(e.DB.grants.length,0);
+});
+
+test('Permission Center is served only to an authenticated owner',async()=>{
+  const e=env();
+  const response=await maybeHandlePermissionBroker(request('/permission-center'),e);
+  assert.equal(response.status,200);
+  assert.match(await response.text(),/Permission Center/);
+});
