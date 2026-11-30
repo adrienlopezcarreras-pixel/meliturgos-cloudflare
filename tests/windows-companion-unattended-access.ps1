@@ -212,3 +212,5 @@ try {
   Remove-Item -LiteralPath $PowerShellSmokeConfig -Force -ErrorAction SilentlyContinue
 }
 Write-Host 'COMPANION_REAL_POWERSHELL_SUBPROCESS_OK'
+# The tested child exit code 17 is intentional; normalize the fixture's own exit.
+exit 0
