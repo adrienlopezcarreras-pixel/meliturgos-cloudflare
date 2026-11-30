@@ -3928,7 +3928,9 @@ function PcControl-SystemExec($payload) {
   if (-not $streamsDrained) {
     [void](Stop-PcControlProcessDescendants ([int]$p.Id))
     $streamsDrained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),3000)
-    if (-not $streamsDrained) { throw "SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT" }
+    # Even if the pipes close after cleanup, never report the parent command
+    # as a successful execution: its descendant exceeded the drain deadline.
+    throw "SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT"
   }
   $out = $outTask.Result
   $err = $errTask.Result
