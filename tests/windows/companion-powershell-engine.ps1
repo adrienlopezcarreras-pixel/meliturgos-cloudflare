@@ -194,8 +194,48 @@ exit 0
   $dualOutput = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
   Assert-Test '44_STDOUT_STDERR_STREAMING_LIMITS_WITHOUT_DEADLOCK' ($dualOutput.status -eq 'OUTPUT_LIMIT' -and $dualOutput.stdout.Length -le 262144 -and $dualOutput.stderr.Length -le 65536 -and $dualOutput.error_code -eq 'OUTPUT_LIMIT_EXCEEDED')
   Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+
+  $normalExitRoot = Join-Path $temp 'normal-exit-orphan'
+  [void][IO.Directory]::CreateDirectory($normalExitRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $normalExitRoot 'MEL-PowerShell-Engine.psm1')
+  @'
+param([string]$Operation,[string]$RequestId)
+$psi = New-Object Diagnostics.ProcessStartInfo
+$psi.FileName = $env:ComSpec
+$psi.Arguments = '/c ping -n 30 127.0.0.1 > nul'
+$psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
+$child = [Diagnostics.Process]::Start($psi)
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'child.pid'),[string]$child.Id)
+@{ok=$true;operation=$Operation;request_id=$RequestId;data=@{}} | ConvertTo-Json -Compress
+exit 0
+'@ | Set-Content -LiteralPath (Join-Path $normalExitRoot 'MEL-PowerShell-Worker.ps1') -Encoding UTF8
+  $normalExitJob = Start-Job -ScriptBlock {
+    param($modulePath)
+    Import-Module -Name $modulePath -Force -ErrorAction Stop
+    Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 10000
+  } -ArgumentList (Join-Path $normalExitRoot 'MEL-PowerShell-Engine.psm1')
+  try {
+    $normalExitState = Wait-Job -Job $normalExitJob -Timeout 8
+    if ($normalExitState.State -ne 'Completed') {
+      Stop-Job -Job $normalExitJob -ErrorAction SilentlyContinue
+      Assert-Test '45_NORMAL_EXIT_REAPS_INHERITED_PIPE_CHILD' $false
+    } else {
+      $normalExitResult = Receive-Job -Job $normalExitJob
+      $normalChildFile = Join-Path $normalExitRoot 'child.pid'
+      $normalChildStopped = $false
+      if (Test-Path -LiteralPath $normalChildFile) {
+        $normalChildPid = [int][IO.File]::ReadAllText($normalChildFile)
+        Start-Sleep -Milliseconds 300
+        $normalChildStopped = $null -eq (Get-Process -Id $normalChildPid -ErrorAction SilentlyContinue)
+      }
+      Assert-Test '45_NORMAL_EXIT_REAPS_INHERITED_PIPE_CHILD' ($normalExitResult.status -eq 'SUCCEEDED' -and $normalExitResult.result.ok -eq $true -and $normalChildStopped)
+    }
+  } finally {
+    Remove-Job -Job $normalExitJob -Force -ErrorAction SilentlyContinue
+  }
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/44')
-if ($passed -ne 44) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/45')
+if ($passed -ne 45) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
