@@ -85,6 +85,16 @@ export const COMPUTER_ROUTES=Object.freeze({
  deviceFile:"/api/computer/v1/device-file"
 });
 const DEFAULT_APPS=["notepad","calculator","explorer","msedge","firefox","chrome"];
+const ALLOWED_COMPANION_APPS=new Set([...DEFAULT_APPS,"powershell"]);
+function normalizeHeartbeatApps(value){
+ if(!Array.isArray(value))return null;
+ const apps=[];
+ for(const raw of value){
+  const app=safe(raw,64).toLowerCase();
+  if(ALLOWED_COMPANION_APPS.has(app)&&!apps.includes(app))apps.push(app);
+ }
+ return apps;
+}
 const PAIR_TTL_MS=10*60*1000;
 const MINI_ONLINE_MS=60*1000;
 const ANDROID_ONLINE_MS=35*60*1000;
@@ -93,7 +103,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.30";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.31";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -369,7 +379,7 @@ const PC_CONTROL_ACTIONS=new Set([
  "serial.list","serial.read","serial.inspect","serial.hard_reset",
  "process.list","process.start","process.kill",
  "file.list","file.read_text","file.write_text",
- "system.info","taskmarket.readonly.probe","mini.readonly.discover","mini.readonly.security","mini.readonly.backup","mini.readonly.backup.status","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","mini.flash","mini.ble.pair","android.update","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"
+ "system.info","system.exec","taskmarket.readonly.probe","mini.readonly.discover","mini.readonly.security","mini.readonly.backup","mini.readonly.backup.status","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","mini.flash","mini.ble.pair","android.update","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"
 ]);
 const PC_CONTROL_PROOF_ACTIONS=new Set(["system.info","serial.list","serial.read","serial.inspect","mini.readonly.discover","process.list","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","android.maintenance.assess"]);
 
@@ -415,11 +425,31 @@ async function ownerPcControl(request,env){
  if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
  if(String(device.platform||"").toLowerCase()!=="windows")return json({ok:false,code:"PC_CONTROL_WINDOWS_REQUIRED"},409);
  if(!device.online)return json({ok:false,code:"COMPUTER_OFFLINE"},409);
+ let effectiveAction=action;
+ let effectivePayload=payload;
+ if(action==="system.exec"){
+  if(a.kind!=="owner")return json({ok:false,code:"POWERSHELL_OWNER_AUTH_REQUIRED"},403);
+  if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
+  if(!device.allowed_apps.includes("powershell"))return json({ok:false,code:"POWERSHELL_LOCAL_OPT_IN_REQUIRED"},403);
+  const engineSeen=Number(device.metadata?.engine_heartbeat_at);
+  const now=Date.now();
+  if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
+   return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
+  const command=typeof payload.command==="string"?payload.command:"";
+  if(!command.trim()||command.length>8192)return json({ok:false,code:"POWERSHELL_COMMAND_INVALID"},400);
+  const timeout=payload.timeout_ms===undefined?20_000:payload.timeout_ms;
+  if(!Number.isSafeInteger(timeout)||timeout<500||timeout>600_000)
+   return json({ok:false,code:"POWERSHELL_TIMEOUT_INVALID"},400);
+  effectivePayload={
+   command,
+   timeout_ms:timeout,
+   require_success_exit:payload.require_success_exit===true,
+   require_local_powershell_permission:true
+  };
+ }
  if(["mini.readonly.discover","mini.readonly.backup.audit"].includes(action)&&device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
  if(["mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"].includes(action)&&device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
  if(device.metadata?.remote_access_enabled!==true&&a.kind!=="github-oidc")return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
- let effectiveAction=action;
- let effectivePayload=payload;
  if(a.kind==="github-oidc"){
   if(action==="serial.read"){
    const port=safe(payload.port,16).toUpperCase();
@@ -739,6 +769,7 @@ async function heartbeat(request,env,a){
  const remoteAccessWasEnabled=metadata.remote_access_enabled===true;
  const now=Date.now();
  const engineBeat=typeof b.engine_version==="string"&&b.engine_version.trim().length>0;
+ const heartbeatApps=engineBeat?normalizeHeartbeatApps(b.allowed_apps):null;
  const supervisorBeat=!engineBeat&&b.version!==undefined;
  const patch={};
  if(supervisorBeat&&b.version!==undefined)patch.version=b.version||null;
@@ -866,6 +897,12 @@ async function heartbeat(request,env,a){
  if(supervisorBeat){
   await env.DB.prepare(`UPDATE computer_devices SET last_seen_at=?,metadata=${metadataWithArchive} WHERE id=?`)
    .bind(now,heartbeatMetadata,heartbeatMetadata,a.device.id).run();
+ }else if(engineBeat&&heartbeatApps!==null){
+  // The authenticated Engine is the source of the owner's current application
+  // allowlist. PowerShell is accepted only when explicitly present in this
+  // complete local snapshot; it is never part of DEFAULT_APPS.
+  await env.DB.prepare(`UPDATE computer_devices SET allowed_apps=?,metadata=${metadataWithArchive} WHERE id=?`)
+   .bind(JSON.stringify(heartbeatApps),heartbeatMetadata,heartbeatMetadata,a.device.id).run();
  }else{
   await env.DB.prepare(`UPDATE computer_devices SET metadata=${metadataWithArchive} WHERE id=?`)
    .bind(heartbeatMetadata,heartbeatMetadata,a.device.id).run();
@@ -915,11 +952,11 @@ async function heartbeat(request,env,a){
  })
 }
 async function controlState(request,env,a,url){
- // Device-authenticated, scoped to one command. Recheck the exact central
- // PowerShell grant at every cooperative execution checkpoint.
+ // Device-authenticated, read only, and scoped to one command on this PC.
+ // A new opt-in does not revive a command cancelled by a prior STOP.
  const id=safe(url.searchParams.get("command_id"));
  if(!id)return json({ok:false,code:"COMPUTER_CONTROL_COMMAND_REQUIRED"},400);
- const command=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
+ const command=await env.DB.prepare("SELECT status FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
   .bind(id,a.device.id).first();
  if(!command)return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
  const plan=parse(command.plan_json,{});
@@ -946,8 +983,6 @@ async function claim(env,a){
  const r=await env.DB.prepare("SELECT * FROM computer_commands WHERE device_id=? AND status=? ORDER BY created_at ASC LIMIT 1").bind(a.device.id,"PENDING").first();
  if(!r)return json({ok:true,halted:false,command:null});
  const plan=parse(r.plan_json,{});
- // Revalidate the exact grant that authorized this command. A later grant
- // must never revive work queued under a grant that has since been revoked.
  const needsPowerShell=requiresPowerShellPermission(plan);
  if(needsPowerShell){
   const grant=await checkPowerShellGrant(env,a.device.id,plan);
@@ -993,9 +1028,8 @@ async function claim(env,a){
    return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:verdict.code}});
   }
  }
- // The device snapshot and the previous SELECT are not locks. Fence the
- // final PENDING -> RUNNING transition against the exact ACTIVE grant in the
- // same SQL statement, so a concurrent revoke cannot slip between checks.
+ // The authenticated device snapshot is not a lock: owner STOP may race
+ // between the initial SELECT and the final claim.
  const grantFence=needsPowerShell
   ? " AND EXISTS (SELECT 1 FROM permission_grants pg WHERE pg.grant_id=? AND pg.owner_id=? AND pg.scope='companion:powershell' AND pg.resource=? AND pg.device_id=? AND pg.status='ACTIVE' AND pg.expires_at>?)"
   : "";
@@ -1032,9 +1066,6 @@ async function result(request,env,a){
   const current=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
   if(!current||current.status!=="RUNNING")return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
   const plan=parse(current.plan_json,{});
-  // The result endpoint is a second revocation fence: a missed local
-  // checkpoint must not let a device report success after its exact grant
-  // was revoked or expired.
   if(requiresPowerShellPermission(plan)){
    const grant=await checkPowerShellGrant(env,a.device.id,plan);
    if(!grant.ok){
