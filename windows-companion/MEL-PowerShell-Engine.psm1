@@ -5,6 +5,29 @@ function Initialize-MelPowerShellJobObjectSupport {
   $source = @'
 using System;
 using System.Runtime.InteropServices;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+
+public sealed class MelCompanionReadResult {
+  public string Text { get; set; }
+  public bool Truncated { get; set; }
+}
+
+public static class MelCompanionBoundedReader {
+  public static async Task<MelCompanionReadResult> ReadAsync(TextReader reader, int maximum) {
+    char[] buffer = new char[8192];
+    StringBuilder output = new StringBuilder(Math.Min(maximum, 8192));
+    bool truncated = false;
+    int count;
+    while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0) {
+      int remaining = maximum - output.Length;
+      if (remaining > 0) output.Append(buffer, 0, Math.Min(remaining, count));
+      if (count > remaining) truncated = true;
+    }
+    return new MelCompanionReadResult { Text = output.ToString(), Truncated = truncated };
+  }
+}
 
 public static class MelCompanionJobObject {
   [StructLayout(LayoutKind.Sequential)]
@@ -195,8 +218,8 @@ function Invoke-MelPowerShellTask {
     }
 
     # Drain both pipes asynchronously to prevent the classic stdout/stderr deadlock.
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
+    $stdoutTask = [MelCompanionBoundedReader]::ReadAsync($process.StandardOutput,262144)
+    $stderrTask = [MelCompanionBoundedReader]::ReadAsync($process.StandardError,65536)
     $cancelled = $false
     $timedOut = $false
 
@@ -223,13 +246,13 @@ function Invoke-MelPowerShellTask {
       if ($exitCode -ne 0) { $errorCode = 'WORKER_EXIT_NONZERO' }
     }
 
-    try { $stdout = $stdoutTask.GetAwaiter().GetResult() } catch { $errorCode = 'STDOUT_READ_FAILED'; $status = 'FAILED' }
-    try { $stderr = $stderrTask.GetAwaiter().GetResult() } catch { $errorCode = 'STDERR_READ_FAILED'; $status = 'FAILED' }
+    $stdoutRead = $stdoutTask.GetAwaiter().GetResult()
+    $stderrRead = $stderrTask.GetAwaiter().GetResult()
+    $stdout = $stdoutRead.Text
+    $stderr = $stderrRead.Text
 
-    if ($stdout.Length -gt 262144 -or $stderr.Length -gt 65536) {
+    if ($stdoutRead.Truncated -or $stderrRead.Truncated) {
       $status = 'OUTPUT_LIMIT'; $errorCode = 'OUTPUT_LIMIT_EXCEEDED'
-      $stdout = $stdout.Substring(0,[Math]::Min(262144,$stdout.Length))
-      $stderr = $stderr.Substring(0,[Math]::Min(65536,$stderr.Length))
     }
 
     $result = $null
