@@ -23,4 +23,10 @@ test('owner CLI delegates approval, dispatch and reconciliation to the durable l
   assert.match(cli, /service\.revoke\(/);
   assert.match(cli, /service\.reconcile\(/);
   assert.doesNotMatch(cli, /gh\(\['workflow',\s*'run'/);
+  const preflight = cli.slice(cli.indexOf("if (command === 'preflight')"), cli.indexOf("if (command === 'reconcile')"));
+  assert.match(preflight, /adapters\.authenticateOwner/);
+  assert.match(preflight, /adapters\.verifyPointer/);
+  assert.match(preflight, /expectedOwnerRunName/);
+  assert.match(preflight, /production_dispatch: 'NOT_SENT'/);
+  assert.doesNotMatch(preflight, /service\.submit\(/);
 });
