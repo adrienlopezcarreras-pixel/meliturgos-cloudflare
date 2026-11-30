@@ -61,7 +61,7 @@ if (-not (Test-SignedProposal $proposal $key)) { throw 'SIGNED_HMAC_ECMASCRIPT_S
 
 # Check JSON.stringify-compatible escaping of quotes, backslashes, controls,
 # apostrophes and non-ASCII text in a nested payload.
-$escapeValue = 'quote" slash\ apostrophe' + [char]39 + ' accent ' + [char]0x00e9 + ' euro ' + [char]0x20ac + ' newline' + [Environment]::NewLine + 'end'
+$escapeValue = 'quote" slash\ apostrophe' + [char]39 + ' accent ' + [char]0x00e9 + ' euro ' + [char]0x20ac + ' newline' + [char]10 + 'end'
 $escapeCanonical = ConvertTo-SignedCanonicalJson ([pscustomobject]@{text=$escapeValue})
 $escapeExpected = '{"text":"quote\" slash\\ apostrophe' + [char]39 + ' accent ' + [char]0x00e9 + ' euro ' + [char]0x20ac + ' newline\nend"}'
 if ($escapeCanonical -cne $escapeExpected) {
