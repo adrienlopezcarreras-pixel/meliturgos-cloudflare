@@ -27,7 +27,7 @@ $sampleText = '$PSVersionTable.PSVersion.ToString(); [Environment]::UserName; $e
 $bodyJson = '{"action":"windows.input.type","computer_id":"' + $ComputerId +
   '","issued_at":' + $issuedAt +
   ',"nonce":"' + $nonce +
-  '","payload":{"expected_process":"WindowsTerminal","text":"' +
+  '","payload":{"expected_process":"WindowsTerminal","numbers":[-0,0.1,0.000001,1e-7,1e20,1e+21,9007199254740993],"text":"' +
   $sampleText.Replace('\','\\').Replace('"','\"') +
   '"},"schema":"vi.companion.signed-request.v1"}'
 $proposal = ConvertFrom-Json -InputObject $bodyJson
@@ -35,7 +35,7 @@ $proposal = ConvertFrom-Json -InputObject $bodyJson
 $expectedCanonical = '{"action":"windows.input.type","computer_id":"' + $ComputerId +
   '","issued_at":' + $issuedAt +
   ',"nonce":"' + $nonce +
-  '","payload":{"expected_process":"WindowsTerminal","text":"$PSVersionTable.PSVersion.ToString(); [Environment]::UserName; $env:COMPUTERNAME; ''MEL_POWERSHELL_DIRECT_OK''"},"schema":"vi.companion.signed-request.v1"}'
+  '","payload":{"expected_process":"WindowsTerminal","numbers":[0,0.1,0.000001,1e-7,100000000000000000000,1e+21,9007199254740992],"text":"$PSVersionTable.PSVersion.ToString(); [Environment]::UserName; $env:COMPUTERNAME; ''MEL_POWERSHELL_DIRECT_OK''"},"schema":"vi.companion.signed-request.v1"}'
 $actualCanonical = ConvertTo-SignedCanonicalJson $proposal
 if ($actualCanonical -cne $expectedCanonical) {
   Write-Host ('EXPECTED_CANONICAL=' + $expectedCanonical)
