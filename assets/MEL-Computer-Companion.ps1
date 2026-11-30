@@ -3998,6 +3998,20 @@ function PcControl-SystemInfo {
   return @{ action="system.info"; hostname=$env:COMPUTERNAME; user=$env:USERNAME; os=$os.Caption; version=$os.Version; architecture=$os.OSArchitecture; cpu=$cpu.Name; logical_processors=[int]$cs.NumberOfLogicalProcessors; memory_bytes=[long]$cs.TotalPhysicalMemory; powershell=$PSVersionTable.PSVersion.ToString() }
 }
 
+function Assert-LocalPowerShellOptIn {
+  # Direct owner-requested system.exec is a separate capability from general
+  # PC access. Re-read the persisted owner allowlist; never trust a startup
+  # snapshot or the server's previously received heartbeat.
+  try {
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "CONFIG_MISSING" }
+    $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+    $allowed = @($current.allowed_apps | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
+    if ($allowed -notcontains "powershell") { throw "OPT_IN_MISSING" }
+  } catch {
+    throw "LOCAL_POWERSHELL_OPT_IN_REQUIRED"
+  }
+}
+
 function Stop-PcControlProcessTree([Diagnostics.Process]$Process) {
   if ($null -eq $Process) { return }
   $processId = 0
@@ -4111,6 +4125,11 @@ function PcControl-SystemExec($payload,[string]$commandId="") {
   $command = [string]$payload.command
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
   if ($command.Length -gt 8192) { throw "SYSTEM_COMMAND_TOO_LONG" }
+  $requiresLocalPowerShellOptIn = $payload.require_local_powershell_permission -eq $true
+  if ($requiresLocalPowerShellOptIn) {
+    if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
+    Assert-LocalPowerShellOptIn
+  }
   $timeoutMs = 20000
   if ($payload.timeout_ms) { $timeoutMs = [Math]::Max(500,[Math]::Min(600000,[int]$payload.timeout_ms)) }
   $psi = New-Object Diagnostics.ProcessStartInfo
@@ -4122,6 +4141,7 @@ function PcControl-SystemExec($payload,[string]$commandId="") {
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
   if (-not [string]::IsNullOrWhiteSpace($commandId)) { Assert-ActiveRemoteCommand $commandId }
+  if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
   $p = [Diagnostics.Process]::Start($psi)
   if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
   # Drain both pipes while the command runs: reading only after exit blocks a
@@ -4137,6 +4157,7 @@ function PcControl-SystemExec($payload,[string]$commandId="") {
       if ($remainingMs -le 0) { throw "SYSTEM_EXEC_TIMEOUT" }
       if ($p.WaitForExit([int][Math]::Min(250,$remainingMs))) { break }
       Update-CompanionSupervision -DuringCommand -SkipNetworkHeartbeat:($remainingMs -lt 6000)
+      if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
       if (-not [string]::IsNullOrWhiteSpace($commandId) -and $authorizationClock.ElapsedMilliseconds -ge 1000) {
         Assert-ActiveRemoteCommand $commandId
         $authorizationClock.Restart()
