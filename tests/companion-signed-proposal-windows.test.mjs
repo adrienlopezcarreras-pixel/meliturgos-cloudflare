@@ -470,3 +470,14 @@ test('Windows fixture executes native DateTime and DMTF creation-time conversion
   assert.ok(fixture.includes('ToDmtfDateTime($creationSample)'));
   assert.ok(fixture.includes('PASS: native DateTime and DMTF process creation times normalize to the same UTC instant.'));
 });
+
+
+test('Windows fixture proves reused PIDs and out-of-lifetime processes are never terminated', async () => {
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('MelPidReuseRows'));
+  assert.ok(fixture.includes('MelPidReuseCurrent'));
+  assert.ok(fixture.includes('PID_REUSE_CANDIDATE_COUNT_WRONG'));
+  assert.ok(fixture.includes('PID_REUSE_GUARD_FAILED'));
+  assert.ok(fixture.includes("($global:MelPidReuseStopped -join ',') -ne '7100,7150'"));
+  assert.ok(fixture.includes('PASS: reused PIDs and out-of-lifetime processes are never terminated.'));
+});
