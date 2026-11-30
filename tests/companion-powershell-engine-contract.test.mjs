@@ -140,3 +140,15 @@ test('all termination paths close the job and bound both pipe readers before ret
   assert.match(moduleSource, /PIPE_DRAIN_TIMEOUT/);
   assert.match(moduleSource, /-TimeoutMilliseconds 5000/);
 });
+
+test('Job Object support is initialized before the worker starts to avoid a fast-exit assignment race', () => {
+  const task = moduleSource.slice(moduleSource.indexOf('function Invoke-MelPowerShellTask'));
+  const initialize = task.indexOf('Initialize-MelPowerShellJobObjectSupport');
+  const create = task.indexOf('[MelCompanionJobObject]::CreateKillOnClose()');
+  const start = task.indexOf('if (-not $process.Start())');
+  const assign = task.indexOf('[MelCompanionJobObject]::Assign($jobHandle,$process.Handle)');
+  assert.ok(initialize >= 0 && initialize < start, 'compile the Job Object helper before starting PowerShell');
+  assert.ok(create > initialize && create < start, 'create the kill-on-close Job Object before starting PowerShell');
+  assert.ok(assign > start, 'assign the running worker to the already-created Job Object');
+  assert.match(task.slice(start,assign), /Assign immediately after Start/);
+});
