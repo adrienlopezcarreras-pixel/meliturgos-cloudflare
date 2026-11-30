@@ -3866,6 +3866,1282 @@ function Stop-PcControlProcessTree([Diagnostics.Process]$Process) {
   try { [void]$Process.WaitForExit(3000) } catch {}
 }
 
+function Convert-PcControlCreationDateUtc($Value) {
+  if ($null -eq $Value) { throw 'PROCESS_CREATION_DATE_MISSING' }
+  if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+  $text = [string]$Value
+  if ($text -match '^\d{14}\.\d{6}[+-]\d{3}
+  if ($RootProcessId -le 0 -or $RootExitedAt -lt $RootStartedAt) {
+    Write-Verbose "ProcessTreeCleanup invalid root window: pid=$RootProcessId start=$RootStartedAt exit=$RootExitedAt"
+    return 0
+  }
+  $rootStartUtc = $RootStartedAt.ToUniversalTime()
+  $rootExitUtc = $RootExitedAt.ToUniversalTime()
+  Write-Verbose "ProcessTreeCleanup root pid=$RootProcessId startUtc=$($rootStartUtc.ToString('o')) exitUtc=$($rootExitUtc.ToString('o'))"
+  $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+  $frontier = @($RootProcessId)
+  $descendants = New-Object System.Collections.ArrayList
+  $seen = New-Object 'System.Collections.Generic.HashSet[int]'
+  for ($depth = 0; $depth -lt 16 -and $frontier.Count -gt 0; $depth++) {
+    $next = @()
+    foreach ($parentId in $frontier) {
+      foreach ($child in @($all | Where-Object { [int]$_.ParentProcessId -eq [int]$parentId })) {
+        $childId = [int]$child.ProcessId
+        if ($childId -le 0 -or $seen.Contains($childId)) { continue }
+        try {
+          $createdUtc = Convert-PcControlCreationDateUtc $child.CreationDate
+        } catch {
+          Write-Verbose "ProcessTreeCleanup skip unreadable CreationDate pid=$childId"
+          continue
+        }
+        Write-Verbose "ProcessTreeCleanup candidate pid=$childId parent=$parentId createdUtc=$($createdUtc.ToString('o'))"
+        # Parent PID reuse is possible after the command exits. Only include
+        # processes created inside this command's exact lifetime.
+        if ($createdUtc -lt $rootStartUtc -or $createdUtc -gt $rootExitUtc) {
+          Write-Verbose "ProcessTreeCleanup reject pid=$childId outside root lifetime"
+          continue
+        }
+        [void]$seen.Add($childId)
+        [void]$descendants.Add([pscustomobject]@{ Id=$childId; CreatedAtUtc=$createdUtc })
+        $next += $childId
+      }
+    }
+    $frontier = @($next)
+  }
+  # Re-check creation time immediately before killing to avoid terminating a
+  # different process if Windows reused the PID after the initial snapshot.
+  foreach ($entry in @($descendants)) {
+    try {
+      $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$entry.Id)" -ErrorAction Stop
+      if ($null -eq $current) { continue }
+      $currentCreatedUtc = Convert-PcControlCreationDateUtc $current.CreationDate
+      if ($currentCreatedUtc -ne $entry.CreatedAtUtc) {
+        Write-Verbose "ProcessTreeCleanup skip reused pid=$($entry.Id)"
+        continue
+      }
+      Stop-Process -Id ([int]$entry.Id) -Force -ErrorAction SilentlyContinue
+    } catch {}
+  }
+  Write-Verbose "ProcessTreeCleanup stopped candidates=$($descendants.Count)"
+  return $descendants.Count
+}
+
+function PcControl-SystemExec($payload) {
+  $command = [string]$payload.command
+  if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
+  if ($command.Length -gt 8192) { throw "SYSTEM_COMMAND_TOO_LONG" }
+  $timeoutMs = 20000
+  if ($payload.timeout_ms) { $timeoutMs = [Math]::Max(500,[Math]::Min(600000,[int]$payload.timeout_ms)) }
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = "powershell.exe"
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+  $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + $encoded
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $p = [Diagnostics.Process]::Start($psi)
+  if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
+  # Drain both pipes while the command runs: reading only after exit blocks a
+  # command whose output exceeds the pipe buffer (~4 KB) until the timeout.
+  $rootStartedAt = $p.StartTime
+  $outTask = $p.StandardOutput.ReadToEndAsync()
+  $errTask = $p.StandardError.ReadToEndAsync()
+  $executionClock = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    while (-not $p.HasExited) {
+      $remainingMs = $timeoutMs - $executionClock.ElapsedMilliseconds
+      if ($remainingMs -le 0) { throw "SYSTEM_EXEC_TIMEOUT" }
+      if ($p.WaitForExit([int][Math]::Min(250,$remainingMs))) { break }
+      Update-CompanionSupervision -DuringCommand -SkipNetworkHeartbeat:($remainingMs -lt 6000)
+    }
+  } catch {
+    try { Stop-PcControlProcessTree $p } catch { try { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) } } catch {} }
+    throw
+  } finally { $executionClock.Stop() }
+  $p.WaitForExit()
+  $rootExitedAt = $p.ExitTime
+  $remainingDrainMs = [int][Math]::Max(0, $timeoutMs - $executionClock.ElapsedMilliseconds)
+  $streamsDrained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),$remainingDrainMs)
+  if (-not $streamsDrained) {
+    [void](Stop-PcControlProcessDescendants ([int]$p.Id) $rootStartedAt $rootExitedAt)
+    $streamsDrained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),3000)
+    # Even if the pipes close after cleanup, never report the parent command
+    # as a successful execution: its descendant exceeded the drain deadline.
+    throw "SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT"
+  }
+  $out = $outTask.Result
+  $err = $errTask.Result
+  if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) { throw "SYSTEM_EXEC_NONZERO_EXIT_CODE_$($p.ExitCode)" }
+  return @{ action="system.exec"; exit_code=$p.ExitCode; stdout=(PcControl-LimitText $out 65536); stderr=(PcControl-LimitText $err 32768) }
+}
+
+function Perform-PcControl([string]$action,$payload) {
+  switch ($action) {
+    "serial.list" { return PcControl-SerialList }
+    "serial.read" { return PcControl-SerialRead $payload }
+    "serial.inspect" { return PcControl-SerialInspect $payload }
+    "serial.hard_reset" { return PcControl-SerialHardReset $payload }
+    "process.list" { return PcControl-ProcessList }
+    "process.start" { return PcControl-ProcessStart $payload }
+    "process.kill" { return PcControl-ProcessKill $payload }
+    "file.list" { return PcControl-FileList $payload }
+    "file.read_text" { return PcControl-FileReadText $payload }
+    "file.write_text" { return PcControl-FileWriteText $payload }
+    "system.info" { return PcControl-SystemInfo }
+    "system.exec" { return PcControl-SystemExec $payload }
+    default { throw "PC_CONTROL_ACTION_NOT_SUPPORTED" }
+  }
+}
+
+function Assert-ActiveRemoteCommand([string]$commandId) {
+  # A command already claimed may be cancelled by the owner while the engine
+  # is busy. Check the server before each desktop step, and fail closed if
+  # the connection or authorization probe cannot be verified.
+  if ($script:MelExitRequested) { throw "COMPUTER_LOCAL_STOP_ACTIVE" }
+  Assert-LocalRemoteAccess
+  if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
+  try {
+    $uri = "$Server/api/computer/v1/control-state?command_id=$([uri]::EscapeDataString($commandId))"
+    $state = Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
+  } catch {
+    throw "COMPUTER_CONTROL_CHECK_UNAVAILABLE"
+  }
+  if ($state.ok -ne $true -or $state.permitted -ne $true) {
+    throw "COMPUTER_REMOTE_COMMAND_REVOKED"
+  }
+}
+
+function Assert-LocalRemoteAccess {
+  # Never rely on a process-start snapshot: the owner may revoke access at any time.
+  try {
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
+    $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+    if ($current.remote_access_enabled -ne $true) { throw "REMOTE_ACCESS_DISABLED_LOCALLY" }
+  } catch {
+    throw "REMOTE_ACCESS_DISABLED_LOCALLY"
+  }
+}
+
+function Assert-UnattendedCapturePermission {
+  # Consent is the owner's persisted local switch; a per-command dialog would
+  # make remote access impossible when the Windows PC is unattended.
+  # This switch is false by default and can be revoked locally; owner HALT
+  # is enforced by the server command claim path.
+  if ($script:MelExitRequested) { throw "SCREENSHOT_LOCAL_STOP_ACTIVE" }
+  Assert-LocalRemoteAccess
+}
+
+function Assert-ForegroundBrowser {
+  $hwnd = [MelNative]::GetForegroundWindow()
+  if ($hwnd -eq [IntPtr]::Zero) { throw "BROWSER_FOREGROUND_REQUIRED" }
+  [uint32]$pidValue = 0
+  [void][MelNative]::GetWindowThreadProcessId($hwnd, [ref]$pidValue)
+  if ($pidValue -eq 0) { throw "BROWSER_FOREGROUND_REQUIRED" }
+  try { $name = (Get-Process -Id $pidValue -ErrorAction Stop).ProcessName.ToLowerInvariant() }
+  catch { throw "BROWSER_FOREGROUND_REQUIRED" }
+  if (@('chrome','msedge','firefox','brave','vivaldi','opera') -notcontains $name) {
+    throw "BROWSER_FOREGROUND_REQUIRED"
+  }
+  return $name
+}
+
+function Assert-BrowserShortcutTarget([IntPtr]$window, [string]$browser) {
+  # Recheck local consent and the same exact window before injecting any keys.
+  Assert-LocalRemoteAccess
+  if ($script:MelExitRequested) { throw "BROWSER_SHORTCUT_LOCAL_STOP_ACTIVE" }
+  if ($window -eq [IntPtr]::Zero -or [MelNative]::GetForegroundWindow() -ne $window -or
+      (Assert-ForegroundBrowser) -ne $browser) { throw "BROWSER_SHORTCUT_FOCUS_CHANGED" }
+}
+
+function Assert-BrowserClickTarget([IntPtr]$window, [string]$browser, [int]$x, [int]$y) {
+  Assert-LocalRemoteAccess
+  if ($script:MelExitRequested) { throw "BROWSER_POINTER_LOCAL_STOP_ACTIVE" }
+  if ($window -eq [IntPtr]::Zero -or [MelNative]::GetForegroundWindow() -ne $window -or
+      (Assert-ForegroundBrowser) -ne $browser) { throw "BROWSER_CLICK_FOCUS_CHANGED" }
+  $rect = New-Object MelNative+RECT
+  if (-not [MelNative]::GetWindowRect($window, [ref]$rect)) { throw "BROWSER_CLICK_BOUNDS_REQUIRED" }
+  # Avoid injecting mouse input onto the native non-client frame/borders.
+  # Browser-specific toolbar controls can still occupy client pixels.
+  $client = New-Object MelNative+RECT
+  $origin = New-Object MelNative+POINT
+  if (-not [MelNative]::GetClientRect($window, [ref]$client) -or
+      $client.Right -le $client.Left -or $client.Bottom -le $client.Top -or
+      -not [MelNative]::ClientToScreen($window, [ref]$origin)) {
+    throw "BROWSER_CLICK_CLIENT_BOUNDS_REQUIRED"
+  }
+  $virtual = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $left = [Math]::Max([Math]::Max($rect.Left, $virtual.Left), [long]$origin.X)
+  $top = [Math]::Max([Math]::Max($rect.Top, $virtual.Top), [long]$origin.Y)
+  $right = [Math]::Min([Math]::Min($rect.Right, $virtual.Right), ([long]$origin.X + [long]$client.Right))
+  $bottom = [Math]::Min([Math]::Min($rect.Bottom, $virtual.Bottom), ([long]$origin.Y + [long]$client.Bottom))
+  if ($right -le $left -or $bottom -le $top) { throw "BROWSER_CLICK_BOUNDS_REQUIRED" }
+  if ($x -lt $left -or $x -ge $right -or $y -lt $top -or $y -ge $bottom) {
+    throw "BROWSER_CLICK_OUTSIDE_WINDOW"
+  }
+  # An unrelated always-on-top window can cover browser pixels without changing
+  # foreground focus. Ensure the actual hit-tested point belongs to this browser.
+  $hitPoint = New-Object MelNative+POINT
+  $hitPoint.X = $x
+  $hitPoint.Y = $y
+  $hit = [MelNative]::WindowFromPoint($hitPoint)
+  if ($hit -eq [IntPtr]::Zero -or [MelNative]::GetAncestor($hit, 2) -ne $window) {
+    throw "BROWSER_POINTER_OCCLUDED"
+  }
+}
+
+function Type-BrowserText([string]$text, [IntPtr]$window, [string]$browser) {
+  if ([string]::IsNullOrEmpty($text) -or $text.Length -gt 4096) { throw "BROWSER_TYPE_TEXT_INVALID" }
+  if ($script:MelExitRequested) { throw "BROWSER_TYPE_LOCAL_STOP_ACTIVE" }
+  Assert-BrowserShortcutTarget $window $browser
+  # Snapshot all clipboard formats locally; never send clipboard contents to MEL.
+  try { $priorClipboard = [System.Windows.Forms.Clipboard]::GetDataObject() }
+  catch { throw "BROWSER_TYPE_CLIPBOARD_UNAVAILABLE" }
+  $changed = $false
+  [uint32]$writtenSequence = 0
+  try {
+    [System.Windows.Forms.Clipboard]::SetText($text)
+    $changed = $true
+    $writtenSequence = [MelNative]::GetClipboardSequenceNumber()
+    # Clipboard operations may take long enough for the foreground window to change.
+    if ($script:MelExitRequested) { throw "BROWSER_TYPE_LOCAL_STOP_ACTIVE" }
+    Assert-BrowserShortcutTarget $window $browser
+    [System.Windows.Forms.SendKeys]::SendWait("^v")
+  } finally {
+    if ($changed) {
+      try {
+        # Do not overwrite clipboard content that another app or the owner changed
+        # while MEL was pasting. Sequence and text must still match MEL's write.
+        if ($writtenSequence -ne 0 -and
+            [MelNative]::GetClipboardSequenceNumber() -eq $writtenSequence -and
+            [System.Windows.Forms.Clipboard]::ContainsText() -and
+            [System.Windows.Forms.Clipboard]::GetText() -ceq $text) {
+          if ($null -ne $priorClipboard) {
+            [System.Windows.Forms.Clipboard]::SetDataObject($priorClipboard, $true)
+          } else {
+            [System.Windows.Forms.Clipboard]::Clear()
+          }
+        }
+      } catch { throw "BROWSER_TYPE_CLIPBOARD_RESTORE_FAILED" }
+    }
+  }
+}
+
+# Lecture de la fenêtre active via UI Automation : boutons, champs, menus,
+# liens… avec leur centre en coordonnées écran. Permet à MEL de cliquer au bon
+# endroit sans deviner des coordonnées sur une image. Budget borné (temps et
+# nombre d'éléments) ; la valeur des champs est tronquée à 200 caractères.
+# Some providers retain closed menu items with IsOffscreen=false.
+# Require positive UIA hit-test evidence for transient menu controls only.
+function Test-UiMenuVisible($element,$rect) {
+  try {
+    $point=[System.Windows.Point]::new(($rect.X+$rect.Width/2),($rect.Y+$rect.Height/2))
+    $hit=[System.Windows.Automation.AutomationElement]::FromPoint($point)
+    $walker=[System.Windows.Automation.TreeWalker]::RawViewWalker
+    for ($depth=0; $null -ne $hit -and $depth -lt 24; $depth++) {
+      if ($hit.Equals($element)) { return $true }
+      $hit=$walker.GetParent($hit)
+    }
+  } catch {}
+  return $false
+}
+
+function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "", [int]$pageOffset = -1, [string]$pageWindow = "") {
+  Initialize-UiAutomation
+  $trackForeground = $hwnd -eq [IntPtr]::Zero
+  if ($trackForeground) { $hwnd = [MelNative]::GetForegroundWindow() }
+  if ($hwnd -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_NO_FOREGROUND_WINDOW" }
+  if ($pageOffset -gt 0 -and $pageWindow -cne $hwnd.ToInt64().ToString()) {
+    throw "UI_SNAPSHOT_PAGE_WINDOW_CHANGED"
+  }
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+  if ($null -eq $root) { throw "UI_SNAPSHOT_WINDOW_UNREADABLE" }
+  $clock = [System.Diagnostics.Stopwatch]::StartNew()
+  $useful = @('Button','Edit','MenuItem','Hyperlink','ListItem','TabItem','CheckBox','RadioButton','ComboBox','TreeItem','Document','SplitButton','Slider','Spinner','DataItem','Text','HeaderItem','Menu','MenuBar','ToolBar')
+  $items = New-Object System.Collections.Generic.List[object]
+  $snapshotErrors = New-Object System.Collections.Generic.List[string]
+  $observed = New-Object System.Collections.Generic.List[string]
+  $condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
+  if ($elementName) {
+    $nameCondition = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, $elementName)
+    $condition = [System.Windows.Automation.AndCondition]::new($condition, $nameCondition)
+  }
+  $descendants = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+  # The focused editor may be exposed by UIA independently of the window's
+  # descendant tree (e.g. modern, cross-process Windows app hosts).
+  $focused = $null
+  $prioritizeFocused = $false
+  if (-not $elementName -and $pageOffset -lt 0) {
+    try {
+      $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+      if ($null -ne $focused) {
+        $focusedControl = $focused.Current
+        $focusedType = [string]$focusedControl.ControlType.ProgrammaticName
+        if ($focusedControl.ProcessId -eq $root.Current.ProcessId -and
+            $focusedType -in @('ControlType.Edit','ControlType.Document')) {
+          $prioritizeFocused = $true
+        }
+      }
+    } catch {}
+  }
+  $truncated = $false
+  $virtual=[System.Windows.Forms.SystemInformation]::VirtualScreen
+  $firstIndex = if ($pageOffset -ge 0) { $pageOffset } elseif ($prioritizeFocused) { -1 } else { 0 }
+  for ($index = $firstIndex; $index -lt $descendants.Count; $index++) {
+    if ($items.Count -ge $maxElements -or $clock.ElapsedMilliseconds -ge $budgetMs) {
+      $truncated = $true
+      break
+    }
+    $el = if ($index -eq -1) { $focused } else { $descendants[$index] }
+    if ($index -ge 0 -and $prioritizeFocused -and $el.Equals($focused)) { continue }
+    try {
+      $cur = $el.Current
+      $type = ([string]$cur.ControlType.ProgrammaticName) -replace '^ControlType\.', ''
+      if ($observed.Count -lt 12) { $observed.Add(([string]$cur.ControlType.ProgrammaticName) + ':' + ([string]$cur.Name)) }
+      $rect = $cur.BoundingRectangle
+      $name = [string]$cur.Name
+      if ($name.Length -gt 120) { $name = $name.Substring(0, 120) }
+      $visible = (-not $cur.IsOffscreen) -and (-not $rect.IsEmpty) -and $rect.Width -gt 1 -and $rect.Height -gt 1 -and
+        $rect.Right -gt $virtual.Left -and $rect.Bottom -gt $virtual.Top -and
+        $rect.Left -lt $virtual.Right -and $rect.Top -lt $virtual.Bottom
+      if ($visible -and $type -in @('Menu','MenuItem')) {
+        $visible=Test-UiMenuVisible $el $rect
+      }
+      $relevant = ($useful -contains $type) -and ($name.Length -gt 0 -or $type -in @('Edit','Document','ComboBox'))
+      if ($visible -and $relevant -and -not ($type -eq 'Text' -and $name.Length -lt 2)) {
+        $value = ''
+        $valueTruncated = $false
+        if (-not $cur.IsPassword -and $type -in @('Edit','Document','ComboBox')) {
+          try {
+            $pattern = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            $value = [string]$pattern.Current.Value
+          } catch {}
+          if ($type -in @('Document','Edit') -and -not $value) {
+            try {
+              $textPattern = $el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern)
+              $value = [string]$textPattern.DocumentRange.GetText(501)
+            } catch {}
+          }
+          # Normalize only an isolated embedded-object marker in an Edit
+          # whose ValuePattern independently reports an empty string.
+          if ($type -eq 'Edit' -and $value -ceq [string][char]0xFFFC) {
+            try {
+              $editValue=$el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+              if ([string]$editValue.Current.Value -ceq '') { $value='' }
+            } catch {}
+          }
+          if ($value.Length -gt 500) { $value = $value.Substring(0, 500); $valueTruncated = $true }
+        }
+        $items.Add([ordered]@{
+          i = $items.Count + 1
+          type = $type
+          name = $name
+          id = [string]$cur.AutomationId
+          x = [int]($rect.X + $rect.Width / 2)
+          y = [int]($rect.Y + $rect.Height / 2)
+          w = [int]$rect.Width
+          h = [int]$rect.Height
+          enabled = [bool]$cur.IsEnabled
+          focused = [bool]$cur.HasKeyboardFocus
+          is_password = [bool]$cur.IsPassword
+          value = $value
+          value_truncated = $valueTruncated
+        })
+      }
+    } catch {
+      if ($snapshotErrors.Count -lt 5) { $snapshotErrors.Add([string]$_.Exception.Message) }
+    }
+  }
+  if ($trackForeground -and [MelNative]::GetForegroundWindow() -ne $hwnd) {
+    throw "UI_SNAPSHOT_FOREGROUND_CHANGED"
+  }
+  if ($pageOffset -lt 0 -and $items.Count -eq 0 -and (-not $elementName -or $descendants.Count -gt 0)) {
+    # Window inventory remains useful when the foreground exposes no UIA controls.
+    $truncated = $true
+  }
+  $title = ''
+  $process = ''
+  try {
+    $title = [string]$root.Current.Name
+    $process = [string](Get-Process -Id $root.Current.ProcessId -ErrorAction Stop).ProcessName
+  } catch {}
+  $windows = @()
+  try {
+    $windowHandles = [MelNative]::ListTitledWindows()
+    foreach ($listedWindow in ($windowHandles | Select-Object -First 15)) {
+      [uint32]$listedPid = 0
+      [void][MelNative]::GetWindowThreadProcessId($listedWindow,[ref]$listedPid)
+      $listedProcess = Get-Process -Id $listedPid -ErrorAction SilentlyContinue
+      $listedTitle = New-Object System.Text.StringBuilder 181
+      if ($listedProcess -and [MelNative]::GetWindowText($listedWindow,$listedTitle,$listedTitle.Capacity) -gt 0) {
+        $windowRect=New-Object MelNative+RECT
+        $entry=[ordered]@{ process=[string]$listedProcess.ProcessName; title=$listedTitle.ToString();
+          window_handle=$listedWindow.ToInt64().ToString(); foreground=($listedWindow -eq [MelNative]::GetForegroundWindow())
+          minimized=[MelNative]::IsIconic($listedWindow); maximized=[MelNative]::IsZoomed($listedWindow) }
+        if([MelNative]::GetWindowRect($listedWindow,[ref]$windowRect)){
+          $entry.geometry=@{x=$windowRect.Left;y=$windowRect.Top;width=($windowRect.Right-$windowRect.Left);height=($windowRect.Bottom-$windowRect.Top)}
+        }
+        $windows += $entry
+      }
+    }
+  } catch {}
+  $pageInfo = $null
+  if ($pageOffset -ge 0) {
+    $nextOffset = if ($truncated -and $index -gt $pageOffset -and $index -le 10000) { $index } else { $null }
+    $pageInfo = @{ offset=$pageOffset; window_handle=$hwnd.ToInt64().ToString(); next_offset=$nextOffset }
+  }
+  return [ordered]@{
+    window_title = $title
+    process = $process
+    elements = $items.ToArray()
+    truncated = $truncated
+    elapsed_ms = [int]$clock.ElapsedMilliseconds
+    element_page = $pageInfo
+    open_windows_truncated = ($windowHandles.Count -gt 15)
+    open_windows = @($windows)
+  }
+}
+
+function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
+  $action = [string]$step.action
+  if ($planSchema -eq "mel.devices.pc-control.v1") {
+    Assert-LocalRemoteAccess
+    if (-not ($step.PSObject.Properties.Name -contains "payload")) { throw "PC_CONTROL_PAYLOAD_REQUIRED" }
+    return Perform-PcControl $action $step.payload
+  }
+  if ($action.StartsWith("sovereignty.")) {
+    if ($planSchema -ne "mel.sovereignty.local-command/v1") { throw "SOVEREIGNTY_COMMAND_SCHEMA_REQUIRED" }
+    if ($action.StartsWith("sovereignty.ai.")) {
+      $op = $action.Substring("sovereignty.ai.".Length)
+      return Perform-SovereigntyAi $op $step.payload
+    }
+    if ($action.StartsWith("sovereignty.runtime.")) {
+      $op = $action.Substring("sovereignty.runtime.".Length)
+      return Perform-SovereigntyRuntime $op $step.payload
+    }
+    if ($action.StartsWith("sovereignty.source_control.")) {
+      $op = $action.Substring("sovereignty.source_control.".Length)
+      return Perform-SovereigntySourceControl $op $step.payload
+    }
+    if ($action.StartsWith("sovereignty.ci.")) {
+      $op = $action.Substring("sovereignty.ci.".Length)
+      return Perform-SovereigntyCi $op $step.payload
+    }
+    if ($action.StartsWith("sovereignty.storage.")) {
+      $op = $action.Substring("sovereignty.storage.".Length)
+      return Perform-SovereigntyStorage $op $step.payload
+    }
+    if ($action.StartsWith("sovereignty.database.")) {
+      $op = $action.Substring("sovereignty.database.".Length)
+      return Perform-SovereigntyDatabase $op $step.payload
+    }
+    if ($action.StartsWith("sovereignty.observability.")) {
+      $op = $action.Substring("sovereignty.observability.".Length)
+      return Perform-SovereigntyObservability $op $step.payload
+    }
+    if ($action.StartsWith("sovereignty.scheduler.")) {
+      $op = $action.Substring("sovereignty.scheduler.".Length)
+      return Perform-SovereigntyScheduler $op $step.payload
+    }
+    if ($action.StartsWith("sovereignty.secrets.")) {
+      $op = $action.Substring("sovereignty.secrets.".Length)
+      return Perform-SovereigntySecrets $op $step.payload
+    }
+    throw "SOVEREIGNTY_ACTION_NOT_SUPPORTED"
+  }
+  # Legacy desktop actions need the same live local authorization as PC control.
+  Assert-LocalRemoteAccess
+  $action = [string]$step.action
+  switch ($action) {
+    "ui.snapshot" {
+      Assert-UnattendedCapturePermission
+      if ([string]$step.observation_surface -ceq "express") {
+        $watch = $script:ExpressUiWatch
+        $cursor = $step.event_cursor
+        $waitMs = [int]$step.wait_for_ui_change_ms
+        if ($watch -and $watch.Available -and $cursor -and $watch.Epoch -ceq [string]$cursor.epoch -and
+            $waitMs -gt 0 -and $waitMs -le 1500) {
+          $waitClock = [System.Diagnostics.Stopwatch]::StartNew()
+          while ($watch.Sequence -eq [long]$cursor.sequence -and $waitClock.ElapsedMilliseconds -lt $waitMs -and
+              -not $script:MelExitRequested) {
+            [System.Windows.Forms.Application]::DoEvents()
+            if ($watch.Sequence -ne [long]$cursor.sequence -or $script:MelExitRequested) { break }
+            $remaining = $waitMs - [int]$waitClock.ElapsedMilliseconds
+            if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(15, $remaining)) }
+          }
+          Assert-UnattendedCapturePermission
+          Assert-ActiveRemoteCommand $commandId
+        }
+        return (Get-ExpressUiSnapshot)
+      }
+      if ([string]$step.observation_surface -ceq "monitors") {
+        Assert-ActiveRemoteCommand $commandId
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $screens = [System.Windows.Forms.Screen]::AllScreens
+        $monitors = @($screens | Select-Object -First 16 | ForEach-Object {
+          @{
+            x=$_.Bounds.X; y=$_.Bounds.Y
+            width=$_.Bounds.Width; height=$_.Bounds.Height
+            primary=$_.Primary
+          }
+        })
+        return @{ action=$action; observation_surface="monitors"; monitors=$monitors;
+          truncated=($screens.Count -gt 16); elapsed_ms=$clock.ElapsedMilliseconds }
+      }
+      $uiChange = $null
+      $waitMs = [int]$step.wait_for_ui_change_ms
+      if ($waitMs -gt 0 -and $waitMs -le 1500) {
+        $watch = [MelNative+UiChangeWatch]::new()
+        try {
+          $clock = [System.Diagnostics.Stopwatch]::StartNew()
+          while ($watch.Available -and -not $watch.Change -and $clock.ElapsedMilliseconds -lt $waitMs -and -not $script:MelExitRequested) {
+            [System.Windows.Forms.Application]::DoEvents()
+            if (-not $watch.Change) { Start-Sleep -Milliseconds 15 }
+          }
+          $uiChange = if ($watch.Change) { $watch.Change } elseif ($watch.Available) { "timeout" } else { "unavailable" }
+        } finally { $watch.Dispose() }
+        Assert-UnattendedCapturePermission
+        Assert-ActiveRemoteCommand $commandId
+      }
+      $elementName = [string]$step.element_name
+      if ($elementName.Length -gt 120) { throw "UI_SNAPSHOT_ELEMENT_NAME_INVALID" }
+      $surface = [string]$step.observation_surface
+      $rootWindow = [IntPtr]::Zero
+      if ($surface -ceq "taskbar") {
+        $rootWindow = [MelNative]::FindWindow("Shell_TrayWnd", $null)
+        [uint32]$taskbarPid = 0
+        if ($rootWindow -eq [IntPtr]::Zero -or [MelNative]::GetWindowThreadProcessId($rootWindow, [ref]$taskbarPid) -eq 0 -or
+            (Get-Process -Id $taskbarPid -ErrorAction Stop).ProcessName -ne "explorer") {
+          throw "UI_SNAPSHOT_TASKBAR_UNAVAILABLE"
+        }
+      }
+      if ($surface -ceq "desktop") {
+        $rootWindow = [MelNative]::FindDesktopIconView()
+        if ($rootWindow -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_DESKTOP_UNAVAILABLE" }
+      }
+      if ($surface -ceq "start_menu") {
+        $rootWindow = [MelNative]::GetForegroundWindow()
+        [uint32]$startPid = 0
+        if ($rootWindow -eq [IntPtr]::Zero -or
+            [MelNative]::GetWindowThreadProcessId($rootWindow, [ref]$startPid) -eq 0 -or
+            (Get-Process -Id $startPid -ErrorAction SilentlyContinue).ProcessName -ne "StartMenuExperienceHost") {
+          throw "UI_SNAPSHOT_START_MENU_UNAVAILABLE"
+        }
+      }
+      if ($surface -ceq "context_menu") {
+        $menuForeground = [MelNative]::GetForegroundWindow()
+        $rootWindow = [MelNative]::FindForegroundNativeMenu($menuForeground)
+        if ($rootWindow -eq [IntPtr]::Zero) { throw "UI_SNAPSHOT_CONTEXT_MENU_UNAVAILABLE" }
+      }
+      $pageOffset = if ($null -ne $step.element_page_offset) { [int]$step.element_page_offset } else { -1 }
+      if ($pageOffset -lt -1 -or $pageOffset -gt 10000 -or ($pageOffset -ge 0 -and $rootWindow -ne [IntPtr]::Zero)) {
+        throw "UI_SNAPSHOT_PAGE_INVALID"
+      }
+      try { $snapshot = Get-UiSnapshot $rootWindow 150 4000 $elementName $pageOffset ([string]$step.element_page_window) }
+      catch {
+        if ($pageOffset -ge 0 -or $rootWindow -ne [IntPtr]::Zero -or $_.Exception.Message -ne 'UI_SNAPSHOT_FOREGROUND_CHANGED') { throw }
+        Assert-UnattendedCapturePermission
+        Assert-ActiveRemoteCommand $commandId
+        $snapshot = Get-UiSnapshot ([IntPtr]::Zero) 150 4000 $elementName
+      }
+      if ($surface -ceq "start_menu" -and [MelNative]::GetForegroundWindow() -ne $rootWindow) {
+        throw "UI_SNAPSHOT_START_MENU_CHANGED"
+      }
+      if ($surface -ceq "context_menu" -and [MelNative]::FindForegroundNativeMenu($menuForeground) -ne $rootWindow) {
+        throw "UI_SNAPSHOT_CONTEXT_MENU_CHANGED"
+      }
+      if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
+        throw "UI_SNAPSHOT_DESKTOP_CHANGED"
+      }
+      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows; element_page=$snapshot.element_page }
+    }
+    "screen.capture" {
+      Assert-UnattendedCapturePermission
+      $foregroundOnly = [string]$step.screenshot_scope -ceq "foreground"
+      $shot = Upload-Screenshot $commandId -ForegroundOnly:$foregroundOnly
+      if ([string]$shot.key -eq '' -or [string]$shot.view_url -eq '' -or
+          [string]$shot.key -notlike "computer/screenshots/$ComputerId/*" -or
+          $null -eq $shot.screen_bounds -or [int]$shot.screen_bounds.width -le 0 -or
+          [int]$shot.screen_bounds.height -le 0) { throw "SCREENSHOT_UPLOAD_UNCONFIRMED" }
+      return @{ action=$action; screenshot_scope=[string]$step.screenshot_scope; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
+    }
+    "cursor.move" {
+      if (-not [MelNative]::SetCursorPos([int]$step.x, [int]$step.y)) { throw "CURSOR_MOVE_FAILED" }
+      return @{ action=$action; x=[int]$step.x; y=[int]$step.y }
+    }
+    "pointer.click" {
+      [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 35
+      [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+      return @{ action=$action }
+    }
+    "pointer.scroll" {
+      $delta = [int]$step.delta_y
+      if ($delta -eq 0) { $delta = -120 }
+      [MelNative]::mouse_event($MOUSE_WHEEL,0,0,$delta,[UIntPtr]::Zero)
+      return @{ action=$action; delta_y=$delta }
+    }
+    "keyboard.press" {
+      [System.Windows.Forms.SendKeys]::SendWait((Key-Token ([string]$step.key)))
+      return @{ action=$action; key=[string]$step.key }
+    }
+    "keyboard.type" {
+      Type-Text ([string]$step.text)
+      return @{ action=$action; chars=([string]$step.text).Length }
+    }
+    "browser.toggle-fullscreen" {
+      # Only explicit owner approval for the exact inspected browser window.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_FULLSCREEN_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_FULLSCREEN_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("{F11}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.bookmark-page" {
+      # Ctrl+D may bookmark the current page. Only on the approved inspected
+      # browser HWND with an explicit, sensitive owner step approval.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_BOOKMARK_PAGE_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_BOOKMARK_PAGE_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^d")
+      # Acknowledges only the shortcut sent, never a verified bookmark.
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.reopen-tab" {
+      # Ctrl+Shift+T may restore the last closed tab or browser window,
+      # including previous session content. Only explicit owner approval.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_REOPEN_TAB_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_REOPEN_TAB_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^+t")
+      # The browser controls which tab/window is actually restored.
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.focus-address" {
+      # This only selects the address bar. It never reads, types or opens a URL.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_FOCUS_ADDRESS_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_FOCUS_ADDRESS_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^l")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.open-downloads" {
+      # The browser controls which downloads page is shown; do not read files.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_PANEL_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_PANEL_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^j")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.open-history" {
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_PANEL_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_PANEL_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^h")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.zoom-in" {
+      # Ctrl+Numpad + is handled by Chromium, Firefox and Edge zoom controls.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_ZOOM_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_ZOOM_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^{ADD}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.zoom-out" {
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_ZOOM_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_ZOOM_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^{SUBTRACT}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.zoom-reset" {
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_ZOOM_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_ZOOM_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^0")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; shortcut_sent=$true }
+    }
+    "browser.navigate" {
+      $url = [string]$step.url
+      $uri = $null
+      if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -ne "https" -or $uri.UserInfo -ne "") { throw "BROWSER_NAVIGATION_URL_INVALID" }
+      # The cloud policy has already checked the origin allowlist and step approval.
+      # Opening a URL is distinct from running shell commands or file paths.
+      Start-Process -FilePath $uri.AbsoluteUri
+      return @{ action=$action; url=$uri.AbsoluteUri }
+    }
+    "browser.close-tab" {
+      # Exact inspected browser window is required even for legacy shortcuts.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_SHORTCUT_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_SHORTCUT_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^w")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.new-tab" {
+      # Exact inspected browser window is required even for legacy shortcuts.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_SHORTCUT_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_SHORTCUT_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^t")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.back" {
+      # Exact inspected browser window is required even for legacy shortcuts.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_SHORTCUT_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_SHORTCUT_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("%{LEFT}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.forward" {
+      # Exact inspected browser window is required even for legacy shortcuts.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_SHORTCUT_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_SHORTCUT_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("%{RIGHT}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.reload" {
+      # Exact inspected browser window is required even for legacy shortcuts.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_SHORTCUT_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_SHORTCUT_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("{F5}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.click" {
+      # Exact inspection window handle and virtual-screen coordinates required.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_CLICK_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_CLICK_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      $x = [int]$step.x
+      $y = [int]$step.y
+      Assert-BrowserClickTarget $window $browser $x $y
+      if (-not [MelNative]::SetCursorPos($x, $y)) { throw "BROWSER_CLICK_CURSOR_MOVE_FAILED" }
+      # The owner can switch tabs/windows during cursor movement.
+      Assert-BrowserClickTarget $window $browser $x $y
+      $point = New-Object MelNative+POINT
+      if (-not [MelNative]::GetCursorPos([ref]$point) -or $point.X -ne $x -or $point.Y -ne $y) {
+        throw "BROWSER_CLICK_CURSOR_POSITION_CHANGED"
+      }
+      Assert-BrowserClickTarget $window $browser $x $y
+      try {
+        [MelNative]::mouse_event($MOUSE_LEFTDOWN,0,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 35
+      } finally {
+        # Always release the button even if execution is interrupted.
+        [MelNative]::mouse_event($MOUSE_LEFTUP,0,0,0,[UIntPtr]::Zero)
+      }
+      return @{ action=$action; browser=$browser; x=$x; y=$y; window_handle=$expectedHandle; coordinate_space="virtual-screen-pixels" }
+    }
+    "browser.scroll" {
+      # Scroll only the currently approved and visible browser window.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_SCROLL_WINDOW_HANDLE_REQUIRED"
+      }
+      [int]$delta = 0
+      if (-not [int]::TryParse([string]$step.delta_y, [ref]$delta) -or
+          $delta -eq 0 -or [Math]::Abs([long]$delta) -gt 1440) { throw "BROWSER_SCROLL_DELTA_INVALID" }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_SCROLL_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      $x = [int]$step.x
+      $y = [int]$step.y
+      Assert-BrowserClickTarget $window $browser $x $y
+      if (-not [MelNative]::SetCursorPos($x, $y)) { throw "BROWSER_SCROLL_CURSOR_MOVE_FAILED" }
+      # The window may change during cursor movement: recheck before wheel input.
+      Assert-BrowserClickTarget $window $browser $x $y
+      $point = New-Object MelNative+POINT
+      if (-not [MelNative]::GetCursorPos([ref]$point) -or $point.X -ne $x -or $point.Y -ne $y) {
+        throw "BROWSER_SCROLL_CURSOR_POSITION_CHANGED"
+      }
+      Assert-BrowserClickTarget $window $browser $x $y
+      [MelNative]::mouse_event($MOUSE_WHEEL,0,0,$delta,[UIntPtr]::Zero)
+      return @{ action=$action; browser=$browser; x=$x; y=$y; delta_y=$delta; window_handle=$expectedHandle; coordinate_space="virtual-screen-pixels" }
+    }
+    "browser.type" {
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_TYPE_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_TYPE_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      $text = [string]$step.text
+      Type-BrowserText $text $window $browser
+      return @{ action=$action; browser=$browser; chars=$text.Length; window_handle=$expectedHandle; text_exposed=$false }
+    }
+    "browser.press" {
+      # Only navigation keys, scoped to the same foreground browser inspected by the owner.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_PRESS_WINDOW_HANDLE_REQUIRED"
+      }
+      $key = ([string]$step.key).Trim().ToUpperInvariant()
+      if (@('ENTER','RETURN','TAB','ESC','ESCAPE','BACKSPACE','DELETE',
+            'UP','DOWN','LEFT','RIGHT','HOME','END','PGUP','PGDN') -notcontains $key) {
+        throw "BROWSER_PRESS_KEY_NOT_ALLOWED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_PRESS_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      if ($script:MelExitRequested) { throw "BROWSER_PRESS_LOCAL_STOP_ACTIVE" }
+      Assert-BrowserShortcutTarget $window $browser
+      $token = Key-Token $key
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait($token)
+      return @{ action=$action; browser=$browser; key=$key; window_handle=$expectedHandle }
+    }
+    "browser.find" {
+      # Find is consented per step; only use the exact inspected foreground HWND.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_FIND_WINDOW_HANDLE_REQUIRED"
+      }
+      $needle = [string]$step.text
+      if ([string]::IsNullOrWhiteSpace($needle) -or $needle.Length -gt 256 -or
+          [regex]::IsMatch($needle, '[\x00-\x1F\x7F]')) {
+        throw "BROWSER_FIND_TEXT_INVALID"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) {
+        throw "BROWSER_FIND_FOCUS_CHANGED"
+      }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^f")
+      # A user may change windows while the browser opens the search bar.
+      Assert-BrowserShortcutTarget $window $browser
+      Type-BrowserText $needle $window $browser
+      return @{ action=$action; browser=$browser; chars=$needle.Length; window_handle=$expectedHandle; query_exposed=$false }
+    }
+    "browser.next-tab" {
+      # Per-step consent and exact inspected browser HWND, including local STOP.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_TAB_CYCLE_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_TAB_CYCLE_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^{TAB}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.previous-tab" {
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_TAB_CYCLE_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_TAB_CYCLE_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("^+{TAB}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.select-tab" {
+      # Ctrl+1..8 select tab positions; Ctrl+9 selects the last tab.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_SELECT_TAB_WINDOW_HANDLE_REQUIRED"
+      }
+      [int]$tabIndex = 0
+      if (-not [int]::TryParse([string]$step.tab_index, [ref]$tabIndex) -or
+          $tabIndex -lt 1 -or $tabIndex -gt 9) {
+        throw "BROWSER_SELECT_TAB_INDEX_INVALID"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_SELECT_TAB_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      $shortcut = "^$tabIndex"
+      [System.Windows.Forms.SendKeys]::SendWait($shortcut)
+      return @{ action=$action; browser=$browser; tab_index=$tabIndex; window_handle=$expectedHandle }
+    }
+    "browser.find-next" {
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_FIND_CYCLE_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_FIND_CYCLE_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("{F3}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.find-previous" {
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_FIND_CYCLE_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_FIND_CYCLE_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-BrowserShortcutTarget $window $browser
+      [System.Windows.Forms.SendKeys]::SendWait("+{F3}")
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle }
+    }
+    "browser.capture" {
+      # Capture only the owner-inspected browser HWND, never whichever browser
+      # happened to become foreground after remote approval.
+      [long]$expectedHandle = 0
+      if (-not [long]::TryParse([string]$step.window_handle, [ref]$expectedHandle) -or $expectedHandle -le 0) {
+        throw "BROWSER_CAPTURE_WINDOW_HANDLE_REQUIRED"
+      }
+      $window = [MelNative]::GetForegroundWindow()
+      if ($window -eq [IntPtr]::Zero -or $window.ToInt64() -ne $expectedHandle) { throw "BROWSER_CAPTURE_FOCUS_CHANGED" }
+      $browser = Assert-ForegroundBrowser
+      Assert-UnattendedCapturePermission
+      # Local consent dialogs and owner interaction can change foreground focus.
+      # Recheck the same HWND and STOP before reading pixels or uploading them.
+      Assert-BrowserShortcutTarget $window $browser
+      $rect = New-Object MelNative+RECT
+      if ($window -eq [IntPtr]::Zero -or -not [MelNative]::GetWindowRect($window, [ref]$rect)) { throw "BROWSER_CAPTURE_WINDOW_REQUIRED" }
+      $virtual = [System.Windows.Forms.SystemInformation]::VirtualScreen
+      $left = [Math]::Max($rect.Left, $virtual.Left)
+      $top = [Math]::Max($rect.Top, $virtual.Top)
+      $right = [Math]::Min($rect.Right, $virtual.Right)
+      $bottom = [Math]::Min($rect.Bottom, $virtual.Bottom)
+      if ($right -le $left -or $bottom -le $top) { throw "BROWSER_CAPTURE_WINDOW_BOUNDS_INVALID" }
+      if ([MelNative]::GetForegroundWindow() -ne $window -or (Assert-ForegroundBrowser) -ne $browser) { throw "BROWSER_CAPTURE_FOCUS_CHANGED" }
+      $bounds = [System.Drawing.Rectangle]::new($left, $top, ($right - $left), ($bottom - $top))
+      $shot = Upload-BrowserScreenshot $commandId $bounds $window $browser
+      if ([string]$shot.key -eq '' -or [string]$shot.view_url -eq '' -or
+          [string]$shot.key -notlike "computer/screenshots/$ComputerId/*") { throw "SCREENSHOT_UPLOAD_UNCONFIRMED" }
+      return @{ action=$action; browser=$browser; window_handle=$expectedHandle; screenshot_key=$shot.key; view_url=$shot.view_url; full_desktop_capture=$false; window_only_capture=$true }
+    }
+    "browser.inspect" {
+      $browser = Assert-ForegroundBrowser
+      $title = Active-Window
+      if ([string]::IsNullOrWhiteSpace($title)) { throw "BROWSER_INSPECT_WINDOW_REQUIRED" }
+      if ($title.Length -gt 512) { $title = $title.Substring(0,512) }
+      $windowHandle = [MelNative]::GetForegroundWindow()
+      if ($windowHandle -eq [IntPtr]::Zero -or (Assert-ForegroundBrowser) -ne $browser) { throw "BROWSER_INSPECT_WINDOW_REQUIRED" }
+      $rect = New-Object MelNative+RECT
+      if (-not [MelNative]::GetWindowRect($windowHandle, [ref]$rect)) { throw "BROWSER_INSPECT_BOUNDS_REQUIRED" }
+      $virtual = [System.Windows.Forms.SystemInformation]::VirtualScreen
+      $left = [Math]::Max($rect.Left, $virtual.Left)
+      $top = [Math]::Max($rect.Top, $virtual.Top)
+      $right = [Math]::Min($rect.Right, $virtual.Right)
+      $bottom = [Math]::Min($rect.Bottom, $virtual.Bottom)
+      if ($right -le $left -or $bottom -le $top) { throw "BROWSER_INSPECT_BOUNDS_REQUIRED" }
+      # Report the same native client rectangle enforced by browser.click and
+      # browser.scroll; visible_bounds above remains for backward compatibility.
+      $client = New-Object MelNative+RECT
+      $origin = New-Object MelNative+POINT
+      if (-not [MelNative]::GetClientRect($windowHandle, [ref]$client) -or
+          $client.Right -le $client.Left -or $client.Bottom -le $client.Top -or
+          -not [MelNative]::ClientToScreen($windowHandle, [ref]$origin)) {
+        throw "BROWSER_INSPECT_CLIENT_BOUNDS_REQUIRED"
+      }
+      $clientLeft = [Math]::Max([Math]::Max($rect.Left, $virtual.Left), [long]$origin.X)
+      $clientTop = [Math]::Max([Math]::Max($rect.Top, $virtual.Top), [long]$origin.Y)
+      $clientRight = [Math]::Min([Math]::Min($rect.Right, $virtual.Right), ([long]$origin.X + [long]$client.Right))
+      $clientBottom = [Math]::Min([Math]::Min($rect.Bottom, $virtual.Bottom), ([long]$origin.Y + [long]$client.Bottom))
+      if ($clientRight -le $clientLeft -or $clientBottom -le $clientTop) { throw "BROWSER_INSPECT_CLIENT_BOUNDS_REQUIRED" }
+      if ([MelNative]::GetForegroundWindow() -ne $windowHandle -or (Assert-ForegroundBrowser) -ne $browser) { throw "BROWSER_INSPECT_FOCUS_CHANGED" }
+      return @{
+        action=$action; browser=$browser; foreground_title=$title; read_only=$true
+        observed_at_utc=[DateTime]::UtcNow.ToString("o"); window_handle=$windowHandle.ToInt64()
+        visible_bounds=@{ left=$left; top=$top; width=($right - $left); height=($bottom - $top) }
+        interaction_bounds=@{ left=$clientLeft; top=$clientTop; width=($clientRight - $clientLeft); height=($clientBottom - $clientTop) }
+        coordinate_space="virtual-screen-pixels"
+      }
+    }
+    "app.open" {
+      $exe = Resolve-App ([string]$step.app)
+      Start-Process $exe
+      return @{ action=$action; app=[string]$step.app }
+    }
+    "app.close" {
+      $count = Close-AppGracefully ([string]$step.app)
+      return @{ action=$action; app=[string]$step.app; windows_requested_close=$count }
+    }
+    "file.open" {
+      $path = Resolve-AllowedPath ([string]$step.path)
+      if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "FILE_NOT_FOUND" }
+      Start-Process -FilePath $path
+      return @{ action=$action; path=$path }
+    }
+    "file.close" {
+      $closed = Close-ForegroundFile ([string]$step.path)
+      return @{ action=$action; path=$closed.path; active_window=$closed.active_window }
+    }
+    "clipboard.read" {
+      $v = ""
+      try { $v = [string](Get-Clipboard -Raw -ErrorAction Stop) } catch {}
+      if ($v.Length -gt 4096) { $v = $v.Substring(0,4096) }
+      return @{ action=$action; text=$v }
+    }
+    "clipboard.write" {
+      Set-Clipboard -Value ([string]$step.text)
+      return @{ action=$action; chars=([string]$step.text).Length }
+    }
+    "power.off" {
+      return Invoke-ShutdownCommand $action
+    }
+    "power.restart" {
+      return Invoke-ShutdownCommand $action
+    }
+    default { throw "ACTION_NOT_SUPPORTED" }
+  }
+}
+
+# One command is executed at a time. Keep its terminal outcome until MEL confirms it.
+# DPAPI protects the local record for the signed-in Windows user.
+$script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
+$script:SignedReceiptJournal = $script:ResultJournal + ".signed"
+$script:SignedReceiptRetryAt = [DateTime]::MinValue
+function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
+  if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
+  $folder = Split-Path -Parent $Journal
+  [void][System.IO.Directory]::CreateDirectory($folder)
+  $json = $body | ConvertTo-Json -Depth 12 -Compress
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+  $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $temp = $Journal + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
+  [System.IO.File]::WriteAllBytes($temp,$encrypted)
+  try {
+    if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
+    [System.IO.File]::Move($temp,$Journal)
+  } finally {
+    if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
+  }
+}
+function Flush-CommandResult {
+  if (-not [System.IO.File]::Exists($script:ResultJournal)) { return $true }
+  try {
+    $encrypted = [System.IO.File]::ReadAllBytes($script:ResultJournal)
+    $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
+    if ($null -eq $ack -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
+    [System.IO.File]::Delete($script:ResultJournal)
+    return $true
+  } catch {
+    Write-Warning "MEL_RESULT_DELIVERY_UNCONFIRMED"
+    return $false
+  }
+}
+function Submit-CommandResult($body) {
+  Save-CommandResult $body
+  return Flush-CommandResult
+}
+
+function Process-Command($command) {
+  $outputs = @()
+  $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
+  try {
+    if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
+      if ([string]$command.plan.schema -ne 'mel.companion.desktop-view-request/v1' -or
+          [string]$command.plan.action -ne 'desktop.view.request' -or
+          $command.plan.screen_capture_only -ne $true -or
+          $command.plan.requires_local_stop -ne $true -or
+          [string]$command.plan.device_id -ne $ComputerId -or
+          [string]$command.plan.session_id -eq '') { throw 'DESKTOP_VIEW_PLAN_INVALID' }
+      # The owner has already opted in on this PC via remote_access_enabled.
+      # Do NOT display an interactive dialog on each remote request.
+      Assert-UnattendedCapturePermission
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $expiry = [long]$command.plan.expires_at
+      $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      if ($expiry -le $now -or $expiry -gt ($now + 300000)) { throw 'DESKTOP_VIEW_CONSENT_EXPIRED' }
+      Assert-UnattendedCapturePermission
+      if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $expiry) { throw 'DESKTOP_VIEW_CONSENT_EXPIRED' }
+      $shot = Upload-Screenshot ([string]$command.id)
+      if ([string]$shot.key -eq '' -or [string]$shot.view_url -eq '' -or [string]$shot.key -notlike "computer/screenshots/$ComputerId/*") { throw 'DESKTOP_VIEW_UPLOAD_UNCONFIRMED' }
+      $outputs += ,@{ action='desktop.view.request'; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; capture_count=1 } }
+      [void](Submit-CommandResult $body)
+      return
+    }
+    foreach ($step in @($command.plan.steps)) {
+      if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
+      $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
+    }
+    if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
+    $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
+    [void](Submit-CommandResult $body)
+  } catch {
+    # A delivery failure is not an execution failure. Preserve the durable terminal
+    # outcome and let the outer polling loop retry its acknowledgement.
+    if ([System.IO.File]::Exists($script:ResultJournal)) { throw }
+    $code = [string]$_.Exception.Message
+    $body = @{ command_id=$command.id; ok=$false; error_code=$code; result=@{ outputs=$outputs } }
+    [void](Submit-CommandResult $body)
+  }
+}
+
+$trayResources = $null
+
+function Start-HiddenImageEngine {
+  try {
+    try {
+      Invoke-WebRequest 'http://127.0.0.1:7860/sdapi/v1/sd-models' -UseBasicParsing -TimeoutSec 2 | Out-Null
+      return
+    } catch {}
+    $roots = @()
+    if ($config.PSObject.Properties.Name -contains 'image_engine_dir' -and -not [string]::IsNullOrWhiteSpace([string]$config.image_engine_dir)) {
+      $roots += [string]$config.image_engine_dir
+    }
+    $roots += (Join-Path $env:USERPROFILE 'stable-diffusion-webui')
+    foreach ($root in $roots) {
+      $python = Join-Path $root 'venv\Scripts\python.exe'
+      $launch = Join-Path $root 'launch.py'
+      if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { continue }
+      if (-not (Test-Path -LiteralPath $launch -PathType Leaf)) { continue }
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $python
+      $psi.Arguments = '"' + $launch + '" --api --skip-python-version-check'
+      $psi.WorkingDirectory = $root
+      $psi.UseShellExecute = $false
+      $psi.CreateNoWindow = $true
+      $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+      [void][System.Diagnostics.Process]::Start($psi)
+      return
+    }
+  } catch {}
+}
+
+try { Start-HiddenImageEngine } catch {}
+if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
+elseif (-not $Headless -and [Environment]::UserInteractive -and
+        (Get-SignedControlGrant) -and -not (Get-SignedControlGrant -Extended)) {
+  # A native launcher can update the engine without updating its permissions UI.
+  # Offer the existing local opt-in. The old grant keeps its original scope.
+  $trayResources = New-MelTrayIcon -GrantRecovery
+}
+$script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
+$script:ExpressUiWatch = $null
+try {
+while (-not $script:MelExitRequested) {
+  if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+  try {
+    Update-CompanionSupervision
+    $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
+    $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
+    Poll-SignedProposalOnce $proposalWait
+    # Do not claim another action while a completed action has no receipt.
+    if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
+    $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
+    if ($reply.halted -eq $true) {
+      Start-Sleep -Seconds 2
+      continue
+    }
+    if ($null -ne $reply.command) {
+      Process-Command $reply.command
+      continue
+    }
+  } catch {
+    Start-Sleep -Seconds 3
+  }
+  $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
+  Wait-ProposalWake $idleDelay
+}
+} finally {
+if ($script:ExpressUiWatch) { $script:ExpressUiWatch.Dispose() }
+Close-ProposalWake
+Stop-DevExecutor
+Publish-DevExecutorView
+if ($script:MelPanel -and -not $script:MelPanel.IsDisposed) { $script:MelPanel.Close(); $script:MelPanel.Dispose() }
+if ($trayResources) {
+  try { $trayResources.notify.Visible = $false } catch {}
+  try { $trayResources.notify.Dispose() } catch {}
+  try { $trayResources.menu.Dispose() } catch {}
+  try { $trayResources.icon.Dispose() } catch {}
+  try { $trayResources.bitmap.Dispose() } catch {}
+}
+
+}
+) {
+    return [Management.ManagementDateTimeConverter]::ToDateTime($text).ToUniversalTime()
+  }
+  return [DateTime]::Parse($text,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeLocal).ToUniversalTime()
+}
+
 function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootStartedAt,[DateTime]$RootExitedAt) {
   if ($RootProcessId -le 0 -or $RootExitedAt -lt $RootStartedAt) {
     Write-Verbose "ProcessTreeCleanup invalid root window: pid=$RootProcessId start=$RootStartedAt exit=$RootExitedAt"
