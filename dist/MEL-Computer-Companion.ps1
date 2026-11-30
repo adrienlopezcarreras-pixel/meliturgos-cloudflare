@@ -3942,7 +3942,7 @@ function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootSta
   return $descendants.Count
 }
 
-function PcControl-SystemExec($payload) {
+function PcControl-SystemExec($payload,[string]$commandId="") {
   $command = [string]$payload.command
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
   if ($command.Length -gt 8192) { throw "SYSTEM_COMMAND_TOO_LONG" }
@@ -3956,6 +3956,7 @@ function PcControl-SystemExec($payload) {
   $psi.CreateNoWindow = $true
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
+  if (-not [string]::IsNullOrWhiteSpace($commandId)) { Assert-ActiveRemoteCommand $commandId }
   $p = [Diagnostics.Process]::Start($psi)
   if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
   # Drain both pipes while the command runs: reading only after exit blocks a
@@ -3964,12 +3965,17 @@ function PcControl-SystemExec($payload) {
   $outTask = $p.StandardOutput.ReadToEndAsync()
   $errTask = $p.StandardError.ReadToEndAsync()
   $executionClock = [Diagnostics.Stopwatch]::StartNew()
+  $authorizationClock = [Diagnostics.Stopwatch]::StartNew()
   try {
     while (-not $p.HasExited) {
       $remainingMs = $timeoutMs - $executionClock.ElapsedMilliseconds
       if ($remainingMs -le 0) { throw "SYSTEM_EXEC_TIMEOUT" }
       if ($p.WaitForExit([int][Math]::Min(250,$remainingMs))) { break }
       Update-CompanionSupervision -DuringCommand -SkipNetworkHeartbeat:($remainingMs -lt 6000)
+      if (-not [string]::IsNullOrWhiteSpace($commandId) -and $authorizationClock.ElapsedMilliseconds -ge 1000) {
+        Assert-ActiveRemoteCommand $commandId
+        $authorizationClock.Restart()
+      }
     }
   } catch {
     try { Stop-PcControlProcessTree $p } catch { try { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) } } catch {} }
@@ -3992,7 +3998,7 @@ function PcControl-SystemExec($payload) {
   return @{ action="system.exec"; exit_code=$p.ExitCode; stdout=(PcControl-LimitText $out 65536); stderr=(PcControl-LimitText $err 32768) }
 }
 
-function Perform-PcControl([string]$action,$payload) {
+function Perform-PcControl([string]$action,$payload,[string]$commandId="") {
   switch ($action) {
     "serial.list" { return PcControl-SerialList }
     "serial.read" { return PcControl-SerialRead $payload }
@@ -4005,7 +4011,7 @@ function Perform-PcControl([string]$action,$payload) {
     "file.read_text" { return PcControl-FileReadText $payload }
     "file.write_text" { return PcControl-FileWriteText $payload }
     "system.info" { return PcControl-SystemInfo }
-    "system.exec" { return PcControl-SystemExec $payload }
+    "system.exec" { return PcControl-SystemExec $payload $commandId }
     default { throw "PC_CONTROL_ACTION_NOT_SUPPORTED" }
   }
 }
@@ -4325,7 +4331,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
   if ($planSchema -eq "mel.devices.pc-control.v1") {
     Assert-LocalRemoteAccess
     if (-not ($step.PSObject.Properties.Name -contains "payload")) { throw "PC_CONTROL_PAYLOAD_REQUIRED" }
-    return Perform-PcControl $action $step.payload
+    return Perform-PcControl $action $step.payload $commandId
   }
   if ($action.StartsWith("sovereignty.")) {
     if ($planSchema -ne "mel.sovereignty.local-command/v1") { throw "SOVEREIGNTY_COMMAND_SCHEMA_REQUIRED" }
