@@ -93,7 +93,7 @@ $localRevokeCommand="`$child=Start-Process -FilePath '$childPowerShell' -Argumen
 $localRevocationObserved=$false
 try { PcControl-SystemExec @{command=$localRevokeCommand;timeout_ms=60000;require_local_powershell_permission=$true} 'local-revocation-fixture-001' | Out-Null }
 catch { if($_.Exception.Message -ne 'LOCAL_POWERSHELL_OPT_IN_REQUIRED'){throw};$localRevocationObserved=$true }
-if(-not $localRevocationObserved){throw 'LOCAL_REMOTE_ACCESS_REVOCATION_NOT_ENFORCED'}
+if(-not $localRevocationObserved){throw 'LOCAL_POWERSHELL_OPT_IN_REVOCATION_NOT_ENFORCED'}
 $persistedGrant=Get-Content -Raw -Encoding UTF8 -LiteralPath $localGrantPath | ConvertFrom-Json -ErrorAction Stop
 if($persistedGrant.remote_access_enabled -ne $true -or @($persistedGrant.allowed_apps) -contains 'powershell'){throw 'LOCAL_POWERSHELL_REVOKE_FIXTURE_DID_NOT_REMOVE_OPT_IN'}
 if(-not (Test-Path -LiteralPath $localRevokedPidPath)){throw 'LOCAL_REVOCATION_DESCENDANT_PID_NOT_RECORDED'}
