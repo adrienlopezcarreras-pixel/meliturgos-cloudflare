@@ -20,10 +20,13 @@ test('engine launches Windows PowerShell non-interactively without shell command
   assert.doesNotMatch(moduleSource, /-Command\s*\+/);
 });
 
-test('stdout and stderr are drained asynchronously and exit status is returned', () => {
-  assert.match(moduleSource, /StandardOutput\.ReadToEndAsync/);
-  assert.match(moduleSource, /StandardError\.ReadToEndAsync/);
+test('stdout and stderr are streamed asynchronously into hard-bounded buffers', () => {
+  assert.match(moduleSource, /class MelCompanionBoundedReader/);
+  assert.match(moduleSource, /ReadAsync\(\$process\.StandardOutput,262144\)/);
+  assert.match(moduleSource, /ReadAsync\(\$process\.StandardError,65536\)/);
   assert.match(moduleSource, /process\.ExitCode/);
+  assert.doesNotMatch(moduleSource, /StandardOutput\.ReadToEndAsync/);
+  assert.doesNotMatch(moduleSource, /StandardError\.ReadToEndAsync/);
 });
 
 test('execution has bounded timeout, cancellation and output size', () => {
