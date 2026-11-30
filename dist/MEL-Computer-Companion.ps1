@@ -777,7 +777,7 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
       ($processName -eq "ApplicationFrameHost" -and [MelNative]::IsHostedCalculator($foreground, $targetPid))){
       "calculator"
     }else{$processName}
-    return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox") -and
+    return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox","powershell") -and
       $current.allowed_apps -contains $app
   }catch{
     if ($ConsentReason) { $ConsentReason.Value = "target_or_configuration_unreadable" }
@@ -1872,6 +1872,7 @@ function Resolve-App([string]$app) {
     "msedge" { return "msedge.exe" }
     "chrome" { return "chrome.exe" }
     "firefox" { return "firefox.exe" }
+    "powershell" { return "powershell.exe" }
     default { throw "APP_NOT_MAPPED" }
   }
 }
@@ -1894,8 +1895,9 @@ function Resolve-SignedApp([string]$name) {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
   }
   $name=$name.Trim()
-  # Exact aliases for the six locally authorized applications only.
-  # All aliases still pass through Resolve-App and the same local allowlist.
+  # Exact aliases for locally authorized applications only.
+  # PowerShell remains opt-in: it must be present in allowed_apps like every other app.
+  # All aliases pass through Resolve-App and the same local allowlist.
   if ($name -in @("Bloc-notes","Bloc notes")) { $name="notepad" }
   if ($name -eq "Calculatrice") { $name="calculator" }
   if ($name -in @("Explorateur","Windows Explorer","Explorateur Windows")) { $name="explorer" }
@@ -1903,7 +1905,8 @@ function Resolve-SignedApp([string]$name) {
   if ($name -eq "Google Chrome") { $name="chrome" }
   if ($name -eq "Mozilla Firefox") { $name="firefox" }
   if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
-  if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
+  if ($name -in @("PowerShell","Windows PowerShell","powershell.exe")) { $name="powershell" }
+  if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox","powershell")) {
     $name=$name.ToLowerInvariant()
     return @{ name=$name; id=(Resolve-App $name) }
   }
