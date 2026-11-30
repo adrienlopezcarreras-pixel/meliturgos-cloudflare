@@ -122,7 +122,10 @@ async function checkPowerShellGrant(env,deviceId,plan){
  const grantId=String(plan?.permission_grant_id||"");
  if(!grantId)return {ok:false,code:"PERMISSION_GRANT_ID_MISSING"};
  try{
-  return await assertPermissionGrant(env,{owner,scope:"companion:powershell",resource:deviceId,deviceId,grantId});
+  const verdict=await assertPermissionGrant(env,{owner,scope:"companion:powershell",resource:deviceId,deviceId,grantId});
+  return !verdict.ok&&verdict.code==="PERMISSION_GRANT_REQUIRED"
+   ?{ok:false,code:"PERMISSION_GRANT_REVOKED"}
+   :verdict;
  }catch{return {ok:false,code:"PERMISSION_BROKER_UNAVAILABLE",unavailable:true};}
 }
 async function failComputerCommand(env,id,deviceId,expectedStatus,code){
