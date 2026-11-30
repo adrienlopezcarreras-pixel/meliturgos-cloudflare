@@ -388,7 +388,7 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
 test('Windows Companion 2.3.21 preserves interactive desktop geometry and engine self-refresh',async()=>{
   const desktop=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
   const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
-  assert.match(desktop,/Version = "2\.3\.20"/);
+  assert.match(desktop,/Version = "2\.3\.21"/);
   assert.match(desktop,/EnsureCompanion/);
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);

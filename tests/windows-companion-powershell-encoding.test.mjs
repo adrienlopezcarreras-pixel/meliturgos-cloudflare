@@ -129,7 +129,7 @@ test('updater installs the portrait expected beside the executable and restores 
 test('owner updater launches its confirmation shell in a dedicated Windows Terminal window', () => {
   const launcher = readFileSync('windows-companion/Mettre-a-jour-MEL.cmd', 'utf8');
   assert.match(launcher, /wt\.exe/);
-  assert.match(launcher, /["%]WT_EXE%["] -w new powershell\.exe -NoProfile -ExecutionPolicy Bypass -File/);
+  assert.match(launcher, /"%WT_EXE%" -w new powershell\.exe -NoProfile -ExecutionPolicy Bypass -File/);
   assert.match(launcher, /%~dp0Update-MEL-Computer-Companion\.ps1/);
   assert.match(launcher, /Windows Terminal est requis pour isoler la confirmation/);
   assert.doesNotMatch(launcher, /^powershell\.exe -NoProfile -ExecutionPolicy Bypass -File/m);
