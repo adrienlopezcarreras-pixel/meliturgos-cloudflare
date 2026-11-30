@@ -273,7 +273,7 @@ function Submit-CommandResult($body) {
   catch { if($_.Exception.Message -eq 'COMPUTER_RESULT_PENDING_ALREADY'){$duplicateRejected=$true}else{throw} }
   if(-not $duplicateRejected){throw 'PENDING_RESULT_OVERWRITE_NOT_BLOCKED'}
 
-  $childTemplate=@'
+  $childPrefix=@'
 param([string]$Mode,[string]$Journal,[string]$Ack)
 $ErrorActionPreference='Stop'
 $script:ResultJournal=$Journal
@@ -285,8 +285,8 @@ function Invoke-MelJson {
   $Body | ConvertTo-Json -Depth 12 -Compress | Set-Content -Encoding UTF8 -LiteralPath $global:FixtureAck
   return @{ok=$true}
 }
-'@ + "`n" + $journalFunctions + @'
-
+'@
+  $childSuffix=@'
 $flushed=Flush-CommandResult
 if($Mode -eq 'Fail') {
   if($flushed -or -not (Test-Path -LiteralPath $Journal)){throw 'FAILED_DELIVERY_DID_NOT_PRESERVE_RESULT'}
@@ -297,6 +297,7 @@ if(-not $flushed -or (Test-Path -LiteralPath $Journal) -or -not (Test-Path -Lite
 }
 exit 0
 '@
+  $childTemplate=$childPrefix+[Environment]::NewLine+$journalFunctions+[Environment]::NewLine+$childSuffix
   $childScript=Join-Path $MelDir 'journal-recovery-child.ps1'
   Set-Content -Encoding UTF8 -LiteralPath $childScript -Value $childTemplate
   $childPowerShell=(Join-Path $PSHOME 'powershell.exe')
