@@ -69,7 +69,7 @@ test('Miniflare D1 runtime preserves owner-release CAS and exact-run reconciliat
         manifest:{
           mainModule:'owner-release-d1-worker.mjs',
           modules:{
-            'owner-release-d1-worker.mjs':{type:'ESModule',contents:workerSource}
+            'owner-release-d1-worker.mjs':{type:'esm',contents:workerSource}
           }
         },
         env:{
