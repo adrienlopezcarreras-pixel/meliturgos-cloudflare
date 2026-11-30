@@ -793,6 +793,14 @@ static class MelApp
             NextEngineRestartUtc = DateTime.MinValue;
             return;
         }
+        // A child that exits immediately must not remain referenced until the next
+        // supervisor tick: dispose it now so the backoff deadline leads to one retry,
+        // not an additional second backoff interval.
+        if (CompanionProcess != null)
+        {
+            try { CompanionProcess.Dispose(); } catch { }
+            CompanionProcess = null;
+        }
         ScheduleEngineRestartBackoff();
     }
 
