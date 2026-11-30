@@ -164,7 +164,10 @@ function formatPowerShellCommand(command){
   };
  }
  return {
-  command_id:command?.id||null,status,executed:false,verified:false,
+  command_id:command?.id||null,status,
+  executed:terminal?null:false,
+  execution_state:terminal?'UNKNOWN':status,
+  verified:false,
   error_code:command?.error_code||null,
   finished_at:command?.finished_at??null,
   device_reported:terminal
