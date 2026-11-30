@@ -180,8 +180,22 @@ Start-Sleep -Seconds 10
   }
   Assert-Test '43_JOB_OBJECT_TERMINATES_DESCENDANTS' ($treeResult.status -eq 'TIMEOUT' -and $childStopped)
   Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+
+  $dualOutputRoot = Join-Path $temp 'dual-output'
+  [void][IO.Directory]::CreateDirectory($dualOutputRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $dualOutputRoot 'MEL-PowerShell-Engine.psm1')
+  @'
+param([string]$Operation,[string]$RequestId)
+[Console]::Out.WriteLine(('O' * 300000))
+[Console]::Error.WriteLine(('E' * 70000))
+exit 0
+'@ | Set-Content -LiteralPath (Join-Path $dualOutputRoot 'MEL-PowerShell-Worker.ps1') -Encoding UTF8
+  Import-Module -Name (Join-Path $dualOutputRoot 'MEL-PowerShell-Engine.psm1') -Force
+  $dualOutput = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
+  Assert-Test '44_STDOUT_STDERR_STREAMING_LIMITS_WITHOUT_DEADLOCK' ($dualOutput.status -eq 'OUTPUT_LIMIT' -and $dualOutput.stdout.Length -le 262144 -and $dualOutput.stderr.Length -le 65536 -and $dualOutput.error_code -eq 'OUTPUT_LIMIT_EXCEEDED')
+  Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/43')
-if ($passed -ne 43) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/44')
+if ($passed -ne 44) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
