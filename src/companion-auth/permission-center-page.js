@@ -20,12 +20,14 @@ export function permissionCenterPage({owner, grants = [], brokerConnected = fals
       .map(value => '<td>' + escapeHtml(value) + '</td>').join('');
     return '<tr>' + cells + '</tr>';
   }).join('');
+  const brokerLabel = brokerConnected === true
+    ? 'connecté (état déclaré, non vérifié)' : 'non connecté';
   return '<!doctype html><html lang="fr"><meta charset="utf-8">' +
     '<title>Companion Permission Center</title>' +
     '<h1>Companion Permission Center</h1>' +
     '<p>Propriétaire : ' + escapeHtml(owner || 'Non authentifié') + '</p>' +
     '<p>Contrat : MEL_PERMISSION_V1</p>' +
-    '<p>Broker : ' + (brokerConnected ? 'connecté' : 'non connecté') + '</p>' +
+    '<p>Broker : ' + brokerLabel + '</p>' +
     '<p>Lecture seule : les modifications exigent un Broker authentifié et une validation propriétaire locale.</p>' +
     '<table><thead><tr><th>Agent</th><th>Capacité</th><th>Périmètre</th><th>Expiration</th><th>État</th></tr></thead><tbody>' +
     rows + '</tbody></table>' +
