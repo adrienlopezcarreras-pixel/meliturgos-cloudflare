@@ -16,7 +16,7 @@ export function createGhOwnerReleaseAdapters({ runGh }) {
   }
 
   async function authenticateOwner({ decision, assertion, plan }) {
-    if (!['approve', 'revoke', 'submit'].includes(decision) ||
+    if (!['approve', 'revoke', 'submit', 'preflight'].includes(decision) ||
         typeof assertion !== 'string' || assertion !== plan?.fingerprint?.slice(0, 12)) return false;
     const login = runGh(['api', 'user', '--jq', '.login']);
     assertOwnerLogin(login);
