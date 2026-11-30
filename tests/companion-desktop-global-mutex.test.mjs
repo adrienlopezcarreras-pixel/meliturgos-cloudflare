@@ -38,6 +38,15 @@ test('self-test mode remains independent and does not contend for the desktop mu
   assert.ok(main.indexOf('return;', selfTest) < acquire);
 });
 
+test('mutex probe explicitly acquires ownership in owner and contender processes', () => {
+  const owner = probe.slice(probe.indexOf('args[0] == "owner"'), probe.indexOf('args[0] == "recover"'));
+  const contender = probe.slice(probe.indexOf('try { owns = mutex.WaitOne(0); }', probe.indexOf('args[0] == "recover"') + 1));
+  assert.match(owner, /mutex\.WaitOne\(0\)/);
+  assert.match(owner, /owns \? "OWNER" : "BLOCKED"/);
+  assert.match(probe, /owns \? "UNEXPECTED_OWNER" : "BLOCKED"/);
+  assert.match(probe, /new Mutex\(false,/);
+});
+
 test('abandoned global mutex recovery explicitly waits and handles abandonment', () => {
   const recover = probe.slice(probe.indexOf('args[0] == "recover"'), probe.indexOf('Console.WriteLine(created ? "UNEXPECTED_OWNER"'));
   assert.match(recover, /mutex\.WaitOne\(0\)/);
