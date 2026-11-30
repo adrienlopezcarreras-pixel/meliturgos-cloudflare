@@ -191,3 +191,24 @@ if (Test-SignedPowerShellTerminal -WindowTitle 'Windows PowerShell' -RootProcess
   throw 'SIGNED_EMPTY_TERMINAL_ACCEPTED_AS_POWERSHELL'
 }
 Write-Host 'COMPANION_WINDOWS_TERMINAL_POWERSHELL_IDENTITY_OK'
+
+
+# Real Windows PowerShell subprocess smoke: no profile, no interactive window,
+# no filesystem mutation, and no user configuration. This validates executable
+# resolution plus stdout and exit-code propagation on the Windows runner.
+$PowerShellSmokeConfig = Join-Path ([IO.Path]::GetTempPath()) ('mel-powershell-smoke-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+  @{allowed_apps=@('powershell')} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $PowerShellSmokeConfig
+  $ConfigPath = $PowerShellSmokeConfig
+  $resolvedPowerShell = Resolve-App 'powershell'
+  if ($resolvedPowerShell -cne 'powershell.exe') { throw 'SIGNED_POWERSHELL_RESOLVER_WRONG_BINARY' }
+  $powerShellCommand = Get-Command $resolvedPowerShell -ErrorAction Stop
+  $stdout = & $powerShellCommand.Source -NoLogo -NoProfile -NonInteractive -Command "[Console]::Out.WriteLine('MEL_POWERSHELL_SUBPROCESS_OK'); exit 0"
+  if ($LASTEXITCODE -ne 0) { throw "SIGNED_POWERSHELL_SUBPROCESS_EXIT:$LASTEXITCODE" }
+  if ((@($stdout) -join "`n").Trim() -cne 'MEL_POWERSHELL_SUBPROCESS_OK') { throw 'SIGNED_POWERSHELL_SUBPROCESS_STDOUT_MISMATCH' }
+  & $powerShellCommand.Source -NoLogo -NoProfile -NonInteractive -Command 'exit 17' | Out-Null
+  if ($LASTEXITCODE -ne 17) { throw "SIGNED_POWERSHELL_EXIT_CODE_NOT_PROPAGATED:$LASTEXITCODE" }
+} finally {
+  Remove-Item -LiteralPath $PowerShellSmokeConfig -Force -ErrorAction SilentlyContinue
+}
+Write-Host 'COMPANION_REAL_POWERSHELL_SUBPROCESS_OK'
