@@ -88,6 +88,8 @@ jobs:
 
       - name: Cross-session desktop mutex contract
         run: node --test tests/companion-desktop-global-mutex.test.mjs
+      - name: Engine supervisor restart backoff contract
+        run: node --test tests/companion-engine-restart-backoff.test.mjs
 
       - name: Signed Windows Companion proposal contracts
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
