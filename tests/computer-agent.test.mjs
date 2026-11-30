@@ -356,3 +356,62 @@ test('disconnecting an observation cancels its queued command', async () => {
   assert.equal(row.status, 'FAILED');
   assert.equal(row.error_code, result.code);
 });
+
+
+test('observation timeout distinguishes a command that the PC never claimed', async () => {
+  const db = await setup();
+  let clock = 1_000;
+  const result = await runCompanionCommand({
+    db,
+    device: { id: 'PC-1', capabilities: ['computer.use'], allowed_apps: [], allowed_paths: [] },
+    steps: [{ action: 'ui.snapshot', observation_surface: 'express' }],
+    sessionId: 'timeout-not-claimed',
+    timeoutMs: 800,
+    now: () => clock,
+    sleep: async () => { clock += 400; }
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'COMPUTER_AGENT_TIMEOUT');
+  assert.deepEqual(result.timeout_diagnostics, {
+    command_status: 'PENDING',
+    phase: 'NOT_CLAIMED',
+    elapsed_ms: 800
+  });
+  const row = await db.prepare('SELECT status,error_code FROM computer_commands WHERE id=?').bind(result.id).first();
+  assert.equal(row.status, 'FAILED');
+  assert.equal(row.error_code, 'COMPUTER_AGENT_TIMEOUT');
+  db.close();
+});
+
+test('observation timeout distinguishes a claimed command that did not return', async () => {
+  const db = await setup();
+  let clock = 1_000;
+  const result = await runCompanionCommand({
+    db,
+    device: { id: 'PC-1', capabilities: ['computer.use'], allowed_apps: [], allowed_paths: [] },
+    steps: [{ action: 'ui.snapshot', observation_surface: 'express' }],
+    sessionId: 'timeout-claimed',
+    timeoutMs: 800,
+    now: () => clock,
+    sleep: async () => {
+      const row = await db.prepare("SELECT id FROM computer_commands WHERE status='PENDING'").first();
+      if (row?.id) {
+        await db.prepare("UPDATE computer_commands SET status='RUNNING',claimed_at=? WHERE id=?")
+          .bind(1_100, row.id).run();
+      }
+      clock += 400;
+    }
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'COMPUTER_AGENT_TIMEOUT');
+  assert.deepEqual(result.timeout_diagnostics, {
+    command_status: 'RUNNING',
+    phase: 'CLAIMED_NO_RESULT',
+    elapsed_ms: 800,
+    claimed_at: 1_100
+  });
+  const row = await db.prepare('SELECT status,error_code FROM computer_commands WHERE id=?').bind(result.id).first();
+  assert.equal(row.status, 'FAILED');
+  assert.equal(row.error_code, 'COMPUTER_AGENT_TIMEOUT');
+  db.close();
+});
