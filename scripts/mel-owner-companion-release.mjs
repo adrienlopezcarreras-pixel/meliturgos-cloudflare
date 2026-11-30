@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { assertOwnerLogin } from '../src/evolution/owner-release-cli-auth.mjs';
 
 const repository = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const workflow = 'deploy-cloudflare-release.yml';
@@ -12,6 +13,14 @@ const journalDirectory = join(homedir(), '.mel', 'owner-release-journal');
 
 function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
+}
+
+function verifyOwnerIdentity() {
+  // A TTY and a typed fingerprint prove an interactive confirmation, not who
+  // is confirming it. Bind the decision to the repository owner's GitHub CLI
+  // identity; never infer ownership from local machine access alone.
+  const login = gh(['api', 'user', '--jq', '.login']);
+  assertOwnerLogin(login);
 }
 
 function verifyPointer(branch, sha) {
@@ -53,6 +62,7 @@ async function main([command, path, branch, sha, ...extra]) {
     console.log('Plan enregistré pour validation locale par le propriétaire.');
     return;
   }
+  verifyOwnerIdentity();
   if (branch || sha || !process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error('La validation propriétaire exige un terminal interactif.');
   }
@@ -73,6 +83,7 @@ async function main([command, path, branch, sha, ...extra]) {
   }
   if (answer !== fingerprint || Date.now() >= plan.expiresAt) throw new Error('Validation absente ou expirée.');
   if (command === 'approve') verifyPointer(plan.branch, plan.sha);
+  verifyOwnerIdentity(); // Re-check immediately before the decision is journaled.
   if (Date.now() >= plan.expiresAt) throw new Error('Validation expirée.');
   const journal = claimDecision(plan, command);
   if (command === 'revoke') {
