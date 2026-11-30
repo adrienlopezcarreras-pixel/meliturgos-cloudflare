@@ -103,7 +103,7 @@ test('local grant persists until revoked and is checked again before acting', ()
   assert.match(policy, /\$session -cne \(Get-SignedControlGrant\)/);
   assert.match(asset, /\$grant\.device -ceq \$ComputerId -and \$grant\.server -ceq \$Server/);
   assert.match(policy, /remote_access_enabled/);
-  assert.match(policy, /allowed_apps -contains \$app/);
+  assert.match(policy, /\$current\.allowed_apps -notcontains \\$app/);
   const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
   assert.match(action, /AUTHORIZED"[\s\S]+DoEvents\(\)[\s\S]+SIGNED_PROPOSAL_CONTROL_SESSION_ENDED[\s\S]+Start-Process/);
 });
@@ -188,7 +188,9 @@ test('localized File Explorer names use the existing local Explorer grant', () =
   const aliasLookupIndex = resolver.indexOf('id=(Resolve-App $name)');
   assert.ok(normalizationIndex >= 0 && normalizationIndex < aliasLookupIndex);
   assert.ok(aliasLookupIndex < resolver.indexOf('Get-StartApps'));
-  assert.match(asset, /return -not \$launch\['item'\] -and \$current\.allowed_apps -contains \$launch\.name/);
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy, /if \(\$launch\['item'\]\)[\s\S]+installed_app_launch_not_allowed/);
+  assert.match(policy, /if \(\$current\.allowed_apps -contains \$launch\.name\) \{ return \$true \}/);
 });
 
 test('signed input checks the requested process before consent and rechecks mouse targeting before injection', () => {
@@ -217,7 +219,7 @@ test('a shared Windows app frame can reuse only the identified Calculator permis
   assert.match(native, /return visibleApps == 1 && calculator/);
   const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
   assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
-  assert.match(policy, /allowed_apps -contains \$app/);
+  assert.match(policy, /\$current\.allowed_apps -notcontains \\$app/);
 });
 
 test('local diagnostics identify the consent path without recording the grant', () => {
@@ -333,7 +335,7 @@ test('PowerShell has a distinct local permission and is denied by default', asyn
   assert.ok(signedResolver.includes('Windows PowerShell'));
   assert.ok(signedResolver.includes('powershell.exe'));
   assert.ok(policy.includes('"powershell"'));
-  assert.ok(policy.includes('allowed_apps -contains $app'));
+  assert.ok(policy.includes('current.allowed_apps -notcontains $app'));
   assert.ok(setup.includes('allowedApps = @("notepad","calculator","explorer","msedge","firefox","chrome")'));
   assert.match(api, /const DEFAULT_APPS=\["notepad","calculator","explorer","msedge","firefox","chrome"\]/);
   const defaultAppsDeclaration = api.match(/const DEFAULT_APPS=\[[^\]]*\];/)?.[0] || '';
