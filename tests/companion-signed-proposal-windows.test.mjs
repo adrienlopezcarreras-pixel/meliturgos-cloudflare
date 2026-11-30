@@ -451,7 +451,7 @@ test('descendant cleanup is bounded to the root process lifetime and guards PID 
   assert.ok(helper.includes('$createdUtc -lt $rootStartUtc'));
   assert.ok(helper.includes('$createdUtc -gt $rootExitUtc'));
   assert.ok(helper.includes('$currentCreatedUtc -ne $entry.CreatedAtUtc'));
-  assert.ok(helper.includes('$createdAt.ToUniversalTime()'));
+  assert.ok(helper.includes('Convert-PcControlCreationDateUtc $child.CreationDate'));
   assert.ok(helper.includes('$RootExitedAt.ToUniversalTime()'));
   const exec = asset.slice(end, asset.indexOf('function Perform-PcControl(', end));
   assert.ok(exec.includes('$rootStartedAt = $p.StartTime'));
