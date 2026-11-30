@@ -47,6 +47,7 @@ import { enforceHttpAuthPolicy } from "./security/http-auth-policy.js";
 import { acceptContingencyProbe } from './continuity/contingency-probe-inbox.js';
 import { runShardVaultCycle, searchAutonomousShardVaultRepositories } from "./continuity/shardvault-runtime.js";
 import { resolveApiVersionRequest, decorateApiVersionResponse, unsupportedApiVersionResponse, apiMethodNotAllowedResponse } from "./api/api-versioning.js";
+import { maybeHandlePermissionBroker } from './security/permission-broker.js';
 
 function deployedWatchSourceSha() {
   return typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? String(MEL_DEPLOYED_GIT_SHA || '') || null : null;
@@ -498,6 +499,8 @@ async function fetchResolvedRequest(request, env, ctx) {
       }
       const authPolicyResponse = enforceHttpAuthPolicy(request, env);
       if (authPolicyResponse) return authPolicyResponse;
+      const permissionBrokerResponse = await maybeHandlePermissionBroker(request, env);
+      if (permissionBrokerResponse) return permissionBrokerResponse;
       if (path === '/api/internal/contingency-probe') return acceptContingencyProbe(request, env);
       // Read-only external reachability marker. Does not touch D1, secrets or MAX.
       // This is not an application, database or disaster-recovery certification.
