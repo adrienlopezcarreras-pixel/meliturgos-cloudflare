@@ -5,6 +5,12 @@ on:
     paths:
       - 'assets/MEL-Computer-*.ps1'
       - 'windows-companion/**'
+      - 'tests/windows/companion-*.ps1'
+      - 'tests/companion-powershell-engine-contract.test.mjs'
+      - 'tests/companion-exec-pipe-drain.test.mjs'
+      - 'tests/companion-engine-version.test.mjs'
+      - 'tests/companion-heartbeat-recovery.test.mjs'
+      - 'tests/companion-heartbeat-loopback.test.mjs'
       - 'tests/windows-companion-powershell-encoding.test.mjs'
       - 'tools/mel-companion-mcp.mjs'
       - 'tests/mel-companion-mcp.test.mjs'
@@ -13,10 +19,11 @@ on:
       - 'dist/MEL-Computer-Companion.ps1'
       - 'src/devices/computer-companion-api.js'
       - 'src/security/permission-broker.js'
-      - 'tests/computer-companion-api.test.mjs'
       - 'tests/security/permission-broker.test.mjs'
+      - 'tests/computer-companion-api.test.mjs'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - 'tests/companion-signed-proposal-windows.test.mjs'
+      - 'tests/companion-startup-entry.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'tests/gen2/windows-release-contract.test.mjs'
@@ -31,17 +38,24 @@ on:
     paths:
       - 'assets/MEL-Computer-*.ps1'
       - 'windows-companion/**'
+      - 'tests/windows/companion-*.ps1'
+      - 'tests/companion-powershell-engine-contract.test.mjs'
+      - 'tests/companion-exec-pipe-drain.test.mjs'
+      - 'tests/companion-engine-version.test.mjs'
+      - 'tests/companion-heartbeat-recovery.test.mjs'
+      - 'tests/companion-heartbeat-loopback.test.mjs'
       - 'tools/mel-companion-mcp.mjs'
       - 'tests/mel-companion-mcp.test.mjs'
       - 'tests/fixtures/mel-mcp-*.mjs'
       - 'dist/MEL-Waveshare-Flash.ps1'
       - 'tests/computer-companion-api.test.mjs'
-      - 'tests/security/permission-broker.test.mjs'
       - 'dist/MEL-Computer-Companion.ps1'
       - 'src/devices/computer-companion-api.js'
       - 'src/security/permission-broker.js'
+      - 'tests/security/permission-broker.test.mjs'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - 'tests/companion-signed-proposal-windows.test.mjs'
+      - 'tests/companion-startup-entry.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'tests/gen2/windows-release-contract.test.mjs'
@@ -56,7 +70,7 @@ on:
       version:
         description: Windows companion release version
         required: true
-        default: '2.3.20'
+        default: '2.3.21'
         type: string
       signed_release:
         description: Build a signed Authenticode release
@@ -82,12 +96,27 @@ jobs:
       - name: GEN2-59 contract tests
         run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs
 
+      - name: Cross-session desktop mutex contract
+        run: node --test tests/companion-desktop-global-mutex.test.mjs
+      - name: Engine supervisor restart backoff contract
+        run: node --test tests/companion-engine-restart-backoff.test.mjs
+      - name: Single retry after immediate engine exit contract
+        run: node --test tests/companion-engine-restart-retry.test.mjs
+      - name: Heartbeat recovery and supervisor serialization contract
+        run: node --test tests/companion-heartbeat-recovery.test.mjs
+      - name: Actual packaged heartbeat loopback contract
+        run: node --test tests/companion-heartbeat-loopback.test.mjs
+
       - name: Signed Windows Companion proposal contracts
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
       - name: MCP owner consent and proposal contracts
         run: node --test tests/mel-companion-mcp.test.mjs
       - name: Permission Broker V1 grant, authorization and revocation contracts
         run: node --test tests/security/permission-broker.test.mjs
+      - name: Native PowerShell engine and bounded process contracts
+        run: node --test tests/companion-powershell-engine-contract.test.mjs tests/companion-exec-pipe-drain.test.mjs
+      - name: Companion startup entry lifecycle contract
+        run: node --test tests/companion-startup-entry.test.mjs
       - name: Repository syntax
         run: npm run check
 
@@ -126,6 +155,13 @@ jobs:
             'windows-companion/MEL-Nettoyage-GitHub.ps1',
             'windows-companion/MEL-Restaurer-Branches.ps1',
             'windows-companion/MEL-Sauvegarde-Locale-D1.ps1',
+            'windows-companion/MEL-PowerShell-Engine.psm1',
+            'windows-companion/MEL-PowerShell-Worker.ps1',
+            'windows-companion/Test-MEL-PowerShell-Engine.ps1',
+            'tests/windows/companion-powershell-engine.ps1',
+            'windows-companion/MEL-PowerShell-Engine.psm1',
+            'windows-companion/MEL-PowerShell-Worker.ps1',
+            'windows-companion/Test-MEL-PowerShell-Engine.ps1',
             'dist/MEL-Waveshare-Flash.ps1',
             'tools/android-companion/MEL-Android-WiFi-Pairing.ps1',
             'scripts/build-windows-release.ps1',
@@ -142,6 +178,24 @@ jobs:
       - name: Prove PNG screenshot upload is a raw byte array
         shell: pwsh
         run: ./tests/windows-companion-png-payload.ps1
+
+      - name: Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1
+        shell: powershell
+        run: .\\tests\\windows\\companion-signed-proposal-canonical-json.ps1
+      - name: Qualify native PowerShell engine 54 cases on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testOutput = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-powershell-engine.ps1" 2>&1
+          $testOutput | ForEach-Object { Write-Host $_ }
+          if ($LASTEXITCODE -ne 0) { throw "WINDOWS_POWERSHELL_ENGINE_TEST_FAILED:$LASTEXITCODE" }
+          if (($testOutput -join "`n") -notmatch 'WINDOWS_POWERSHELL_ENGINE_TESTS=54/54') { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_54_NOT_CONFIRMED' }
+      - name: Prove Global Windows desktop mutex excludes a second process
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-global-mutex.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "GLOBAL_MUTEX_TEST_EXIT_$LASTEXITCODE" }
 
       - name: Prove unattended opt-in and immediate local revocation on Windows
         shell: pwsh
@@ -172,7 +226,26 @@ jobs:
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
 
-      - name: Prove Windows release includes read-only MCP bridge
+      - name: Exercise actual packaged Heartbeat 503-to-200 recovery on loopback only
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $exe = Join-Path $stage 'MEL-Companion.exe'
+          & ./tests/windows/companion-heartbeat-loopback.ps1 -CompanionExe $exe
+
+      - name: Prove packaged PowerShell engine is complete and executable
+        shell: pwsh
+        run: |
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          foreach ($name in @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')) {
+            if (!(Test-Path -LiteralPath (Join-Path $stage $name) -PathType Leaf)) { throw "WINDOWS_POWERSHELL_ENGINE_NOT_PACKAGED:$name" }
+          }
+          $testScript = Join-Path $stage 'Test-MEL-PowerShell-Engine.ps1'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $testScript
+          if ($LASTEXITCODE -ne 0) { throw "WINDOWS_POWERSHELL_ENGINE_PACKAGE_TEST_FAILED:$LASTEXITCODE" }
+
+      - name: Prove Windows release includes owner-consented MCP bridge
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
@@ -197,7 +270,10 @@ jobs:
           $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
           if ($messages.Count -ne 2) { throw 'WINDOWS_MCP_RESPONSE_COUNT_INVALID' }
           if ($messages[0].result.serverInfo.name -ne 'mel-companion-consented') { throw 'WINDOWS_MCP_SERVER_IDENTITY_INVALID' }
-          if (@($messages[1].result.tools).Count -ne 2 -or $messages[1].result.tools[0].name -ne 'mel_companion_status' -or $messages[1].result.tools[1].name -ne 'mel_companion_propose') {
+          if ($messages[0].result.serverInfo.version -ne '0.4.0') { throw 'WINDOWS_MCP_VERSION_INVALID' }
+          $toolNames = @($messages[1].result.tools | ForEach-Object { $_.name })
+          $expectedTools = @('mel_companion_status','mel_companion_propose','mel_companion_powershell_exec','mel_companion_powershell_wait')
+          if ($toolNames.Count -ne $expectedTools.Count -or (Compare-Object $expectedTools $toolNames).Count -gt 0) {
             throw 'WINDOWS_MCP_TOOL_SCOPE_INVALID'
           }
 
@@ -219,7 +295,10 @@ jobs:
             $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
             if ($messages.Count -ne 2) { throw 'WINDOWS_MCP_LAUNCHER_RESPONSES_INVALID' }
             if ($messages[0].result.serverInfo.name -ne 'mel-companion-consented') { throw 'WINDOWS_MCP_LAUNCHER_IDENTITY_INVALID' }
-            if (@($messages[1].result.tools).Count -ne 2 -or $messages[1].result.tools[0].name -ne 'mel_companion_status' -or $messages[1].result.tools[1].name -ne 'mel_companion_propose') { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
+            if ($messages[0].result.serverInfo.version -ne '0.4.0') { throw 'WINDOWS_MCP_LAUNCHER_VERSION_INVALID' }
+            $toolNames = @($messages[1].result.tools | ForEach-Object { $_.name })
+            $expectedTools = @('mel_companion_status','mel_companion_propose','mel_companion_powershell_exec','mel_companion_powershell_wait')
+            if ($toolNames.Count -ne $expectedTools.Count -or (Compare-Object $expectedTools $toolNames).Count -gt 0) { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
           } finally {
             Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
             Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
