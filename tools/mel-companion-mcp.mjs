@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Local owner-launched MCP stdio adapter for MEL Companion.
-// Owner-authenticated proposals only. Native Windows approval and one-use server authorization remain mandatory.
+// Owner-authenticated status/proposal bridge plus a separate locally opted-in PowerShell route. Native proposal approval and server-side PowerShell consent checks remain mandatory.
 import readline from 'node:readline';
 
 const serverUrl=process.env.MEL_MCP_SERVER_URL;
@@ -256,7 +256,7 @@ for await(const line of rl){
  }
  if(msg.id!==null && typeof msg.id!=='string' && (typeof msg.id!=='number'||!Number.isFinite(msg.id))){error(null,-32600,'Invalid request id');continue;}
  if(msg.method==='initialize'){
-  response(msg.id,{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'mel-companion-consented',version:'0.3.0'}});
+  response(msg.id,{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'mel-companion-consented',version:'0.4.0'}});
  }else if(msg.method==='ping'){response(msg.id,{});}
  else if(msg.method==='tools/list'){response(msg.id,{tools:[tool,proposalTool,powerShellTool,powerShellWaitTool]});}
  else if(msg.method==='tools/call'){
