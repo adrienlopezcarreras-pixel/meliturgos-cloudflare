@@ -53,7 +53,7 @@ jobs:
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$errors)
             if (@($errors).Count -ne 0) {
-              $errors | ForEach-Object { Write-Error "Parse: $($_.Message)" }
+              $errors | ForEach-Object { Write-Error "Parse: $($script.FullName):$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber): $($_.Message)" }
               throw "ANDROID_MAINTENANCE_POWERSHELL_PARSE_FAILED"
             }
           }
