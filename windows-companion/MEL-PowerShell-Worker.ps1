@@ -11,7 +11,6 @@ param(
 $ErrorActionPreference = 'Stop'
 try {
   [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
-  [Console]::ErrorEncoding = New-Object System.Text.UTF8Encoding($false)
 
   $data = switch ($Operation) {
     'version' {
