@@ -676,6 +676,13 @@ test('direct PowerShell execution requires owner authentication, fresh engine an
     // The full Engine heartbeat carries the local owner's current allowlist.
     await DB.prepare('UPDATE computer_devices SET allowed_apps=? WHERE id=?')
       .bind(JSON.stringify(['notepad','calculator','explorer','msedge','firefox','chrome','powershell']),'pc-direct-powershell').run();
+    await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+      .bind(JSON.stringify({...metadata,engine_heartbeat_at:now-20_001}),'pc-direct-powershell').run();
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,'COMPUTER_ENGINE_OFFLINE');
+    await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+      .bind(JSON.stringify(metadata),'pc-direct-powershell').run();
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
     assert.equal(response.status,202);
     const queued=await response.json();
