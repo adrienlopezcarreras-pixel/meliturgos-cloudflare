@@ -229,7 +229,7 @@ exit 0
         Start-Sleep -Milliseconds 300
         $normalChildStopped = $null -eq (Get-Process -Id $normalChildPid -ErrorAction SilentlyContinue)
       }
-      Assert-Test '45_NORMAL_EXIT_REAPS_INHERITED_PIPE_CHILD' ($normalExitResult.status -eq 'SUCCEEDED' -and $normalExitResult.result.ok -eq $true -and $normalChildStopped)
+      Assert-Test '45_NORMAL_EXIT_REAPS_INHERITED_PIPE_CHILD_COMPLETES' ($normalExitResult.status -eq 'SUCCEEDED' -and $normalExitResult.result.ok -eq $true -and $normalChildStopped)
     }
   } finally {
     Remove-Job -Job $normalExitJob -Force -ErrorAction SilentlyContinue
