@@ -435,9 +435,17 @@ test('descendant cleanup is bounded to the root process lifetime and guards PID 
   const end = asset.indexOf('function PcControl-SystemExec(', start);
   assert.ok(start >= 0 && end > start);
   const helper = asset.slice(start, end);
+  const converterStart = asset.indexOf('function Convert-PcControlCreationDateUtc(');
+  const converterEnd = asset.indexOf('function Stop-PcControlProcessDescendants(', converterStart);
+  assert.ok(converterStart >= 0 && converterEnd > converterStart);
+  const converter = asset.slice(converterStart, converterEnd);
+  assert.ok(converter.includes('$Value -is [DateTime]'));
+  assert.ok(converter.includes('ManagementDateTimeConverter]::ToDateTime'));
+  assert.ok(converter.includes('[DateTime]::Parse'));
   assert.ok(helper.includes('[DateTime]$RootStartedAt'));
   assert.ok(helper.includes('[DateTime]$RootExitedAt'));
-  assert.ok(helper.includes('ManagementDateTimeConverter]::ToDateTime'));
+  assert.ok(helper.includes('Convert-PcControlCreationDateUtc $child.CreationDate'));
+  assert.ok(helper.includes('Convert-PcControlCreationDateUtc $current.CreationDate'));
   assert.ok(helper.includes('$rootStartUtc = $RootStartedAt.ToUniversalTime()'));
   assert.ok(helper.includes('$rootExitUtc = $RootExitedAt.ToUniversalTime()'));
   assert.ok(helper.includes('$createdUtc -lt $rootStartUtc'));
