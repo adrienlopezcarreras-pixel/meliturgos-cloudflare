@@ -15,8 +15,10 @@ export const PERMISSION_OPERATIONS = Object.freeze([
 export function permissionCenterPage({owner, grants = [], brokerConnected = false} = {}) {
   if (!Array.isArray(grants)) throw new TypeError('grants must be an array');
   const rows = grants.map(grant => {
-    const state = allowedStates.has(grant.state) ? grant.state : 'pending';
-    const cells = [grant.agent, grant.capability, grant.scope, grant.expiresAt || '—', state]
+    // Broker payloads are untrusted: tolerate malformed entries without throwing.
+    const record = grant && typeof grant === 'object' && !Array.isArray(grant) ? grant : {};
+    const state = allowedStates.has(record.state) ? record.state : 'pending';
+    const cells = [record.agent, record.capability, record.scope, record.expiresAt || '—', state]
       .map(value => '<td>' + escapeHtml(value) + '</td>').join('');
     return '<tr>' + cells + '</tr>';
   }).join('');
