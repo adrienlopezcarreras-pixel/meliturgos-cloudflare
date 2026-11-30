@@ -3939,7 +3939,7 @@ function PcControl-SystemExec($payload) {
     throw
   } finally { $executionClock.Stop() }
   $p.WaitForExit()
-  $rootExitedAt = Get-Date
+  $rootExitedAt = $p.ExitTime
   $remainingDrainMs = [int][Math]::Max(0, $timeoutMs - $executionClock.ElapsedMilliseconds)
   $streamsDrained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),$remainingDrainMs)
   if (-not $streamsDrained) {
