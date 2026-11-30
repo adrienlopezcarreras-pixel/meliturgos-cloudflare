@@ -349,7 +349,7 @@ const PC_CONTROL_ACTIONS=new Set([
  "serial.list","serial.read","serial.inspect","serial.hard_reset",
  "process.list","process.start","process.kill",
  "file.list","file.read_text","file.write_text",
- "system.info","taskmarket.readonly.probe","mini.readonly.discover","mini.readonly.security","mini.readonly.backup","mini.readonly.backup.status","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","mini.flash","mini.ble.pair","android.update","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"
+ "system.info","system.exec","taskmarket.readonly.probe","mini.readonly.discover","mini.readonly.security","mini.readonly.backup","mini.readonly.backup.status","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","mini.flash","mini.ble.pair","android.update","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"
 ]);
 const PC_CONTROL_PROOF_ACTIONS=new Set(["system.info","serial.list","serial.read","serial.inspect","mini.readonly.discover","process.list","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","android.maintenance.assess"]);
 
@@ -395,6 +395,26 @@ async function ownerPcControl(request,env){
  if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
  if(String(device.platform||"").toLowerCase()!=="windows")return json({ok:false,code:"PC_CONTROL_WINDOWS_REQUIRED"},409);
  if(!device.online)return json({ok:false,code:"COMPUTER_OFFLINE"},409);
+ if(action==="system.exec"){
+  if(a.kind!=="owner")return json({ok:false,code:"POWERSHELL_OWNER_AUTH_REQUIRED"},403);
+  if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
+  if(!device.allowed_apps.includes("powershell"))return json({ok:false,code:"POWERSHELL_LOCAL_OPT_IN_REQUIRED"},403);
+  const engineSeen=Number(device.metadata?.engine_heartbeat_at);
+  const now=Date.now();
+  if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
+   return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
+  const command=typeof payload.command==="string"?payload.command:"";
+  if(!command.trim()||command.length>8192)return json({ok:false,code:"POWERSHELL_COMMAND_INVALID"},400);
+  const timeout=payload.timeout_ms===undefined?20_000:payload.timeout_ms;
+  if(!Number.isSafeInteger(timeout)||timeout<500||timeout>600_000)
+   return json({ok:false,code:"POWERSHELL_TIMEOUT_INVALID"},400);
+  effectivePayload={
+   command,
+   timeout_ms:timeout,
+   require_success_exit:payload.require_success_exit===true,
+   require_local_powershell_permission:true
+  };
+ }
  if(["mini.readonly.discover","mini.readonly.backup.audit"].includes(action)&&device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
  if(["mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"].includes(action)&&device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
  if(device.metadata?.remote_access_enabled!==true&&a.kind!=="github-oidc")return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
