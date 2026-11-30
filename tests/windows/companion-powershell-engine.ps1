@@ -240,7 +240,7 @@ exit 0
   Import-Module -Name $module -Force
   $drainModule = Get-Module MEL-PowerShell-Engine
   $pendingDrain = New-Object 'System.Threading.Tasks.TaskCompletionSource[object]'
-  $completedDrain = [System.Threading.Tasks.Task]::FromResult([object]$null)
+  $completedDrain = [System.Threading.Tasks.Task]::CompletedTask
   $drainClock = [Diagnostics.Stopwatch]::StartNew()
   $drainFailure = & $drainModule {
     param($tasks)
