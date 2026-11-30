@@ -79,3 +79,12 @@ test('worker process is assigned to a kill-on-close Windows Job Object', () => {
   assert.match(moduleSource, /JOB_OBJECT_ASSIGNMENT_FAILED/);
   assert.match(moduleSource, /JOB_OBJECT_SUPPORT_UNAVAILABLE/);
 });
+
+test('worker stdout and stderr are streamed into hard-bounded buffers', () => {
+  assert.match(moduleSource, /class MelCompanionBoundedReader/);
+  assert.match(moduleSource, /ReadAsync\(\$process\.StandardOutput,262144\)/);
+  assert.match(moduleSource, /ReadAsync\(\$process\.StandardError,65536\)/);
+  assert.match(moduleSource, /stdoutRead\.Truncated -or \$stderrRead\.Truncated/);
+  assert.doesNotMatch(moduleSource, /StandardOutput\.ReadToEndAsync/);
+  assert.doesNotMatch(moduleSource, /StandardError\.ReadToEndAsync/);
+});
