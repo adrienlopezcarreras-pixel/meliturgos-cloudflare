@@ -75,6 +75,7 @@ try {
   $spaceResult = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
   Assert-Test '38_WORKER_PATH_WITH_SPACES' ($spaceResult.status -eq 'SUCCEEDED' -and $spaceResult.result.ok -eq $true)
   Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+  Import-Module -Name $module -Force
 
   $cancel = Join-Path $temp 'cancel.request'
   [IO.File]::WriteAllText($cancel,'cancel')
