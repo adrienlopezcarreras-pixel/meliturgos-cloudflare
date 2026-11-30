@@ -96,6 +96,12 @@ try {
     }
   }
   @{allowed_apps=@('notepad');allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  try {
+    $null=Resolve-SignedApp 'PowerShell'
+    throw 'SIGNED_POWERSHELL_DEFAULT_ALLOW_BYPASSED'
+  } catch {
+    if ($_.Exception.Message -ne 'APP_OUTSIDE_LOCAL_ALLOWLIST') { throw }
+  }
   foreach ($unknown in @('notepad.exe','Bloc-notes inconnu','C:\Windows\notepad.exe')) {
     try {
       $null=Resolve-SignedApp $unknown
