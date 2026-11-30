@@ -90,7 +90,7 @@ test('grant, list, authorize and revoke form one working permission lifecycle',a
   const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+created.grant.id+'/revoke','POST',{}),e);
   assert.equal(revoked.status,200);
   assert.equal((await revoked.json()).grant.status,'REVOKED');
-  assert.equal(e.DB.audit.at(-1).action,'GRANT_REVOKE_REQUESTED');
+  assert.equal(e.DB.audit.at(-1).action,'GRANT_REVOKED');
 
   const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
     scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'
