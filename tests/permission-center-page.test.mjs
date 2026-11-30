@@ -5,6 +5,7 @@ import { permissionCenterPage, PERMISSION_CONTRACT_VERSION, PERMISSION_OPERATION
 test('renders a read-only disconnected owner view', () => {
   const html = permissionCenterPage({owner:'Adrien'});
   assert.match(html, /Broker : non connecté/);
+  assert.doesNotMatch(html, /connecté \(état déclaré, non vérifié\)/);
   assert.match(html, /Lecture seule/);
   assert.doesNotMatch(html, /<form|onclick=|<script/);
 });
@@ -27,4 +28,13 @@ test('publishes the shared contract names without granting access', () => {
   assert.equal(PERMISSION_CONTRACT_VERSION, 'MEL_PERMISSION_V1');
   assert.equal(PERMISSION_OPERATIONS.length, 9);
   assert.throws(() => permissionCenterPage({grants:{}}), TypeError);
+});
+
+test('does not present a truthy non-boolean as a Broker connection', () => {
+  const html = permissionCenterPage({brokerConnected:'yes'});
+  assert.match(html, /Broker : non connecté/);
+});
+test('labels a caller-supplied Broker flag as unverified', () => {
+  const html = permissionCenterPage({brokerConnected:true});
+  assert.match(html, /Broker : connecté \(état déclaré, non vérifié\)/);
 });
