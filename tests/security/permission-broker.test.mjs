@@ -73,14 +73,14 @@ test('permission resources are explicit and PowerShell grants remain exact-devic
   const missingCreate=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
     scope:'companion:control',ttl_seconds:3600
   },{'idempotency-key':'broker-resource-required-0001'}),e);
-  assert.equal(missingCreate.status,400);
-  assert.equal((await missingCreate.json()).code,'PERMISSION_RESOURCE_REQUIRED');
+  assert.equal(missingCreate.status,501);
+  assert.equal((await missingCreate.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
 
   const missingAuthorize=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
     scope:'companion:control'
   }),e);
-  assert.equal(missingAuthorize.status,400);
-  assert.equal((await missingAuthorize.json()).code,'PERMISSION_RESOURCE_REQUIRED');
+  assert.equal(missingAuthorize.status,501);
+  assert.equal((await missingAuthorize.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
 
   const wildcardPowerShell=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
     scope:'companion:powershell',resource:'*'
@@ -120,6 +120,26 @@ test('grant, list, authorize and revoke form one working permission lifecycle',a
   }),e);
   assert.equal(denied.status,403);
   assert.equal((await denied.json()).authorized,false);
+});
+
+test('unimplemented scopes cannot be granted or authorized before consumer enforcement exists',async()=>{
+  const e=env();
+  const unsupported=['companion:status','companion:control','browser:control','mel:execute','via:execute','media:read','files:read','files:write'];
+  for(const scope of unsupported){
+    const create=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+      scope,resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+    },{'idempotency-key':'unsupported-'+scope.replace(/[^a-z0-9]/gi,'-')+'-0001'}),e);
+    assert.equal(create.status,501,scope+' must remain non-grantable until enforced');
+    assert.equal((await create.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
+    const authorize=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
+      scope,resource:'pc-01',device_id:'pc-01'
+    }),e);
+    assert.equal(authorize.status,501,scope+' must not report authorized without enforcement');
+    assert.equal((await authorize.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
+    assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope,resource:'pc-01',deviceId:'pc-01'})).ok,false);
+  }
+  assert.equal(e.DB.grants.length,0);
+  assert.equal(e.DB.audit.length,0);
 });
 
 test('grant creation rejects unknown scopes and invalid idempotency keys',async()=>{
