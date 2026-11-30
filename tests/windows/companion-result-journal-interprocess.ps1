@@ -47,6 +47,7 @@ try {
   $writerPrefix = @'
 param([string]$Journal,[string]$PayloadPath,[string]$WriterPidPath)
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
 $script:ResultJournal = $Journal
 function Invoke-MelJson {
   param([string]$Path,[string]$Method,$Body)
@@ -71,6 +72,7 @@ Write-Output 'RESULT_JOURNAL_PERSISTED_AFTER_NETWORK_OUTAGE'
   $ackPrefix = @'
 param([string]$Journal,[string]$PayloadPath,[string]$AcknowledgerPidPath)
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
 $script:ResultJournal = $Journal
 function Invoke-MelJson {
   param([string]$Path,[string]$Method,$Body)
