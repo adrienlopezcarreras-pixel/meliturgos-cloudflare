@@ -69,6 +69,25 @@ test('permission broker denies unauthenticated owners before touching D1', async
 });
 
 
+test('release-smoke credentials never authenticate Permission Broker owner routes',async()=>{
+  const e=env();
+  e.MELITURGOS_PASSWORD='';
+  e.MEL_LAUNCH_BOOTSTRAP_TOKEN='x'.repeat(48);
+  const response=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+    method:'POST',
+    headers:{
+      'x-mel-release-smoke':'1',
+      'x-mel-launch-bootstrap':e.MEL_LAUNCH_BOOTSTRAP_TOKEN,
+      'content-type':'application/json',
+      'idempotency-key':'broker-release-smoke-must-not-authorize-0001'
+    },
+    body:JSON.stringify({scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600})
+  }),e);
+  assert.notEqual(response.status,201);
+  assert.equal(e.DB.grants.length,0);
+  assert.equal(e.DB.audit.length,0);
+});
+
 test('permission resources are explicit and PowerShell grants remain exact-device only',async()=>{
   const e=env();
   const missingCreate=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
