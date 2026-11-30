@@ -342,6 +342,19 @@ test('PowerShell has a distinct local permission and is denied by default', asyn
 });
 
 
+test('signed-control diagnostics distinguish missing app opt-in from missing grant', () => {
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
+  assert.match(policy, /ConsentReason\.Value = "desktop_v2_grant_missing"/);
+  assert.match(policy, /ConsentReason\.Value = "target_app_not_allowlisted"/);
+  assert.match(policy, /ConsentReason\.Value = "terminal_not_exclusively_powershell"/);
+  assert.match(policy, /ConsentReason\.Value = "target_app_not_supported"/);
+  assert.match(action, /SIGNED_PROPOSAL_TARGET_APP_NOT_ALLOWLISTED/);
+  assert.match(action, /SIGNED_PROPOSAL_TERMINAL_NOT_EXCLUSIVELY_POWERSHELL/);
+  assert.match(action, /SIGNED_PROPOSAL_TARGET_APP_NOT_SUPPORTED/);
+  assert.match(action, /SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT/);
+});
+
 test('PowerShell permission row fits above the global-applications checkbox', async () => {
   const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
   assert.ok(desktop.includes('int column=i<4?0:1, row=i<4?i:i-4;'));
