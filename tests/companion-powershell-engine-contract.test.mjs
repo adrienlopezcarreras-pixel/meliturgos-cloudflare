@@ -70,3 +70,12 @@ test('Windows argument quoting covers embedded quotes and trailing backslashes',
   assert.match(moduleSource, /if \(\$slashes -gt 0\).*Append/);
   assert.match(moduleSource, /ConvertTo-MelWindowsArgument \$worker/);
 });
+
+test('worker process is assigned to a kill-on-close Windows Job Object', () => {
+  assert.match(moduleSource, /CreateJobObject/);
+  assert.match(moduleSource, /JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE/);
+  assert.match(moduleSource, /AssignProcessToJobObject/);
+  assert.match(moduleSource, /TerminateJobObject/);
+  assert.match(moduleSource, /JOB_OBJECT_ASSIGNMENT_FAILED/);
+  assert.match(moduleSource, /JOB_OBJECT_SUPPORT_UNAVAILABLE/);
+});
