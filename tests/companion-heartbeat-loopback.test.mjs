@@ -35,3 +35,8 @@ test('the production Heartbeat method applies backoff before the HTTP request an
   assert.match(heartbeat, /if \(DateTime\.UtcNow < NextHeartbeatAttemptUtc\) return false;/);
   assert.match(heartbeat, /NextHeartbeatAttemptUtc = DateTime\.MinValue/);
 });
+
+test('PowerShell 5.1 loopback harness passes a typed DateTime value through reflection', () => {
+  assert.match(script, /Set-MelStaticField 'NextHeartbeatAttemptUtc' \(\[DateTime\]::MinValue\)/);
+  assert.doesNotMatch(script, /Set-MelStaticField 'NextHeartbeatAttemptUtc' \[DateTime\]::MinValue/);
+});
