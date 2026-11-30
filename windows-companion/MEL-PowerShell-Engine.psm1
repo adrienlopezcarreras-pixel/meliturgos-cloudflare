@@ -213,21 +213,28 @@ function Invoke-MelPowerShellTask {
   $errorCode = ''
   try {
     $process.StartInfo = $startInfo
-    if (-not $process.Start()) {
-      return (New-MelPowerShellResult $Operation $requestId 'FAILED_TO_START' '' '' $null 0 'PROCESS_START_FAILED')
-    }
 
-    # Put the fixed worker in a kill-on-close Job Object so timeout/cancellation
-    # cannot leave descendants running after the parent worker is terminated.
+    # Compile the fixed Job Object support and create the kill-on-close job
+    # BEFORE starting the worker. Compiling Add-Type after Process.Start races
+    # a fast worker: it can exit before AssignProcessToJobObject is called.
     try {
       Initialize-MelPowerShellJobObjectSupport
       $jobHandle = [MelCompanionJobObject]::CreateKillOnClose()
     } catch {
-      try { $process.Kill(); $process.WaitForExit(5000) } catch {}
       return (New-MelPowerShellResult $Operation $requestId 'FAILED' '' '' $null 0 'JOB_OBJECT_SUPPORT_UNAVAILABLE')
     }
-    if ($jobHandle -eq [IntPtr]::Zero -or -not [MelCompanionJobObject]::Assign($jobHandle,$process.Handle)) {
-      if ($jobHandle -ne [IntPtr]::Zero) { [MelCompanionJobObject]::Close($jobHandle); $jobHandle = [IntPtr]::Zero }
+    if ($jobHandle -eq [IntPtr]::Zero) {
+      return (New-MelPowerShellResult $Operation $requestId 'FAILED' '' '' $null 0 'JOB_OBJECT_CREATE_FAILED')
+    }
+
+    if (-not $process.Start()) {
+      return (New-MelPowerShellResult $Operation $requestId 'FAILED_TO_START' '' '' $null 0 'PROCESS_START_FAILED')
+    }
+    # Assign immediately after Start: the worker is already running, but all
+    # helper compilation and Job Object creation happened before this point.
+    if (-not [MelCompanionJobObject]::Assign($jobHandle,$process.Handle)) {
+      [MelCompanionJobObject]::Close($jobHandle)
+      $jobHandle = [IntPtr]::Zero
       try { $process.Kill(); $process.WaitForExit(5000) } catch {}
       return (New-MelPowerShellResult $Operation $requestId 'FAILED' '' '' $null 0 'JOB_OBJECT_ASSIGNMENT_FAILED')
     }
