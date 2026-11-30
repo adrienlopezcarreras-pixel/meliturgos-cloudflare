@@ -33,19 +33,20 @@ globalThis.fetch=async(input,init={})=>{
      url.searchParams.get('command_id')!==commandId)
    return json({ok:false,code:'FIXTURE_STATUS_QUERY_MISMATCH'},400);
   const pending=process.env.MEL_MCP_TEST_POWERSHELL_PENDING==='1';
+  const failed=process.env.MEL_MCP_TEST_POWERSHELL_FAILED==='1';
   return json({
    ok:true,devices:[],selected_id:'win-test',
    commands:[{
     id:commandId,device_id:'win-test',session_id:'fixture-session',
-    status:pending?'PENDING':'SUCCEEDED',
+    status:pending?'PENDING':failed?'FAILED':'SUCCEEDED',
     created_at:1796076000000,claimed_at:pending?null:1796076000100,
     finished_at:pending?null:1796076000200,
-    result:pending?null:{outputs:[{
+    result:pending?null:failed?{outputs:[]}:{outputs:[{
      action:'system.exec',exit_code:0,
      stdout:'MEL_POWERSHELL_FIXTURE_OK',
      stderr:''
     }]},
-    error_code:null
+    error_code:failed?'SYSTEM_EXEC_TIMEOUT':null
    }]
   });
  }
