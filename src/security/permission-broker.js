@@ -68,6 +68,13 @@ async function ensureTables(db) {
   )`).run();
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_permission_audit_owner_time
     ON permission_audit(owner_id, event_at)`).run();
+  // Audit immutability is enforced by SQLite, not merely by route convention.
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS permission_audit_no_update
+    BEFORE UPDATE ON permission_audit
+    BEGIN SELECT RAISE(ABORT, 'PERMISSION_AUDIT_APPEND_ONLY'); END`).run();
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS permission_audit_no_delete
+    BEFORE DELETE ON permission_audit
+    BEGIN SELECT RAISE(ABORT, 'PERMISSION_AUDIT_APPEND_ONLY'); END`).run();
 }
 async function hash(value) {
   const bytes = new TextEncoder().encode(value);
@@ -153,8 +160,11 @@ async function handleRevoke(request, env, actor, owner, grantId, now) {
         WHERE grant_id=? AND owner_id=? AND status='ACTIVE'`).bind(now, grantId, owner),
       env.DB.prepare(`INSERT INTO permission_audit
         (event_id, owner_id, actor_id, grant_id, action, event_at, details_json)
-        VALUES (?, ?, ?, ?, 'GRANT_REVOKED', ?, '{}')`)
-        .bind(crypto.randomUUID(), owner, actor, grantId, now),
+        SELECT ?, ?, ?, ?, 'GRANT_REVOKED', ?, '{}'
+        WHERE NOT EXISTS (
+          SELECT 1 FROM permission_audit WHERE grant_id=? AND action='GRANT_REVOKED'
+        )`)
+        .bind('revoke-' + grantId, owner, actor, grantId, now, grantId),
     ]);
   }
   const updated = await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=?').bind(grantId).first();
