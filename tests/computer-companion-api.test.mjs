@@ -512,20 +512,35 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
     assert.equal((await storedCommand(secondCommand)).status,'RUNNING');
     await revokeGrant(secondGrant);
 
-    const control=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/control-state?command_id='+encodeURIComponent(secondCommand)),env);
-    assert.equal(control.status,200);
-    const controlPayload=await control.json();
-    assert.equal(controlPayload.permitted,false);
-    assert.equal(controlPayload.code,'PERMISSION_GRANT_REVOKED');
-    const stopped=await storedCommand(secondCommand);
-    assert.equal(stopped.status,'FAILED');
-    assert.equal(stopped.error_code,'PERMISSION_GRANT_REVOKED');
-
+    // Even if the local agent misses a control-state poll, the result endpoint
+    // must recheck the original grant and refuse a late success.
     const lateResult=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
       command_id:secondCommand,ok:true,result:{outputs:[]}
     }),env);
     assert.equal(lateResult.status,409);
-    assert.equal((await lateResult.json()).code,'COMPUTER_RESULT_NOT_RUNNING');
+    assert.equal((await lateResult.json()).code,'PERMISSION_GRANT_REVOKED');
+    const resultStopped=await storedCommand(secondCommand);
+    assert.equal(resultStopped.status,'FAILED');
+    assert.equal(resultStopped.error_code,'PERMISSION_GRANT_REVOKED');
+
+    // The local checkpoint independently denies execution and terminalizes
+    // a running command as soon as the broker grant is revoked.
+    const thirdGrant=await createGrant();
+    const thirdCommand=await queueSystemExec();
+    const thirdClaim=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(thirdClaim.status,200);
+    assert.equal((await thirdClaim.json()).command.id,thirdCommand);
+    assert.equal((await storedCommand(thirdCommand)).status,'RUNNING');
+    await revokeGrant(thirdGrant);
+
+    const control=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/control-state?command_id='+encodeURIComponent(thirdCommand)),env);
+    assert.equal(control.status,200);
+    const controlPayload=await control.json();
+    assert.equal(controlPayload.permitted,false);
+    assert.equal(controlPayload.code,'PERMISSION_GRANT_REVOKED');
+    const stopped=await storedCommand(thirdCommand);
+    assert.equal(stopped.status,'FAILED');
+    assert.equal(stopped.error_code,'PERMISSION_GRANT_REVOKED');
   }finally{DB.close();}
 });
 
