@@ -42,7 +42,7 @@ test('labels a caller-supplied Broker flag as unverified', () => {
 test('renders malformed broker rows safely without crashing', () => {
   const html = permissionCenterPage({grants:[null, 'unexpected', 42, []]});
   assert.equal((html.match(/<tr>/g) || []).length, 4);
-  assert.equal((html.match(/<td>pending<\\/td>/g) || []).length, 4);
+  assert.equal(html.split('<td>pending</td>').length - 1, 4);
 });
 test('escapes expiration values supplied by the Broker', () => {
   const html = permissionCenterPage({grants:[{expiresAt:'<svg onload=alert(1)>'}]});
