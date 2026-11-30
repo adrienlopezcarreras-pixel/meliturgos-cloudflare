@@ -77,7 +77,10 @@ $cases = @(
   @{alias='Google Chrome';id='chrome';exe='chrome.exe'},
   @{alias='Chrome';id='chrome';exe='chrome.exe'},
   @{alias='Mozilla Firefox';id='firefox';exe='firefox.exe'},
-  @{alias='Firefox';id='firefox';exe='firefox.exe'}
+  @{alias='Firefox';id='firefox';exe='firefox.exe'},
+  @{alias='PowerShell';id='powershell';exe='powershell.exe'},
+  @{alias='Windows PowerShell';id='powershell';exe='powershell.exe'},
+  @{alias='powershell.exe';id='powershell';exe='powershell.exe'}
 )
 try {
   foreach ($case in $cases) {
