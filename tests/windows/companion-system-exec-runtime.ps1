@@ -56,6 +56,46 @@ try {
   if (!$stderr.Truncated -or $stderr.Text.Length -ne 32768) { throw 'SYSTEM_EXEC_STDERR_NOT_BOUNDED' }
   Start-Sleep -Milliseconds 250
   if (Get-Process -Id $childPid -ErrorAction SilentlyContinue) { throw 'SYSTEM_EXEC_DESCENDANT_SURVIVED_JOB_TERMINATION' }
+
+  # A synchronous command may exit while a child still owns inherited pipe
+  # handles. The production engine must reap that child after parent exit.
+  $exitWorker = Join-Path $temp 'exit-worker.ps1'
+  $exitPidFile = Join-Path $temp 'exit-child.pid'
+  @'
+param([string]$PidFile)
+Start-Sleep -Milliseconds 500
+$child = Start-Process -FilePath $env:ComSpec -ArgumentList '/c','ping -n 30 127.0.0.1 > nul' -PassThru
+[IO.File]::WriteAllText($PidFile,[string]$child.Id)
+'@ | Set-Content -LiteralPath $exitWorker -Encoding UTF8
+  $exitPsi = New-Object Diagnostics.ProcessStartInfo
+  $exitPsi.FileName = $psi.FileName
+  $exitPsi.Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $exitWorker + '" -PidFile "' + $exitPidFile + '"'
+  $exitPsi.WorkingDirectory = $temp
+  $exitPsi.UseShellExecute = $false
+  $exitPsi.CreateNoWindow = $true
+  $exitProcess = [Diagnostics.Process]::Start($exitPsi)
+  if (!$exitProcess) { throw 'SYSTEM_EXEC_EXIT_FIXTURE_START_FAILED' }
+  $exitJob = [MelPcJobObject]::CreateKillOnClose()
+  try {
+    if ($exitJob -eq [IntPtr]::Zero -or ![MelPcJobObject]::Assign($exitJob,$exitProcess.Handle)) {
+      throw 'SYSTEM_EXEC_EXIT_FIXTURE_JOB_ASSIGN_FAILED'
+    }
+    $exitDeadline = [DateTime]::UtcNow.AddSeconds(8)
+    while (!(Test-Path -LiteralPath $exitPidFile) -and [DateTime]::UtcNow -lt $exitDeadline) {
+      if ($exitProcess.HasExited) { throw 'SYSTEM_EXEC_EXIT_FIXTURE_CHILD_PID_MISSING' }
+      Start-Sleep -Milliseconds 50
+    }
+    if (!(Test-Path -LiteralPath $exitPidFile)) { throw 'SYSTEM_EXEC_EXIT_FIXTURE_CHILD_PID_MISSING' }
+    $exitChildPid = [int][IO.File]::ReadAllText($exitPidFile)
+    if (!$exitProcess.WaitForExit(5000) -or $exitProcess.ExitCode -ne 0) { throw 'SYSTEM_EXEC_EXIT_FIXTURE_PARENT_NOT_EXITED' }
+    [void][MelPcJobObject]::Terminate($exitJob,0)
+    Start-Sleep -Milliseconds 250
+    if (Get-Process -Id $exitChildPid -ErrorAction SilentlyContinue) { throw 'SYSTEM_EXEC_DESCENDANT_SURVIVED_PARENT_EXIT' }
+  } finally {
+    [void][MelPcJobObject]::Terminate($exitJob,1)
+    if ($exitJob -ne [IntPtr]::Zero) { [MelPcJobObject]::Close($exitJob) }
+    if ($exitProcess) { $exitProcess.Dispose() }
+  }
   Write-Output 'SYSTEM_EXEC_BOUNDED_PIPES_AND_JOB_OBJECT_PASS'
 } finally {
   if ($job -ne [IntPtr]::Zero) {
