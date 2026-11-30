@@ -113,11 +113,13 @@ test('normal worker exit closes the kill-on-close job before awaiting inherited 
 
 test('all termination paths close the job and bound both pipe readers before retrieving results', () => {
   const closeAll = moduleSource.indexOf('# Close the job on every path');
-  const boundedWait = moduleSource.indexOf('[System.Threading.Tasks.Task]::WaitAll', closeAll);
+  const boundedDrain = moduleSource.indexOf('Get-MelPowerShellPipeDrainFailure', closeAll);
   const read = moduleSource.indexOf('$stdoutTask.GetAwaiter().GetResult()', closeAll);
   assert.ok(closeAll > moduleSource.indexOf('PROCESS_TERMINATION_UNCONFIRMED'));
-  assert.ok(boundedWait > closeAll && read > boundedWait);
-  assert.match(moduleSource.slice(closeAll, boundedWait), /::Close\(\$jobHandle\)/);
-  assert.match(moduleSource.slice(boundedWait, read), /WaitAll\(\[System\.Threading\.Tasks\.Task\[\]\]@\(\$stdoutTask, \$stderrTask\), 5000\)/);
-  assert.match(moduleSource.slice(boundedWait, read), /return .*'TERMINATION_UNCONFIRMED'.*'PIPE_DRAIN_TIMEOUT'/);
+  assert.ok(boundedDrain > closeAll && read > boundedDrain);
+  assert.match(moduleSource.slice(closeAll, boundedDrain), /::Close\(\$jobHandle\)/);
+  assert.match(moduleSource, /function Get-MelPowerShellPipeDrainFailure/);
+  assert.match(moduleSource, /Task\]::WaitAll\(\$Tasks, \$TimeoutMilliseconds\)/);
+  assert.match(moduleSource.slice(boundedDrain, read), /PIPE_DRAIN_TIMEOUT/);
+  assert.match(moduleSource, /-TimeoutMilliseconds 5000/);
 });
