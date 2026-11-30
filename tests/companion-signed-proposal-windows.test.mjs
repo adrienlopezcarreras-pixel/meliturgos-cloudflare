@@ -325,7 +325,7 @@ test('PowerShell 5.1 signed HMAC canonical JSON matches ECMAScript and runs in W
   const release = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
   const triad = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
   const step = /Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5\.1/;
-  const fixture = /tests\\windows\\companion-signed-proposal-canonical-json\.ps1/;
+  const fixture = /tests[\\/]windows[\\/]companion-signed-proposal-canonical-json\.ps1/;
   for (const workflow of [release, triad]) {
     assert.match(workflow, step);
     assert.match(workflow, fixture);
