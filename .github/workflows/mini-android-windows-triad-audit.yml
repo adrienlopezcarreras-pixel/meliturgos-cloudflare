@@ -173,6 +173,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $engineRoot = Join-Path $env:LOCALAPPDATA 'MEL'
+          $packageDir = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke'
+          New-Item -ItemType Directory -Force -Path $engineRoot | Out-Null
+          foreach ($name in @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')) {
+            $source = Join-Path $packageDir $name
+            if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "POWERSHELL_ENGINE_PACKAGE_FILE_MISSING:$name" }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $engineRoot $name) -Force
+          }
           $targets = @($engineRoot) + @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1' | ForEach-Object { Join-Path $engineRoot $_ })
           $ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           $broadSids = @('S-1-1-0','S-1-5-11','S-1-5-32-545')
