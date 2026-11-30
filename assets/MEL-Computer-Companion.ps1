@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.30"
+$Version = "1.5.31"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -421,6 +421,111 @@ public static class MelNative {
 }
 "@
 Add-Type -TypeDefinition $Native -Language CSharp
+
+# Bounded output readers and process-tree containment for owner-authorized
+# system.exec. Both redirected pipes are drained concurrently, with hard caps.
+$ProcessRuntime = @"
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+
+public sealed class MelPcReadResult {
+  public string Text { get; set; }
+  public bool Truncated { get; set; }
+}
+
+public static class MelPcBoundedReader {
+  public static async Task<MelPcReadResult> ReadAsync(TextReader reader, int maximum) {
+    char[] buffer = new char[4096];
+    StringBuilder output = new StringBuilder(Math.Min(maximum, 4096));
+    bool truncated = false;
+    int count;
+    while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0) {
+      int remaining = maximum - output.Length;
+      if (remaining > 0) output.Append(buffer, 0, Math.Min(remaining, count));
+      if (count > remaining) truncated = true;
+    }
+    return new MelPcReadResult { Text = output.ToString(), Truncated = truncated };
+  }
+}
+
+public static class MelPcJobObject {
+  [StructLayout(LayoutKind.Sequential)]
+  private struct BasicLimitInformation {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct IoCounters {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct ExtendedLimitInformation {
+    public BasicLimitInformation BasicLimitInformation;
+    public IoCounters IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool CloseHandle(IntPtr handle);
+
+  public static IntPtr CreateKillOnClose() {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr memory = IntPtr.Zero;
+    try {
+      ExtendedLimitInformation info = new ExtendedLimitInformation();
+      info.BasicLimitInformation.LimitFlags = 0x00002000;
+      int size = Marshal.SizeOf(typeof(ExtendedLimitInformation));
+      memory = Marshal.AllocHGlobal(size);
+      Marshal.StructureToPtr(info, memory, false);
+      if (!SetInformationJobObject(job, 9, memory, (uint)size)) {
+        CloseHandle(job);
+        return IntPtr.Zero;
+      }
+      return job;
+    } finally {
+      if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
+    }
+  }
+  public static bool Assign(IntPtr job, IntPtr process) {
+    return job != IntPtr.Zero && process != IntPtr.Zero && AssignProcessToJobObject(job, process);
+  }
+  public static bool Terminate(IntPtr job, uint exitCode) {
+    return job != IntPtr.Zero && TerminateJobObject(job, exitCode);
+  }
+  public static void Close(IntPtr job) {
+    if (job != IntPtr.Zero) CloseHandle(job);
+  }
+}
+"@
+if (-not ('MelPcBoundedReader' -as [type])) {
+  Add-Type -TypeDefinition $ProcessRuntime -Language CSharp -ErrorAction Stop
+}
 try {
   $dpiContext = [IntPtr]::new(-4)
   if (-not [MelNative]::SetProcessDpiAwarenessContext($dpiContext)) {
@@ -3793,36 +3898,66 @@ function PcControl-SystemExec($payload) {
   $timeoutMs = 20000
   if ($payload.timeout_ms) { $timeoutMs = [Math]::Max(500,[Math]::Min(600000,[int]$payload.timeout_ms)) }
   $psi = New-Object Diagnostics.ProcessStartInfo
-  $psi.FileName = "powershell.exe"
+  $psi.FileName = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-  $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + $encoded
+  $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + $encoded
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
-  $p = [Diagnostics.Process]::Start($psi)
-  if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
-  # Drain both pipes while the command runs: reading only after exit blocks a
-  # command whose output exceeds the pipe buffer (~4 KB) until the timeout.
-  $outTask = $p.StandardOutput.ReadToEndAsync()
-  $errTask = $p.StandardError.ReadToEndAsync()
+  $p = $null
+  $job = [IntPtr]::Zero
   $executionClock = [Diagnostics.Stopwatch]::StartNew()
   try {
-    while (-not $p.HasExited) {
+    $p = [Diagnostics.Process]::Start($psi)
+    if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
+
+    # Fail closed if process-tree containment cannot be established.
+    $job = [MelPcJobObject]::CreateKillOnClose()
+    if ($job -eq [IntPtr]::Zero -or -not [MelPcJobObject]::Assign($job,$p.Handle)) {
+      throw "SYSTEM_EXEC_JOB_OBJECT_UNAVAILABLE"
+    }
+
+    # Drain both redirected pipes concurrently into hard-bounded buffers.
+    $outTask = [MelPcBoundedReader]::ReadAsync($p.StandardOutput,65536)
+    $errTask = [MelPcBoundedReader]::ReadAsync($p.StandardError,32768)
+    $timedOut = $false
+    while (-not $p.WaitForExit(250)) {
       $remainingMs = $timeoutMs - $executionClock.ElapsedMilliseconds
-      if ($remainingMs -le 0) { throw "SYSTEM_EXEC_TIMEOUT" }
-      if ($p.WaitForExit([int][Math]::Min(250,$remainingMs))) { break }
+      if ($remainingMs -le 0) { $timedOut = $true; break }
       Update-CompanionSupervision -DuringCommand -SkipNetworkHeartbeat:($remainingMs -lt 6000)
     }
+    if ($timedOut) {
+      [void][MelPcJobObject]::Terminate($job,1)
+      if (-not $p.WaitForExit(5000)) { try { $p.Kill() } catch {} }
+      throw "SYSTEM_EXEC_TIMEOUT"
+    }
+
+    $p.WaitForExit()
+    $out = $outTask.GetAwaiter().GetResult()
+    $err = $errTask.GetAwaiter().GetResult()
+    if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) {
+      throw "SYSTEM_EXEC_NONZERO_EXIT_CODE_$($p.ExitCode)"
+    }
+    return @{
+      action="system.exec"
+      exit_code=$p.ExitCode
+      duration_ms=[long]$executionClock.ElapsedMilliseconds
+      stdout=$out.Text
+      stderr=$err.Text
+      stdout_truncated=[bool]$out.Truncated
+      stderr_truncated=[bool]$err.Truncated
+      output_limited=([bool]($out.Truncated -or $err.Truncated))
+    }
   } catch {
-    try { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) } } catch {}
+    if ($job -ne [IntPtr]::Zero) { [void][MelPcJobObject]::Terminate($job,1) }
+    elseif ($p -and -not $p.HasExited) { try { $p.Kill(); [void]$p.WaitForExit(3000) } catch {} }
     throw
-  } finally { $executionClock.Stop() }
-  $p.WaitForExit()
-  $out = $outTask.Result
-  $err = $errTask.Result
-  if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) { throw "SYSTEM_EXEC_NONZERO_EXIT_CODE_$($p.ExitCode)" }
-  return @{ action="system.exec"; exit_code=$p.ExitCode; stdout=(PcControl-LimitText $out 65536); stderr=(PcControl-LimitText $err 32768) }
+  } finally {
+    $executionClock.Stop()
+    if ($job -ne [IntPtr]::Zero) { [MelPcJobObject]::Close($job) }
+    if ($p) { $p.Dispose() }
+  }
 }
 
 function Perform-PcControl([string]$action,$payload) {
