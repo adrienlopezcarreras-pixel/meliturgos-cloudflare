@@ -314,3 +314,13 @@ test('activation tolerates only null foreground during passive verification and 
   assert.match(loop, /SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_DURING_VERIFY/);
   assert.match(loop, /\$stableSamples -ge 2/);
 });
+
+test('extended desktop actions remain locally scoped to the target app allowlist', () => {
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy, /\$Taskbar -or \$WindowTarget -or \$AltTab/);
+  assert.match(policy, /Get-SignedControlGrant -Extended/);
+  assert.match(policy, /return \$current\.allowed_apps -contains "explorer"/);
+  assert.match(policy, /\$app -in @\("notepad","calculator","explorer","msedge","chrome","firefox"\)/);
+  assert.match(policy, /allowed_apps -contains \$app/);
+  assert.doesNotMatch(policy, /WindowsTerminal|powershell/i);
+});
