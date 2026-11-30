@@ -33,7 +33,7 @@ function Send-Heartbeat {
 $largeText=('L'*70000)
 $limitedText=PcControl-LimitText $largeText 65536
 if(-not $limitedText.StartsWith(('L'*65536)) -or -not $limitedText.EndsWith('[TRUNCATED]')){throw 'OUTPUT_LIMIT_HELPER_FAILED'}
-$capCommand="[Console]::Out.Write(('O'*70000));[Console]::Error.Write(('R'*40000)"
+$capCommand="[Console]::Out.Write(('O'*70000));[Console]::Error.Write(('R'*40000))"
 $capResult=PcControl-SystemExec @{command=$capCommand;timeout_ms=10000;require_success_exit=$true}
 if($capResult.stdout.Length -gt 65600 -or -not $capResult.stdout.EndsWith('[TRUNCATED]')){throw 'STDOUT_CAP_FAILED'}
 if($capResult.stderr.Length -gt 32800 -or -not $capResult.stderr.EndsWith('[TRUNCATED]')){throw 'STDERR_CAP_FAILED'}
