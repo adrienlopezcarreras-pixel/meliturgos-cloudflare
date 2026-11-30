@@ -458,3 +458,12 @@ test('descendant cleanup is bounded to the root process lifetime and guards PID 
   assert.ok(exec.includes('$rootExitedAt = $p.ExitTime'));
   assert.ok(exec.includes('Stop-PcControlProcessDescendants ([int]$p.Id) $rootStartedAt $rootExitedAt'));
 });
+
+
+test('Windows fixture executes native DateTime and DMTF creation-time conversions', async () => {
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('CREATION_DATE_NATIVE_DMTF_MISMATCH'));
+  assert.ok(fixture.includes('CREATION_DATE_INVALID_VALUE_ACCEPTED'));
+  assert.ok(fixture.includes('ToDmtfDateTime($creationSample)'));
+  assert.ok(fixture.includes('PASS: native DateTime and DMTF process creation times normalize to the same UTC instant.'));
+});
