@@ -428,3 +428,21 @@ test('system.exec rejects empty/oversized commands and reports non-zero exits tr
   assert.ok(exec.includes('$command.Length -gt 8192'));
   assert.ok(exec.includes('exit_code=$p.ExitCode'));
 });
+
+
+test('descendant cleanup is bounded to the root process lifetime and guards PID reuse', async () => {
+  const start = asset.indexOf('function Stop-PcControlProcessDescendants(');
+  const end = asset.indexOf('function PcControl-SystemExec(', start);
+  assert.ok(start >= 0 && end > start);
+  const helper = asset.slice(start, end);
+  assert.ok(helper.includes('[DateTime]$RootStartedAt'));
+  assert.ok(helper.includes('[DateTime]$RootExitedAt'));
+  assert.ok(helper.includes('ManagementDateTimeConverter]::ToDateTime'));
+  assert.ok(helper.includes('$createdAt -lt $RootStartedAt'));
+  assert.ok(helper.includes('$createdAt -gt $RootExitedAt'));
+  assert.ok(helper.includes('$currentCreatedAt -ne $entry.CreatedAt'));
+  const exec = asset.slice(end, asset.indexOf('function Perform-PcControl(', end));
+  assert.ok(exec.includes('$rootStartedAt = $p.StartTime'));
+  assert.ok(exec.includes('$rootExitedAt = Get-Date'));
+  assert.ok(exec.includes('Stop-PcControlProcessDescendants ([int]$p.Id) $rootStartedAt $rootExitedAt'));
+});
