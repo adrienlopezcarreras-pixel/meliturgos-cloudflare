@@ -579,7 +579,7 @@ test('owner direct system.exec is server-gated and locally revocable by the Powe
   assert.match(ownerPcControl, /PC_CONTROL_ACTIONS/);
   const proofActions = api.slice(api.indexOf('const PC_CONTROL_PROOF_ACTIONS=new Set('), api.indexOf('async function authorizeOwnerOrPcProof'));
   assert.ok(proofActions.length > 0, 'OIDC proof allowlist must exist');
-  assert.doesNotMatch(proofActions, /"system\\.exec"/, 'arbitrary PowerShell must never be available to scheduled OIDC workflows');
+  assert.equal(proofActions.includes('"system.exec"'), false, 'arbitrary PowerShell must never be available to scheduled OIDC workflows');
   assert.match(ownerPcControl, /action==="system\.exec"[\s\S]+POWERSHELL_OWNER_AUTH_REQUIRED/);
   assert.match(ownerPcControl, /device\.allowed_apps\.includes\("powershell"\)/);
   assert.match(ownerPcControl, /engine_heartbeat_at/);
