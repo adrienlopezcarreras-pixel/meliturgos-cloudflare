@@ -31,6 +31,7 @@ $script:SupervisionHeartbeatAt=Get-Date '2000-01-01'
 $script:HeartbeatTimes=@()
 $script:OwnerControls=@()
 $script:EnsureCalls=0
+$script:EnsureCallStacks=@()
 function Get-DevExecutorDisplay { return @{state='fixture-stopped';running=$false;error=''} }
 function Ensure-DevExecutor { $script:EnsureCalls++; $script:EnsureCallStacks += ,(@(Get-PSCallStack | ForEach-Object { $_.Command + ':' + $_.Location })) }
 function Invoke-DevExecutorControl($Action,$Repo) { $script:OwnerControls+=@{action=$Action;at=[DateTime]::UtcNow} }
