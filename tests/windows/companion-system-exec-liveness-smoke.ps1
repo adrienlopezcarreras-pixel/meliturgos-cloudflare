@@ -1,4 +1,5 @@
 $ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Security -ErrorAction Stop
 $VerbosePreference='Continue'
 Set-StrictMode -Version 2
 # Load the real helpers only. No MEL engine startup, provider, GPU, or network.
