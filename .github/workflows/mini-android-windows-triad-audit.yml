@@ -159,6 +159,12 @@ jobs:
           $testOutput | ForEach-Object { Write-Host $_ }
           if ($LASTEXITCODE -ne 0) { throw "POWERSHELL_ENGINE_TEST_EXIT_$LASTEXITCODE" }
           if (($testOutput -join "`n") -notmatch 'WINDOWS_POWERSHELL_ENGINE_TESTS=54/54') { throw 'POWERSHELL_ENGINE_TEST_COUNT_54_NOT_CONFIRMED' }
+      - name: Prove Global Windows desktop mutex excludes a second process
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-global-mutex.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "GLOBAL_MUTEX_TEST_EXIT_$LASTEXITCODE" }
       - name: Exercise system.exec bounded pipes and Windows Job Object on Windows PowerShell 5.1
         shell: powershell
         run: |
