@@ -148,6 +148,21 @@ function New-MelPowerShellResult {
   }
 }
 
+function Get-MelPowerShellPipeDrainFailure {
+  param(
+    [Parameter(Mandatory=$true)]
+    [System.Threading.Tasks.Task[]]$Tasks,
+    [Parameter(Mandatory=$true)]
+    [int]$TimeoutMilliseconds,
+    [string]$Operation = 'version',
+    [string]$RequestId = '',
+    [Nullable[int]]$ExitCode = $null,
+    [long]$DurationMs = 0
+  )
+  if ([System.Threading.Tasks.Task]::WaitAll($Tasks, $TimeoutMilliseconds)) { return $null }
+  return (New-MelPowerShellResult $Operation $RequestId 'TERMINATION_UNCONFIRMED' '' '' $ExitCode $DurationMs 'PIPE_DRAIN_TIMEOUT')
+}
+
 function Invoke-MelPowerShellTask {
   [CmdletBinding()]
   param(
@@ -261,9 +276,11 @@ function Invoke-MelPowerShellTask {
       $jobHandle = [IntPtr]::Zero
     }
     # Even if termination fails, never wait indefinitely for pipe EOF.
-    if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 5000)) {
+    $drainFailure = Get-MelPowerShellPipeDrainFailure -Tasks ([System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask)) -TimeoutMilliseconds 5000 -Operation $Operation -RequestId $requestId -ExitCode $exitCode -DurationMs $watch.ElapsedMilliseconds
+    if ($null -ne $drainFailure) {
       $watch.Stop()
-      return (New-MelPowerShellResult $Operation $requestId 'TERMINATION_UNCONFIRMED' '' '' $exitCode $watch.ElapsedMilliseconds 'PIPE_DRAIN_TIMEOUT')
+      $drainFailure.duration_ms = $watch.ElapsedMilliseconds
+      return $drainFailure
     }
     $stdoutRead = $stdoutTask.GetAwaiter().GetResult()
     $stderrRead = $stderrTask.GetAwaiter().GetResult()
