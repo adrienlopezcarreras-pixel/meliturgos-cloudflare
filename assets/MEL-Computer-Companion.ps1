@@ -3866,28 +3866,43 @@ function Stop-PcControlProcessTree([Diagnostics.Process]$Process) {
   try { [void]$Process.WaitForExit(3000) } catch {}
 }
 
-function Stop-PcControlProcessDescendants([int]$RootProcessId) {
-  if ($RootProcessId -le 0) { return 0 }
+function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootStartedAt,[DateTime]$RootExitedAt) {
+  if ($RootProcessId -le 0 -or $RootExitedAt -lt $RootStartedAt) { return 0 }
   $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
   $frontier = @($RootProcessId)
-  $descendantIds = New-Object 'System.Collections.Generic.HashSet[int]'
+  $descendants = New-Object System.Collections.ArrayList
+  $seen = New-Object 'System.Collections.Generic.HashSet[int]'
   for ($depth = 0; $depth -lt 16 -and $frontier.Count -gt 0; $depth++) {
     $next = @()
     foreach ($parentId in $frontier) {
       foreach ($child in @($all | Where-Object { [int]$_.ParentProcessId -eq [int]$parentId })) {
         $childId = [int]$child.ProcessId
-        if ($childId -le 0 -or -not $descendantIds.Add($childId)) { continue }
+        if ($childId -le 0 -or $seen.Contains($childId)) { continue }
+        try {
+          $createdAt = [Management.ManagementDateTimeConverter]::ToDateTime([string]$child.CreationDate)
+        } catch { continue }
+        # Parent PID reuse is possible after the command exits. Only include
+        # processes created inside this command's lifetime.
+        if ($createdAt -lt $RootStartedAt -or $createdAt -gt $RootExitedAt) { continue }
+        [void]$seen.Add($childId)
+        [void]$descendants.Add([pscustomobject]@{ Id=$childId; CreatedAt=$createdAt })
         $next += $childId
       }
     }
     $frontier = @($next)
   }
-  # The root command has exited; its descendants can still hold inherited
-  # stdout/stderr pipe handles. Stop only PIDs found below that exact root.
-  foreach ($id in @($descendantIds)) {
-    try { Stop-Process -Id ([int]$id) -Force -ErrorAction SilentlyContinue } catch {}
+  # Re-check creation time immediately before killing to avoid terminating a
+  # different process if Windows reused a PID after the initial snapshot.
+  foreach ($entry in @($descendants)) {
+    try {
+      $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$entry.Id)" -ErrorAction Stop
+      if ($null -eq $current) { continue }
+      $currentCreatedAt = [Management.ManagementDateTimeConverter]::ToDateTime([string]$current.CreationDate)
+      if ($currentCreatedAt -ne $entry.CreatedAt) { continue }
+      Stop-Process -Id ([int]$entry.Id) -Force -ErrorAction SilentlyContinue
+    } catch {}
   }
-  return $descendantIds.Count
+  return $descendants.Count
 }
 
 function PcControl-SystemExec($payload) {
@@ -3908,6 +3923,7 @@ function PcControl-SystemExec($payload) {
   if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
   # Drain both pipes while the command runs: reading only after exit blocks a
   # command whose output exceeds the pipe buffer (~4 KB) until the timeout.
+  $rootStartedAt = $p.StartTime
   $outTask = $p.StandardOutput.ReadToEndAsync()
   $errTask = $p.StandardError.ReadToEndAsync()
   $executionClock = [Diagnostics.Stopwatch]::StartNew()
@@ -3923,10 +3939,11 @@ function PcControl-SystemExec($payload) {
     throw
   } finally { $executionClock.Stop() }
   $p.WaitForExit()
+  $rootExitedAt = Get-Date
   $remainingDrainMs = [int][Math]::Max(0, $timeoutMs - $executionClock.ElapsedMilliseconds)
   $streamsDrained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),$remainingDrainMs)
   if (-not $streamsDrained) {
-    [void](Stop-PcControlProcessDescendants ([int]$p.Id))
+    [void](Stop-PcControlProcessDescendants ([int]$p.Id) $rootStartedAt $rootExitedAt)
     $streamsDrained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),3000)
     # Even if the pipes close after cleanup, never report the parent command
     # as a successful execution: its descendant exceeded the drain deadline.
