@@ -177,6 +177,18 @@ test('Permission Center is served only to an authenticated owner',async()=>{
   assert.match(await response.text(),/Permission Center/);
 });
 
+test('PowerShell grant form requires an exact PC id and rejects wildcard client-side',async()=>{
+  const e=env();
+  const response=await maybeHandlePermissionBroker(request('/permission-center'),e);
+  assert.equal(response.status,200);
+  const html=await response.text();
+  assert.match(html,/Identifiant exact du PC/);
+  assert.match(html,/Même identifiant exact que le périmètre/);
+  assert.match(html,/resource==='\*'\|\|resource!==device/);
+  assert.doesNotMatch(html,/Périmètre \(identifiant ou \*\)/);
+  assert.doesNotMatch(html,/Identifiant exact du PC ou \* explicite/);
+});
+
 test('PowerShell grants cannot be wildcarded or detached from their device',async()=>{
   const e=env();
   const wildcard=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
