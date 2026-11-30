@@ -72,6 +72,9 @@ if(-not $revokedChildStopped) {
   throw 'REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'
 }
 Write-Host 'PASS: owner revocation during system.exec terminates the real child process tree within the next authorization probe.'
+$authorizationNode=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-ActiveRemoteCommand'},$true)
+if($null -eq $authorizationNode){throw 'ASSERT_ACTIVE_REMOTE_COMMAND_AST_MISSING'}
+Invoke-Expression $authorizationNode.Extent.Text
 # Local owner revocation: the real Assert-ActiveRemoteCommand path must
 # re-read the local consent file during execution and stop the process tree.
 $localGrantPath=Join-Path $MelDir 'local-grant.json'
