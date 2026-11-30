@@ -345,3 +345,19 @@ test('PowerShell permission row fits above the global-applications checkbox', as
   assert.ok(desktop.includes('Location=new Point(24,366)'));
   assert.ok(desktop.includes('int pathHeadingY=755;'));
 });
+
+
+test('Windows Terminal is admitted only for a verified PowerShell-only shell tree', async () => {
+  const helperStart = asset.indexOf('function Test-SignedPowerShellTerminal(');
+  const helperEnd = asset.indexOf('function Test-SignedControlSession(', helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = asset.slice(helperStart, helperEnd);
+  assert.match(helper, /WindowTitle -notmatch .*PowerShell/);
+  assert.match(helper, /GetFileNameWithoutExtension/);
+  assert.match(helper, /@\('powershell','pwsh'\)/);
+  assert.match(helper, /@\('cmd','wsl','bash','ubuntu','debian','kali','fish','zsh'\)/);
+  assert.match(helper, /\$shells.Count -eq 1 -and \$otherShells.Count -eq 0/);
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy, /\$processName -eq "WindowsTerminal"[\s\S]+GetWindowText[\s\S]+Get-CimInstance -ClassName Win32_Process[\s\S]+Test-SignedPowerShellTerminal/);
+  assert.match(policy, /\$current.allowed_apps -contains \$app/);
+});
