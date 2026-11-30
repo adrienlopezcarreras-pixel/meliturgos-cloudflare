@@ -1966,6 +1966,73 @@ class MainForm : Form
             RefreshAll();RefreshTriadActivity();
         });};
     }
+    void TestPowerShellEngine()
+    {
+        if (Interlocked.Exchange(ref powerShellTestBusy, 1) != 0) return;
+        ThreadPool.QueueUserWorkItem(delegate(object unused) {
+            string message = "Moteur PowerShell indisponible.";
+            bool ok = false;
+            try
+            {
+                string melDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
+                string script = Path.Combine(melDir, "Test-MEL-PowerShell-Engine.ps1");
+                string executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+                if (!File.Exists(script) || !File.Exists(Path.Combine(melDir, "MEL-PowerShell-Engine.psm1")) ||
+                    !File.Exists(Path.Combine(melDir, "MEL-PowerShell-Worker.ps1")))
+                    message = "Moteur PowerShell absent ou incomplet. Réinstalle le package Companion.";
+                else if (!File.Exists(executable))
+                    message = "Windows PowerShell 5.1 est introuvable.";
+                else
+                {
+                    var psi = new ProcessStartInfo(executable);
+                    psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + (char)34 + script + (char)34;
+                    psi.WorkingDirectory = melDir;
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (var process = Process.Start(psi))
+                    {
+                        if (process == null) message = "Impossible de démarrer le diagnostic PowerShell.";
+                        else
+                        {
+                            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+                            var stderrTask = process.StandardError.ReadToEndAsync();
+                            if (!process.WaitForExit(15000))
+                            {
+                                try { process.Kill(); } catch { }
+                                process.WaitForExit(5000);
+                                try { stdoutTask.GetAwaiter().GetResult(); } catch { }
+                                try { stderrTask.GetAwaiter().GetResult(); } catch { }
+                                message = "Le diagnostic PowerShell a dépassé 15 secondes.";
+                            }
+                            else
+                            {
+                                string stdout = stdoutTask.GetAwaiter().GetResult();
+                                string stderr = stderrTask.GetAwaiter().GetResult();
+                                ok = process.ExitCode == 0 && stdout.IndexOf("MEL_POWERSHELL_ENGINE_OK", StringComparison.Ordinal) >= 0;
+                                message = ok ? stdout.Trim() : "Échec du diagnostic PowerShell. " + (string.IsNullOrWhiteSpace(stderr) ? "Code " + process.ExitCode : stderr.Trim());
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { message = "Erreur du diagnostic PowerShell : " + ex.GetType().Name; }
+            finally
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try { BeginInvoke((MethodInvoker)delegate {
+                        MessageBox.Show(this, message, "MEL — moteur PowerShell",
+                            MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                        Interlocked.Exchange(ref powerShellTestBusy, 0);
+                    }); }
+                    catch { Interlocked.Exchange(ref powerShellTestBusy, 0); }
+                }
+                else Interlocked.Exchange(ref powerShellTestBusy, 0);
+            }
+        });
+    }
     void ControlDevExecutor(string action)
     {
         try {
