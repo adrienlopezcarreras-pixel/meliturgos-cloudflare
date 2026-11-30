@@ -6,6 +6,7 @@ test('renders a read-only disconnected owner view', () => {
   const html = permissionCenterPage({owner:'Adrien'});
   assert.match(html, /Broker : non connecté/);
   assert.doesNotMatch(html, /connecté \(état déclaré, non vérifié\)/);
+  assert.match(html, /Contrat préparatoire : MEL_PERMISSION_V1 \(non vérifié auprès du Broker\)/);
   assert.match(html, /Lecture seule/);
   assert.doesNotMatch(html, /<form|onclick=|<script/);
 });
