@@ -147,7 +147,7 @@ async function handleRevoke(request, env, actor, owner, grantId, now) {
         WHERE grant_id=? AND owner_id=? AND status='ACTIVE'`).bind(now, grantId, owner),
       env.DB.prepare(`INSERT INTO permission_audit
         (event_id, owner_id, actor_id, grant_id, action, event_at, details_json)
-        VALUES (?, ?, ?, ?, 'GRANT_REVOKE_REQUESTED', ?, '{}')`)
+        VALUES (?, ?, ?, ?, 'GRANT_REVOKED', ?, '{}')`)
         .bind(crypto.randomUUID(), owner, actor, grantId, now),
     ]);
   }
