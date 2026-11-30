@@ -637,28 +637,148 @@ function ConvertFrom-HexBytes([string]$Hex) {
   for ($i=0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($Hex.Substring($i*2,2),16) }
   return ,$bytes
 }
-function ConvertTo-SignedCanonicalValue($Value) {
-  if ($null -eq $Value) { return $null }
+function ConvertTo-SignedCanonicalJsonString([string]$Value) {
+  # ECMAScript JSON.stringify escaping, implemented without continue so
+  # Windows PowerShell 5.1 cannot accidentally continue an outer fixture loop.
+  $builder = New-Object System.Text.StringBuilder
+  [void]$builder.Append([char]34)
+  for ($i = 0; $i -lt $Value.Length; $i++) {
+    $character = $Value[$i]
+    $code = [int]$character
+
+    if ($code -eq 34) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append([char]34)
+    } elseif ($code -eq 92) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append([char]92)
+    } elseif ($code -eq 8) {
+      [void]$builder.Append([char]92); [void]$builder.Append('b')
+    } elseif ($code -eq 9) {
+      [void]$builder.Append([char]92); [void]$builder.Append('t')
+    } elseif ($code -eq 10) {
+      [void]$builder.Append([char]92); [void]$builder.Append('n')
+    } elseif ($code -eq 12) {
+      [void]$builder.Append([char]92); [void]$builder.Append('f')
+    } elseif ($code -eq 13) {
+      [void]$builder.Append([char]92); [void]$builder.Append('r')
+    } elseif ($code -lt 32) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append('u')
+      [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+    } elseif ([char]::IsHighSurrogate($character)) {
+      if ($i + 1 -lt $Value.Length -and [char]::IsLowSurrogate($Value[$i + 1])) {
+        [void]$builder.Append($character)
+        $i++
+        [void]$builder.Append($Value[$i])
+      } else {
+        [void]$builder.Append([char]92)
+        [void]$builder.Append('u')
+        [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+      }
+    } elseif ([char]::IsLowSurrogate($character)) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append('u')
+      [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+    } else {
+      [void]$builder.Append($character)
+    }
+  }
+  [void]$builder.Append([char]34)
+  return $builder.ToString()
+}
+
+function ConvertTo-SignedCanonicalNumber([double]$Value) {
+  # JavaScript JSON.stringify uses ECMAScript number-to-string thresholds,
+  # whereas .NET "R" may choose exponent notation earlier and pads exponents.
+  if ([double]::IsNaN($Value) -or [double]::IsInfinity($Value)) { return 'null' }
+  if ($Value -eq 0) { return '0' }
+  $raw = $Value.ToString('R',[Globalization.CultureInfo]::InvariantCulture)
+  $negative = $raw.StartsWith('-')
+  if ($negative) { $raw = $raw.Substring(1) }
+  $exponent = 0
+  $eIndex = $raw.IndexOfAny([char[]]@('E','e'))
+  if ($eIndex -ge 0) {
+    $exponent = [int]::Parse($raw.Substring($eIndex + 1),[Globalization.CultureInfo]::InvariantCulture)
+    $mantissa = $raw.Substring(0,$eIndex)
+  } else {
+    $mantissa = $raw
+  }
+  $dotIndex = $mantissa.IndexOf('.')
+  $decimalPosition = if ($dotIndex -ge 0) { $dotIndex } else { $mantissa.Length }
+  $digits = $mantissa.Replace('.','')
+  while ($digits.Length -gt 0 -and $digits[0] -eq '0') {
+    $digits = $digits.Substring(1)
+    $decimalPosition--
+  }
+  if ($digits.Length -eq 0) { return '0' }
+  $n = $decimalPosition + $exponent
+  while ($digits.Length -gt 1 -and $digits[$digits.Length - 1] -eq '0') {
+    $digits = $digits.Substring(0,$digits.Length - 1)
+  }
+  $sign = if ($negative) { '-' } else { '' }
+  if ($n -gt 0 -and $n -le 21) {
+    if ($digits.Length -le $n) {
+      return $sign + $digits + ([string]::new('0',[Math]::Max(0,$n - $digits.Length)))
+    }
+    return $sign + $digits.Substring(0,$n) + '.' + $digits.Substring($n)
+  }
+  if ($n -le 0 -and $n -gt -6) {
+    return $sign + '0.' + ([string]::new('0',[Math]::Max(0,-$n))) + $digits
+  }
+  $ecmaExponent = $n - 1
+  $ecmaMantissa = $digits.Substring(0,1)
+  if ($digits.Length -gt 1) { $ecmaMantissa += '.' + $digits.Substring(1) }
+  $exponentText = if ($ecmaExponent -ge 0) { 'e+' + $ecmaExponent.ToString([Globalization.CultureInfo]::InvariantCulture) } else { 'e' + $ecmaExponent.ToString([Globalization.CultureInfo]::InvariantCulture) }
+  return $sign + $ecmaMantissa + $exponentText
+}
+
+function ConvertTo-SignedCanonicalJson($Value) {
+  if ($null -eq $Value) { return 'null' }
+  if ($Value -is [string] -or $Value -is [char]) {
+    return ConvertTo-SignedCanonicalJsonString ([string]$Value)
+  }
+  if ($Value -is [bool]) {
+    if ($Value) { return 'true' }
+    return 'false'
+  }
   if ($Value -is [System.Collections.IDictionary]) {
-    $ordered = [ordered]@{}
-    foreach ($key in @($Value.Keys | Sort-Object -CaseSensitive)) { $ordered[[string]$key] = ConvertTo-SignedCanonicalValue $Value[$key] }
-    return $ordered
+    $keys = [string[]]@($Value.Keys | ForEach-Object { [string]$_ })
+    [Array]::Sort($keys,[StringComparer]::Ordinal)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $keys) {
+      $parts.Add((ConvertTo-SignedCanonicalJsonString $key) + ':' + (ConvertTo-SignedCanonicalJson $Value[$key]))
+    }
+    return '{' + [string]::Join(',', $parts.ToArray()) + '}'
   }
   if ($Value -is [System.Management.Automation.PSCustomObject]) {
-    $ordered = [ordered]@{}
-    foreach ($property in @($Value.PSObject.Properties | Sort-Object Name -CaseSensitive)) { $ordered[$property.Name] = ConvertTo-SignedCanonicalValue $property.Value }
-    return $ordered
+    $keys = [string[]]@($Value.PSObject.Properties | ForEach-Object { [string]$_.Name })
+    [Array]::Sort($keys,[StringComparer]::Ordinal)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $keys) {
+      $property = $Value.PSObject.Properties[$key]
+      $parts.Add((ConvertTo-SignedCanonicalJsonString $key) + ':' + (ConvertTo-SignedCanonicalJson $property.Value))
+    }
+    return '{' + [string]::Join(',', $parts.ToArray()) + '}'
   }
-  if ($Value -is [System.Array]) {
-    $items = @()
-    foreach ($item in $Value) { $items += ,(ConvertTo-SignedCanonicalValue $item) }
-    return ,$items
+  if ($Value -is [System.Array] -or $Value -is [System.Collections.IList]) {
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $Value) { $parts.Add((ConvertTo-SignedCanonicalJson $item)) }
+    return '[' + [string]::Join(',', $parts.ToArray()) + ']'
   }
-  return $Value
+  if ($Value -is [double] -or $Value -is [single] -or
+      $Value -is [byte] -or $Value -is [sbyte] -or
+      $Value -is [int16] -or $Value -is [uint16] -or
+      $Value -is [int32] -or $Value -is [uint32] -or
+      $Value -is [int64] -or $Value -is [uint64] -or
+      $Value -is [decimal]) {
+    # JSON values are IEEE-754 Numbers in JavaScript, even when PowerShell
+    # parsed an integer token into Int64 or Decimal.
+    return ConvertTo-SignedCanonicalNumber ([double]$Value)
+  }
+  throw ('SIGNED_PROPOSAL_CANONICAL_TYPE_UNSUPPORTED:' + $Value.GetType().FullName)
 }
-function ConvertTo-SignedCanonicalJson($Value) {
-  return ConvertTo-Json -InputObject (ConvertTo-SignedCanonicalValue $Value) -Depth 20 -Compress
-}
+
 function Get-SignedProposalKey {
   if ($script:SignedProposalKey) { return ,$script:SignedProposalKey }
   $reply = Invoke-MelJson -Path "/api/computer/v1/proposals/key" -Method "GET" -TimeoutSec 8

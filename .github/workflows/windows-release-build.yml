@@ -167,6 +167,9 @@ jobs:
         shell: pwsh
         run: ./tests/windows-companion-png-payload.ps1
 
+      - name: Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1
+        shell: powershell
+        run: .\\tests\\windows\\companion-signed-proposal-canonical-json.ps1
       - name: Qualify native PowerShell engine 54 cases on Windows PowerShell 5.1
         shell: powershell
         run: |

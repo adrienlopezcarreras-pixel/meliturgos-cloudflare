@@ -157,6 +157,9 @@ jobs:
           }
           ./scripts/build-windows-release.ps1 -Version '2.3.20' -SourceSha '${{ github.sha }}'
           ./scripts/verify-windows-release.ps1 -PackageDir 'artifacts/windows' -Version '2.3.20' -SourceSha '${{ github.sha }}'
+      - name: Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1
+        shell: powershell
+        run: .\\tests\\windows\\companion-signed-proposal-canonical-json.ps1
       - name: Run native PowerShell engine 54-case Windows qualification
         shell: powershell
         run: |

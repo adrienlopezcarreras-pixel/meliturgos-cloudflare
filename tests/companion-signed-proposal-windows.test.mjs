@@ -315,3 +315,19 @@ test('activation tolerates only null foreground during passive verification and 
   assert.match(loop, /SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_DURING_VERIFY/);
   assert.match(loop, /\$stableSamples -ge 2/);
 });
+
+
+test('PowerShell 5.1 signed HMAC canonical JSON matches ECMAScript and runs in Windows CI', async () => {
+  assert.match(asset, /function ConvertTo-SignedCanonicalJsonString/);
+  assert.match(asset, /function ConvertTo-SignedCanonicalNumber/);
+  assert.match(asset, /function ConvertTo-SignedCanonicalJson\(\$Value\)/);
+  assert.doesNotMatch(asset, /return ConvertTo-Json -InputObject \(ConvertTo-SignedCanonicalValue/);
+  const release = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
+  const triad = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
+  const step = /Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5\.1/;
+  const fixture = /tests\\windows\\companion-signed-proposal-canonical-json\.ps1/;
+  for (const workflow of [release, triad]) {
+    assert.match(workflow, step);
+    assert.match(workflow, fixture);
+  }
+});
