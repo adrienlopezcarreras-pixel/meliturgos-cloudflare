@@ -3893,7 +3893,7 @@ function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootSta
   }
   $rootStartUtc = $RootStartedAt.ToUniversalTime()
   $rootExitUtc = $RootExitedAt.ToUniversalTime()
-  Write-Verbose "ProcessTreeCleanup root pid=$RootProcessId startUtc=$($rootStartUtc.ToString('o')) exitUtc=$($rootExitUtc.ToString('o'))"
+  Write-Verbose ("ProcessTreeCleanup root pid={0} startUtc={1} exitUtc={2}" -f $RootProcessId, $rootStartUtc.ToString('o'), $rootExitUtc.ToString('o'))
   $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
   $frontier = @($RootProcessId)
   $descendants = New-Object System.Collections.ArrayList
@@ -3910,7 +3910,7 @@ function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootSta
           Write-Verbose "ProcessTreeCleanup skip unreadable CreationDate pid=$childId"
           continue
         }
-        Write-Verbose "ProcessTreeCleanup candidate pid=$childId parent=$parentId createdUtc=$($createdUtc.ToString('o'))"
+        Write-Verbose ("ProcessTreeCleanup candidate pid={0} parent={1} createdUtc={2}" -f $childId, $parentId, $createdUtc.ToString('o'))
         # Parent PID reuse is possible after the command exits. Only include
         # processes created inside this command's exact lifetime.
         if ($createdUtc -lt $rootStartUtc -or $createdUtc -gt $rootExitUtc) {
