@@ -1,0 +1,119 @@
+param(
+  [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+)
+
+$ErrorActionPreference = 'Stop'
+$enginePath = Join-Path $RepositoryRoot 'assets\MEL-Computer-Companion.ps1'
+if (-not (Test-Path -LiteralPath $enginePath -PathType Leaf)) { throw 'RESULT_JOURNAL_ENGINE_MISSING' }
+
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($enginePath,[ref]$tokens,[ref]$parseErrors)
+if ($parseErrors.Count -ne 0) { throw 'RESULT_JOURNAL_ENGINE_PARSE_FAILED' }
+
+$saveAst = $ast.Find({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Save-CommandResult'
+},$true)
+$flushAst = $ast.Find({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Flush-CommandResult'
+},$true)
+if (-not $saveAst -or -not $flushAst) { throw 'RESULT_JOURNAL_FUNCTIONS_MISSING' }
+
+$saveSource = $saveAst.Extent.Text
+$flushSource = $flushAst.Extent.Text
+$root = Join-Path ([IO.Path]::GetTempPath()) ('mel-result-journal-ipc-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($root)
+$journal = Join-Path $root 'pending-result.bin'
+$payloadPath = Join-Path $root 'expected-result.json'
+$writerPath = Join-Path $root 'writer-process.ps1'
+$ackPath = Join-Path $root 'acknowledger-process.ps1'
+$writerPidPath = Join-Path $root 'writer.pid'
+$ackPidPath = Join-Path $root 'acknowledger.pid'
+$powerShellExe = Join-Path $PSHOME 'powershell.exe'
+
+try {
+  if (-not (Test-Path -LiteralPath $powerShellExe -PathType Leaf)) { throw 'RESULT_JOURNAL_WINDOWS_POWERSHELL_MISSING' }
+
+  $expected = @{
+    command_id = 'ipc-dpapi-' + [guid]::NewGuid().ToString('N')
+    ok = $true
+    result = @{ marker = 'MEL_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'; sequence = 1 }
+  }
+  $expectedJson = $expected | ConvertTo-Json -Depth 8 -Compress
+  [IO.File]::WriteAllText($payloadPath,$expectedJson,[Text.UTF8Encoding]::new($false))
+
+  $writerPrefix = @'
+param([string]$Journal,[string]$PayloadPath,[string]$WriterPidPath)
+$ErrorActionPreference = 'Stop'
+$script:ResultJournal = $Journal
+function Invoke-MelJson {
+  param([string]$Path,[string]$Method,$Body)
+  throw 'SIMULATED_NETWORK_OUTAGE'
+}
+'@
+  $writerBody = @'
+
+$payload = Get-Content -LiteralPath $PayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
+Save-CommandResult -body $payload -Journal $Journal
+if (Flush-CommandResult) { throw 'RESULT_JOURNAL_NETWORK_OUTAGE_WAS_NOT_SIMULATED' }
+if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_DELETED_WITHOUT_ACK' }
+$cipher = [IO.File]::ReadAllBytes($Journal)
+if ($cipher.Length -lt 16) { throw 'RESULT_JOURNAL_CIPHERTEXT_TOO_SHORT' }
+$asText = [Text.Encoding]::UTF8.GetString($cipher)
+if ($asText.Contains('MEL_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK')) { throw 'RESULT_JOURNAL_STORED_AS_PLAINTEXT' }
+[IO.File]::WriteAllText($WriterPidPath,[string]$PID)
+Write-Output 'RESULT_JOURNAL_PERSISTED_AFTER_NETWORK_OUTAGE'
+'@
+  [IO.File]::WriteAllText($writerPath,$writerPrefix + [Environment]::NewLine + $saveSource + [Environment]::NewLine + $flushSource + $writerBody,[Text.UTF8Encoding]::new($false))
+
+  $ackPrefix = @'
+param([string]$Journal,[string]$PayloadPath,[string]$AcknowledgerPidPath)
+$ErrorActionPreference = 'Stop'
+$script:ResultJournal = $Journal
+function Invoke-MelJson {
+  param([string]$Path,[string]$Method,$Body)
+  if ($Path -cne '/api/computer/v1/result') { throw 'RESULT_JOURNAL_ACK_PATH_INVALID' }
+  if ($Method -cne 'POST') { throw 'RESULT_JOURNAL_ACK_METHOD_INVALID' }
+  $expected = Get-Content -LiteralPath $PayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($Body.command_id -cne $expected.command_id -or
+      $Body.ok -ne $true -or
+      $Body.result.marker -cne 'MEL_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK' -or
+      [int]$Body.result.sequence -ne 1) {
+    throw 'RESULT_JOURNAL_ACK_PAYLOAD_MISMATCH'
+  }
+  return @{ ok = $true; acknowledged = $true }
+}
+'@
+  $ackBody = @'
+
+if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_MISSING_BEFORE_REPLAY' }
+if (-not (Flush-CommandResult)) { throw 'RESULT_JOURNAL_REPLAY_NOT_ACKNOWLEDGED' }
+if ([IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_NOT_DELETED_AFTER_ACK' }
+[IO.File]::WriteAllText($AcknowledgerPidPath,[string]$PID)
+Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
+'@
+  [IO.File]::WriteAllText($ackPath,$ackPrefix + [Environment]::NewLine + $flushSource + $ackBody,[Text.UTF8Encoding]::new($false))
+
+  $writerOutput = @(& $powerShellExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $writerPath -Journal $journal -PayloadPath $payloadPath -WriterPidPath $writerPidPath 2>&1)
+  if ($LASTEXITCODE -ne 0) { $writerOutput | ForEach-Object { Write-Host $_ }; throw "RESULT_JOURNAL_WRITER_PROCESS_FAILED:$LASTEXITCODE" }
+  if (-not ($writerOutput -join [Environment]::NewLine).Contains('RESULT_JOURNAL_PERSISTED_AFTER_NETWORK_OUTAGE')) { throw 'RESULT_JOURNAL_WRITER_MARKER_MISSING' }
+  if (-not [IO.File]::Exists($journal)) { throw 'RESULT_JOURNAL_NOT_PERSISTED' }
+
+  $ackOutput = @(& $powerShellExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ackPath -Journal $journal -PayloadPath $payloadPath -AcknowledgerPidPath $ackPidPath 2>&1)
+  if ($LASTEXITCODE -ne 0) { $ackOutput | ForEach-Object { Write-Host $_ }; throw "RESULT_JOURNAL_ACK_PROCESS_FAILED:$LASTEXITCODE" }
+  if (-not ($ackOutput -join [Environment]::NewLine).Contains('RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS')) { throw 'RESULT_JOURNAL_ACK_MARKER_MISSING' }
+
+  $writerPid = [int](Get-Content -LiteralPath $writerPidPath -Raw)
+  $ackPid = [int](Get-Content -LiteralPath $ackPidPath -Raw)
+  if ($writerPid -le 0 -or $ackPid -le 0 -or $writerPid -eq $ackPid -or $writerPid -eq $PID -or $ackPid -eq $PID) {
+    throw 'RESULT_JOURNAL_INTERPROCESS_IDENTITY_NOT_PROVEN'
+  }
+  if ([IO.File]::Exists($journal)) { throw 'RESULT_JOURNAL_REMAINS_AFTER_ACK' }
+
+  Write-Host "PASS: DPAPI result journal survives a simulated network outage and is acknowledged/deleted by a distinct PowerShell process (writer=$writerPid, acknowledger=$ackPid)."
+  Write-Host 'COMPANION_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'
+} finally {
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
