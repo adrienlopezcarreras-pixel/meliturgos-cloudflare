@@ -319,6 +319,8 @@ test('activation tolerates only null foreground during passive verification and 
 test('PowerShell has a distinct local permission and is denied by default', async () => {
   const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
   const setup = await readFile(new URL('../assets/MEL-Computer-Setup.ps1', import.meta.url), 'utf8');
+  const heartbeat = asset.slice(asset.indexOf('function Send-Heartbeat'), asset.indexOf('function ', asset.indexOf('function Send-Heartbeat') + 10));
+  assert.match(heartbeat, /\$body\.allowed_apps\s*=\s*@\(\$localConfig\.allowed_apps\)/);
   const api = await readFile(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
   const resolver = asset.slice(asset.indexOf('function Resolve-App'), asset.indexOf('function Select-SignedAppEntry'));
   const signedResolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
