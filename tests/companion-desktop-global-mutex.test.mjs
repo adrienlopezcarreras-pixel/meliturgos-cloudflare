@@ -7,8 +7,8 @@ const mainStart = source.indexOf('static void Main(string[] args)');
 const main = source.slice(mainStart);
 
 test('desktop Companion uses one global mutex shared by Windows sessions', () => {
-  assert.match(main, /new Mutex\(true,\s*@"Global\\\\MEL\.Companion\.Desktop\.v2",\s*out created\)/);
-  assert.doesNotMatch(main, /new Mutex\(true,\s*"(?:Local\\\\)?MEL\.Companion\.Desktop\.v2"/);
+  assert.match(main, /new Mutex\(true,\s*@"Global\\MEL\.Companion\.Desktop\.v2",\s*out created\)/);
+  assert.doesNotMatch(main, /new Mutex\(true,\s*"(?:Local\\)?MEL\.Companion\.Desktop\.v2"/);
 });
 
 test('second Companion instance exits before starting UI, engine or supervisor', () => {
