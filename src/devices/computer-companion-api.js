@@ -206,13 +206,13 @@ async function ownerCommand(request,env){
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id);const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();const device=normalizeDevice(row);
  if(!device)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404); if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
- if(effectiveAction==="system.exec"){
+ const session=safe(b.session_id)||crypto.randomUUID();const steps=(Array.isArray(b.steps)?b.steps:[]).map((x,i)=>({...x,id:String(x?.id||`step-${i+1}`)}));
+ if(steps.some(step=>String(step?.action||"")==="system.exec")){
   const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
   if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
   const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
   if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
  }
- const session=safe(b.session_id)||crypto.randomUUID();const steps=(Array.isArray(b.steps)?b.steps:[]).map((x,i)=>({...x,id:String(x?.id||`step-${i+1}`)}));
  // Desktop control is live only when the Windows command engine, not merely
  // the Companion shell, has a recent heartbeat. Fail before queuing commands
  // that would otherwise remain PENDING and time out after 30 seconds.
@@ -493,6 +493,12 @@ async function ownerPcControl(request,env){
   effectiveAction="system.exec";
   // No strict exit: a failed flash must still return its esptool log; success = flash_verified.
   effectivePayload=miniFlashCommand({downloadUrl:new URL(request.url).origin+COMPUTER_ROUTES.deviceFile+"?ticket="+ticket,sha256:firmware.sha256});
+ }
+ if(effectiveAction==="system.exec"){
+  const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
+  if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
+  const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
+  if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
  }
  const session=safe(b.session_id)||crypto.randomUUID();
  const cid=crypto.randomUUID();
