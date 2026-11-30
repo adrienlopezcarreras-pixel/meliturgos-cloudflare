@@ -141,7 +141,7 @@ try {
   Set-MelStaticField 'LastHeartbeatFailures' 0
   Set-MelStaticField 'LastHeartbeatError' $null
   Set-MelStaticField 'LastHeartbeatServerOk' $false
-  Set-MelStaticField 'NextHeartbeatAttemptUtc' [DateTime]::MinValue
+  Set-MelStaticField 'NextHeartbeatAttemptUtc' ([DateTime]::MinValue)
 
   $first = Invoke-MelHeartbeat
   if ($first) { throw 'HEARTBEAT_503_UNEXPECTEDLY_ONLINE' }
