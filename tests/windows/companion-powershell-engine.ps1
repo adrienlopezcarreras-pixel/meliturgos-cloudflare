@@ -122,8 +122,43 @@ exit 0
   $oversized = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
   Assert-Test '39_OVERSIZED_OUTPUT_REJECTED' ($oversized.status -eq 'OUTPUT_LIMIT' -and $oversized.error_code -eq 'OUTPUT_LIMIT_EXCEEDED' -and $oversized.stdout.Length -le 262144)
   Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+
+  $missingRoot = Join-Path $temp 'missing-worker'
+  [void][IO.Directory]::CreateDirectory($missingRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $missingRoot 'MEL-PowerShell-Engine.psm1')
+  Import-Module -Name (Join-Path $missingRoot 'MEL-PowerShell-Engine.psm1') -Force
+  $missing = Invoke-MelPowerShellTask -Operation version
+  Assert-Test '40_MISSING_WORKER_FAILS_CLOSED' ($missing.status -eq 'UNAVAILABLE' -and $missing.error_code -eq 'WORKER_MISSING')
+  Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+
+  $invalidRoot = Join-Path $temp 'invalid-response'
+  [void][IO.Directory]::CreateDirectory($invalidRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $invalidRoot 'MEL-PowerShell-Engine.psm1')
+  @'
+param([string]$Operation,[string]$RequestId)
+$response = @{ok=$true;operation=$Operation;request_id=('0' * 32);data=@{}} | ConvertTo-Json -Compress
+[Console]::Out.WriteLine($response)
+exit 0
+'@ | Set-Content -LiteralPath (Join-Path $invalidRoot 'MEL-PowerShell-Worker.ps1') -Encoding UTF8
+  Import-Module -Name (Join-Path $invalidRoot 'MEL-PowerShell-Engine.psm1') -Force
+  $invalid = Invoke-MelPowerShellTask -Operation version
+  Assert-Test '41_RESPONSE_CORRELATION_MISMATCH_REJECTED' ($invalid.status -eq 'INVALID_RESPONSE' -and $invalid.error_code -eq 'WORKER_RESPONSE_INVALID')
+  Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+
+  $failedRoot = Join-Path $temp 'nonzero-exit'
+  [void][IO.Directory]::CreateDirectory($failedRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $failedRoot 'MEL-PowerShell-Engine.psm1')
+  @'
+param([string]$Operation,[string]$RequestId)
+[Console]::Error.WriteLine('FIXTURE_FAILURE')
+exit 7
+'@ | Set-Content -LiteralPath (Join-Path $failedRoot 'MEL-PowerShell-Worker.ps1') -Encoding UTF8
+  Import-Module -Name (Join-Path $failedRoot 'MEL-PowerShell-Engine.psm1') -Force
+  $nonzero = Invoke-MelPowerShellTask -Operation version
+  Assert-Test '42_NONZERO_EXIT_CODE_REPORTED' ($nonzero.status -eq 'FAILED' -and $nonzero.exit_code -eq 7 -and $nonzero.error_code -eq 'WORKER_EXIT_NONZERO')
+  Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/39')
-if ($passed -ne 39) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/42')
+if ($passed -ne 42) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
