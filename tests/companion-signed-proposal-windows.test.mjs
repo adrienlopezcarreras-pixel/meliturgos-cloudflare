@@ -444,6 +444,8 @@ test('descendant cleanup is bounded to the root process lifetime and guards PID 
   assert.ok(converter.includes('[DateTime]::Parse'));
   assert.ok(helper.includes('[DateTime]$RootStartedAt'));
   assert.ok(helper.includes('[DateTime]$RootExitedAt'));
+  assert.ok(converter.includes('return $Value.ToUniversalTime()'));
+  assert.ok(converter.includes('ToDateTime($text).ToUniversalTime()'));
   assert.ok(helper.includes('Convert-PcControlCreationDateUtc $child.CreationDate'));
   assert.ok(helper.includes('Convert-PcControlCreationDateUtc $current.CreationDate'));
   assert.ok(helper.includes('$rootStartUtc = $RootStartedAt.ToUniversalTime()'));
