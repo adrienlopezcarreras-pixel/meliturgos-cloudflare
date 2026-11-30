@@ -347,6 +347,21 @@ test('PowerShell permission row fits above the global-applications checkbox', as
 });
 
 
+test('PowerShell remains explicit when broad application grants are selected', async () => {
+  const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const applyStart = desktop.indexOf('void Apply(object sender,EventArgs e)');
+  const applyEnd = desktop.indexOf('class MainForm : Form', applyStart);
+  assert.ok(applyStart >= 0 && applyEnd > applyStart);
+  const apply = desktop.slice(applyStart, applyEnd);
+  assert.match(desktop, /PowerShell nécessite toujours sa propre autorisation/);
+  assert.match(desktop, /PowerShell reste soumis à sa case dédiée/);
+  assert.match(desktop, /appBoxes\.Where\(cb=>!String\.Equals\(Convert\.ToString\(cb\.Tag\),"powershell",StringComparison\.OrdinalIgnoreCase\)\)\.All\(cb=>cb\.Checked\)/);
+  assert.match(desktop, /foreach\(var cb in appBoxes\) if\(!String\.Equals\(Convert\.ToString\(cb\.Tag\),"powershell",StringComparison\.OrdinalIgnoreCase\)\) cb\.Checked=enabled/);
+  assert.match(apply, /if\(installedApps\.Checked\) foreach\(var app in MelApp\.PermissionApps\) if\(!String\.Equals\(app,"powershell",StringComparison\.OrdinalIgnoreCase\) && !apps\.Contains\(app\)\) apps\.Add\(app\)/);
+  assert.match(apply, /foreach\(var cb in appBoxes\)if\(cb\.Checked\)apps\.Add\(Convert\.ToString\(cb\.Tag\)\)/);
+});
+
+
 test('Windows Terminal is admitted only for a verified PowerShell-only shell tree', async () => {
   const helperStart = asset.indexOf('function Test-SignedPowerShellTerminal(');
   const helperEnd = asset.indexOf('function Test-SignedControlSession(', helperStart);
