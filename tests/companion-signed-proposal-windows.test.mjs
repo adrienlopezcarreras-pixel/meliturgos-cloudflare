@@ -412,3 +412,19 @@ test('system.exec fixture covers stdout/stderr caps and non-zero exits', async (
   assert.ok(exec.includes('PcControl-LimitText $err 32768'));
   assert.ok(exec.includes('SYSTEM_EXEC_NONZERO_EXIT_CODE_'));
 });
+
+
+test('system.exec rejects empty/oversized commands and reports non-zero exits truthfully', async () => {
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('EMPTY_COMMAND_ACCEPTED'));
+  assert.ok(fixture.includes('SYSTEM_COMMAND_REQUIRED'));
+  assert.ok(fixture.includes('OVERSIZED_COMMAND_ACCEPTED'));
+  assert.ok(fixture.includes('SYSTEM_COMMAND_TOO_LONG'));
+  assert.ok(fixture.includes('NONZERO_EXIT_CODE_NOT_REPORTED'));
+  assert.ok(fixture.includes('require_success_exit=$false'));
+  const exec = asset.slice(asset.indexOf('function PcControl-SystemExec('), asset.indexOf('function Perform-PcControl('));
+  assert.ok(exec.includes('SYSTEM_COMMAND_REQUIRED'));
+  assert.ok(exec.includes('SYSTEM_COMMAND_TOO_LONG'));
+  assert.ok(exec.includes('$command.Length -gt 8192'));
+  assert.ok(exec.includes('exit_code=$p.ExitCode'));
+});
