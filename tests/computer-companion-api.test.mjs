@@ -130,19 +130,40 @@ test('Windows heartbeats merge telemetry instead of erasing richer engine metada
       body:JSON.stringify({pair_code:code,computer_id:'pc-heartbeat'})
     }),env);
     const paired=await pairRes.json();
+    assert.deepEqual(paired.computer.allowed_apps,['notepad','calculator','explorer','msedge','firefox','chrome']);
     const headers={authorization:'Bearer '+paired.token,'x-mel-computer-id':'pc-heartbeat','content-type':'application/json'};
 
+    // A supervisor heartbeat cannot self-grant PowerShell or expand the
+    // allowlist. Only the authenticated Engine's full local snapshot may do so.
     let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,
-      body:JSON.stringify({version:'2.3.2',hostname:'PC',user:'adrien',screen:{x:0,y:0,width:2560,height:1440}})
+      body:JSON.stringify({version:'2.3.2',hostname:'PC',user:'adrien',allowed_apps:['powershell'],screen:{x:0,y:0,width:2560,height:1440}})
     }),env);
     assert.equal(response.status,200);
+    let initialApps=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(initialApps.allowed_apps),['notepad','calculator','explorer','msedge','firefox','chrome']);
 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,
-      body:JSON.stringify({engine_version:'1.2.0',active_window:'MEL_INPUT_READY'})
+      body:JSON.stringify({
+        engine_version:'1.2.0',active_window:'MEL_INPUT_READY',
+        allowed_apps:['notepad','calculator','explorer','msedge','firefox','chrome','powershell','unlisted-app']
+      })
     }),env);
     assert.equal(response.status,200);
+
+    let appRow=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(appRow.allowed_apps),['notepad','calculator','explorer','msedge','firefox','chrome','powershell']);
+
+    // The next complete local snapshot revokes PowerShell; the server must not
+    // preserve a stale opt-in after the owner unchecks the dedicated permission.
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
+      method:'POST',headers,
+      body:JSON.stringify({engine_version:'1.2.0',allowed_apps:['notepad']})
+    }),env);
+    assert.equal(response.status,200);
+    appRow=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(appRow.allowed_apps),['notepad']);
 
     const row=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
     const metadata=JSON.parse(row.metadata);
@@ -365,15 +386,15 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
   }finally{DB.close();}
 });
 
-test('Windows Companion 2.3.20 preserves interactive desktop geometry and engine self-refresh',async()=>{
+test('Windows Companion 2.3.21 preserves interactive desktop geometry and engine self-refresh',async()=>{
   const desktop=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
   const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
-  assert.match(desktop,/Version = "2\.3\.20"/);
+  assert.match(desktop,/Version = "2\.3\.21"/);
   assert.match(desktop,/EnsureCompanion/);
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.30"/);
+  assert.match(companion,/\$Version = "1\.5\.31"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -433,7 +454,7 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
     const pairCode=(await codeResponse.json()).code;
     const pairResponse=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{
       method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({pair_code:pairCode,computer_id:computerId,name:'Permission test PC',platform:'windows',version:'2.3.21'})
+      body:JSON.stringify({pair_code:pairCode,computer_id:computerId,name:'Permission test PC',platform:'windows',version:'2.3.21',allowed_apps:['powershell']})
     }),env);
     assert.equal(pairResponse.status,200);
     const paired=await pairResponse.json();
@@ -447,7 +468,7 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
       ...(body?{body:JSON.stringify(body)}:{})
     });
     const beat=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/heartbeat','POST',{
-      engine_version:'1.5.31',remote_access_enabled:true,windows_session_id:1,windows_interactive:true
+      engine_version:'1.5.31',engine_heartbeat_at:Date.now(),remote_access_enabled:true,windows_session_id:1,windows_interactive:true
     }),env);
     assert.equal(beat.status,200);
     assert.equal((await beat.json()).engine_online,true);
@@ -482,6 +503,18 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
 
     // A queued command must be irrevocably failed by revoking its original grant.
     const firstGrant=await createGrant();
+    const auditRow=await DB.prepare(
+      "SELECT event_id FROM permission_audit WHERE grant_id=? AND action='GRANT_CREATED' LIMIT 1"
+    ).bind(firstGrant).first();
+    assert.ok(auditRow?.event_id);
+    await assert.rejects(
+      () => DB.prepare("UPDATE permission_audit SET details_json='{}' WHERE event_id=?").bind(auditRow.event_id).run(),
+      /PERMISSION_AUDIT_APPEND_ONLY/
+    );
+    await assert.rejects(
+      () => DB.prepare("DELETE FROM permission_audit WHERE event_id=?").bind(auditRow.event_id).run(),
+      /PERMISSION_AUDIT_APPEND_ONLY/
+    );
     const firstCommand=await queueSystemExec();
     const firstRow=await storedCommand(firstCommand);
     assert.equal(JSON.parse(firstRow.plan_json).permission_grant_id,firstGrant);
@@ -543,6 +576,7 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
     assert.equal(stopped.error_code,'PERMISSION_GRANT_REVOKED');
   }finally{DB.close();}
 });
+
 
 test('signed COMPANION proposal lifecycle runs through authenticated API routes with isolated SQLite D1',async()=>{
   const { webcrypto }=await import('node:crypto');
@@ -742,5 +776,75 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/proposals/control-state?request_id='+pending.request_id,{headers:deviceHeaders}),env);
     assert.equal(response.status,200);
     assert.deepEqual(await response.json(),{ok:true,permitted:false,code:'PROPOSAL_EXPIRED_OR_REVOKED'});
+  }finally{DB.close();}
+});
+
+
+test('direct PowerShell execution requires owner authentication, fresh engine and the local PowerShell opt-in',async()=>{
+  const DB=sqliteD1();
+  try{
+    const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+    const codeResponse=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env);
+    assert.equal(codeResponse.status,200);
+    const code=(await codeResponse.json()).code;
+    const pairResponse=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({pair_code:code,computer_id:'pc-direct-powershell',platform:'windows'})
+    }),env);
+    assert.equal(pairResponse.status,200);
+    const paired=await pairResponse.json();
+    const now=Date.now();
+    const metadata={remote_access_enabled:true,engine_version:'1.5.31',engine_heartbeat_at:now,windows_session_id:1,windows_interactive:true};
+    await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?')
+      .bind(now,JSON.stringify(metadata),'pc-direct-powershell').run();
+    const requestBody={computer_id:'pc-direct-powershell',action:'system.exec',payload:{
+      command:"Write-Output 'COMPANION_DIRECT_POWERSHELL_OK'",timeout_ms:15000
+    }};
+
+    // General PC access is not a substitute for the dedicated PowerShell switch.
+    let response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
+    assert.equal(response.status,403);
+    assert.equal((await response.json()).code,'POWERSHELL_LOCAL_OPT_IN_REQUIRED');
+    let count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+    assert.equal(Number(count.count),0);
+
+    // The full Engine heartbeat carries the local owner's current allowlist.
+    await DB.prepare('UPDATE computer_devices SET allowed_apps=? WHERE id=?')
+      .bind(JSON.stringify(['notepad','calculator','explorer','msedge','firefox','chrome','powershell']),'pc-direct-powershell').run();
+    await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+      .bind(JSON.stringify({...metadata,engine_heartbeat_at:now-20_001}),'pc-direct-powershell').run();
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,'COMPUTER_ENGINE_OFFLINE');
+    await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+      .bind(JSON.stringify(metadata),'pc-direct-powershell').run();
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
+    assert.equal(response.status,202);
+    const queued=await response.json();
+    assert.equal(queued.action,'system.exec');
+    const command=await DB.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(queued.command_id).first();
+    const plan=JSON.parse(command.plan_json);
+    assert.equal(plan.schema,'mel.devices.pc-control.v1');
+    assert.equal(plan.owner_authorized,true);
+    assert.equal(plan.steps[0].action,'system.exec');
+    assert.equal(plan.steps[0].payload.require_local_powershell_permission,true);
+    assert.equal(plan.steps[0].payload.command,requestBody.payload.command);
+
+    // Owner-authenticated access still enforces the command and timeout bounds.
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
+      ...requestBody,payload:{command:'x'.repeat(8193)}
+    }),env);
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).code,'POWERSHELL_COMMAND_INVALID');
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
+      ...requestBody,payload:{command:'Write-Output ok',timeout_ms:499}
+    }),env);
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).code,'POWERSHELL_TIMEOUT_INVALID');
+
+    const unauthenticated=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pc-control',{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(requestBody)
+    }),env);
+    assert.equal(unauthenticated.status,401);
   }finally{DB.close();}
 });
