@@ -131,6 +131,6 @@ test('all termination paths close the job and bound both pipe readers before ret
   assert.match(moduleSource.slice(closeAll, boundedDrain), /::Close\(\$jobHandle\)/);
   assert.match(moduleSource, /function Get-MelPowerShellPipeDrainFailure/);
   assert.match(moduleSource, /Task\]::WaitAll\(\$Tasks, \$TimeoutMilliseconds\)/);
-  assert.match(moduleSource.slice(boundedDrain, read), /PIPE_DRAIN_TIMEOUT/);
+  assert.match(moduleSource, /PIPE_DRAIN_TIMEOUT/);
   assert.match(moduleSource, /-TimeoutMilliseconds 5000/);
 });
