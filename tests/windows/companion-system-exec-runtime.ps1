@@ -5,6 +5,14 @@ $match = [regex]::Match($source,'(?s)\$ProcessRuntime\s*=\s*@"\r?\n(.*?)\r?\n"@'
 if (!$match.Success) { throw 'SYSTEM_EXEC_PROCESS_RUNTIME_SOURCE_MISSING' }
 Add-Type -TypeDefinition $match.Groups[1].Value -Language CSharp -ErrorAction Stop
 
+function Update-CompanionSupervision {
+  param([switch]$DuringCommand,[switch]$SkipNetworkHeartbeat)
+}
+$execStart = $source.IndexOf('function PcControl-SystemExec($payload)')
+$execEnd = $source.IndexOf('function Perform-PcControl',$execStart)
+if ($execStart -lt 0 -or $execEnd -le $execStart) { throw 'SYSTEM_EXEC_PRODUCTION_FUNCTION_NOT_FOUND' }
+. ([scriptblock]::Create($source.Substring($execStart,$execEnd-$execStart)))
+
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('mel-system-exec-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($temp)
 $worker = Join-Path $temp 'worker.ps1'
@@ -31,6 +39,35 @@ $psi.RedirectStandardError = $true
 $process = $null
 $job = [IntPtr]::Zero
 try {
+  $boundedResult = PcControl-SystemExec @{
+    command="[Console]::Out.WriteLine(('O' * 90000)); [Console]::Error.WriteLine(('E' * 50000))"
+    timeout_ms=10000
+  }
+  if ($boundedResult.stdout.Length -ne 65536 -or !$boundedResult.stdout_truncated) { throw 'SYSTEM_EXEC_PRODUCTION_STDOUT_CAP_FAILED' }
+  if ($boundedResult.stderr.Length -ne 32768 -or !$boundedResult.stderr_truncated) { throw 'SYSTEM_EXEC_PRODUCTION_STDERR_CAP_FAILED' }
+  if (!$boundedResult.output_limited -or $boundedResult.duration_ms -lt 0) { throw 'SYSTEM_EXEC_PRODUCTION_OUTPUT_METADATA_FAILED' }
+
+  $timeoutObserved = $false
+  try { [void](PcControl-SystemExec @{command='Start-Sleep -Seconds 10';timeout_ms=500}) }
+  catch { $timeoutObserved = $_.Exception.Message -like '*SYSTEM_EXEC_TIMEOUT*' }
+  if (!$timeoutObserved) { throw 'SYSTEM_EXEC_PRODUCTION_TIMEOUT_FAILED' }
+
+  $nonzeroObserved = $false
+  try { [void](PcControl-SystemExec @{command='exit 7';require_success_exit=$true}) }
+  catch { $nonzeroObserved = $_.Exception.Message -like '*SYSTEM_EXEC_NONZERO_EXIT_CODE_7*' }
+  if (!$nonzeroObserved) { throw 'SYSTEM_EXEC_PRODUCTION_EXIT_CODE_FAILED' }
+
+  $productionChildFile = Join-Path $temp 'production-child.pid'
+  $quotedChildFile = $productionChildFile.Replace("'","''")
+  $spawnCommand = '$child = Start-Process -FilePath $env:ComSpec -ArgumentList ''/c'',''ping -n 30 127.0.0.1 > nul'' -PassThru; [IO.File]::WriteAllText(''' + $quotedChildFile + ''',[string]$child.Id)'
+  [void](PcControl-SystemExec @{command=$spawnCommand;timeout_ms=10000})
+  if (!(Test-Path -LiteralPath $productionChildFile)) { throw 'SYSTEM_EXEC_PRODUCTION_CHILD_PID_MISSING' }
+  $productionChildPid = [int][IO.File]::ReadAllText($productionChildFile)
+  Start-Sleep -Milliseconds 250
+  if (Get-Process -Id $productionChildPid -ErrorAction SilentlyContinue) { throw 'SYSTEM_EXEC_PRODUCTION_ORPHAN_SURVIVED' }
+
+  Write-Output 'SYSTEM_EXEC_PRODUCTION_FUNCTION_PASS'
+
   $process = [Diagnostics.Process]::Start($psi)
   if (!$process) { throw 'SYSTEM_EXEC_FIXTURE_START_FAILED' }
   $job = [MelPcJobObject]::CreateKillOnClose()
