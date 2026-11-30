@@ -59,10 +59,13 @@ test('two owner services sharing D1 cannot dispatch the same approved plan twice
 
 test('Miniflare D1 runtime preserves owner-release CAS and exact-run reconciliation',async()=>{
   const mf=new Miniflare({
-    modules:true,
-    script:'export default { async fetch() { return new Response("ok"); } }',
-    compatibilityDate:'2026-09-04',
-    d1Databases:['DB']
+    workers:[{
+      name:'owner-release-d1-test',
+      modules:true,
+      script:'export default { async fetch() { return new Response("ok"); } }',
+      d1Databases:{DB:'owner-release-d1-test-db'}
+    }],
+    compatibilityDate:'2026-09-04'
   });
   try {
     const db=await mf.getD1Database('DB');
