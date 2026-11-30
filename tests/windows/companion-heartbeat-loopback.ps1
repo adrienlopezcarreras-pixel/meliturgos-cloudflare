@@ -134,7 +134,7 @@ function Invoke-MelHeartbeat {
 $heartbeatMethod = $melType.GetMethod('Heartbeat', $flags)
 if ($null -eq $heartbeatMethod) { throw 'MEL_HEARTBEAT_METHOD_MISSING' }
 
-$server = [MelHeartbeatLoopbackServer]::new()
+$server = [MelHeartbeatLoopbackServer]::new(503)
 try {
   Set-MelStaticField 'Server' ("http://127.0.0.1:" + $server.Port)
   Set-MelStaticField 'ComputerId' 'synthetic-loopback-device'
