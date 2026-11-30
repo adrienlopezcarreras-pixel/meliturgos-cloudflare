@@ -757,6 +757,45 @@ function Save-SignedControlGrant {
   }
 }
 
+function Test-SignedPowerShellTerminal([string]$WindowTitle,[uint32]$RootProcessId,$Processes) {
+  if ($WindowTitle -notmatch '(?i)PowerShell' -or $RootProcessId -le 0) { return $false }
+  try {
+    $childrenByParent = @{}
+    foreach ($process in @($Processes)) {
+      if ($null -eq $process) { continue }
+      $parentId = [int]$process.ParentProcessId
+      $processId = [int]$process.ProcessId
+      if ($parentId -le 0 -or $processId -le 0) { continue }
+      if (-not $childrenByParent.ContainsKey($parentId)) { $childrenByParent[$parentId] = @() }
+      $childrenByParent[$parentId] += $process
+    }
+    $frontier = @([int]$RootProcessId)
+    $visited = New-Object 'System.Collections.Generic.HashSet[int]'
+    $shells = @()
+    $otherShells = @()
+    for ($depth = 0; $depth -lt 8 -and $frontier.Count -gt 0; $depth++) {
+      $next = @()
+      foreach ($parentId in $frontier) {
+        if (-not $visited.Add([int]$parentId)) { continue }
+        foreach ($child in @($childrenByParent[[int]$parentId])) {
+          $childId = [int]$child.ProcessId
+          if ($childId -le 0 -or $visited.Contains($childId)) { continue }
+          $name = [IO.Path]::GetFileNameWithoutExtension([string]$child.Name).ToLowerInvariant()
+          if ($name -in @('powershell','pwsh')) { $shells += $childId }
+          elseif ($name -in @('cmd','wsl','bash','ubuntu','debian','kali','fish','zsh')) { $otherShells += $childId }
+          $next += $childId
+        }
+      }
+      $frontier = @($next)
+    }
+    # Be deliberately conservative: one visible PowerShell terminal and no
+    # competing interactive shell must be attributable to this window.
+    return $shells.Count -eq 1 -and $otherShells.Count -eq 0
+  } catch {
+    return $false
+  }
+}
+
 function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason,[switch]$Taskbar,[switch]$WindowTarget,[switch]$AltTab) {
   if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
   if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
@@ -776,6 +815,11 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
     $app=if($processName -in @("CalculatorApp","calc") -or
       ($processName -eq "ApplicationFrameHost" -and [MelNative]::IsHostedCalculator($foreground, $targetPid))){
       "calculator"
+    }elseif($processName -eq "WindowsTerminal"){
+      $terminalTitle=New-Object Text.StringBuilder 512
+      [void][MelNative]::GetWindowText($foreground,$terminalTitle,$terminalTitle.Capacity)
+      $processes=@(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+      if(Test-SignedPowerShellTerminal -WindowTitle $terminalTitle.ToString() -RootProcessId $targetPid -Processes $processes){"powershell"}else{"WindowsTerminal"}
     }else{$processName}
     return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox","powershell") -and
       $current.allowed_apps -contains $app
