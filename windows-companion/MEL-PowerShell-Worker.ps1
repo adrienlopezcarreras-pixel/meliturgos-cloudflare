@@ -40,7 +40,7 @@ try {
       $items = @(Get-Process -ErrorAction Stop |
         Sort-Object Id |
         Select-Object -First 100 @{Name='name';Expression={$_.ProcessName}},
-          @{Name='pid';Expression={$_.Id}},
+          @{Name='process_id';Expression={$_.Id}},
           @{Name='working_set_bytes';Expression={$_.WorkingSet64}})
       @{ processes = $items; count = $items.Count; truncated = ($items.Count -ge 100) }
       break
