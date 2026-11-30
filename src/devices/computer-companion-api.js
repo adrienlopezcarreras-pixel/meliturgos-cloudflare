@@ -84,6 +84,16 @@ export const COMPUTER_ROUTES=Object.freeze({
  deviceFile:"/api/computer/v1/device-file"
 });
 const DEFAULT_APPS=["notepad","calculator","explorer","msedge","firefox","chrome"];
+const ALLOWED_COMPANION_APPS=new Set([...DEFAULT_APPS,"powershell"]);
+function normalizeHeartbeatApps(value){
+ if(!Array.isArray(value))return null;
+ const apps=[];
+ for(const raw of value){
+  const app=safe(raw,64).toLowerCase();
+  if(ALLOWED_COMPANION_APPS.has(app)&&!apps.includes(app))apps.push(app);
+ }
+ return apps;
+}
 const PAIR_TTL_MS=10*60*1000;
 const MINI_ONLINE_MS=60*1000;
 const ANDROID_ONLINE_MS=35*60*1000;
@@ -701,6 +711,7 @@ async function heartbeat(request,env,a){
  const remoteAccessWasEnabled=metadata.remote_access_enabled===true;
  const now=Date.now();
  const engineBeat=typeof b.engine_version==="string"&&b.engine_version.trim().length>0;
+ const heartbeatApps=engineBeat?normalizeHeartbeatApps(b.allowed_apps):null;
  const supervisorBeat=!engineBeat&&b.version!==undefined;
  const patch={};
  if(supervisorBeat&&b.version!==undefined)patch.version=b.version||null;
@@ -828,6 +839,12 @@ async function heartbeat(request,env,a){
  if(supervisorBeat){
   await env.DB.prepare(`UPDATE computer_devices SET last_seen_at=?,metadata=${metadataWithArchive} WHERE id=?`)
    .bind(now,heartbeatMetadata,heartbeatMetadata,a.device.id).run();
+ }else if(engineBeat&&heartbeatApps!==null){
+  // The authenticated Engine is the source of the owner's current application
+  // allowlist. PowerShell is accepted only when explicitly present in this
+  // complete local snapshot; it is never part of DEFAULT_APPS.
+  await env.DB.prepare(`UPDATE computer_devices SET allowed_apps=?,metadata=${metadataWithArchive} WHERE id=?`)
+   .bind(JSON.stringify(heartbeatApps),heartbeatMetadata,heartbeatMetadata,a.device.id).run();
  }else{
   await env.DB.prepare(`UPDATE computer_devices SET metadata=${metadataWithArchive} WHERE id=?`)
    .bind(heartbeatMetadata,heartbeatMetadata,a.device.id).run();
