@@ -16,6 +16,7 @@ $child = Start-Process -FilePath $env:ComSpec -ArgumentList '/c','ping -n 30 127
 [IO.File]::WriteAllText($PidFile,[string]$child.Id)
 [Console]::Out.WriteLine(('O' * 90000))
 [Console]::Error.WriteLine(('E' * 50000))
+[IO.File]::WriteAllText((Join-Path (Split-Path -Parent $PidFile) 'output.done'),'done')
 Start-Sleep -Seconds 15
 '@ | Set-Content -LiteralPath $worker -Encoding UTF8
 
@@ -39,11 +40,13 @@ try {
   $stdoutTask = [MelPcBoundedReader]::ReadAsync($process.StandardOutput,65536)
   $stderrTask = [MelPcBoundedReader]::ReadAsync($process.StandardError,32768)
   $deadline = [DateTime]::UtcNow.AddSeconds(8)
-  while (!(Test-Path -LiteralPath $pidFile) -and [DateTime]::UtcNow -lt $deadline) {
+  $outputMarker = Join-Path $temp 'output.done'
+  while ((!(Test-Path -LiteralPath $pidFile) -or !(Test-Path -LiteralPath $outputMarker)) -and [DateTime]::UtcNow -lt $deadline) {
     if ($process.HasExited) { throw 'SYSTEM_EXEC_FIXTURE_EXITED_EARLY' }
     Start-Sleep -Milliseconds 50
   }
   if (!(Test-Path -LiteralPath $pidFile)) { throw 'SYSTEM_EXEC_FIXTURE_CHILD_PID_MISSING' }
+  if (!(Test-Path -LiteralPath $outputMarker)) { throw 'SYSTEM_EXEC_FIXTURE_OUTPUT_NOT_DRAINED' }
   $childPid = [int][IO.File]::ReadAllText($pidFile)
   [void][MelPcJobObject]::Terminate($job,1)
   if (!$process.WaitForExit(5000)) { throw 'SYSTEM_EXEC_FIXTURE_PARENT_NOT_TERMINATED' }
