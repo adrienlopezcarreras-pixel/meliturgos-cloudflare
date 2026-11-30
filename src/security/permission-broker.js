@@ -97,12 +97,13 @@ async function handleCreate(request, env, actor, owner, now) {
   let body;
   try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
   const scope = clean(body?.scope, 80);
-  const resource = clean(body?.resource || '*', 180);
+  const resource = clean(body?.resource, 180);
   const deviceId = clean(body?.device_id, 128) || null;
   const ttl = Number(body?.ttl_seconds);
   const idem = clean(request.headers.get('idempotency-key'), 128);
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
-  if (!resource || (resource !== '*' && !safeId(resource))) return fail('PERMISSION_RESOURCE_INVALID');
+  if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
+  if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
   if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId)) return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
   if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS) return fail('PERMISSION_TTL_OUT_OF_RANGE');
@@ -162,6 +163,10 @@ async function handleAuthorize(request, env, owner, now) {
   const resource = clean(body?.resource || '*', 180);
   const deviceId = clean(body?.device_id, 128);
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
+  if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
+  if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
+  if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId))
+    return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
   // A grant is valid only for the exact owner, scope, resource and optional
   // device. Wildcard resources are explicit grants, never implicit defaults.
   const row = await env.DB.prepare(`SELECT * FROM permission_grants
@@ -188,13 +193,25 @@ document.getElementById('grant').addEventListener('submit',async e=>{e.preventDe
 refresh().catch(e=>{document.getElementById('grants').textContent=e.message;msg.textContent='Authentification propriétaire requise.'});
 </script></body></html>`;
 
-export async function assertPermissionGrant(env, { owner, scope, resource = '*', deviceId = '' } = {}, now = Date.now()) {
+export async function assertPermissionGrant(env, { owner, scope, resource, deviceId = '', grantId = null } = {}, now = Date.now()) {
   await ensureTables(env?.DB);
-  if (!owner || !SCOPES.has(scope)) return { ok: false, code: 'PERMISSION_CONTEXT_INVALID' };
-  const row = await env.DB.prepare(`SELECT grant_id FROM permission_grants
-    WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
-      AND (resource=? OR resource='*') AND (device_id IS NULL OR device_id=?)
-    ORDER BY created_at DESC LIMIT 1`).bind(owner, scope, now, resource, deviceId).first();
+  if (!owner || !SCOPES.has(scope) || typeof resource !== 'string' || !resource.trim())
+    return { ok: false, code: 'PERMISSION_CONTEXT_INVALID' };
+  if (resource !== '*' && !safeId(resource)) return { ok: false, code: 'PERMISSION_RESOURCE_INVALID' };
+  const powershell = scope === 'companion:powershell';
+  if (powershell && (!deviceId || resource === '*' || resource !== deviceId))
+    return { ok: false, code: 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' };
+  if (grantId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(grantId)))
+    return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
+  const resourcePredicate = powershell
+    ? 'resource=? AND device_id=?'
+    : "(resource=? OR resource='*') AND (device_id IS NULL OR device_id=?)";
+  const grantPredicate = grantId === null ? '' : ' AND grant_id=?';
+  const bindings = [owner, scope, now, resource, deviceId];
+  if (grantId !== null) bindings.push(grantId);
+  const sql = "SELECT grant_id FROM permission_grants WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>? AND " +
+    resourcePredicate + grantPredicate + " ORDER BY created_at DESC LIMIT 1";
+  const row = await env.DB.prepare(sql).bind(...bindings).first();
   return row ? { ok: true, grant_id: row.grant_id } : { ok: false, code: 'PERMISSION_GRANT_REQUIRED' };
 }
 
