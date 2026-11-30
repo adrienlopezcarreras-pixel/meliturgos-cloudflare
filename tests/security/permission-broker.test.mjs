@@ -119,6 +119,20 @@ test('Permission Center is served only to an authenticated owner',async()=>{
   assert.match(await response.text(),/Permission Center/);
 });
 
+test('PowerShell grants cannot be wildcarded or detached from their device',async()=>{
+  const e=env();
+  const wildcard=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:powershell',resource:'*',ttl_seconds:3600
+  },{'idempotency-key':'broker-powershell-wildcard-0001'}),e);
+  assert.equal(wildcard.status,400);
+  assert.equal((await wildcard.json()).code,'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');
+  const mismatched=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-02',ttl_seconds:3600
+  },{'idempotency-key':'broker-powershell-device-0001'}),e);
+  assert.equal(mismatched.status,400);
+  assert.equal(e.DB.grants.length,0);
+});
+
 test('grants are bound to owner, scope, device and expiry; idempotency is safe',async()=>{
   const e=env();
   const key='broker-test-device-binding-0001';
