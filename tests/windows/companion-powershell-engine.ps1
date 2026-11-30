@@ -1,0 +1,106 @@
+# Windows PowerShell 5.1; local fixtures only; no MEL, network, OAuth or GitHub access.
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPath
+$module = Join-Path $root 'windows-companion\MEL-PowerShell-Engine.psm1'
+$worker = Join-Path $root 'windows-companion\MEL-PowerShell-Worker.ps1'
+if (!(Test-Path -LiteralPath $module -PathType Leaf)) { throw 'ENGINE_MODULE_MISSING' }
+if (!(Test-Path -LiteralPath $worker -PathType Leaf)) { throw 'ENGINE_WORKER_MISSING' }
+
+$passed = 0
+function Assert-Test([string]$Name, [bool]$Condition) {
+  if (!$Condition) { throw ('FAIL:' + $Name) }
+  $script:passed++
+  Write-Output ('PASS:' + $Name)
+}
+Import-Module -Name $module -Force
+
+Assert-Test '01_EXPORTED_FUNCTION' ([bool](Get-Command Invoke-MelPowerShellTask -ErrorAction SilentlyContinue))
+Assert-Test '02_WORKER_FILE' (Test-Path -LiteralPath $worker -PathType Leaf)
+Assert-Test '03_WINDOWS_POWERSHELL' (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -PathType Leaf)
+
+$version = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
+Assert-Test '04_VERSION_SUCCEEDED' ($version.status -eq 'SUCCEEDED')
+Assert-Test '05_VERSION_EXIT_ZERO' ($version.exit_code -eq 0)
+Assert-Test '06_VERSION_RESULT_OK' ($version.result.ok -eq $true)
+Assert-Test '07_VERSION_REQUEST_ID' ($version.request_id -match '^[a-f0-9]{32}$')
+Assert-Test '08_VERSION_OPERATION_BOUND' ($version.result.operation -eq 'version')
+Assert-Test '09_VERSION_STDOUT_PRESENT' ($version.stdout.Length -gt 0)
+Assert-Test '10_VERSION_STDERR_EMPTY' ([string]::IsNullOrEmpty($version.stderr))
+Assert-Test '11_VERSION_DURATION_NONNEGATIVE' ($version.duration_ms -ge 0)
+Assert-Test '12_VERSION_VALUE' (![string]::IsNullOrWhiteSpace($version.result.data.powershell_version))
+Assert-Test '13_VERSION_EDITION' (![string]::IsNullOrWhiteSpace($version.result.data.edition))
+Assert-Test '14_VERSION_BITNESS' ($version.result.data.is_64bit_process -is [bool])
+
+$system = Invoke-MelPowerShellTask -Operation system_info -TimeoutMilliseconds 15000
+Assert-Test '15_SYSTEM_SUCCEEDED' ($system.status -eq 'SUCCEEDED')
+Assert-Test '16_SYSTEM_RESULT_OK' ($system.result.ok -eq $true)
+Assert-Test '17_SYSTEM_VERSION' (![string]::IsNullOrWhiteSpace($system.result.data.version))
+Assert-Test '18_SYSTEM_PLATFORM' (![string]::IsNullOrWhiteSpace($system.result.data.platform))
+Assert-Test '19_SYSTEM_SESSION' ($system.result.data.session_id -ge 0)
+Assert-Test '20_SYSTEM_INTERACTIVE_FLAG' ($system.result.data.interactive -is [bool])
+
+$processes = Invoke-MelPowerShellTask -Operation process_list -TimeoutMilliseconds 15000
+Assert-Test '21_PROCESS_LIST_SUCCEEDED' ($processes.status -eq 'SUCCEEDED')
+Assert-Test '22_PROCESS_LIST_RESULT_OK' ($processes.result.ok -eq $true)
+Assert-Test '23_PROCESS_LIST_COUNT' ($processes.result.data.count -gt 0)
+Assert-Test '24_PROCESS_LIST_BOUND' ($processes.result.data.count -le 100)
+Assert-Test '25_PROCESS_LIST_ITEMS' (@($processes.result.data.processes).Count -eq $processes.result.data.count)
+Assert-Test '26_PROCESS_IDS_NONNEGATIVE' (@($processes.result.data.processes | Where-Object { $null -eq $_.PSObject.Properties['process_id'] -or [int]$_.process_id -lt 0 }).Count -eq 0)
+Assert-Test '37_PROCESS_LIST_HAS_LIVE_PID' (@($processes.result.data.processes | Where-Object { [int]$_.process_id -gt 0 }).Count -gt 0)
+Assert-Test '27_PROCESS_NAMES_PRESENT' (@($processes.result.data.processes | Where-Object { [string]::IsNullOrWhiteSpace($_.name) }).Count -eq 0)
+Assert-Test '28_PROCESS_COMMAND_LINES_NOT_EXPOSED' ($null -eq $processes.result.data.processes[0].command_line)
+Assert-Test '29_PROCESS_USER_NOT_EXPOSED' ($null -eq $processes.result.data.processes[0].user)
+Assert-Test '30_UNIQUE_REQUEST_IDS' ($version.request_id -ne $system.request_id -and $system.request_id -ne $processes.request_id)
+
+$invalidOperationRejected = $false
+try { Invoke-MelPowerShellTask -Operation arbitrary_command } catch { $invalidOperationRejected = $true }
+Assert-Test '31_OPERATION_ALLOWLIST' $invalidOperationRejected
+
+$lowTimeoutRejected = $false
+try { Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 10 } catch { $lowTimeoutRejected = $true }
+Assert-Test '32_TIMEOUT_LOWER_BOUND' $lowTimeoutRejected
+
+$highTimeoutRejected = $false
+try { Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 60001 } catch { $highTimeoutRejected = $true }
+Assert-Test '33_TIMEOUT_UPPER_BOUND' $highTimeoutRejected
+
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('mel-powershell-engine-' + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($temp)
+try {
+  $cancel = Join-Path $temp 'cancel.request'
+  [IO.File]::WriteAllText($cancel,'cancel')
+  $cancelled = Invoke-MelPowerShellTask -Operation version -CancelFile $cancel
+  Assert-Test '34_PRESTART_CANCELLATION' ($cancelled.status -eq 'CANCELLED' -and $cancelled.error_code -eq 'CANCELLED_BEFORE_START')
+
+  $slowRoot = Join-Path $temp 'slow'
+  [void][IO.Directory]::CreateDirectory($slowRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $slowRoot 'MEL-PowerShell-Engine.psm1')
+  @'
+param([string]$Operation,[string]$RequestId)
+$ErrorActionPreference = 'Stop'
+Start-Sleep -Seconds 5
+@{ok=$true;operation=$Operation;request_id=$RequestId;data=@{}} | ConvertTo-Json -Compress
+'@ | Set-Content -LiteralPath (Join-Path $slowRoot 'MEL-PowerShell-Worker.ps1') -Encoding UTF8
+  Import-Module -Name (Join-Path $slowRoot 'MEL-PowerShell-Engine.psm1') -Force
+  $timeout = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 250
+  Assert-Test '35_TIMEOUT_KILLS_WORKER' ($timeout.status -eq 'TIMEOUT' -and $timeout.error_code -eq 'EXECUTION_TIMEOUT')
+
+  $cancelDuring = Join-Path $temp 'cancel-during.request'
+  $writer = Start-Job -ScriptBlock {
+    param($file)
+    Start-Sleep -Milliseconds 500
+    [IO.File]::WriteAllText($file,'cancel')
+  } -ArgumentList $cancelDuring
+  try {
+    $cancelResult = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 10000 -CancelFile $cancelDuring
+    Assert-Test '36_RUNTIME_CANCELLATION' ($cancelResult.status -eq 'CANCELLED' -and $cancelResult.error_code -eq 'CANCELLED_BY_LOCAL_MARKER')
+  } finally {
+    Wait-Job -Job $writer -Timeout 5 | Out-Null
+    Remove-Job -Job $writer -Force -ErrorAction SilentlyContinue
+  }
+  Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+} finally {
+  Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+}
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/37')
+if ($passed -ne 37) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
