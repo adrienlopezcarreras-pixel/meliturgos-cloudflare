@@ -144,6 +144,47 @@ try {
     }
   }
   Write-Host 'PASS: three normal-parent exits cannot hang on inherited stdout/stderr handles; all descendants stopped and timeouts reported.'
+
+  # Simulate PID reuse deterministically. The initial Win32_Process snapshot
+  # contains two live descendants, one old PID and one future PID. On the
+  # immediate re-check, PID 7200 has been reused by a process created after
+  # the root exited. Only the original two live descendants may be stopped.
+  $global:MelPidReuseRows = @(
+    [pscustomobject]@{ProcessId=7100;ParentProcessId=7000;CreationDate=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:02',[DateTimeKind]::Utc)},
+    [pscustomobject]@{ProcessId=7150;ParentProcessId=7100;CreationDate=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:03',[DateTimeKind]::Utc)},
+    [pscustomobject]@{ProcessId=7200;ParentProcessId=7000;CreationDate=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:04',[DateTimeKind]::Utc)},
+    [pscustomobject]@{ProcessId=7300;ParentProcessId=7000;CreationDate=[DateTime]::SpecifyKind([DateTime]'2026-11-30T11:59:59',[DateTimeKind]::Utc)},
+    [pscustomobject]@{ProcessId=7400;ParentProcessId=7000;CreationDate=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:08',[DateTimeKind]::Utc)}
+  )
+  $global:MelPidReuseStopped = @()
+  $global:MelPidReuseCurrent = @{
+    7100=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:02',[DateTimeKind]::Utc)
+    7150=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:03',[DateTimeKind]::Utc)
+    7200=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:06',[DateTimeKind]::Utc)
+  }
+  function global:Get-CimInstance {
+    [CmdletBinding()]
+    param([string]$ClassName,[string]$Filter)
+    if($Filter -match 'ProcessId=(\\d+)') {
+      $id=[int]$Matches[1]
+      if($global:MelPidReuseCurrent.ContainsKey($id)) {
+        return [pscustomobject]@{ProcessId=$id;ParentProcessId=7000;CreationDate=$global:MelPidReuseCurrent[$id]}
+      }
+      return $null
+    }
+    return $global:MelPidReuseRows
+  }
+  function global:Stop-Process {
+    [CmdletBinding()]
+    param([int]$Id,[switch]$Force)
+    $global:MelPidReuseStopped += $Id
+  }
+  $reuseStart=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:00',[DateTimeKind]::Utc)
+  $reuseExit=[DateTime]::SpecifyKind([DateTime]'2026-11-30T12:00:05',[DateTimeKind]::Utc)
+  $reuseCandidates=Stop-PcControlProcessDescendants -RootProcessId 7000 -RootStartedAt $reuseStart -RootExitedAt $reuseExit
+  if($reuseCandidates -ne 3){throw ('PID_REUSE_CANDIDATE_COUNT_WRONG:'+ $reuseCandidates)}
+  if(($global:MelPidReuseStopped -join ',') -ne '7100,7150'){throw ('PID_REUSE_GUARD_FAILED:'+($global:MelPidReuseStopped -join ','))}
+  Write-Host 'PASS: reused PIDs and out-of-lifetime processes are never terminated.'
 } finally {
   if(Test-Path -LiteralPath $MelDir){Remove-Item -LiteralPath $MelDir -Recurse -Force}
 }
