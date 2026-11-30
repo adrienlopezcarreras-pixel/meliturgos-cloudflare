@@ -139,9 +139,25 @@ test('Windows heartbeats merge telemetry instead of erasing richer engine metada
 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,
-      body:JSON.stringify({engine_version:'1.2.0',active_window:'MEL_INPUT_READY'})
+      body:JSON.stringify({
+        engine_version:'1.2.0',active_window:'MEL_INPUT_READY',
+        allowed_apps:['notepad','calculator','explorer','msedge','firefox','chrome','powershell','unlisted-app']
+      })
     }),env);
     assert.equal(response.status,200);
+
+    let appRow=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(appRow.allowed_apps),['notepad','calculator','explorer','msedge','firefox','chrome','powershell']);
+
+    // The next complete local snapshot revokes PowerShell; the server must not
+    // preserve a stale opt-in after the owner unchecks the dedicated permission.
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
+      method:'POST',headers,
+      body:JSON.stringify({engine_version:'1.2.0',allowed_apps:['notepad']})
+    }),env);
+    assert.equal(response.status,200);
+    appRow=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(appRow.allowed_apps),['notepad']);
 
     const row=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
     const metadata=JSON.parse(row.metadata);
