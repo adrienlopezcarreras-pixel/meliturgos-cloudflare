@@ -1702,6 +1702,7 @@ class MainForm : Form
     System.Windows.Forms.Timer triadPoll;
     int triadRefreshing;
     int adbRefreshBusy;
+    int powerShellTestBusy;
     bool refreshing;
     readonly Color text=MelApp.Text;
     readonly Color gray=MelApp.Muted;
@@ -1889,9 +1890,10 @@ class MainForm : Form
         devExecutorDetails=CellLabel(executorLayout,"État : Démarrage · vérification du moteur…",9f,false,gray);
         var executorActions = new FlowLayoutPanel { Dock=DockStyle.Fill, WrapContents=false, Margin=new Padding(0) };
         executorLayout.Controls.Add(executorActions);
-        executorActions.Controls.Add(ActionButton("Démarrer l'exécuteur",195,delegate{ControlDevExecutor("Start");},true));
-        executorActions.Controls.Add(ActionButton("Arrêter l'exécuteur",185,delegate{ControlDevExecutor("Stop");}));
-        executorActions.Controls.Add(ActionButton("Redémarrer l'exécuteur",215,delegate{ControlDevExecutor("Restart");}));
+        executorActions.Controls.Add(ActionButton("Démarrer l'exécuteur",170,delegate{ControlDevExecutor("Start");},true));
+        executorActions.Controls.Add(ActionButton("Arrêter l'exécuteur",160,delegate{ControlDevExecutor("Stop");}));
+        executorActions.Controls.Add(ActionButton("Redémarrer l'exécuteur",185,delegate{ControlDevExecutor("Restart");}));
+        executorActions.Controls.Add(ActionButton("Tester PowerShell",140,delegate{TestPowerShellEngine();}));
 
         var section=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,
             BackColor=Color.Transparent,Margin=new Padding(0)};
