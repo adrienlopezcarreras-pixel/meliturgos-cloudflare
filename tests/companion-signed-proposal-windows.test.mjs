@@ -368,7 +368,7 @@ test('system.exec timeout terminates the owned process tree, not only its root',
   const helperEnd = asset.indexOf('function PcControl-SystemExec(', helperStart);
   assert.ok(helperStart >= 0 && helperEnd > helperStart);
   const helper = asset.slice(helperStart, helperEnd);
-  assert.match(helper, /System32\\taskkill\\.exe/);
+  assert.ok(helper.includes('System32\\taskkill.exe'));
   assert.ok(helper.includes("'/PID'"));
   assert.ok(helper.includes("'/T'"));
   assert.ok(helper.includes("'/F'"));
