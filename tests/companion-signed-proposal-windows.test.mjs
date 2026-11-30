@@ -396,7 +396,9 @@ test('system.exec bounds inherited pipes when the parent exits before its child'
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
   assert.ok(fixture.includes('INHERITED_PIPE_DRAIN_NOT_BOUNDED'));
   assert.ok(fixture.includes('INHERITED_PIPE_DESCENDANT_STILL_RUNNING'));
-  assert.ok(fixture.includes('PASS: normal parent exit cannot hang on inherited stdout/stderr handles'));
+  assert.ok(fixture.includes('PASS: three normal-parent exits cannot hang on inherited stdout/stderr handles'));
+  assert.ok(fixture.includes('PASS: normal parent exit stops both child and grandchild while bounding inherited pipe drainage.'));
+  assert.ok(fixture.includes('NESTED_DESCENDANT_STILL_RUNNING'));
 });
 
 
