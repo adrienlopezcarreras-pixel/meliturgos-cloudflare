@@ -255,6 +255,16 @@ function Invoke-MelPowerShellTask {
       }
     }
 
+    # Close the job on every path before draining inherited pipe handles.
+    if ($jobHandle -ne [IntPtr]::Zero) {
+      [MelCompanionJobObject]::Close($jobHandle)
+      $jobHandle = [IntPtr]::Zero
+    }
+    # Even if termination fails, never wait indefinitely for pipe EOF.
+    if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 5000)) {
+      $watch.Stop()
+      return (New-MelPowerShellResult $Operation $requestId 'TERMINATION_UNCONFIRMED' '' '' $exitCode $watch.ElapsedMilliseconds 'PIPE_DRAIN_TIMEOUT')
+    }
     $stdoutRead = $stdoutTask.GetAwaiter().GetResult()
     $stderrRead = $stderrTask.GetAwaiter().GetResult()
     $stdout = $stdoutRead.Text
