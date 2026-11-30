@@ -1,108 +1,105 @@
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { assertOwnerLogin } from '../src/evolution/owner-release-cli-auth.mjs';
+import { createOwnerReleaseService, createLocalReleaseJournal } from '../src/evolution/companion-owner-release-plan.mjs';
+import { createGhOwnerReleaseAdapters } from '../src/evolution/companion-owner-release-gh.mjs';
 
-const repository = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
-const workflow = 'deploy-cloudflare-release.yml';
-const validityMs = 15 * 60_000;
 const journalDirectory = join(homedir(), '.mel', 'owner-release-journal');
 
-function gh(args) {
+function runGh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 }
 
-function verifyOwnerIdentity() {
-  // A TTY and a typed fingerprint prove an interactive confirmation, not who
-  // is confirming it. Bind the decision to the repository owner's GitHub CLI
-  // identity; never infer ownership from local machine access alone.
-  const login = gh(['api', 'user', '--jq', '.login']);
-  assertOwnerLogin(login);
+function createService() {
+  const adapters = createGhOwnerReleaseAdapters({ runGh });
+  const store = createLocalReleaseJournal(journalDirectory);
+  return createOwnerReleaseService({ store, ...adapters });
 }
 
-function verifyPointer(branch, sha) {
-  if (!/^release\/[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/.test(branch) || !/^[a-f0-9]{40}$/.test(sha)) {
-    throw new Error('Une branche release/* et le SHA Git complet sont requis.');
+function readPlan(path) {
+  const plan = JSON.parse(readFileSync(path, 'utf8'));
+  if (!plan || typeof plan.id !== 'string' || typeof plan.fingerprint !== 'string') {
+    throw new Error('RELEASE_PLAN_FILE_INVALID');
   }
-  const actual = gh(['api', `repos/${repository}/git/ref/heads/${branch}`, '--jq', '.object.sha']);
-  if (actual !== sha) throw new Error('La branche de release ne pointe plus sur le SHA demandé.');
-  const status = gh(['api', `repos/${repository}/compare/${sha}...main`, '--jq', '.status']);
-  if (!['identical', 'ahead'].includes(status)) throw new Error('Le SHA de release doit appartenir à main.');
+  return plan;
 }
 
-function digest(plan) {
-  return createHash('sha256').update(JSON.stringify([plan.repository, plan.workflow, plan.branch, plan.sha, plan.mode, plan.expiresAt])).digest('hex');
-}
-
-function claimDecision(plan, command) {
-  mkdirSync(journalDirectory, { recursive: true, mode: 0o700 });
-  const file = join(journalDirectory, digest(plan) + '.jsonl');
-  try {
-    writeFileSync(file, JSON.stringify({
-      at: new Date().toISOString(), state: command === 'approve' ? 'approved' : 'revoked', plan
-    }) + '\n', { flag: 'wx', mode: 0o600, flush: true });
-  } catch (error) {
-    if (error.code === 'EEXIST') throw new Error('Ce plan a déjà fait l’objet d’une décision locale.');
-    throw error;
-  }
-  return file;
-}
-
-async function main([command, path, branch, sha, ...extra]) {
-  if (!path || extra.length || !['prepare', 'approve', 'revoke'].includes(command)) {
-    throw new Error('Usage : prepare <fichier> <branche release/*> <SHA> | approve <fichier> | revoke <fichier>');
-  }
-  if (command === 'prepare') {
-    verifyPointer(branch ?? '', sha ?? '');
-    const plan = { repository, workflow, branch, sha, mode: 'companion_desktop', expiresAt: Date.now() + validityMs };
-    writeFileSync(path, JSON.stringify(plan, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    console.log('Plan enregistré pour validation locale par le propriétaire.');
-    return;
-  }
-  verifyOwnerIdentity();
-  if (branch || sha || !process.stdin.isTTY || !process.stdout.isTTY) {
+async function askForOwnerConfirmation(plan, decision) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error('La validation propriétaire exige un terminal interactif.');
   }
-  const plan = JSON.parse(readFileSync(path, 'utf8'));
-  if (plan.repository !== repository || plan.workflow !== workflow || plan.mode !== 'companion_desktop' ||
-      !Number.isSafeInteger(plan.expiresAt) || plan.expiresAt <= Date.now() || plan.expiresAt > Date.now() + validityMs) {
-    throw new Error('Plan invalide ou expiré.');
-  }
-  if (command === 'approve') verifyPointer(plan.branch, plan.sha);
-  const fingerprint = digest(plan).slice(0, 12);
-  console.log(JSON.stringify(plan, null, 2));
+  const fingerprint = plan.fingerprint.slice(0, 12);
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
-  let answer;
   try {
-    answer = await terminal.question(`${command === 'approve' ? 'Pour autoriser ce déploiement Production' : 'Pour révoquer ce plan'}, saisissez ${fingerprint} : `);
+    const answer = await terminal.question(
+      `${decision === 'revoke' ? 'Pour révoquer ce plan' : 'Pour autoriser la soumission de ce déploiement Production'}, saisissez ${fingerprint} : `
+    );
+    if (answer !== fingerprint) throw new Error('RELEASE_OWNER_CONFIRMATION_MISMATCH');
+    return answer;
   } finally {
     terminal.close();
   }
-  if (answer !== fingerprint || Date.now() >= plan.expiresAt) throw new Error('Validation absente ou expirée.');
-  if (command === 'approve') verifyPointer(plan.branch, plan.sha);
-  verifyOwnerIdentity(); // Re-check immediately before the decision is journaled.
-  if (Date.now() >= plan.expiresAt) throw new Error('Validation expirée.');
-  const journal = claimDecision(plan, command);
-  if (command === 'revoke') {
-    console.log('Plan révoqué avant soumission.');
+}
+
+async function main([command, path, branch, sha, ...extra]) {
+  if (!['prepare', 'approve', 'revoke', 'status', 'reconcile'].includes(command) || !path || extra.length) {
+    throw new Error('Usage : prepare <fichier-plan> <branche release/*> <SHA> | approve <fichier-plan> | revoke <fichier-plan> | status <fichier-plan> | reconcile <fichier-plan>');
+  }
+
+  const service = createService();
+  if (command === 'prepare') {
+    if (!branch || !sha || existsSync(path)) throw new Error('RELEASE_PLAN_PATH_OR_CANDIDATE_INVALID');
+    const row = await service.prepare(branch, sha);
+    writeFileSync(path, JSON.stringify(row.plan, null, 2) + '\\n', { flag: 'wx', mode: 0o600 });
+    console.log(JSON.stringify({ state: row.state, plan: row.plan }, null, 2));
+    console.log('Plan préparé et journalisé localement. Aucun workflow n’a été déclenché.');
     return;
   }
-  try {
-    gh(['workflow', 'run', workflow, '--repo', repository, '--ref', 'main',
-      '-f', `release_branch=${plan.branch}`, '-f', `expected_sha=${plan.sha}`,
-      '-f', 'approval=DEPLOY_APPROVED', '-f', 'companion_desktop_release=true']);
-  } catch {
-    appendFileSync(journal, JSON.stringify({ at: new Date().toISOString(), state: 'dispatch_unconfirmed' }) + '\n');
-    throw new Error('Soumission incertaine. Vérifiez GitHub Actions avant de préparer un nouveau plan.');
+
+  if (branch || sha) throw new Error('RELEASE_PLAN_ARGUMENTS_UNEXPECTED');
+  const plan = readPlan(path);
+  const current = await service.status(plan.id);
+  if (current.plan.fingerprint !== plan.fingerprint) throw new Error('RELEASE_PLAN_FILE_DOES_NOT_MATCH_JOURNAL');
+
+  if (command === 'status') {
+    console.log(JSON.stringify(current, null, 2));
+    return;
   }
-  appendFileSync(journal, JSON.stringify({ at: new Date().toISOString(), state: 'submitted' }) + '\n');
-  console.log('Demande transmise à GitHub Actions. La publication reste à confirmer dans le workflow.');
+  if (command === 'reconcile') {
+    const row = await service.reconcile(plan.id);
+    console.log(JSON.stringify(row, null, 2));
+    if (row.state === 'submission_uncertain') {
+      console.log('Aucune correspondance exacte confirmée. Ne relancez pas la soumission ; réconciliez à nouveau après propagation GitHub Actions.');
+    }
+    return;
+  }
+
+  const assertion = await askForOwnerConfirmation(plan, command);
+  if (command === 'revoke') {
+    const row = await service.revoke(plan.id, plan.fingerprint, assertion);
+    console.log(JSON.stringify(row, null, 2));
+    console.log('Plan révoqué dans le journal durable local. Aucun workflow n’a été déclenché.');
+    return;
+  }
+
+  let row = current;
+  if (row.state === 'prepared') {
+    row = await service.approve(plan.id, plan.fingerprint, assertion);
+  } else if (row.state !== 'approved') {
+    throw new Error('RELEASE_PLAN_NOT_APPROVABLE:' + row.state);
+  }
+  row = await service.submit(plan.id, plan.fingerprint, assertion);
+  console.log(JSON.stringify(row, null, 2));
+  if (row.state === 'submitted') {
+    console.log('Workflow retrouvé et lié au plan par ses métadonnées exactes. La réussite de la release reste à vérifier dans GitHub Actions.');
+  } else {
+    console.log('Soumission incertaine ou en attente de propagation. Ne relancez pas approve ; utilisez reconcile <fichier-plan>.');
+  }
 }
 
 main(process.argv.slice(2)).catch(error => {
-  console.error(error.message);
+  console.error(error.code || error.message);
   process.exitCode = 1;
 });
