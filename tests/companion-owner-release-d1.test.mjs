@@ -63,9 +63,10 @@ test('Miniflare D1 runtime preserves owner-release CAS and exact-run reconciliat
       type:'worker',
       name:'owner-release-d1-test',
       config:{
+        type:'worker',
         name:'owner-release-d1-test',
         main:'tests/fixtures/owner-release-d1-worker.mjs',
-        compatibility_date:'2026-09-04',
+        compatibilityDate:'2026-09-04',
         d1_databases:[{
           binding:'DB',
           database_name:'owner-release-d1-test-db',
