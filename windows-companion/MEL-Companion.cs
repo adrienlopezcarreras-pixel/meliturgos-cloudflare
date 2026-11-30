@@ -627,6 +627,21 @@ static class MelApp
     {
         Directory.CreateDirectory(MelDir);
         InstallEmbeddedEngine();
+        // Install the PowerShell diagnostic engine only as a complete pair.
+        // It is never executed during installation or startup.
+        var packagedEngineDirectory = Path.GetDirectoryName(Application.ExecutablePath);
+        var powerShellEngineFiles = new string[] { "MEL-PowerShell-Engine.psm1", "MEL-PowerShell-Worker.ps1" };
+        bool powerShellEngineBundleComplete = true;
+        foreach (var name in powerShellEngineFiles)
+            if (!File.Exists(Path.Combine(packagedEngineDirectory, name))) powerShellEngineBundleComplete = false;
+        if (powerShellEngineBundleComplete)
+            foreach (var name in powerShellEngineFiles)
+            {
+                var from = Path.Combine(packagedEngineDirectory, name);
+                var to = Path.Combine(MelDir, name);
+                if (!string.Equals(Path.GetFullPath(from), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase))
+                    File.Copy(from, to, true);
+            }
         File.WriteAllBytes(AdbWifiPath, Convert.FromBase64String(AdbWifiB64));
         var packagedAndroidPairing = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "MEL-Android-WiFi-Pairing.ps1");
         if (File.Exists(packagedAndroidPairing) && !string.Equals(Path.GetFullPath(packagedAndroidPairing), Path.GetFullPath(AndroidWifiPairingPath), StringComparison.OrdinalIgnoreCase)) File.Copy(packagedAndroidPairing, AndroidWifiPairingPath, true);
