@@ -86,6 +86,9 @@ jobs:
       - name: GEN2-59 contract tests
         run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs
 
+      - name: Cross-session desktop mutex contract
+        run: node --test tests/companion-desktop-global-mutex.test.mjs
+
       - name: Signed Windows Companion proposal contracts
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
       - name: MCP owner consent and proposal contracts
