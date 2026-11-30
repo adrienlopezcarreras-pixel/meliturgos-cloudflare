@@ -35,9 +35,10 @@ class Statement {
     if (s.includes('WHERE grant_id=? AND owner_id=?')) return this.db.grants.find(x=>x.grant_id===a[0]&&x.owner_id===a[1]) || null;
     if (s.includes('WHERE grant_id=?')) return this.db.grants.find(x=>x.grant_id===a[0]) || null;
     if (s.includes("status='ACTIVE'")) {
-      const [owner,scope,now,resource,device]=a;
+      const [owner,scope,now,resource,device,grantId]=a;
       return this.db.grants.find(x=>x.owner_id===owner&&x.scope===scope&&x.status==='ACTIVE'&&x.expires_at>now&&
-        (x.resource===resource||x.resource==='*')&&(!x.device_id||x.device_id===device)) || null;
+        (x.resource===resource||x.resource==='*')&&(!x.device_id||x.device_id===device)&&
+        (grantId===undefined||grantId===null||x.grant_id===grantId)) || null;
     }
     return null;
   }
@@ -64,6 +65,28 @@ test('permission broker denies unauthenticated owners before touching D1', async
   const r=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants'),e);
   assert.equal(r.status,401);
   assert.equal(e.DB.grants.length,0);
+});
+
+
+test('permission resources are explicit and PowerShell grants remain exact-device only',async()=>{
+  const e=env();
+  const missingCreate=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:control',ttl_seconds:3600
+  },{'idempotency-key':'broker-resource-required-0001'}),e);
+  assert.equal(missingCreate.status,400);
+  assert.equal((await missingCreate.json()).code,'PERMISSION_RESOURCE_REQUIRED');
+
+  const missingAuthorize=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
+    scope:'companion:control'
+  }),e);
+  assert.equal(missingAuthorize.status,400);
+  assert.equal((await missingAuthorize.json()).code,'PERMISSION_RESOURCE_REQUIRED');
+
+  const wildcardPowerShell=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
+    scope:'companion:powershell',resource:'*'
+  }),e);
+  assert.equal(wildcardPowerShell.status,400);
+  assert.equal((await wildcardPowerShell.json()).code,'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');
 });
 
 test('grant, list, authorize and revoke form one working permission lifecycle',async()=>{
