@@ -145,6 +145,39 @@ try {
   }
   Write-Host 'PASS: three normal-parent exits cannot hang on inherited stdout/stderr handles; all descendants stopped and timeouts reported.'
 
+  # Nested descendant case: the direct child launches a grandchild before the
+  # root exits. Cleanup must traverse the complete verified process tree.
+  $nestedChildPidPath=(Join-Path $MelDir 'nested-child.pid').Replace("'","''")
+  $nestedGrandchildPidPath=(Join-Path $MelDir 'nested-grandchild.pid').Replace("'","''")
+  $childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'","''")
+  $grandchildCommand='[Console]::Out.WriteLine("NESTED_GRANDCHILD_PIPE_HOLD");Start-Sleep -Seconds 30'
+  $grandchildEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($grandchildCommand))
+  $childCommand="`$grandchild=Start-Process -FilePath '$childPowerShell' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','$grandchildEncoded') -PassThru -WindowStyle Hidden;[IO.File]::WriteAllText('$nestedGrandchildPidPath',[string]`$grandchild.Id);Start-Sleep -Seconds 30"
+  $childEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
+  $rootCommand="`$psi=New-Object Diagnostics.ProcessStartInfo;`$psi.FileName='$childPowerShell';`$psi.Arguments='-NoProfile -NonInteractive -EncodedCommand $childEncoded';`$psi.UseShellExecute=`$false;`$psi.CreateNoWindow=`$true;`$child=[Diagnostics.Process]::Start(`$psi);[IO.File]::WriteAllText('$nestedChildPidPath',[string]`$child.Id);Start-Sleep -Seconds 1;exit 0"
+  $nestedPipeTimedOut=$false
+  try { PcControl-SystemExec @{command=$rootCommand;timeout_ms=5000;require_success_exit=$true} | Out-Null }
+  catch { if($_.Exception.Message -ne 'SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT'){throw};$nestedPipeTimedOut=$true }
+  if(-not $nestedPipeTimedOut){throw 'NESTED_PIPE_DRAIN_NOT_BOUNDED'}
+  if(-not (Test-Path -LiteralPath $nestedChildPidPath) -or -not (Test-Path -LiteralPath $nestedGrandchildPidPath)) {
+    throw 'NESTED_DESCENDANT_PIDS_NOT_RECORDED'
+  }
+  $nestedPids=@(
+    [int](Get-Content -LiteralPath $nestedChildPidPath -Raw),
+    [int](Get-Content -LiteralPath $nestedGrandchildPidPath -Raw)
+  )
+  $nestedStopped=$false
+  for($attempt=0;$attempt -lt 40;$attempt++) {
+    $remaining=@($nestedPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+    if($remaining.Count -eq 0){$nestedStopped=$true;break}
+    Start-Sleep -Milliseconds 100
+  }
+  if(-not $nestedStopped) {
+    foreach($pidValue in $nestedPids){try{Stop-Process -Id $pidValue -Force -ErrorAction SilentlyContinue}catch{}}
+    throw ("NESTED_DESCENDANT_STILL_RUNNING pids=" + ($nestedPids -join ','))
+  }
+  Write-Host 'PASS: normal parent exit stops both child and grandchild while bounding inherited pipe drainage.'
+
   # Simulate PID reuse deterministically. The initial Win32_Process snapshot
   # contains two live descendants, one old PID and one future PID. On the
   # immediate re-check, PID 7200 has been reused by a process created after
