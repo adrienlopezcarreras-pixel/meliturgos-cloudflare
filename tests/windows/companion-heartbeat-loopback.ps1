@@ -82,7 +82,7 @@ public sealed class MelHeartbeatLoopbackServer : IDisposable {
                     }
                     int number = Interlocked.Increment(ref requestCount);
                     int status = number == 1 ? firstStatusCode : 200;
-                    string payload = number == 1 ? "{\"ok\":false}" : "{\"ok\":true,\"engine_online\":true}";
+                    string payload = status == 200 ? "{\"ok\":true,\"engine_online\":true}" : "{\"ok\":false}";
                     byte[] bytes = Encoding.UTF8.GetBytes(payload);
                     string phrase = status == 503 ? "Service Unavailable" : (status == 200 ? "OK" : "Synthetic Failure");
                     byte[] response = Encoding.ASCII.GetBytes(
