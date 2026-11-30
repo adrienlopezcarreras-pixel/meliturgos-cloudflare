@@ -103,7 +103,7 @@ test('local grant persists until revoked and is checked again before acting', ()
   assert.match(policy, /\$session -cne \(Get-SignedControlGrant\)/);
   assert.match(asset, /\$grant\.device -ceq \$ComputerId -and \$grant\.server -ceq \$Server/);
   assert.match(policy, /remote_access_enabled/);
-  assert.match(policy, /\$current\.allowed_apps -notcontains \\$app/);
+  assert.match(policy, /\$current\.allowed_apps -notcontains \$app/);
   const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
   assert.match(action, /AUTHORIZED"[\s\S]+DoEvents\(\)[\s\S]+SIGNED_PROPOSAL_CONTROL_SESSION_ENDED[\s\S]+Start-Process/);
 });
@@ -219,7 +219,7 @@ test('a shared Windows app frame can reuse only the identified Calculator permis
   assert.match(native, /return visibleApps == 1 && calculator/);
   const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
   assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
-  assert.match(policy, /\$current\.allowed_apps -notcontains \\$app/);
+  assert.match(policy, /\$current\.allowed_apps -notcontains \$app/);
 });
 
 test('local diagnostics identify the consent path without recording the grant', () => {
@@ -397,7 +397,7 @@ test('Windows Terminal is admitted only for a verified PowerShell-only shell tre
   assert.match(helper, /\$shells.Count -eq 1 -and \$otherShells.Count -eq 0/);
   const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
   assert.match(policy, /\$processName -eq "WindowsTerminal"[\s\S]+GetWindowText[\s\S]+Get-CimInstance -ClassName Win32_Process[\s\S]+Test-SignedPowerShellTerminal/);
-  assert.match(policy, /\$current.allowed_apps -contains \$app/);
+  assert.match(policy, /\$current.allowed_apps -notcontains \$app/);
 });
 
 
