@@ -380,3 +380,21 @@ test('system.exec timeout terminates the owned process tree, not only its root',
   assert.match(fixture, /TIMED_OUT_DESCENDANT_STILL_RUNNING/);
   assert.match(fixture, /PASS: timeout terminates the root process and its real PowerShell descendant/);
 });
+
+
+test('system.exec bounds inherited pipes when the parent exits before its child', async () => {
+  const helperStart = asset.indexOf('function Stop-PcControlProcessDescendants(');
+  const helperEnd = asset.indexOf('function PcControl-SystemExec(', helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = asset.slice(helperStart, helperEnd);
+  assert.ok(helper.includes('Get-CimInstance -ClassName Win32_Process'));
+  assert.ok(helper.includes('Stop-Process -Id'));
+  const exec = asset.slice(helperEnd, asset.indexOf('function Perform-PcControl(', helperEnd));
+  assert.ok(exec.includes('Task]::WaitAll'));
+  assert.ok(exec.includes('Stop-PcControlProcessDescendants'));
+  assert.ok(exec.includes('SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT'));
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('INHERITED_PIPE_DRAIN_NOT_BOUNDED'));
+  assert.ok(fixture.includes('INHERITED_PIPE_DESCENDANT_STILL_RUNNING'));
+  assert.ok(fixture.includes('PASS: normal parent exit cannot hang on inherited stdout/stderr handles'));
+});
