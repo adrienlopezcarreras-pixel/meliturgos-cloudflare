@@ -14,6 +14,16 @@ function gh(args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 }
 
+function verifyOwnerIdentity() {
+  // A TTY and a typed fingerprint prove an interactive confirmation, not who
+  // is confirming it. Bind the decision to the repository owner's GitHub CLI
+  // identity; never infer ownership from local machine access alone.
+  const login = gh(['api', 'user', '--jq', '.login']);
+  if (login !== 'adrienlopezcarreras-pixel') {
+    throw new Error('GITHUB_OWNER_IDENTITY_MISMATCH');
+  }
+}
+
 function verifyPointer(branch, sha) {
   if (!/^release\/[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/.test(branch) || !/^[a-f0-9]{40}$/.test(sha)) {
     throw new Error('Une branche release/* et le SHA Git complet sont requis.');
@@ -53,6 +63,7 @@ async function main([command, path, branch, sha, ...extra]) {
     console.log('Plan enregistré pour validation locale par le propriétaire.');
     return;
   }
+  verifyOwnerIdentity();
   if (branch || sha || !process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error('La validation propriétaire exige un terminal interactif.');
   }
@@ -73,6 +84,7 @@ async function main([command, path, branch, sha, ...extra]) {
   }
   if (answer !== fingerprint || Date.now() >= plan.expiresAt) throw new Error('Validation absente ou expirée.');
   if (command === 'approve') verifyPointer(plan.branch, plan.sha);
+  verifyOwnerIdentity(); // Re-check immediately before the decision is journaled.
   if (Date.now() >= plan.expiresAt) throw new Error('Validation expirée.');
   const journal = claimDecision(plan, command);
   if (command === 'revoke') {
