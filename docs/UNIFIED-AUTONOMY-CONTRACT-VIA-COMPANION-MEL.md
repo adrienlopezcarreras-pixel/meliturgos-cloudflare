@@ -124,3 +124,46 @@ VIA n'est pas un deuxième registre de vérité. Les listes locales de tâches p
 7. Qualifier les mêmes fixtures dans les trois runtimes ; seulement ensuite proposer la promotion.
 
 **Règle de livraison :** une fonctionnalité n'est pas « faite » parce qu'elle existe dans VIA ou Companion. Elle est terminée seulement quand MEL sait aussi l'orchestrer, que les trois adaptateurs passent les mêmes tests, et que les preuves d'exécution sont liées au SHA exact. Aucun pourcentage de complétion sans ces preuves.
+
+
+## 10. Mode transitoire — GPT coordinateur jusqu'à la reprise par MEL
+
+Tant que le registre commun, le scheduler autonome et les adaptateurs de MEL ne sont pas implémentés et qualifiés, **GPT est le coordinateur opérationnel provisoire de MEL**. Il ne faut pas attendre que MEL sache déjà s'orchestrer pour faire avancer le chantier qui lui donnera cette capacité.
+
+### Responsabilités de GPT pendant cette phase
+
+- maintenir la vue consolidée des projets, travaux, PR, blocages, dépendances et preuves ;
+- choisir le prochain travail utile et ordonner les priorités selon les consignes du propriétaire, les dépendances et les risques ;
+- distribuer les tâches aux sessions GPT spécialisées, à VIA, au Companion et aux moteurs locaux disponibles ;
+- suivre les résultats réels, comparer les SHA, lire les tests et journaux, détecter les régressions ;
+- décider des corrections réversibles dans le périmètre autorisé, puis relancer les tests ;
+- contrôler la relance des pages GPT : surveiller l'état des onglets et générations, restaurer les sessions fermées ou bloquées, relire le checkpoint et réconcilier l'état avant de renvoyer une instruction ;
+- conserver une file de travail persistante et un journal de décisions afin qu'une nouvelle session coordinatrice reprenne sans repartir de zéro.
+
+### Passation progressive à MEL
+
+GPT ne cède une responsabilité à MEL qu'après :
+1. implémentation dans MEL ;
+2. tests exact-SHA réussis ;
+3. vérification du comportement en panne et après redémarrage ;
+4. preuve que la fonction opère sans dépendance à GPT ;
+5. compatibilité vérifiée avec VIA et Companion.
+
+Les responsabilités peuvent être transférées capacité par capacité. GPT garde la supervision des capacités non encore qualifiées et vérifie les preuves de MEL après chaque transfert. Il reste possible de reprendre temporairement une capacité si son watchdog échoue, sans désactiver STOP ni contourner les permissions.
+
+### Limite d'exécution à ne pas masquer
+
+GPT dans une conversation ne dispose pas, à lui seul, d'un timer autonome lui permettant de se réveiller et d'envoyer un nouveau message après la fin du tour. La continuité entre les tours doit être fournie par un déclencheur effectif (Companion/VIA, navigateur autorisé ou automatisation planifiée) qui détecte l'état, restaure la session et soumet le contexte/checkpoint. Tant que ce déclencheur n'est pas installé et testé, la relance n'est pas considérée opérationnelle et une intervention au prochain tour reste nécessaire.
+
+La relance d'un onglet GPT et le renvoi d'une consigne sont deux actions distinctes. Avant tout renvoi, GPT/Companion doit rechercher une réponse déjà reçue afin d'éviter les doublons. Une session indisponible ne doit pas immobiliser les tâches locales ou déterministes.
+
+### Critères d'acceptation du mode transitoire
+
+- une file de tâches partagée et persistante permet à une nouvelle session GPT coordinatrice de reprendre ;
+- chaque tâche possède un responsable, un objectif, une priorité, un checkpoint, un prochain réveil et une preuve attendue ;
+- GPT peut déléguer, vérifier, corriger et relancer sans perdre l'état global ;
+- la fermeture ou le blocage d'une page GPT déclenche une restauration contrôlée par le watchdog ;
+- aucune requête ambiguë n'est soumise deux fois ;
+- l'indisponibilité de GPT déclenche le backoff et laisse avancer le travail non dépendant d'un modèle ;
+- les transferts de responsabilité vers MEL sont fondés sur des tests et preuves, jamais sur une simple déclaration de disponibilité.
+
