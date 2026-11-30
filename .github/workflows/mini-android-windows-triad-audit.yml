@@ -198,6 +198,12 @@ jobs:
           Write-Host "COMPANION_REAL_EXE_SELF_TEST_PASS version=$($report.version) remote_access=false"
           New-Item -ItemType Directory -Force -Path artifacts/windows | Out-Null
           Copy-Item $reportPath 'artifacts/windows/windows-real-exe-self-test.json'
+      - name: Exercise actual packaged Heartbeat 503-to-200 recovery on loopback only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke/MEL-Companion.exe'
+          & ./tests/windows/companion-heartbeat-loopback.ps1 -CompanionExe $exe
       - name: Verify installed PowerShell engine ACL is per-user
         shell: pwsh
         run: |
