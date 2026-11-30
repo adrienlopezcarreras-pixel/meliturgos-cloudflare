@@ -131,6 +131,7 @@ jobs:
           foreach($p in @('assets/MEL-Computer-Companion.ps1','assets/MEL-Computer-Setup.ps1',
             'scripts/build-windows-release.ps1','scripts/verify-windows-release.ps1',
             'windows-companion/MEL-PowerShell-Engine.psm1','windows-companion/MEL-PowerShell-Worker.ps1',
+            'windows-companion/Test-MEL-PowerShell-Engine.ps1',
             'tests/windows/companion-powershell-engine.ps1')) {
             $tokens=$null; $errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $p),[ref]$tokens,[ref]$errors)
