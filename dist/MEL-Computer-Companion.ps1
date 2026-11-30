@@ -3833,6 +3833,39 @@ function PcControl-SystemInfo {
   return @{ action="system.info"; hostname=$env:COMPUTERNAME; user=$env:USERNAME; os=$os.Caption; version=$os.Version; architecture=$os.OSArchitecture; cpu=$cpu.Name; logical_processors=[int]$cs.NumberOfLogicalProcessors; memory_bytes=[long]$cs.TotalPhysicalMemory; powershell=$PSVersionTable.PSVersion.ToString() }
 }
 
+function Stop-PcControlProcessTree([Diagnostics.Process]$Process) {
+  if ($null -eq $Process) { return }
+  $processId = 0
+  try { $processId = [int]$Process.Id } catch { return }
+  if ($processId -le 0) { return }
+
+  # .NET Framework Process.Kill() terminates only the root process. A
+  # timed-out PowerShell command may have launched descendants that still
+  # hold stdout/stderr handles open. Use taskkill's PID-scoped tree operation
+  # so only this command's process tree is terminated.
+  $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
+  if (-not (Test-Path -LiteralPath $taskkill -PathType Leaf)) {
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
+    throw 'SYSTEM_EXEC_TREE_KILL_UNAVAILABLE'
+  }
+  $killer = $null
+  try {
+    $killer = Start-Process -FilePath $taskkill -ArgumentList @('/PID',[string]$processId,'/T','/F') -PassThru -WindowStyle Hidden -ErrorAction Stop
+    if (-not $killer.WaitForExit(5000)) {
+      try { $killer.Kill() } catch {}
+      throw 'SYSTEM_EXEC_TREE_KILL_TIMEOUT'
+    }
+    # taskkill can return nonzero when the root exits between the timeout
+    # and cleanup. The process tree is still checked below by the caller.
+  } catch {
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
+    throw
+  } finally {
+    if ($killer) { try { $killer.Dispose() } catch {} }
+  }
+  try { [void]$Process.WaitForExit(3000) } catch {}
+}
+
 function PcControl-SystemExec($payload) {
   $command = [string]$payload.command
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
@@ -3862,7 +3895,7 @@ function PcControl-SystemExec($payload) {
       Update-CompanionSupervision -DuringCommand -SkipNetworkHeartbeat:($remainingMs -lt 6000)
     }
   } catch {
-    try { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) } } catch {}
+    try { Stop-PcControlProcessTree $p } catch { try { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) } } catch {} }
     throw
   } finally { $executionClock.Stop() }
   $p.WaitForExit()
