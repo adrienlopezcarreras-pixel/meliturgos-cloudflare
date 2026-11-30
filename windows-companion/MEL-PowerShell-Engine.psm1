@@ -1,5 +1,86 @@
 Set-StrictMode -Version 2.0
 
+function Initialize-MelPowerShellJobObjectSupport {
+  if ('MelCompanionJobObject' -as [type]) { return }
+  $source = @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class MelCompanionJobObject {
+  [StructLayout(LayoutKind.Sequential)]
+  private struct BasicLimitInformation {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct IoCounters {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct ExtendedLimitInformation {
+    public BasicLimitInformation BasicLimitInformation;
+    public IoCounters IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool CloseHandle(IntPtr handle);
+
+  public static IntPtr CreateKillOnClose() {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr memory = IntPtr.Zero;
+    try {
+      ExtendedLimitInformation info = new ExtendedLimitInformation();
+      info.BasicLimitInformation.LimitFlags = 0x00002000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+      int size = Marshal.SizeOf(typeof(ExtendedLimitInformation));
+      memory = Marshal.AllocHGlobal(size);
+      Marshal.StructureToPtr(info, memory, false);
+      if (!SetInformationJobObject(job, 9, memory, (uint)size)) {
+        CloseHandle(job);
+        return IntPtr.Zero;
+      }
+      return job;
+    } finally {
+      if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
+    }
+  }
+  public static bool Assign(IntPtr job, IntPtr process) {
+    return job != IntPtr.Zero && process != IntPtr.Zero && AssignProcessToJobObject(job, process);
+  }
+  public static bool Terminate(IntPtr job, uint exitCode) {
+    return job != IntPtr.Zero && TerminateJobObject(job, exitCode);
+  }
+  public static void Close(IntPtr job) {
+    if (job != IntPtr.Zero) CloseHandle(job);
+  }
+}
+'@
+  Add-Type -TypeDefinition $source -Language CSharp -ErrorAction Stop
+}
+
 function ConvertTo-MelWindowsArgument([string]$Value) {
   $builder = New-Object System.Text.StringBuilder
   [void]$builder.Append('"')
@@ -89,12 +170,28 @@ function Invoke-MelPowerShellTask {
   $stdout = ''
   $stderr = ''
   $exitCode = $null
+  $jobHandle = [IntPtr]::Zero
   $status = 'FAILED'
   $errorCode = ''
   try {
     $process.StartInfo = $startInfo
     if (-not $process.Start()) {
       return (New-MelPowerShellResult $Operation $requestId 'FAILED_TO_START' '' '' $null 0 'PROCESS_START_FAILED')
+    }
+
+    # Put the fixed worker in a kill-on-close Job Object so timeout/cancellation
+    # cannot leave descendants running after the parent worker is terminated.
+    try {
+      Initialize-MelPowerShellJobObjectSupport
+      $jobHandle = [MelCompanionJobObject]::CreateKillOnClose()
+    } catch {
+      try { $process.Kill(); $process.WaitForExit(5000) } catch {}
+      return (New-MelPowerShellResult $Operation $requestId 'FAILED' '' '' $null 0 'JOB_OBJECT_SUPPORT_UNAVAILABLE')
+    }
+    if ($jobHandle -eq [IntPtr]::Zero -or -not [MelCompanionJobObject]::Assign($jobHandle,$process.Handle)) {
+      if ($jobHandle -ne [IntPtr]::Zero) { [MelCompanionJobObject]::Close($jobHandle); $jobHandle = [IntPtr]::Zero }
+      try { $process.Kill(); $process.WaitForExit(5000) } catch {}
+      return (New-MelPowerShellResult $Operation $requestId 'FAILED' '' '' $null 0 'JOB_OBJECT_ASSIGNMENT_FAILED')
     }
 
     # Drain both pipes asynchronously to prevent the classic stdout/stderr deadlock.
@@ -109,7 +206,8 @@ function Invoke-MelPowerShellTask {
     }
 
     if ($cancelled -or $timedOut) {
-      try { $process.Kill() } catch {}
+      $jobTerminated = [MelCompanionJobObject]::Terminate($jobHandle,1)
+      if (-not $jobTerminated) { try { $process.Kill() } catch {} }
       if (-not $process.WaitForExit(5000)) {
         $errorCode = 'PROCESS_TERMINATION_UNCONFIRMED'
         $status = 'TERMINATION_UNCONFIRMED'
@@ -155,6 +253,7 @@ function Invoke-MelPowerShellTask {
     $watch.Stop()
     return (New-MelPowerShellResult $Operation $requestId 'FAILED' $stdout $stderr $exitCode $watch.ElapsedMilliseconds 'ENGINE_EXCEPTION')
   } finally {
+    if ($jobHandle -ne [IntPtr]::Zero) { [MelCompanionJobObject]::Close($jobHandle) }
     if ($process) { $process.Dispose() }
   }
 }
