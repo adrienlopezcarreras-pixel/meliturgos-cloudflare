@@ -363,7 +363,7 @@ function Flush-CommandResult {
     [System.IO.File]::Delete($script:ResultJournal)
     return $true
   } catch {
-    Write-Warning "MEL_RESULT_DELIVERY_UNCONFIRMED"
+    Write-Warning ("MEL_RESULT_DELIVERY_UNCONFIRMED: " + $_.Exception.GetType().FullName + ": " + $_.Exception.Message)
     return $false
   }
 }
@@ -385,6 +385,7 @@ function Submit-CommandResult($body) {
   $childPrefix=@'
 param([string]$Mode,[string]$Journal,[string]$Ack)
 $ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Security -ErrorAction Stop
 $script:ResultJournal=$Journal
 $global:FixtureMode=$Mode
 $global:FixtureAck=$Ack
