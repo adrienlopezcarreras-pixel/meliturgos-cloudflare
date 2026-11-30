@@ -17,6 +17,13 @@ class Statement {
       return { success:true, meta:{changes:1} };
     }
     if (s.includes('INSERT INTO permission_audit')) {
+      if (s.includes('WHERE NOT EXISTS')) {
+        const [id, owner, actor, grant, at, guardedGrant] = this.args;
+        if (this.db.audit.some(x => x.grant_id === guardedGrant && x.action === 'GRANT_REVOKED'))
+          return { success:true, meta:{changes:0} };
+        this.db.audit.push({ event_id:id, owner_id:owner, actor_id:actor, grant_id:grant, action:'GRANT_REVOKED', event_at:at, details_json:'{}' });
+        return { success:true, meta:{changes:1} };
+      }
       const [id, owner, actor, grant, action, at, details] = this.args;
       this.db.audit.push({ event_id:id, owner_id:owner, actor_id:actor, grant_id:grant, action, event_at:at, details_json:details });
       return { success:true, meta:{changes:1} };
@@ -168,6 +175,22 @@ test('grant, list, authorize and revoke form one working permission lifecycle',a
   }),e);
   assert.equal(denied.status,403);
   assert.equal((await denied.json()).authorized,false);
+});
+
+test('concurrent revocations transition once and append one audit event',async()=>{
+  const e=env();
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+  },{'idempotency-key':'broker-concurrent-revoke-create-0001'}),e);
+  assert.equal(created.status,201);
+  const grant=(await created.json()).grant;
+  const revoke=()=>maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
+  const [a,b]=await Promise.all([revoke(),revoke()]);
+  assert.equal(a.status,200);
+  assert.equal(b.status,200);
+  const row=e.DB.grants.find(x=>x.grant_id===grant.id);
+  assert.equal(row.status,'REVOKED');
+  assert.equal(e.DB.audit.filter(x=>x.grant_id===grant.id&&x.action==='GRANT_REVOKED').length,1);
 });
 
 test('unimplemented scopes cannot be granted or authorized before consumer enforcement exists',async()=>{
