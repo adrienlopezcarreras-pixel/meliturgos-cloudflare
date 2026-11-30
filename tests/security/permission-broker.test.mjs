@@ -36,8 +36,9 @@ class Statement {
     if (s.includes('WHERE grant_id=?')) return this.db.grants.find(x=>x.grant_id===a[0]) || null;
     if (s.includes("status='ACTIVE'")) {
       const [owner,scope,now,resource,device,grantId]=a;
+      const exactPowerShell = s.includes("resource=? AND device_id=?");
       return this.db.grants.find(x=>x.owner_id===owner&&x.scope===scope&&x.status==='ACTIVE'&&x.expires_at>now&&
-        (x.resource===resource||x.resource==='*')&&(!x.device_id||x.device_id===device)&&
+        (exactPowerShell ? x.resource===resource&&x.device_id===device : (x.resource===resource||x.resource==='*')&&(!x.device_id||x.device_id===device))&&
         (grantId===undefined||grantId===null||x.grant_id===grantId)) || null;
     }
     return null;
@@ -83,10 +84,24 @@ test('permission resources are explicit and PowerShell grants remain exact-devic
   assert.equal((await missingAuthorize.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
 
   const wildcardPowerShell=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
-    scope:'companion:powershell',resource:'*'
+    scope:'companion:powershell',resource:'*',device_id:'pc-01'
   }),e);
   assert.equal(wildcardPowerShell.status,400);
   assert.equal((await wildcardPowerShell.json()).code,'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');
+
+  // Defend existing installations with a legacy wildcard row: the public
+  // authorize route must not use it to authorize an exact PowerShell target.
+  e.DB.grants.push({
+    grant_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    owner_id:'adrien',scope:'companion:powershell',resource:'*',device_id:null,
+    status:'ACTIVE',expires_at:Date.now()+60_000,created_at:Date.now()
+  });
+  const legacyWildcard=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'
+  }),e);
+  assert.equal(legacyWildcard.status,403);
+  assert.equal((await legacyWildcard.json()).authorized,false);
+  assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'})).ok,false);
 });
 
 test('grant, list, authorize and revoke form one working permission lifecycle',async()=>{
