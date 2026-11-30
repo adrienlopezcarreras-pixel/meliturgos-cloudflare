@@ -214,3 +214,48 @@ try {
 Write-Host 'COMPANION_REAL_POWERSHELL_SUBPROCESS_OK'
 # The tested child exit code 17 is intentional; normalize the fixture's own exit.
 exit 0
+
+
+# The direct PowerShell command path must re-read the owner's dedicated
+# allowlist and reject both a missing opt-in and a later revocation.
+$powerShellGuardStart = $source.IndexOf('function Assert-LocalPowerShellOptIn {')
+$powerShellGuardEnd = $source.IndexOf('function Stop-PcControlProcessTree(', $powerShellGuardStart)
+if ($powerShellGuardStart -lt 0 -or $powerShellGuardEnd -le $powerShellGuardStart) {
+  throw 'LOCAL_POWERSHELL_OPT_IN_GUARD_MISSING'
+}
+. ([ScriptBlock]::Create($source.Substring($powerShellGuardStart,$powerShellGuardEnd-$powerShellGuardStart)))
+$ConfigPath = Join-Path ([IO.Path]::GetTempPath()) ('mel-local-powershell-opt-in-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+  '{"remote_access_enabled":true,"allowed_apps":["notepad","chrome"]}' | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  try {
+    Assert-LocalPowerShellOptIn
+    throw 'DIRECT_POWERSHELL_SUCCEEDED_WITHOUT_OWNER_OPT_IN'
+  } catch {
+    if ($_.Exception.Message -ne 'LOCAL_POWERSHELL_OPT_IN_REQUIRED') { throw }
+  }
+  '{"remote_access_enabled":true,"allowed_apps":["notepad","powershell"]}' | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  Assert-LocalPowerShellOptIn
+  '{"remote_access_enabled":true,"allowed_apps":["notepad"]}' | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  try {
+    Assert-LocalPowerShellOptIn
+    throw 'DIRECT_POWERSHELL_IGNORED_LOCAL_REVOCATION'
+  } catch {
+    if ($_.Exception.Message -ne 'LOCAL_POWERSHELL_OPT_IN_REQUIRED') { throw }
+  }
+  Remove-Item -LiteralPath $ConfigPath -Force
+  try {
+    Assert-LocalPowerShellOptIn
+    throw 'DIRECT_POWERSHELL_SUCCEEDED_WITHOUT_LOCAL_CONFIG'
+  } catch {
+    if ($_.Exception.Message -ne 'LOCAL_POWERSHELL_OPT_IN_REQUIRED') { throw }
+  }
+} finally {
+  Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue
+}
+$execStart = $source.IndexOf('function PcControl-SystemExec(')
+$execEnd = $source.IndexOf('function Perform-PcControl(', $execStart)
+if ($execStart -lt 0 -or $execEnd -le $execStart) { throw 'DIRECT_POWERSHELL_EXEC_HANDLER_MISSING' }
+$execSource = $source.Substring($execStart,$execEnd-$execStart)
+if (-not $execSource.Contains('$payload.require_local_powershell_permission')) { throw 'DIRECT_POWERSHELL_EXEC_MARKER_MISSING' }
+if ([regex]::Matches($execSource,'Assert-LocalPowerShellOptIn').Count -lt 3) { throw 'DIRECT_POWERSHELL_OPT_IN_NOT_RECHECKED' }
+Write-Host 'COMPANION_DIRECT_POWERSHELL_OPT_IN_AND_REVOCATION_OK'
