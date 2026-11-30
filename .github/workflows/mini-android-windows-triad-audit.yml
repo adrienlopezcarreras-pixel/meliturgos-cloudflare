@@ -151,12 +151,14 @@ jobs:
           }
           ./scripts/build-windows-release.ps1 -Version '2.3.20' -SourceSha '${{ github.sha }}'
           ./scripts/verify-windows-release.ps1 -PackageDir 'artifacts/windows' -Version '2.3.20' -SourceSha '${{ github.sha }}'
-      - name: Run native PowerShell engine 45-case Windows qualification
+      - name: Run native PowerShell engine 47-case Windows qualification
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-powershell-engine.ps1"
+          $testOutput = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-powershell-engine.ps1" 2>&1
+          $testOutput | ForEach-Object { Write-Host $_ }
           if ($LASTEXITCODE -ne 0) { throw "POWERSHELL_ENGINE_TEST_EXIT_$LASTEXITCODE" }
+          if (($testOutput -join "`n") -notmatch 'WINDOWS_POWERSHELL_ENGINE_TESTS=47/47') { throw 'POWERSHELL_ENGINE_TEST_COUNT_47_NOT_CONFIRMED' }
       - name: Exercise system.exec bounded pipes and Windows Job Object on Windows PowerShell 5.1
         shell: powershell
         run: |
