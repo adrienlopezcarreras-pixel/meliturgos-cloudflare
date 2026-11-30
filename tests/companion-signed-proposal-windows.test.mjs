@@ -327,7 +327,7 @@ test('PowerShell 5.1 signed HMAC canonical JSON matches ECMAScript and runs in W
   const step = 'Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1';
   const fixture = 'companion-signed-proposal-canonical-json.ps1';
   for (const workflow of [release, triad]) {
-    assert.match(workflow, step);
-    assert.match(workflow, fixture);
+    assert.ok(workflow.includes(step), 'Windows PowerShell 5.1 HMAC step is missing');
+    assert.ok(workflow.includes(fixture), 'Windows PowerShell 5.1 HMAC fixture path is missing');
   }
 });
