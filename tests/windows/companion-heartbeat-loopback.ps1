@@ -59,9 +59,18 @@ public sealed class MelHeartbeatLoopbackServer : IDisposable {
                     var firstLine = headerText.Split(new string[] { "\r\n" }, StringSplitOptions.None)[0];
                     lastPath = firstLine;
                     int contentLength = 0;
+                    bool expectContinue = false;
                     foreach (var line in headerText.Split(new string[] { "\r\n" }, StringSplitOptions.None)) {
                         if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
                             int.TryParse(line.Substring("Content-Length:".Length).Trim(), out contentLength);
+                        if (line.StartsWith("Expect:", StringComparison.OrdinalIgnoreCase) &&
+                            line.IndexOf("100-continue", StringComparison.OrdinalIgnoreCase) >= 0)
+                            expectContinue = true;
+                    }
+                    if (expectContinue) {
+                        byte[] interim = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\\r\\n\\r\\n");
+                        stream.Write(interim, 0, interim.Length);
+                        stream.Flush();
                     }
                     var body = new byte[4096];
                     while (contentLength > 0) {
