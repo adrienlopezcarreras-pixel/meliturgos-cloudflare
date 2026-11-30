@@ -237,6 +237,7 @@ exit 0
   # Deterministically hold one pipe-drain task open and exercise the same
   # decision helper used by Invoke-MelPowerShellTask. No orphan process,
   # network access, production configuration or OAuth is involved.
+  Import-Module -Name $module -Force
   $drainModule = Get-Module MEL-PowerShell-Engine
   $pendingDrain = New-Object 'System.Threading.Tasks.TaskCompletionSource[object]'
   $completedDrain = [System.Threading.Tasks.Task]::FromResult([object]$null)
