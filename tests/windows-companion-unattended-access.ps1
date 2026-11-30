@@ -213,9 +213,6 @@ try {
 }
 Write-Host 'COMPANION_REAL_POWERSHELL_SUBPROCESS_OK'
 # The tested child exit code 17 is intentional; normalize the fixture's own exit.
-exit 0
-
-
 # The direct PowerShell command path must re-read the owner's dedicated
 # allowlist and reject both a missing opt-in and a later revocation.
 $powerShellGuardStart = $source.IndexOf('function Assert-LocalPowerShellOptIn {')
@@ -259,3 +256,5 @@ $execSource = $source.Substring($execStart,$execEnd-$execStart)
 if (-not $execSource.Contains('$payload.require_local_powershell_permission')) { throw 'DIRECT_POWERSHELL_EXEC_MARKER_MISSING' }
 if ([regex]::Matches($execSource,'Assert-LocalPowerShellOptIn').Count -lt 3) { throw 'DIRECT_POWERSHELL_OPT_IN_NOT_RECHECKED' }
 Write-Host 'COMPANION_DIRECT_POWERSHELL_OPT_IN_AND_REVOCATION_OK'
+
+exit 0
