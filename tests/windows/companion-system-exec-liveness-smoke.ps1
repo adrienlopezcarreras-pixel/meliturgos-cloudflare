@@ -7,7 +7,7 @@ $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Comput
 $tokens=$null; $parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){$details=($parseErrors|ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }) -join ' | ';throw ('COMPANION_PARSE_FAILED:'+$details)}
-foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','Convert-PcControlCreationDateUtc','Stop-PcControlProcessDescendants','Assert-ActiveRemoteCommand','PcControl-SystemExec')) {
+foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','Convert-PcControlCreationDateUtc','Stop-PcControlProcessDescendants','Assert-ActiveRemoteCommand','Assert-LocalRemoteAccess','PcControl-SystemExec')) {
   $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if($null -eq $node){throw ('MISSING_REAL_HELPER:'+ $name)}
   Invoke-Expression $node.Extent.Text
@@ -90,7 +90,7 @@ function Invoke-RestMethod { param([string]$Uri,[string]$Method,$Headers,[int]$T
 $childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'", "''")
 $childCommand='Start-Sleep -Seconds 30'
 $childEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
-$localRevokeCommand="`$grant='{"remote_access_enabled":false}';[IO.File]::WriteAllText('$localGrantPath',`$grant);`$child=Start-Process -FilePath '$childPowerShell' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','$childEncoded') -PassThru -WindowStyle Hidden;[IO.File]::WriteAllText('$localRevokedPidPath',[string]`$child.Id);Start-Sleep -Seconds 30"
+$localRevokeCommand="`$grant='`"{`"remote_access_enabled`":false}';[IO.File]::WriteAllText('$localGrantPath',`$grant);`$child=Start-Process -FilePath '$childPowerShell' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','$childEncoded') -PassThru -WindowStyle Hidden;[IO.File]::WriteAllText('$localRevokedPidPath',[string]`$child.Id);Start-Sleep -Seconds 30"
 $localRevocationObserved=$false
 try { PcControl-SystemExec @{command=$localRevokeCommand;timeout_ms=60000} 'local-revocation-fixture-001' | Out-Null }
 catch { if($_.Exception.Message -ne 'REMOTE_ACCESS_DISABLED_LOCALLY'){throw};$localRevocationObserved=$true }
