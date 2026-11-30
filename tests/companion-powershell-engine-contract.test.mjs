@@ -36,8 +36,11 @@ test('execution has bounded timeout, cancellation and output size', () => {
   assert.match(moduleSource, /OUTPUT_LIMIT_EXCEEDED/);
 });
 
-test('process listing is capped and does not expose command lines or user identities', () => {
+test('process listing is capped at 100 and marks truncation only when an item is omitted', () => {
+  assert.match(workerSource, /Select-Object -First 101/);
+  assert.match(workerSource, /\$truncated = \$sample\.Count -gt 100/);
   assert.match(workerSource, /Select-Object -First 100/);
+  assert.match(workerSource, /truncated = \$truncated/);
   assert.doesNotMatch(workerSource, /CommandLine|StartTime|UserName/);
 });
 
