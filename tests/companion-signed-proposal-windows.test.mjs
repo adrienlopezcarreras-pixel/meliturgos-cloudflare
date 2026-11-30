@@ -443,6 +443,6 @@ test('descendant cleanup is bounded to the root process lifetime and guards PID 
   assert.ok(helper.includes('$currentCreatedAt -ne $entry.CreatedAt'));
   const exec = asset.slice(end, asset.indexOf('function Perform-PcControl(', end));
   assert.ok(exec.includes('$rootStartedAt = $p.StartTime'));
-  assert.ok(exec.includes('$rootExitedAt = Get-Date'));
+  assert.ok(exec.includes('$rootExitedAt = $p.ExitTime'));
   assert.ok(exec.includes('Stop-PcControlProcessDescendants ([int]$p.Id) $rootStartedAt $rootExitedAt'));
 });
