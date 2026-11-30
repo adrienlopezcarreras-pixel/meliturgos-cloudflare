@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Miniflare } from 'miniflare';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { D1CompanionOwnerReleaseJournal } from '../src/evolution/companion-owner-release-d1.js';
-import { createOwnerReleaseService } from '../src/evolution/companion-owner-release-plan.mjs';
+import { createOwnerReleaseService, REPOSITORY, WORKFLOW, expectedOwnerRunName } from '../src/evolution/companion-owner-release-plan.mjs';
 const ID='12345678-1234-1234-1234-123456789abc', SHA='a'.repeat(40), BRANCH='release/test';
 function row(state='prepared',version=0){
   return {plan:{id:ID,fingerprint:'b'.repeat(64)},state,version,updatedAt:100000+version};
@@ -54,4 +55,57 @@ test('two owner services sharing D1 cannot dispatch the same approved plan twice
     await assert.rejects(b.submit(p.id,p.fingerprint,'owner:submit'),/NOT_APPROVED/);
     assert.equal(dispatches,1);
   }finally{db.close();}
+});
+
+test('Miniflare D1 runtime preserves owner-release CAS and exact-run reconciliation',async()=>{
+  const mf=new Miniflare({
+    modules:true,
+    script:'export default { async fetch() { return new Response("ok"); } }',
+    compatibilityDate:'2026-09-04',
+    d1Databases:['DB']
+  });
+  try {
+    const db=await mf.getD1Database('DB');
+    let dispatches=0, runs=[];
+    const deps={
+      now:()=>100000,
+      newId:()=>ID,
+      verifyPointer:async(b,s)=>b===BRANCH&&s===SHA,
+      authenticateOwner:async({decision,assertion})=>assertion==='owner:'+decision,
+      dispatch:async()=>{dispatches++;throw Error('ambiguous transport result');},
+      findRun:async()=>runs
+    };
+    const a=createOwnerReleaseService({...deps,store:new D1CompanionOwnerReleaseJournal(db)});
+    const plan=(await a.prepare(BRANCH,SHA)).plan;
+    await a.approve(plan.id,plan.fingerprint,'owner:approve');
+    const b=createOwnerReleaseService({...deps,store:new D1CompanionOwnerReleaseJournal(db)});
+    const attempts=await Promise.allSettled([
+      a.submit(plan.id,plan.fingerprint,'owner:submit'),
+      b.submit(plan.id,plan.fingerprint,'owner:submit')
+    ]);
+    assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
+    assert.equal(dispatches,1);
+    assert.equal((await b.status(plan.id)).state,'submission_uncertain');
+    runs=[{
+      id:42,
+      repository:{full_name:REPOSITORY},
+      path:'.github/workflows/'+WORKFLOW+'@refs/heads/main',
+      head_branch:'main',
+      event:'workflow_dispatch',
+      display_title:expectedOwnerRunName(plan),
+      created_at:new Date(plan.createdAt+1000).toISOString(),
+      status:'completed',
+      conclusion:'success'
+    }];
+    const reconciled=await b.reconcile(plan.id);
+    assert.equal(reconciled.state,'submitted');
+    assert.equal(reconciled.runId,42);
+    assert.equal(reconciled.workflowResult.conclusion,'success');
+    const history=await db.prepare('SELECT state,version FROM companion_owner_release_journal WHERE plan_id=? ORDER BY version').bind(plan.id).all();
+    assert.deepEqual(history.results.map(x=>[x.state,x.version]),[
+      ['prepared',0],['approved',1],['submission_uncertain',2],['submitted',3]
+    ]);
+  } finally {
+    await mf.dispose();
+  }
 });
