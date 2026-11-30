@@ -4220,6 +4220,10 @@ function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootSta
   return $descendants.Count
 }
 
+if (-not ('MelPcBoundedReader' -as [type])) {
+  Add-Type -TypeDefinition $ProcessRuntime -Language CSharp -ErrorAction Stop
+}
+
 function PcControl-SystemExec($payload,[string]$commandId="") {
   $command = [string]$payload.command
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
