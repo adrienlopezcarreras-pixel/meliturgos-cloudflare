@@ -314,3 +314,19 @@ test('activation tolerates only null foreground during passive verification and 
   assert.match(loop, /SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_DURING_VERIFY/);
   assert.match(loop, /\$stableSamples -ge 2/);
 });
+
+
+test('PowerShell has a distinct local permission and is denied by default', async () => {
+  const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const setup = await readFile(new URL('../assets/MEL-Computer-Setup.ps1', import.meta.url), 'utf8');
+  const resolver = asset.slice(asset.indexOf('function Resolve-App'), asset.indexOf('function Select-SignedAppEntry'));
+  const signedResolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(desktop, /PermissionApps = new string\\[\\] \\{[^}]*"powershell"/);
+  assert.match(desktop, /PowerShell \\(autorisation explicite\\)/);
+  assert.match(desktop, /d\\["allowed_apps"\\] = new string\\[\\] \\{ "notepad", "calculator", "explorer", "msedge", "firefox", "chrome" \\}/);
+  assert.match(resolver, /"powershell" \\{ return "powershell.exe" \\}/);
+  assert.match(signedResolver, /Windows PowerShell[\\s\\S]+powershell\\.exe[\\s\\S]+allowed_apps/);
+  assert.match(policy, /"powershell"[\\s\\S]+allowed_apps -contains \\$app/);
+  assert.match(setup, /allowedApps = @\\("notepad","calculator","explorer","msedge","firefox","chrome"\\)/);
+});
