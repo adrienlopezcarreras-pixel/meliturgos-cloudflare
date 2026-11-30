@@ -67,6 +67,15 @@ Assert-Test '33_TIMEOUT_UPPER_BOUND' $highTimeoutRejected
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('mel-powershell-engine-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($temp)
 try {
+  $spaceRoot = Join-Path $temp 'engine path with spaces'
+  [void][IO.Directory]::CreateDirectory($spaceRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $spaceRoot 'MEL-PowerShell-Engine.psm1')
+  Copy-Item -LiteralPath $worker -Destination (Join-Path $spaceRoot 'MEL-PowerShell-Worker.ps1')
+  Import-Module -Name (Join-Path $spaceRoot 'MEL-PowerShell-Engine.psm1') -Force
+  $spaceResult = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
+  Assert-Test '38_WORKER_PATH_WITH_SPACES' ($spaceResult.status -eq 'SUCCEEDED' -and $spaceResult.result.ok -eq $true)
+  Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+
   $cancel = Join-Path $temp 'cancel.request'
   [IO.File]::WriteAllText($cancel,'cancel')
   $cancelled = Invoke-MelPowerShellTask -Operation version -CancelFile $cancel
@@ -102,5 +111,5 @@ Start-Sleep -Seconds 5
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/37')
-if ($passed -ne 37) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/38')
+if ($passed -ne 38) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
