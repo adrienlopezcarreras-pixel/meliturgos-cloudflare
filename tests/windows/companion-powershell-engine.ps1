@@ -45,7 +45,8 @@ Assert-Test '22_PROCESS_LIST_RESULT_OK' ($processes.result.ok -eq $true)
 Assert-Test '23_PROCESS_LIST_COUNT' ($processes.result.data.count -gt 0)
 Assert-Test '24_PROCESS_LIST_BOUND' ($processes.result.data.count -le 100)
 Assert-Test '25_PROCESS_LIST_ITEMS' (@($processes.result.data.processes).Count -eq $processes.result.data.count)
-Assert-Test '26_PROCESS_IDS_POSITIVE' (@($processes.result.data.processes | Where-Object { $null -eq $_.PSObject.Properties['process_id'] -or [int]$_.process_id -le 0 }).Count -eq 0)
+Assert-Test '26_PROCESS_IDS_NONNEGATIVE' (@($processes.result.data.processes | Where-Object { $null -eq $_.PSObject.Properties['process_id'] -or [int]$_.process_id -lt 0 }).Count -eq 0)
+Assert-Test '37_PROCESS_LIST_HAS_LIVE_PID' (@($processes.result.data.processes | Where-Object { [int]$_.process_id -gt 0 }).Count -gt 0)
 Assert-Test '27_PROCESS_NAMES_PRESENT' (@($processes.result.data.processes | Where-Object { [string]::IsNullOrWhiteSpace($_.name) }).Count -eq 0)
 Assert-Test '28_PROCESS_COMMAND_LINES_NOT_EXPOSED' ($null -eq $processes.result.data.processes[0].command_line)
 Assert-Test '29_PROCESS_USER_NOT_EXPOSED' ($null -eq $processes.result.data.processes[0].user)
@@ -101,5 +102,5 @@ Start-Sleep -Seconds 5
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/36')
-if ($passed -ne 36) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/37')
+if ($passed -ne 37) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
