@@ -117,8 +117,19 @@ try {
     Start-Sleep -Milliseconds 100
   }
   if(-not $inheritChildStopped) {
+    $observedChild=$null
+    try { $observedChild=Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$inheritChildPid" -ErrorAction Stop } catch {}
+    $createdAt='unavailable'
+    $parentId='unavailable'
+    $image='unavailable'
+    if($observedChild) {
+      $createdAt=[string]$observedChild.CreationDate
+      $parentId=[string]$observedChild.ParentProcessId
+      $image=[string]$observedChild.ExecutablePath
+    }
+    $diagnostic="INHERITED_PIPE_DESCENDANT_STILL_RUNNING pid=$inheritChildPid parent=$parentId created=$createdAt rootStart=$($rootStartedAt.ToString('o')) rootExit=$($rootExitedAt.ToString('o')) image=$image"
     try { Stop-Process -Id $inheritChildPid -Force -ErrorAction SilentlyContinue } catch {}
-    throw 'INHERITED_PIPE_DESCENDANT_STILL_RUNNING'
+    throw $diagnostic
   }
   Write-Host 'PASS: normal parent exit cannot hang on inherited stdout/stderr handles; descendant stopped and timeout reported.'
 } finally {
