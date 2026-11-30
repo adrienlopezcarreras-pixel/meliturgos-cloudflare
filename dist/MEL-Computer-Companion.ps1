@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.30"
+$Version = "1.5.31"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -526,34 +526,253 @@ function Invoke-MelJson {
 $script:SignedProposalKey = $null
 $script:SignedProposalCapabilitiesAt = [DateTime]::MinValue
 
+$ProcessRuntime = @"
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+
+public sealed class MelPcReadResult {
+  public string Text { get; set; }
+  public bool Truncated { get; set; }
+}
+
+public static class MelPcBoundedReader {
+  public static async Task<MelPcReadResult> ReadAsync(TextReader reader, int maximum) {
+    char[] buffer = new char[4096];
+    StringBuilder output = new StringBuilder(Math.Min(maximum, 4096));
+    bool truncated = false;
+    int count;
+    while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0) {
+      int remaining = maximum - output.Length;
+      if (remaining > 0) output.Append(buffer, 0, Math.Min(remaining, count));
+      if (count > remaining) truncated = true;
+    }
+    return new MelPcReadResult { Text = output.ToString(), Truncated = truncated };
+  }
+}
+
+public static class MelPcJobObject {
+  [StructLayout(LayoutKind.Sequential)]
+  private struct BasicLimitInformation {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct IoCounters {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct ExtendedLimitInformation {
+    public BasicLimitInformation BasicLimitInformation;
+    public IoCounters IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool CloseHandle(IntPtr handle);
+
+  public static IntPtr CreateKillOnClose() {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr memory = IntPtr.Zero;
+    try {
+      ExtendedLimitInformation info = new ExtendedLimitInformation();
+      info.BasicLimitInformation.LimitFlags = 0x00002000;
+      int size = Marshal.SizeOf(typeof(ExtendedLimitInformation));
+      memory = Marshal.AllocHGlobal(size);
+      Marshal.StructureToPtr(info, memory, false);
+      if (!SetInformationJobObject(job, 9, memory, (uint)size)) {
+        CloseHandle(job);
+        return IntPtr.Zero;
+      }
+      return job;
+    } finally {
+      if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
+    }
+  }
+  public static bool Assign(IntPtr job, IntPtr process) {
+    return job != IntPtr.Zero && process != IntPtr.Zero && AssignProcessToJobObject(job, process);
+  }
+  public static bool Terminate(IntPtr job, uint exitCode) {
+    return job != IntPtr.Zero && TerminateJobObject(job, exitCode);
+  }
+  public static void Close(IntPtr job) {
+    if (job != IntPtr.Zero) CloseHandle(job);
+  }
+}
+"@
 function ConvertFrom-HexBytes([string]$Hex) {
   if ($Hex -notmatch '^(?:[0-9a-f]{2})+$') { throw "SIGNED_PROPOSAL_HEX_INVALID" }
   $bytes = New-Object byte[] ($Hex.Length / 2)
   for ($i=0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($Hex.Substring($i*2,2),16) }
   return ,$bytes
 }
-function ConvertTo-SignedCanonicalValue($Value) {
-  if ($null -eq $Value) { return $null }
+function ConvertTo-SignedCanonicalJsonString([string]$Value) {
+  # ECMAScript JSON.stringify escaping, implemented without continue so
+  # Windows PowerShell 5.1 cannot accidentally continue an outer fixture loop.
+  $builder = New-Object System.Text.StringBuilder
+  [void]$builder.Append([char]34)
+  for ($i = 0; $i -lt $Value.Length; $i++) {
+    $character = $Value[$i]
+    $code = [int]$character
+
+    if ($code -eq 34) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append([char]34)
+    } elseif ($code -eq 92) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append([char]92)
+    } elseif ($code -eq 8) {
+      [void]$builder.Append([char]92); [void]$builder.Append('b')
+    } elseif ($code -eq 9) {
+      [void]$builder.Append([char]92); [void]$builder.Append('t')
+    } elseif ($code -eq 10) {
+      [void]$builder.Append([char]92); [void]$builder.Append('n')
+    } elseif ($code -eq 12) {
+      [void]$builder.Append([char]92); [void]$builder.Append('f')
+    } elseif ($code -eq 13) {
+      [void]$builder.Append([char]92); [void]$builder.Append('r')
+    } elseif ($code -lt 32) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append('u')
+      [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+    } elseif ([char]::IsHighSurrogate($character)) {
+      if ($i + 1 -lt $Value.Length -and [char]::IsLowSurrogate($Value[$i + 1])) {
+        [void]$builder.Append($character)
+        $i++
+        [void]$builder.Append($Value[$i])
+      } else {
+        [void]$builder.Append([char]92)
+        [void]$builder.Append('u')
+        [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+      }
+    } elseif ([char]::IsLowSurrogate($character)) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append('u')
+      [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+    } else {
+      [void]$builder.Append($character)
+    }
+  }
+  [void]$builder.Append([char]34)
+  return $builder.ToString()
+}
+
+function ConvertTo-SignedCanonicalNumber([double]$Value) {
+  # JavaScript JSON.stringify uses ECMAScript number-to-string thresholds,
+  # whereas .NET "R" may choose exponent notation earlier and pads exponents.
+  if ([double]::IsNaN($Value) -or [double]::IsInfinity($Value)) { return 'null' }
+  if ($Value -eq 0) { return '0' }
+  $raw = $Value.ToString('R',[Globalization.CultureInfo]::InvariantCulture)
+  $negative = $raw.StartsWith('-')
+  if ($negative) { $raw = $raw.Substring(1) }
+  $exponent = 0
+  $eIndex = $raw.IndexOfAny([char[]]@('E','e'))
+  if ($eIndex -ge 0) {
+    $exponent = [int]::Parse($raw.Substring($eIndex + 1),[Globalization.CultureInfo]::InvariantCulture)
+    $mantissa = $raw.Substring(0,$eIndex)
+  } else {
+    $mantissa = $raw
+  }
+  $dotIndex = $mantissa.IndexOf('.')
+  $decimalPosition = if ($dotIndex -ge 0) { $dotIndex } else { $mantissa.Length }
+  $digits = $mantissa.Replace('.','')
+  while ($digits.Length -gt 0 -and $digits[0] -eq '0') {
+    $digits = $digits.Substring(1)
+    $decimalPosition--
+  }
+  if ($digits.Length -eq 0) { return '0' }
+  $n = $decimalPosition + $exponent
+  while ($digits.Length -gt 1 -and $digits[$digits.Length - 1] -eq '0') {
+    $digits = $digits.Substring(0,$digits.Length - 1)
+  }
+  $sign = if ($negative) { '-' } else { '' }
+  if ($n -gt 0 -and $n -le 21) {
+    if ($digits.Length -le $n) {
+      return $sign + $digits + ([string]::new('0',[Math]::Max(0,$n - $digits.Length)))
+    }
+    return $sign + $digits.Substring(0,$n) + '.' + $digits.Substring($n)
+  }
+  if ($n -le 0 -and $n -gt -6) {
+    return $sign + '0.' + ([string]::new('0',[Math]::Max(0,-$n))) + $digits
+  }
+  $ecmaExponent = $n - 1
+  $ecmaMantissa = $digits.Substring(0,1)
+  if ($digits.Length -gt 1) { $ecmaMantissa += '.' + $digits.Substring(1) }
+  $exponentText = if ($ecmaExponent -ge 0) { 'e+' + $ecmaExponent.ToString([Globalization.CultureInfo]::InvariantCulture) } else { 'e' + $ecmaExponent.ToString([Globalization.CultureInfo]::InvariantCulture) }
+  return $sign + $ecmaMantissa + $exponentText
+}
+
+function ConvertTo-SignedCanonicalJson($Value) {
+  if ($null -eq $Value) { return 'null' }
+  if ($Value -is [string] -or $Value -is [char]) {
+    return ConvertTo-SignedCanonicalJsonString ([string]$Value)
+  }
+  if ($Value -is [bool]) {
+    if ($Value) { return 'true' }
+    return 'false'
+  }
   if ($Value -is [System.Collections.IDictionary]) {
-    $ordered = [ordered]@{}
-    foreach ($key in @($Value.Keys | Sort-Object -CaseSensitive)) { $ordered[[string]$key] = ConvertTo-SignedCanonicalValue $Value[$key] }
-    return $ordered
+    $keys = [string[]]@($Value.Keys | ForEach-Object { [string]$_ })
+    [Array]::Sort($keys,[StringComparer]::Ordinal)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $keys) {
+      $parts.Add((ConvertTo-SignedCanonicalJsonString $key) + ':' + (ConvertTo-SignedCanonicalJson $Value[$key]))
+    }
+    return '{' + [string]::Join(',', $parts.ToArray()) + '}'
   }
   if ($Value -is [System.Management.Automation.PSCustomObject]) {
-    $ordered = [ordered]@{}
-    foreach ($property in @($Value.PSObject.Properties | Sort-Object Name -CaseSensitive)) { $ordered[$property.Name] = ConvertTo-SignedCanonicalValue $property.Value }
-    return $ordered
+    $keys = [string[]]@($Value.PSObject.Properties | ForEach-Object { [string]$_.Name })
+    [Array]::Sort($keys,[StringComparer]::Ordinal)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $keys) {
+      $property = $Value.PSObject.Properties[$key]
+      $parts.Add((ConvertTo-SignedCanonicalJsonString $key) + ':' + (ConvertTo-SignedCanonicalJson $property.Value))
+    }
+    return '{' + [string]::Join(',', $parts.ToArray()) + '}'
   }
-  if ($Value -is [System.Array]) {
-    $items = @()
-    foreach ($item in $Value) { $items += ,(ConvertTo-SignedCanonicalValue $item) }
-    return ,$items
+  if ($Value -is [System.Array] -or $Value -is [System.Collections.IList]) {
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $Value) { $parts.Add((ConvertTo-SignedCanonicalJson $item)) }
+    return '[' + [string]::Join(',', $parts.ToArray()) + ']'
   }
-  return $Value
+  if ($Value -is [double] -or $Value -is [single] -or
+      $Value -is [byte] -or $Value -is [sbyte] -or
+      $Value -is [int16] -or $Value -is [uint16] -or
+      $Value -is [int32] -or $Value -is [uint32] -or
+      $Value -is [int64] -or $Value -is [uint64] -or
+      $Value -is [decimal]) {
+    # JSON values are IEEE-754 Numbers in JavaScript, even when PowerShell
+    # parsed an integer token into Int64 or Decimal.
+    return ConvertTo-SignedCanonicalNumber ([double]$Value)
+  }
+  throw ('SIGNED_PROPOSAL_CANONICAL_TYPE_UNSUPPORTED:' + $Value.GetType().FullName)
 }
-function ConvertTo-SignedCanonicalJson($Value) {
-  return ConvertTo-Json -InputObject (ConvertTo-SignedCanonicalValue $Value) -Depth 20 -Compress
-}
+
 function Get-SignedProposalKey {
   if ($script:SignedProposalKey) { return ,$script:SignedProposalKey }
   $reply = Invoke-MelJson -Path "/api/computer/v1/proposals/key" -Method "GET" -TimeoutSec 8
@@ -757,28 +976,105 @@ function Save-SignedControlGrant {
   }
 }
 
+function Test-SignedPowerShellTerminal([string]$WindowTitle,[uint32]$RootProcessId,$Processes) {
+  if ($WindowTitle -notmatch '(?i)PowerShell' -or $RootProcessId -le 0) { return $false }
+  try {
+    $childrenByParent = @{}
+    foreach ($process in @($Processes)) {
+      if ($null -eq $process) { continue }
+      $parentId = [int]$process.ParentProcessId
+      $processId = [int]$process.ProcessId
+      if ($parentId -le 0 -or $processId -le 0) { continue }
+      if (-not $childrenByParent.ContainsKey($parentId)) { $childrenByParent[$parentId] = @() }
+      $childrenByParent[$parentId] += $process
+    }
+    $frontier = @([int]$RootProcessId)
+    $visited = New-Object 'System.Collections.Generic.HashSet[int]'
+    $shells = @()
+    $otherShells = @()
+    for ($depth = 0; $depth -lt 8 -and $frontier.Count -gt 0; $depth++) {
+      $next = @()
+      foreach ($parentId in $frontier) {
+        if (-not $visited.Add([int]$parentId)) { continue }
+        foreach ($child in @($childrenByParent[[int]$parentId])) {
+          $childId = [int]$child.ProcessId
+          if ($childId -le 0 -or $visited.Contains($childId)) { continue }
+          $name = [IO.Path]::GetFileNameWithoutExtension([string]$child.Name).ToLowerInvariant()
+          if ($name -in @('powershell','pwsh')) { $shells += $childId }
+          elseif ($name -in @('cmd','wsl','bash','ubuntu','debian','kali','fish','zsh')) { $otherShells += $childId }
+          $next += $childId
+        }
+      }
+      $frontier = @($next)
+    }
+    # Be deliberately conservative: one visible PowerShell terminal and no
+    # competing interactive shell must be attributable to this window.
+    return $shells.Count -eq 1 -and $otherShells.Count -eq 0
+  } catch {
+    return $false
+  }
+}
+
 function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason,[switch]$Taskbar,[switch]$WindowTarget,[switch]$AltTab) {
   if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
-  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
+  if (-not $session -or $session -cne (Get-SignedControlGrant)) {
+    if ($ConsentReason) { $ConsentReason.Value = "persistent_grant_missing_or_invalid" }
+    return $false
+  }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
-    if ($current.remote_access_enabled -ne $true) { return $false }
+    if ($current.remote_access_enabled -ne $true) {
+      if ($ConsentReason) { $ConsentReason.Value = "remote_access_disabled" }
+      return $false
+    }
     if ($Taskbar -or $WindowTarget -or $AltTab -or $action -eq "windows.input.drag") {
-      if ($session -cne (Get-SignedControlGrant -Extended)) { return $false }
-      if ($Taskbar) { return $current.allowed_apps -contains "explorer" }
+      if ($session -cne (Get-SignedControlGrant -Extended)) {
+        if ($ConsentReason) { $ConsentReason.Value = "desktop_v2_grant_missing" }
+        return $false
+      }
+      if ($Taskbar) {
+        if ($current.allowed_apps -contains "explorer") { return $true }
+        if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+        return $false
+      }
     }
     if ($action -eq "windows.app.open") {
-      return -not $launch['item'] -and $current.allowed_apps -contains $launch.name
+      if ($launch['item']) {
+        if ($ConsentReason) { $ConsentReason.Value = "installed_app_launch_not_allowed" }
+        return $false
+      }
+      if ($current.allowed_apps -contains $launch.name) { return $true }
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+      return $false
     }
     [uint32]$targetPid=0
     [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$targetPid)
     $processName=(Get-Process -Id $targetPid -ErrorAction Stop).ProcessName
-    $app=if($processName -in @("CalculatorApp","calc") -or
+    if($processName -in @("CalculatorApp","calc") -or
       ($processName -eq "ApplicationFrameHost" -and [MelNative]::IsHostedCalculator($foreground, $targetPid))){
-      "calculator"
-    }else{$processName}
-    return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox") -and
-      $current.allowed_apps -contains $app
+      $app="calculator"
+    }elseif($processName -eq "WindowsTerminal"){
+      $terminalTitle=New-Object Text.StringBuilder 512
+      [void][MelNative]::GetWindowText($foreground,$terminalTitle,$terminalTitle.Capacity)
+      $processes=@(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+      if(Test-SignedPowerShellTerminal -WindowTitle $terminalTitle.ToString() -RootProcessId $targetPid -Processes $processes){
+        $app="powershell"
+      }else{
+        if ($ConsentReason) { $ConsentReason.Value = "terminal_not_exclusively_powershell" }
+        return $false
+      }
+    }else{
+      $app=$processName
+    }
+    if ($app -notin @("notepad","calculator","explorer","msedge","chrome","firefox","powershell")) {
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_supported" }
+      return $false
+    }
+    if ($current.allowed_apps -notcontains $app) {
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+      return $false
+    }
+    return $true
   }catch{
     if ($ConsentReason) { $ConsentReason.Value = "target_or_configuration_unreadable" }
     return $false
@@ -1016,7 +1312,13 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       (Test-SignedControlSession $session $grantTarget $action $launch ([ref]$consentReason) -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
-      if(Get-SignedControlGrant -Extended){throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"}
+      if(Get-SignedControlGrant -Extended){
+        if($consentReason -eq "target_app_not_allowlisted"){throw "SIGNED_PROPOSAL_TARGET_APP_NOT_ALLOWLISTED"}
+        if($consentReason -eq "terminal_not_exclusively_powershell"){throw "SIGNED_PROPOSAL_TERMINAL_NOT_EXCLUSIVELY_POWERSHELL"}
+        if($consentReason -eq "target_app_not_supported"){throw "SIGNED_PROPOSAL_TARGET_APP_NOT_SUPPORTED"}
+        if($consentReason -eq "installed_app_launch_not_allowed"){throw "SIGNED_PROPOSAL_INSTALLED_APP_LAUNCH_NOT_ALLOWED"}
+        throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"
+      }
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
       if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath $consentReason)){
         $status="owner_declined";return
@@ -1641,6 +1943,12 @@ function Send-Heartbeat {
     active_window = (Active-Window)
     dev_executor = @{ status = $executorStatus; heartbeat_at = $script:DevExecutorLastHeartbeat }
   }
+  # Publish the complete locally saved application allowlist with the Engine
+  # heartbeat. PowerShell remains opt-in: it is sent only when its dedicated
+  # checkbox is present in the persisted owner configuration.
+  if ($null -ne $localConfig -and $localConfig.PSObject.Properties.Name -contains 'allowed_apps') {
+    $body.allowed_apps = @($localConfig.allowed_apps)
+  }
   if ($remoteEnabled -and $body.windows_interactive -and -not $script:MelExitRequested) {
     if (-not $script:ExpressUiWatch) {
       try { $script:ExpressUiWatch = [MelNative+UiChangeWatch]::new() }
@@ -1872,6 +2180,7 @@ function Resolve-App([string]$app) {
     "msedge" { return "msedge.exe" }
     "chrome" { return "chrome.exe" }
     "firefox" { return "firefox.exe" }
+    "powershell" { return "powershell.exe" }
     default { throw "APP_NOT_MAPPED" }
   }
 }
@@ -1894,8 +2203,9 @@ function Resolve-SignedApp([string]$name) {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
   }
   $name=$name.Trim()
-  # Exact aliases for the six locally authorized applications only.
-  # All aliases still pass through Resolve-App and the same local allowlist.
+  # Exact aliases for locally authorized applications only.
+  # PowerShell remains opt-in: it must be present in allowed_apps like every other app.
+  # All aliases pass through Resolve-App and the same local allowlist.
   if ($name -in @("Bloc-notes","Bloc notes")) { $name="notepad" }
   if ($name -eq "Calculatrice") { $name="calculator" }
   if ($name -in @("Explorateur","Windows Explorer","Explorateur Windows")) { $name="explorer" }
@@ -1903,7 +2213,8 @@ function Resolve-SignedApp([string]$name) {
   if ($name -eq "Google Chrome") { $name="chrome" }
   if ($name -eq "Mozilla Firefox") { $name="firefox" }
   if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
-  if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
+  if ($name -in @("PowerShell","Windows PowerShell","powershell.exe")) { $name="powershell" }
+  if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox","powershell")) {
     $name=$name.ToLowerInvariant()
     return @{ name=$name; id=(Resolve-App $name) }
   }
@@ -3786,46 +4097,218 @@ function PcControl-SystemInfo {
   return @{ action="system.info"; hostname=$env:COMPUTERNAME; user=$env:USERNAME; os=$os.Caption; version=$os.Version; architecture=$os.OSArchitecture; cpu=$cpu.Name; logical_processors=[int]$cs.NumberOfLogicalProcessors; memory_bytes=[long]$cs.TotalPhysicalMemory; powershell=$PSVersionTable.PSVersion.ToString() }
 }
 
-function PcControl-SystemExec($payload) {
+function Assert-LocalPowerShellOptIn {
+  # Direct owner-requested system.exec is a separate capability from general
+  # PC access. Re-read the persisted owner allowlist; never trust a startup
+  # snapshot or the server's previously received heartbeat.
+  try {
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "CONFIG_MISSING" }
+    $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+    $allowed = @($current.allowed_apps | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
+    if ($allowed -notcontains "powershell") { throw "OPT_IN_MISSING" }
+  } catch {
+    throw "LOCAL_POWERSHELL_OPT_IN_REQUIRED"
+  }
+}
+
+function Stop-PcControlProcessTree([Diagnostics.Process]$Process) {
+  if ($null -eq $Process) { return }
+  $processId = 0
+  try { $processId = [int]$Process.Id } catch { return }
+  if ($processId -le 0) { return }
+
+  # .NET Framework Process.Kill() terminates only the root process. A
+  # timed-out PowerShell command may have launched descendants that still
+  # hold stdout/stderr handles open. Use taskkill's PID-scoped tree operation
+  # so only this command's process tree is terminated.
+  $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
+  if (-not (Test-Path -LiteralPath $taskkill -PathType Leaf)) {
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
+    throw 'SYSTEM_EXEC_TREE_KILL_UNAVAILABLE'
+  }
+  $killer = $null
+  try {
+    $killer = Start-Process -FilePath $taskkill -ArgumentList @('/PID',[string]$processId,'/T','/F') -PassThru -WindowStyle Hidden -ErrorAction Stop
+    if (-not $killer.WaitForExit(5000)) {
+      try { $killer.Kill() } catch {}
+      throw 'SYSTEM_EXEC_TREE_KILL_TIMEOUT'
+    }
+    # taskkill can return nonzero when the root exits between the timeout
+    # and cleanup. The process tree is still checked below by the caller.
+  } catch {
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
+    throw
+  } finally {
+    if ($killer) { try { $killer.Dispose() } catch {} }
+  }
+  try { [void]$Process.WaitForExit(3000) } catch {}
+}
+
+function Convert-PcControlCreationDateUtc($Value) {
+  if ($null -eq $Value) { throw 'PROCESS_CREATION_DATE_MISSING' }
+  if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+  $text = [string]$Value
+  if ($text -match '^\d{14}\.\d{6}[+-]\d{3}$') {
+    try {
+      $parsedDmtf = [Management.ManagementDateTimeConverter]::ToDateTime($text)
+      return $parsedDmtf.ToUniversalTime()
+    } catch {
+      throw 'PROCESS_CREATION_DATE_INVALID_DMTF'
+    }
+  }
+  try {
+    $parsedDate = [DateTime]::Parse($text,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeLocal)
+    return $parsedDate.ToUniversalTime()
+  } catch {
+    throw 'PROCESS_CREATION_DATE_INVALID'
+  }
+}
+
+function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootStartedAt,[DateTime]$RootExitedAt) {
+  if ($RootProcessId -le 0 -or $RootExitedAt -lt $RootStartedAt) {
+    Write-Verbose "ProcessTreeCleanup invalid root window: pid=$RootProcessId start=$RootStartedAt exit=$RootExitedAt"
+    return 0
+  }
+  $rootStartUtc = $RootStartedAt.ToUniversalTime()
+  $rootExitUtc = $RootExitedAt.ToUniversalTime()
+  Write-Verbose ("ProcessTreeCleanup root pid={0} startUtc={1} exitUtc={2}" -f $RootProcessId, $rootStartUtc.ToString('o'), $rootExitUtc.ToString('o'))
+  $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+  $frontier = @($RootProcessId)
+  $descendants = New-Object System.Collections.ArrayList
+  $seen = New-Object 'System.Collections.Generic.HashSet[int]'
+  for ($depth = 0; $depth -lt 16 -and $frontier.Count -gt 0; $depth++) {
+    $next = @()
+    foreach ($parentId in $frontier) {
+      foreach ($child in @($all | Where-Object { [int]$_.ParentProcessId -eq [int]$parentId })) {
+        $childId = [int]$child.ProcessId
+        if ($childId -le 0 -or $seen.Contains($childId)) { continue }
+        try {
+          $createdUtc = Convert-PcControlCreationDateUtc $child.CreationDate
+        } catch {
+          Write-Verbose "ProcessTreeCleanup skip unreadable CreationDate pid=$childId"
+          continue
+        }
+        Write-Verbose ("ProcessTreeCleanup candidate pid={0} parent={1} createdUtc={2}" -f $childId, $parentId, $createdUtc.ToString('o'))
+        # Parent PID reuse is possible after the command exits. Only include
+        # processes created inside this command's exact lifetime.
+        if ($createdUtc -lt $rootStartUtc -or $createdUtc -gt $rootExitUtc) {
+          Write-Verbose "ProcessTreeCleanup reject pid=$childId outside root lifetime"
+          continue
+        }
+        [void]$seen.Add($childId)
+        [void]$descendants.Add([pscustomobject]@{ Id=$childId; CreatedAtUtc=$createdUtc })
+        $next += $childId
+      }
+    }
+    $frontier = @($next)
+  }
+  # Re-check creation time immediately before killing to avoid terminating a
+  # different process if Windows reused the PID after the initial snapshot.
+  foreach ($entry in @($descendants)) {
+    try {
+      $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$entry.Id)" -ErrorAction Stop
+      if ($null -eq $current) { continue }
+      $currentCreatedUtc = Convert-PcControlCreationDateUtc $current.CreationDate
+      if ($currentCreatedUtc -ne $entry.CreatedAtUtc) {
+        Write-Verbose "ProcessTreeCleanup skip reused pid=$($entry.Id)"
+        continue
+      }
+      Stop-Process -Id ([int]$entry.Id) -Force -ErrorAction SilentlyContinue
+    } catch {}
+  }
+  Write-Verbose "ProcessTreeCleanup stopped candidates=$($descendants.Count)"
+  return $descendants.Count
+}
+
+function PcControl-SystemExec($payload,[string]$commandId="") {
   $command = [string]$payload.command
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
   if ($command.Length -gt 8192) { throw "SYSTEM_COMMAND_TOO_LONG" }
+  $requiresLocalPowerShellOptIn = $payload.require_local_powershell_permission -eq $true
+  if ($requiresLocalPowerShellOptIn) {
+    if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
+    Assert-LocalPowerShellOptIn
+  }
   $timeoutMs = 20000
   if ($payload.timeout_ms) { $timeoutMs = [Math]::Max(500,[Math]::Min(600000,[int]$payload.timeout_ms)) }
   $psi = New-Object Diagnostics.ProcessStartInfo
-  $psi.FileName = "powershell.exe"
+  $psi.FileName = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-  $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + $encoded
+  $psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + $encoded
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
-  $p = [Diagnostics.Process]::Start($psi)
-  if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
-  # Drain both pipes while the command runs: reading only after exit blocks a
-  # command whose output exceeds the pipe buffer (~4 KB) until the timeout.
-  $outTask = $p.StandardOutput.ReadToEndAsync()
-  $errTask = $p.StandardError.ReadToEndAsync()
+  if (-not [string]::IsNullOrWhiteSpace($commandId)) { Assert-ActiveRemoteCommand $commandId }
+  if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+
+  # Compile and create the kill-on-close Job Object before Process.Start().
+  $job = [IntPtr]::Zero
+  try { $job = [MelPcJobObject]::CreateKillOnClose() }
+  catch { throw "SYSTEM_EXEC_JOB_OBJECT_CREATE_FAILED" }
+  if ($job -eq [IntPtr]::Zero) { throw "SYSTEM_EXEC_JOB_OBJECT_CREATE_FAILED" }
+
+  $p = $null
   $executionClock = [Diagnostics.Stopwatch]::StartNew()
+  $authorizationClock = [Diagnostics.Stopwatch]::StartNew()
   try {
+    $p = [Diagnostics.Process]::Start($psi)
+    if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
+    if (-not [MelPcJobObject]::Assign($job,$p.Handle)) {
+      try { $p.Kill(); [void]$p.WaitForExit(3000) } catch {}
+      throw "SYSTEM_EXEC_JOB_OBJECT_ASSIGNMENT_FAILED"
+    }
+    if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+    if (-not [string]::IsNullOrWhiteSpace($commandId)) { Assert-ActiveRemoteCommand $commandId }
+
+    $outTask = [MelPcBoundedReader]::ReadAsync($p.StandardOutput,65536)
+    $errTask = [MelPcBoundedReader]::ReadAsync($p.StandardError,32768)
+    $timedOut = $false
     while (-not $p.HasExited) {
       $remainingMs = $timeoutMs - $executionClock.ElapsedMilliseconds
-      if ($remainingMs -le 0) { throw "SYSTEM_EXEC_TIMEOUT" }
+      if ($remainingMs -le 0) { $timedOut = $true; break }
       if ($p.WaitForExit([int][Math]::Min(250,$remainingMs))) { break }
       Update-CompanionSupervision -DuringCommand -SkipNetworkHeartbeat:($remainingMs -lt 6000)
+      if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+      if (-not [string]::IsNullOrWhiteSpace($commandId) -and $authorizationClock.ElapsedMilliseconds -ge 1000) {
+        Assert-ActiveRemoteCommand $commandId
+        $authorizationClock.Restart()
+      }
+    }
+    if ($timedOut) {
+      [void][MelPcJobObject]::Terminate($job,1)
+      if (-not $p.WaitForExit(5000)) { try { $p.Kill() } catch {} }
+      throw "SYSTEM_EXEC_TIMEOUT"
+    }
+    $p.WaitForExit()
+    [void][MelPcJobObject]::Terminate($job,0)
+    $out = $outTask.GetAwaiter().GetResult()
+    $err = $errTask.GetAwaiter().GetResult()
+    if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) {
+      throw "SYSTEM_EXEC_NONZERO_EXIT_CODE_$($p.ExitCode)"
+    }
+    return @{
+      action="system.exec"
+      exit_code=$p.ExitCode
+      duration_ms=[long]$executionClock.ElapsedMilliseconds
+      stdout=$out.Text
+      stderr=$err.Text
+      stdout_truncated=[bool]$out.Truncated
+      stderr_truncated=[bool]$err.Truncated
+      output_limited=([bool]($out.Truncated -or $err.Truncated))
     }
   } catch {
-    try { if (-not $p.HasExited) { $p.Kill(); [void]$p.WaitForExit(3000) } } catch {}
+    if ($job -ne [IntPtr]::Zero) { [void][MelPcJobObject]::Terminate($job,1) }
+    if ($p -and -not $p.HasExited) { try { $p.Kill(); [void]$p.WaitForExit(3000) } catch {} }
     throw
-  } finally { $executionClock.Stop() }
-  $p.WaitForExit()
-  $out = $outTask.Result
-  $err = $errTask.Result
-  if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) { throw "SYSTEM_EXEC_NONZERO_EXIT_CODE_$($p.ExitCode)" }
-  return @{ action="system.exec"; exit_code=$p.ExitCode; stdout=(PcControl-LimitText $out 65536); stderr=(PcControl-LimitText $err 32768) }
+  } finally {
+    $executionClock.Stop()
+    if ($job -ne [IntPtr]::Zero) { [MelPcJobObject]::Close($job) }
+    if ($p) { $p.Dispose() }
+  }
 }
 
-function Perform-PcControl([string]$action,$payload) {
+function Perform-PcControl([string]$action,$payload,[string]$commandId="") {
   switch ($action) {
     "serial.list" { return PcControl-SerialList }
     "serial.read" { return PcControl-SerialRead $payload }
@@ -3838,7 +4321,7 @@ function Perform-PcControl([string]$action,$payload) {
     "file.read_text" { return PcControl-FileReadText $payload }
     "file.write_text" { return PcControl-FileWriteText $payload }
     "system.info" { return PcControl-SystemInfo }
-    "system.exec" { return PcControl-SystemExec $payload }
+    "system.exec" { return PcControl-SystemExec $payload $commandId }
     default { throw "PC_CONTROL_ACTION_NOT_SUPPORTED" }
   }
 }
@@ -4158,7 +4641,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
   if ($planSchema -eq "mel.devices.pc-control.v1") {
     Assert-LocalRemoteAccess
     if (-not ($step.PSObject.Properties.Name -contains "payload")) { throw "PC_CONTROL_PAYLOAD_REQUIRED" }
-    return Perform-PcControl $action $step.payload
+    return Perform-PcControl $action $step.payload $commandId
   }
   if ($action.StartsWith("sovereignty.")) {
     if ($planSchema -ne "mel.sovereignty.local-command/v1") { throw "SOVEREIGNTY_COMMAND_SCHEMA_REQUIRED" }
