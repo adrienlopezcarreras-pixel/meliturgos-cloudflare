@@ -157,8 +157,31 @@ exit 7
   $nonzero = Invoke-MelPowerShellTask -Operation version
   Assert-Test '42_NONZERO_EXIT_CODE_REPORTED' ($nonzero.status -eq 'FAILED' -and $nonzero.exit_code -eq 7 -and $nonzero.error_code -eq 'WORKER_EXIT_NONZERO')
   Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+
+  $treeRoot = Join-Path $temp 'process-tree'
+  [void][IO.Directory]::CreateDirectory($treeRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $treeRoot 'MEL-PowerShell-Engine.psm1')
+  @'
+param([string]$Operation,[string]$RequestId)
+Start-Sleep -Milliseconds 300
+$child = Start-Process -FilePath $env:ComSpec -ArgumentList '/c','ping -n 30 127.0.0.1 > nul' -PassThru
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'child.pid'),[string]$child.Id)
+Start-Sleep -Seconds 10
+@{ok=$true;operation=$Operation;request_id=$RequestId;data=@{}} | ConvertTo-Json -Compress
+'@ | Set-Content -LiteralPath (Join-Path $treeRoot 'MEL-PowerShell-Worker.ps1') -Encoding UTF8
+  Import-Module -Name (Join-Path $treeRoot 'MEL-PowerShell-Engine.psm1') -Force
+  $treeResult = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 1500
+  $childPidFile = Join-Path $treeRoot 'child.pid'
+  $childStopped = $false
+  if (Test-Path -LiteralPath $childPidFile) {
+    $childPid = [int][IO.File]::ReadAllText($childPidFile)
+    Start-Sleep -Milliseconds 300
+    $childStopped = $null -eq (Get-Process -Id $childPid -ErrorAction SilentlyContinue)
+  }
+  Assert-Test '43_JOB_OBJECT_TERMINATES_DESCENDANTS' ($treeResult.status -eq 'TIMEOUT' -and $childStopped)
+  Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/42')
-if ($passed -ne 42) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/43')
+if ($passed -ne 43) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
