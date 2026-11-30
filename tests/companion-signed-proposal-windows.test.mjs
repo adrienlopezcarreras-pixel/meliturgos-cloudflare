@@ -374,7 +374,7 @@ test('system.exec timeout terminates the owned process tree, not only its root',
   assert.ok(helper.includes("'/F'"));
   assert.match(helper, /SYSTEM_EXEC_TREE_KILL_UNAVAILABLE/);
   const exec = asset.slice(helperEnd, asset.indexOf('function Perform-PcControl(', helperEnd));
-  assert.match(exec, /Stop-PcControlProcessTree \\$p/);
+  assert.ok(exec.includes('Stop-PcControlProcessTree $p'));
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
   assert.match(fixture, /Start-Process -FilePath '\$childPowerShell'/);
   assert.match(fixture, /TIMED_OUT_DESCENDANT_STILL_RUNNING/);
