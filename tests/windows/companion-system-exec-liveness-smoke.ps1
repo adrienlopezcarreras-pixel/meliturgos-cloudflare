@@ -11,6 +11,17 @@ foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-D
   if($null -eq $node){throw ('MISSING_REAL_HELPER:'+ $name)}
   Invoke-Expression $node.Extent.Text
 }
+# Exercise both documented Win32_Process CreationDate representations.
+$creationSample=[DateTime]::Now
+$nativeCreationUtc=Convert-PcControlCreationDateUtc $creationSample
+$dmtfCreation=[Management.ManagementDateTimeConverter]::ToDmtfDateTime($creationSample)
+$dmtfCreationUtc=Convert-PcControlCreationDateUtc $dmtfCreation
+if([Math]::Abs(($nativeCreationUtc-$dmtfCreationUtc).TotalSeconds) -gt 1){throw 'CREATION_DATE_NATIVE_DMTF_MISMATCH'}
+$invalidCreationRejected=$false
+try { Convert-PcControlCreationDateUtc 'not-a-date' | Out-Null }
+catch { $invalidCreationRejected=$true }
+if(-not $invalidCreationRejected){throw 'CREATION_DATE_INVALID_VALUE_ACCEPTED'}
+Write-Host 'PASS: native DateTime and DMTF process creation times normalize to the same UTC instant.'
 $MelDir=Join-Path $env:TEMP ('mel-liveness-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($MelDir)
 $Headless=$true
