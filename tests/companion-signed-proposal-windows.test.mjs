@@ -558,14 +558,14 @@ test('system.exec enforces local grant revocation during a running command', asy
   assert.ok(remote.includes('COMPUTER_CONTROL_CHECK_UNAVAILABLE'));
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
   assert.ok(fixture.includes('$script:ConfigPath=$localGrantPath'));
-  assert.ok(fixture.includes('@{remote_access_enabled=$true}'));
+  assert.ok(fixture.includes("@{remote_access_enabled=$true;allowed_apps=@('powershell')}"));
   assert.ok(fixture.includes('remote_access_enabled'));
   assert.ok(fixture.includes('$authorizationNode.Extent.Text'));
   assert.ok(fixture.includes("'Assert-LocalRemoteAccess'"));
   assert.ok(fixture.includes("$localRevokeCommand="));
-  assert.match(fixture, /WriteAllText\('\$localGrantPath','\{."remote_access_enabled.":false\}'\)/);
+  assert.match(fixture, /WriteAllText\('\$localGrantPath','\{."remote_access_enabled.":true,."allowed_apps.":\[.notepad.\]\}'\)/);
   assert.ok(fixture.includes('REMOTE_ACCESS_DISABLED_LOCALLY'));
-  assert.ok(fixture.includes('LOCAL_REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
+  assert.ok(fixture.includes('LOCAL_POWERSHELL_REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
   assert.ok(fixture.includes('PASS: local owner revocation is re-read during system.exec'));
   const localCommand = fixture.match(/^\$localRevokeCommand=.*$/m)?.[0];
   assert.ok(localCommand);
