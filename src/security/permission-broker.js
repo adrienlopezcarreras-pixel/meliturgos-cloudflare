@@ -116,12 +116,17 @@ async function handleCreate(request, env, actor, owner, now) {
   const grantId = crypto.randomUUID();
   const expiresAt = now + ttl * 1000;
   try {
-    await env.DB.prepare(`INSERT INTO permission_grants
-      (grant_id, owner_id, scope, resource, device_id, status, issued_by, created_at,
-       expires_at, revoked_at, idempotency_key, request_hash)
-      VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, NULL, ?, ?)`)
-      .bind(grantId, owner, scope, resource, deviceId, actor, now, expiresAt, idem, bodyHash).run();
-    await appendAudit(env.DB, owner, actor, grantId, 'GRANT_CREATED', { scope, resource, device_id: deviceId, expires_at: expiresAt }, now);
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO permission_grants
+        (grant_id, owner_id, scope, resource, device_id, status, issued_by, created_at,
+         expires_at, revoked_at, idempotency_key, request_hash)
+        VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, NULL, ?, ?)`)
+        .bind(grantId, owner, scope, resource, deviceId, actor, now, expiresAt, idem, bodyHash),
+      env.DB.prepare(`INSERT INTO permission_audit
+        (event_id, owner_id, actor_id, grant_id, action, event_at, details_json)
+        VALUES (?, ?, ?, ?, 'GRANT_CREATED', ?, ?)`)
+        .bind(crypto.randomUUID(), owner, actor, grantId, now, JSON.stringify({ scope, resource, device_id: deviceId, expires_at: expiresAt })),
+    ]);
   } catch (error) {
     const raced = await env.DB.prepare('SELECT * FROM permission_grants WHERE owner_id=? AND idempotency_key=?')
       .bind(owner, idem).first();
