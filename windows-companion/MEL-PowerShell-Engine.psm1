@@ -75,7 +75,7 @@ function Invoke-MelPowerShellTask {
 
   $startInfo = New-Object Diagnostics.ProcessStartInfo
   $startInfo.FileName = $powerShell
-  $startInfo.Arguments = '-NoLogo -NoProfile -NonInteractive -File ' +
+  $startInfo.Arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' +
     (ConvertTo-MelWindowsArgument $worker) + ' -Operation ' +
     (ConvertTo-MelWindowsArgument $Operation) + ' -RequestId ' +
     (ConvertTo-MelWindowsArgument $requestId)
