@@ -275,8 +275,16 @@ exit 0
     if ($pipeReader) { $pipeReader.Dispose() }
     elseif ($pipeServer) { $pipeServer.Dispose() }
   }
+
+  # Repeated real invocations catch state leakage across process/pipe lifetimes.
+  $repeatResults = @()
+  for ($repeatIndex = 0; $repeatIndex -lt 5; $repeatIndex++) {
+    $repeatResults += Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
+  }
+  Assert-Test '49_REPEATED_INVOCATIONS_ALL_SUCCEED' (@($repeatResults | Where-Object { $_.status -ne 'SUCCEEDED' -or $_.result.ok -ne $true }).Count -eq 0)
+  Assert-Test '50_REPEATED_INVOCATIONS_UNIQUE_REQUEST_IDS' (@($repeatResults.request_id | Select-Object -Unique).Count -eq 5)
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/48')
-if ($passed -ne 48) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/50')
+if ($passed -ne 50) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
