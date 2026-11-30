@@ -45,7 +45,7 @@ foreach ($name in $files) {
 
 # Package the bounded, local-only PowerShell diagnostic engine.
 # It is copied by the desktop installer only when the complete pair is present.
-$powerShellEngineFiles = @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1')
+$powerShellEngineFiles = @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')
 foreach ($name in $powerShellEngineFiles) {
   $src = Join-Path $repoRoot (Join-Path 'windows-companion' $name)
   if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "POWERSHELL_ENGINE_SOURCE_MISSING:$name" }
