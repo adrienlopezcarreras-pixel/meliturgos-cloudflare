@@ -532,28 +532,99 @@ function ConvertFrom-HexBytes([string]$Hex) {
   for ($i=0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($Hex.Substring($i*2,2),16) }
   return ,$bytes
 }
-function ConvertTo-SignedCanonicalValue($Value) {
-  if ($null -eq $Value) { return $null }
+function ConvertTo-SignedCanonicalJsonString([string]$Value) {
+  # Match ECMAScript JSON.stringify string escaping exactly. ConvertTo-Json
+  # in Windows PowerShell 5.1 can escape apostrophes/HTML characters differently,
+  # producing HMAC mismatches for otherwise valid signed text-entry proposals.
+  $builder = New-Object System.Text.StringBuilder
+  [void]$builder.Append('"')
+  for ($i = 0; $i -lt $Value.Length; $i++) {
+    $character = $Value[$i]
+    $code = [int]$character
+    switch ($code) {
+      34 { [void]$builder.Append('\"'); continue }
+      92 { [void]$builder.Append('\\'); continue }
+      8  { [void]$builder.Append('\b'); continue }
+      9  { [void]$builder.Append('\t'); continue }
+      10 { [void]$builder.Append('\n'); continue }
+      12 { [void]$builder.Append('\f'); continue }
+      13 { [void]$builder.Append('\r'); continue }
+    }
+    if ($code -lt 32) {
+      [void]$builder.Append('\u')
+      [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+      continue
+    }
+    if ([char]::IsHighSurrogate($character)) {
+      if ($i + 1 -lt $Value.Length -and [char]::IsLowSurrogate($Value[$i + 1])) {
+        [void]$builder.Append($character)
+        $i++
+        [void]$builder.Append($Value[$i])
+      } else {
+        [void]$builder.Append('\u')
+        [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+      }
+      continue
+    }
+    if ([char]::IsLowSurrogate($character)) {
+      [void]$builder.Append('\u')
+      [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
+      continue
+    }
+    [void]$builder.Append($character)
+  }
+  [void]$builder.Append('"')
+  return $builder.ToString()
+}
+
+function ConvertTo-SignedCanonicalJson($Value) {
+  if ($null -eq $Value) { return 'null' }
+  if ($Value -is [string] -or $Value -is [char]) {
+    return ConvertTo-SignedCanonicalJsonString ([string]$Value)
+  }
+  if ($Value -is [bool]) {
+    if ($Value) { return 'true' }
+    return 'false'
+  }
   if ($Value -is [System.Collections.IDictionary]) {
-    $ordered = [ordered]@{}
-    foreach ($key in @($Value.Keys | Sort-Object -CaseSensitive)) { $ordered[[string]$key] = ConvertTo-SignedCanonicalValue $Value[$key] }
-    return $ordered
+    $keys = [string[]]@($Value.Keys | ForEach-Object { [string]$_ })
+    [Array]::Sort($keys,[StringComparer]::Ordinal)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $keys) {
+      $parts.Add((ConvertTo-SignedCanonicalJsonString $key) + ':' + (ConvertTo-SignedCanonicalJson $Value[$key]))
+    }
+    return '{' + [string]::Join(',', $parts.ToArray()) + '}'
   }
   if ($Value -is [System.Management.Automation.PSCustomObject]) {
-    $ordered = [ordered]@{}
-    foreach ($property in @($Value.PSObject.Properties | Sort-Object Name -CaseSensitive)) { $ordered[$property.Name] = ConvertTo-SignedCanonicalValue $property.Value }
-    return $ordered
+    $keys = [string[]]@($Value.PSObject.Properties | ForEach-Object { [string]$_.Name })
+    [Array]::Sort($keys,[StringComparer]::Ordinal)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $keys) {
+      $property = $Value.PSObject.Properties[$key]
+      $parts.Add((ConvertTo-SignedCanonicalJsonString $key) + ':' + (ConvertTo-SignedCanonicalJson $property.Value))
+    }
+    return '{' + [string]::Join(',', $parts.ToArray()) + '}'
   }
-  if ($Value -is [System.Array]) {
-    $items = @()
-    foreach ($item in $Value) { $items += ,(ConvertTo-SignedCanonicalValue $item) }
-    return ,$items
+  if ($Value -is [System.Array] -or $Value -is [System.Collections.IList]) {
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($item in $Value) { $parts.Add((ConvertTo-SignedCanonicalJson $item)) }
+    return '[' + [string]::Join(',', $parts.ToArray()) + ']'
   }
-  return $Value
+  if ($Value -is [double] -or $Value -is [single]) {
+    $number = [double]$Value
+    if ([double]::IsNaN($number) -or [double]::IsInfinity($number)) { return 'null' }
+    return $number.ToString('R',[Globalization.CultureInfo]::InvariantCulture).Replace('E','e')
+  }
+  if ($Value -is [byte] -or $Value -is [sbyte] -or
+      $Value -is [int16] -or $Value -is [uint16] -or
+      $Value -is [int32] -or $Value -is [uint32] -or
+      $Value -is [int64] -or $Value -is [uint64] -or
+      $Value -is [decimal]) {
+    return [Convert]::ToString($Value,[Globalization.CultureInfo]::InvariantCulture)
+  }
+  throw ('SIGNED_PROPOSAL_CANONICAL_TYPE_UNSUPPORTED:' + $Value.GetType().FullName)
 }
-function ConvertTo-SignedCanonicalJson($Value) {
-  return ConvertTo-Json -InputObject (ConvertTo-SignedCanonicalValue $Value) -Depth 20 -Compress
-}
+
 function Get-SignedProposalKey {
   if ($script:SignedProposalKey) { return ,$script:SignedProposalKey }
   $reply = Invoke-MelJson -Path "/api/computer/v1/proposals/key" -Method "GET" -TimeoutSec 8
