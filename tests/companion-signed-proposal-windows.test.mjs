@@ -505,3 +505,25 @@ test('system.exec rechecks remote command authorization and kills descendants on
   assert.ok(fixture.includes('REVOCATION_DESCENDANT_STILL_RUNNING'));
   assert.ok(fixture.includes('PASS: owner revocation during system.exec terminates the real child process tree'));
 });
+
+
+test('system.exec enforces local grant revocation during a running command', async () => {
+  const localAccessStart = asset.indexOf('function Assert-LocalRemoteAccess(');
+  const localAccessEnd = asset.indexOf('function Assert-UnattendedCapturePermission(', localAccessStart);
+  const remoteStart = asset.indexOf('function Assert-ActiveRemoteCommand(');
+  const remoteEnd = localAccessStart;
+  assert.ok(localAccessStart >= 0 && localAccessEnd > localAccessStart && remoteEnd > remoteStart);
+  const localAccess = asset.slice(localAccessStart, localAccessEnd);
+  const remote = asset.slice(remoteStart, remoteEnd);
+  assert.ok(localAccess.includes('$current.remote_access_enabled -ne $true'));
+  assert.ok(remote.includes('Assert-LocalRemoteAccess'));
+  assert.ok(remote.includes('COMPUTER_CONTROL_CHECK_UNAVAILABLE'));
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('$script:ConfigPath=$localGrantPath'));
+  assert.ok(fixture.includes('@{remote_access_enabled=$true}'));
+  assert.ok(fixture.includes('remote_access_enabled'));
+  assert.ok(fixture.includes('$authorizationNode.Extent.Text'));
+  assert.ok(fixture.includes('REMOTE_ACCESS_DISABLED_LOCALLY'));
+  assert.ok(fixture.includes('LOCAL_REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
+  assert.ok(fixture.includes('PASS: local owner revocation is re-read during system.exec'));
+});
