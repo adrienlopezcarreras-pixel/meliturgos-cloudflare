@@ -325,6 +325,7 @@ test('PowerShell has a distinct local permission and is denied by default', asyn
   assert.ok(desktop.includes('"chrome", "powershell"'));
   assert.ok(desktop.includes('PowerShell (autorisation explicite)'));
   assert.ok(desktop.includes('d["allowed_apps"] = new string[] { "notepad", "calculator", "explorer", "msedge", "firefox", "chrome" }'));
+  assert.ok(desktop.includes('body["allowed_apps"] = new string[] { "notepad","calculator","explorer","msedge","firefox","chrome" }'));
   assert.ok(resolver.includes('"powershell" { return "powershell.exe" }'));
   assert.ok(signedResolver.includes('Windows PowerShell'));
   assert.ok(signedResolver.includes('powershell.exe'));
