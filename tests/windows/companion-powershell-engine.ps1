@@ -109,8 +109,21 @@ Start-Sleep -Seconds 5
     Remove-Job -Job $writer -Force -ErrorAction SilentlyContinue
   }
   Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
+
+  $outputRoot = Join-Path $temp 'oversized-output'
+  [void][IO.Directory]::CreateDirectory($outputRoot)
+  Copy-Item -LiteralPath $module -Destination (Join-Path $outputRoot 'MEL-PowerShell-Engine.psm1')
+  @'
+param([string]$Operation,[string]$RequestId)
+[Console]::Out.WriteLine(('X' * 300000))
+exit 0
+'@ | Set-Content -LiteralPath (Join-Path $outputRoot 'MEL-PowerShell-Worker.ps1') -Encoding UTF8
+  Import-Module -Name (Join-Path $outputRoot 'MEL-PowerShell-Engine.psm1') -Force
+  $oversized = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
+  Assert-Test '39_OVERSIZED_OUTPUT_REJECTED' ($oversized.status -eq 'OUTPUT_LIMIT' -and $oversized.error_code -eq 'OUTPUT_LIMIT_EXCEEDED' -and $oversized.stdout.Length -le 262144)
+  Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/38')
-if ($passed -ne 38) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/39')
+if ($passed -ne 39) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
