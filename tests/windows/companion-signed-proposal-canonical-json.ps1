@@ -9,6 +9,7 @@ if ($parseErrors.Count -ne 0) { throw 'SIGNED_HMAC_ENGINE_PARSE_FAILED' }
 foreach ($name in @(
   'ConvertFrom-HexBytes',
   'ConvertTo-SignedCanonicalJsonString',
+  'ConvertTo-SignedCanonicalNumber',
   'ConvertTo-SignedCanonicalJson',
   'Test-SignedProposal'
 )) {
