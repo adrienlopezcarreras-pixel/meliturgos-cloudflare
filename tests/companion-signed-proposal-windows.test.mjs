@@ -361,3 +361,22 @@ test('Windows Terminal is admitted only for a verified PowerShell-only shell tre
   assert.match(policy, /\$processName -eq "WindowsTerminal"[\s\S]+GetWindowText[\s\S]+Get-CimInstance -ClassName Win32_Process[\s\S]+Test-SignedPowerShellTerminal/);
   assert.match(policy, /\$current.allowed_apps -contains \$app/);
 });
+
+
+test('system.exec timeout terminates the owned process tree, not only its root', async () => {
+  const helperStart = asset.indexOf('function Stop-PcControlProcessTree(');
+  const helperEnd = asset.indexOf('function PcControl-SystemExec(', helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = asset.slice(helperStart, helperEnd);
+  assert.match(helper, /System32\\taskkill\\.exe/);
+  assert.match(helper, /'/PID'/);
+  assert.match(helper, /'/T'/);
+  assert.match(helper, /'/F'/);
+  assert.match(helper, /SYSTEM_EXEC_TREE_KILL_UNAVAILABLE/);
+  const exec = asset.slice(helperEnd, asset.indexOf('function Perform-PcControl(', helperEnd));
+  assert.match(exec, /Stop-PcControlProcessTree \\$p/);
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.match(fixture, /Start-Process -FilePath '\$childPowerShell'/);
+  assert.match(fixture, /TIMED_OUT_DESCENDANT_STILL_RUNNING/);
+  assert.match(fixture, /PASS: timeout terminates the root process and its real PowerShell descendant/);
+});
