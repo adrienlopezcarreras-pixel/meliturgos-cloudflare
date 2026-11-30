@@ -1,0 +1,229 @@
+import { requireAuth } from '../core/security.js';
+
+const API = '/api/permissions/v1';
+const UI = '/permission-center';
+const MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SCOPES = new Set([
+  'companion:status', 'companion:control', 'companion:powershell',
+  'browser:control', 'mel:execute', 'via:execute',
+  'media:read', 'files:read', 'files:write',
+]);
+const NO_STORE = { 'cache-control': 'no-store' };
+
+function json(body, status = 200) {
+  return Response.json(body, { status, headers: NO_STORE });
+}
+function fail(code, status = 400) {
+  return json({ ok: false, code }, status);
+}
+function clean(value, max = 160) {
+  return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+function safeId(value) {
+  return /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(String(value || ''));
+}
+function actorFromRequest(request, env) {
+  // requireAuth has already checked the credential. Never take the actor from
+  // a request body or query string.
+  const header = request.headers.get('authorization') || '';
+  if (/^basic\s/i.test(header)) {
+    try {
+      const decoded = atob(header.slice(6).trim());
+      const split = decoded.indexOf(':');
+      if (split > 0) return clean(decoded.slice(0, split), 80);
+    } catch { /* requireAuth will have rejected malformed credentials */ }
+  }
+  return clean(env.MELITURGOS_USER, 80);
+}
+async function ensureTables(db) {
+  if (!db?.prepare) throw Object.assign(new Error('PERMISSION_BROKER_DB_REQUIRED'), { status: 503 });
+  await db.prepare(`CREATE TABLE IF NOT EXISTS permission_grants (
+    grant_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    device_id TEXT,
+    status TEXT NOT NULL,
+    issued_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    idempotency_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    UNIQUE(owner_id, idempotency_key)
+  )`).run();
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_permission_grants_owner_status
+    ON permission_grants(owner_id, status, expires_at)`).run();
+  await db.prepare(`CREATE TABLE IF NOT EXISTS permission_audit (
+    event_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    grant_id TEXT,
+    action TEXT NOT NULL,
+    event_at INTEGER NOT NULL,
+    details_json TEXT NOT NULL
+  )`).run();
+  await db.prepare(`CREATE INDEX IF NOT EXISTS idx_permission_audit_owner_time
+    ON permission_audit(owner_id, event_at)`).run();
+}
+async function hash(value) {
+  const bytes = new TextEncoder().encode(value);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return [...digest].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+function toGrant(row) {
+  if (!row) return null;
+  return {
+    id: row.grant_id, owner: row.owner_id, scope: row.scope,
+    resource: row.resource, device_id: row.device_id || null,
+    status: row.status, issued_by: row.issued_by,
+    created_at: Number(row.created_at), expires_at: Number(row.expires_at),
+    revoked_at: row.revoked_at == null ? null : Number(row.revoked_at),
+  };
+}
+async function appendAudit(db, owner, actor, grantId, action, details, now) {
+  await db.prepare(`INSERT INTO permission_audit
+    (event_id, owner_id, actor_id, grant_id, action, event_at, details_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .bind(crypto.randomUUID(), owner, actor, grantId || null, action, now, JSON.stringify(details || {})).run();
+}
+async function listGrants(db, owner) {
+  const result = await db.prepare(`SELECT grant_id, owner_id, scope, resource, device_id, status,
+    issued_by, created_at, expires_at, revoked_at FROM permission_grants
+    WHERE owner_id = ? ORDER BY created_at DESC LIMIT 200`).bind(owner).all();
+  return (result.results || []).map(toGrant);
+}
+async function handleCreate(request, env, actor, owner, now) {
+  let body;
+  try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+  const scope = clean(body?.scope, 80);
+  const resource = clean(body?.resource || '*', 180);
+  const deviceId = clean(body?.device_id, 128) || null;
+  const ttl = Number(body?.ttl_seconds);
+  const idem = clean(request.headers.get('idempotency-key'), 128);
+  if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
+  if (!resource || (resource !== '*' && !safeId(resource))) return fail('PERMISSION_RESOURCE_INVALID');
+  if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
+  if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS) return fail('PERMISSION_TTL_OUT_OF_RANGE');
+  if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
+  const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ttl_seconds: ttl }));
+  const existing = await env.DB.prepare('SELECT * FROM permission_grants WHERE owner_id=? AND idempotency_key=?')
+    .bind(owner, idem).first();
+  if (existing) {
+    if (existing.request_hash !== bodyHash) return fail('IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST', 409);
+    return json({ ok: true, replayed: true, grant: toGrant(existing) });
+  }
+  const grantId = crypto.randomUUID();
+  const expiresAt = now + ttl * 1000;
+  try {
+    await env.DB.prepare(`INSERT INTO permission_grants
+      (grant_id, owner_id, scope, resource, device_id, status, issued_by, created_at,
+       expires_at, revoked_at, idempotency_key, request_hash)
+      VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, NULL, ?, ?)`)
+      .bind(grantId, owner, scope, resource, deviceId, actor, now, expiresAt, idem, bodyHash).run();
+    await appendAudit(env.DB, owner, actor, grantId, 'GRANT_CREATED', { scope, resource, device_id: deviceId, expires_at: expiresAt }, now);
+  } catch (error) {
+    const raced = await env.DB.prepare('SELECT * FROM permission_grants WHERE owner_id=? AND idempotency_key=?')
+      .bind(owner, idem).first();
+    if (raced) return raced.request_hash === bodyHash
+      ? json({ ok: true, replayed: true, grant: toGrant(raced) })
+      : fail('IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST', 409);
+    throw error;
+  }
+  return json({ ok: true, replayed: false, grant: toGrant(await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=?').bind(grantId).first()) }, 201);
+}
+async function handleRevoke(request, env, actor, owner, grantId, now) {
+  const row = await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=? AND owner_id=?')
+    .bind(grantId, owner).first();
+  if (!row) return fail('PERMISSION_GRANT_NOT_FOUND', 404);
+  if (row.status !== 'REVOKED') {
+    await env.DB.prepare(`UPDATE permission_grants SET status='REVOKED', revoked_at=?
+      WHERE grant_id=? AND owner_id=? AND status='ACTIVE'`).bind(now, grantId, owner).run();
+    await appendAudit(env.DB, owner, actor, grantId, 'GRANT_REVOKED', {}, now);
+  }
+  const updated = await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=?').bind(grantId).first();
+  return json({ ok: true, grant: toGrant(updated) });
+}
+async function handleAuthorize(request, env, owner, now) {
+  let body;
+  try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+  const scope = clean(body?.scope, 80);
+  const resource = clean(body?.resource || '*', 180);
+  const deviceId = clean(body?.device_id, 128);
+  if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
+  // A grant is valid only for the exact owner, scope, resource and optional
+  // device. Wildcard resources are explicit grants, never implicit defaults.
+  const row = await env.DB.prepare(`SELECT * FROM permission_grants
+    WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
+      AND (resource=? OR resource='*')
+      AND (device_id IS NULL OR device_id=?)
+    ORDER BY CASE WHEN resource=? THEN 0 ELSE 1 END, created_at DESC LIMIT 1`)
+    .bind(owner, scope, now, resource, deviceId || '', resource).first();
+  if (!row) return json({ ok: true, authorized: false, code: 'PERMISSION_GRANT_REQUIRED' }, 403);
+  return json({ ok: true, authorized: true, grant: toGrant(row), checked_at: now });
+}
+const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Permission Center</title>
+<style>body{font:16px system-ui;max-width:980px;margin:32px auto;padding:0 18px;color:#18202a}h1{font-size:1.8rem}p,small{color:#536171}.panel{border:1px solid #d5dce4;border-radius:12px;padding:18px;margin:18px 0}label{display:block;margin:10px 0 4px}input,select,button{font:inherit;padding:9px;border:1px solid #aeb8c4;border-radius:7px}button{cursor:pointer;background:#172b4d;color:white}button.danger{background:#8c1d18}.grant{padding:12px 0;border-top:1px solid #e1e6eb;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.muted{color:#657384}.status{font-weight:600}code{overflow-wrap:anywhere}</style>
+<body><h1>Permission Center</h1><p>Autorisations centrales MEL / VIA / Companion. Chaque droit est limité par périmètre et durée. Le consentement local Windows reste obligatoire.</p>
+<div class="panel"><h2>Attribuer un droit</h2><form id="grant"><label for="scope">Permission</label><select id="scope"><option>companion:status</option><option>companion:control</option><option>companion:powershell</option><option>browser:control</option><option>mel:execute</option><option>via:execute</option><option>media:read</option><option>files:read</option><option>files:write</option></select><label for="resource">Périmètre (identifiant ou *)</label><input id="resource" value="*" maxlength="180"><label for="device">Appareil (facultatif)</label><input id="device" maxlength="128"><label for="ttl">Durée</label><select id="ttl"><option value="3600">1 heure</option><option value="86400" selected>24 heures</option><option value="604800">7 jours</option><option value="2592000">30 jours</option></select><p><button>Attribuer explicitement</button></p></form><p id="message" role="status" aria-live="polite"></p></div>
+<div class="panel"><h2>Droits existants</h2><div id="grants">Chargement…</div></div>
+<script>
+const api='/api/permissions/v1';const msg=document.getElementById('message');
+async function call(path,opts={}){const r=await fetch(api+path,{credentials:'same-origin',cache:'no-store',...opts,headers:{'content-type':'application/json',...(opts.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.code||'REQUEST_FAILED_'+r.status);return d}
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
+async function refresh(){const d=await call('/grants');const root=document.getElementById('grants');root.replaceChildren();if(!d.grants.length){root.textContent='Aucun droit attribué.';return}for(const g of d.grants){const row=el('div','grant');const left=el('div');left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+new Date(g.expires_at).toLocaleString('fr-FR')),el('div','muted','État : '+g.status+' · propriétaire : '+g.owner));row.append(left);if(g.status==='ACTIVE'&&g.expires_at>Date.now()){const b=el('button danger','', 'Révoquer');b.addEventListener('click',async()=>{try{await call('/grants/'+encodeURIComponent(g.id)+'/revoke',{method:'POST',body:'{}'});msg.textContent='Droit révoqué.';await refresh()}catch(e){msg.textContent=e.message}});row.append(b)}root.append(row)}}
+document.getElementById('grant').addEventListener('submit',async e=>{e.preventDefault();try{const key=crypto.randomUUID();await call('/grants',{method:'POST',headers:{'idempotency-key':key},body:JSON.stringify({scope:document.getElementById('scope').value,resource:document.getElementById('resource').value,device_id:document.getElementById('device').value,ttl_seconds:Number(document.getElementById('ttl').value)})});msg.textContent='Droit attribué et journalisé.';await refresh()}catch(err){msg.textContent=err.message}});
+refresh().catch(e=>{document.getElementById('grants').textContent=e.message;msg.textContent='Authentification propriétaire requise.'});
+</script></body></html>`;
+
+export async function assertPermissionGrant(env, { owner, scope, resource = '*', deviceId = '' } = {}, now = Date.now()) {
+  await ensureTables(env?.DB);
+  if (!owner || !SCOPES.has(scope)) return { ok: false, code: 'PERMISSION_CONTEXT_INVALID' };
+  const row = await env.DB.prepare(`SELECT grant_id FROM permission_grants
+    WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
+      AND (resource=? OR resource='*') AND (device_id IS NULL OR device_id=?)
+    ORDER BY created_at DESC LIMIT 1`).bind(owner, scope, now, resource, deviceId).first();
+  return row ? { ok: true, grant_id: row.grant_id } : { ok: false, code: 'PERMISSION_GRANT_REQUIRED' };
+}
+
+export async function maybeHandlePermissionBroker(request, env) {
+  const url = new URL(request.url);
+  if (url.pathname !== UI && !url.pathname.startsWith(API)) return null;
+  const auth = requireAuth(request, env);
+  if (!auth.ok) return auth.response;
+  const actor = actorFromRequest(request, env);
+  const owner = clean(env.MEL_PERMISSION_OWNER_ID || actor, 80);
+  if (!actor || !owner) return fail('PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED', 503);
+  try {
+    await ensureTables(env.DB);
+    if (url.pathname === UI && request.method === 'GET') {
+      return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', ...NO_STORE } });
+    }
+    if (url.pathname === API + '/health' && request.method === 'GET') {
+      return json({ ok: true, schema: 'mel.permission-broker/v1', storage: 'D1', owner });
+    }
+    if (url.pathname === API + '/grants' && request.method === 'GET') {
+      return json({ ok: true, schema: 'mel.permission-broker.grants/v1', grants: await listGrants(env.DB, owner) });
+    }
+    if (url.pathname === API + '/grants' && request.method === 'POST') {
+      return handleCreate(request, env, actor, owner, Date.now());
+    }
+    if (url.pathname === API + '/authorize' && request.method === 'POST') {
+      return handleAuthorize(request, env, owner, Date.now());
+    }
+    const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
+    if (match && request.method === 'POST') return handleRevoke(request, env, actor, owner, match[1], Date.now());
+    if (url.pathname === API + '/audit' && request.method === 'GET') {
+      const rows = await env.DB.prepare(`SELECT event_id, actor_id, grant_id, action, event_at, details_json
+        FROM permission_audit WHERE owner_id=? ORDER BY event_at DESC LIMIT 200`).bind(owner).all();
+      return json({ ok: true, events: (rows.results || []).map(row => ({
+        id: row.event_id, actor: row.actor_id, grant_id: row.grant_id,
+        action: row.action, at: Number(row.event_at), details: JSON.parse(row.details_json || '{}'),
+      })) });
+    }
+    return fail('PERMISSION_BROKER_ROUTE_NOT_FOUND', 404);
+  } catch (error) {
+    console.error('permission_broker_error', String(error?.message || error));
+    return fail(error?.code || error?.message || 'PERMISSION_BROKER_FAILED', error?.status || 500);
+  }
+}
