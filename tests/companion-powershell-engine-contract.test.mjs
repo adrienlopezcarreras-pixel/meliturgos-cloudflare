@@ -53,3 +53,20 @@ test('engine is packaged, installed as a complete bundle and exposed in the nati
   assert.match(engineTestSource, /Invoke-MelPowerShellTask -Operation version/);
   assert.match(workflowSource, /WINDOWS_POWERSHELL_ENGINE_PACKAGE_TEST_FAILED/);
 });
+
+test('native desktop diagnostic uses a fixed local script and a bounded non-shell process', () => {
+  assert.match(installerSource, /WindowsPowerShell/);
+  assert.match(installerSource, /Test-MEL-PowerShell-Engine\.ps1/);
+  assert.match(installerSource, /UseShellExecute = false/);
+  assert.match(installerSource, /WaitForExit\(15000\)/);
+  assert.match(installerSource, /StandardOutput\.ReadToEndAsync/);
+  assert.match(installerSource, /StandardError\.ReadToEndAsync/);
+  assert.match(installerSource, /Process\.Start\(psi\)/);
+});
+
+test('Windows argument quoting covers embedded quotes and trailing backslashes', () => {
+  assert.match(moduleSource, /function ConvertTo-MelWindowsArgument/);
+  assert.match(moduleSource, /2 \* \$slashes/);
+  assert.match(moduleSource, /if \(\$slashes -gt 0\).*Append/);
+  assert.match(moduleSource, /ConvertTo-MelWindowsArgument \$worker/);
+});
