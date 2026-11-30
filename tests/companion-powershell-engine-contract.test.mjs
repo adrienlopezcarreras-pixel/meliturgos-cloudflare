@@ -119,7 +119,7 @@ test('PIPE_DRAIN_TIMEOUT has deterministic Windows coverage and an exact 50-case
   assert.match(runtimeSource, /PIPE_DRAIN_TIMEOUT/);
   assert.match(runtimeSource, /49_REPEATED_INVOCATIONS_ALL_SUCCEED/);
   assert.match(runtimeSource, /50_REPEATED_INVOCATIONS_UNIQUE_REQUEST_IDS/);
-  assert.match(runtimeSource, /WINDOWS_POWERSHELL_ENGINE_TESTS=' \+ \$passed \+ '\/48'/);
+  assert.match(runtimeSource, /WINDOWS_POWERSHELL_ENGINE_TESTS=' \+ \$passed \+ '\/50'/);
   assert.match(triadWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=50\/50/);
   assert.match(releaseWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=50\/50/);
 });
