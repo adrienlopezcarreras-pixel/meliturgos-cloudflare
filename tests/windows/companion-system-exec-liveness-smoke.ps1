@@ -90,11 +90,13 @@ function Invoke-RestMethod { param([string]$Uri,[string]$Method,$Headers,[int]$T
 $childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'", "''")
 $childCommand='Start-Sleep -Seconds 30'
 $childEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
-$localRevokeCommand="`$child=Start-Process -FilePath '$childPowerShell' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','$childEncoded') -PassThru -WindowStyle Hidden;[IO.File]::WriteAllText('$localRevokedPidPath',[string]`$child.Id);`$grant='`"{`"remote_access_enabled`":false}';[IO.File]::WriteAllText('$localGrantPath',`$grant);Start-Sleep -Seconds 30"
+$localRevokeCommand="`$child=Start-Process -FilePath '$childPowerShell' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','$childEncoded') -PassThru -WindowStyle Hidden;[IO.File]::WriteAllText('$localRevokedPidPath',[string]`$child.Id);[IO.File]::WriteAllText('$localGrantPath','{`"remote_access_enabled`":false}');Start-Sleep -Seconds 30"
 $localRevocationObserved=$false
 try { PcControl-SystemExec @{command=$localRevokeCommand;timeout_ms=60000} 'local-revocation-fixture-001' | Out-Null }
 catch { if($_.Exception.Message -ne 'REMOTE_ACCESS_DISABLED_LOCALLY'){throw};$localRevocationObserved=$true }
 if(-not $localRevocationObserved){throw 'LOCAL_REMOTE_ACCESS_REVOCATION_NOT_ENFORCED'}
+$persistedGrant=Get-Content -Raw -Encoding UTF8 -LiteralPath $localGrantPath | ConvertFrom-Json -ErrorAction Stop
+if($persistedGrant.remote_access_enabled -ne $false){throw 'LOCAL_REVOKE_FIXTURE_DID_NOT_WRITE_VALID_DISABLED_GRANT'}
 if(-not (Test-Path -LiteralPath $localRevokedPidPath)){throw 'LOCAL_REVOCATION_DESCENDANT_PID_NOT_RECORDED'}
 $localRevokedChildPid=[int](Get-Content -LiteralPath $localRevokedPidPath -Raw)
 $localRevokedChildStopped=$false
