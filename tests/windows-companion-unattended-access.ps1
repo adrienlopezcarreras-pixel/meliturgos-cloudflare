@@ -156,3 +156,38 @@ $target=[IntPtr]202
 if ((& $check ([IntPtr]::Zero) $original $target) -or (& $check $original $original $target) -or (& $check $target $original $target)) { throw 'SIGNED_ACTIVATION_EXPECTED_TRANSITION_REJECTED' }
 if (-not (& $check ([IntPtr]303) $original $target)) { throw 'SIGNED_ACTIVATION_FOREIGN_WINDOW_NOT_BLOCKED' }
 Write-Host 'COMPANION_ACTIVATION_PASSIVE_FOREGROUND_GUARD_OK'
+
+
+# Test the Windows Terminal host identity without sending any input or
+# launching a shell. A title alone is insufficient: the process tree must
+# contain exactly one PowerShell shell and no competing interactive shell.
+$terminalStart = $source.IndexOf('function Test-SignedPowerShellTerminal(')
+$terminalEnd = $source.IndexOf('function Test-SignedControlSession(', $terminalStart)
+if ($terminalStart -lt 0 -or $terminalEnd -le $terminalStart) { throw 'SIGNED_POWERSHELL_TERMINAL_HELPER_MISSING' }
+. ([ScriptBlock]::Create($source.Substring($terminalStart,$terminalEnd-$terminalStart)))
+$powerShellTree = @(
+  [pscustomobject]@{ ProcessId=101; ParentProcessId=100; Name='OpenConsole.exe' },
+  [pscustomobject]@{ ProcessId=102; ParentProcessId=101; Name='powershell.exe' }
+)
+if (-not (Test-SignedPowerShellTerminal -WindowTitle 'Windows PowerShell' -RootProcessId 100 -Processes $powerShellTree)) {
+  throw 'SIGNED_POWERSHELL_TERMINAL_VALID_TREE_REJECTED'
+}
+$cmdTree = @(
+  [pscustomobject]@{ ProcessId=101; ParentProcessId=100; Name='OpenConsole.exe' },
+  [pscustomobject]@{ ProcessId=102; ParentProcessId=101; Name='cmd.exe' }
+)
+if (Test-SignedPowerShellTerminal -WindowTitle 'C:\\WINDOWS\\system32\\cmd.exe' -RootProcessId 100 -Processes $cmdTree) {
+  throw 'SIGNED_CMD_TERMINAL_ACCEPTED_AS_POWERSHELL'
+}
+$mixedTree = @(
+  [pscustomobject]@{ ProcessId=101; ParentProcessId=100; Name='OpenConsole.exe' },
+  [pscustomobject]@{ ProcessId=102; ParentProcessId=101; Name='powershell.exe' },
+  [pscustomobject]@{ ProcessId=103; ParentProcessId=100; Name='cmd.exe' }
+)
+if (Test-SignedPowerShellTerminal -WindowTitle 'Windows PowerShell' -RootProcessId 100 -Processes $mixedTree) {
+  throw 'SIGNED_MIXED_TERMINAL_ACCEPTED_AS_POWERSHELL'
+}
+if (Test-SignedPowerShellTerminal -WindowTitle 'Windows PowerShell' -RootProcessId 100 -Processes @()) {
+  throw 'SIGNED_EMPTY_TERMINAL_ACCEPTED_AS_POWERSHELL'
+}
+Write-Host 'COMPANION_WINDOWS_TERMINAL_POWERSHELL_IDENTITY_OK'
