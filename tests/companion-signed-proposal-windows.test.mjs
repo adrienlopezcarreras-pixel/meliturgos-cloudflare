@@ -336,7 +336,9 @@ test('PowerShell has a distinct local permission and is denied by default', asyn
   assert.ok(policy.includes('allowed_apps -contains $app'));
   assert.ok(setup.includes('allowedApps = @("notepad","calculator","explorer","msedge","firefox","chrome")'));
   assert.match(api, /const DEFAULT_APPS=\["notepad","calculator","explorer","msedge","firefox","chrome"\]/);
-  assert.doesNotMatch(api.slice(api.indexOf('const DEFAULT_APPS='),api.indexOf('const PAIR_TTL_MS=')), /powershell/i);
+  const defaultAppsDeclaration = api.match(/const DEFAULT_APPS=\[[^\]]*\];/)?.[0] || '';
+  assert.equal(defaultAppsDeclaration, 'const DEFAULT_APPS=["notepad","calculator","explorer","msedge","firefox","chrome"];');
+  assert.match(api, /const ALLOWED_COMPANION_APPS=new Set\(\[\.\.\.DEFAULT_APPS,"powershell"\]\)/);
 });
 
 
