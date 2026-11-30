@@ -5,7 +5,7 @@ $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Comput
 $tokens=$null; $parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw 'COMPANION_PARSE_FAILED'}
-foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','PcControl-SystemExec')) {
+foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','Stop-PcControlProcessDescendants','PcControl-SystemExec')) {
   $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if($null -eq $node){throw ('MISSING_REAL_HELPER:'+ $name)}
   Invoke-Expression $node.Extent.Text
@@ -70,6 +70,32 @@ try {
     throw 'TIMED_OUT_DESCENDANT_STILL_RUNNING'
   }
   Write-Host 'PASS: timeout terminates the root process and its real PowerShell descendant.'
+
+  # Normal-parent-exit case: the parent launches a PowerShell child which
+  # inherits stdout/stderr handles, then exits successfully. The child keeps
+  # those pipes open. system.exec must bound the drain, find/stop the descendant,
+  # and report PIPE_DRAIN_TIMEOUT rather than returning a fabricated success.
+  $inheritPidPath=(Join-Path $MelDir 'inherited-child.pid').Replace("'","''")
+  $childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'","''")
+  $childCommand='[Console]::Out.WriteLine("CHILD_PIPE_HOLD");Start-Sleep -Seconds 30'
+  $childEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
+  $parentExitCommand="`$psi=New-Object Diagnostics.ProcessStartInfo;`$psi.FileName='$childPowerShell';`$psi.Arguments='-NoProfile -NonInteractive -EncodedCommand $childEncoded';`$psi.UseShellExecute=`$false;`$psi.CreateNoWindow=`$true;`$child=[Diagnostics.Process]::Start(`$psi);[IO.File]::WriteAllText('$inheritPidPath',[string]`$child.Id);exit 0"
+  $pipeDrainTimedOut=$false
+  try { PcControl-SystemExec @{command=$parentExitCommand;timeout_ms=1500;require_success_exit=$true} | Out-Null }
+  catch { if($_.Exception.Message -ne 'SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT'){throw};$pipeDrainTimedOut=$true }
+  if(-not $pipeDrainTimedOut){throw 'INHERITED_PIPE_DRAIN_NOT_BOUNDED'}
+  if(-not (Test-Path -LiteralPath $inheritPidPath)){throw 'INHERITED_PIPE_CHILD_PID_NOT_RECORDED'}
+  $inheritChildPid=[int](Get-Content -LiteralPath $inheritPidPath -Raw)
+  $inheritChildStopped=$false
+  for($attempt=0;$attempt -lt 30;$attempt++) {
+    if(-not (Get-Process -Id $inheritChildPid -ErrorAction SilentlyContinue)){$inheritChildStopped=$true;break}
+    Start-Sleep -Milliseconds 100
+  }
+  if(-not $inheritChildStopped) {
+    try { Stop-Process -Id $inheritChildPid -Force -ErrorAction SilentlyContinue } catch {}
+    throw 'INHERITED_PIPE_DESCENDANT_STILL_RUNNING'
+  }
+  Write-Host 'PASS: normal parent exit cannot hang on inherited stdout/stderr handles; descendant stopped and timeout reported.'
 } finally {
   if(Test-Path -LiteralPath $MelDir){Remove-Item -LiteralPath $MelDir -Recurse -Force}
 }
