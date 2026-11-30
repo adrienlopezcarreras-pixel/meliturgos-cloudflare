@@ -365,10 +365,11 @@ test('PowerShell MCP command validates bounds before attempting network access',
   jsonrpc:'2.0',id:200+i,method:'tools/call',
   params:{name:'mel_companion_powershell_exec',arguments:arguments_}
  })));
- for(const result of results){
-  assert.equal(result.result.isError,true);
-  assert.match(result.result.content[0].text,/INVALID_POWERSHELL_/);
- }
+  results.forEach((result,index)=>{
+   assert.equal(result.result.isError,true);
+   if(index===5||index===6)assert.match(result.result.content[0].text,/INVALID_COMPUTER_ID/);
+   else assert.match(result.result.content[0].text,/INVALID_POWERSHELL_/);
+  });
 });
 
 test('PowerShell MCP queues owner command without claiming it was executed',async()=>{
