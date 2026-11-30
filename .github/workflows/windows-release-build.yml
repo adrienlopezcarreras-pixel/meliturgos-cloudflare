@@ -92,6 +92,8 @@ jobs:
         run: node --test tests/companion-engine-restart-backoff.test.mjs
       - name: Single retry after immediate engine exit contract
         run: node --test tests/companion-engine-restart-retry.test.mjs
+      - name: Heartbeat recovery and supervisor serialization contract
+        run: node --test tests/companion-heartbeat-recovery.test.mjs
 
       - name: Signed Windows Companion proposal contracts
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
