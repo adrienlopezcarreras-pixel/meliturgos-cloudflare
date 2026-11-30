@@ -3956,7 +3956,9 @@ function PcControl-SystemExec($payload) {
     }
   } catch {
     if ($job -ne [IntPtr]::Zero) { [void][MelPcJobObject]::Terminate($job,1) }
-    elseif ($p -and -not $p.HasExited) { try { $p.Kill(); [void]$p.WaitForExit(3000) } catch {} }
+    # If Job Object creation succeeded but assignment failed, the process is
+    # not a member of that job. Always kill the direct child independently.
+    if ($p -and -not $p.HasExited) { try { $p.Kill(); [void]$p.WaitForExit(3000) } catch {} }
     throw
   } finally {
     $executionClock.Stop()
