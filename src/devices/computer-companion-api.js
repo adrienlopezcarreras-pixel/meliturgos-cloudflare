@@ -910,6 +910,17 @@ async function claim(env,a){
  const r=await env.DB.prepare("SELECT * FROM computer_commands WHERE device_id=? AND status=? ORDER BY created_at ASC LIMIT 1").bind(a.device.id,"PENDING").first();
  if(!r)return json({ok:true,halted:false,command:null});
  const plan=parse(r.plan_json,{});
+ // Central Broker is re-evaluated at the last server-side boundary before a
+ // queued PowerShell plan is handed to the Windows engine. This also covers
+ // internal producers that write directly to computer_commands.
+ if(plan.schema==="mel.devices.pc-control.v1"&&Array.isArray(plan.steps)&&plan.steps.some(step=>String(step?.action||"")==="system.exec")){
+  const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
+  if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
+  let grant;
+  try{grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:a.device.id,deviceId:a.device.id});}
+  catch{return json({ok:false,code:"PERMISSION_BROKER_UNAVAILABLE"},503);}
+  if(!grant.ok)return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:grant.code||"PERMISSION_GRANT_REQUIRED"}});
+ }
  if(await expireQueuedLocalModelCommand(env.DB, r, Date.now())) {
   return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:"LOCAL_MODEL_REQUEST_EXPIRED"}});
  }
