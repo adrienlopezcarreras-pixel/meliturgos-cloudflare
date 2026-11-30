@@ -1,4 +1,4 @@
-name: Companion MCP read-only CI
+name: Companion MCP owner-consented CI
 on:
   push:
     branches: [main]
@@ -9,6 +9,7 @@ on:
       - 'tests/companion-mcp-*.test.mjs'
       - 'tools/mel-companion-mcp.mjs'
       - 'tests/mel-companion-mcp.test.mjs'
+      - 'tests/fixtures/mel-mcp-*.mjs'
       - '.github/workflows/companion-mcp-readonly.yml'
   pull_request:
     paths:
@@ -27,7 +28,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  readonly-contract:
+  owner-consented-contract:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -37,7 +38,7 @@ jobs:
           node-version: '22'
       - run: node --check tools/mel-companion-mcp.mjs
       - run: node --test tests/mel-companion-mcp.test.mjs
-  mcp-d1-readonly:
+  mcp-d1-status-readonly:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
