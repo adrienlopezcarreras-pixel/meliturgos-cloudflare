@@ -9,9 +9,9 @@ export function createGhOwnerReleaseAdapters({ runGh }) {
   if (typeof runGh !== 'function') fail('RELEASE_GH_TRANSPORT_REQUIRED');
 
   async function verifyPointer(branch, sha) {
-    const actual = runGh(['api', \`repos/\${OWNER_RELEASE_REPOSITORY}/git/ref/heads/\${branch}\`, '--jq', '.object.sha']);
+    const actual = runGh(['api', `repos/${OWNER_RELEASE_REPOSITORY}/git/ref/heads/${branch}`, '--jq', '.object.sha']);
     if (actual !== sha) return false;
-    const status = runGh(['api', \`repos/\${OWNER_RELEASE_REPOSITORY}/compare/\${sha}...main\`, '--jq', '.status']);
+    const status = runGh(['api', `repos/${OWNER_RELEASE_REPOSITORY}/compare/${sha}...main`, '--jq', '.status']);
     return status === 'identical' || status === 'ahead';
   }
 
@@ -43,16 +43,16 @@ export function createGhOwnerReleaseAdapters({ runGh }) {
       expected_owner_control_version: String(inputs.expected_owner_control_version ?? '')
     };
     const args = ['api', '--method', 'POST',
-      \`repos/\${OWNER_RELEASE_REPOSITORY}/actions/workflows/\${OWNER_RELEASE_WORKFLOW}/dispatches\`,
-      '-f', \`ref=\${ref}\`];
-    for (const [key, value] of Object.entries(fields)) args.push('-f', \`inputs[\${key}]=\${value}\`);
+      `repos/${OWNER_RELEASE_REPOSITORY}/actions/workflows/${OWNER_RELEASE_WORKFLOW}/dispatches`,
+      '-f', `ref=${ref}`];
+    for (const [key, value] of Object.entries(fields)) args.push('-f', `inputs[${key}]=${value}`);
     runGh(args);
     return { accepted: true };
   }
 
   async function findRun() {
     const raw = runGh(['api',
-      \`repos/\${OWNER_RELEASE_REPOSITORY}/actions/workflows/\${OWNER_RELEASE_WORKFLOW}/runs?branch=main&event=workflow_dispatch&per_page=100\`,
+      `repos/${OWNER_RELEASE_REPOSITORY}/actions/workflows/${OWNER_RELEASE_WORKFLOW}/runs?branch=main&event=workflow_dispatch&per_page=100`,
       '--jq', '.workflow_runs']);
     let runs;
     try { runs = JSON.parse(raw); } catch { fail('RELEASE_GH_RUN_LIST_INVALID'); }
