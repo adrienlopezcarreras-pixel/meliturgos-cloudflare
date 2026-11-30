@@ -51,6 +51,9 @@ jobs:
       - name: Run signed proposal and local allowlist contract tests
         shell: pwsh
         run: node --test tests/companion-signed-proposal-windows.test.mjs
+      - name: Run computer-agent queue, timeout and result diagnostics tests
+        shell: pwsh
+        run: node --test tests/computer-agent.test.mjs
       - name: Verify local grants and exact app aliases on Windows PowerShell
         shell: powershell
         run: .\tests\windows-companion-unattended-access.ps1
