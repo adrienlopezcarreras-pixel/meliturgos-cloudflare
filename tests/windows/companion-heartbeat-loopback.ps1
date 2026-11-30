@@ -68,7 +68,7 @@ public sealed class MelHeartbeatLoopbackServer : IDisposable {
                             expectContinue = true;
                     }
                     if (expectContinue) {
-                        byte[] interim = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\\r\\n\\r\\n");
+                        byte[] interim = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
                         stream.Write(interim, 0, interim.Length);
                         stream.Flush();
                     }
