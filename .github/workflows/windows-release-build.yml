@@ -209,6 +209,14 @@ jobs:
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
 
+      - name: Exercise actual packaged Heartbeat 503-to-200 recovery on loopback only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $exe = Join-Path $stage 'MEL-Companion.exe'
+          & ./tests/windows/companion-heartbeat-loopback.ps1 -CompanionExe $exe
+
       - name: Prove packaged PowerShell engine is complete and executable
         shell: pwsh
         run: |
