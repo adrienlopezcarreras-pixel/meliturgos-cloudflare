@@ -142,9 +142,14 @@ async function handleRevoke(request, env, actor, owner, grantId, now) {
     .bind(grantId, owner).first();
   if (!row) return fail('PERMISSION_GRANT_NOT_FOUND', 404);
   if (row.status !== 'REVOKED') {
-    await env.DB.prepare(`UPDATE permission_grants SET status='REVOKED', revoked_at=?
-      WHERE grant_id=? AND owner_id=? AND status='ACTIVE'`).bind(now, grantId, owner).run();
-    await appendAudit(env.DB, owner, actor, grantId, 'GRANT_REVOKED', {}, now);
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE permission_grants SET status='REVOKED', revoked_at=?
+        WHERE grant_id=? AND owner_id=? AND status='ACTIVE'`).bind(now, grantId, owner),
+      env.DB.prepare(`INSERT INTO permission_audit
+        (event_id, owner_id, actor_id, grant_id, action, event_at, details_json)
+        VALUES (?, ?, ?, ?, 'GRANT_REVOKE_REQUESTED', ?, '{}')`)
+        .bind(crypto.randomUUID(), owner, actor, grantId, now),
+    ]);
   }
   const updated = await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=?').bind(grantId).first();
   return json({ ok: true, grant: toGrant(updated) });
