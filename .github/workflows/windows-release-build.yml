@@ -98,6 +98,8 @@ jobs:
         run: node --test tests/companion-engine-restart-retry.test.mjs
       - name: Heartbeat recovery and supervisor serialization contract
         run: node --test tests/companion-heartbeat-recovery.test.mjs
+      - name: Actual packaged heartbeat loopback contract
+        run: node --test tests/companion-heartbeat-loopback.test.mjs
 
       - name: Signed Windows Companion proposal contracts
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
@@ -210,7 +212,7 @@ jobs:
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
 
       - name: Exercise actual packaged Heartbeat 503-to-200 recovery on loopback only
-        shell: pwsh
+        shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
