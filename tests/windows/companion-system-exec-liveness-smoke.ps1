@@ -5,6 +5,13 @@ $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Comput
 $tokens=$null; $parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw 'COMPANION_PARSE_FAILED'}
+# Compile the same bounded reader and Job Object runtime as the real engine,
+# without starting the engine or touching its configuration.
+$runtime=$ast.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [Management.Automation.Language.VariableExpressionAst] -and $n.Left.VariablePath.UserPath -eq 'ProcessRuntime'},$true)
+if($null -eq $runtime){throw 'MISSING_PROCESS_RUNTIME'}
+Invoke-Expression $runtime.Extent.Text
+Add-Type -TypeDefinition $ProcessRuntime -Language CSharp -ErrorAction Stop
+
 foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','PcControl-SystemExec')) {
   $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if($null -eq $node){throw ('MISSING_REAL_HELPER:'+ $name)}
