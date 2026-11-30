@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { Miniflare } from 'miniflare';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { D1CompanionOwnerReleaseJournal } from '../src/evolution/companion-owner-release-d1.js';
@@ -58,16 +59,22 @@ test('two owner services sharing D1 cannot dispatch the same approved plan twice
 });
 
 test('Miniflare D1 runtime preserves owner-release CAS and exact-run reconciliation',async()=>{
+  const workerSource=await readFile(new URL('./fixtures/owner-release-d1-worker.mjs',import.meta.url),'utf8');
   const mf=new Miniflare({
     workers:[{
-      type:'worker',
-      name:'owner-release-d1-test',
-      scriptPath:'tests/fixtures/owner-release-d1-worker.mjs',
-      d1Databases:{DB:'owner-release-d1-test-db'},
       config:{
         type:'worker',
         name:'owner-release-d1-test',
-        compatibilityDate:'2026-09-04'
+        compatibilityDate:'2026-09-04',
+        manifest:{
+          mainModule:'owner-release-d1-worker.mjs',
+          modules:{
+            'owner-release-d1-worker.mjs':{type:'ESModule',contents:workerSource}
+          }
+        },
+        env:{
+          DB:{type:'d1',id:'owner-release-d1-test-db'}
+        }
       }
     }]
   });
