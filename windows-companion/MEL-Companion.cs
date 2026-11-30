@@ -1526,26 +1526,26 @@ class PermissionsForm : Form
         appsTitle.Dock=DockStyle.None;appsTitle.SetBounds(22,126,650,38);content.Controls.Add(appsTitle);
         for(int i=0;i<MelApp.PermissionApps.Length;i++)
         {
-            int column=i<3?0:1, row=i<3?i:i-3;
+            int column=i<4?0:1, row=i<4?i:i-4;
             var cb=new CheckBox {Text=MelApp.PermissionAppLabels[i],Tag=MelApp.PermissionApps[i],
                 Checked=MelApp.ContainsIgnoreCase(currentApps,MelApp.PermissionApps[i]),
                 Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
                 Size=new Size(320,38),Location=new Point(24+column*350,176+row*48)};
             content.Controls.Add(cb);appBoxes.Add(cb);
         }
-        int pathHeadingY=700;
+        int pathHeadingY=755;
         installedApps=new CheckBox {
             Text="Toutes les applications installées (autres applications : confirmation locale)",
             Checked=MelApp.ConfigBool("allow_installed_apps"),
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,318)
+            Size=new Size(740,52),Location=new Point(24,366)
         };
         content.Controls.Add(installedApps);
         remoteAccess=new CheckBox {
             Text="Autoriser MEL à accéder à ce PC en mon absence (écran, commandes, fichiers, processus)",
             Checked=MelApp.ConfigBool("remote_access_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,376)
+            Size=new Size(740,52),Location=new Point(24,424)
         };
         content.Controls.Add(remoteAccess);
         signedControl=new CheckBox {
@@ -1553,7 +1553,7 @@ class PermissionsForm : Form
             Checked=remoteAccess.Checked && MelApp.HasSignedControlGrant(true),
             Enabled=remoteAccess.Checked,
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,430)
+            Size=new Size(740,52),Location=new Point(24,478)
         };
         content.Controls.Add(signedControl);
         remoteAccess.CheckedChanged+=delegate {
@@ -1564,15 +1564,15 @@ class PermissionsForm : Form
             Text="Autoriser MEL a utiliser le calcul local de ce PC (facultatif)",
             Checked=MelApp.ConfigBool("local_compute_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,489)
+            Size=new Size(740,48),Location=new Point(24,537)
         };
         content.Controls.Add(localCompute);
         var computeLabel=Caption("Profil de charge cible : non encore applique aux ressources Windows",9,false);
-        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,539,720,31);
+        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,587,720,31);
         content.Controls.Add(computeLabel);
         computeProfile=new ComboBox {
             DropDownStyle=ComboBoxStyle.DropDownList,
-            Font=new Font("Segoe UI",10f),Location=new Point(24,575),Width=250
+            Font=new Font("Segoe UI",10f),Location=new Point(24,623),Width=250
         };
         computeProfile.Items.AddRange(new object[]{"Leger (CPU cible 15%)","Equilibre (CPU cible 35%)","Performances (CPU cible 60%)"});
         var savedProfile=MelApp.ConfigString("local_compute_profile");
@@ -1582,7 +1582,7 @@ class PermissionsForm : Form
             Text="Autoriser aussi le GPU (couches limitees, pas un plafond % garanti)",
             Checked=MelApp.ConfigBool("local_compute_gpu_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,622),
+            Size=new Size(740,48),Location=new Point(24,670),
             Enabled=localCompute.Checked
         };
         content.Controls.Add(gpuCompute);
