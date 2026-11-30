@@ -6,7 +6,7 @@ $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Comput
 $tokens=$null; $parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){$details=($parseErrors|ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }) -join ' | ';throw ('COMPANION_PARSE_FAILED:'+$details)}
-foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','Convert-PcControlCreationDateUtc','Stop-PcControlProcessDescendants','PcControl-SystemExec')) {
+foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','Convert-PcControlCreationDateUtc','Stop-PcControlProcessDescendants','Assert-ActiveRemoteCommand','PcControl-SystemExec')) {
   $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if($null -eq $node){throw ('MISSING_REAL_HELPER:'+ $name)}
   Invoke-Expression $node.Extent.Text
@@ -53,6 +53,54 @@ if(-not $longRejected){throw 'OVERSIZED_COMMAND_ACCEPTED'}
 $reportedNonzero=PcControl-SystemExec @{command='exit 23';timeout_ms=5000;require_success_exit=$false}
 if($reportedNonzero.exit_code -ne 23){throw 'NONZERO_EXIT_CODE_NOT_REPORTED'}
 Write-Host 'PASS: empty/oversized commands are rejected and non-zero exit codes remain truthful.'
+
+# Live authorization revocation during a real, long-running system.exec child.
+$Server='https://companion-fixture.invalid'
+$script:AuthProbeCount=0
+$script:AuthProbeMode='Revoke'
+function Assert-LocalRemoteAccess {}
+function Headers { return @{} }
+function Invoke-RestMethod {
+  param([string]$Uri,[string]$Method,$Headers,[int]$TimeoutSec)
+  $script:AuthProbeCount++
+  if($script:AuthProbeMode -eq 'Unavailable' -and $script:AuthProbeCount -ge 2){throw 'FIXTURE_CONTROL_STATE_UNAVAILABLE'}
+  return @{ok=$true;permitted=($script:AuthProbeCount -lt 2)}
+}
+$revokePidPath=(Join-Path $MelDir 'revoked-exec.pid').Replace("'","''")
+$revokeCommand="[IO.File]::WriteAllText('$revokePidPath',[string]`$PID);Start-Sleep -Seconds 30"
+$revokedDuringExec=$false
+$revokeStarted=[DateTime]::UtcNow
+try { PcControl-SystemExec @{command=$revokeCommand;timeout_ms=30000} 'revocation-fixture-001' | Out-Null }
+catch { if($_.Exception.Message -ne 'COMPUTER_REMOTE_COMMAND_REVOKED'){throw};$revokedDuringExec=$true }
+if(-not $revokedDuringExec -or $script:AuthProbeCount -lt 2){throw 'LIVE_COMMAND_REVOCATION_NOT_ENFORCED'}
+if(-not (Test-Path -LiteralPath $revokePidPath)){throw 'REVOKED_EXEC_PID_NOT_RECORDED'}
+$revokedPid=[int](Get-Content -LiteralPath $revokePidPath -Raw)
+$revokedStopped=$false
+for($attempt=0;$attempt -lt 30;$attempt++){
+  if(-not (Get-Process -Id $revokedPid -ErrorAction SilentlyContinue)){$revokedStopped=$true;break}
+  Start-Sleep -Milliseconds 100
+}
+if(-not $revokedStopped){try{Stop-Process -Id $revokedPid -Force -ErrorAction SilentlyContinue}catch{};throw 'REVOKED_EXEC_PROCESS_STILL_RUNNING'}
+if(([DateTime]::UtcNow-$revokeStarted).TotalSeconds -gt 8){throw 'LIVE_REVOCATION_RESPONSE_TOO_SLOW'}
+Write-Host 'PASS: remote revocation during system.exec terminates the real PowerShell child within the bounded check interval.'
+
+# An unavailable authorization endpoint must fail closed and kill the child.
+$script:AuthProbeCount=0
+$script:AuthProbeMode='Unavailable'
+$unavailablePidPath=(Join-Path $MelDir 'unavailable-exec.pid').Replace("'","''")
+$unavailableCommand="[IO.File]::WriteAllText('$unavailablePidPath',[string]`$PID);Start-Sleep -Seconds 30"
+$checkFailedClosed=$false
+try { PcControl-SystemExec @{command=$unavailableCommand;timeout_ms=30000} 'control-state-unavailable-fixture' | Out-Null }
+catch { if($_.Exception.Message -ne 'COMPUTER_CONTROL_CHECK_UNAVAILABLE'){throw};$checkFailedClosed=$true }
+if(-not $checkFailedClosed -or $script:AuthProbeCount -lt 2){throw 'CONTROL_STATE_UNAVAILABLE_DID_NOT_FAIL_CLOSED'}
+$unavailablePid=[int](Get-Content -LiteralPath $unavailablePidPath -Raw)
+$unavailableStopped=$false
+for($attempt=0;$attempt -lt 30;$attempt++){
+  if(-not (Get-Process -Id $unavailablePid -ErrorAction SilentlyContinue)){$unavailableStopped=$true;break}
+  Start-Sleep -Milliseconds 100
+}
+if(-not $unavailableStopped){try{Stop-Process -Id $unavailablePid -Force -ErrorAction SilentlyContinue}catch{};throw 'UNAVAILABLE_AUTH_CHECK_PROCESS_STILL_RUNNING'}
+Write-Host 'PASS: unavailable authorization probe fails closed and terminates the real PowerShell child.'
 # Output bounds and non-zero exit contract; no persistent files.
 $largeText=('L'*70000)
 $limitedText=PcControl-LimitText $largeText 65536
