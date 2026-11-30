@@ -152,14 +152,14 @@ jobs:
         shell: pwsh
         run: ./tests/windows-companion-png-payload.ps1
 
-      - name: Qualify native PowerShell engine 52 cases on Windows PowerShell 5.1
+      - name: Qualify native PowerShell engine 53 cases on Windows PowerShell 5.1
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $testOutput = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-powershell-engine.ps1" 2>&1
           $testOutput | ForEach-Object { Write-Host $_ }
           if ($LASTEXITCODE -ne 0) { throw "WINDOWS_POWERSHELL_ENGINE_TEST_FAILED:$LASTEXITCODE" }
-          if (($testOutput -join "`n") -notmatch 'WINDOWS_POWERSHELL_ENGINE_TESTS=52/52') { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_52_NOT_CONFIRMED' }
+          if (($testOutput -join "`n") -notmatch 'WINDOWS_POWERSHELL_ENGINE_TESTS=53/53') { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_53_NOT_CONFIRMED' }
 
       - name: Prove unattended opt-in and immediate local revocation on Windows
         shell: pwsh
