@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 
 const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+const probe = await readFile(new URL('./windows/companion-global-mutex.ps1', import.meta.url), 'utf8');
 const mainStart = source.indexOf('static void Main(string[] args)');
 const main = source.slice(mainStart);
 
@@ -35,4 +36,13 @@ test('self-test mode remains independent and does not contend for the desktop mu
   const acquire = main.indexOf('new Mutex(true,');
   assert.ok(selfTest >= 0 && acquire > selfTest);
   assert.ok(main.indexOf('return;', selfTest) < acquire);
+});
+
+test('abandoned global mutex recovery explicitly waits and handles abandonment', () => {
+  const recover = probe.slice(probe.indexOf('args[0] == "recover"'), probe.indexOf('Console.WriteLine(created ? "UNEXPECTED_OWNER"'));
+  assert.match(recover, /mutex\.WaitOne\(0\)/);
+  assert.match(recover, /catch \(AbandonedMutexException\)/);
+  assert.match(recover, /mutex\.ReleaseMutex\(\)/);
+  assert.match(probe, /Stop-Process -Id \$owner\.Id -Force/);
+  assert.match(probe, /GLOBAL_MUTEX_ABANDONED_OWNER_RECOVERY_OK/);
 });
