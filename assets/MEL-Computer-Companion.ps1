@@ -918,31 +918,64 @@ function Test-SignedPowerShellTerminal([string]$WindowTitle,[uint32]$RootProcess
 
 function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason,[switch]$Taskbar,[switch]$WindowTarget,[switch]$AltTab) {
   if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
-  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
+  if (-not $session -or $session -cne (Get-SignedControlGrant)) {
+    if ($ConsentReason) { $ConsentReason.Value = "persistent_grant_missing_or_invalid" }
+    return $false
+  }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
-    if ($current.remote_access_enabled -ne $true) { return $false }
+    if ($current.remote_access_enabled -ne $true) {
+      if ($ConsentReason) { $ConsentReason.Value = "remote_access_disabled" }
+      return $false
+    }
     if ($Taskbar -or $WindowTarget -or $AltTab -or $action -eq "windows.input.drag") {
-      if ($session -cne (Get-SignedControlGrant -Extended)) { return $false }
-      if ($Taskbar) { return $current.allowed_apps -contains "explorer" }
+      if ($session -cne (Get-SignedControlGrant -Extended)) {
+        if ($ConsentReason) { $ConsentReason.Value = "desktop_v2_grant_missing" }
+        return $false
+      }
+      if ($Taskbar) {
+        if ($current.allowed_apps -contains "explorer") { return $true }
+        if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+        return $false
+      }
     }
     if ($action -eq "windows.app.open") {
-      return -not $launch['item'] -and $current.allowed_apps -contains $launch.name
+      if ($launch['item']) {
+        if ($ConsentReason) { $ConsentReason.Value = "installed_app_launch_not_allowed" }
+        return $false
+      }
+      if ($current.allowed_apps -contains $launch.name) { return $true }
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+      return $false
     }
     [uint32]$targetPid=0
     [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$targetPid)
     $processName=(Get-Process -Id $targetPid -ErrorAction Stop).ProcessName
-    $app=if($processName -in @("CalculatorApp","calc") -or
+    if($processName -in @("CalculatorApp","calc") -or
       ($processName -eq "ApplicationFrameHost" -and [MelNative]::IsHostedCalculator($foreground, $targetPid))){
-      "calculator"
+      $app="calculator"
     }elseif($processName -eq "WindowsTerminal"){
       $terminalTitle=New-Object Text.StringBuilder 512
       [void][MelNative]::GetWindowText($foreground,$terminalTitle,$terminalTitle.Capacity)
       $processes=@(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
-      if(Test-SignedPowerShellTerminal -WindowTitle $terminalTitle.ToString() -RootProcessId $targetPid -Processes $processes){"powershell"}else{"WindowsTerminal"}
-    }else{$processName}
-    return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox","powershell") -and
-      $current.allowed_apps -contains $app
+      if(Test-SignedPowerShellTerminal -WindowTitle $terminalTitle.ToString() -RootProcessId $targetPid -Processes $processes){
+        $app="powershell"
+      }else{
+        if ($ConsentReason) { $ConsentReason.Value = "terminal_not_exclusively_powershell" }
+        return $false
+      }
+    }else{
+      $app=$processName
+    }
+    if ($app -notin @("notepad","calculator","explorer","msedge","chrome","firefox","powershell")) {
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_supported" }
+      return $false
+    }
+    if ($current.allowed_apps -notcontains $app) {
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+      return $false
+    }
+    return $true
   }catch{
     if ($ConsentReason) { $ConsentReason.Value = "target_or_configuration_unreadable" }
     return $false
@@ -1180,7 +1213,13 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       (Test-SignedControlSession $session $grantTarget $action $launch ([ref]$consentReason) -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
-      if(Get-SignedControlGrant -Extended){throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"}
+      if(Get-SignedControlGrant -Extended){
+        if($consentReason -eq "target_app_not_allowlisted"){throw "SIGNED_PROPOSAL_TARGET_APP_NOT_ALLOWLISTED"}
+        if($consentReason -eq "terminal_not_exclusively_powershell"){throw "SIGNED_PROPOSAL_TERMINAL_NOT_EXCLUSIVELY_POWERSHELL"}
+        if($consentReason -eq "target_app_not_supported"){throw "SIGNED_PROPOSAL_TARGET_APP_NOT_SUPPORTED"}
+        if($consentReason -eq "installed_app_launch_not_allowed"){throw "SIGNED_PROPOSAL_INSTALLED_APP_LAUNCH_NOT_ALLOWED"}
+        throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"
+      }
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
       if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath $consentReason)){
         $status="owner_declined";return
