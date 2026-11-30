@@ -176,7 +176,7 @@ jobs:
           $targets = @($engineRoot) + @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1' | ForEach-Object { Join-Path $engineRoot $_ })
           $ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           $broadSids = @('S-1-1-0','S-1-5-11','S-1-5-32-545')
-          $writeMask = [int64]([IO.FileSystemRights]::Write -bor [IO.FileSystemRights]::Modify -bor [IO.FileSystemRights]::FullControl -bor [IO.FileSystemRights]::Delete)
+          $writeMask = [int64]([Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::Modify -bor [Security.AccessControl.FileSystemRights]::FullControl -bor [Security.AccessControl.FileSystemRights]::Delete)
           foreach ($target in $targets) {
             if (!(Test-Path -LiteralPath $target)) { throw "POWERSHELL_ENGINE_ACL_TARGET_MISSING:$target" }
             $item = Get-Item -LiteralPath $target -Force
