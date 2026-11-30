@@ -1,4 +1,5 @@
 $ErrorActionPreference='Stop'
+$VerbosePreference='Continue'
 Set-StrictMode -Version 2
 # Load the real helpers only. No MEL engine startup, provider, GPU, or network.
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Computer-Companion.ps1'))
