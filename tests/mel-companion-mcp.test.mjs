@@ -151,7 +151,7 @@ test('authenticated MCP handshake and status call work in one session without le
  });
  assert.deepEqual(responses.map(r=>r.id),[21,22,23]);
  assert.equal(responses[0].result.protocolVersion,'2025-03-26');
- assert.deepEqual(responses[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose']);
+ assert.deepEqual(responses[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose','mel_companion_powershell_exec','mel_companion_powershell_wait']);
  assert.equal(responses[2].result.isError,undefined);
  const data=JSON.parse(responses[2].result.content[0].text);
  assert.equal(data.selected_id,'win-1');
