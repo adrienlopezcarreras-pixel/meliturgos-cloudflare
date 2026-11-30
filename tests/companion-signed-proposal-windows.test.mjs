@@ -141,7 +141,7 @@ test('general access is one explicit local choice and does not enable optional c
   for (const flag of ['remoteAccess','signedControl','installedApps','allLocalPaths']) {
     assert.ok(handler.includes(flag + '.Checked=enabled;'), flag);
   }
-  assert.match(handler, /foreach\(var cb in appBoxes\) cb.Checked=enabled/);
+  assert.match(handler, /foreach\(var cb in appBoxes\) if\(!String\.Equals\(Convert\.ToString\(cb\.Tag\),"powershell",StringComparison\.OrdinalIgnoreCase\)\) cb\.Checked=enabled/);
   assert.doesNotMatch(handler, /localCompute\.Checked=|gpuCompute\.Checked=/);
   assert.match(native, /if \(!generalAccess.Checked && remoteAccess.Checked/);
   assert.match(native, /generalAccess.Checked=remoteAccess.Checked && signedControl.Checked/);
