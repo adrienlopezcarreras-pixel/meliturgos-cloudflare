@@ -129,13 +129,18 @@ test('Windows heartbeats merge telemetry instead of erasing richer engine metada
       body:JSON.stringify({pair_code:code,computer_id:'pc-heartbeat'})
     }),env);
     const paired=await pairRes.json();
+    assert.deepEqual(paired.computer.allowed_apps,['notepad','calculator','explorer','msedge','firefox','chrome']);
     const headers={authorization:'Bearer '+paired.token,'x-mel-computer-id':'pc-heartbeat','content-type':'application/json'};
 
+    // A supervisor heartbeat cannot self-grant PowerShell or expand the
+    // allowlist. Only the authenticated Engine's full local snapshot may do so.
     let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,
-      body:JSON.stringify({version:'2.3.2',hostname:'PC',user:'adrien',screen:{x:0,y:0,width:2560,height:1440}})
+      body:JSON.stringify({version:'2.3.2',hostname:'PC',user:'adrien',allowed_apps:['powershell'],screen:{x:0,y:0,width:2560,height:1440}})
     }),env);
     assert.equal(response.status,200);
+    let initialApps=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(initialApps.allowed_apps),['notepad','calculator','explorer','msedge','firefox','chrome']);
 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,
