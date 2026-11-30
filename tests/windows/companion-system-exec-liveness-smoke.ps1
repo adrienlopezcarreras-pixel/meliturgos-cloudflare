@@ -190,7 +190,7 @@ try {
     if(($script:HeartbeatTimes[$i]-$script:HeartbeatTimes[$i-1]).TotalSeconds -gt 20){throw 'HEARTBEAT_INTERVAL_TOO_LONG'}
   }
   if($script:OwnerControls.Count -ne 1 -or $script:OwnerControls[0].action -ne 'Stop' -or $script:OwnerControls[0].at -ge $ended){throw 'OWNER_CONTROL_BLOCKED_BY_CHILD'}
-  if($script:EnsureCalls -ne 1){throw ('AUTOMATIC_EXECUTOR_STARTED_DURING_CHILD count=' + $script:EnsureCalls + ' stacks=' + (($script:EnsureCallStacks | ForEach-Object { $_ -join '>' }) -join ' || '))}
+  if($script:EnsureCalls -ne 0){throw ('AUTOMATIC_EXECUTOR_STARTED_DURING_CHILD count=' + $script:EnsureCalls + ' stacks=' + (($script:EnsureCallStacks | ForEach-Object { $_ -join '>' }) -join ' || '))}
   $view=Get-Content -LiteralPath (Join-Path $MelDir 'dev-executor-view.json') -Raw -Encoding UTF8|ConvertFrom-Json
   if([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()-[long]$view.observed_at -gt 2500){throw 'VIEW_EXPIRED_AFTER_CHILD'}
   Write-Host 'PASS: 48-second real child retains liveness and owner controls, with truthful stopped executor state.'
