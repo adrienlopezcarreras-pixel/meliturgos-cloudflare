@@ -68,6 +68,13 @@ async function ensureTables(db) {
   )`).run();
   await db.prepare(`CREATE INDEX IF NOT EXISTS idx_permission_audit_owner_time
     ON permission_audit(owner_id, event_at)`).run();
+  // Audit immutability is enforced by SQLite, not merely by route convention.
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS permission_audit_no_update
+    BEFORE UPDATE ON permission_audit
+    BEGIN SELECT RAISE(ABORT, 'PERMISSION_AUDIT_APPEND_ONLY'); END`).run();
+  await db.prepare(`CREATE TRIGGER IF NOT EXISTS permission_audit_no_delete
+    BEFORE DELETE ON permission_audit
+    BEGIN SELECT RAISE(ABORT, 'PERMISSION_AUDIT_APPEND_ONLY'); END`).run();
 }
 async function hash(value) {
   const bytes = new TextEncoder().encode(value);
