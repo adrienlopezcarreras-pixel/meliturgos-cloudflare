@@ -19,6 +19,12 @@ Assert-Test '02_WORKER_FILE' (Test-Path -LiteralPath $worker -PathType Leaf)
 Assert-Test '03_WINDOWS_POWERSHELL' (Test-Path -LiteralPath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -PathType Leaf)
 
 $version = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
+if ($version.status -ne 'SUCCEEDED') {
+  Write-Output ('VERSION_DIAGNOSTIC status={0};exit_code={1};error_code={2};duration_ms={3};stdout={4};stderr={5}' -f
+    $version.status, $version.exit_code, $version.error_code, $version.duration_ms,
+    ([string]$version.stdout).Replace("`r",' ').Replace("`n",' '),
+    ([string]$version.stderr).Replace("`r",' ').Replace("`n",' '))
+}
 Assert-Test '04_VERSION_SUCCEEDED' ($version.status -eq 'SUCCEEDED')
 Assert-Test '05_VERSION_EXIT_ZERO' ($version.exit_code -eq 0)
 Assert-Test '06_VERSION_RESULT_OK' ($version.result.ok -eq $true)
