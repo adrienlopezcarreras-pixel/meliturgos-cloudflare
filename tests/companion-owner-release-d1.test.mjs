@@ -60,6 +60,7 @@ test('two owner services sharing D1 cannot dispatch the same approved plan twice
 test('Miniflare D1 runtime preserves owner-release CAS and exact-run reconciliation',async()=>{
   const mf=new Miniflare({
     workers:[{
+      type:'worker',
       name:'owner-release-d1-test',
       config:{
         name:'owner-release-d1-test',
