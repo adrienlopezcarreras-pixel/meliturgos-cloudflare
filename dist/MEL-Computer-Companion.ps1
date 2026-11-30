@@ -4286,6 +4286,11 @@ function PcControl-SystemExec($payload,[string]$commandId="") {
     }
     $p.WaitForExit()
     [void][MelPcJobObject]::Terminate($job,0)
+    [MelPcJobObject]::Close($job)
+    $job = [IntPtr]::Zero
+    if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($outTask,$errTask),3000)) {
+      throw "SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT"
+    }
     $out = $outTask.GetAwaiter().GetResult()
     $err = $errTask.GetAwaiter().GetResult()
     if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) {
