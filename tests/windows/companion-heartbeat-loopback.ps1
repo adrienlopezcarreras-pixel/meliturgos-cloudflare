@@ -18,6 +18,7 @@ public sealed class MelHeartbeatLoopbackServer : IDisposable {
     private readonly TcpListener listener;
     private readonly Thread worker;
     private volatile bool stopping;
+    private readonly int firstStatusCode;
     private int requestCount;
     private string lastPath = "";
     private string workerError = "";
@@ -26,7 +27,8 @@ public sealed class MelHeartbeatLoopbackServer : IDisposable {
     public string LastPath { get { return lastPath; } }
     public string WorkerError { get { return workerError; } }
 
-    public MelHeartbeatLoopbackServer() {
+    public MelHeartbeatLoopbackServer(int firstStatus) {
+        firstStatusCode = firstStatus;
         listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         Port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -79,10 +81,10 @@ public sealed class MelHeartbeatLoopbackServer : IDisposable {
                         contentLength -= n;
                     }
                     int number = Interlocked.Increment(ref requestCount);
-                    int status = number == 1 ? 503 : 200;
+                    int status = number == 1 ? firstStatusCode : 200;
                     string payload = number == 1 ? "{\"ok\":false}" : "{\"ok\":true,\"engine_online\":true}";
                     byte[] bytes = Encoding.UTF8.GetBytes(payload);
-                    string phrase = status == 503 ? "Service Unavailable" : "OK";
+                    string phrase = status == 503 ? "Service Unavailable" : (status == 200 ? "OK" : "Synthetic Failure");
                     byte[] response = Encoding.ASCII.GetBytes(
                         "HTTP/1.1 " + status + " " + phrase + "\r\n" +
                         "Content-Type: application/json; charset=utf-8\r\n" +
@@ -184,6 +186,32 @@ try {
   Write-Output 'REAL_HEARTBEAT_503_BACKOFF_SUPPRESSES_EARLY_RETRY_PASS'
   Write-Output 'REAL_HEARTBEAT_200_RECOVERY_RESETS_FAILURE_STATE_PASS'
   Write-Output 'REAL_HEARTBEAT_250_SUCCESSFUL_HEARTBEATS_ENDURANCE_PASS'
+
+  # Simulate a true transport outage (connection refused), then bring up a
+  # fresh loopback listener and prove the same real Heartbeat method recovers.
+  $server.Dispose()
+  $transportFailure = Invoke-MelHeartbeat
+  if ($transportFailure) { throw 'HEARTBEAT_CONNECTION_REFUSED_UNEXPECTEDLY_ONLINE' }
+  if ((Get-MelStaticField 'LastHeartbeatFailures') -ne 1) { throw 'HEARTBEAT_CONNECTION_REFUSED_FAILURE_COUNT_INVALID' }
+  if ((Get-MelStaticField 'LastHeartbeatServerOk') -ne $false) { throw 'HEARTBEAT_CONNECTION_REFUSED_SERVER_STATE_INVALID' }
+  $transportDeadline = [DateTime](Get-MelStaticField 'NextHeartbeatAttemptUtc')
+  if ($transportDeadline -le [DateTime]::UtcNow) { throw 'HEARTBEAT_CONNECTION_REFUSED_RETRY_DEADLINE_MISSING' }
+
+  $server = [MelHeartbeatLoopbackServer]::new(200)
+  Set-MelStaticField 'Server' ("http://127.0.0.1:" + $server.Port)
+  $transportRemaining = [Math]::Max(0, ($transportDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+  if ($transportRemaining -gt 7000) { throw "HEARTBEAT_CONNECTION_RETRY_DELAY_UNEXPECTED:$transportRemaining" }
+  if ($transportRemaining -gt 0) { Start-Sleep -Milliseconds ([int][Math]::Ceiling($transportRemaining + 150)) }
+  if (!(Invoke-MelHeartbeat)) { throw "HEARTBEAT_CONNECTION_RECOVERY_FAILED:$((Get-MelStaticField 'LastHeartbeatError'))" }
+  if ((Get-MelStaticField 'LastHeartbeatFailures') -ne 0) { throw 'HEARTBEAT_CONNECTION_RECOVERY_COUNTER_NOT_RESET' }
+  if ((Get-MelStaticField 'LastHeartbeatServerOk') -ne $true) { throw 'HEARTBEAT_CONNECTION_RECOVERY_SERVER_STATE_INVALID' }
+  if ((Get-MelStaticField 'LastHeartbeatError') -ne $null) { throw 'HEARTBEAT_CONNECTION_RECOVERY_ERROR_NOT_CLEARED' }
+  if ((Get-MelStaticField 'NextHeartbeatAttemptUtc') -ne [DateTime]::MinValue) { throw 'HEARTBEAT_CONNECTION_RECOVERY_DEADLINE_NOT_CLEARED' }
+  if ($server.RequestCount -ne 1) { throw "HEARTBEAT_CONNECTION_RECOVERY_REQUEST_COUNT_INVALID:$($server.RequestCount)" }
+  if ($server.WorkerError) { throw "HEARTBEAT_CONNECTION_RECOVERY_SERVER_ERROR:$($server.WorkerError)" }
+
+  Write-Output 'REAL_HEARTBEAT_CONNECTION_REFUSED_BACKOFF_PASS'
+  Write-Output 'REAL_HEARTBEAT_CONNECTION_RECOVERY_AFTER_SERVER_RESTART_PASS'
   Write-Output 'REAL_HEARTBEAT_LOOPBACK_ONLY_NO_PRODUCTION_TRAFFIC_PASS'
 } finally {
   $server.Dispose()
