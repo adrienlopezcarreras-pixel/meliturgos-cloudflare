@@ -96,3 +96,13 @@ test('worker stdout and stderr are streamed into hard-bounded buffers', () => {
   assert.doesNotMatch(moduleSource, /StandardOutput\.ReadToEndAsync/);
   assert.doesNotMatch(moduleSource, /StandardError\.ReadToEndAsync/);
 });
+
+test('normal worker exit closes the kill-on-close job before awaiting inherited pipe handles', () => {
+  const normalExit = moduleSource.indexOf('$process.WaitForExit()');
+  const closeJob = moduleSource.indexOf('[MelCompanionJobObject]::Close($jobHandle)', normalExit);
+  const drainStdout = moduleSource.indexOf('$stdoutTask.GetAwaiter().GetResult()', normalExit);
+  assert.ok(normalExit >= 0, 'worker exit must be observed');
+  assert.ok(closeJob > normalExit, 'job must be closed after the parent worker exits');
+  assert.ok(drainStdout > closeJob, 'job must be closed before awaiting redirected pipe readers');
+  assert.match(moduleSource, /inherited stdout\/stderr handle/);
+});
