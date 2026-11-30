@@ -16,6 +16,8 @@ test('system.exec drains both pipes into bounded buffers and contains the proces
     assert.match(exec, /CreateKillOnClose/);
     assert.match(exec, /Assign\(\$job,\$p\.Handle\)/);
     assert.match(exec, /Terminate\(\$job,1\)/);
+    assert.match(exec, /Terminate\(\$job,0\)/);
+    assert.ok(exec.indexOf('Terminate($job,0)') > exec.indexOf('$p.WaitForExit()'), 'detached descendants must be stopped after the parent exits');
     assert.match(exec, /stdout_truncated/);
     assert.match(exec, /stderr_truncated/);
     assert.doesNotMatch(exec, /ReadToEndAsync/);
