@@ -239,6 +239,12 @@ async function ownerCommand(request,env){
  const session=safe(b.session_id)||crypto.randomUUID();const steps=(Array.isArray(b.steps)?b.steps:[]).map((x,i)=>({...x,id:String(x?.id||`step-${i+1}`)}));
  let permissionGrantId=null;
  if(steps.some(step=>String(step?.action||"")==="system.exec")){
+  if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
+  if(!device.allowed_apps.includes("powershell"))return json({ok:false,code:"POWERSHELL_LOCAL_OPT_IN_REQUIRED"},403);
+  const engineSeen=Number(device.metadata?.engine_heartbeat_at);
+  const now=Date.now();
+  if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
+   return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
   const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
   if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
   const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
@@ -264,7 +270,11 @@ async function ownerCommand(request,env){
  const effectivePaths=requestedPaths.filter(x=>pairedPaths.has(String(x).toLowerCase()));
  const plan=evaluateComputerUsePlan({session_id:session,owner_halt:false,device:{id:device.id,capabilities:device.capabilities},sandbox:{allowed_apps:device.allowed_apps,allowed_paths:effectivePaths,allowed_origins:Array.isArray(b.allowed_origins)?b.allowed_origins:[],max_steps:Math.max(1,Math.min(100,Number(b.max_steps)||20))},approvals:b.approve_sensitive===true?approvals(session,steps):(Array.isArray(b.approvals)?b.approvals:[]),steps});
  if(!plan.allowed)return json({ok:false,code:plan.reason,decisions:plan.decisions},403);const cid=crypto.randomUUID();
- const commandPlan={...plan.request,...(permissionGrantId?{permission_grant_id:permissionGrantId}:{})};
+ const commandSteps=Array.isArray(plan.request.steps)?plan.request.steps.map(step=>
+  String(step?.action||"")==="system.exec"
+   ?{...step,payload:{...(step.payload&&typeof step.payload==="object"?step.payload:{}),require_local_powershell_permission:true}}
+   :step):[];
+ const commandPlan={...plan.request,...(permissionGrantId?{permission_grant_id:permissionGrantId}:{}),...(commandSteps.length?{steps:commandSteps}:{})};
  await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)").bind(cid,device.id,session,JSON.stringify(commandPlan),"PENDING",Date.now()).run();
  return json({ok:true,command_id:cid,status:"PENDING",decisions:plan.decisions},202);
 }
@@ -549,6 +559,14 @@ async function ownerPcControl(request,env){
  }
  let permissionGrantId=null;
  if(effectiveAction==="system.exec"){
+  if(a.kind!=="owner")return json({ok:false,code:"POWERSHELL_OWNER_AUTH_REQUIRED"},403);
+  if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
+  if(!device.allowed_apps.includes("powershell"))return json({ok:false,code:"POWERSHELL_LOCAL_OPT_IN_REQUIRED"},403);
+  const engineSeen=Number(device.metadata?.engine_heartbeat_at);
+  const now=Date.now();
+  if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
+   return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
+  effectivePayload={...(effectivePayload&&typeof effectivePayload==="object"?effectivePayload:{}),require_local_powershell_permission:true};
   const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
   if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
   const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
