@@ -43,6 +43,15 @@ foreach ($name in $files) {
   Copy-Item -LiteralPath $src -Destination (Join-Path $stage $name)
 }
 
+# Package the bounded, local-only PowerShell diagnostic engine.
+# It is copied by the desktop installer only when the complete pair is present.
+$powerShellEngineFiles = @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1')
+foreach ($name in $powerShellEngineFiles) {
+  $src = Join-Path $repoRoot (Join-Path 'windows-companion' $name)
+  if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "POWERSHELL_ENGINE_SOURCE_MISSING:$name" }
+  Copy-Item -LiteralPath $src -Destination (Join-Path $stage $name)
+}
+
 # Package the local interactive Wi-Fi pairing wizard (never invoked by a cloud job).
 $androidPairSource = Join-Path $repoRoot "tools\android-companion\MEL-Android-WiFi-Pairing.ps1"
 if (-not (Test-Path -LiteralPath $androidPairSource -PathType Leaf)) { throw "ANDROID_WIFI_PAIRING_HELPER_MISSING" }
