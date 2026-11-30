@@ -3866,6 +3866,30 @@ function Stop-PcControlProcessTree([Diagnostics.Process]$Process) {
   try { [void]$Process.WaitForExit(3000) } catch {}
 }
 
+function Stop-PcControlProcessDescendants([int]$RootProcessId) {
+  if ($RootProcessId -le 0) { return 0 }
+  $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+  $frontier = @($RootProcessId)
+  $descendantIds = New-Object 'System.Collections.Generic.HashSet[int]'
+  for ($depth = 0; $depth -lt 16 -and $frontier.Count -gt 0; $depth++) {
+    $next = @()
+    foreach ($parentId in $frontier) {
+      foreach ($child in @($all | Where-Object { [int]$_.ParentProcessId -eq [int]$parentId })) {
+        $childId = [int]$child.ProcessId
+        if ($childId -le 0 -or -not $descendantIds.Add($childId)) { continue }
+        $next += $childId
+      }
+    }
+    $frontier = @($next)
+  }
+  # The root command has exited; its descendants can still hold inherited
+  # stdout/stderr pipe handles. Stop only PIDs found below that exact root.
+  foreach ($id in @($descendantIds)) {
+    try { Stop-Process -Id ([int]$id) -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  return $descendantIds.Count
+}
+
 function PcControl-SystemExec($payload) {
   $command = [string]$payload.command
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
@@ -3899,6 +3923,13 @@ function PcControl-SystemExec($payload) {
     throw
   } finally { $executionClock.Stop() }
   $p.WaitForExit()
+  $remainingDrainMs = [int][Math]::Max(0, $timeoutMs - $executionClock.ElapsedMilliseconds)
+  $streamsDrained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),$remainingDrainMs)
+  if (-not $streamsDrained) {
+    [void](Stop-PcControlProcessDescendants ([int]$p.Id))
+    $streamsDrained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),3000)
+    if (-not $streamsDrained) { throw "SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT" }
+  }
   $out = $outTask.Result
   $err = $errTask.Result
   if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) { throw "SYSTEM_EXEC_NONZERO_EXIT_CODE_$($p.ExitCode)" }
