@@ -3867,7 +3867,13 @@ function Stop-PcControlProcessTree([Diagnostics.Process]$Process) {
 }
 
 function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootStartedAt,[DateTime]$RootExitedAt) {
-  if ($RootProcessId -le 0 -or $RootExitedAt -lt $RootStartedAt) { return 0 }
+  if ($RootProcessId -le 0 -or $RootExitedAt -lt $RootStartedAt) {
+    Write-Verbose "ProcessTreeCleanup invalid root window: pid=$RootProcessId start=$RootStartedAt exit=$RootExitedAt"
+    return 0
+  }
+  $rootStartUtc = $RootStartedAt.ToUniversalTime()
+  $rootExitUtc = $RootExitedAt.ToUniversalTime()
+  Write-Verbose "ProcessTreeCleanup root pid=$RootProcessId startUtc=$($rootStartUtc.ToString('o')) exitUtc=$($rootExitUtc.ToString('o'))"
   $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
   $frontier = @($RootProcessId)
   $descendants = New-Object System.Collections.ArrayList
@@ -3880,28 +3886,40 @@ function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootSta
         if ($childId -le 0 -or $seen.Contains($childId)) { continue }
         try {
           $createdAt = [Management.ManagementDateTimeConverter]::ToDateTime([string]$child.CreationDate)
-        } catch { continue }
+          $createdUtc = $createdAt.ToUniversalTime()
+        } catch {
+          Write-Verbose "ProcessTreeCleanup skip unreadable CreationDate pid=$childId"
+          continue
+        }
+        Write-Verbose "ProcessTreeCleanup candidate pid=$childId parent=$parentId createdUtc=$($createdUtc.ToString('o'))"
         # Parent PID reuse is possible after the command exits. Only include
-        # processes created inside this command's lifetime.
-        if ($createdAt -lt $RootStartedAt -or $createdAt -gt $RootExitedAt) { continue }
+        # processes created inside this command's exact lifetime.
+        if ($createdUtc -lt $rootStartUtc -or $createdUtc -gt $rootExitUtc) {
+          Write-Verbose "ProcessTreeCleanup reject pid=$childId outside root lifetime"
+          continue
+        }
         [void]$seen.Add($childId)
-        [void]$descendants.Add([pscustomobject]@{ Id=$childId; CreatedAt=$createdAt })
+        [void]$descendants.Add([pscustomobject]@{ Id=$childId; CreatedAtUtc=$createdUtc })
         $next += $childId
       }
     }
     $frontier = @($next)
   }
   # Re-check creation time immediately before killing to avoid terminating a
-  # different process if Windows reused a PID after the initial snapshot.
+  # different process if Windows reused the PID after the initial snapshot.
   foreach ($entry in @($descendants)) {
     try {
       $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$entry.Id)" -ErrorAction Stop
       if ($null -eq $current) { continue }
-      $currentCreatedAt = [Management.ManagementDateTimeConverter]::ToDateTime([string]$current.CreationDate)
-      if ($currentCreatedAt -ne $entry.CreatedAt) { continue }
+      $currentCreatedUtc = [Management.ManagementDateTimeConverter]::ToDateTime([string]$current.CreationDate).ToUniversalTime()
+      if ($currentCreatedUtc -ne $entry.CreatedAtUtc) {
+        Write-Verbose "ProcessTreeCleanup skip reused pid=$($entry.Id)"
+        continue
+      }
       Stop-Process -Id ([int]$entry.Id) -Force -ErrorAction SilentlyContinue
     } catch {}
   }
+  Write-Verbose "ProcessTreeCleanup stopped candidates=$($descendants.Count)"
   return $descendants.Count
 }
 
