@@ -128,8 +128,8 @@ try {
       $parentId=[string]$observedChild.ParentProcessId
       $image=[string]$observedChild.ExecutablePath
     }
-    $diagnostic="INHERITED_PIPE_DESCENDANT_STILL_RUNNING pid=$inheritChildPid parent=$parentId created=$createdAt rootStart=$($rootStartedAt.ToString('o')) rootExit=$($rootExitedAt.ToString('o')) image=$image"
     try { Stop-Process -Id $inheritChildPid -Force -ErrorAction SilentlyContinue } catch {}
+    $diagnostic="INHERITED_PIPE_DESCENDANT_STILL_RUNNING pid=$inheritChildPid parent=$parentId created=$createdAt image=$image"
     throw $diagnostic
   }
   Write-Host 'PASS: normal parent exit cannot hang on inherited stdout/stderr handles; descendant stopped and timeout reported.'
