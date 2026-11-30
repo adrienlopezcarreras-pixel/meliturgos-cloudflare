@@ -75,7 +75,7 @@ function validatePowerShellWaitArgs(args){
  if(keys.some(k=>!['computer_id','command_id','wait_ms'].includes(k))||
     !keys.includes('computer_id')||!keys.includes('command_id'))throw new Error('INVALID_POWERSHELL_WAIT_ARGUMENTS');
  if(typeof args.computer_id!=='string'||args.computer_id.length<1||args.computer_id.length>128||/[^\\x21-\\x7e]/.test(args.computer_id))throw new Error('INVALID_COMPUTER_ID');
- if(typeof args.command_id!=='string'||!/^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(args.command_id))throw new Error('INVALID_COMMAND_ID');
+ if(typeof args.command_id!=='string'||!/^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(args.command_id))throw new Error('INVALID_COMMAND_ID');
  const waitMs=args.wait_ms===undefined?10000:args.wait_ms;
  if(!Number.isSafeInteger(waitMs)||waitMs<0||waitMs>30000)throw new Error('INVALID_WAIT_MS');
  return {computer_id:args.computer_id,command_id:args.command_id,wait_ms:waitMs};
