@@ -20,6 +20,12 @@ class MutexProbe {
           mutex.ReleaseMutex();
           return 0;
         }
+        if (args.Length > 0 && args[0] == "recover") {
+          Console.WriteLine(created ? "OWNER_RECOVERED" : "STILL_BLOCKED");
+          if (!created) return 4;
+          mutex.ReleaseMutex();
+          return 0;
+        }
         Console.WriteLine(created ? "UNEXPECTED_OWNER" : "BLOCKED");
         return created ? 3 : 0;
       }
@@ -45,9 +51,17 @@ try {
     throw ('GLOBAL_MUTEX_SECOND_PROCESS_NOT_BLOCKED:' + ($second -join ' '))
   }
   if ($owner.HasExited) { throw 'GLOBAL_MUTEX_OWNER_EXITED_BEFORE_PROBE' }
+  Stop-Process -Id $owner.Id -Force
+  Wait-Process -Id $owner.Id -Timeout 5
+  $recovered = & $exe 'recover' 2>&1
+  if ($LASTEXITCODE -ne 0 -or ($recovered -join '') -notmatch '^OWNER_RECOVERED
+) {
+    throw ('GLOBAL_MUTEX_RESTART_RECOVERY_FAILED:' + ($recovered -join ' '))
+  }
   Write-Output 'GLOBAL_MUTEX_CROSS_PROCESS_EXCLUSION_OK'
+  Write-Output 'GLOBAL_MUTEX_ABANDONED_OWNER_RECOVERY_OK'
 } finally {
-  if (-not $owner.HasExited) { Stop-Process -Id $owner.Id -Force -ErrorAction SilentlyContinue }
+  if ($owner -and -not $owner.HasExited) { Stop-Process -Id $owner.Id -Force -ErrorAction SilentlyContinue }
   try { Wait-Process -Id $owner.Id -Timeout 5 -ErrorAction SilentlyContinue } catch {}
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
