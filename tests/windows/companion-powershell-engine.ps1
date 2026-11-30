@@ -1,6 +1,6 @@
 # Windows PowerShell 5.1; local fixtures only; no MEL, network, OAuth or GitHub access.
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPath
 $module = Join-Path $root 'windows-companion\MEL-PowerShell-Engine.psm1'
 $worker = Join-Path $root 'windows-companion\MEL-PowerShell-Worker.ps1'
 if (!(Test-Path -LiteralPath $module -PathType Leaf)) { throw 'ENGINE_MODULE_MISSING' }
