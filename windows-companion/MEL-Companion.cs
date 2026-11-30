@@ -57,6 +57,13 @@ static class MelApp
     static int SupervisorBusy;
     static int EngineRefreshBusy;
     static bool EngineRefreshRestartPending;
+    static int ConsecutiveEngineOfflineHeartbeats;
+    static DateTime NextCompanionRecoveryUtc = DateTime.MinValue;
+    static DateTime CompanionStartedUtc = DateTime.MinValue;
+    static bool? LastEngineOnlineReported;
+    const int EngineOfflineReportsBeforeRecovery = 6;
+    const int EngineStartupGraceSeconds = 90;
+    const int EngineRecoveryCooldownSeconds = 120;
     public static DateTime LastEngineRefreshUtc = DateTime.MinValue;
     public static string LastEngineRefreshStatus = "NOT_RUN";
     public static string LastEngineRefreshError = "";
@@ -715,6 +722,9 @@ static class MelApp
                 LogEngineStart(new InvalidOperationException("MEL_ENGINE_PROCESS_MISSING"));
                 return;
             }
+            CompanionStartedUtc = DateTime.UtcNow;
+            ConsecutiveEngineOfflineHeartbeats = 0;
+            LastEngineOnlineReported = null;
             LastEngineStartError = "";
         }
         catch (Exception ex) { LogEngineStart(ex); }
@@ -738,9 +748,66 @@ static class MelApp
         catch { return false; }
     }
 
+    internal static bool ShouldRecoverStalledCompanion(DateTime nowUtc, DateTime startedUtc,
+        int offlineReports, DateTime cooldownUntilUtc, bool processRunning, bool exiting, bool refreshing)
+    {
+        if (!processRunning || exiting || refreshing) return false;
+        if (offlineReports < EngineOfflineReportsBeforeRecovery) return false;
+        if (startedUtc == DateTime.MinValue || nowUtc < startedUtc || nowUtc < cooldownUntilUtc) return false;
+        return (nowUtc - startedUtc).TotalSeconds >= EngineStartupGraceSeconds;
+    }
+
+    static void LogEngineRecovery(string code, int pid)
+    {
+        try
+        {
+            Directory.CreateDirectory(MelDir);
+            string path = Path.Combine(MelDir, "companion-engine-supervisor.log");
+            if (File.Exists(path) && new FileInfo(path).Length >= 256 * 1024)
+            {
+                string backup = path + ".1";
+                if (File.Exists(backup)) File.Delete(backup);
+                File.Move(path, backup);
+            }
+            File.AppendAllText(path, DateTime.UtcNow.ToString("o") + " " + code + " pid=" +
+                pid.ToString() + " offline_reports=" + ConsecutiveEngineOfflineHeartbeats.ToString() +
+                Environment.NewLine, Encoding.UTF8);
+        }
+        catch { }
+    }
+
+    static void RecoverStalledCompanionIfNeeded()
+    {
+        bool running = CompanionRunning();
+        bool refreshing = Volatile.Read(ref EngineRefreshBusy) != 0 || EngineRefreshRestartPending;
+        DateTime now = DateTime.UtcNow;
+        if (LastEngineOnlineReported != false ||
+            !ShouldRecoverStalledCompanion(now, CompanionStartedUtc, ConsecutiveEngineOfflineHeartbeats,
+                NextCompanionRecoveryUtc, running, Exiting, refreshing)) return;
+
+        int pid = 0;
+        try { pid = CompanionProcess.Id; } catch { }
+        NextCompanionRecoveryUtc = now.AddSeconds(EngineRecoveryCooldownSeconds);
+        LogEngineRecovery("ENGINE_HEARTBEAT_STALE_RESTART_REQUESTED", pid);
+        if (!StopCompanionTree())
+        {
+            LogEngineRecovery("ENGINE_HEARTBEAT_STALE_STOP_UNCONFIRMED", pid);
+            return;
+        }
+        ConsecutiveEngineOfflineHeartbeats = 0;
+        LastEngineOnlineReported = null;
+        StartCompanion();
+        LogEngineRecovery(CompanionRunning() ? "ENGINE_HEARTBEAT_STALE_RESTART_STARTED" :
+            "ENGINE_HEARTBEAT_STALE_RESTART_FAILED", pid);
+    }
+
     public static void EnsureCompanion()
     {
-        if (CompanionRunning()) return;
+        if (CompanionRunning())
+        {
+            RecoverStalledCompanionIfNeeded();
+            return;
+        }
         CompanionProcess = null;
         StartCompanion();
     }
@@ -964,7 +1031,21 @@ static class MelApp
                 MaybeRefreshCompanionEngine(true);
             object engineOnline;
             if (o.TryGetValue("engine_online", out engineOnline) && engineOnline != null)
-                return serverOk && Convert.ToBoolean(engineOnline);
+            {
+                bool reportedOnline = Convert.ToBoolean(engineOnline);
+                if (serverOk)
+                {
+                    LastEngineOnlineReported = reportedOnline;
+                    ConsecutiveEngineOfflineHeartbeats = reportedOnline ? 0 :
+                        Math.Min(ConsecutiveEngineOfflineHeartbeats + 1, 1000);
+                }
+                return serverOk && reportedOnline;
+            }
+            if (serverOk)
+            {
+                LastEngineOnlineReported = null;
+                ConsecutiveEngineOfflineHeartbeats = 0;
+            }
             return serverOk && CompanionRunning();
         }
         catch (Exception ex) { LastHeartbeatError = ex.GetType().Name; LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000); LastHeartbeatServerOk = false; return false; }
