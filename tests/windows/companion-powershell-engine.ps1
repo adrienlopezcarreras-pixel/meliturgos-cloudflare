@@ -277,12 +277,13 @@ exit 0
   }
 
   # Repeated real invocations catch state leakage across process/pipe lifetimes.
+  # Run a larger local churn batch to expose process/pipe/handle state leaks.
   $repeatResults = @()
-  for ($repeatIndex = 0; $repeatIndex -lt 5; $repeatIndex++) {
+  for ($repeatIndex = 0; $repeatIndex -lt 25; $repeatIndex++) {
     $repeatResults += Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 15000
   }
-  Assert-Test '49_REPEATED_INVOCATIONS_ALL_SUCCEED' (@($repeatResults | Where-Object { $_.status -ne 'SUCCEEDED' -or $_.result.ok -ne $true }).Count -eq 0)
-  Assert-Test '50_REPEATED_INVOCATIONS_UNIQUE_REQUEST_IDS' (@($repeatResults.request_id | Select-Object -Unique).Count -eq 5)
+  Assert-Test '49_REPEATED_25_INVOCATIONS_ALL_SUCCEED' (@($repeatResults | Where-Object { $_.status -ne 'SUCCEEDED' -or $_.result.ok -ne $true }).Count -eq 0)
+  Assert-Test '50_REPEATED_25_INVOCATIONS_UNIQUE_REQUEST_IDS' (@($repeatResults.request_id | Select-Object -Unique).Count -eq 25)
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
