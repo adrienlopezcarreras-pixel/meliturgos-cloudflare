@@ -1707,7 +1707,8 @@ class PermissionsForm : Form
                 signedControl.Checked=enabled;
                 installedApps.Checked=enabled;
                 allLocalPaths.Checked=enabled;
-                // PowerShell is deliberately excluded from broad grants; its own checkbox is the only opt-in.\n                foreach(var cb in appBoxes) if(!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)) cb.Checked=enabled;
+                // PowerShell is deliberately excluded from broad grants; its own checkbox is the only opt-in.
+                foreach(var cb in appBoxes) if(!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)) cb.Checked=enabled;
                 foreach(var cb in pathBoxes) cb.Checked=enabled;
             } finally {syncingGeneralAccess=false;}
         };
@@ -1745,7 +1746,8 @@ class PermissionsForm : Form
             if (!generalAccess.Checked && remoteAccess.Checked && ((installedApps.Checked && !MelApp.ConfigBool("allow_installed_apps")) || (allLocalPaths.Checked && !MelApp.ConfigBool("allow_all_local_paths")))) {
                 if (MessageBox.Show("Cette autorisation élargit les accès de MEL aux applications et fichiers accessibles à votre compte. Vous pouvez la révoquer ici. Continuer ?", "Autorisation étendue MEL", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
-            // The broad installed-apps switch must not silently authorize PowerShell.\n            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!String.Equals(app,"powershell",StringComparison.OrdinalIgnoreCase) && !apps.Contains(app)) apps.Add(app);
+            // The broad installed-apps switch must not silently authorize PowerShell.
+            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!String.Equals(app,"powershell",StringComparison.OrdinalIgnoreCase) && !apps.Contains(app)) apps.Add(app);
             var profile=computeProfile.SelectedIndex==1?"balanced":computeProfile.SelectedIndex==2?"performance":"light";
             MelApp.SavePermissions(apps,allowedPaths,remoteAccess!=null&&remoteAccess.Checked,
                 localCompute!=null&&localCompute.Checked,profile,
