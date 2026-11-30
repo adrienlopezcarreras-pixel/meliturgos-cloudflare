@@ -508,8 +508,8 @@ test('system.exec rechecks remote command authorization and kills descendants on
 
 
 test('system.exec enforces local grant revocation during a running command', async () => {
-  const localAccessStart = asset.indexOf('function Assert-LocalRemoteAccess(');
-  const localAccessEnd = asset.indexOf('function Assert-UnattendedCapturePermission(', localAccessStart);
+  const localAccessStart = asset.indexOf('function Assert-LocalRemoteAccess {');
+  const localAccessEnd = asset.indexOf('function Assert-UnattendedCapturePermission {', localAccessStart);
   const remoteStart = asset.indexOf('function Assert-ActiveRemoteCommand(');
   const remoteEnd = localAccessStart;
   assert.ok(localAccessStart >= 0 && localAccessEnd > localAccessStart && remoteEnd > remoteStart);
