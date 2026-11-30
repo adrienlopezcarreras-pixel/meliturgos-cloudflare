@@ -577,6 +577,51 @@ function ConvertTo-SignedCanonicalJsonString([string]$Value) {
   return $builder.ToString()
 }
 
+function ConvertTo-SignedCanonicalNumber([double]$Value) {
+  # JavaScript JSON.stringify uses ECMAScript number-to-string thresholds,
+  # whereas .NET "R" may choose exponent notation earlier and pads exponents.
+  if ([double]::IsNaN($Value) -or [double]::IsInfinity($Value)) { return 'null' }
+  if ($Value -eq 0) { return '0' }
+  $raw = $Value.ToString('R',[Globalization.CultureInfo]::InvariantCulture)
+  $negative = $raw.StartsWith('-')
+  if ($negative) { $raw = $raw.Substring(1) }
+  $exponent = 0
+  $eIndex = $raw.IndexOfAny([char[]]@('E','e'))
+  if ($eIndex -ge 0) {
+    $exponent = [int]::Parse($raw.Substring($eIndex + 1),[Globalization.CultureInfo]::InvariantCulture)
+    $mantissa = $raw.Substring(0,$eIndex)
+  } else {
+    $mantissa = $raw
+  }
+  $dotIndex = $mantissa.IndexOf('.')
+  $decimalPosition = if ($dotIndex -ge 0) { $dotIndex } else { $mantissa.Length }
+  $digits = $mantissa.Replace('.','')
+  while ($digits.Length -gt 0 -and $digits[0] -eq '0') {
+    $digits = $digits.Substring(1)
+    $decimalPosition--
+  }
+  if ($digits.Length -eq 0) { return '0' }
+  $n = $decimalPosition + $exponent
+  while ($digits.Length -gt 1 -and $digits[$digits.Length - 1] -eq '0') {
+    $digits = $digits.Substring(0,$digits.Length - 1)
+  }
+  $sign = if ($negative) { '-' } else { '' }
+  if ($n -gt 0 -and $n -le 21) {
+    if ($digits.Length -le $n) {
+      return $sign + $digits + ([string]::new('0',[Math]::Max(0,$n - $digits.Length)))
+    }
+    return $sign + $digits.Substring(0,$n) + '.' + $digits.Substring($n)
+  }
+  if ($n -le 0 -and $n -gt -6) {
+    return $sign + '0.' + ([string]::new('0',[Math]::Max(0,-$n))) + $digits
+  }
+  $ecmaExponent = $n - 1
+  $ecmaMantissa = $digits.Substring(0,1)
+  if ($digits.Length -gt 1) { $ecmaMantissa += '.' + $digits.Substring(1) }
+  $exponentText = if ($ecmaExponent -ge 0) { 'e+' + $ecmaExponent.ToString([Globalization.CultureInfo]::InvariantCulture) } else { 'e' + $ecmaExponent.ToString([Globalization.CultureInfo]::InvariantCulture) }
+  return $sign + $ecmaMantissa + $exponentText
+}
+
 function ConvertTo-SignedCanonicalJson($Value) {
   if ($null -eq $Value) { return 'null' }
   if ($Value -is [string] -or $Value -is [char]) {
@@ -610,17 +655,15 @@ function ConvertTo-SignedCanonicalJson($Value) {
     foreach ($item in $Value) { $parts.Add((ConvertTo-SignedCanonicalJson $item)) }
     return '[' + [string]::Join(',', $parts.ToArray()) + ']'
   }
-  if ($Value -is [double] -or $Value -is [single]) {
-    $number = [double]$Value
-    if ([double]::IsNaN($number) -or [double]::IsInfinity($number)) { return 'null' }
-    return $number.ToString('R',[Globalization.CultureInfo]::InvariantCulture).Replace('E','e')
-  }
-  if ($Value -is [byte] -or $Value -is [sbyte] -or
+  if ($Value -is [double] -or $Value -is [single] -or
+      $Value -is [byte] -or $Value -is [sbyte] -or
       $Value -is [int16] -or $Value -is [uint16] -or
       $Value -is [int32] -or $Value -is [uint32] -or
       $Value -is [int64] -or $Value -is [uint64] -or
       $Value -is [decimal]) {
-    return [Convert]::ToString($Value,[Globalization.CultureInfo]::InvariantCulture)
+    # JSON values are IEEE-754 Numbers in JavaScript, even when PowerShell
+    # parsed an integer token into Int64 or Decimal.
+    return ConvertTo-SignedCanonicalNumber ([double]$Value)
   }
   throw ('SIGNED_PROPOSAL_CANONICAL_TYPE_UNSUPPORTED:' + $Value.GetType().FullName)
 }
