@@ -777,3 +777,10 @@ test('CompanionProposalWake enforces notification-only sockets and rejects unkno
   wake.webSocketMessage({close:(code,reason)=>{closed={code,reason}}});
   assert.deepEqual(closed,{code:1008,reason:'Notifications only'});
 });
+
+test('CompanionProposalWake bounds concurrent connections and rejects missing upgrades',async()=>{
+  const wake=new CompanionProposalWake({getWebSockets:()=>Array.from({length:4},()=>({}))});
+  assert.equal((await wake.fetch(new Request('https://wake.test/connect',{headers:{upgrade:'websocket'}}))).status,429);
+  assert.equal((await wake.fetch(new Request('https://wake.test/connect'))).status,404);
+  assert.equal((await wake.fetch(new Request('https://wake.test/notify'))).status,404);
+});
