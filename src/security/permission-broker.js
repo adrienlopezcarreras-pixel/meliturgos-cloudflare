@@ -8,6 +8,9 @@ const SCOPES = new Set([
   'browser:control', 'mel:execute', 'via:execute',
   'media:read', 'files:read', 'files:write',
 ]);
+// A scope is grantable only after its consumer enforces it at every execution
+// boundary. The V1 implementation currently wires only Windows PowerShell.
+const IMPLEMENTED_SCOPES = new Set(['companion:powershell']);
 const NO_STORE = { 'cache-control': 'no-store' };
 
 function json(body, status = 200) {
@@ -102,6 +105,7 @@ async function handleCreate(request, env, actor, owner, now) {
   const ttl = Number(body?.ttl_seconds);
   const idem = clean(request.headers.get('idempotency-key'), 128);
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
+  if (!IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
@@ -163,6 +167,7 @@ async function handleAuthorize(request, env, owner, now) {
   const resource = clean(body?.resource, 180);
   const deviceId = clean(body?.device_id, 128);
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
+  if (!IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId))
@@ -180,8 +185,8 @@ async function handleAuthorize(request, env, owner, now) {
 }
 const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Permission Center</title>
 <style>body{font:16px system-ui;max-width:980px;margin:32px auto;padding:0 18px;color:#18202a}h1{font-size:1.8rem}p,small{color:#536171}.panel{border:1px solid #d5dce4;border-radius:12px;padding:18px;margin:18px 0}label{display:block;margin:10px 0 4px}input,select,button{font:inherit;padding:9px;border:1px solid #aeb8c4;border-radius:7px}button{cursor:pointer;background:#172b4d;color:white}button.danger{background:#8c1d18}.grant{padding:12px 0;border-top:1px solid #e1e6eb;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.muted{color:#657384}.status{font-weight:600}code{overflow-wrap:anywhere}</style>
-<body><h1>Permission Center</h1><p>Autorisations centrales MEL / VIA / Companion. Chaque droit est limité par périmètre et durée. Le consentement local Windows reste obligatoire.</p>
-<div class="panel"><h2>Attribuer un droit</h2><form id="grant"><label for="scope">Permission</label><select id="scope"><option>companion:status</option><option>companion:control</option><option>companion:powershell</option><option>browser:control</option><option>mel:execute</option><option>via:execute</option><option>media:read</option><option>files:read</option><option>files:write</option></select><label for="resource">Périmètre (identifiant ou *)</label><input id="resource" placeholder="Identifiant exact du PC ou * explicite" maxlength="180" required><label for="device">Appareil (facultatif)</label><input id="device" placeholder="Même identifiant exact pour PowerShell" maxlength="128"><label for="ttl">Durée</label><select id="ttl"><option value="3600">1 heure</option><option value="86400" selected>24 heures</option><option value="604800">7 jours</option><option value="2592000">30 jours</option></select><p><button>Attribuer explicitement</button></p></form><p id="message" role="status" aria-live="polite"></p></div>
+<body><h1>Permission Center</h1><p>Autorisation centrale actuellement raccordée : PowerShell Companion sur un PC exact. Les autres capacités ne seront proposées qu'après raccordement de leurs contrôles d'exécution. Le consentement local Windows reste obligatoire.</p>
+<div class="panel"><h2>Attribuer un droit</h2><form id="grant"><label for="scope">Permission</label><select id="scope"><option>companion:powershell</option></select><label for="resource">Périmètre (identifiant ou *)</label><input id="resource" placeholder="Identifiant exact du PC ou * explicite" maxlength="180" required><label for="device">Appareil (facultatif)</label><input id="device" placeholder="Même identifiant exact pour PowerShell" maxlength="128"><label for="ttl">Durée</label><select id="ttl"><option value="3600">1 heure</option><option value="86400" selected>24 heures</option><option value="604800">7 jours</option><option value="2592000">30 jours</option></select><p><button>Attribuer explicitement</button></p></form><p id="message" role="status" aria-live="polite"></p></div>
 <div class="panel"><h2>Droits existants</h2><div id="grants">Chargement…</div></div><div class="panel"><h2>Journal des opérations</h2><div id="audit">Chargement…</div></div>
 <script>
 const api='/api/permissions/v1';const msg=document.getElementById('message');
@@ -198,6 +203,8 @@ export async function assertPermissionGrant(env, { owner, scope, resource, devic
   await ensureTables(env?.DB);
   if (!owner || !SCOPES.has(scope) || typeof resource !== 'string' || !resource.trim())
     return { ok: false, code: 'PERMISSION_CONTEXT_INVALID' };
+  if (!IMPLEMENTED_SCOPES.has(scope))
+    return { ok: false, code: 'PERMISSION_SCOPE_NOT_IMPLEMENTED' };
   if (resource !== '*' && !safeId(resource)) return { ok: false, code: 'PERMISSION_RESOURCE_INVALID' };
   const powershell = scope === 'companion:powershell';
   if (powershell && (!deviceId || resource === '*' || resource !== deviceId))
