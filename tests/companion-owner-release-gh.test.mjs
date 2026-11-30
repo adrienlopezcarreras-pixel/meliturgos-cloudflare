@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   createGhOwnerReleaseAdapters,
   OWNER_RELEASE_REPOSITORY,
@@ -95,3 +96,12 @@ test('run discovery parses GitHub workflow run metadata and rejects malformed re
   await assert.rejects(malformed.findRun(),/RELEASE_GH_RUN_LIST_INVALID/);
 });
 
+
+test('release workflow accepts plan correlation input and publishes the exact expected run title', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /run-name:/);
+  assert.match(workflow, /owner_release_plan_id:/);
+  assert.match(workflow, /inputs\.owner_release_plan_id/);
+  assert.match(workflow, /MEL owner \{0\} \{1\} \{2\}/);
+  assert.match(workflow, /expected_owner_control_version:/);
+});
