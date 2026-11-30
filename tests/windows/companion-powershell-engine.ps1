@@ -306,5 +306,5 @@ exit 0
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/53')
-if ($passed -ne 53) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/54')
+if ($passed -ne 54) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
