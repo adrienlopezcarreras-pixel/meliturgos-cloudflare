@@ -11,6 +11,25 @@ const validUrl=(()=>{
 })();
 const toolName='mel_companion_status';
 const proposalTool={name:'mel_companion_propose',description:'Request one mouse click, double-click, scroll, allowlisted navigation key, or Unicode text entry (up to 4,000 characters) on a paired Windows computer. The user must approve locally; this tool does NOT prove execution.',inputSchema:{type:'object',required:['computer_id','action','payload'],properties:{computer_id:{type:'string',minLength:1,maxLength:128,pattern:'^[!-~]+$'},action:{type:'string',enum:['windows.input.click','windows.input.double_click','windows.input.right_click','windows.input.middle_click','windows.input.scroll','windows.input.horizontal_scroll','windows.input.key','windows.input.type']},payload:{type:'object'}},oneOf:[{properties:{action:{enum:['windows.input.click','windows.input.double_click','windows.input.right_click','windows.input.middle_click']},payload:{type:'object',required:['x','y'],properties:{x:{type:'integer',minimum:0,maximum:16384},y:{type:'integer',minimum:0,maximum:16384}},additionalProperties:false}}},{properties:{action:{enum:['windows.input.scroll','windows.input.horizontal_scroll']},payload:{type:'object',required:['x','y','notches'],properties:{x:{type:'integer',minimum:0,maximum:16384},y:{type:'integer',minimum:0,maximum:16384},notches:{type:'integer',minimum:-12,maximum:12,not:{const:0}}},additionalProperties:false}}},{properties:{action:{const:'windows.input.key'},payload:{type:'object',required:['key'],properties:{key:{type:'string',enum:['ENTER','TAB','ESC','SPACE','BACKSPACE','DELETE','LEFT','RIGHT','UP','DOWN','HOME','END','PAGEUP','PAGEDOWN','CTRL+L','CTRL+T','CTRL+W','CTRL+TAB','CTRL+SHIFT+TAB','ALT+LEFT','ALT+RIGHT','ALT+UP','F5','SHIFT+F10','F2','F3','SHIFT+F3','CTRL+G','CTRL+SHIFT+G','CTRL+J','CTRL+H','CTRL+SHIFT+T','CTRL+X','CTRL+Z','CTRL+Y','SHIFT+LEFT','SHIFT+RIGHT','SHIFT+HOME','SHIFT+END','CTRL+HOME','CTRL+END']}},additionalProperties:false}}},{properties:{action:{const:'windows.input.type'},payload:{type:'object',required:['text'],properties:{text:{type:'string',minLength:1,maxLength:4000}},additionalProperties:false}}}],additionalProperties:false}};
+const powerShellTool={
+ name:'mel_companion_powershell_exec',
+ description:'Queue one owner-requested Windows PowerShell command. Requires the owner token, active local remote-control grant, and the separate local PowerShell permission. This tool only queues the command; it never reports execution as complete. Use mel_companion_powershell_wait to read the device-reported result. PowerShell commands can change the computer; submit only commands explicitly requested by the owner.',
+ inputSchema:{type:'object',required:['computer_id','command'],properties:{
+  computer_id:{type:'string',minLength:1,maxLength:128,pattern:'^[!-~]+$'},
+  command:{type:'string',minLength:1,maxLength:8192},
+  timeout_ms:{type:'integer',minimum:500,maximum:600000},
+  require_success_exit:{type:'boolean'}
+ },additionalProperties:false}
+};
+const powerShellWaitTool={
+ name:'mel_companion_powershell_wait',
+ description:'Read the exact owner-authenticated result of a previously queued MEL PowerShell command. A timeout returns the current PENDING or RUNNING state; it does not cancel the command.',
+ inputSchema:{type:'object',required:['computer_id','command_id'],properties:{
+  computer_id:{type:'string',minLength:1,maxLength:128,pattern:'^[!-~]+$'},
+  command_id:{type:'string',pattern:'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$'},
+  wait_ms:{type:'integer',minimum:0,maximum:30000}
+ },additionalProperties:false}
+};
 const tool={
  name:toolName,
  description:'Read MEL Companion pairing, online, remote-access and recent command status. This does not operate the computer.',
@@ -34,6 +53,134 @@ function validateProposal(args){
     Array.from(payload.text).some(character=>{const code=character.charCodeAt(0);return code===127||(code<32&&![9,10,13].includes(code));}))throw new Error('INVALID_TYPED_TEXT');
  }else throw new Error('INVALID_ACTION');
  return {computer_id:id,action,payload};
+}
+function validatePowerShellArgs(args){
+ if(!args||typeof args!=='object'||Array.isArray(args))throw new Error('INVALID_POWERSHELL_ARGUMENTS');
+ const keys=Object.keys(args);
+ if(keys.some(k=>!['computer_id','command','timeout_ms','require_success_exit'].includes(k))||
+    !keys.includes('computer_id')||!keys.includes('command'))throw new Error('INVALID_POWERSHELL_ARGUMENTS');
+ const computerId=args.computer_id;
+ const command=args.command;
+ const timeout=args.timeout_ms===undefined?20000:args.timeout_ms;
+ const requireSuccess=args.require_success_exit===undefined?false:args.require_success_exit;
+ if(typeof computerId!=='string'||computerId.length<1||computerId.length>128||/[^\\x21-\\x7e]/.test(computerId))throw new Error('INVALID_COMPUTER_ID');
+ if(typeof command!=='string'||command.trim().length===0||command.length>8192||command.indexOf(String.fromCharCode(0))!==-1)throw new Error('INVALID_POWERSHELL_COMMAND');
+ if(!Number.isSafeInteger(timeout)||timeout<500||timeout>600000)throw new Error('INVALID_POWERSHELL_TIMEOUT');
+ if(typeof requireSuccess!=='boolean')throw new Error('INVALID_POWERSHELL_SUCCESS_POLICY');
+ return {computer_id:computerId,command,timeout_ms:timeout,require_success_exit:requireSuccess};
+}
+function validatePowerShellWaitArgs(args){
+ if(!args||typeof args!=='object'||Array.isArray(args))throw new Error('INVALID_POWERSHELL_WAIT_ARGUMENTS');
+ const keys=Object.keys(args);
+ if(keys.some(k=>!['computer_id','command_id','wait_ms'].includes(k))||
+    !keys.includes('computer_id')||!keys.includes('command_id'))throw new Error('INVALID_POWERSHELL_WAIT_ARGUMENTS');
+ if(typeof args.computer_id!=='string'||args.computer_id.length<1||args.computer_id.length>128||/[^\\x21-\\x7e]/.test(args.computer_id))throw new Error('INVALID_COMPUTER_ID');
+ if(typeof args.command_id!=='string'||!/^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(args.command_id))throw new Error('INVALID_COMMAND_ID');
+ const waitMs=args.wait_ms===undefined?10000:args.wait_ms;
+ if(!Number.isSafeInteger(waitMs)||waitMs<0||waitMs>30000)throw new Error('INVALID_WAIT_MS');
+ return {computer_id:args.computer_id,command_id:args.command_id,wait_ms:waitMs};
+}
+function assertPowerShellOwnerConfiguration(){
+ if(!validUrl)throw new Error('MEL_MCP_SERVER_URL_MUST_BE_HTTPS_ORIGIN');
+ if(!ownerToken||ownerToken.length>4096||/[\\r\\n]/.test(ownerToken))throw new Error('MEL_MCP_OWNER_TOKEN_INVALID');
+}
+async function readBoundedJson(res,maxBytes,errorPrefix){
+ if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw new Error(errorPrefix+'_NOT_JSON');
+ if(Number(res.headers.get('content-length')||0)>maxBytes)throw new Error(errorPrefix+'_TOO_LARGE');
+ const reader=res.body?.getReader();
+ if(!reader)throw new Error(errorPrefix+'_INVALID_RESPONSE');
+ const chunks=[];let total=0;
+ try{
+  while(true){
+   const {done,value}=await reader.read();
+   if(done)break;
+   total+=value.byteLength;
+   if(total>maxBytes){await reader.cancel();throw new Error(errorPrefix+'_TOO_LARGE');}
+   chunks.push(Buffer.from(value));
+  }
+ }finally{reader.releaseLock();}
+ try{return JSON.parse(Buffer.concat(chunks,total).toString('utf8'));}
+ catch{throw new Error(errorPrefix+'_INVALID_JSON');}
+}
+async function submitPowerShell(args){
+ const body=validatePowerShellArgs(args);
+ assertPowerShellOwnerConfiguration();
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),12000);
+ try{
+  const res=await fetch(new URL('/api/computer/v1/pc-control',serverUrl),{
+   method:'POST',
+   headers:{authorization:'Bearer '+ownerToken,accept:'application/json','content-type':'application/json'},
+   body:JSON.stringify({computer_id:body.computer_id,action:'system.exec',payload:{
+    command:body.command,timeout_ms:body.timeout_ms,require_success_exit:body.require_success_exit
+   }}),
+   redirect:'error',signal:controller.signal
+  });
+  const data=await readBoundedJson(res,16384,'MEL_POWERSHELL_SUBMIT');
+  if(!res.ok){
+   const code=typeof data?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(data.code)?data.code:'UNKNOWN';
+   throw new Error('MEL_POWERSHELL_HTTP_'+res.status+':'+code);
+  }
+  if(data?.ok!==true||typeof data.command_id!=='string'||
+     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.command_id)||data.status!=='PENDING')
+   throw new Error('MEL_POWERSHELL_SUBMIT_INVALID_RESPONSE');
+  return {command_id:data.command_id,computer_id:body.computer_id,status:'PENDING',queued:true,executed:false,verified:false};
+ }finally{clearTimeout(timeout);}
+}
+async function readPowerShellCommand(computerId,commandId){
+ assertPowerShellOwnerConfiguration();
+ const url=new URL('/api/computer/v1/status',serverUrl);
+ url.searchParams.set('computer_id',computerId);
+ url.searchParams.set('command_id',commandId);
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),12000);
+ try{
+  const res=await fetch(url,{headers:{authorization:'Bearer '+ownerToken,accept:'application/json'},redirect:'error',signal:controller.signal});
+  const data=await readBoundedJson(res,262144,'MEL_POWERSHELL_STATUS');
+  if(!res.ok){
+   const code=typeof data?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(data.code)?data.code:'UNKNOWN';
+   throw new Error('MEL_POWERSHELL_STATUS_HTTP_'+res.status+':'+code);
+  }
+  if(data?.ok!==true||!Array.isArray(data.commands)||data.commands.some(c=>!c||typeof c!=='object'||Array.isArray(c)))
+   throw new Error('MEL_POWERSHELL_STATUS_INVALID');
+  return data.commands.find(c=>c.id===commandId)||null;
+ }finally{clearTimeout(timeout);}
+}
+function formatPowerShellCommand(command){
+ const result=command?.result&&typeof command.result==='object'?command.result:{};
+ const outputs=Array.isArray(result.outputs)?result.outputs:[];
+ const output=outputs.find(x=>x&&x.action==='system.exec');
+ const status=String(command?.status||'UNKNOWN');
+ const terminal=['SUCCEEDED','FAILED'].includes(status);
+ if(output){
+  return {
+   command_id:command.id,status,executed:true,verified:false,
+   exit_code:Number.isInteger(output.exit_code)?output.exit_code:null,
+   stdout:typeof output.stdout==='string'?output.stdout.slice(0,65536):'',
+   stderr:typeof output.stderr==='string'?output.stderr.slice(0,32768):'',
+   error_code:command.error_code||null,
+   finished_at:command.finished_at??null,
+   device_reported:true
+  };
+ }
+ return {
+  command_id:command?.id||null,status,executed:false,verified:false,
+  error_code:command?.error_code||null,
+  finished_at:command?.finished_at??null,
+  device_reported:terminal
+ };
+}
+async function waitPowerShell(args){
+ const body=validatePowerShellWaitArgs(args);
+ const deadline=Date.now()+body.wait_ms;
+ let command=await readPowerShellCommand(body.computer_id,body.command_id);
+ if(!command)throw new Error('MEL_POWERSHELL_COMMAND_NOT_FOUND');
+ while(!['SUCCEEDED','FAILED'].includes(String(command.status||''))&&Date.now()<deadline){
+  await new Promise(resolve=>setTimeout(resolve,Math.min(300,Math.max(1,deadline-Date.now()))));
+  command=await readPowerShellCommand(body.computer_id,body.command_id);
+  if(!command)throw new Error('MEL_POWERSHELL_COMMAND_NOT_FOUND');
+ }
+ return formatPowerShellCommand(command);
 }
 async function propose(args){
  const body=validateProposal(args);
@@ -111,11 +258,21 @@ for await(const line of rl){
  if(msg.method==='initialize'){
   response(msg.id,{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'mel-companion-consented',version:'0.3.0'}});
  }else if(msg.method==='ping'){response(msg.id,{});}
- else if(msg.method==='tools/list'){response(msg.id,{tools:[tool,proposalTool]});}
+ else if(msg.method==='tools/list'){response(msg.id,{tools:[tool,proposalTool,powerShellTool,powerShellWaitTool]});}
  else if(msg.method==='tools/call'){
-  if(msg.params?.name!==toolName&&msg.params?.name!==proposalTool.name){error(msg.id,-32602,'Unknown tool');continue;}
+  if(![toolName,proposalTool.name,powerShellTool.name,powerShellWaitTool.name].includes(msg.params?.name)){error(msg.id,-32602,'Unknown tool');continue;}
   const args=msg.params?.arguments===undefined?{}:msg.params.arguments;
   if(msg.params.name===proposalTool.name){try{const data=await propose(args);response(msg.id,{content:[{type:'text',text:JSON.stringify(data)}]});}catch(e){response(msg.id,{isError:true,content:[{type:'text',text:(e instanceof TypeError || e?.name==='AbortError')?'MEL_PROPOSAL_UNAVAILABLE':String(e.message||'PROPOSAL_FAILED')}]});}continue;}
+  if(msg.params.name===powerShellTool.name){
+   try{const data=await submitPowerShell(args);response(msg.id,{content:[{type:'text',text:JSON.stringify(data)}]});}
+   catch(e){response(msg.id,{isError:true,content:[{type:'text',text:(e instanceof TypeError || e?.name==='AbortError')?'MEL_POWERSHELL_SUBMIT_UNAVAILABLE':String(e.message||'POWERSHELL_SUBMIT_FAILED')}]});}
+   continue;
+  }
+  if(msg.params.name===powerShellWaitTool.name){
+   try{const data=await waitPowerShell(args);response(msg.id,{content:[{type:'text',text:JSON.stringify(data)}]});}
+   catch(e){response(msg.id,{isError:true,content:[{type:'text',text:(e instanceof TypeError || e?.name==='AbortError')?'MEL_POWERSHELL_STATUS_UNAVAILABLE':String(e.message||'POWERSHELL_STATUS_FAILED')}]});}
+   continue;
+  }
   if(args===null||typeof args!=='object'||Array.isArray(args)||Object.keys(args).some(k=>k!=='computer_id')||(args.computer_id!==undefined&&(typeof args.computer_id!=='string'||(args.computer_id.length>200||/[\x00-\x1f\x7f]/.test(args.computer_id))))){
    error(msg.id,-32602,'Invalid arguments');continue;
   }
