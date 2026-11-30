@@ -118,3 +118,29 @@ test('Permission Center is served only to an authenticated owner',async()=>{
   assert.equal(response.status,200);
   assert.match(await response.text(),/Permission Center/);
 });
+
+test('grants are bound to owner, scope, device and expiry; idempotency is safe',async()=>{
+  const e=env();
+  const key='broker-test-device-binding-0001';
+  const createRequest=()=>request('/api/permissions/v1/grants','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+  },{'idempotency-key':key});
+  const first=await maybeHandlePermissionBroker(createRequest(),e);
+  assert.equal(first.status,201);
+  const grant=(await first.json()).grant;
+
+  const replay=await maybeHandlePermissionBroker(createRequest(),e);
+  assert.equal(replay.status,200);
+  assert.equal((await replay.json()).replayed,true);
+  assert.equal(e.DB.grants.length,1);
+
+  const mismatch=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:control',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+  },{'idempotency-key':key}),e);
+  assert.equal(mismatch.status,409);
+
+  assert.equal((await assertPermissionGrant(e,{owner:'other-owner',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'})).ok,false);
+  assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:control',resource:'pc-01',deviceId:'pc-01'})).ok,false);
+  assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-02',deviceId:'pc-02'})).ok,false);
+  assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'},grant.expires_at+1)).ok,false);
+});
