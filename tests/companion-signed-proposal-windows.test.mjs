@@ -528,4 +528,7 @@ test('system.exec enforces local grant revocation during a running command', asy
   assert.ok(fixture.includes('REMOTE_ACCESS_DISABLED_LOCALLY'));
   assert.ok(fixture.includes('LOCAL_REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
   assert.ok(fixture.includes('PASS: local owner revocation is re-read during system.exec'));
+  const localCommand = fixture.split(/\\r?\\n/).find(line => line.startsWith('$localRevokeCommand='));
+  assert.ok(localCommand);
+  assert.ok(localCommand.indexOf('Start-Process') < localCommand.indexOf('remote_access_enabled'));
 });
