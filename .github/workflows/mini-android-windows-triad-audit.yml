@@ -139,7 +139,7 @@ jobs:
           }
           ./scripts/build-windows-release.ps1 -Version '2.3.20' -SourceSha '${{ github.sha }}'
           ./scripts/verify-windows-release.ps1 -PackageDir 'artifacts/windows' -Version '2.3.20' -SourceSha '${{ github.sha }}'
-      - name: Run native PowerShell engine 38-case Windows qualification
+      - name: Run native PowerShell engine 39-case Windows qualification
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
