@@ -3872,17 +3872,15 @@ function Convert-PcControlCreationDateUtc($Value) {
   $text = [string]$Value
   if ($text -match '^\d{14}\.\d{6}[+-]\d{3}$') {
     try {
-      return [Management.ManagementDateTimeConverter]::ToDateTime($text).ToUniversalTime()
+      $parsedDmtf = [Management.ManagementDateTimeConverter]::ToDateTime($text)
+      return $parsedDmtf.ToUniversalTime()
     } catch {
       throw 'PROCESS_CREATION_DATE_INVALID_DMTF'
     }
   }
   try {
-    return ([DateTime]::Parse(
-      $text,
-      [Globalization.CultureInfo]::InvariantCulture,
-      [Globalization.DateTimeStyles]::AssumeLocal
-    )).ToUniversalTime()
+    $parsedDate = [DateTime]::Parse($text,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeLocal)
+    return $parsedDate.ToUniversalTime()
   } catch {
     throw 'PROCESS_CREATION_DATE_INVALID'
   }
