@@ -50,6 +50,7 @@ class Statement {
 class FakeD1 {
   constructor(){ this.grants=[]; this.audit=[]; }
   prepare(sql){ return new Statement(this,sql); }
+  async batch(statements){ const out=[]; for(const statement of statements) out.push(await statement.run()); return out; }
 }
 function env() { return { DB:new FakeD1(), MELITURGOS_USER:'adrien', MELITURGOS_PASSWORD:'secret' }; }
 function request(path, method='GET', body, extra={}) {
