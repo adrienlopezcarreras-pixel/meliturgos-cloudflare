@@ -319,6 +319,7 @@ test('activation tolerates only null foreground during passive verification and 
 test('PowerShell has a distinct local permission and is denied by default', async () => {
   const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
   const setup = await readFile(new URL('../assets/MEL-Computer-Setup.ps1', import.meta.url), 'utf8');
+  const api = await readFile(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
   const resolver = asset.slice(asset.indexOf('function Resolve-App'), asset.indexOf('function Select-SignedAppEntry'));
   const signedResolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
   const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
@@ -332,6 +333,8 @@ test('PowerShell has a distinct local permission and is denied by default', asyn
   assert.ok(policy.includes('"powershell"'));
   assert.ok(policy.includes('allowed_apps -contains $app'));
   assert.ok(setup.includes('allowedApps = @("notepad","calculator","explorer","msedge","firefox","chrome")'));
+  assert.match(api, /const DEFAULT_APPS=\["notepad","calculator","explorer","msedge","firefox","chrome"\]/);
+  assert.doesNotMatch(api.slice(api.indexOf('const DEFAULT_APPS='),api.indexOf('const PAIR_TTL_MS=')), /powershell/i);
 });
 
 
