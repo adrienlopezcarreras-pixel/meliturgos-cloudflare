@@ -16,6 +16,7 @@ test('loopback server binds only to localhost and returns 503 before 200', () =>
   assert.match(script, /private readonly int firstStatusCode/);
   assert.match(script, /public MelHeartbeatLoopbackServer\(int firstStatus\)/);
   assert.match(script, /int status = number == 1 \? firstStatusCode : 200/);
+  assert.match(script, /string payload = status == 200 \? "\{\\\"ok\\\":true,\\\"engine_online\\\":true\}" : "\{\\\"ok\\\":false\}"/);
   assert.match(script, /\[MelHeartbeatLoopbackServer\]::new\(503\)/);
   assert.match(script, /\[MelHeartbeatLoopbackServer\]::new\(200\)/);
   assert.match(script, /HTTP\/1\.1 /);
