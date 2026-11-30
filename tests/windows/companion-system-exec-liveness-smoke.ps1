@@ -42,6 +42,36 @@ function Send-Heartbeat {
   if($age -gt 2500 -or $view.state -ne 'fixture-stopped' -or $view.running -ne $false){throw 'STALE_OR_FABRICATED_EXECUTOR_VIEW'}
   $script:HeartbeatTimes += [DateTime]::UtcNow
 }
+# Live owner revocation: authorization is checked before spawn and while
+# the child is running. The second probe simulates a revocation and must kill
+# the owned process tree before returning to the caller.
+$revokedPidPath=(Join-Path $MelDir 'revoked-child.pid').Replace("'","''")
+$script:RemoteCommandChecks=0
+function Assert-ActiveRemoteCommand([string]$commandId) {
+  $script:RemoteCommandChecks++
+  if($commandId -cne 'revocation-fixture-001'){throw 'REVOCATION_FIXTURE_WRONG_COMMAND_ID'}
+  if($script:RemoteCommandChecks -ge 2){throw 'COMPUTER_REMOTE_COMMAND_REVOKED'}
+}
+$childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'","''")
+$childCommand='Start-Sleep -Seconds 30'
+$childEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
+$revocationCommand="`$child=Start-Process -FilePath '$childPowerShell' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','$childEncoded') -PassThru -WindowStyle Hidden;[IO.File]::WriteAllText('$revokedPidPath',[string]`$child.Id);Start-Sleep -Seconds 30"
+$revocationObserved=$false
+try { PcControl-SystemExec @{command=$revocationCommand;timeout_ms=60000} 'revocation-fixture-001' | Out-Null }
+catch { if($_.Exception.Message -ne 'COMPUTER_REMOTE_COMMAND_REVOKED'){throw};$revocationObserved=$true }
+if(-not $revocationObserved -or $script:RemoteCommandChecks -lt 2){throw 'LIVE_REMOTE_REVOCATION_NOT_ENFORCED'}
+if(-not (Test-Path -LiteralPath $revokedPidPath)){throw 'REVOCATION_DESCENDANT_PID_NOT_RECORDED'}
+$revokedChildPid=[int](Get-Content -LiteralPath $revokedPidPath -Raw)
+$revokedChildStopped=$false
+for($attempt=0;$attempt -lt 30;$attempt++) {
+  if(-not (Get-Process -Id $revokedChildPid -ErrorAction SilentlyContinue)){$revokedChildStopped=$true;break}
+  Start-Sleep -Milliseconds 100
+}
+if(-not $revokedChildStopped) {
+  try { Stop-Process -Id $revokedChildPid -Force -ErrorAction SilentlyContinue } catch {}
+  throw 'REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'
+}
+Write-Host 'PASS: owner revocation during system.exec terminates the real child process tree within the next authorization probe.'
 # Input validation and truthful non-zero exit behavior.
 $emptyRejected=$false
 try { PcControl-SystemExec @{command='   '} | Out-Null }
