@@ -16,6 +16,7 @@ on:
       - 'scripts/mel-dev-bridge.mjs'
       - 'windows-companion/MEL-Companion.cs'
       - 'tests/windows-companion-unattended-access.ps1'
+      - 'tests/companion-signed-proposal-windows.test.mjs'
       - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
   workflow_dispatch:
 
@@ -41,6 +42,9 @@ jobs:
       - name: Dev Executor controls with real Windows Node processes
         shell: powershell
         run: .\tests\windows\companion-dev-executor-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
+      - name: Run signed proposal and local allowlist contract tests
+        shell: pwsh
+        run: node --test tests/companion-signed-proposal-windows.test.mjs
       - name: Verify local grants and exact app aliases on Windows PowerShell
         shell: powershell
         run: .\\tests\\windows-companion-unattended-access.ps1
