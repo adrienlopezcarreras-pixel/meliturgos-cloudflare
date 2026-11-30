@@ -6,6 +6,8 @@
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const allowedStates = new Set(['active', 'expired', 'revoked', 'pending']);
+// Proposed client-side vocabulary only. Do not send these operations until the
+// LAB Broker publishes and verifies its authoritative schema and signatures.
 export const PERMISSION_CONTRACT_VERSION = 'MEL_PERMISSION_V1';
 export const PERMISSION_OPERATIONS = Object.freeze([
   'permission.list', 'permission.request', 'permission.grant',
@@ -28,7 +30,7 @@ export function permissionCenterPage({owner, grants = [], brokerConnected = fals
     '<title>Companion Permission Center</title>' +
     '<h1>Companion Permission Center</h1>' +
     '<p>Propriétaire : ' + escapeHtml(owner || 'Non authentifié') + '</p>' +
-    '<p>Contrat : MEL_PERMISSION_V1</p>' +
+    '<p>Contrat préparatoire : MEL_PERMISSION_V1 (non vérifié auprès du Broker)</p>' +
     '<p>Broker : ' + brokerLabel + '</p>' +
     '<p>Lecture seule : les modifications exigent un Broker authentifié et une validation propriétaire locale.</p>' +
     '<table><thead><tr><th>Agent</th><th>Capacité</th><th>Périmètre</th><th>Expiration</th><th>État</th></tr></thead><tbody>' +
