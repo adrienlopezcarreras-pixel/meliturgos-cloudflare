@@ -10,6 +10,7 @@
 - Append-only audit events in `permission_audit`.
 - Idempotency key and request-hash conflict detection.
 - TTL constrained to 60 seconds–30 days; enumerated scopes only; no implicit wildcard scope.
+- Only `companion:powershell` is grantable in V1 because it is the only scope currently enforced at command creation, claim, and execution checkpoints. Other enum values return `PERMISSION_SCOPE_NOT_IMPLEMENTED` (501) and cannot be granted or authorized until their consumers enforce them.
 - PowerShell `system.exec` submissions require an active `companion:powershell` grant bound to the exact Windows device. Existing local Companion consent and local allowlist checks remain independently mandatory.
 
 ## Authentication and owner identity
@@ -42,4 +43,4 @@ Content-Type: application/json
 
 ## Rollout boundary
 
-This branch is not deployed. No production Worker, OAuth configuration, local Windows grant, or PC setting was changed. The Broker currently enforces the `system.exec` paths in Companion; MEL and VIA non-PowerShell capabilities still need their own enforcement calls before the whole ecosystem can be marked connected. D1 remote-LAB and Windows exact-SHA tests are required before merge/deploy.
+This branch is not deployed. No production Worker, OAuth configuration, local Windows grant, or PC setting was changed. The Broker currently enforces only Companion `system.exec`/PowerShell paths. Other scopes are visible in the internal enumeration but deliberately not grantable or authorizable until MEL, VIA, browser, files, media and other consumers enforce them at every execution boundary. D1 remote-LAB and Windows exact-SHA tests are required before merge/deploy.
