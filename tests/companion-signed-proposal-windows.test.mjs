@@ -332,3 +332,16 @@ test('PowerShell has a distinct local permission and is denied by default', asyn
   assert.ok(policy.includes('allowed_apps -contains $app'));
   assert.ok(setup.includes('allowedApps = @("notepad","calculator","explorer","msedge","firefox","chrome")'));
 });
+
+
+test('PowerShell permission row fits above the global-applications checkbox', async () => {
+  const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  assert.ok(desktop.includes('int column=i<4?0:1, row=i<4?i:i-4;'));
+  assert.ok(desktop.includes('Location=new Point(24+column*350,176+row*48)'));
+  const fourthAppY = 176 + 3 * 48;
+  const fourthAppBottom = fourthAppY + 38;
+  const installedAppsY = 366;
+  assert.ok(fourthAppBottom <= installedAppsY, 'app row must not overlap installed-app opt-in');
+  assert.ok(desktop.includes('Location=new Point(24,366)'));
+  assert.ok(desktop.includes('int pathHeadingY=755;'));
+});
