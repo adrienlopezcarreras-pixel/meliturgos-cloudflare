@@ -172,7 +172,7 @@ jobs:
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
 
-      - name: Prove Windows release includes read-only MCP bridge
+      - name: Prove Windows release includes owner-consented MCP bridge
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
