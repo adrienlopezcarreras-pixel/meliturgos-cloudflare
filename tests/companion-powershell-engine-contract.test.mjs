@@ -62,8 +62,13 @@ test('native desktop diagnostic uses a fixed local script and a bounded non-shel
   assert.match(installerSource, /Test-MEL-PowerShell-Engine\.ps1/);
   assert.match(installerSource, /UseShellExecute = false/);
   assert.match(installerSource, /WaitForExit\(15000\)/);
-  assert.match(installerSource, /StandardOutput\.ReadToEndAsync/);
-  assert.match(installerSource, /StandardError\.ReadToEndAsync/);
+  assert.match(installerSource, /stdoutDrain\.Join\(5000\)/);
+  assert.match(installerSource, /stderrDrain\.Join\(5000\)/);
+  assert.match(installerSource, /stdoutTruncated\[0\] \|\| stderrTruncated\[0\]/);
+  assert.match(installerSource, /65536 - stdoutBuffer\.Length/);
+  assert.match(installerSource, /32768 - stderrBuffer\.Length/);
+  assert.doesNotMatch(installerSource, /StandardOutput\.ReadToEndAsync/);
+  assert.doesNotMatch(installerSource, /StandardError\.ReadToEndAsync/);
   assert.match(installerSource, /Process\.Start\(psi\)/);
 });
 
