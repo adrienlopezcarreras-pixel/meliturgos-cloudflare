@@ -16,6 +16,7 @@ Aucun travail accepté ne doit dépendre d'une relance manuelle de la page, d'un
 - MEL : registre D1 et `AutonomySupervisor`, baux d'exécution, sélection de mission, maintenance, reprises passives et watchdog de progression dans `src/evolution/`.
 - Companion Windows : `StartBackgroundSupervisor` démarre un timer de 10 secondes ; il vérifie le heartbeat, la présence du processus Companion et le moniteur ADB/Wi-Fi. Le heartbeat HTTP rapporte la santé de l'agent et remet à zéro le compteur d'échecs sur réponse positive.
 - Companion : le moteur PowerShell natif borné est travaillé séparément dans la PR #3360 ; ses limites d'exécution et son consentement local doivent être conservés.
+- **GPT / pages de travail** : les sessions GPT utilisées par VIA, MEL ou Companion sont des ressources supervisées à part entière. Chaque session possède un identifiant logique, une URL de conversation, un profil navigateur autorisé, un agent propriétaire et un état de génération observé. La relance de l'onglet, du navigateur ou de la session doit être pilotée par le superviseur VIA/Companion, et orchestrable par MEL.
 
 Ces composants sont des fondations distinctes, pas encore la preuve d'une coordination complète VIA↔Companion↔MEL.
 
@@ -48,7 +49,8 @@ Les horloges ont des fonctions différentes et doivent rester indépendantes :
 2. **Heartbeat tâche** : progression/checkpoint d'une tâche détenue. Il renouvelle le bail seulement si le propriétaire de bail et la séquence correspondent.
 3. **Scheduler MEL** : réveille le plan de contrôle, sélectionne une tâche éligible, inspecte les tâches périmées, planifie les reprises et vérifie les résultats.
 4. **Watchdog local** : surveille le processus VIA, le Companion, les pages et les fenêtres nécessaires, avec un verrou anti-chevauchement.
-5. **Maintenance** : nettoie les baux périmés et les données expirées sans réécrire l'historique de preuve.
+5. **Watchdog GPT** : surveille les sessions GPT utilisées par les travaux (présence de l'onglet, URL/conversation attendue, état de génération, activité observable, erreur réseau ou page indisponible). Il distingue une génération encore active d'une page réellement bloquée.
+6. **Maintenance** : nettoie les baux périmés et les données expirées sans réécrire l'historique de preuve.
 
 Le redémarrage d'un processus/page ne doit pas être confondu avec la reprise du travail : après relance, l'agent recharge d'abord le checkpoint et confirme l'idempotence avant de poursuivre.
 
@@ -64,6 +66,19 @@ Ordre de décision :
 
 Backoff borné et jitter pour les erreurs transitoires. Pas de boucle serrée, pas de relance infinie et pas de replay aveugle d'une opération dont le résultat distant est inconnu. Après épuisement, quarantaine explicite et poursuite des autres tâches indépendantes.
 
+### Relance GPT obligatoire
+
+La relance GPT est une capacité de premier rang, pas une intervention manuelle laissée à l'utilisateur :
+
+1. enregistrer pour chaque session le profil navigateur autorisé, la conversation cible, l'URL, l'agent propriétaire, le dernier checkpoint et l'identifiant de la tâche qui l'utilise ; ne jamais stocker de mot de passe, cookie ou jeton dans le registre ;
+2. observer périodiquement l'onglet et l'état de génération. Une réponse en cours, un flux qui progresse ou une attente explicitement normale ne doivent pas être interrompus ;
+3. si la page est fermée, le processus navigateur arrêté ou une erreur de chargement persistante est constatée, relancer le navigateur et restaurer l'onglet/la conversation via le profil déjà connecté, uniquement dans le périmètre de consentement existant ;
+4. si la page est ouverte mais ne progresse plus au-delà du délai défini, faire une observation de confirmation, tenter une seule récupération non destructive (attente, reconnexion/actualisation contrôlée), puis vérifier le résultat ;
+5. après retour, relire la conversation et le dernier checkpoint avant toute nouvelle instruction. Ne jamais renvoyer automatiquement le même message si l'état d'envoi ou de réponse est ambigu ; rechercher d'abord si la requête initiale a été acceptée ou si sa réponse est déjà présente ;
+6. reprendre la tâche au point confirmé, enregistrer le nouvel état et appliquer le backoff si la session reste indisponible. Une panne GPT ne doit pas bloquer les tâches locales ou déterministes.
+
+La relance de l'interface GPT (ouvrir/activer un onglet ou restaurer une session) est distincte du renvoi d'une requête au modèle. Le premier peut être automatisé dans les autorisations navigateur déjà accordées ; le second exige une preuve d'absence d'exécution précédente ou un mécanisme d'idempotence. Aucun contournement de connexion, MFA, CAPTCHA, consentement, limite de service ou autorisation n'est permis.
+
 La réparation automatique est autorisée uniquement dans le périmètre déjà accordé : diagnostic, reprise idempotente, actualisation/reouverture d'une page autorisée, redémarrage d'un worker appartenant au système. Une publication, fusion, modification de Production, changement OAuth/permissions, suppression de données ou action externe irréversible reste derrière son gate d'approbation existant.
 
 ## 6. Indépendance vis-à-vis de GPT
@@ -77,6 +92,7 @@ La planification doit avoir un mode déterministe de secours. Les tâches de cod
 - **MEL adapter** : expose le registre, le scheduler, les décisions, les audits et l'API d'état.
 - **Companion adapter** : enregistre sa présence, accepte les tâches locales autorisées, publie checkpoints/résultats, expose les capacités PowerShell et navigateur disponibles.
 - **VIA adapter** : publie les pages/projets surveillés, leur heartbeat, les tâches créées, les états UI utiles et les résultats des opérations ; il reçoit les ordres idempotents de reprise/relance autorisés.
+- **GPT session adapter** : fournit `observe_session`, `reopen_tab`, `restore_conversation`, `wait_for_generation`, `reconcile_turn` et `resume_from_checkpoint`. Il est utilisable depuis VIA, Companion et MEL. Il ne prétend pas disposer d'une session ou d'un contrôle qui n'a pas été réellement détecté et autorisé.
 - Les adaptateurs doivent négocier la version du schéma et déclarer leurs capacités ; une capacité absente est `UNAVAILABLE`, jamais simulée.
 
 VIA n'est pas un deuxième registre de vérité. Les listes locales de tâches peuvent être des caches ; MEL reste l'autorité persistante.
@@ -84,7 +100,9 @@ VIA n'est pas un deuxième registre de vérité. Les listes locales de tâches p
 ## 8. Critères d'acceptation obligatoires
 
 - Arrêt brutal puis redémarrage de VIA : les tâches reprennent depuis le dernier checkpoint sans doublon.
-- Fermeture d'une page surveillée : détection par heartbeat/observation, réouverture seulement si la politique l'autorise, puis vérification de l'état.
+- Fermeture d'une page surveillée VIA, Companion ou GPT : détection par heartbeat/observation, réouverture seulement si la politique l'autorise, puis vérification de l'état.
+- Page GPT restée ouverte mais génération bloquée : confirmation de l'absence de progression, récupération contrôlée, réconciliation de la réponse et reprise au checkpoint sans double envoi.
+- Navigateur redémarré : restauration du profil autorisé et des conversations ciblées, sans saisie de credentials ni nouvelle authentification automatisée.
 - Compagnon Windows hors ligne puis de retour : réassociation à la tâche par bail et identifiant stables.
 - Heartbeat présent mais tâche sans progrès : watchdog détecte le blocage, sans confondre présence et progrès.
 - Deux schedulers réveillés simultanément : une seule attribution de tâche.
@@ -101,7 +119,8 @@ VIA n'est pas un deuxième registre de vérité. Les listes locales de tâches p
 2. Exposer les opérations authentifiées `register`, `heartbeat`, `claim`, `checkpoint`, `complete`, `fail`, `status` avec idempotence et baux.
 3. Brancher Companion sur ce contrat sans modifier OAuth, Production ou les grants existants.
 4. Brancher VIA sur le même contrat et retirer toute logique de scheduler concurrente.
-5. Ajouter le watchdog de pages/processus, les scénarios de reprise et les tests sans GPT.
-6. Qualifier les mêmes fixtures dans les trois runtimes ; seulement ensuite proposer la promotion.
+5. Ajouter le watchdog GPT et la restauration des onglets/conversations, puis le watchdog général des pages/processus.
+6. Ajouter les scénarios de reprise sans GPT, puis les scénarios de sessions GPT disponibles, lentes, interrompues et ambiguës.
+7. Qualifier les mêmes fixtures dans les trois runtimes ; seulement ensuite proposer la promotion.
 
 **Règle de livraison :** une fonctionnalité n'est pas « faite » parce qu'elle existe dans VIA ou Companion. Elle est terminée seulement quand MEL sait aussi l'orchestrer, que les trois adaptateurs passent les mêmes tests, et que les preuves d'exécution sont liées au SHA exact. Aucun pourcentage de complétion sans ces preuves.
