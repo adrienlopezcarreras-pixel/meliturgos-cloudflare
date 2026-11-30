@@ -250,8 +250,33 @@ exit 0
   Assert-Test '46_PIPE_DRAIN_TIMEOUT_ERROR_CODE' ($drainFailure.status -eq 'TERMINATION_UNCONFIRMED' -and $drainFailure.error_code -eq 'PIPE_DRAIN_TIMEOUT')
   Assert-Test '47_PIPE_DRAIN_TIMEOUT_BOUNDED' ($drainClock.ElapsedMilliseconds -ge 150 -and $drainClock.ElapsedMilliseconds -lt 2000 -and $drainFailure.request_id -eq ('a' * 32))
   $pendingDrain.SetResult($null)
+
+  # Exercise the timeout decision against a real Windows anonymous pipe whose
+  # writer remains open. This proves a pending OS pipe read is bounded, not
+  # merely an artificial TaskCompletionSource.
+  $pipeServer = $null
+  $pipeClient = $null
+  $pipeReader = $null
+  try {
+    $pipeServer = New-Object System.IO.Pipes.AnonymousPipeServerStream([System.IO.Pipes.PipeDirection]::In,[System.IO.HandleInheritability]::Inheritable)
+    $pipeClient = New-Object System.IO.Pipes.AnonymousPipeClientStream([System.IO.Pipes.PipeDirection]::Out,$pipeServer.ClientSafePipeHandle)
+    $pipeReader = New-Object System.IO.StreamReader($pipeServer)
+    $pipeReadTask = $pipeReader.ReadToEndAsync()
+    $pipeClock = [Diagnostics.Stopwatch]::StartNew()
+    $pipeDrainFailure = & $drainModule {
+      param($tasks)
+      Get-MelPowerShellPipeDrainFailure -Tasks $tasks -TimeoutMilliseconds 200 -Operation 'version' -RequestId ('b' * 32) -DurationMs 200
+    } ([System.Threading.Tasks.Task[]]@($pipeReadTask,$completedDrain))
+    $pipeClock.Stop()
+    Assert-Test '48_REAL_PIPE_READ_TIMEOUT_BOUNDED' ($pipeDrainFailure.status -eq 'TERMINATION_UNCONFIRMED' -and $pipeDrainFailure.error_code -eq 'PIPE_DRAIN_TIMEOUT' -and $pipeClock.ElapsedMilliseconds -ge 150 -and $pipeClock.ElapsedMilliseconds -lt 2000)
+  } finally {
+    if ($pipeClient) { $pipeClient.Dispose() }
+    if ($pipeReadTask) { [void]$pipeReadTask.Wait(2000) }
+    if ($pipeReader) { $pipeReader.Dispose() }
+    elseif ($pipeServer) { $pipeServer.Dispose() }
+  }
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/47')
-if ($passed -ne 47) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/48')
+if ($passed -ne 48) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
