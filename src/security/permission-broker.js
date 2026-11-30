@@ -172,14 +172,23 @@ async function handleAuthorize(request, env, owner, now) {
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId))
     return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
-  // A grant is valid only for the exact owner, scope, resource and optional
-  // device. Wildcard resources are explicit grants, never implicit defaults.
-  const row = await env.DB.prepare(`SELECT * FROM permission_grants
-    WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
-      AND (resource=? OR resource='*')
-      AND (device_id IS NULL OR device_id=?)
-    ORDER BY CASE WHEN resource=? THEN 0 ELSE 1 END, created_at DESC LIMIT 1`)
-    .bind(owner, scope, now, resource, deviceId || '', resource).first();
+  // PowerShell is always bound to one exact device. Do not let a legacy
+  // wildcard row authorize it, even if such a row predates V1 validation.
+  const powershell = scope === 'companion:powershell';
+  const sql = powershell
+    ? `SELECT * FROM permission_grants
+       WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
+         AND resource=? AND device_id=?
+       ORDER BY created_at DESC LIMIT 1`
+    : `SELECT * FROM permission_grants
+       WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
+         AND (resource=? OR resource='*')
+         AND (device_id IS NULL OR device_id=?)
+       ORDER BY CASE WHEN resource=? THEN 0 ELSE 1 END, created_at DESC LIMIT 1`;
+  const bindings = powershell
+    ? [owner, scope, now, resource, deviceId]
+    : [owner, scope, now, resource, deviceId || '', resource];
+  const row = await env.DB.prepare(sql).bind(...bindings).first();
   if (!row) return json({ ok: true, authorized: false, code: 'PERMISSION_GRANT_REQUIRED' }, 403);
   return json({ ok: true, authorized: true, grant: toGrant(row), checked_at: now });
 }
