@@ -15,6 +15,7 @@ on:
       - 'tests/windows/companion-dev-executor-controls.ps1'
       - 'scripts/mel-dev-bridge.mjs'
       - 'windows-companion/MEL-Companion.cs'
+      - 'tests/windows-companion-unattended-access.ps1'
       - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
   workflow_dispatch:
 
@@ -40,6 +41,9 @@ jobs:
       - name: Dev Executor controls with real Windows Node processes
         shell: powershell
         run: .\tests\windows\companion-dev-executor-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
+      - name: Verify local grants and exact app aliases on Windows PowerShell
+        shell: powershell
+        run: .\\tests\\windows-companion-unattended-access.ps1
       - name: Engine parses and assets/dist are identical
         shell: powershell
         run: |
