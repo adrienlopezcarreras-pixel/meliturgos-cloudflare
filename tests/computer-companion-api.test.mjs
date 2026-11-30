@@ -483,6 +483,18 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
 
     // A queued command must be irrevocably failed by revoking its original grant.
     const firstGrant=await createGrant();
+    const auditRow=await DB.prepare(
+      "SELECT event_id FROM permission_audit WHERE grant_id=? AND action='GRANT_CREATED' LIMIT 1"
+    ).bind(firstGrant).first();
+    assert.ok(auditRow?.event_id);
+    await assert.rejects(
+      () => DB.prepare("UPDATE permission_audit SET details_json='{}' WHERE event_id=?").bind(auditRow.event_id).run(),
+      /PERMISSION_AUDIT_APPEND_ONLY/
+    );
+    await assert.rejects(
+      () => DB.prepare("DELETE FROM permission_audit WHERE event_id=?").bind(auditRow.event_id).run(),
+      /PERMISSION_AUDIT_APPEND_ONLY/
+    );
     const firstCommand=await queueSystemExec();
     const firstRow=await storedCommand(firstCommand);
     assert.equal(JSON.parse(firstRow.plan_json).permission_grant_id,firstGrant);
