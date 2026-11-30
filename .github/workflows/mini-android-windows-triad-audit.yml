@@ -188,7 +188,7 @@ jobs:
               try { $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
               catch { $sid = [string]$rule.IdentityReference.Value }
               if ($broadSids -contains $sid -and (([int64]$rule.FileSystemRights -band $writeMask) -ne 0)) {
-                throw "POWERSHELL_ENGINE_ACL_BROAD_WRITE:$target:$sid"
+                throw "POWERSHELL_ENGINE_ACL_BROAD_WRITE:${target}:$sid"
               }
             }
             $ownerWrite = @($rules | Where-Object {
