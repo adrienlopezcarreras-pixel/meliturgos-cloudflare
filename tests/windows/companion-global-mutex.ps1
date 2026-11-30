@@ -53,12 +53,19 @@ Add-Type -TypeDefinition $probe -Language CSharp -OutputAssembly $exe -OutputTyp
 $owner = Start-Process -FilePath $exe -ArgumentList @('owner', $mutexName) -PassThru -RedirectStandardOutput $ownerOut
 try {
   $deadline = [Diagnostics.Stopwatch]::StartNew()
-  while (-not (Test-Path $ownerOut) -or (Get-Content -Raw $ownerOut) -notmatch '^OWNER;') {
-    if ($deadline.ElapsedMilliseconds -gt 10000) { throw ('GLOBAL_MUTEX_OWNER_NOT_READY:' + (Get-Content -Raw $ownerOut -ErrorAction SilentlyContinue)) }
+  $ownerText = ''
+  while ([string]::IsNullOrWhiteSpace($ownerText) -or $ownerText.Trim() -notmatch '^OWNER;') {
+    if ($deadline.ElapsedMilliseconds -gt 10000) {
+      $tail = if (Test-Path $ownerOut) { Get-Content -Raw $ownerOut -ErrorAction SilentlyContinue } else { '<no-owner-output-file>' }
+      throw ('GLOBAL_MUTEX_OWNER_NOT_READY:' + [string]$tail)
+    }
     Start-Sleep -Milliseconds 50
     if ($owner.HasExited) { throw 'GLOBAL_MUTEX_OWNER_EXITED_EARLY' }
+    if (Test-Path $ownerOut) {
+      $ownerText = [string](Get-Content -Raw $ownerOut -ErrorAction SilentlyContinue)
+    }
   }
-  $ownerDetails = (Get-Content -Raw $ownerOut).Trim()
+  $ownerDetails = $ownerText.Trim()
   $second = & $exe 'probe' $mutexName 2>&1
   $secondExit = $LASTEXITCODE
   if ($secondExit -ne 0 -or ($second -join '') -notmatch '^BLOCKED;') {
