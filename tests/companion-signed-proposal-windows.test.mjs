@@ -571,3 +571,19 @@ test('system.exec enforces local grant revocation during a running command', asy
   assert.ok(localCommand);
   assert.ok(localCommand.indexOf('Start-Process') < localCommand.indexOf('remote_access_enabled'));
 });
+
+
+test('owner direct system.exec is server-gated and locally revocable by the PowerShell opt-in', async () => {
+  const api = await readFile(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
+  const ownerPcControl = api.slice(api.indexOf('async function ownerPcControl'), api.indexOf('async function ownerSovereigntyCommand'));
+  assert.match(ownerPcControl, /PC_CONTROL_ACTIONS/);
+  assert.match(ownerPcControl, /action==="system\.exec"[\s\S]+POWERSHELL_OWNER_AUTH_REQUIRED/);
+  assert.match(ownerPcControl, /device\.allowed_apps\.includes\("powershell"\)/);
+  assert.match(ownerPcControl, /engine_heartbeat_at/);
+  assert.match(ownerPcControl, /require_local_powershell_permission:true/);
+  const directExec = asset.slice(asset.indexOf('function PcControl-SystemExec('), asset.indexOf('function Perform-PcControl('));
+  assert.match(directExec, /require_local_powershell_permission/);
+  assert.match(directExec, /Assert-LocalPowerShellOptIn/);
+  assert.match(directExec, /Assert-ActiveRemoteCommand/);
+  assert.match(asset, /function Assert-LocalPowerShellOptIn/);
+});
