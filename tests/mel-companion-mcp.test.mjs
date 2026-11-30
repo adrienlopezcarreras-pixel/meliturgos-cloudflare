@@ -357,6 +357,8 @@ test('PowerShell MCP command validates bounds before attempting network access',
   {computer_id:'win-test',command:'bad'+String.fromCharCode(0)+'command'},
   {computer_id:'win-test',command:'Get-Date',timeout_ms:499},
   {computer_id:'win-test',command:'Get-Date',timeout_ms:600001},
+  {computer_id:'win test',command:'Get-Date'},
+  {computer_id:'win-test'+String.fromCharCode(0),command:'Get-Date'},
   {computer_id:'win-test',command:'Get-Date',extra:'not-allowed'}
  ];
  const results=await request(invalid.map((arguments_,i)=>({
@@ -472,4 +474,18 @@ test('PowerShell MCP reports uncertain execution when the device fails without a
  assert.equal(data.verified,false);
  assert.equal(data.device_reported,true);
  assert.equal(data.error_code,'SYSTEM_EXEC_TIMEOUT');
+});
+
+test('PowerShell MCP rejects malformed owner token before any HTTP request',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:215,method:'tools/call',
+  params:{name:'mel_companion_powershell_exec',arguments:{
+   computer_id:'win-test',command:'Get-Date'
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'bad'+String.fromCharCode(10)+'header'
+ });
+ assert.equal(results[0].result.isError,true);
+ assert.match(results[0].result.content[0].text,/MEL_MCP_OWNER_TOKEN_INVALID/);
 });
