@@ -38,3 +38,14 @@ test('labels a caller-supplied Broker flag as unverified', () => {
   const html = permissionCenterPage({brokerConnected:true});
   assert.match(html, /Broker : connecté \(état déclaré, non vérifié\)/);
 });
+
+test('renders malformed broker rows safely without crashing', () => {
+  const html = permissionCenterPage({grants:[null, 'unexpected', 42, []]});
+  assert.equal((html.match(/<tr>/g) || []).length, 4);
+  assert.equal((html.match(/<td>pending<\\/td>/g) || []).length, 4);
+});
+test('escapes expiration values supplied by the Broker', () => {
+  const html = permissionCenterPage({grants:[{expiresAt:'<svg onload=alert(1)>'}]});
+  assert.doesNotMatch(html, /<svg/);
+  assert.match(html, /&lt;svg onload=alert\(1\)&gt;/);
+});
