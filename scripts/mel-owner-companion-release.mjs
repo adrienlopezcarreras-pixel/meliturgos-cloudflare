@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { createOwnerReleaseService, createLocalReleaseJournal } from '../src/evolution/companion-owner-release-plan.mjs';
+import { createOwnerReleaseService, createLocalReleaseJournal, expectedOwnerRunName } from '../src/evolution/companion-owner-release-plan.mjs';
 import { createGhOwnerReleaseAdapters } from '../src/evolution/companion-owner-release-gh.mjs';
 
 const journalDirectory = join(homedir(), '.mel', 'owner-release-journal');
@@ -15,7 +15,7 @@ function runGh(args) {
 function createService() {
   const adapters = createGhOwnerReleaseAdapters({ runGh });
   const store = createLocalReleaseJournal(journalDirectory);
-  return createOwnerReleaseService({ store, ...adapters });
+  return { service: createOwnerReleaseService({ store, ...adapters }), adapters };
 }
 
 function readPlan(path) {
@@ -34,7 +34,7 @@ async function askForOwnerConfirmation(plan, decision) {
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   try {
     const answer = await terminal.question(
-      `${decision === 'revoke' ? 'Pour révoquer ce plan' : 'Pour autoriser la soumission de ce déploiement Production'}, saisissez ${fingerprint} : `
+      `${decision === 'revoke' ? 'Pour révoquer ce plan' : decision === 'preflight' ? 'Pour vérifier ce plan sans déclencher de workflow' : 'Pour autoriser la soumission de ce déploiement Production'}, saisissez ${fingerprint} : `
     );
     if (answer !== fingerprint) throw new Error('RELEASE_OWNER_CONFIRMATION_MISMATCH');
     return answer;
@@ -44,11 +44,11 @@ async function askForOwnerConfirmation(plan, decision) {
 }
 
 async function main([command, path, branch, sha, ...extra]) {
-  if (!['prepare', 'approve', 'revoke', 'status', 'reconcile'].includes(command) || !path || extra.length) {
-    throw new Error('Usage : prepare <fichier-plan> <branche release/*> <SHA> | approve <fichier-plan> | revoke <fichier-plan> | status <fichier-plan> | reconcile <fichier-plan>');
+  if (!['prepare', 'approve', 'revoke', 'status', 'reconcile', 'preflight'].includes(command) || !path || extra.length) {
+    throw new Error('Usage : prepare <fichier-plan> <branche release/*> <SHA> | preflight <fichier-plan> | approve <fichier-plan> | revoke <fichier-plan> | status <fichier-plan> | reconcile <fichier-plan>');
   }
 
-  const service = createService();
+  const { service, adapters } = createService();
   if (command === 'prepare') {
     if (!branch || !sha || existsSync(path)) throw new Error('RELEASE_PLAN_PATH_OR_CANDIDATE_INVALID');
     const row = await service.prepare(branch, sha);
@@ -65,6 +65,25 @@ async function main([command, path, branch, sha, ...extra]) {
 
   if (command === 'status') {
     console.log(JSON.stringify(current, null, 2));
+    return;
+  }
+  if (command === 'preflight') {
+    if (current.state !== 'prepared') throw new Error('RELEASE_PLAN_PREFLIGHT_REQUIRES_PREPARED');
+    const assertion = await askForOwnerConfirmation(plan, 'preflight');
+    const ownerVerified = await adapters.authenticateOwner({ decision: 'preflight', assertion, plan });
+    const pointerVerified = await adapters.verifyPointer(plan.branch, plan.sha);
+    if (!ownerVerified || !pointerVerified) throw new Error('RELEASE_PLAN_PREFLIGHT_FAILED');
+    console.log(JSON.stringify({
+      state: current.state,
+      owner_identity_verified: true,
+      candidate_pointer_verified: true,
+      branch: plan.branch,
+      sha: plan.sha,
+      plan_id: plan.id,
+      expected_run_title: expectedOwnerRunName(plan),
+      production_dispatch: 'NOT_SENT'
+    }, null, 2));
+    console.log('Préflight terminé. Aucun état modifié et aucun workflow déclenché.');
     return;
   }
   if (command === 'reconcile') {
