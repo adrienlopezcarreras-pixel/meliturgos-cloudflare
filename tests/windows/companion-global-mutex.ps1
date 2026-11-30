@@ -55,6 +55,15 @@ try {
   Wait-Process -Id $owner.Id -Timeout 5
   $recovered = & $exe 'recover' 2>&1
   if ($LASTEXITCODE -ne 0 -or ($recovered -join '') -notmatch '^OWNER_RECOVERED
+    throw ('GLOBAL_MUTEX_RESTART_RECOVERY_FAILED:' + ($recovered -join ' '))
+  }
+  Write-Output 'GLOBAL_MUTEX_CROSS_PROCESS_EXCLUSION_OK'
+  Write-Output 'GLOBAL_MUTEX_ABANDONED_OWNER_RECOVERY_OK'
+} finally {
+  if ($owner -and -not $owner.HasExited) { Stop-Process -Id $owner.Id -Force -ErrorAction SilentlyContinue }
+  try { Wait-Process -Id $owner.Id -Timeout 5 -ErrorAction SilentlyContinue } catch {}
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}
 ) {
     throw ('GLOBAL_MUTEX_RESTART_RECOVERY_FAILED:' + ($recovered -join ' '))
   }
