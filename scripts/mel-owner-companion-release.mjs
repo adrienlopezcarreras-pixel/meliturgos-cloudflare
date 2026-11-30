@@ -4,6 +4,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { assertOwnerLogin } from '../src/evolution/owner-release-cli-auth.mjs';
 
 const repository = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const workflow = 'deploy-cloudflare-release.yml';
@@ -19,9 +20,7 @@ function verifyOwnerIdentity() {
   // is confirming it. Bind the decision to the repository owner's GitHub CLI
   // identity; never infer ownership from local machine access alone.
   const login = gh(['api', 'user', '--jq', '.login']);
-  if (login !== 'adrienlopezcarreras-pixel') {
-    throw new Error('GITHUB_OWNER_IDENTITY_MISMATCH');
-  }
+  assertOwnerLogin(login);
 }
 
 function verifyPointer(branch, sha) {
