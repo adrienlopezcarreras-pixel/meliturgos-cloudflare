@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+
+const script = await readFile(new URL('./windows/companion-heartbeat-loopback.ps1', import.meta.url), 'utf8');
+const source = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+
+test('loopback harness loads the packaged Companion assembly and invokes its real Heartbeat method', () => {
+  assert.match(script, /\[Reflection\.Assembly\]::LoadFrom\(\$CompanionExe\)/);
+  assert.match(script, /GetMethod\('Heartbeat'/);
+  assert.match(script, /\$heartbeatMethod\.Invoke\(\$null, @\(\)\)/);
+});
+
+test('loopback server binds only to localhost and returns 503 before 200', () => {
+  assert.match(script, /new TcpListener\(IPAddress\.Loopback, 0\)/);
+  assert.match(script, /number == 1 \? 503 : 200/);
+  assert.match(script, /HTTP\/1\.1 /);
+  assert.match(script, /127\.0\.0\.1/);
+  assert.doesNotMatch(script, /DefaultServer|workers\.dev|https?:\/\/(?!127\.0\.0\.1)/);
+});
+
+test('the harness proves retry suppression and successful heartbeat recovery state', () => {
+  assert.match(script, /HEARTBEAT_REQUEST_SENT_BEFORE_RETRY_DEADLINE/);
+  assert.match(script, /HEARTBEAT_RECOVERY_FAILURE_COUNT_NOT_RESET/);
+  assert.match(script, /HEARTBEAT_RECOVERY_ERROR_NOT_CLEARED/);
+  assert.match(script, /HEARTBEAT_RECOVERY_RETRY_DEADLINE_NOT_CLEARED/);
+  assert.match(script, /REAL_HEARTBEAT_503_BACKOFF_SUPPRESSES_EARLY_RETRY_PASS/);
+  assert.match(script, /REAL_HEARTBEAT_200_RECOVERY_RESETS_FAILURE_STATE_PASS/);
+});
+
+test('the production Heartbeat method applies backoff before the HTTP request and resets on success', () => {
+  const start = source.indexOf('public static bool Heartbeat()');
+  const end = source.indexOf('// Authenticated, passive cross-device activity view', start);
+  const heartbeat = source.slice(start, end);
+  assert.match(heartbeat, /if \(DateTime\.UtcNow < NextHeartbeatAttemptUtc\) return false;/);
+  assert.match(heartbeat, /NextHeartbeatAttemptUtc = DateTime\.MinValue/);
+});
