@@ -21,8 +21,11 @@ class MutexProbe {
           return 0;
         }
         if (args.Length > 0 && args[0] == "recover") {
-          Console.WriteLine(created ? "OWNER_RECOVERED" : "STILL_BLOCKED");
-          if (!created) return 4;
+          bool recovered = false;
+          try { recovered = mutex.WaitOne(0); }
+          catch (AbandonedMutexException) { recovered = true; }
+          Console.WriteLine(recovered ? "OWNER_RECOVERED" : "STILL_BLOCKED");
+          if (!recovered) return 4;
           mutex.ReleaseMutex();
           return 0;
         }
