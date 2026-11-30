@@ -157,6 +157,30 @@ test('unimplemented scopes cannot be granted or authorized before consumer enfor
   assert.equal(e.DB.audit.length,0);
 });
 
+test('permission broker fails closed when D1 is unavailable',async()=>{
+  const response=await maybeHandlePermissionBroker(
+    request('/api/permissions/v1/grants','POST',{
+      scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+    },{'idempotency-key':'broker-no-d1-fail-closed-0001'}),
+    {MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'secret'}
+  );
+  assert.equal(response.status,503);
+  assert.equal((await response.json()).code,'PERMISSION_BROKER_DB_REQUIRED');
+});
+
+test('PowerShell grant TTL rejects values outside the 60-second to 30-day window',async()=>{
+  const e=env();
+  for(const ttl of [59,60*60*24*30+1]){
+    const response=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+      scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:ttl
+    },{'idempotency-key':'broker-ttl-boundary-'+String(ttl).padStart(8,'0')}),e);
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).code,'PERMISSION_TTL_OUT_OF_RANGE');
+  }
+  assert.equal(e.DB.grants.length,0);
+  assert.equal(e.DB.audit.length,0);
+});
+
 test('grant creation rejects unknown scopes and invalid idempotency keys',async()=>{
   const e=env();
   const badScope=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
