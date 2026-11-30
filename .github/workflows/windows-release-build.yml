@@ -21,6 +21,7 @@ on:
       - 'tests/computer-companion-api.test.mjs'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - 'tests/companion-signed-proposal-windows.test.mjs'
+      - 'tests/companion-startup-entry.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'tests/gen2/windows-release-contract.test.mjs'
@@ -50,6 +51,7 @@ on:
       - 'src/devices/computer-companion-api.js'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - 'tests/companion-signed-proposal-windows.test.mjs'
+      - 'tests/companion-startup-entry.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
       - 'tests/gen2/windows-release-contract.test.mjs'
@@ -105,6 +107,8 @@ jobs:
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
       - name: MCP owner consent and proposal contracts
         run: node --test tests/mel-companion-mcp.test.mjs
+      - name: Companion startup entry lifecycle contract
+        run: node --test tests/companion-startup-entry.test.mjs
       - name: Repository syntax
         run: npm run check
 
