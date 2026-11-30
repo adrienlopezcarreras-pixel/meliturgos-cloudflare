@@ -3870,7 +3870,25 @@ function Convert-PcControlCreationDateUtc($Value) {
   if ($null -eq $Value) { throw 'PROCESS_CREATION_DATE_MISSING' }
   if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
   $text = [string]$Value
-  if ($text -match '^\d{14}\.\d{6}[+-]\d{3}
+  if ($text -match '^\d{14}\.\d{6}[+-]\d{3}$') {
+    try {
+      return [Management.ManagementDateTimeConverter]::ToDateTime($text).ToUniversalTime()
+    } catch {
+      throw 'PROCESS_CREATION_DATE_INVALID_DMTF'
+    }
+  }
+  try {
+    return ([DateTime]::Parse(
+      $text,
+      [Globalization.CultureInfo]::InvariantCulture,
+      [Globalization.DateTimeStyles]::AssumeLocal
+    )).ToUniversalTime()
+  } catch {
+    throw 'PROCESS_CREATION_DATE_INVALID'
+  }
+}
+
+function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootStartedAt,[DateTime]$RootExitedAt) {
   if ($RootProcessId -le 0 -or $RootExitedAt -lt $RootStartedAt) {
     Write-Verbose "ProcessTreeCleanup invalid root window: pid=$RootProcessId start=$RootStartedAt exit=$RootExitedAt"
     return 0
