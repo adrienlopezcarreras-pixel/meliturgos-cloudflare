@@ -46,7 +46,7 @@ test('GitHub owner adapter requires exact owner login and typed plan fingerprint
   }});
   assert.equal(await gh.authenticateOwner({decision:'approve',assertion:plan.fingerprint.slice(0,12),plan}), true);
   assert.equal(calls.length, 1);
-  assert.throws(() => createGhOwnerReleaseAdapters({runGh:()=> 'someone-else'}).authenticateOwner({
+  await assert.rejects(createGhOwnerReleaseAdapters({runGh:()=> 'someone-else'}).authenticateOwner({
     decision:'approve',assertion:plan.fingerprint.slice(0,12),plan
   }), /GITHUB_OWNER_IDENTITY_MISMATCH/);
   assert.equal(await gh.authenticateOwner({decision:'approve',assertion:'wrong',plan}), false);
