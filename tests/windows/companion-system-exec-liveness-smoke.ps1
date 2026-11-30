@@ -29,6 +29,18 @@ function Send-Heartbeat {
   if($age -gt 2500 -or $view.state -ne 'fixture-stopped' -or $view.running -ne $false){throw 'STALE_OR_FABRICATED_EXECUTOR_VIEW'}
   $script:HeartbeatTimes += [DateTime]::UtcNow
 }
+# Input validation and truthful non-zero exit behavior.
+$emptyRejected=$false
+try { PcControl-SystemExec @{command='   '} | Out-Null }
+catch { if($_.Exception.Message -ne 'SYSTEM_COMMAND_REQUIRED'){throw};$emptyRejected=$true }
+if(-not $emptyRejected){throw 'EMPTY_COMMAND_ACCEPTED'}
+$longRejected=$false
+try { PcControl-SystemExec @{command=('x'*8193)} | Out-Null }
+catch { if($_.Exception.Message -ne 'SYSTEM_COMMAND_TOO_LONG'){throw};$longRejected=$true }
+if(-not $longRejected){throw 'OVERSIZED_COMMAND_ACCEPTED'}
+$reportedNonzero=PcControl-SystemExec @{command='exit 23';timeout_ms=5000;require_success_exit=$false}
+if($reportedNonzero.exit_code -ne 23){throw 'NONZERO_EXIT_CODE_NOT_REPORTED'}
+Write-Host 'PASS: empty/oversized commands are rejected and non-zero exit codes remain truthful.'
 # Output bounds and non-zero exit contract; no persistent files.
 $largeText=('L'*70000)
 $limitedText=PcControl-LimitText $largeText 65536
