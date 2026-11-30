@@ -91,9 +91,23 @@ export async function runCompanionCommand({ db, device, steps, sessionId, sleep,
     if (row?.status === 'FAILED') return { ok: false, id, code: row.error_code || 'COMPUTER_COMMAND_FAILED' };
   }
   const code = signal?.aborted ? 'COMPUTER_COMMAND_CANCELLED' : 'COMPUTER_AGENT_TIMEOUT';
+  const finishedAt = now();
+  let timeoutDiagnostics = null;
+  if (!signal?.aborted) {
+    const finalRow = await db.prepare('SELECT status,created_at,claimed_at FROM computer_commands WHERE id=?').bind(id).first();
+    const status = String(finalRow?.status || 'UNKNOWN');
+    const phase = status === 'PENDING' ? 'NOT_CLAIMED'
+      : status === 'RUNNING' ? 'CLAIMED_NO_RESULT' : 'UNKNOWN';
+    timeoutDiagnostics = {
+      command_status: status,
+      phase,
+      elapsed_ms: Math.max(0, finishedAt - Number(finalRow?.created_at || finishedAt)),
+      ...(Number.isSafeInteger(finalRow?.claimed_at) ? { claimed_at: finalRow.claimed_at } : {})
+    };
+  }
   await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code=? WHERE id=? AND status IN ('PENDING','RUNNING')")
-    .bind(now(), code, id).run();
-  return { ok: false, id, code };
+    .bind(finishedAt, code, id).run();
+  return { ok: false, id, code, ...(timeoutDiagnostics ? { timeout_diagnostics: timeoutDiagnostics } : {}) };
 }
 
 export function describeSnapshot(snapshot = {}) {
