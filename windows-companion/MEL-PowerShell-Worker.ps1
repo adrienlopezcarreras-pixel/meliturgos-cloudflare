@@ -37,12 +37,15 @@ try {
       break
     }
     'process_list' {
-      $items = @(Get-Process -ErrorAction Stop |
-        Sort-Object Id |
-        Select-Object -First 100 @{Name='name';Expression={$_.ProcessName}},
+      # Read one item beyond the public cap so "truncated" is true only when
+      # at least one process was actually omitted (not when there are exactly 100).
+      $sample = @(Get-Process -ErrorAction Stop | Sort-Object Id | Select-Object -First 101)
+      $truncated = $sample.Count -gt 100
+      $items = @($sample | Select-Object -First 100 |
+        Select-Object @{Name='name';Expression={$_.ProcessName}},
           @{Name='process_id';Expression={$_.Id}},
           @{Name='working_set_bytes';Expression={$_.WorkingSet64}})
-      @{ processes = $items; count = $items.Count; truncated = ($items.Count -ge 100) }
+      @{ processes = $items; count = $items.Count; truncated = $truncated }
       break
     }
   }
