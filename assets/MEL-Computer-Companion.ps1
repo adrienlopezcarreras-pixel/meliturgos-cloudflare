@@ -10,18 +10,6 @@ Add-Type -AssemblyName System.Net.Http
 
 $MelDir = Join-Path $env:LOCALAPPDATA "MEL"
 $ConfigPath = Join-Path $MelDir "computer.json"
-$script:MelPowerShellEngineAvailable = $false
-$PowerShellEngineModulePath = Join-Path $MelDir 'MEL-PowerShell-Engine.psm1'
-$PowerShellEngineWorkerPath = Join-Path $MelDir 'MEL-PowerShell-Worker.ps1'
-if ((Test-Path -LiteralPath $PowerShellEngineModulePath -PathType Leaf) -and
-    (Test-Path -LiteralPath $PowerShellEngineWorkerPath -PathType Leaf)) {
-  try {
-    Import-Module -Name $PowerShellEngineModulePath -Force -ErrorAction Stop
-    $script:MelPowerShellEngineAvailable = $true
-  } catch {
-    Write-Warning 'MEL_POWERSHELL_ENGINE_LOAD_FAILED'
-  }
-}
 
 if (-not (Test-Path $ConfigPath)) {
   Write-Error "Configuration MEL absente. Lancez d'abord MEL-Computer-Setup.ps1."
@@ -100,30 +88,8 @@ function Show-MelTrayPanel {
   $executorDetails.SetBounds(28,200,590,115)
   $executorDetails.AutoEllipsis = $true
   $executorNote = New-Object System.Windows.Forms.Label
-  $executorNote.Text = 'PowerShell local : diagnostics bornés, sans commande arbitraire. Le moteur reste facultatif pour MEL MAX.'
-  $executorNote.SetBounds(28,365,385,42)
-  $powerShellCheck = New-Object System.Windows.Forms.Button
-  $powerShellCheck.Text = 'Tester PowerShell'
-  $powerShellCheck.SetBounds(422,365,195,34)
-  $powerShellCheck.BackColor = [System.Drawing.Color]::FromArgb(28,38,65)
-  $powerShellCheck.ForeColor = [System.Drawing.Color]::White
-  $powerShellCheck.Add_Click({
-    if (-not $script:MelPowerShellEngineAvailable) {
-      [void][System.Windows.Forms.MessageBox]::Show('Moteur PowerShell indisponible. Vérifiez le package local.', 'MEL Companion')
-      return
-    }
-    try {
-      $probe = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 10000
-      if ($probe.status -eq 'SUCCEEDED') {
-        $message = "PowerShell $($probe.result.data.powershell_version)`r`nÉtat : opérationnel`r`nCode : $($probe.exit_code)`r`nDurée : $($probe.duration_ms) ms"
-        [void][System.Windows.Forms.MessageBox]::Show($message, 'MEL — moteur PowerShell')
-      } else {
-        [void][System.Windows.Forms.MessageBox]::Show("État : $($probe.status)`r`nErreur : $($probe.error_code)", 'MEL — moteur PowerShell')
-      }
-    } catch {
-      [void][System.Windows.Forms.MessageBox]::Show('Échec du diagnostic PowerShell local.', 'MEL — moteur PowerShell')
-    }
-  })
+  $executorNote.Text = 'Démarrer autorise la reprise au lancement du Companion. Arrêter la désactive. Le PC reste facultatif pour MEL MAX.'
+  $executorNote.SetBounds(28,365,590,42)
   $startExecutor = New-Object System.Windows.Forms.Button
   $startExecutor.Text = "Démarrer l'exécuteur"
   $startExecutor.SetBounds(28,322,185,34)
@@ -168,7 +134,7 @@ function Show-MelTrayPanel {
   $closeButton.SetBounds(515,425,100,38)
   $closeButton.Add_Click({ $script:MelPanel.Close() })
 
-  $form.Controls.AddRange(@($logo,$title,$status,$info,$executorTitle,$executorDetails,$executorNote,$startExecutor,$stopExecutor,$restartExecutor,$powerShellCheck,$openButton,$closeButton))
+  $form.Controls.AddRange(@($logo,$title,$status,$info,$executorTitle,$executorDetails,$executorNote,$startExecutor,$stopExecutor,$restartExecutor,$openButton,$closeButton))
   $script:MelPanel = $form
   # Modeless: the existing heartbeat/supervision loop must keep running while
   # the owner watches this panel. The timer renders only; it never supervises.
