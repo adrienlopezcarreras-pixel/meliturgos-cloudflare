@@ -13,7 +13,11 @@ test('loopback harness loads the packaged Companion assembly and invokes its rea
 
 test('loopback server binds only to localhost and returns 503 before 200', () => {
   assert.match(script, /new TcpListener\(IPAddress\.Loopback, 0\)/);
-  assert.match(script, /number == 1 \? 503 : 200/);
+  assert.match(script, /private readonly int firstStatusCode/);
+  assert.match(script, /public MelHeartbeatLoopbackServer\(int firstStatus\)/);
+  assert.match(script, /int status = number == 1 \? firstStatusCode : 200/);
+  assert.match(script, /\[MelHeartbeatLoopbackServer\]::new\(503\)/);
+  assert.match(script, /\[MelHeartbeatLoopbackServer\]::new\(200\)/);
   assert.match(script, /HTTP\/1\.1 /);
   assert.match(script, /127\.0\.0\.1/);
   assert.doesNotMatch(script, /DefaultServer|workers\.dev|https?:\/\/(?!127\.0\.0\.1)/);
