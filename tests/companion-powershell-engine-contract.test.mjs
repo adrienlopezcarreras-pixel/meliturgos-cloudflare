@@ -4,6 +4,10 @@ import { readFile } from 'node:fs/promises';
 
 const moduleSource = await readFile(new URL('../windows-companion/MEL-PowerShell-Engine.psm1', import.meta.url), 'utf8');
 const workerSource = await readFile(new URL('../windows-companion/MEL-PowerShell-Worker.ps1', import.meta.url), 'utf8');
+const buildSource = await readFile(new URL('../scripts/build-windows-release.ps1', import.meta.url), 'utf8');
+const installerSource = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+const companionSource = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+const workflowSource = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
 
 test('engine accepts only fixed diagnostic operations', () => {
   assert.match(moduleSource, /ValidateSet\('version','system_info','process_list'\)/);
@@ -37,4 +41,13 @@ test('process listing is capped and does not expose command lines or user identi
 test('worker response is correlated to the exact request and operation', () => {
   assert.match(moduleSource, /result\.request_id -cne \$requestId/);
   assert.match(moduleSource, /result\.operation -cne \$Operation/);
+});
+
+test('engine is packaged, installed as a complete pair and exposed to the local Companion panel', () => {
+  assert.match(buildSource, /MEL-PowerShell-Engine\.psm1/);
+  assert.match(buildSource, /MEL-PowerShell-Worker\.ps1/);
+  assert.match(installerSource, /powerShellEngineBundleComplete/);
+  assert.match(companionSource, /Import-Module -Name \$PowerShellEngineModulePath/);
+  assert.match(companionSource, /Invoke-MelPowerShellTask -Operation version/);
+  assert.match(workflowSource, /WINDOWS_POWERSHELL_ENGINE_PACKAGE_SMOKE_FAILED/);
 });
