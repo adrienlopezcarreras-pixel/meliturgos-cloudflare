@@ -563,8 +563,10 @@ test('system.exec enforces local grant revocation during a running command', asy
   assert.ok(fixture.includes('$authorizationNode.Extent.Text'));
   assert.ok(fixture.includes("'Assert-LocalRemoteAccess'"));
   assert.ok(fixture.includes("$localRevokeCommand="));
-  assert.match(fixture, /WriteAllText\('\$localGrantPath','\{."remote_access_enabled.":true,."allowed_apps.":\[.notepad.\]\}'\)/);
-  assert.ok(fixture.includes('REMOTE_ACCESS_DISABLED_LOCALLY'));
+  const localCommand = fixture.match(/^\\$localRevokeCommand=.*$/m)?.[0];
+  assert.ok(localCommand, 'local revocation command fixture must exist');
+  assert.match(localCommand, /WriteAllText\\('\\$localGrantPath','\\{.*remote_access_enabled.*true,.*allowed_apps.*notepad.*\\}'\\)/);
+  assert.doesNotMatch(localCommand, /allowed_apps.*powershell/, 'revocation fixture must remove the PowerShell opt-in');  assert.ok(fixture.includes('REMOTE_ACCESS_DISABLED_LOCALLY'));
   assert.ok(fixture.includes('LOCAL_POWERSHELL_REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
   assert.ok(fixture.includes('PASS: dedicated PowerShell opt-in revocation is re-read during system.exec and terminates the real child process tree.'));
   const localCommand = fixture.match(/^\$localRevokeCommand=.*$/m)?.[0];
