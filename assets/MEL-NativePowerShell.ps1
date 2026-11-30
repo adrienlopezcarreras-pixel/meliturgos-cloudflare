@@ -15,7 +15,11 @@ function Invoke-MelNativePowerShell {
     $scriptText = '$ErrorActionPreference = "Stop"; ' + $commands[$Operation]
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($scriptText))
     $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $hostExe = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path -LiteralPath $hostExe -PathType Leaf)) {
+        return @{success=$false; operation=$Operation; error='WINDOWS_POWERSHELL_HOST_NOT_FOUND'; duration_ms=0}
+    }
+    $info.FileName = $hostExe
     $info.Arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
