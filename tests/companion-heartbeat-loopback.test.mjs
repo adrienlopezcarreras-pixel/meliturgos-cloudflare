@@ -40,3 +40,11 @@ test('PowerShell 5.1 loopback harness passes a typed DateTime value through refl
   assert.match(script, /Set-MelStaticField 'NextHeartbeatAttemptUtc' \(\[DateTime\]::MinValue\)/);
   assert.doesNotMatch(script, /Set-MelStaticField 'NextHeartbeatAttemptUtc' \[DateTime\]::MinValue/);
 });
+
+test('real heartbeat loopback performs 250 consecutive successful requests after recovery', () => {
+  assert.match(script, /\$cycles = 250/);
+  assert.match(script, /for \(\$cycle = 1; \$cycle -le \$cycles; \$cycle\+\+\)/);
+  assert.match(script, /HEARTBEAT_ENDURANCE_CYCLE_FAILED/);
+  assert.match(script, /HEARTBEAT_ENDURANCE_REQUEST_COUNT_INVALID/);
+  assert.match(script, /REAL_HEARTBEAT_250_SUCCESSFUL_HEARTBEATS_ENDURANCE_PASS/);
+});
