@@ -72,6 +72,34 @@ if(-not $revokedChildStopped) {
   throw 'REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'
 }
 Write-Host 'PASS: owner revocation during system.exec terminates the real child process tree within the next authorization probe.'
+# Local owner revocation: the real Assert-ActiveRemoteCommand path must
+# re-read the local consent file during execution and stop the process tree.
+$localGrantPath=Join-Path $MelDir 'local-grant.json'
+$localRevokedPidPath=(Join-Path $MelDir 'locally-revoked-child.pid').Replace("'", "''")
+$previousConfigPath=$script:ConfigPath
+$previousServer=$script:Server
+$script:ConfigPath=$localGrantPath
+$script:Server='https://fixture.invalid'
+$script:MelExitRequested=$false
+@{remote_access_enabled=$true}|ConvertTo-Json -Compress|Set-Content -Encoding UTF8 -LiteralPath $localGrantPath
+function Headers { return @{Authorization='fixture-only'} }
+function Invoke-RestMethod { param([string]$Uri,[string]$Method,$Headers,[int]$TimeoutSec); return @{ok=$true;permitted=$true} }
+$childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'", "''")
+$childCommand='Start-Sleep -Seconds 30'
+$childEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
+$localRevokeCommand="`$grant='{"remote_access_enabled":false}';[IO.File]::WriteAllText('$localGrantPath',`$grant);`$child=Start-Process -FilePath '$childPowerShell' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','$childEncoded') -PassThru -WindowStyle Hidden;[IO.File]::WriteAllText('$localRevokedPidPath',[string]`$child.Id);Start-Sleep -Seconds 30"
+$localRevocationObserved=$false
+try { PcControl-SystemExec @{command=$localRevokeCommand;timeout_ms=60000} 'local-revocation-fixture-001' | Out-Null }
+catch { if($_.Exception.Message -ne 'REMOTE_ACCESS_DISABLED_LOCALLY'){throw};$localRevocationObserved=$true }
+if(-not $localRevocationObserved){throw 'LOCAL_REMOTE_ACCESS_REVOCATION_NOT_ENFORCED'}
+if(-not (Test-Path -LiteralPath $localRevokedPidPath)){throw 'LOCAL_REVOCATION_DESCENDANT_PID_NOT_RECORDED'}
+$localRevokedChildPid=[int](Get-Content -LiteralPath $localRevokedPidPath -Raw)
+$localRevokedChildStopped=$false
+for($attempt=0;$attempt -lt 30;$attempt++){if(-not (Get-Process -Id $localRevokedChildPid -ErrorAction SilentlyContinue)){$localRevokedChildStopped=$true;break};Start-Sleep -Milliseconds 100}
+if(-not $localRevokedChildStopped){try{Stop-Process -Id $localRevokedChildPid -Force -ErrorAction SilentlyContinue}catch{};throw 'LOCAL_REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'}
+$script:ConfigPath=$previousConfigPath
+$script:Server=$previousServer
+Write-Host 'PASS: local owner revocation is re-read during system.exec and terminates the real child process tree.'
 # Input validation and truthful non-zero exit behavior.
 $emptyRejected=$false
 try { PcControl-SystemExec @{command='   '} | Out-Null }
