@@ -217,7 +217,107 @@ try {
   $reuseCandidates=Stop-PcControlProcessDescendants -RootProcessId 7000 -RootStartedAt $reuseStart -RootExitedAt $reuseExit
   if($reuseCandidates -ne 3){throw ('PID_REUSE_CANDIDATE_COUNT_WRONG:'+ $reuseCandidates)}
   if(($global:MelPidReuseStopped -join ',') -ne '7100,7150'){throw ('PID_REUSE_GUARD_FAILED:'+($global:MelPidReuseStopped -join ','))}
+
   Write-Host 'PASS: reused PIDs and out-of-lifetime processes are never terminated.'
+
+  # Durable result journal recovery across PowerShell process restarts.
+  # The first process writes a DPAPI-protected result. A new process simulates
+  # network failure, verifies the journal remains, then a later new process
+  # receives an acknowledgement and removes the journal.
+  $journalPath=(Join-Path $MelDir 'restart-result.bin').Replace("'","''")
+  $ackPath=(Join-Path $MelDir 'restart-result-ack.json').Replace("'","''")
+  $journalFunctions=@'
+function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
+  if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
+  $folder = Split-Path -Parent $Journal
+  [void][System.IO.Directory]::CreateDirectory($folder)
+  $json = $body | ConvertTo-Json -Depth 12 -Compress
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+  $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $temp = $Journal + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
+  [System.IO.File]::WriteAllBytes($temp,$encrypted)
+  try {
+    if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
+    [System.IO.File]::Move($temp,$Journal)
+  } finally {
+    if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
+  }
+}
+function Flush-CommandResult {
+  if (-not [System.IO.File]::Exists($script:ResultJournal)) { return $true }
+  try {
+    $encrypted = [System.IO.File]::ReadAllBytes($script:ResultJournal)
+    $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
+    if ($null -eq $ack -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
+    [System.IO.File]::Delete($script:ResultJournal)
+    return $true
+  } catch {
+    Write-Warning "MEL_RESULT_DELIVERY_UNCONFIRMED"
+    return $false
+  }
+}
+function Submit-CommandResult($body) {
+  Save-CommandResult $body
+  return Flush-CommandResult
+}
+'@
+  $resultBody=@{command_id='restart-fixture-001';ok=$true;result=@{outputs=@(@{action='system.info';fixture=$true})}}
+  . ([ScriptBlock]::Create($journalFunctions))
+  $script:ResultJournal=$journalPath
+  Save-CommandResult $resultBody
+  if(-not (Test-Path -LiteralPath $journalPath)){throw 'RESULT_JOURNAL_NOT_CREATED'}
+  $duplicateRejected=$false
+  try { Save-CommandResult @{command_id='overwrite-attempt'} }
+  catch { if($_.Exception.Message -eq 'COMPUTER_RESULT_PENDING_ALREADY'){$duplicateRejected=$true}else{throw} }
+  if(-not $duplicateRejected){throw 'PENDING_RESULT_OVERWRITE_NOT_BLOCKED'}
+
+  $childTemplate=@'
+param([string]$Mode,[string]$Journal,[string]$Ack)
+$ErrorActionPreference='Stop'
+$script:ResultJournal=$Journal
+$global:FixtureMode=$Mode
+$global:FixtureAck=$Ack
+function Invoke-MelJson {
+  param([string]$Path,[string]$Method,$Body)
+  if($global:FixtureMode -eq 'Fail'){throw 'FIXTURE_NETWORK_UNAVAILABLE'}
+  $Body | ConvertTo-Json -Depth 12 -Compress | Set-Content -Encoding UTF8 -LiteralPath $global:FixtureAck
+  return @{ok=$true}
+}
+'@ + "`n" + $journalFunctions + @'
+
+$flushed=Flush-CommandResult
+if($Mode -eq 'Fail') {
+  if($flushed -or -not (Test-Path -LiteralPath $Journal)){throw 'FAILED_DELIVERY_DID_NOT_PRESERVE_RESULT'}
+  exit 0
+}
+if(-not $flushed -or (Test-Path -LiteralPath $Journal) -or -not (Test-Path -LiteralPath $Ack)) {
+  throw 'RESTARTED_RESULT_ACK_DID_NOT_CLEAR_JOURNAL'
+}
+exit 0
+'@
+  $childScript=Join-Path $MelDir 'journal-recovery-child.ps1'
+  Set-Content -Encoding UTF8 -LiteralPath $childScript -Value $childTemplate
+  $childPowerShell=(Join-Path $PSHOME 'powershell.exe')
+  foreach($mode in @('Fail','Success')) {
+    $psi=New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName=$childPowerShell
+    $psi.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$childScript+'" -Mode '+$mode+' -Journal "'+$journalPath+'" -Ack "'+$ackPath+'"'
+    $psi.UseShellExecute=$false
+    $psi.CreateNoWindow=$true
+    $psi.RedirectStandardOutput=$true
+    $psi.RedirectStandardError=$true
+    $child=[Diagnostics.Process]::Start($psi)
+    $childOut=$child.StandardOutput.ReadToEnd()
+    $childErr=$child.StandardError.ReadToEnd()
+    $child.WaitForExit()
+    if($child.ExitCode -ne 0){throw ("RESULT_JOURNAL_RESTART_CHILD_FAILED mode=$mode code=$($child.ExitCode) out=$childOut err=$childErr")}
+    if($mode -eq 'Fail' -and -not (Test-Path -LiteralPath $journalPath)){throw 'RESULT_JOURNAL_LOST_ON_NETWORK_FAILURE'}
+  }
+  $acked=Get-Content -Raw -Encoding UTF8 -LiteralPath $ackPath | ConvertFrom-Json
+  if($acked.command_id -cne 'restart-fixture-001' -or $acked.ok -ne $true){throw 'RESTARTED_RESULT_ACK_CONTENT_MISMATCH'}
+  Write-Host 'PASS: DPAPI result journal survives process restart and network failure, then is acknowledged exactly once without overwrite.'
 } finally {
   if(Test-Path -LiteralPath $MelDir){Remove-Item -LiteralPath $MelDir -Recurse -Force}
 }
