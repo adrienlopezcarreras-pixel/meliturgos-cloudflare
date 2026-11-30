@@ -5,7 +5,7 @@ $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Comput
 $tokens=$null; $parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){throw 'COMPANION_PARSE_FAILED'}
-foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','PcControl-SystemExec')) {
+foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','PcControl-SystemExec')) {
   $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if($null -eq $node){throw ('MISSING_REAL_HELPER:'+ $name)}
   Invoke-Expression $node.Extent.Text
@@ -51,14 +51,25 @@ try {
 
   $pidPath=(Join-Path $MelDir 'child.pid').Replace("'","''")
   $timedOut=$false
-  try {PcControl-SystemExec @{command="[IO.File]::WriteAllText('$pidPath',[string]`$PID);Start-Sleep -Seconds 8";timeout_ms=1000}|Out-Null}
+  $childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'","''")
+  $childCommand='Start-Sleep -Seconds 30'
+  $childEncoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
+  $parentCommand="`$child=Start-Process -FilePath '$childPowerShell' -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','$childEncoded') -PassThru -WindowStyle Hidden;[IO.File]::WriteAllText('$pidPath',[string]`$child.Id);Start-Sleep -Seconds 8"
+  try {PcControl-SystemExec @{command=$parentCommand;timeout_ms=1000}|Out-Null}
   catch {if($_.Exception.Message -ne 'SYSTEM_EXEC_TIMEOUT'){throw};$timedOut=$true}
   if(-not $timedOut){throw 'CHILD_TIMEOUT_DISABLED'}
-  if(Test-Path -LiteralPath $pidPath) {
-    $childPid=[int](Get-Content -LiteralPath $pidPath -Raw)
-    if(Get-Process -Id $childPid -ErrorAction SilentlyContinue){throw 'TIMED_OUT_CHILD_STILL_RUNNING'}
+  if(-not (Test-Path -LiteralPath $pidPath)){throw 'DESCENDANT_PID_NOT_RECORDED'}
+  $childPid=[int](Get-Content -LiteralPath $pidPath -Raw)
+  $descendantStopped=$false
+  for($attempt=0;$attempt -lt 20;$attempt++) {
+    if(-not (Get-Process -Id $childPid -ErrorAction SilentlyContinue)){$descendantStopped=$true;break}
+    Start-Sleep -Milliseconds 100
   }
-  Write-Host 'PASS: timeout still fails and terminates the child; no result is fabricated.'
+  if(-not $descendantStopped) {
+    try { Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue } catch {}
+    throw 'TIMED_OUT_DESCENDANT_STILL_RUNNING'
+  }
+  Write-Host 'PASS: timeout terminates the root process and its real PowerShell descendant.'
 } finally {
   if(Test-Path -LiteralPath $MelDir){Remove-Item -LiteralPath $MelDir -Recurse -Force}
 }
