@@ -483,3 +483,25 @@ test('Windows fixture proves reused PIDs and out-of-lifetime processes are never
   assert.ok(fixture.includes("($global:MelPidReuseStopped -join ',') -ne '7100,7150'"));
   assert.ok(fixture.includes('PASS: reused PIDs and out-of-lifetime processes are never terminated.'));
 });
+
+
+test('system.exec rechecks remote command authorization and kills descendants on revocation', async () => {
+  const execStart = asset.indexOf('function PcControl-SystemExec(');
+  const execEnd = asset.indexOf('function Perform-PcControl(', execStart);
+  const performStart = execEnd;
+  const performEnd = asset.indexOf('function Assert-ActiveRemoteCommand(', performStart);
+  assert.ok(execStart >= 0 && execEnd > execStart && performEnd > performStart);
+  const exec = asset.slice(execStart, execEnd);
+  const perform = asset.slice(performStart, performEnd);
+  const authorization = asset.slice(performEnd, asset.indexOf('function Assert-LocalRemoteAccess(', performEnd));
+  assert.ok(exec.includes('Assert-ActiveRemoteCommand $commandId'));
+  assert.ok(exec.includes('$authorizationClock.ElapsedMilliseconds -ge 1000'));
+  assert.ok(exec.includes('Stop-PcControlProcessTree $p'));
+  assert.ok(perform.includes('PcControl-SystemExec $payload $commandId'));
+  assert.ok(authorization.includes('COMPUTER_REMOTE_COMMAND_REVOKED'));
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('revocation-fixture-001'));
+  assert.ok(fixture.includes('COMPUTER_REMOTE_COMMAND_REVOKED'));
+  assert.ok(fixture.includes('REVOCATION_DESCENDANT_STILL_RUNNING'));
+  assert.ok(fixture.includes('PASS: owner revocation during system.exec terminates the real child process tree'));
+});
