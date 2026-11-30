@@ -15,7 +15,7 @@ using System.Web.Script.Serialization;
 static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";
-    public const string Version = "2.3.20";
+    public const string Version = "2.3.21";
     public static readonly string MelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
     public static readonly string ConfigPath = Path.Combine(MelDir, "computer.json");
     public static readonly string InstalledExe = Path.Combine(MelDir, "MEL-Companion.exe");
@@ -57,6 +57,14 @@ static class MelApp
     static int SupervisorBusy;
     static int EngineRefreshBusy;
     static bool EngineRefreshRestartPending;
+    static int ConsecutiveEngineOfflineHeartbeats;
+    static int CompanionRecoveryBusy;
+    static DateTime NextCompanionRecoveryUtc = DateTime.MinValue;
+    static DateTime CompanionStartedUtc = DateTime.MinValue;
+    static bool? LastEngineOnlineReported;
+    const int EngineOfflineReportsBeforeRecovery = 6;
+    const int EngineStartupGraceSeconds = 90;
+    const int EngineRecoveryCooldownSeconds = 120;
     public static DateTime LastEngineRefreshUtc = DateTime.MinValue;
     public static string LastEngineRefreshStatus = "NOT_RUN";
     public static string LastEngineRefreshError = "";
@@ -500,8 +508,8 @@ static class MelApp
         return false;
     }
 
-    public static readonly string[] PermissionApps = new string[] { "notepad", "calculator", "explorer", "msedge", "firefox", "chrome" };
-    public static readonly string[] PermissionAppLabels = new string[] { "Bloc-notes", "Calculatrice", "Explorateur", "Microsoft Edge", "Firefox", "Google Chrome" };
+    public static readonly string[] PermissionApps = new string[] { "notepad", "calculator", "explorer", "msedge", "firefox", "chrome", "powershell" };
+    public static readonly string[] PermissionAppLabels = new string[] { "Bloc-notes", "Calculatrice", "Explorateur", "Microsoft Edge", "Firefox", "Google Chrome", "PowerShell (autorisation explicite)" };
 
     public static string[] PermissionPaths()
     {
@@ -627,6 +635,21 @@ static class MelApp
     {
         Directory.CreateDirectory(MelDir);
         InstallEmbeddedEngine();
+        // Install the PowerShell diagnostic engine only as a complete bundle.
+        // It is never executed during installation or startup.
+        var packagedEngineDirectory = Path.GetDirectoryName(Application.ExecutablePath);
+        var powerShellEngineFiles = new string[] { "MEL-PowerShell-Engine.psm1", "MEL-PowerShell-Worker.ps1", "Test-MEL-PowerShell-Engine.ps1" };
+        bool powerShellEngineBundleComplete = true;
+        foreach (var name in powerShellEngineFiles)
+            if (!File.Exists(Path.Combine(packagedEngineDirectory, name))) powerShellEngineBundleComplete = false;
+        if (powerShellEngineBundleComplete)
+            foreach (var name in powerShellEngineFiles)
+            {
+                var from = Path.Combine(packagedEngineDirectory, name);
+                var to = Path.Combine(MelDir, name);
+                if (!string.Equals(Path.GetFullPath(from), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase))
+                    File.Copy(from, to, true);
+            }
         File.WriteAllBytes(AdbWifiPath, Convert.FromBase64String(AdbWifiB64));
         var packagedAndroidPairing = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "MEL-Android-WiFi-Pairing.ps1");
         if (File.Exists(packagedAndroidPairing) && !string.Equals(Path.GetFullPath(packagedAndroidPairing), Path.GetFullPath(AndroidWifiPairingPath), StringComparison.OrdinalIgnoreCase)) File.Copy(packagedAndroidPairing, AndroidWifiPairingPath, true);
@@ -715,6 +738,9 @@ static class MelApp
                 LogEngineStart(new InvalidOperationException("MEL_ENGINE_PROCESS_MISSING"));
                 return;
             }
+            CompanionStartedUtc = DateTime.UtcNow;
+            ConsecutiveEngineOfflineHeartbeats = 0;
+            LastEngineOnlineReported = null;
             LastEngineStartError = "";
         }
         catch (Exception ex) { LogEngineStart(ex); }
@@ -738,9 +764,71 @@ static class MelApp
         catch { return false; }
     }
 
+    internal static bool ShouldRecoverStalledCompanion(DateTime nowUtc, DateTime startedUtc,
+        int offlineReports, DateTime cooldownUntilUtc, bool processRunning, bool exiting, bool refreshing)
+    {
+        if (!processRunning || exiting || refreshing) return false;
+        if (offlineReports < EngineOfflineReportsBeforeRecovery) return false;
+        if (startedUtc == DateTime.MinValue || nowUtc < startedUtc || nowUtc < cooldownUntilUtc) return false;
+        return (nowUtc - startedUtc).TotalSeconds >= EngineStartupGraceSeconds;
+    }
+
+    static void LogEngineRecovery(string code, int pid)
+    {
+        try
+        {
+            Directory.CreateDirectory(MelDir);
+            string path = Path.Combine(MelDir, "companion-engine-supervisor.log");
+            if (File.Exists(path) && new FileInfo(path).Length >= 256 * 1024)
+            {
+                string backup = path + ".1";
+                if (File.Exists(backup)) File.Delete(backup);
+                File.Move(path, backup);
+            }
+            File.AppendAllText(path, DateTime.UtcNow.ToString("o") + " " + code + " pid=" +
+                pid.ToString() + " offline_reports=" + ConsecutiveEngineOfflineHeartbeats.ToString() +
+                Environment.NewLine, Encoding.UTF8);
+        }
+        catch { }
+    }
+
+    static void RecoverStalledCompanionIfNeeded()
+    {
+        if (Interlocked.Exchange(ref CompanionRecoveryBusy, 1) != 0) return;
+        try
+        {
+            bool running = CompanionRunning();
+            bool refreshing = Volatile.Read(ref EngineRefreshBusy) != 0 || EngineRefreshRestartPending;
+            DateTime now = DateTime.UtcNow;
+            if (LastEngineOnlineReported != false ||
+                !ShouldRecoverStalledCompanion(now, CompanionStartedUtc, ConsecutiveEngineOfflineHeartbeats,
+                    NextCompanionRecoveryUtc, running, Exiting, refreshing)) return;
+
+            int pid = 0;
+            try { pid = CompanionProcess.Id; } catch { }
+            NextCompanionRecoveryUtc = now.AddSeconds(EngineRecoveryCooldownSeconds);
+            LogEngineRecovery("ENGINE_HEARTBEAT_STALE_RESTART_REQUESTED", pid);
+            if (!StopCompanionTree())
+            {
+                LogEngineRecovery("ENGINE_HEARTBEAT_STALE_STOP_UNCONFIRMED", pid);
+                return;
+            }
+            ConsecutiveEngineOfflineHeartbeats = 0;
+            LastEngineOnlineReported = null;
+            StartCompanion();
+            LogEngineRecovery(CompanionRunning() ? "ENGINE_HEARTBEAT_STALE_RESTART_STARTED" :
+                "ENGINE_HEARTBEAT_STALE_RESTART_FAILED", pid);
+        }
+        finally { Interlocked.Exchange(ref CompanionRecoveryBusy, 0); }
+    }
+
     public static void EnsureCompanion()
     {
-        if (CompanionRunning()) return;
+        if (CompanionRunning())
+        {
+            RecoverStalledCompanionIfNeeded();
+            return;
+        }
         CompanionProcess = null;
         StartCompanion();
     }
@@ -964,7 +1052,21 @@ static class MelApp
                 MaybeRefreshCompanionEngine(true);
             object engineOnline;
             if (o.TryGetValue("engine_online", out engineOnline) && engineOnline != null)
-                return serverOk && Convert.ToBoolean(engineOnline);
+            {
+                bool reportedOnline = Convert.ToBoolean(engineOnline);
+                if (serverOk)
+                {
+                    LastEngineOnlineReported = reportedOnline;
+                    ConsecutiveEngineOfflineHeartbeats = reportedOnline ? 0 :
+                        Math.Min(ConsecutiveEngineOfflineHeartbeats + 1, 1000);
+                }
+                return serverOk && reportedOnline;
+            }
+            if (serverOk)
+            {
+                LastEngineOnlineReported = null;
+                ConsecutiveEngineOfflineHeartbeats = 0;
+            }
             return serverOk && CompanionRunning();
         }
         catch (Exception ex) { LastHeartbeatError = ex.GetType().Name; LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000); LastHeartbeatServerOk = false; return false; }
@@ -1514,7 +1616,7 @@ class PermissionsForm : Form
         var header=Caption("Autorisations locales",15,true);
         header.Dock=DockStyle.None;header.SetBounds(22,18,700,50);content.Controls.Add(header);
         generalAccess=new CheckBox {
-            Text="Accès général permanent : applications, disques locaux et pilotage ordinaire",
+            Text="Accès général permanent (PowerShell nécessite toujours sa propre autorisation)",
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
             Size=new Size(740,52),Location=new Point(24,70)
         };
@@ -1526,26 +1628,26 @@ class PermissionsForm : Form
         appsTitle.Dock=DockStyle.None;appsTitle.SetBounds(22,126,650,38);content.Controls.Add(appsTitle);
         for(int i=0;i<MelApp.PermissionApps.Length;i++)
         {
-            int column=i<3?0:1, row=i<3?i:i-3;
+            int column=i<4?0:1, row=i<4?i:i-4;
             var cb=new CheckBox {Text=MelApp.PermissionAppLabels[i],Tag=MelApp.PermissionApps[i],
                 Checked=MelApp.ContainsIgnoreCase(currentApps,MelApp.PermissionApps[i]),
                 Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
                 Size=new Size(320,38),Location=new Point(24+column*350,176+row*48)};
             content.Controls.Add(cb);appBoxes.Add(cb);
         }
-        int pathHeadingY=700;
+        int pathHeadingY=755;
         installedApps=new CheckBox {
-            Text="Toutes les applications installées (autres applications : confirmation locale)",
+            Text="Toutes les applications installées (PowerShell reste soumis à sa case dédiée)",
             Checked=MelApp.ConfigBool("allow_installed_apps"),
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,318)
+            Size=new Size(740,52),Location=new Point(24,366)
         };
         content.Controls.Add(installedApps);
         remoteAccess=new CheckBox {
             Text="Autoriser MEL à accéder à ce PC en mon absence (écran, commandes, fichiers, processus)",
             Checked=MelApp.ConfigBool("remote_access_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,376)
+            Size=new Size(740,52),Location=new Point(24,424)
         };
         content.Controls.Add(remoteAccess);
         signedControl=new CheckBox {
@@ -1553,7 +1655,7 @@ class PermissionsForm : Form
             Checked=remoteAccess.Checked && MelApp.HasSignedControlGrant(true),
             Enabled=remoteAccess.Checked,
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,430)
+            Size=new Size(740,52),Location=new Point(24,478)
         };
         content.Controls.Add(signedControl);
         remoteAccess.CheckedChanged+=delegate {
@@ -1564,15 +1666,15 @@ class PermissionsForm : Form
             Text="Autoriser MEL a utiliser le calcul local de ce PC (facultatif)",
             Checked=MelApp.ConfigBool("local_compute_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,489)
+            Size=new Size(740,48),Location=new Point(24,537)
         };
         content.Controls.Add(localCompute);
         var computeLabel=Caption("Profil de charge cible : non encore applique aux ressources Windows",9,false);
-        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,539,720,31);
+        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,587,720,31);
         content.Controls.Add(computeLabel);
         computeProfile=new ComboBox {
             DropDownStyle=ComboBoxStyle.DropDownList,
-            Font=new Font("Segoe UI",10f),Location=new Point(24,575),Width=250
+            Font=new Font("Segoe UI",10f),Location=new Point(24,623),Width=250
         };
         computeProfile.Items.AddRange(new object[]{"Leger (CPU cible 15%)","Equilibre (CPU cible 35%)","Performances (CPU cible 60%)"});
         var savedProfile=MelApp.ConfigString("local_compute_profile");
@@ -1582,7 +1684,7 @@ class PermissionsForm : Form
             Text="Autoriser aussi le GPU (couches limitees, pas un plafond % garanti)",
             Checked=MelApp.ConfigBool("local_compute_gpu_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,622),
+            Size=new Size(740,48),Location=new Point(24,670),
             Enabled=localCompute.Checked
         };
         content.Controls.Add(gpuCompute);
@@ -1610,7 +1712,7 @@ class PermissionsForm : Form
         // One explicit local selection grants the three existing permission scopes.
         // Do not infer expanded consent from a legacy remote-access switch alone.
         generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
-            installedApps.Checked && allLocalPaths.Checked && appBoxes.All(cb=>cb.Checked);
+            installedApps.Checked && allLocalPaths.Checked && appBoxes.Where(cb=>!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)).All(cb=>cb.Checked);
         generalAccess.CheckedChanged+=delegate {
             if(syncingGeneralAccess) return;
             syncingGeneralAccess=true;
@@ -1620,7 +1722,8 @@ class PermissionsForm : Form
                 signedControl.Checked=enabled;
                 installedApps.Checked=enabled;
                 allLocalPaths.Checked=enabled;
-                foreach(var cb in appBoxes) cb.Checked=enabled;
+                // PowerShell is deliberately excluded from broad grants; its own checkbox is the only opt-in.
+                foreach(var cb in appBoxes) if(!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)) cb.Checked=enabled;
                 foreach(var cb in pathBoxes) cb.Checked=enabled;
             } finally {syncingGeneralAccess=false;}
         };
@@ -1629,7 +1732,7 @@ class PermissionsForm : Form
             syncingGeneralAccess=true;
             try {
                 generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
-                    installedApps.Checked && allLocalPaths.Checked && appBoxes.All(cb=>cb.Checked);
+                    installedApps.Checked && allLocalPaths.Checked && appBoxes.Where(cb=>!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)).All(cb=>cb.Checked);
             } finally {syncingGeneralAccess=false;}
         };
         remoteAccess.CheckedChanged+=syncGeneral;
@@ -1658,7 +1761,8 @@ class PermissionsForm : Form
             if (!generalAccess.Checked && remoteAccess.Checked && ((installedApps.Checked && !MelApp.ConfigBool("allow_installed_apps")) || (allLocalPaths.Checked && !MelApp.ConfigBool("allow_all_local_paths")))) {
                 if (MessageBox.Show("Cette autorisation élargit les accès de MEL aux applications et fichiers accessibles à votre compte. Vous pouvez la révoquer ici. Continuer ?", "Autorisation étendue MEL", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
-            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!apps.Contains(app)) apps.Add(app);
+            // The broad installed-apps switch must not silently authorize PowerShell.
+            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!String.Equals(app,"powershell",StringComparison.OrdinalIgnoreCase) && !apps.Contains(app)) apps.Add(app);
             var profile=computeProfile.SelectedIndex==1?"balanced":computeProfile.SelectedIndex==2?"performance":"light";
             MelApp.SavePermissions(apps,allowedPaths,remoteAccess!=null&&remoteAccess.Checked,
                 localCompute!=null&&localCompute.Checked,profile,
@@ -1687,6 +1791,7 @@ class MainForm : Form
     System.Windows.Forms.Timer triadPoll;
     int triadRefreshing;
     int adbRefreshBusy;
+int powerShellTestBusy;
     bool refreshing;
     readonly Color text=MelApp.Text;
     readonly Color gray=MelApp.Muted;
@@ -1877,6 +1982,7 @@ class MainForm : Form
         executorActions.Controls.Add(ActionButton("Démarrer l'exécuteur",195,delegate{ControlDevExecutor("Start");},true));
         executorActions.Controls.Add(ActionButton("Arrêter l'exécuteur",185,delegate{ControlDevExecutor("Stop");}));
         executorActions.Controls.Add(ActionButton("Redémarrer l'exécuteur",215,delegate{ControlDevExecutor("Restart");}));
+        executorActions.Controls.Add(ActionButton("Tester PowerShell",140,delegate{TestPowerShellEngine();}));
 
         var section=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,
             BackColor=Color.Transparent,Margin=new Padding(0)};
@@ -1948,6 +2054,113 @@ class MainForm : Form
         Shown+=delegate{BeginInvoke((MethodInvoker)delegate{
             RefreshAll();RefreshTriadActivity();
         });};
+    }
+    void TestPowerShellEngine()
+    {
+        if (Interlocked.Exchange(ref powerShellTestBusy, 1) != 0) return;
+        ThreadPool.QueueUserWorkItem(delegate(object unused) {
+            string message = "Moteur PowerShell indisponible.";
+            bool ok = false;
+            try
+            {
+                string melDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
+                string script = Path.Combine(melDir, "Test-MEL-PowerShell-Engine.ps1");
+                string executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+                if (!File.Exists(script) || !File.Exists(Path.Combine(melDir, "MEL-PowerShell-Engine.psm1")) ||
+                    !File.Exists(Path.Combine(melDir, "MEL-PowerShell-Worker.ps1")))
+                    message = "Moteur PowerShell absent ou incomplet. Réinstalle le package Companion.";
+                else if (!File.Exists(executable))
+                    message = "Windows PowerShell 5.1 est introuvable.";
+                else
+                {
+                    var psi = new ProcessStartInfo(executable);
+                    psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + (char)34 + script + (char)34;
+                    psi.WorkingDirectory = melDir;
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (var process = Process.Start(psi))
+                    {
+                        if (process == null) message = "Impossible de démarrer le diagnostic PowerShell.";
+                        else
+                        {
+                            var stdoutBuffer = new StringBuilder();
+                            var stderrBuffer = new StringBuilder();
+                            var outputLock = new object();
+                            var stdoutTruncated = new bool[] { false };
+                            var stderrTruncated = new bool[] { false };
+                            Thread stdoutDrain = new Thread(delegate() {
+                                char[] buffer = new char[4096];
+                                int count;
+                                while ((count = process.StandardOutput.Read(buffer, 0, buffer.Length)) > 0)
+                                {
+                                    lock (outputLock)
+                                    {
+                                        int remaining = 65536 - stdoutBuffer.Length;
+                                        if (remaining > 0) stdoutBuffer.Append(buffer, 0, Math.Min(remaining, count));
+                                        if (count > remaining) stdoutTruncated[0] = true;
+                                    }
+                                }
+                            });
+                            Thread stderrDrain = new Thread(delegate() {
+                                char[] buffer = new char[4096];
+                                int count;
+                                while ((count = process.StandardError.Read(buffer, 0, buffer.Length)) > 0)
+                                {
+                                    lock (outputLock)
+                                    {
+                                        int remaining = 32768 - stderrBuffer.Length;
+                                        if (remaining > 0) stderrBuffer.Append(buffer, 0, Math.Min(remaining, count));
+                                        if (count > remaining) stderrTruncated[0] = true;
+                                    }
+                                }
+                            });
+                            stdoutDrain.IsBackground = true;
+                            stderrDrain.IsBackground = true;
+                            stdoutDrain.Start();
+                            stderrDrain.Start();
+                            bool timedOut = !process.WaitForExit(15000);
+                            if (timedOut)
+                            {
+                                try { process.Kill(); } catch { }
+                                process.WaitForExit(5000);
+                            }
+                            bool stdoutDrained = stdoutDrain.Join(5000);
+                            bool stderrDrained = stderrDrain.Join(5000);
+                            string stdout;
+                            string stderr;
+                            lock (outputLock) { stdout = stdoutBuffer.ToString(); stderr = stderrBuffer.ToString(); }
+                            if (timedOut)
+                                message = "Le diagnostic PowerShell a dépassé 15 secondes.";
+                            else if (!stdoutDrained || !stderrDrained)
+                                message = "Le diagnostic PowerShell n'a pas fermé ses flux de sortie.";
+                            else if (stdoutTruncated[0] || stderrTruncated[0])
+                                message = "Échec du diagnostic PowerShell : sortie supérieure aux limites autorisées.";
+                            else
+                            {
+                                ok = process.ExitCode == 0 && stdout.IndexOf("MEL_POWERSHELL_ENGINE_OK", StringComparison.Ordinal) >= 0;
+                                message = ok ? stdout.Trim() : "Échec du diagnostic PowerShell. " + (string.IsNullOrWhiteSpace(stderr) ? "Code " + process.ExitCode : stderr.Trim());
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { message = "Erreur du diagnostic PowerShell : " + ex.GetType().Name; }
+            finally
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try { BeginInvoke((MethodInvoker)delegate {
+                        MessageBox.Show(this, message, "MEL — moteur PowerShell",
+                            MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                        Interlocked.Exchange(ref powerShellTestBusy, 0);
+                    }); }
+                    catch { Interlocked.Exchange(ref powerShellTestBusy, 0); }
+                }
+                else Interlocked.Exchange(ref powerShellTestBusy, 0);
+            }
+        });
     }
     void ControlDevExecutor(string action)
     {
