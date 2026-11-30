@@ -258,9 +258,9 @@ exit 0
   $pipeClient = $null
   $pipeReader = $null
   try {
-    $pipeServer = New-Object System.IO.Pipes.AnonymousPipeServerStream([System.IO.Pipes.PipeDirection]::In,[System.IO.HandleInheritability]::Inheritable)
-    $pipeClient = New-Object System.IO.Pipes.AnonymousPipeClientStream([System.IO.Pipes.PipeDirection]::Out,$pipeServer.ClientSafePipeHandle)
-    $pipeReader = New-Object System.IO.StreamReader($pipeServer)
+    $pipeServer = [System.IO.Pipes.AnonymousPipeServerStream]::new([System.IO.Pipes.PipeDirection]::In,[System.IO.HandleInheritability]::Inheritable)
+    $pipeClient = [System.IO.Pipes.AnonymousPipeClientStream]::new([System.IO.Pipes.PipeDirection]::Out,$pipeServer.ClientSafePipeHandle)
+    $pipeReader = [System.IO.StreamReader]::new($pipeServer)
     $pipeReadTask = $pipeReader.ReadToEndAsync()
     $pipeClock = [Diagnostics.Stopwatch]::StartNew()
     $pipeDrainFailure = & $drainModule {
