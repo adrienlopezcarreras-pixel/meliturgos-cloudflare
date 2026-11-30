@@ -83,9 +83,23 @@ Start-Sleep -Seconds 5
   Import-Module -Name (Join-Path $slowRoot 'MEL-PowerShell-Engine.psm1') -Force
   $timeout = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 250
   Assert-Test '35_TIMEOUT_KILLS_WORKER' ($timeout.status -eq 'TIMEOUT' -and $timeout.error_code -eq 'EXECUTION_TIMEOUT')
+
+  $cancelDuring = Join-Path $temp 'cancel-during.request'
+  $writer = Start-Job -ScriptBlock {
+    param($file)
+    Start-Sleep -Milliseconds 500
+    [IO.File]::WriteAllText($file,'cancel')
+  } -ArgumentList $cancelDuring
+  try {
+    $cancelResult = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 10000 -CancelFile $cancelDuring
+    Assert-Test '36_RUNTIME_CANCELLATION' ($cancelResult.status -eq 'CANCELLED' -and $cancelResult.error_code -eq 'CANCELLED_BY_LOCAL_MARKER')
+  } finally {
+    Wait-Job -Job $writer -Timeout 5 | Out-Null
+    Remove-Job -Job $writer -Force -ErrorAction SilentlyContinue
+  }
   Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
 } finally {
   Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/35')
-if ($passed -ne 35) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
+Write-Output ('WINDOWS_POWERSHELL_ENGINE_TESTS=' + $passed + '/36')
+if ($passed -ne 36) { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_MISMATCH' }
