@@ -533,25 +533,35 @@ function ConvertFrom-HexBytes([string]$Hex) {
   return ,$bytes
 }
 function ConvertTo-SignedCanonicalJsonString([string]$Value) {
-  # Match ECMAScript JSON.stringify string escaping exactly. ConvertTo-Json
-  # in Windows PowerShell 5.1 can escape apostrophes/HTML characters differently,
-  # producing HMAC mismatches for otherwise valid signed text-entry proposals.
+  # Match ECMAScript JSON.stringify string escaping exactly. Use if/elseif,
+  # not switch/continue: in Windows PowerShell 5.1, continue inside switch
+  # can continue the enclosing loop and truncate a JSON string after a special
+  # character (for example a quote or backslash).
   $builder = New-Object System.Text.StringBuilder
-  [void]$builder.Append('"')
+  [void]$builder.Append([char]34)
   for ($i = 0; $i -lt $Value.Length; $i++) {
     $character = $Value[$i]
     $code = [int]$character
-    switch ($code) {
-      34 { [void]$builder.Append('\"'); continue }
-      92 { [void]$builder.Append('\\'); continue }
-      8  { [void]$builder.Append('\b'); continue }
-      9  { [void]$builder.Append('\t'); continue }
-      10 { [void]$builder.Append('\n'); continue }
-      12 { [void]$builder.Append('\f'); continue }
-      13 { [void]$builder.Append('\r'); continue }
+
+    if ($code -eq 34) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append([char]34)
+      continue
     }
+    if ($code -eq 92) {
+      [void]$builder.Append([char]92)
+      [void]$builder.Append([char]92)
+      continue
+    }
+    if ($code -eq 8)  { [void]$builder.Append([char]92); [void]$builder.Append('b'); continue }
+    if ($code -eq 9)  { [void]$builder.Append([char]92); [void]$builder.Append('t'); continue }
+    if ($code -eq 10) { [void]$builder.Append([char]92); [void]$builder.Append('n'); continue }
+    if ($code -eq 12) { [void]$builder.Append([char]92); [void]$builder.Append('f'); continue }
+    if ($code -eq 13) { [void]$builder.Append([char]92); [void]$builder.Append('r'); continue }
+
     if ($code -lt 32) {
-      [void]$builder.Append('\u')
+      [void]$builder.Append([char]92)
+      [void]$builder.Append('u')
       [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
       continue
     }
@@ -561,19 +571,21 @@ function ConvertTo-SignedCanonicalJsonString([string]$Value) {
         $i++
         [void]$builder.Append($Value[$i])
       } else {
-        [void]$builder.Append('\u')
+        [void]$builder.Append([char]92)
+        [void]$builder.Append('u')
         [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
       }
       continue
     }
     if ([char]::IsLowSurrogate($character)) {
-      [void]$builder.Append('\u')
+      [void]$builder.Append([char]92)
+      [void]$builder.Append('u')
       [void]$builder.Append($code.ToString('x4',[Globalization.CultureInfo]::InvariantCulture))
       continue
     }
     [void]$builder.Append($character)
   }
-  [void]$builder.Append('"')
+  [void]$builder.Append([char]34)
   return $builder.ToString()
 }
 
