@@ -48,14 +48,14 @@ function Send-Heartbeat {
   $script:HeartbeatTimes += [DateTime]::UtcNow
 }
 # Live owner revocation: authorization is checked before spawn and while
-# the child is running. The second probe simulates a revocation and must kill
+# the child is running. A probe after the PID fixture is written revokes and must kill
 # the owned process tree before returning to the caller.
 $revokedPidPath=(Join-Path $MelDir 'revoked-child.pid').Replace("'","''")
 $script:RemoteCommandChecks=0
 function Assert-ActiveRemoteCommand([string]$commandId) {
   $script:RemoteCommandChecks++
   if($commandId -cne 'revocation-fixture-001'){throw 'REVOCATION_FIXTURE_WRONG_COMMAND_ID'}
-  if($script:RemoteCommandChecks -ge 2){throw 'COMPUTER_REMOTE_COMMAND_REVOKED'}
+  if($script:RemoteCommandChecks -ge 3 -and (Test-Path -LiteralPath $revokedPidPath)){throw 'COMPUTER_REMOTE_COMMAND_REVOKED'}
 }
 $childPowerShell=(Join-Path $PSHOME 'powershell.exe').Replace("'","''")
 $childCommand='Start-Sleep -Seconds 30'
@@ -64,7 +64,7 @@ $revocationCommand="`$child=Start-Process -FilePath '$childPowerShell' -Argument
 $revocationObserved=$false
 try { PcControl-SystemExec @{command=$revocationCommand;timeout_ms=60000} 'revocation-fixture-001' | Out-Null }
 catch { if($_.Exception.Message -ne 'COMPUTER_REMOTE_COMMAND_REVOKED'){throw};$revocationObserved=$true }
-if(-not $revocationObserved -or $script:RemoteCommandChecks -lt 2){throw 'LIVE_REMOTE_REVOCATION_NOT_ENFORCED'}
+if(-not $revocationObserved -or $script:RemoteCommandChecks -lt 3){throw 'LIVE_REMOTE_REVOCATION_NOT_ENFORCED'}
 if(-not (Test-Path -LiteralPath $revokedPidPath)){throw 'REVOCATION_DESCENDANT_PID_NOT_RECORDED'}
 $revokedChildPid=[int](Get-Content -LiteralPath $revokedPidPath -Raw)
 $revokedChildStopped=$false
@@ -128,8 +128,10 @@ function Headers { return @{} }
 function Invoke-RestMethod {
   param([string]$Uri,[string]$Method,$Headers,[int]$TimeoutSec)
   $script:AuthProbeCount++
-  if($script:AuthProbeMode -eq 'Unavailable' -and $script:AuthProbeCount -ge 2){throw 'FIXTURE_CONTROL_STATE_UNAVAILABLE'}
-  return @{ok=$true;permitted=($script:AuthProbeCount -lt 2)}
+  $readyPath=if($script:AuthProbeMode -eq 'Unavailable'){$unavailablePidPath}else{$revokePidPath}
+  $ready=($script:AuthProbeCount -ge 3 -and (Test-Path -LiteralPath $readyPath))
+  if($script:AuthProbeMode -eq 'Unavailable' -and $ready){throw 'FIXTURE_CONTROL_STATE_UNAVAILABLE'}
+  return @{ok=$true;permitted=(-not $ready)}
 }
 $revokePidPath=(Join-Path $MelDir 'revoked-exec.pid').Replace("'","''")
 $revokeCommand="[IO.File]::WriteAllText('$revokePidPath',[string]`$PID);Start-Sleep -Seconds 30"
@@ -137,7 +139,7 @@ $revokedDuringExec=$false
 $revokeStarted=[DateTime]::UtcNow
 try { PcControl-SystemExec @{command=$revokeCommand;timeout_ms=30000} 'revocation-fixture-001' | Out-Null }
 catch { if($_.Exception.Message -ne 'COMPUTER_REMOTE_COMMAND_REVOKED'){throw};$revokedDuringExec=$true }
-if(-not $revokedDuringExec -or $script:AuthProbeCount -lt 2){throw 'LIVE_COMMAND_REVOCATION_NOT_ENFORCED'}
+if(-not $revokedDuringExec -or $script:AuthProbeCount -lt 3){throw 'LIVE_COMMAND_REVOCATION_NOT_ENFORCED'}
 if(-not (Test-Path -LiteralPath $revokePidPath)){throw 'REVOKED_EXEC_PID_NOT_RECORDED'}
 $revokedPid=[int](Get-Content -LiteralPath $revokePidPath -Raw)
 $revokedStopped=$false
@@ -157,7 +159,7 @@ $unavailableCommand="[IO.File]::WriteAllText('$unavailablePidPath',[string]`$PID
 $checkFailedClosed=$false
 try { PcControl-SystemExec @{command=$unavailableCommand;timeout_ms=30000} 'control-state-unavailable-fixture' | Out-Null }
 catch { if($_.Exception.Message -ne 'COMPUTER_CONTROL_CHECK_UNAVAILABLE'){throw};$checkFailedClosed=$true }
-if(-not $checkFailedClosed -or $script:AuthProbeCount -lt 2){throw 'CONTROL_STATE_UNAVAILABLE_DID_NOT_FAIL_CLOSED'}
+if(-not $checkFailedClosed -or $script:AuthProbeCount -lt 3){throw 'CONTROL_STATE_UNAVAILABLE_DID_NOT_FAIL_CLOSED'}
 $unavailablePid=[int](Get-Content -LiteralPath $unavailablePidPath -Raw)
 $unavailableStopped=$false
 for($attempt=0;$attempt -lt 30;$attempt++){
