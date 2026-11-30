@@ -63,7 +63,7 @@ function validatePowerShellArgs(args){
  const command=args.command;
  const timeout=args.timeout_ms===undefined?20000:args.timeout_ms;
  const requireSuccess=args.require_success_exit===undefined?false:args.require_success_exit;
- if(typeof computerId!=='string'||computerId.length<1||computerId.length>128||/[^\\x21-\\x7e]/.test(computerId))throw new Error('INVALID_COMPUTER_ID');
+ if(typeof computerId!=='string'||computerId.length<1||computerId.length>128||/[^\x21-\x7e]/.test(computerId))throw new Error('INVALID_COMPUTER_ID');
  if(typeof command!=='string'||command.trim().length===0||command.length>8192||command.indexOf(String.fromCharCode(0))!==-1)throw new Error('INVALID_POWERSHELL_COMMAND');
  if(!Number.isSafeInteger(timeout)||timeout<500||timeout>600000)throw new Error('INVALID_POWERSHELL_TIMEOUT');
  if(typeof requireSuccess!=='boolean')throw new Error('INVALID_POWERSHELL_SUCCESS_POLICY');
@@ -74,7 +74,7 @@ function validatePowerShellWaitArgs(args){
  const keys=Object.keys(args);
  if(keys.some(k=>!['computer_id','command_id','wait_ms'].includes(k))||
     !keys.includes('computer_id')||!keys.includes('command_id'))throw new Error('INVALID_POWERSHELL_WAIT_ARGUMENTS');
- if(typeof args.computer_id!=='string'||args.computer_id.length<1||args.computer_id.length>128||/[^\\x21-\\x7e]/.test(args.computer_id))throw new Error('INVALID_COMPUTER_ID');
+ if(typeof args.computer_id!=='string'||args.computer_id.length<1||args.computer_id.length>128||/[^\x21-\x7e]/.test(args.computer_id))throw new Error('INVALID_COMPUTER_ID');
  if(typeof args.command_id!=='string'||!/^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(args.command_id))throw new Error('INVALID_COMMAND_ID');
  const waitMs=args.wait_ms===undefined?10000:args.wait_ms;
  if(!Number.isSafeInteger(waitMs)||waitMs<0||waitMs>30000)throw new Error('INVALID_WAIT_MS');
@@ -82,7 +82,7 @@ function validatePowerShellWaitArgs(args){
 }
 function assertPowerShellOwnerConfiguration(){
  if(!validUrl)throw new Error('MEL_MCP_SERVER_URL_MUST_BE_HTTPS_ORIGIN');
- if(!ownerToken||ownerToken.length>4096||/[\\r\\n]/.test(ownerToken))throw new Error('MEL_MCP_OWNER_TOKEN_INVALID');
+ if(!ownerToken||ownerToken.length>4096||/[\r\n]/.test(ownerToken))throw new Error('MEL_MCP_OWNER_TOKEN_INVALID');
 }
 async function readBoundedJson(res,maxBytes,errorPrefix){
  if(!res.headers.get('content-type')?.toLowerCase().includes('application/json'))throw new Error(errorPrefix+'_NOT_JSON');
