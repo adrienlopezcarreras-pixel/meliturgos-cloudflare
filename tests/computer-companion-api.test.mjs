@@ -2,6 +2,7 @@ import { awaitCompanionProposalForMcp } from '../src/devices/companion-mcp-contr
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { maybeHandleComputerApi, COMPUTER_API_BASE } from '../src/devices/computer-companion-api.js';
+import { maybeHandlePermissionBroker } from '../src/security/permission-broker.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -421,6 +422,112 @@ test('native Companion implements read-only serial.inspect for PC Control', () =
   assert.ok(companion.includes('SERIAL_PORT_INVALID'));
 });
 
+
+test('PowerShell commands remain bound to the exact grant through queue, claim, execution and revocation',async()=>{
+  const DB=sqliteD1();
+  try{
+    const computerId='pc-permission-exact-grant';
+    const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+    const codeResponse=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env);
+    assert.equal(codeResponse.status,200);
+    const pairCode=(await codeResponse.json()).code;
+    const pairResponse=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({pair_code:pairCode,computer_id:computerId,name:'Permission test PC',platform:'windows',version:'2.3.21'})
+    }),env);
+    assert.equal(pairResponse.status,200);
+    const paired=await pairResponse.json();
+    const deviceRequest=(path,method='GET',body=null)=>new Request('https://mel.test'+path,{
+      method,
+      headers:{
+        authorization:'Bearer '+paired.token,
+        'x-mel-computer-id':computerId,
+        ...(body?{'content-type':'application/json'}:{})
+      },
+      ...(body?{body:JSON.stringify(body)}:{})
+    });
+    const beat=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/heartbeat','POST',{
+      engine_version:'1.5.31',remote_access_enabled:true,windows_session_id:1,windows_interactive:true
+    }),env);
+    assert.equal(beat.status,200);
+    assert.equal((await beat.json()).engine_online,true);
+
+    let grantSequence=0;
+    const createGrant=async()=>{
+      grantSequence+=1;
+      const response=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+        method:'POST',
+        headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'powershell-exact-grant-'+String(grantSequence).padStart(4,'0')},
+        body:JSON.stringify({scope:'companion:powershell',resource:computerId,device_id:computerId,ttl_seconds:3600})
+      }),env);
+      assert.ok([200,201].includes(response.status));
+      const payload=await response.json();
+      return payload.grant.id;
+    };
+    const revokeGrant=async(grantId)=>{
+      const response=await maybeHandlePermissionBroker(ownerRequest('/api/permissions/v1/grants/'+grantId+'/revoke','POST',{}),env);
+      assert.equal(response.status,200);
+      assert.equal((await response.json()).grant.status,'REVOKED');
+    };
+    const queueSystemExec=async()=>{
+      const response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
+        computer_id:computerId,action:'mini.maintenance.assess'
+      }),env);
+      assert.equal(response.status,202);
+      return (await response.json()).command_id;
+    };
+    const storedCommand=async(commandId)=>DB.prepare(
+      'SELECT status,error_code,plan_json FROM computer_commands WHERE id=? AND device_id=?'
+    ).bind(commandId,computerId).first();
+
+    // A queued command must be irrevocably failed by revoking its original grant.
+    const firstGrant=await createGrant();
+    const firstCommand=await queueSystemExec();
+    const firstRow=await storedCommand(firstCommand);
+    assert.equal(JSON.parse(firstRow.plan_json).permission_grant_id,firstGrant);
+    await revokeGrant(firstGrant);
+
+    const blocked=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(blocked.status,200);
+    const blockedPayload=await blocked.json();
+    assert.equal(blockedPayload.command,null);
+    assert.equal(blockedPayload.blocked_command.id,firstCommand);
+    assert.equal(blockedPayload.blocked_command.code,'PERMISSION_GRANT_REVOKED');
+    const failed=await storedCommand(firstCommand);
+    assert.equal(failed.status,'FAILED');
+    assert.equal(failed.error_code,'PERMISSION_GRANT_REVOKED');
+
+    // A new grant is a new authorization epoch; it cannot revive the old command.
+    const secondGrant=await createGrant();
+    const afterRegrant=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(afterRegrant.status,200);
+    assert.equal((await afterRegrant.json()).command,null);
+    assert.equal((await storedCommand(firstCommand)).status,'FAILED');
+
+    // A running command is stopped at the next control-state checkpoint after revocation.
+    const secondCommand=await queueSystemExec();
+    const claimed=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(claimed.status,200);
+    assert.equal((await claimed.json()).command.id,secondCommand);
+    assert.equal((await storedCommand(secondCommand)).status,'RUNNING');
+    await revokeGrant(secondGrant);
+
+    const control=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/control-state?command_id='+encodeURIComponent(secondCommand)),env);
+    assert.equal(control.status,200);
+    const controlPayload=await control.json();
+    assert.equal(controlPayload.permitted,false);
+    assert.equal(controlPayload.code,'PERMISSION_GRANT_REVOKED');
+    const stopped=await storedCommand(secondCommand);
+    assert.equal(stopped.status,'FAILED');
+    assert.equal(stopped.error_code,'PERMISSION_GRANT_REVOKED');
+
+    const lateResult=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+      command_id:secondCommand,ok:true,result:{outputs:[]}
+    }),env);
+    assert.equal(lateResult.status,409);
+    assert.equal((await lateResult.json()).code,'COMPUTER_RESULT_NOT_RUNNING');
+  }finally{DB.close();}
+});
 
 test('signed COMPANION proposal lifecycle runs through authenticated API routes with isolated SQLite D1',async()=>{
   const { webcrypto }=await import('node:crypto');
