@@ -747,24 +747,26 @@ export class D1DevJobRepository {
     if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
     const current = job.result_json?.mel_work?.lease;
     if (!current || !matchesIdentity(current) || current.agent_id !== agent_id || current.idempotency_key !== idempotency_key || Number(current.expires_at) <= now) return null;
-    const renewed = { ...current, expires_at: now + duration };
+    const renewed = { ...current, expires_at: Math.max(Number(current.expires_at), now + duration) };
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work?.lease;
       if (!row || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
-      const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), lease: renewed } };
+      const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), lease: { ...latest, expires_at: Math.max(Number(latest.expires_at), renewed.expires_at) } } };
       this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
-      return renewed;
+      return result_json.mel_work.lease;
     }
     const write = await this.db.prepare(
-      "UPDATE dev_jobs SET result_json=json_set(result_json,'$.mel_work.lease.expires_at',?),updated_at=? " +
+      "UPDATE dev_jobs SET result_json=json_set(result_json,'$.mel_work.lease.expires_at',MAX(json_extract(result_json,'$.mel_work.lease.expires_at'),?)),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
       "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
       "AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
       "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
     ).bind(renewed.expires_at, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now, MAINTENANCE_FENCE_ID).run();
-    return Number(write?.meta?.changes) === 1 ? renewed : null;
+    if (Number(write?.meta?.changes) !== 1) return null;
+    const persisted = (await this.get(id))?.result_json?.mel_work?.lease;
+    return persisted && matchesIdentity(persisted) && persisted.agent_id === agent_id && persisted.idempotency_key === idempotency_key && Number(persisted.expires_at) > now ? persisted : null;
   }
 
   async finalizeMelWork(id, { agentId, idempotencyKey, outcome, evidence = {}, now = Date.now(), permission = null } = {}) {
