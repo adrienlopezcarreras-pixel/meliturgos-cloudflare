@@ -131,7 +131,8 @@ export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId}
   const status=String(row.status||'');
   const base={command_id:commandId,device_id:deviceId,status,outcome:'UNKNOWN',replay_safe:false};
   if(status==='SUCCEEDED'){
-    const output=parseJson(row.result_json,null)?.outputs?.[0];
+    const result=parseJson(row.result_json,null);
+    const output=Array.isArray(result?.outputs)?result.outputs[0]:null;
     if(!output||typeof output!=='object'||Array.isArray(output)||!Object.keys(output).length)
       return {...base,reason:'RESULT_UNVERIFIED'};
     return {...base,outcome:output.ok===false?'FAILED':'SUCCEEDED',reason:'TERMINAL_RESULT_RECORDED'};
