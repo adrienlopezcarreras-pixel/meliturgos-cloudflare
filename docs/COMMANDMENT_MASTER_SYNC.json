@@ -176,6 +176,16 @@
         ],
         "freshness_ms": 35000,
         "physical_candidate_tested": false
+      },
+      "native_update_bundle": {
+        "status": "implemented_pending_ci",
+        "files": [
+          "MEL-PowerShell-Engine.psm1",
+          "MEL-PowerShell-Worker.ps1",
+          "Test-MEL-PowerShell-Engine.ps1"
+        ],
+        "behavior": "Require complete bundle and parse PS1/PSM1 before owner prompt; install through existing support transaction and rollback. No pairing or permission changes.",
+        "physical_candidate_tested": false
       }
     },
     "3": {

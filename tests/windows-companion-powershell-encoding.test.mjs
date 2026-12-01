@@ -18,7 +18,7 @@ test('restarts and updates never leave a stale cleanup script installed', () => 
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
   assert.match(update, /'MEL-Sauvegarde-Locale-D1\.ps1'/);
   assert.match(update, /COMPANION_PACKAGE_SCRIPT_INVALID/);
-  assert.ok(update.indexOf('$supportFiles = @(') < update.indexOf('deja a jour'));
+  assert.ok(update.indexOf('$supportFiles = $requiredEngineFiles + @(') < update.indexOf('deja a jour'));
   assert.ok(update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'") < update.lastIndexOf('Install-SupportUpdates -names $supportUpdates'));
   assert.match(update, /'mel-companion-mcp\.mjs'/);
   assert.match(update, /'Start-MEL-Companion-MCP\.ps1'/);
@@ -133,4 +133,19 @@ test('owner updater launches its confirmation shell in a dedicated Windows Termi
   assert.match(launcher, /%~dp0Update-MEL-Computer-Companion\.ps1/);
   assert.match(launcher, /Windows Terminal est requis pour isoler la confirmation/);
   assert.doesNotMatch(launcher, /^powershell\.exe -NoProfile -ExecutionPolicy Bypass -File/m);
+});
+
+test('native updater requires and validates all three diagnostic engine files before owner approval', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  const required = update.slice(update.indexOf('$requiredEngineFiles = @('), update.indexOf('$supportFiles ='));
+  for (const name of ['MEL-PowerShell-Engine.psm1', 'MEL-PowerShell-Worker.ps1', 'Test-MEL-PowerShell-Engine.ps1']) {
+    assert.ok(required.includes("'" + name + "'"));
+  }
+  assert.match(required, /foreach \(\$name in \$requiredEngineFiles\)/);
+  assert.match(required, /COMPANION_PACKAGE_ENGINE_BUNDLE_INCOMPLETE/);
+  assert.match(update, /\$supportFiles = \$requiredEngineFiles \+ @\(/);
+  assert.match(update, /GetExtension\(\$name\) -in @\('\.ps1','\.psm1'\)/);
+  assert.ok(update.indexOf('COMPANION_PACKAGE_ENGINE_BUNDLE_INCOMPLETE') < update.indexOf('Read-Host'));
+  assert.ok(update.indexOf('COMPANION_PACKAGE_SCRIPT_INVALID') < update.indexOf('Read-Host'));
+  assert.match(update, /Install-SupportUpdates -names \$supportUpdates/);
 });
