@@ -213,3 +213,35 @@ test('a simulated Work mission persists request, execution, artifact and receipt
   assert.ok(tampered.reasons.includes('WORK_ARTIFACT_REQUIRED'));
   assert.ok(tampered.reasons.includes('WORK_INTEGRITY_INVALID'));
 });
+
+test('multiple interrupted idempotent nodes recover across fresh persisted snapshots', async () => {
+  const { store, job } = await setup('multi-interrupted-safe');
+  const dag = createWorkDag({ jobId: job.id, goal: 'Recover both nodes',
+    nodes: [{id:'a',idempotent:true},{id:'b',idempotent:true}] });
+  for (const node of dag.nodes) { node.status = WORK_NODE_STATUS.RUNNING; node.attempts = 1; }
+  await store.save(dag);
+  const calls = [];
+  const runner = new WorkDagRunner({store,executors:{TASK:async node => { calls.push(node.id); return {ok:true}; }}});
+  const result = await runner.run();
+  assert.equal(result.status, WORK_DAG_STATUS.COMPLETED);
+  assert.deepEqual(calls,['a','b']);
+  assert.deepEqual(result.nodes.map(node=>node.attempts),[2,2]);
+  assert.deepEqual(result.audit.filter(row=>row.event==='WORK_NODE_RECOVERED_FOR_RETRY').map(row=>row.node_id),['a','b']);
+  await verifyWorkDag(await store.load());
+});
+
+test('mixed interrupted nodes persist unsafe block before any safe retry', async () => {
+  const { store, job } = await setup('multi-interrupted-unsafe');
+  const dag = createWorkDag({jobId:job.id,goal:'Do not repeat uncertain side effects',
+    nodes:[{id:'safe',idempotent:true},{id:'unsafe',idempotent:false}]});
+  for (const node of dag.nodes) { node.status = WORK_NODE_STATUS.RUNNING; node.attempts = 1; }
+  await store.save(dag);
+  let calls = 0;
+  const runner = new WorkDagRunner({store,executors:{TASK:async()=>{calls++;return {ok:true};}}});
+  const result = await runner.run();
+  assert.equal(result.status,WORK_DAG_STATUS.BLOCKED);
+  assert.equal(result.nodes[1].status,WORK_NODE_STATUS.BLOCKED);
+  assert.equal(result.nodes[1].error,'INTERRUPTED_NON_IDEMPOTENT_NODE');
+  assert.equal(calls,0);
+  assert.equal((await store.load()).nodes[1].status,WORK_NODE_STATUS.BLOCKED);
+});
