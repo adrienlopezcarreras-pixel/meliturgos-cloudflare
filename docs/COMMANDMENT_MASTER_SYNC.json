@@ -49,11 +49,26 @@
         "Exact HEAD heartbeat and interruption tests not yet qualified",
         "External executor already in flight cannot be assumed cancelled"
       ],
-      "next_action": "Freeze candidate HEAD while CI qualifies; coordinate existing Companion startup fix on main before full qualification; then address remote reconnect.",
+      "next_action": "Keep exact candidate HEAD while CI qualifies; coordinate startup assertion fix on main, then qualify remote executor reconnection. No Windows GUI reservation.",
       "budget_extra_eur": 0,
       "local_sqlite_proof": {
         "assertions_passed": 10,
         "scope": "isolated exact SQL statements, not deployed Cloudflare D1 or full JS runner"
+      },
+      "heartbeat_local_integration": {
+        "head": "887bd89c4fb2ede884c24befc14421789b83dafd",
+        "source_blob": "1d3304e86a67148262839395ba661899a144fc67",
+        "node": "22.16.0",
+        "passed": 5,
+        "failed": 0,
+        "scope": "Exact lease module, real local SQLite file with two connections, minimal D1 adapter and maintenance constant, simulated clock/disconnect plus real timer cancellation; not Cloudflare production or Windows",
+        "scenarios": [
+          "atomic acquisition and expiry with successor",
+          "renewal beyond initial expiry and maintenance fence",
+          "out-of-order monotonic renewal",
+          "simulated database disconnect and subsequent takeover",
+          "real timer cancellation"
+        ]
       }
     },
     "2": {
