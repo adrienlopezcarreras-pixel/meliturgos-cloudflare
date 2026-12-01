@@ -59,6 +59,8 @@ static class MelApp
     static bool EngineRefreshRestartPending;
     static int ConsecutiveEngineOfflineHeartbeats;
     static int CompanionRecoveryBusy;
+    static int EngineRestartFailures;
+    static DateTime NextEngineRestartUtc = DateTime.MinValue;
     static DateTime NextCompanionRecoveryUtc = DateTime.MinValue;
     static DateTime CompanionStartedUtc = DateTime.MinValue;
     static bool? LastEngineOnlineReported;
@@ -716,7 +718,14 @@ static class MelApp
     {
         try
         {
-            if (CompanionProcess != null && !CompanionProcess.HasExited) return;
+            if (CompanionProcess != null)
+            {
+                bool running = false;
+                try { running = !CompanionProcess.HasExited; } catch { }
+                if (running) return;
+                try { CompanionProcess.Dispose(); } catch { }
+                CompanionProcess = null;
+            }
             if (!File.Exists(CompanionPath))
             {
                 LogEngineStart(new FileNotFoundException("MEL_ENGINE_SCRIPT_MISSING", CompanionPath));
@@ -822,15 +831,36 @@ static class MelApp
         finally { Interlocked.Exchange(ref CompanionRecoveryBusy, 0); }
     }
 
+    static void ScheduleEngineRestartBackoff()
+    {
+        EngineRestartFailures = Math.Min(EngineRestartFailures + 1, 7);
+        int delaySeconds = Math.Min(300, 5 * (1 << (EngineRestartFailures - 1)));
+        NextEngineRestartUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
+    }
+
     public static void EnsureCompanion()
     {
         if (CompanionRunning())
         {
+            EngineRestartFailures = 0;
+            NextEngineRestartUtc = DateTime.MinValue;
             RecoverStalledCompanionIfNeeded();
             return;
         }
-        CompanionProcess = null;
+        if (DateTime.UtcNow < NextEngineRestartUtc) return;
         StartCompanion();
+        if (CompanionRunning())
+        {
+            EngineRestartFailures = 0;
+            NextEngineRestartUtc = DateTime.MinValue;
+            return;
+        }
+        if (CompanionProcess != null)
+        {
+            try { CompanionProcess.Dispose(); } catch { }
+            CompanionProcess = null;
+        }
+        ScheduleEngineRestartBackoff();
     }
 
     static DateTime NextAdbMonitorStartUtc = DateTime.MinValue;
