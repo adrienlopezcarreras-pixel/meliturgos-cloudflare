@@ -135,7 +135,21 @@
             "coordination_comment": 7307672085,
             "fix_commit": "d38b6b727d36e745d5214054691f0ba5ace20dac",
             "identical_package_files_after_fix": 5,
-            "old_test_lines_preserved": true
+            "old_test_lines_preserved": true,
+            "latest_head": "60e96c794f5514056e6957b6b7088a4bb9141809",
+            "fixture_commits": [
+              "3fdac6c137e0f5a8f6bbc2146b770267163a72ec",
+              "949a389f3cf6b2bfa7e39b549c9af77bae59fb2c",
+              "ec7523170c27d3b22af58340a101d362a4411cdd",
+              "e092812ca8f90586a9f4eae84ccee4d658bf2914"
+            ],
+            "ci": {
+              "queued": 27,
+              "pending": 3,
+              "in_progress": 2,
+              "success": 0,
+              "failure": 0
+            }
           },
           "next": "Valider CI exact-HEAD et absence de collision; ne pas certifier le matériel"
         },
