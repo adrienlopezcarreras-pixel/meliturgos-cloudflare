@@ -1,5 +1,6 @@
 const commandId='00000000-0000-4000-8000-000000000001';
 const expectedOwnerToken='fixture-powershell-owner-token';
+let statusReads=0;
 
 globalThis.fetch=async(input,init={})=>{
  const url=new URL(input);
@@ -32,6 +33,15 @@ globalThis.fetch=async(input,init={})=>{
   if(url.searchParams.get('computer_id')!=='win-test'||
      url.searchParams.get('command_id')!==commandId)
    return json({ok:false,code:'FIXTURE_STATUS_QUERY_MISMATCH'},400);
+  statusReads++;
+  if(process.env.MEL_MCP_TEST_STALLED_FOLLOWUP==='1'&&statusReads>1){
+   await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(new Error('FIXTURE_POLL_EXCEEDED_BUDGET')),4000);
+    const abort=()=>{clearTimeout(timer);reject(new DOMException('Aborted','AbortError'));};
+    if(init.signal?.aborted)abort();
+    else init.signal?.addEventListener('abort',abort,{once:true});
+   });
+  }
   const pending=process.env.MEL_MCP_TEST_POWERSHELL_PENDING==='1';
   const revoked=process.env.MEL_MCP_TEST_POWERSHELL_SERVER_REVOKED==='1';
   const failed=revoked||process.env.MEL_MCP_TEST_POWERSHELL_FAILED==='1';
@@ -48,10 +58,10 @@ globalThis.fetch=async(input,init={})=>{
    ok:true,devices:[],selected_id:process.env.MEL_MCP_TEST_WRONG_SELECTED_DEVICE==='1'?'other-fixture':'win-test',
    commands:[{
     id:process.env.MEL_MCP_TEST_WRONG_COMMAND==='1'?'00000000-0000-4000-8000-000000000002':commandId,device_id:process.env.MEL_MCP_TEST_WRONG_RESULT_DEVICE==='1'?'other-fixture':'win-test',session_id:'fixture-session',
-    status:pending?'PENDING':failed?'FAILED':'SUCCEEDED',
+    status:process.env.MEL_MCP_TEST_UNKNOWN_STATUS==='1'?'UNRECOGNIZED':pending?'PENDING':failed?'FAILED':'SUCCEEDED',
     created_at:1796076000000,claimed_at:pending?null:1796076000100,
     finished_at:pending?null:1796076000200,
-    result:pending||revoked?null:failed?{outputs:[]}:{outputs:malformedOutputs[receiptMode]||[goodOutput]},
+    result:process.env.MEL_MCP_TEST_PREMATURE_RECEIPT==='1'?{outputs:[goodOutput]}:pending||revoked?null:failed?{outputs:[]}:{outputs:malformedOutputs[receiptMode]||[goodOutput]},
     error_code:revoked?'PERMISSION_GRANT_REVOKED':failed?'SYSTEM_EXEC_TIMEOUT':null
    }]
   });
