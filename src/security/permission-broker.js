@@ -257,6 +257,7 @@ export async function maybeHandlePermissionBroker(request, env) {
   const principal = permissionBrokerPrincipal(request, env);
   if (!principal) return unauthorizedResponse(request);
   const { actor, owner } = principal;
+  const canEnroll = actor === String(env.MELITURGOS_USER || '') && owner === String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
   try {
     await ensureTables(env.DB);
     if (url.pathname === UI && request.method === 'GET') {
@@ -279,7 +280,7 @@ export async function maybeHandlePermissionBroker(request, env) {
     // Only the primary owner can enroll existing legacy computers: their
     // pairing records do not establish secondary ownership.
     if (url.pathname === API + '/devices' && request.method === 'POST') {
-      if (actor !== String(env.MELITURGOS_USER || '') || owner !== String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || ''))
+      if (!canEnroll)
         return fail('PERMISSION_DEVICE_ENROLLMENT_PRIMARY_ONLY', 403);
       let body;
       try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
@@ -324,7 +325,7 @@ export async function maybeHandlePermissionBroker(request, env) {
     }
     if (url.pathname === API + '/devices' && request.method === 'GET') {
       const rows = await env.DB.prepare(`SELECT b.device_id,b.created_at,b.revoked_at, CASE WHEN b.revoked_at IS NOT NULL THEN 'REVOKED' WHEN d.id IS NULL THEN 'MISSING' WHEN d.token_hash IS NOT b.token_hash THEN 'ROTATED' WHEN d.halted<>0 THEN 'HALTED' ELSE 'ACTIVE' END AS status FROM permission_device_bindings b LEFT JOIN computer_devices d ON d.id=b.device_id WHERE b.owner_id=? ORDER BY b.device_id`).bind(owner).all();
-      return json({ok:true,can_enroll:actor === String(env.MELITURGOS_USER || '') && owner === primaryOwner,devices:rows.results || []});
+      return json({ok:true,can_enroll:canEnroll,devices:rows.results || []});
     }
     if (url.pathname === API + '/audit' && request.method === 'GET') {
       const rows = await env.DB.prepare(`SELECT event_id, actor_id, grant_id, action, event_at, details_json
