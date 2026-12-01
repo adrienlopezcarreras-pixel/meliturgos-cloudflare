@@ -177,6 +177,7 @@ test('receipt diagnosis distinguishes evidence from bare status without returnin
  assert.equal(success.replay_safe,false);
  assert.equal(JSON.stringify(success).includes('private-value'),false);
  assert.equal((await inspect(base)).reason,'RESULT_UNVERIFIED');
+ assert.equal((await inspect({...base,result_json:JSON.stringify({outputs:{0:{proof:'invalid container'}}})})).reason,'RESULT_UNVERIFIED');
  assert.equal((await inspect({...base,result_json:JSON.stringify({outputs:[{ok:false}]})})).outcome,'FAILED');
  assert.equal((await inspect({...base,plan_json:'{}'})).reason,'RECEIPT_PROVENANCE_INVALID');
  assert.equal((await inspect({...base,status:'FAILED'})).outcome,'FAILED');
