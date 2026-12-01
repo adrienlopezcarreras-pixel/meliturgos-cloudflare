@@ -127,13 +127,13 @@ async function submitPowerShell(args){
   return {command_id:data.command_id,computer_id:body.computer_id,status:'PENDING',queued:true,executed:false,verified:false};
  }finally{clearTimeout(timeout);}
 }
-async function readPowerShellCommand(computerId,commandId){
+async function readPowerShellCommand(computerId,commandId,timeoutMs=12000){
  assertPowerShellOwnerConfiguration();
  const url=new URL('/api/computer/v1/status',serverUrl);
  url.searchParams.set('computer_id',computerId);
  url.searchParams.set('command_id',commandId);
  const controller=new AbortController();
- const timeout=setTimeout(()=>controller.abort(),12000);
+ const timeout=setTimeout(()=>controller.abort(),timeoutMs);
  try{
   const res=await fetch(url,{headers:{authorization:'Bearer '+ownerToken,accept:'application/json'},redirect:'error',signal:controller.signal});
   const data=await readBoundedJson(res,262144,'MEL_POWERSHELL_STATUS');
@@ -146,7 +146,14 @@ async function readPowerShellCommand(computerId,commandId){
   if(data.selected_id!==computerId||data.commands.length>1||
      data.commands.some(c=>c.id!==commandId||c.device_id!==computerId))
    throw new Error('MEL_POWERSHELL_STATUS_CORRELATION_MISMATCH');
-  return data.commands[0]||null;
+  const command=data.commands[0]||null;
+  if(command){
+   if(!['PENDING','RUNNING','SUCCEEDED','FAILED'].includes(command.status))
+    throw new Error('MEL_POWERSHELL_STATUS_INVALID');
+   if(['PENDING','RUNNING'].includes(command.status)&&(command.result!=null||command.finished_at!=null))
+    throw new Error('MEL_POWERSHELL_STATUS_PREMATURE_RECEIPT');
+  }
+  return command;
  }finally{clearTimeout(timeout);}
 }
 function formatPowerShellCommand(command){
@@ -183,13 +190,25 @@ function formatPowerShellCommand(command){
 }
 async function waitPowerShell(args){
  const body=validatePowerShellWaitArgs(args);
- const deadline=Date.now()+body.wait_ms;
+ // A single initial snapshot is always attempted, even for wait_ms=0.
+ // Additional polling must not outlive the requested monotonic deadline.
+ const deadline=performance.now()+body.wait_ms;
  let command=await readPowerShellCommand(body.computer_id,body.command_id);
  if(!command)throw new Error('MEL_POWERSHELL_COMMAND_NOT_FOUND');
- while(!['SUCCEEDED','FAILED'].includes(String(command.status||''))&&Date.now()<deadline){
-  await new Promise(resolve=>setTimeout(resolve,Math.min(300,Math.max(1,deadline-Date.now()))));
-  command=await readPowerShellCommand(body.computer_id,body.command_id);
-  if(!command)throw new Error('MEL_POWERSHELL_COMMAND_NOT_FOUND');
+ while(!['SUCCEEDED','FAILED'].includes(command.status)){
+  const remaining=deadline-performance.now();
+  if(remaining<=0)break;
+  await new Promise(resolve=>setTimeout(resolve,Math.min(300,Math.ceil(remaining))));
+  const budget=Math.floor(deadline-performance.now());
+  if(budget<=0)break;
+  try{
+   const next=await readPowerShellCommand(body.computer_id,body.command_id,Math.min(12000,budget));
+   if(!next)throw new Error('MEL_POWERSHELL_COMMAND_NOT_FOUND');
+   command=next;
+  }catch(e){
+   if(e?.name==='AbortError'&&budget<12000)break;
+   throw e;
+  }
  }
  return formatPowerShellCommand(command);
 }
