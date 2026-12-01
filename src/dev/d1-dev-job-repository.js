@@ -702,7 +702,14 @@ export class D1DevJobRepository {
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
       "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
     ).bind(JSON.stringify(requested), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, now, MAINTENANCE_FENCE_ID).run();
-    if (Number(write?.meta?.changes) !== 1) return null;
+    if (Number(write?.meta?.changes) !== 1) {
+      // A concurrent retry with the same idempotency key may have won the
+      // conditional UPDATE. Return that exact lease; never mint a second one.
+      const raced = await this.get(id);
+      const existing = raced?.result_json?.mel_work?.lease;
+      if (existing && existing.agent_id === requested.agent_id && existing.idempotency_key === requested.idempotency_key && Number(existing.expires_at) > now) return existing;
+      return null;
+    }
     const updated = await this.get(id);
     await this.recordEvolution(updated, 'JOB_UPDATED', { mel_work: 'LEASE_CLAIMED', agent_id: requested.agent_id });
     return updated?.result_json?.mel_work?.lease || null;
