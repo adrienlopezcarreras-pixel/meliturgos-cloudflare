@@ -25,13 +25,15 @@
       },
       "ci": {
         "success": 25,
-        "unfinished": 7,
-        "failure": 0,
+        "unfinished": 6,
+        "failure": 1,
         "release_run": 46623703522,
         "package": "pending",
         "previous_qualified_head": "18da138940738b4eb71909d23a8d654e8c96a0a1",
         "release_contract": "success",
-        "native_windows_54_cases": "in_progress"
+        "native_windows_54_cases": "success",
+        "packaged_heartbeat_recovery": "in_progress",
+        "failure_run": 46623703203
       },
       "tasks": [
         "PowerShell UI marker",
