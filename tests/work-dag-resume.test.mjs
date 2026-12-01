@@ -245,3 +245,52 @@ test('mixed interrupted nodes persist unsafe block before any safe retry', async
   assert.equal(calls,0);
   assert.equal((await store.load()).nodes[1].status,WORK_NODE_STATUS.BLOCKED);
 });
+
+test('ownership loss during external execution preserves RUNNING checkpoint and stops downstream work', async () => {
+  const { store, job } = await setup('heartbeat-loss-during-executor');
+  const dag = createWorkDag({jobId:job.id,goal:'Recover without losing committed work',
+    nodes:[{id:'done',idempotent:true},{id:'interrupted',idempotent:true,depends_on:['done']},
+      {id:'later',idempotent:true,depends_on:['interrupted']}]});
+  await store.save(dag);
+  const calls=[];
+  let active=true;
+  const assertActive=()=>{if(!active)throw Object.assign(new Error('WORK_DAG_LEASE_LOST'),{code:'WORK_DAG_LEASE_LOST'});};
+  const first=new WorkDagRunner({store,executors:{TASK:async node=>{
+    calls.push(node.id);
+    if(node.id==='interrupted')active=false;
+    return {artifacts:[{name:node.id}]};
+  }}});
+  await assert.rejects(first.run(null,{assertActive}),{code:'WORK_DAG_LEASE_LOST'});
+  const checkpoint=await store.load();
+  assert.deepEqual(checkpoint.nodes.map(n=>n.status),['COMPLETED','RUNNING','PENDING']);
+  assert.deepEqual(checkpoint.artifacts.map(a=>a.node_id),['done']);
+  assert.deepEqual(calls,['done','interrupted']);
+  assert.equal(checkpoint.audit.some(a=>a.event==='WORK_NODE_FAILED'),false);
+  const successor=new WorkDagRunner({store,executors:{TASK:async node=>{
+    calls.push(node.id);return {artifacts:[{name:node.id}]};
+  }}});
+  const result=await successor.run();
+  assert.equal(result.status,WORK_DAG_STATUS.COMPLETED);
+  assert.deepEqual(calls,['done','interrupted','interrupted','later']);
+  assert.deepEqual(result.nodes.map(n=>n.attempts),[1,2,1]);
+  await verifyWorkDag(await store.load());
+});
+
+test('ownership loss during a non-idempotent executor never permits automatic replay', async () => {
+  const {store,job}=await setup('heartbeat-loss-unsafe-executor');
+  await store.save(createWorkDag({jobId:job.id,goal:'Avoid ambiguous side effects',
+    nodes:[{id:'unsafe',idempotent:false},{id:'later',idempotent:true,depends_on:['unsafe']}]}));
+  let calls=0;
+  let active=true;
+  const first=new WorkDagRunner({store,executors:{TASK:async()=>{calls++;active=false;return {ok:true};}}});
+  await assert.rejects(first.run(null,{assertActive:()=>{
+    if(!active)throw Object.assign(new Error('WORK_DAG_LEASE_LOST'),{code:'WORK_DAG_LEASE_LOST'});
+  }}),{code:'WORK_DAG_LEASE_LOST'});
+  assert.equal((await store.load()).nodes[0].status,WORK_NODE_STATUS.RUNNING);
+  const successor=new WorkDagRunner({store,executors:{TASK:async()=>{calls++;return {ok:true};}}});
+  const result=await successor.run();
+  assert.equal(result.status,WORK_DAG_STATUS.BLOCKED);
+  assert.equal(result.nodes[0].error,'INTERRUPTED_NON_IDEMPOTENT_NODE');
+  assert.equal(result.nodes[1].status,WORK_NODE_STATUS.PENDING);
+  assert.equal(calls,1);
+});
