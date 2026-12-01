@@ -680,14 +680,21 @@ export function registerWorkCapabilities(bus, { db } = {}) {
     const workStore = new D1WorkDagStore(db, dagId);
     let dag = await workStore.load();
     if (!dag) {
-      dag = await workStore.save(createWorkDag({
-        id: dagId,
-        jobId: dagId,
-        goal: record.goal,
-        conversationId: record.conversation_id || record.plan?.conversation_id || null,
-        nodes: compileWorkPlanNodes(record.plan),
-      }));
-    } else {
+      try {
+        dag = await workStore.createNew(createWorkDag({
+          id: dagId,
+          jobId: dagId,
+          goal: record.goal,
+          conversationId: record.conversation_id || record.plan?.conversation_id || null,
+          nodes: compileWorkPlanNodes(record.plan),
+        }));
+      } catch (error) {
+        if (error?.code !== 'WORK_DAG_ALREADY_EXISTS') throw error;
+        dag = await workStore.load();
+        if (!dag) throw workError('WORK_DAG_NOT_FOUND');
+      }
+    }
+    {
       const expectedIds = compileWorkPlanNodes(record.plan).map((node) => node.id);
       const actualIds = dag.nodes.map((node) => node.id);
       if (dag.goal !== record.goal || JSON.stringify(actualIds) !== JSON.stringify(expectedIds)) {
