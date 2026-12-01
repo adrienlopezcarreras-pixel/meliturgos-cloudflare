@@ -159,7 +159,8 @@ export function createCompanionSovereigntyExecutor(env,{
     const qualifiedAction=rawAction.startsWith('sovereignty.')
       ? rawAction
       : capabilityId+'.'+rawAction;
-    if(!isLocalSovereigntyAction(qualifiedAction)){
+    // The namespace used for admission must match the dispatched action.
+    if(!qualifiedAction.startsWith(capabilityId+'.')||!isLocalSovereigntyAction(qualifiedAction)){
       return{ok:false,code:'SOVEREIGNTY_ACTION_NOT_ALLOWED'};
     }
 
