@@ -702,7 +702,7 @@ export class D1DevJobRepository {
     const result = { ...(job.result_json || {}), mel_work: melWork };
     if (!this.db) {
       const row = this.memory.get(id);
-      if (!row || row.status !== 'QUEUED') return null;
+      if (!row || !['QUEUED', 'CLAIMED'].includes(String(row.status || '').toUpperCase())) return null;
       const active = row.result_json?.mel_work?.lease;
       if (active && Number(active.expires_at) > now) return null;
       const claimed = { ...row, result_json: result, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) };
@@ -785,7 +785,7 @@ export class D1DevJobRepository {
       return final;
     }
     const write = await this.db.prepare(
-      "UPDATE dev_jobs SET status=?,result_json=json_set(result_json,'$.mel_work.outcome',json(?),'$.mel_work.lease.expires_at',?),updated_at=? " +
+      "UPDATE dev_jobs SET status=?,result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.outcome',json(?),'$.mel_work.lease.expires_at',?),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
       "AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? AND json_extract(result_json,'$.mel_work.lease.expires_at')>?"
     ).bind(outcome, JSON.stringify(final), now, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, idempotency_key, now).run();
