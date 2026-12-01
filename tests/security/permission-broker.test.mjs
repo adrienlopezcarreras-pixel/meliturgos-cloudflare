@@ -408,3 +408,17 @@ test('secondary principal fails closed for shared password and incomplete config
   }
   assert.equal(permissionBrokerPrincipal(req2,{...distinct,MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two '}),null);
 });
+
+
+test('secondary Broker device binding requires an exact configured device', async()=>{
+  const {permissionBrokerDeviceAllowed}=await import('../../src/core/security.js');
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02,pc-03'};
+  const p={actor:'second-owner',owner:'owner-two'};
+  assert.equal(permissionBrokerDeviceAllowed(e,p,'pc-02'),true);
+  assert.equal(permissionBrokerDeviceAllowed(e,p,'pc-03'),true);
+  for(const id of ['pc-01','*','pc-02 ','PC-02','',null]) assert.equal(permissionBrokerDeviceAllowed(e,p,id),false);
+  for(const ids of ['', '*','pc-02,','pc-02, pc-03',Array(65).fill('pc-02').join(',')]) assert.equal(permissionBrokerDeviceAllowed({...e,MEL_PERMISSION_SECONDARY_DEVICE_IDS:ids},p,'pc-02'),false);
+  assert.equal(permissionBrokerDeviceAllowed(e,{actor:'intruder',owner:'owner-two'},'pc-02'),false);
+  assert.equal(permissionBrokerDeviceAllowed(e,{actor:'second-owner',owner:'adrien'},'pc-02'),false);
+  assert.equal(permissionBrokerDeviceAllowed(e,{actor:'adrien',owner:'adrien'},'pc-01'),true);
+});
