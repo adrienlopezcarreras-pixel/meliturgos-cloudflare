@@ -71,7 +71,7 @@ test('mel.work.v1 API refuses wildcard grant and malformed job identifiers', asy
   const db = sqliteD1();
   try {
     const e = env(db);
-    const badRoute = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/../claim', {
+    const badRoute = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/bad%2Fid/claim', {
       agent_id: 'via-win-01', device_id: 'VIA-PC-01',
     }), e);
     assert.equal(badRoute.status, 404);
@@ -112,4 +112,16 @@ test('mel.work.v1 completion and failure are lease-bound terminal transitions', 
     assert.equal(failed.status, 200);
     assert.equal((await repo.get(failedJob.id)).status, 'FAILED');
   } finally { db.close(); }
+});
+
+import app from '../src/index.js';
+
+test('canonical worker mounts Permission Center and mel.work.v1 API routes', async () => {
+  const env = { MELITURGOS_USER: 'adrien', MELITURGOS_PASSWORD: 'primary-test-secret' };
+  const permissionCenter = await app.fetch(new Request('https://mel.test/permission-center'), env, {});
+  assert.equal(permissionCenter.status, 401, 'Permission Center route is mounted and requires Broker credentials');
+  const workRoute = await app.fetch(new Request('https://mel.test/api/mel/work/v1/jobs/job-01/claim', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agent_id: 'via-01', device_id: 'VIA-PC-01' }),
+  }), env, {});
+  assert.equal(workRoute.status, 401, 'mel.work.v1 route is mounted and rejects unauthenticated callers');
 });
