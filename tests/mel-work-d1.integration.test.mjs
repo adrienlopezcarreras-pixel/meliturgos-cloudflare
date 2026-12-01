@@ -168,3 +168,18 @@ test('checkpoint survives repository reconstruction and a fresh lease', async ()
     assert.equal((await repo.checkpointMelWork(job.id,{...next,checkpoint:{sequence:2,phase:'compile',progress:60,source_sha:'d'.repeat(40)}})).sequence,2);
   } finally {db.close();}
 });
+
+test('concurrent heartbeats never shorten the persisted lease', async () => {
+  const db = sqliteD1();
+  try {
+    const repo = new D1DevJobRepository(db);
+    const job = await repo.create({id:'mel-work-heartbeat-race-01',requested_by:'test',goal:'heartbeat race'});
+    const args = {agentId:'via-01',idempotencyKey:'claim:heartbeat:1',now:50_000_000,leaseMs:60_000};
+    const lease = await repo.claimMelWork(job.id,args);
+    assert.ok(lease);
+    const results = await Promise.all([repo.heartbeatMelWork(job.id,{...args,now:args.now+10000,leaseMs:60000}),repo.heartbeatMelWork(job.id,{...args,now:args.now+5000,leaseMs:60000})]);
+    assert.ok(results.every(Boolean));
+    assert.equal((await repo.get(job.id)).result_json.mel_work.lease.expires_at,args.now+70000);
+    assert.equal((await repo.heartbeatMelWork(job.id,{...args,now:args.now+1000})).expires_at,args.now+70000);
+  } finally {db.close();}
+});
