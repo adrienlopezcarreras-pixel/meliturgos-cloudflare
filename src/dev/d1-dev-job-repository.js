@@ -686,15 +686,16 @@ export class D1DevJobRepository {
   // mel.work.v1 task leases live on the canonical dev_jobs row. They do not
   // create a parallel queue or change the existing Bridge lifecycle status.
   async claimMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000, permission = null } = {}) {
+    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null);
     if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
     await this.init();
     const { createMelWorkLease } = await import('../evolution/mel-work-contract.js');
-    const requested = createMelWorkLease({ agentId, idempotencyKey, now, leaseMs });
+    const requested = { ...createMelWorkLease({ agentId, idempotencyKey, now, leaseMs }), owner_id: permission?.owner ?? null, device_id: permission?.deviceId ?? null };
     const job = await this.get(id);
     if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
     const current = job.result_json?.mel_work?.lease;
     if (current && Number(current.expires_at) > now) {
-      if (current.agent_id === requested.agent_id && current.idempotency_key === requested.idempotency_key) return current;
+      if (matchesIdentity(current) && current.agent_id === requested.agent_id && current.idempotency_key === requested.idempotency_key) return current;
       return null;
     }
     if (!['QUEUED', 'CLAIMED'].includes(String(job.status || '').toUpperCase())) return null;
@@ -720,7 +721,7 @@ export class D1DevJobRepository {
     if (Number(write?.meta?.changes) !== 1) {
       const raced = await this.get(id);
       const existing = raced?.result_json?.mel_work?.lease;
-      if (existing && existing.agent_id === requested.agent_id && existing.idempotency_key === requested.idempotency_key && Number(existing.expires_at) > now) return existing;
+      if (existing && matchesIdentity(existing) && existing.agent_id === requested.agent_id && existing.idempotency_key === requested.idempotency_key && Number(existing.expires_at) > now) return existing;
       return null;
     }
     const updated = await this.get(id);
@@ -729,6 +730,7 @@ export class D1DevJobRepository {
   }
 
   async heartbeatMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000, permission = null } = {}) {
+    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null);
     if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
     await this.init();
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, normalizeMelWorkLeaseMs } = await import('../evolution/mel-work-contract.js');
@@ -738,12 +740,12 @@ export class D1DevJobRepository {
     const job = await this.get(id);
     if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
     const current = job.result_json?.mel_work?.lease;
-    if (!current || current.agent_id !== agent_id || current.idempotency_key !== idempotency_key || Number(current.expires_at) <= now) return null;
+    if (!current || !matchesIdentity(current) || current.agent_id !== agent_id || current.idempotency_key !== idempotency_key || Number(current.expires_at) <= now) return null;
     const renewed = { ...current, expires_at: now + duration };
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work?.lease;
-      if (!row || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
+      if (!row || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), lease: renewed } };
       this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
       return renewed;
@@ -751,15 +753,16 @@ export class D1DevJobRepository {
     const write = await this.db.prepare(
       "UPDATE dev_jobs SET result_json=json_set(result_json,'$.mel_work.lease.expires_at',?),updated_at=? " +
       "WHERE id=? AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
-      "AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
       "AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
       "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
-    ).bind(renewed.expires_at, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, idempotency_key, now, MAINTENANCE_FENCE_ID).run();
+    ).bind(renewed.expires_at, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now, MAINTENANCE_FENCE_ID).run();
     return Number(write?.meta?.changes) === 1 ? renewed : null;
   }
 
   async finalizeMelWork(id, { agentId, idempotencyKey, outcome, evidence = {}, now = Date.now(), permission = null } = {}) {
+    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null);
     if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
     await this.init();
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey } = await import('../evolution/mel-work-contract.js');
@@ -772,12 +775,12 @@ export class D1DevJobRepository {
     const job = await this.get(id);
     if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
     const lease = job.result_json?.mel_work?.lease;
-    if (!lease || lease.agent_id !== agent_id || lease.idempotency_key !== idempotency_key || Number(lease.expires_at) <= now) return null;
+    if (!lease || !matchesIdentity(lease) || lease.agent_id !== agent_id || lease.idempotency_key !== idempotency_key || Number(lease.expires_at) <= now) return null;
     const final = { outcome, evidence, finalized_at: now, agent_id };
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work?.lease;
-      if (!row || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
+      if (!row || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), outcome: final, lease: { ...latest, expires_at: now } } };
       const updated = { ...row, status: outcome, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) };
       this.memory.set(id, updated);
@@ -787,8 +790,8 @@ export class D1DevJobRepository {
     const write = await this.db.prepare(
       "UPDATE dev_jobs SET status=?,result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.outcome',json(?),'$.mel_work.lease.expires_at',?),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
-      "AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? AND json_extract(result_json,'$.mel_work.lease.expires_at')>?"
-    ).bind(outcome, JSON.stringify(final), now, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, idempotency_key, now).run();
+      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? AND json_extract(result_json,'$.mel_work.lease.expires_at')>?"
+    ).bind(outcome, JSON.stringify(final), now, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now).run();
     if (Number(write?.meta?.changes) !== 1) return null;
     const updated = await this.get(id);
     await this.recordEvolution(updated, 'JOB_UPDATED', { mel_work: outcome, agent_id });
@@ -796,6 +799,7 @@ export class D1DevJobRepository {
   }
 
   async checkpointMelWork(id, { agentId, idempotencyKey, checkpoint, now = Date.now(), permission = null } = {}) {
+    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null);
     if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
     await this.init();
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, assertMelWorkCheckpointAdvances } = await import('../evolution/mel-work-contract.js');
@@ -804,13 +808,13 @@ export class D1DevJobRepository {
     const job = await this.get(id);
     if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
     const lease = job.result_json?.mel_work?.lease;
-    if (!lease || lease.agent_id !== agent_id || lease.idempotency_key !== idempotency_key || Number(lease.expires_at) <= now) return null;
+    if (!lease || !matchesIdentity(lease) || lease.agent_id !== agent_id || lease.idempotency_key !== idempotency_key || Number(lease.expires_at) <= now) return null;
     const previous = job.result_json?.mel_work?.checkpoint || null;
     const next = assertMelWorkCheckpointAdvances(previous, checkpoint);
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work;
-      if (!row || latest?.lease?.agent_id !== agent_id || latest?.lease?.idempotency_key !== idempotency_key || Number(latest?.lease?.expires_at) <= now) return null;
+      if (!row || !matchesIdentity(latest?.lease) || latest?.lease?.agent_id !== agent_id || latest?.lease?.idempotency_key !== idempotency_key || Number(latest?.lease?.expires_at) <= now) return null;
       if (Number(latest?.checkpoint?.sequence || 0) !== Number(previous?.sequence || 0)) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...latest, checkpoint: next } };
       this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
@@ -819,12 +823,12 @@ export class D1DevJobRepository {
     const write = await this.db.prepare(
       "UPDATE dev_jobs SET result_json=json_set(result_json,'$.mel_work.checkpoint',json(?)),updated_at=? " +
       "WHERE id=? AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
-      "AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
       "AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
       "AND COALESCE(json_extract(result_json,'$.mel_work.checkpoint.sequence'),0)=? " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
       "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
-    ).bind(JSON.stringify(next), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, idempotency_key, now, Number(previous?.sequence || 0), MAINTENANCE_FENCE_ID).run();
+    ).bind(JSON.stringify(next), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now, Number(previous?.sequence || 0), MAINTENANCE_FENCE_ID).run();
     return Number(write?.meta?.changes) === 1 ? next : null;
   }
 
