@@ -406,3 +406,36 @@ for(const lostAck of [false,true]){
     }finally{db.close();}
   });
 }
+
+for(const [pendingAuthority,otherAuthority] of Object.keys(periodicAuthorities).flatMap(a=>
+  Object.keys(periodicAuthorities).filter(b=>a!==b).map(b=>[a,b]))){
+  test(`periodic ${otherAuthority} recovers an interrupted ${pendingAuthority} reservation without dispatch`,async()=>{
+    const db=await peerReceiptFixture();
+    try{
+      const {id,schema,capability}=periodicAuthorities[pendingAuthority];
+      const now=Date.now();
+      const state={schema,status:'PREPARED',dispatch_phase:'RESERVED',source_sha:'a'.repeat(40),
+        receipt:{command_id:'peer-command',device_id:'device-1',action:capability+'.health',
+          prepared_at:now-5000,deadline_at:now+60000}};
+      const insert=()=>db.prepare('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)')
+        .bind(id,JSON.stringify(state),now).run();
+      await insert();
+      const store=createPeriodicCompanionReceiptStore(db,otherAuthority);
+      assert.equal((await store.recoverOutstanding()).reason,'REMOTE_RECEIPT_PENDING');
+      assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
+      state.receipt.deadline_at=now-1000;
+      await db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?')
+        .bind(JSON.stringify(state),id).run();
+      const result=await store.recoverOutstanding();
+      assert.equal(result.reason,'REMOTE_RECEIPT_RECONCILED');
+      assert.equal(result.remote_status,'NOT_SUBMITTED');
+      assert.equal(result.replay_safe,false);
+      const rows=(await db.prepare('SELECT * FROM mel_sovereignty_runtime_state').all()).results;
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].id,id);
+      assert.equal(JSON.parse(rows[0].state_json).status,'SETTLED');
+      assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
+      assert.equal(await store.recoverOutstanding(),null);
+    }finally{db.close();}
+  });
+}

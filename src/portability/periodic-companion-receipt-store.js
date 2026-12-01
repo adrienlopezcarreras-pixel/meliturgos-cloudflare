@@ -91,7 +91,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
   }
   // Recover the existing timeout policy after a Worker restart. Never
   // cancel claimed/running work, infer absence, or enqueue from recovery.
-  async function expirePending(receipt,raw,diagnosis,correlation){
+  async function expirePending(receipt,raw,diagnosis,correlation,cfg){
     const bound=correlation.expectedSessionId!==null;
     const now=Date.now();
     if(now<receipt.deadline_at||diagnosis.status!=='PENDING')return diagnosis;
@@ -113,7 +113,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
               AND claimed_at IS NULL AND finished_at IS NULL AND plan_json=?
               ${bound?'AND session_id=?':''}
               AND EXISTS (SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=? AND state_json=?)`)
-            .bind(now,receipt.command_id,receipt.device_id,row.plan_json,...(bound?[correlation.expectedSessionId]:[]),config.id,raw).run();
+            .bind(now,receipt.command_id,receipt.device_id,row.plan_json,...(bound?[correlation.expectedSessionId]:[]),cfg.id,raw).run();
           if(result?.success!==false&&result?.meta?.changes===1){
             return {...diagnosis,status:'FAILED',outcome:'FAILED',reason:'EXPIRED_PENDING_COMMAND_CANCELLED'};
           }
@@ -127,8 +127,8 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       return {...diagnosis,reason:'RECEIPT_EXPIRY_WRITE_UNVERIFIED'};
     }
   }
-  async function reconcile(expectedCommandId=null,{repairExpired=false}={}){
-    const current=await read();
+  async function reconcile(expectedCommandId=null,{repairExpired=false,cfg=config}={}){
+    const current=await read(cfg);
     if(!current)return {status:'ABSENT'};
     const {state,raw}=current;
     const receipt=state.receipt;
@@ -147,7 +147,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
        diagnosis.reason==='RECEIPT_NOT_FOUND'){
       // CAS and global command-ID absence are checked in the same SQL write.
       // A late dispatcher or an ID collision cannot release this reservation.
-      if(await settleExpiredReservation(db,{slot:config.id,raw})){
+      if(await settleExpiredReservation(db,{slot:cfg.id,raw})){
         return {status:'SETTLED',diagnosis:{command_id:receipt.command_id,device_id:receipt.device_id,
           status:'NOT_SUBMITTED',outcome:'NOT_SUBMITTED',reason:'EXPIRED_RESERVATION_NOT_DISPATCHED',replay_safe:false}};
       }
@@ -155,23 +155,29 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     }
     // An atomic RESERVED state cannot legitimately own a queued command.
     if(state.dispatch_phase==='RESERVED')return {status:'PENDING',diagnosis};
-    if(repairExpired)diagnosis=await expirePending(receipt,raw,diagnosis,correlation);
+    if(repairExpired)diagnosis=await expirePending(receipt,raw,diagnosis,correlation,cfg);
     if(!['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(diagnosis.outcome))return {status:'PENDING',diagnosis};
     const settled={...state,status:'SETTLED',diagnosis,settled_at:Date.now()};
     const result=await db.prepare(`UPDATE mel_sovereignty_runtime_state SET state_json=?,updated_at=?
       WHERE id=? AND state_json=?`)
-      .bind(JSON.stringify(settled),Date.now(),config.id,raw).run();
+      .bind(JSON.stringify(settled),Date.now(),cfg.id,raw).run();
     if(result?.success===false||result?.meta?.changes!==1)return {status:'SUPERSEDED'};
     return {status:'SETTLED',diagnosis};
   }
   async function recoverOutstanding(){
-    const outstanding=await read();
-    if(outstanding?.state.status!=='PREPARED')return null;
-    const recovered=await reconcile(outstanding.state.receipt.command_id,{repairExpired:true});
-    return {ok:recovered.status==='SETTLED',skipped:true,
-      reason:recovered.status==='SETTLED'?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING',
-      receipt_status:recovered.status,remote_status:recovered.diagnosis?.status??'UNKNOWN',
-      receipt_reason:recovered.diagnosis?.reason??'RECEIPT_STATE_CHANGED',replay_safe:false};
+    // A disabled or delayed periodic lane must not permanently hold the
+    // global receipt fence. Any lane may reconcile a known peer slot, using
+    // that slot's schema and the same exact-command CAS, never peer dispatch.
+    for(const cfg of [config,...peers]){
+      const outstanding=await read(cfg);
+      if(outstanding?.state.status!=='PREPARED')continue;
+      const recovered=await reconcile(outstanding.state.receipt.command_id,{repairExpired:true,cfg});
+      return {ok:recovered.status==='SETTLED',skipped:true,
+        reason:recovered.status==='SETTLED'?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING',
+        receipt_status:recovered.status,remote_status:recovered.diagnosis?.status??'UNKNOWN',
+        receipt_reason:recovered.diagnosis?.reason??'RECEIPT_STATE_CHANGED',replay_safe:false};
+    }
+    return null;
   }
   function createExecutor(env,{sourceSha,deviceId,timeoutMs}={}){
     return async input=>{
