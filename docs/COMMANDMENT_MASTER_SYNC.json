@@ -218,10 +218,27 @@
       "next_action": "Reconcile main registry before merge; verify owner identity distinction with Broker owner; signed release and candidate PC acceptance remain pending."
     },
     "3": {
-      "status": "awaiting_owner_update",
+      "status": "in_progress",
       "prs": [
         3368
-      ]
+      ],
+      "priorities": {
+        "via_percent": 60,
+        "broker_percent": 40,
+        "lab": "suspended"
+      },
+      "via": {
+        "project": "mel-group6705044/MEL-project",
+        "mr": 75,
+        "branch": "integration/via-mel-companion-audit-20261120",
+        "candidate_head": "3f11a20b78430f835872da10cd47fbfb54f6f744",
+        "pipeline": 3139259050,
+        "qualification": "running",
+        "latest_change": "Shared Blender/Godot supervisor interrupts on owner stop, session loss or failed host probe; regression scenarios added.",
+        "real_windows_tested": false
+      },
+      "budget_extra_eur": 0,
+      "next_action": "Qualify MR !75 exact candidate, continue native Permission Center and reconcile Broker PRs; no LAB changes, no local permission changes."
     }
   },
   "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
