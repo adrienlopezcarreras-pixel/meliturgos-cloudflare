@@ -30,7 +30,7 @@ test('mini.ble.pair is owner-only and queues the fixed command', async () => {
   const env = { DB, MELITURGOS_USER: 'adrien', MELITURGOS_PASSWORD: 'test' };
   assert.equal((await maybeHandleComputerApi(request('/api/computer/v1/status'), env)).status, 200);
   await DB.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
-    .bind('pc-1', 'h', 'PC', 'windows', JSON.stringify(['computer.use']), JSON.stringify([]), 0, Date.now(), Date.now(), JSON.stringify({ remote_access_enabled: true })).run();
+    .bind('pc-1', 'h', 'PC', 'windows', JSON.stringify(['computer.use']), JSON.stringify(['powershell']), 0, Date.now(), Date.now(), JSON.stringify({ engine_heartbeat_at: Date.now(), remote_access_enabled: true })).run();
   const grant = await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants', {
     method:'POST', headers:{ authorization:ownerAuth, 'content-type':'application/json', 'idempotency-key':'test-mini-ble-powershell-grant-0001' },
     body:JSON.stringify({ scope:'companion:powershell', resource:'pc-1', device_id:'pc-1', ttl_seconds:3600 })
