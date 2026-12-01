@@ -52,11 +52,16 @@ export async function ensureCompanionSovereigntyTables(db){
 
 function engineHeartbeatFresh(row,{now=Date.now(),onlineWithinMs=35000}={}){
   if(!row||Number(row.halted)===1||String(row.platform||'').toLowerCase()!=='windows')return false;
-  if(now-Number(row.last_seen_at||0)>=onlineWithinMs)return false;
+  // Both server-recorded timestamps must be finite and in the past.
+  // A future/invalid timestamp is not evidence that the remote engine is online.
+  const fresh=value=>{
+    const at=Number(value);
+    return Number.isFinite(at)&&at>0&&at<=now&&now-at<onlineWithinMs;
+  };
+  if(!fresh(row.last_seen_at))return false;
   try{
     const metadata=JSON.parse(row.metadata||'{}');
-    const engineHeartbeatAt=Number(metadata.engine_heartbeat_at||0);
-    return engineHeartbeatAt>0&&now-engineHeartbeatAt<onlineWithinMs;
+    return fresh(metadata.engine_heartbeat_at);
   }catch{return false;}
 }
 
