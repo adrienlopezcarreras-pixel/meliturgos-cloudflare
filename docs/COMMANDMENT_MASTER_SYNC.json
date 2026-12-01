@@ -4,7 +4,8 @@
   "owners": {
     "1": "MEL",
     "2": "Companion normal",
-    "3": "Broker, Permission Center, LAB, VIA"
+    "3": "Broker, Permission Center, LAB, VIA",
+    "4": "Coordination, réconciliation, qualification transversale"
   },
   "reservations": [],
   "workstreams": {
@@ -166,6 +167,80 @@
         2
       ],
       "budget_extra_eur": 0
+    },
+    "4": {
+      "status": "in_progress",
+      "tasks": [
+        {
+          "id": "C4-001",
+          "priority": "P0",
+          "status": "in_progress",
+          "next": "Synchroniser le registre Markdown et JSON sans écraser les autres responsables"
+        },
+        {
+          "id": "C4-002",
+          "priority": "P0",
+          "status": "in_progress",
+          "prs": [
+            3352,
+            3369,
+            3360,
+            3363,
+            3368
+          ],
+          "next": "Comparer les HEAD et préserver les commits uniques avant fermeture"
+        },
+        {
+          "id": "C4-003",
+          "priority": "P0",
+          "status": "in_qualification",
+          "files": [
+            "prepared/MEL-FOUNDER-06.json",
+            "tests/mini-usb-provision.test.mjs"
+          ],
+          "evidence": {
+            "head": "18da138940738b4eb71909d23a8d654e8c96a0a1",
+            "run": 46621969773,
+            "job": 142553779359,
+            "identical_package_files": 4,
+            "total_package_files": 5,
+            "coordination_comment": 7307672085,
+            "fix_commit": "d38b6b727d36e745d5214054691f0ba5ace20dac",
+            "identical_package_files_after_fix": 5,
+            "old_test_lines_preserved": true,
+            "latest_head": "60e96c794f5514056e6957b6b7088a4bb9141809",
+            "fixture_commits": [
+              "3fdac6c137e0f5a8f6bbc2146b770267163a72ec",
+              "949a389f3cf6b2bfa7e39b549c9af77bae59fb2c",
+              "ec7523170c27d3b22af58340a101d362a4411cdd",
+              "e092812ca8f90586a9f4eae84ccee4d658bf2914"
+            ],
+            "ci": {
+              "queued": 27,
+              "pending": 3,
+              "in_progress": 2,
+              "success": 0,
+              "failure": 0
+            }
+          },
+          "next": "Valider CI exact-HEAD et absence de collision; ne pas certifier le matériel"
+        },
+        {
+          "id": "C4-004",
+          "priority": "P0",
+          "status": "pending",
+          "next": "Coordonner diagnostic transport avec chantier 1; qualifier package exact-HEAD après CI et réservation exclusive",
+          "evidence": {
+            "production_engine": "1.5.31",
+            "mcp": "0.3.0",
+            "wake_state": "http_fallback",
+            "wake_failure": "transport_failure",
+            "candidate_tested": false,
+            "observation_command": "e92b98cf-5f09-48ee-b914-ab233a6338d3"
+          }
+        }
+      ],
+      "real_windows_candidate_tested": false
     }
   },
   "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
