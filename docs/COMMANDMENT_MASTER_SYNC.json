@@ -166,6 +166,16 @@
           "src/devices/computer-companion-api.js"
         ],
         "constraint": "Existing OAuth verifier filters status/control only; no implicit upgrade from graphical control to PowerShell. Broker owner mapping and distinct authorization contract required."
+      },
+      "desktop_version_reporting": {
+        "status": "implemented_pending_ci",
+        "source": "Authenticated Windows supervisor heartbeat metadata.version, separate from engine heartbeat",
+        "fields": [
+          "desktop_version",
+          "desktop_heartbeat_at"
+        ],
+        "freshness_ms": 35000,
+        "physical_candidate_tested": false
       }
     },
     "3": {
