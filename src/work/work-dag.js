@@ -224,6 +224,15 @@ export class WorkDagRunner {
       return dag;
     }
 
+    // A durably blocked mission must not be rewritten or prepare other nodes
+    // for replay on each supervisor tick. Only an explicit resolution that
+    // changes the blocking node state may make the mission runnable again.
+    if (dag.status === WORK_DAG_STATUS.BLOCKED &&
+        dag.nodes.some(node => [WORK_NODE_STATUS.BLOCKED, WORK_NODE_STATUS.FAILED].includes(node.status))) {
+      await verifyWorkDag(dag);
+      return dag;
+    }
+
     // Persist may return a new object; never retain node references across
     // checkpoint writes. Refuse ambiguous side effects before any retry.
     const unsafe = dag.nodes.find(node => node.status === WORK_NODE_STATUS.RUNNING && !node.idempotent);
