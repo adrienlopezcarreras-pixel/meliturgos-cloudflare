@@ -107,6 +107,40 @@ function parseJson(v,fallback=null){
   try{return JSON.parse(String(v||''));}catch{return fallback;}
 }
 
+// Internal read-only diagnostic: callers must obtain these identifiers from a
+// previously authorized execution receipt, never from untrusted client input.
+// Do not expose this helper as a public capability or return remote payloads.
+export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId}={}){
+  const valid=value=>typeof value==='string'&&value.length>0&&value.length<=200&&value===value.trim();
+  if(!db||typeof db.prepare!=='function'||!valid(commandId)||!valid(deviceId))
+    throw Object.assign(new Error('COMPANION_RECEIPT_IDENTITY_REQUIRED'),{code:'COMPANION_RECEIPT_IDENTITY_REQUIRED'});
+  const unknown=reason=>({command_id:commandId,device_id:deviceId,
+    status:'UNKNOWN',outcome:'UNKNOWN',reason,replay_safe:false});
+  let row;
+  try{
+    row=await db.prepare(`SELECT status,plan_json,result_json,error_code
+      FROM computer_commands WHERE id=? AND device_id=? LIMIT 1`)
+      .bind(commandId,deviceId).first();
+  }catch{return unknown('RECEIPT_READ_UNAVAILABLE');}
+  if(!row)return unknown('RECEIPT_NOT_FOUND');
+  const plan=parseJson(row.plan_json,null);
+  if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.internal_executor!==true||
+     plan.owner_authorized!==true||!Array.isArray(plan.steps)||plan.steps.length!==1||
+     !isLocalSovereigntyAction(plan.steps[0]?.action))
+    return unknown('RECEIPT_PROVENANCE_INVALID');
+  const status=String(row.status||'');
+  const base={command_id:commandId,device_id:deviceId,status,outcome:'UNKNOWN',replay_safe:false};
+  if(status==='SUCCEEDED'){
+    const output=parseJson(row.result_json,null)?.outputs?.[0];
+    if(!output||typeof output!=='object'||Array.isArray(output)||!Object.keys(output).length)
+      return {...base,reason:'RESULT_UNVERIFIED'};
+    return {...base,outcome:output.ok===false?'FAILED':'SUCCEEDED',reason:'TERMINAL_RESULT_RECORDED'};
+  }
+  if(status==='FAILED')return {...base,outcome:'FAILED',reason:'TERMINAL_FAILURE_RECORDED'};
+  if(['PENDING','RUNNING','CLAIMED'].includes(status))return {...base,reason:'COMMAND_NOT_TERMINAL'};
+  return unknown('RECEIPT_STATUS_UNRECOGNIZED');
+}
+
 export function createCompanionSovereigntyExecutor(env,{
   deviceId=null,
   pollIntervalMs=300,
@@ -259,6 +293,7 @@ export function createCompanionSovereigntyExecutor(env,{
     // running local model has stopped without an explicit local stop proof.
     let pendingCancelled=false;
     let finalStatus='UNKNOWN';
+    let receiptDiagnosis=null;
     try{
       const cancelled=await env.DB.prepare(`UPDATE computer_commands
         SET status='FAILED',error_code='COMPANION_SOVEREIGNTY_TIMEOUT'
@@ -267,9 +302,8 @@ export function createCompanionSovereigntyExecutor(env,{
       pendingCancelled=Number(cancelled?.meta?.changes||0)>0;
       if(pendingCancelled)finalStatus='FAILED';
       else{
-        const last=await env.DB.prepare('SELECT status FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
-          .bind(commandId,device.id).first();
-        finalStatus=clean(last?.status,50)||'UNKNOWN';
+        receiptDiagnosis=await inspectCompanionSovereigntyReceipt(env.DB,{commandId,deviceId:device.id});
+        finalStatus=receiptDiagnosis.status;
       }
     }catch{finalStatus='UNKNOWN';}
     return{
@@ -283,6 +317,7 @@ export function createCompanionSovereigntyExecutor(env,{
       work_may_still_run:!pendingCancelled,
       last_known_status:finalStatus,
       poll_failures:pollFailures,
+      receipt_diagnosis:receiptDiagnosis,
     };
   };
 }
