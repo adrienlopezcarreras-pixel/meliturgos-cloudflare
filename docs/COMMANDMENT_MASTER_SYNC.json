@@ -9,7 +9,74 @@
   "reservations": [],
   "workstreams": {
     "1": {
-      "status": "awaiting_owner_update"
+      "status": "in_progress",
+      "prs": [
+        3377
+      ],
+      "verified_heads": {
+        "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8"
+      },
+      "candidate_heads": {
+        "3377": "e7e4b5fa0222de389f0aa561a75555c385b17252"
+      },
+      "ci": {
+        "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
+        "3377": {
+          "qualified_intermediate_head": "887bd89c4fb2ede884c24befc14421789b83dafd",
+          "targeted_steps": "success",
+          "mel_work_free": "success",
+          "run": 46648788015,
+          "combined_head": "pending"
+        }
+      },
+      "latest_code": [
+        "atomic_plan_creation",
+        "multi_node_checkpoint_recovery",
+        "fenced_lease_renewal",
+        "heartbeat_lifecycle_in_work_run",
+        "ownership_loss_recovery_tests",
+        "autonomous_retry_after_lease_loss",
+        "scheduler_claim_expiry_fence",
+        "fresh_per_mission_claim_time"
+      ],
+      "dependencies": [
+        2,
+        3
+      ],
+      "blockers": [
+        "Companion startup test correction not yet reconciled into MEL base",
+        "Exact HEAD heartbeat and interruption tests not yet qualified",
+        "External executor already in flight cannot be assumed cancelled"
+      ],
+      "next_action": "Qualify combined #3377 HEAD; reconcile main and existing Companion startup test fix via coordination before merge; no deploy.",
+      "budget_extra_eur": 0,
+      "local_sqlite_proof": {
+        "assertions_passed": 10,
+        "scope": "isolated exact SQL statements, not deployed Cloudflare D1 or full JS runner"
+      },
+      "heartbeat_local_integration": {
+        "head": "887bd89c4fb2ede884c24befc14421789b83dafd",
+        "source_blob": "1d3304e86a67148262839395ba661899a144fc67",
+        "node": "22.16.0",
+        "passed": 5,
+        "failed": 0,
+        "scope": "Exact lease module, real local SQLite file with two connections, minimal D1 adapter and maintenance constant, simulated clock/disconnect plus real timer cancellation; not Cloudflare production or Windows",
+        "scenarios": [
+          "atomic acquisition and expiry with successor",
+          "renewal beyond initial expiry and maintenance fence",
+          "out-of-order monotonic renewal",
+          "simulated database disconnect and subsequent takeover",
+          "real timer cancellation"
+        ]
+      },
+      "superseded_prs": {
+        "3376": {
+          "state": "closed",
+          "replacement": 3377,
+          "verified_exact_code_and_test_blob": true,
+          "prior_targeted_tests": "37/37"
+        }
+      }
     },
     "2": {
       "status": "in_progress",
