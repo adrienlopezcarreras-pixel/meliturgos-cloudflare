@@ -339,3 +339,17 @@ test('async authorization database failure returns a controlled JSON error', asy
   assert.equal(response.status,503);
   assert.equal((await response.json()).code,'TEST_DB_FAILURE');
 });
+
+
+test('Broker preserves authenticated UTF-8 operator identity for Basic and Bearer', async()=>{
+  const e=env();
+  e.MELITURGOS_USER='André';
+  const basic='Basic '+Buffer.from('André:secret','utf8').toString('base64');
+  for (const authorization of [basic,'Bearer secret']) {
+    const response=await maybeHandlePermissionBroker(request('/api/permissions/v1/health','GET',undefined,{authorization,'x-owner-id':'other'}),e);
+    assert.equal(response.status,200);
+    assert.equal((await response.json()).owner,'André');
+  }
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/health','GET',undefined,{authorization:'Basic '+btoa('other:secret')}),e);
+  assert.equal(denied.status,401);
+});
