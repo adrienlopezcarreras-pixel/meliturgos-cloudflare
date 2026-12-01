@@ -117,6 +117,48 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
 '@
   [IO.File]::WriteAllText($ackPath,$ackPrefix + [Environment]::NewLine + $flushSource + $ackBody,[Text.UTF8Encoding]::new($false))
 
+
+  # Isolate Process-Command with synthetic callbacks: no Windows action is run.
+  $processAst = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Process-Command'
+  },$true)
+  if (-not $processAst) { throw 'RESULT_JOURNAL_PROCESS_FUNCTION_MISSING' }
+  . ([scriptblock]::Create($processAst.Extent.Text))
+  $script:ResultJournal = Join-Path $root 'never-created-result.bin'
+  $script:ResultSubmitCalls = @()
+  $script:SimulateStorageFailure = $true
+  $script:SimulateExecutionFailure = $false
+  function Perform-Step($step,$commandId,$schema) {
+    if ($script:SimulateExecutionFailure) { throw 'SYNTHETIC_EXECUTION_FAILURE' }
+    return @{ action='synthetic'; marker='completed' }
+  }
+  function Active-Window { return $null }
+  function Submit-CommandResult($body) {
+    $script:ResultSubmitCalls += ,$body
+    if ($script:SimulateStorageFailure) { throw 'SYNTHETIC_STORAGE_FAILURE' }
+    return $true
+  }
+  $fixture = @{id='synthetic-journal-failure'; plan=@{schema='synthetic';steps=@(@{action='synthetic'})}}
+  $storageFailureObserved = $false
+  try { Process-Command $fixture } catch {
+    if ($_.Exception.Message -ne 'SYNTHETIC_STORAGE_FAILURE') { throw }
+    $storageFailureObserved = $true
+  }
+  if (-not $storageFailureObserved -or $script:ResultSubmitCalls.Count -ne 1 -or $script:ResultSubmitCalls[0].ok -ne $true) {
+    throw 'RESULT_JOURNAL_STORAGE_FAILURE_MISCLASSIFIED_AS_EXECUTION_FAILURE'
+  }
+  if ([IO.File]::Exists($script:ResultJournal)) { throw 'RESULT_JOURNAL_SYNTHETIC_FILE_UNEXPECTED' }
+  $script:ResultSubmitCalls = @()
+  $script:SimulateStorageFailure = $false
+  $script:SimulateExecutionFailure = $true
+  Process-Command $fixture
+  if ($script:ResultSubmitCalls.Count -ne 1 -or $script:ResultSubmitCalls[0].ok -ne $false -or
+      $script:ResultSubmitCalls[0].error_code -cne 'SYNTHETIC_EXECUTION_FAILURE') {
+    throw 'RESULT_JOURNAL_GENUINE_EXECUTION_FAILURE_NOT_REPORTED'
+  }
+  Write-Host 'PASS: storage failure after successful execution is not reclassified; genuine execution failure is reported.'
+
   $writerOutput = @(& $powerShellExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $writerPath -Journal $journal -PayloadPath $payloadPath -WriterPidPath $writerPidPath 2>&1)
   if ($LASTEXITCODE -ne 0) { $writerOutput | ForEach-Object { Write-Host $_ }; throw "RESULT_JOURNAL_WRITER_PROCESS_FAILED:$LASTEXITCODE" }
   if (-not ($writerOutput -join [Environment]::NewLine).Contains('RESULT_JOURNAL_PERSISTED_AFTER_NETWORK_OUTAGE')) { throw 'RESULT_JOURNAL_WRITER_MARKER_MISSING' }

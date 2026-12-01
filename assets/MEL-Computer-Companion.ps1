@@ -5375,6 +5375,7 @@ function Submit-CommandResult($body) {
 
 function Process-Command($command) {
   $outputs = @()
+  $resultSubmissionStarted = $false
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
     if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
@@ -5398,6 +5399,7 @@ function Process-Command($command) {
       $outputs += ,@{ action='desktop.view.request'; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
       Assert-ActiveRemoteCommand ([string]$command.id)
       $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; capture_count=1 } }
+      $resultSubmissionStarted = $true
       [void](Submit-CommandResult $body)
       return
     }
@@ -5407,11 +5409,14 @@ function Process-Command($command) {
     }
     if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
     $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
+    $resultSubmissionStarted = $true
     [void](Submit-CommandResult $body)
   } catch {
     # A delivery failure is not an execution failure. Preserve the durable terminal
     # outcome and let the outer polling loop retry its acknowledgement.
-    if ([System.IO.File]::Exists($script:ResultJournal)) { throw }
+    # A failed durable write may leave no file at all; do not turn an already
+    # completed operation into a synthetic execution failure in that case.
+    if ($resultSubmissionStarted -or [System.IO.File]::Exists($script:ResultJournal)) { throw }
     $code = [string]$_.Exception.Message
     $body = @{ command_id=$command.id; ok=$false; error_code=$code; result=@{ outputs=$outputs } }
     [void](Submit-CommandResult $body)

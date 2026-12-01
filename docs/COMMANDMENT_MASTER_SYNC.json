@@ -432,6 +432,16 @@
         ],
         "windows_ci": "pending",
         "physical": false
+      },
+      "result_journal_storage_failure": {
+        "base": "b9d07865ddb23e4591b84eadbb290dc3fee3e6bb",
+        "change": "Do not reclassify terminal success as execution failure if result persistence throws before journal creation.",
+        "regression_cases": [
+          "successful synthetic operation with storage failure",
+          "genuine synthetic execution failure"
+        ],
+        "windows_ci": "pending",
+        "physical": false
       }
     },
     "3": {
