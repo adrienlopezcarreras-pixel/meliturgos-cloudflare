@@ -221,6 +221,10 @@ export async function assertPermissionGrant(env, { owner, scope, resource, devic
     return { ok: false, code: 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' };
   if (grantId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(grantId)))
     return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
+  const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
+  const actor = owner === primaryOwner ? String(env.MELITURGOS_USER || '') : String(env.MEL_PERMISSION_SECONDARY_USER || '');
+  if (!permissionBrokerDeviceAllowed(env, { owner, actor }, deviceId))
+    return { ok: false, code: 'PERMISSION_DEVICE_NOT_ALLOWED' };
   const resourcePredicate = powershell
     ? 'resource=? AND device_id=?'
     : "(resource=? OR resource='*') AND (device_id IS NULL OR device_id=?)";
