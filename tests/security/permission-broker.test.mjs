@@ -9,11 +9,12 @@ class Statement {
     const s = this.sql;
     if (s.startsWith('CREATE TABLE') || s.startsWith('CREATE INDEX')) return { success: true };
     if (s.includes('INSERT INTO permission_grants')) {
-      const [id, owner, scope, resource, device, status, actor, created, expires, revoked, idem, hash] = this.args;
+      // ACTIVE and NULL are SQL literals in the production INSERT, not bound values.
+      const [id, owner, scope, resource, device, actor, created, expires, idem, hash] = this.args;
       if (this.db.grants.some(x => x.owner_id === owner && x.idempotency_key === idem)) {
         throw new Error('UNIQUE constraint failed');
       }
-      this.db.grants.push({ grant_id:id, owner_id:owner, scope, resource, device_id:device, status, issued_by:actor, created_at:created, expires_at:expires, revoked_at:revoked, idempotency_key:idem, request_hash:hash });
+      this.db.grants.push({ grant_id:id, owner_id:owner, scope, resource, device_id:device, status:'ACTIVE', issued_by:actor, created_at:created, expires_at:expires, revoked_at:null, idempotency_key:idem, request_hash:hash });
       return { success:true, meta:{changes:1} };
     }
     if (s.includes('INSERT INTO permission_audit')) {
@@ -298,8 +299,10 @@ test('grants are bound to owner, scope, device and expiry; idempotency is safe',
   assert.equal((await replay.json()).replayed,true);
   assert.equal(e.DB.grants.length,1);
 
+  // Reuse the key with a different, otherwise valid implemented request.
+  // Unsupported scopes are rejected before idempotency lookup by design.
   const mismatch=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
-    scope:'companion:control',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
+    scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600
   },{'idempotency-key':key}),e);
   assert.equal(mismatch.status,409);
 
