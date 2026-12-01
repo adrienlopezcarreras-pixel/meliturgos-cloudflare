@@ -4225,25 +4225,29 @@ if (-not ('MelPcBoundedReader' -as [type])) {
 }
 
 function PcControl-SystemExec($payload,[string]$commandId="") {
-  $commandProperty = if ($null -ne $payload) { $payload.PSObject.Properties['command'] } else { $null }
-  $command = if ($null -ne $commandProperty) { [string]$commandProperty.Value } else { "" }
+  $payloadValues = @{}
+  if ($payload -is [System.Collections.IDictionary]) {
+    foreach ($name in @('command','timeout_ms','require_success_exit','require_local_powershell_permission')) {
+      if ($payload.Contains($name)) { $payloadValues[$name] = $payload[$name] }
+    }
+  } elseif ($null -ne $payload) {
+    foreach ($name in @('command','timeout_ms','require_success_exit','require_local_powershell_permission')) {
+      $property = $payload.PSObject.Properties[$name]
+      if ($null -ne $property) { $payloadValues[$name] = $property.Value }
+    }
+  }
+  $command = [string]$payloadValues['command']
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
   if ($command.Length -gt 8192) { throw "SYSTEM_COMMAND_TOO_LONG" }
-  $requiresLocalPowerShellOptIn = $false
-  if ($null -ne $payload -and $payload.PSObject.Properties.Name -contains "require_local_powershell_permission") {
-    $requiresLocalPowerShellOptIn = $payload.require_local_powershell_permission -eq $true
-  }
-  $requireSuccessExit = $false
-  if ($null -ne $payload -and $payload.PSObject.Properties.Name -contains "require_success_exit") {
-    $requireSuccessExit = $payload.require_success_exit -eq $true
-  }
+  $requiresLocalPowerShellOptIn = $payloadValues['require_local_powershell_permission'] -eq $true
+  $requireSuccessExit = $payloadValues['require_success_exit'] -eq $true
   if ($requiresLocalPowerShellOptIn) {
     if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
     Assert-LocalPowerShellOptIn
   }
   $timeoutMs = 20000
-  if ($null -ne $payload -and $payload.PSObject.Properties.Name -contains "timeout_ms" -and $payload.timeout_ms) {
-    $timeoutMs = [Math]::Max(500,[Math]::Min(600000,[int]$payload.timeout_ms))
+  if ($payloadValues['timeout_ms']) {
+    $timeoutMs = [Math]::Max(500,[Math]::Min(600000,[int]$payloadValues['timeout_ms']))
   }
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
