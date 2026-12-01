@@ -18,7 +18,7 @@
         "3377": "5083474ad4c221f6a0a7a0472b5a7f59052b7368"
       },
       "candidate_heads": {
-        "3377": "2e6e52b715da85d8dab7f15f891af8058370ae7a"
+        "3377": "6e4d0b7b07eb06a06622262abccf6ff9b0085717"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
@@ -82,7 +82,7 @@
         "External executor already in flight cannot be assumed cancelled",
         "MAX production control endpoint unavailable from current web environment; actual stop reason unverified"
       ],
-      "next_action": "Qualify cross-lane recovery on exact HEAD, test expired pending and claimed peer commands, integrate Broker and verify production MAX state. No owner-stop override.",
+      "next_action": "Qualify bound cross-lane receipt matrix on exact HEAD, connect periodic reconciliation, integrate Broker and verify production MAX state. No owner-stop override.",
       "budget_extra_eur": 0,
       "local_sqlite_proof": {
         "assertions_passed": 10,
@@ -156,6 +156,14 @@
         "commit": "2e6e52b715da85d8dab7f15f891af8058370ae7a",
         "regression_scenarios": 6,
         "scope": "shared fixed authority slots; CAS recovery only, no peer dispatch",
+        "ci": "pending",
+        "production": false
+      },
+      "latest_cross_lane_qualification": {
+        "commit": "6e4d0b7b07eb06a06622262abccf6ff9b0085717",
+        "tests_added": 6,
+        "scenario_matrix": 48,
+        "scope": "SQLite fixture; exact session and plan binding, overdue pending versus claimed/running, terminal recovery; not yet executed",
         "ci": "pending",
         "production": false
       }
