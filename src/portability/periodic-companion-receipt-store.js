@@ -17,6 +17,12 @@ const AUTHORITIES=Object.freeze({
     layers:['source_control','runtime','storage','database','ci','secrets','scheduler','observability'],
     requiresSha:false,
   }),
+  ai:Object.freeze({
+    id:'companion-ai-prevalidation:remote-receipt',
+    schema:'mel.ai.remote-receipt/v1',
+    invalid:'AI_RECEIPT_INVALID',
+    layers:['ai'], requiresSha:false,
+  }),
 });
 const validId=value=>typeof value==='string'&&value.length>0&&value.length<=200&&value===value.trim();
 const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/.test(value);
@@ -24,7 +30,7 @@ const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/.test(value);
 export function createPeriodicCompanionReceiptStore(db,authority){
   const config=Object.hasOwn(AUTHORITIES,authority)?AUTHORITIES[authority]:null;
   if(!config||!db?.prepare)throw Error('PERIODIC_COMPANION_RECEIPT_STORE_INVALID');
-  const peer=authority==='source_control'?AUTHORITIES.infrastructure:AUTHORITIES.source_control;
+  const peers=Object.values(AUTHORITIES).filter(candidate=>candidate!==config);
   const fail=cfg=>Object.assign(new Error(cfg.invalid),{code:cfg.invalid});
   function validate(state,cfg=config){
     const receipt=state?.receipt;
@@ -57,15 +63,17 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     validate(state);
     const previous=await read();
     if(previous&&previous.state.status!=='SETTLED')return false;
-    const competing=await read(peer);
-    if(competing&&competing.state.status!=='SETTLED')return false;
+    const competing=await Promise.all(peers.map(peer=>read(peer)));
+    if(competing.some(row=>row&&row.state.status!=='SETTLED'))return false;
+    const peerFence=peers.map(()=>'(SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?) IS ?').join(' AND ');
+    const peerBindings=peers.flatMap((peer,index)=>[peer.id,competing[index]?.raw??null]);
     // The peer snapshot must still be identical at the actual SQL write.
     // Two authorities observing idle slots cannot both acquire them.
     const result=await db.prepare(`INSERT INTO mel_sovereignty_runtime_state(id,state_json,updated_at)
-      SELECT ?,?,? WHERE (SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?) IS ?
+      SELECT ?,?,? WHERE ${peerFence}
       ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at
       WHERE mel_sovereignty_runtime_state.state_json=?`)
-      .bind(config.id,JSON.stringify(state),Date.now(),peer.id,competing?.raw??null,previous?.raw??null).run();
+      .bind(config.id,JSON.stringify(state),Date.now(),...peerBindings,previous?.raw??null).run();
     return result?.success!==false&&result?.meta?.changes===1;
   }
   async function reconcile(expectedCommandId=null,{notSubmitted=false}={}){
