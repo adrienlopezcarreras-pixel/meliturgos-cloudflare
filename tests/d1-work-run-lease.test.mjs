@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acquireD1WorkRunLease, renewD1WorkRunLease, releaseD1WorkRunLease, WORK_RUN_LEASE_TTL_MS } from '../src/work/d1-work-run-lease.js';
+import { acquireD1WorkRunLease, renewD1WorkRunLease, releaseD1WorkRunLease, startD1WorkRunHeartbeat, WORK_RUN_LEASE_TTL_MS } from '../src/work/d1-work-run-lease.js';
 
 function fakeD1() {
   const leases = new Map();
@@ -113,4 +113,35 @@ test('heartbeat respects maintenance and rejects unverified writes', async () =>
   await assert.rejects(renewD1WorkRunLease(db,lease,{now:2000,ttlMs:0}),{code:'WORK_DAG_LEASE_TIME_INVALID'});
   const unverified={prepare:()=>({bind:()=>({run:async()=>({})})})};
   await assert.rejects(renewD1WorkRunLease(unverified,lease,{now:2000,ttlMs:5000}),{code:'WORK_DAG_LEASE_RENEW_UNVERIFIED'});
+});
+
+test('heartbeat lifecycle renews, stops on lost ownership, and cancels pending timer', async () => {
+  const db=fakeD1();
+  let now=1000;
+  let callback=null;
+  const lease=await acquireD1WorkRunLease(db,'supervised',{now,token:'live'});
+  const heartbeat=startD1WorkRunHeartbeat(db,lease,{
+    clock:()=>now,intervalMs:1000,
+    schedule:fn=>{assert.equal(callback,null);callback=fn;return 1;},
+    cancel:()=>{callback=null;},
+  });
+  async function fire() { const fn=callback;callback=null;await fn(); }
+  now=2000;
+  await fire();
+  assert.equal(db.leases.get('supervised').until,now+WORK_RUN_LEASE_TTL_MS);
+  heartbeat.assertActive();
+  db.paused=true;
+  now=3000;
+  await fire();
+  assert.throws(()=>heartbeat.assertActive(),{code:'WORK_DAG_LEASE_LOST'});
+  assert.equal(callback,null);
+  await heartbeat.stop();
+  db.paused=false;
+  const second=await acquireD1WorkRunLease(db,'another',{now,token:'second'});
+  const stopped=startD1WorkRunHeartbeat(db,second,{
+    clock:()=>now,intervalMs:1000,schedule:fn=>{callback=fn;return 2;},cancel:()=>{callback=null;},
+  });
+  await stopped.stop();
+  assert.equal(callback,null);
+  assert.throws(()=>stopped.assertActive(),{code:'WORK_DAG_LEASE_LOST'});
 });
