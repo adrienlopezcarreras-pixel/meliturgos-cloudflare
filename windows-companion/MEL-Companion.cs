@@ -722,9 +722,9 @@ static class MelApp
             if (CompanionProcess != null)
             {
                 bool running = false;
-                try { running = !CompanionProcess.HasExited; } catch { }
+                try { running = !CompanionProcess.HasExited; } catch (Exception ex) { LogEngineStart(ex); }
                 if (running) return;
-                try { CompanionProcess.Dispose(); } catch { }
+                try { CompanionProcess.Dispose(); } catch (Exception ex) { LogEngineStart(ex); }
                 CompanionProcess = null;
             }
             if (!File.Exists(CompanionPath))
@@ -765,7 +765,7 @@ static class MelApp
             File.AppendAllText(Path.Combine(MelDir, "companion-startup.log"),
                 DateTime.UtcNow.ToString("o") + " [engine] " + (ex == null ? "MEL_ENGINE_PROCESS_MISSING" : ex.ToString()) + Environment.NewLine);
         }
-        catch { }
+        catch (Exception logError) { System.Diagnostics.Debug.WriteLine("MEL_ENGINE_START_LOG_FAILED: " + logError.GetType().Name); }
     }
 
     public static bool CompanionRunning()
