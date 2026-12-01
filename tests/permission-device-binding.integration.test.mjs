@@ -16,7 +16,11 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     const call=(path,method='GET',body)=>maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1'+path,{method,headers:{authorization:'Basic '+btoa('owner:test-secret'),'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),env);
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     assert.equal((await call('/devices','POST',{device_id:'PC-01'})).status,400);
-    assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,201);
+    const concurrent = await Promise.all([
+      call('/devices','POST',{device_id:'PC-01',confirm:true}),
+      call('/devices','POST',{device_id:'PC-01',confirm:true})
+    ]);
+    assert.deepEqual(concurrent.map(r=>r.status).sort((a,b)=>a-b),[201,409]);
     assert.deepEqual(await resolveBoundComputerPrincipal(env,device),{owner:'owner',deviceId:'PC-01'});
     assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,409);
     const listed=await (await call('/devices')).json();
@@ -34,8 +38,8 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     await db.prepare('UPDATE computer_devices SET halted=1').run();
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     await db.prepare('UPDATE computer_devices SET halted=0').run();
-    assert.equal((await call('/devices/PC-01/revoke','POST')).status,200);
-    assert.equal((await call('/devices/PC-01/revoke','POST')).status,200);
+    const revocations=await Promise.all([call('/devices/PC-01/revoke','POST'),call('/devices/PC-01/revoke','POST')]);
+    assert.deepEqual(revocations.map(r=>r.status),[200,200]);
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     const audit=await (await call('/audit')).json();
     assert.deepEqual(audit.events.map(x=>x.action).sort(),['DEVICE_BOUND','DEVICE_UNBOUND']);
