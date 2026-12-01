@@ -1,0 +1,28 @@
+# Commandement maître — synchronisation
+
+Registre commun initialisé le 1er décembre 2026. Chaque chantier actualise sa section après lecture du HEAD et du SHA du fichier. Ne pas écraser une modification concurrente; relire et réconcilier en cas de conflit. Les réservations doivent être explicites et temporaires. Aucun créneau Windows réservé actuellement par le chantier 2.
+
+## Responsabilités
+
+- 1 MEL : autonomie, heartbeat, transport, registre durable, reprise et réparation.
+- 2 Companion normal : moteur Windows/PowerShell, MCP, opt-in, UI, packaging, qualification et tests réels.
+- 3 Broker/LAB/VIA : grants persistants, révocation, identités, audit, enforcement et intégration.
+
+## Chantier 2 — état vérifié
+
+- Base observée : a8a0db975470a77be5c44e69930ba80218557800.
+- PR #3369 : 18da138940738b4eb71909d23a8d654e8c96a0a1. Campagne observée : 13 succès, 19 non terminés, aucun échec retourné à cet instant. Release Windows run 46621970903 en cours.
+- PR #3352 : 8d08536dd57c7c5ad942bfa6fcef2bec7c2c9a22, ouverte, qualification restante.
+- PR #3360 et #3363 : composants moteur et opt-in; #3368 : Broker, responsabilité 3. Ne pas fusionner séparément sans réconciliation.
+- Corrections déjà commitées : tests/companion-powershell-engine-contract.test.mjs (1bba2ef), tests/companion-exec-pipe-drain.test.mjs (18da138). Validation CI en attente.
+- Restant : marqueur PowerShell UI, refus 403 (coordination 3), exceptions UI, tests runtime 54/54, révocation/expiration/persistance (3), confinement et annulation, heartbeat/reconnexion (1), MCP 0.4.0, packaging/installation/mise à jour/désinstallation, qualification #3352, tests PC réel et preuve de livraison.
+- Blocages : aucun test PC réel effectué dans cette intervention; aucun droit local modifié. Pas de publication avant qualification.
+- Prochaine action : lire les résultats exact-HEAD du workflow release et UI; corriger uniquement les défauts restant reproductibles.
+
+## Chantiers 1 et 3
+
+À compléter par leurs responsables à partir des preuves GitHub; état non certifié ici.
+
+## Règles communes
+
+Contrat unique de permissions, commandes/résultats, supervision et reprise; budget supplémentaire 0 EUR; préserver OAuth et secrets; aucune fusion ou publication non qualifiée. Les observations ne constituent pas une preuve d'exécution.
