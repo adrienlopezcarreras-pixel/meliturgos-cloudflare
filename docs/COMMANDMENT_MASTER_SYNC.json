@@ -135,6 +135,16 @@
         "status": "requalification_required",
         "historical_pr_3352": "closed, integrated via ae303b5d",
         "physical_candidate_tested": false
+      },
+      "historical_reconciliation": {
+        "pr3360": {
+          "identical_files_verified": 13,
+          "missing": "Windows triad CI qualification restored (54 cases, signed HMAC, mutex, bounded execution, packaged heartbeat recovery and per-user ACL); pending full content audit and CI"
+        },
+        "pr3363": {
+          "identical_added_files_verified": 5,
+          "status": "remaining modified files to compare"
+        }
       }
     },
     "3": {

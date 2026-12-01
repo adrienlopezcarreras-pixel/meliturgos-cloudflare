@@ -124,6 +124,8 @@ test('PIPE_DRAIN_TIMEOUT has deterministic Windows coverage and an exact 54-case
   assert.match(runtimeSource, /54_250_RUN_STRESS_DURATION_BOUNDED/);
   assert.match(runtimeSource, /WINDOWS_POWERSHELL_ENGINE_TESTS=' \+ \$passed \+ '\/54'/);
   assert.match(releaseWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=54\/54/);
+  const triadWorkflow = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
+  assert.match(triadWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=54\/54/);
 });
 
 test('all termination paths close the job and bound both pipe readers before retrieving results', () => {
