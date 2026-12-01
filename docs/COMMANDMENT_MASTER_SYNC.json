@@ -387,6 +387,14 @@
           "Requalify merged exact HEAD and confirm physical candidate before signed publication"
         ],
         "production": false
+      },
+      "result_journal_durability": {
+        "commit": "8cdba255bd60d759374444e93764ad5f64f8a86b",
+        "engine_blob": "4333051368d48c0386f65fcd22a8de2d3f6b4e6e",
+        "static_readback": 6,
+        "windows_ci": "pending",
+        "physical": false,
+        "scope": "exclusive encrypted temporary file, disk flush before rename, cleanup and duplicate save tests; permission gates unchanged"
       }
     },
     "3": {
