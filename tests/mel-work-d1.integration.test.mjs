@@ -32,18 +32,19 @@ test('D1 mel.work.v1 enforces lease owner, expiry and checkpoint sequence in con
     assert.equal(await repository.heartbeatMelWork(job.id, {
       agentId: 'other-agent', idempotencyKey: 'claim:d1-checkpoint:1', now: 20_010_000, leaseMs: 60_000,
     }), null);
-    assert.equal(await repository.heartbeatMelWork(job.id, {
-      agentId: 'companion-win-01', idempotencyKey: 'claim:d1-checkpoint:1', now: 20_060_000, leaseMs: 60_000,
-    }), null, 'expired lease cannot be renewed');
     const checkpoint = await repository.checkpointMelWork(job.id, {
       agentId: 'companion-win-01', idempotencyKey: 'claim:d1-checkpoint:1', now: 20_020_000,
       checkpoint: { sequence: 1, phase: 'compile', progress: 40, source_sha: 'd'.repeat(40) },
     });
     assert.equal(checkpoint.sequence, 1);
-    assert.equal(await repository.checkpointMelWork(job.id, {
+    await assert.rejects(repository.checkpointMelWork(job.id, {
       agentId: 'companion-win-01', idempotencyKey: 'claim:d1-checkpoint:1', now: 20_030_000,
       checkpoint: { sequence: 1, phase: 'replay', progress: 50, source_sha: 'd'.repeat(40) },
-    }), null, 'conditional write rejects stale checkpoint sequence');
+    }), /MEL_WORK_CHECKPOINT_NOT_MONOTONIC/);
+    assert.equal(await repository.heartbeatMelWork(job.id, {
+      agentId: 'companion-win-01', idempotencyKey: 'claim:d1-checkpoint:1', now: 20_060_000, leaseMs: 60_000,
+    }), null, 'expired lease cannot be renewed');
+
   } finally {
     db.close();
   }
@@ -141,5 +142,22 @@ test('historical lease keys remain rejected across repository reconstruction', a
     repo = new D1DevJobRepository(db);
     assert.equal(await repo.claimMelWork(job.id,{...args,now:second.expires_at+1}),null);
     assert.ok(await repo.claimMelWork(job.id,{...args,idempotencyKey:'claim:history:3',now:second.expires_at+1}));
+  } finally {db.close();}
+});
+
+test('checkpoint survives repository reconstruction and a fresh lease', async () => {
+  const db = sqliteD1();
+  try {
+    let repo = new D1DevJobRepository(db);
+    const job = await repo.create({id:'mel-work-resume-01',requested_by:'test',goal:'resume checkpoint'});
+    const args = {agentId:'via-01',idempotencyKey:'claim:resume:1',now:50_000_000,leaseMs:60_000};
+    const lease = await repo.claimMelWork(job.id,args);
+    assert.ok(lease);
+    await repo.checkpointMelWork(job.id,{...args,checkpoint:{sequence:1,phase:'compile',progress:40,source_sha:'d'.repeat(40)}});
+    repo = new D1DevJobRepository(db);
+    const next = {...args,idempotencyKey:'claim:resume:2',now:lease.expires_at+1};
+    assert.ok(await repo.claimMelWork(job.id,next));
+    assert.equal((await repo.get(job.id)).result_json.mel_work.checkpoint.sequence,1);
+    assert.equal((await repo.checkpointMelWork(job.id,{...next,checkpoint:{sequence:2,phase:'compile',progress:60,source_sha:'d'.repeat(40)}})).sequence,2);
   } finally {db.close();}
 });
