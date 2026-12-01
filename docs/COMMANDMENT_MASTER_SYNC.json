@@ -22,7 +22,7 @@
       ],
       "verified_heads": {
         "3352": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-        "3369": "a4b4158e033657a175489ac8981a4c1e011b68cd"
+        "3369": "89ae03b3c4e900d72c69b42b3b81263957e45289"
       },
       "ci": {
         "success": 27,
@@ -54,10 +54,10 @@
       ],
       "real_windows_tested": false,
       "real_windows_observation": {
-        "engine": "1.5.31",
-        "mcp": "0.3.0",
-        "command_id": "1436360c-a736-4604-b469-2b04284f0541",
-        "observed_at": "2026-12-01T10:02:14.711Z",
+        "command_id": "acc9ea13-0b5a-40a4-8045-22ab76eff67a",
+        "observed_at": "2026-12-01T10:32:28.183Z",
+        "session": 1,
+        "claim_to_result_ms": 737,
         "candidate_tested": false
       },
       "release_branch_compare": {
@@ -84,37 +84,27 @@
         "status": "windows_release_workflow_passed_full_regression_pending"
       },
       "latest_real_observation": {
-        "command_id": "c3a602f6-7e00-4e45-b0c6-d2786cf86634",
+        "command_id": "1d1598b6-7f60-4ee0-a639-94200082bf49",
         "session": 1,
         "timing": {
-          "queue_ms": 1764,
-          "claim_to_result_ms": 583,
-          "result_detection_ms": 41
+          "queue_ms": 430,
+          "claim_to_result_ms": 826,
+          "result_detection_ms": 291
         },
-        "observed_at": "2026-12-01T10:11:59.914Z",
+        "observed_at": "2026-12-01T10:49:59.282Z",
         "candidate_tested": false
       },
       "latest_qualification": [
         {
-          "n": 3352,
-          "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-          "counts": {
-            "success": 11
-          },
-          "mergeable": true
-        },
-        {
           "n": 3369,
-          "head": "a4b4158e033657a175489ac8981a4c1e011b68cd",
+          "head": "89ae03b3c4e900d72c69b42b3b81263957e45289",
           "counts": {
-            "queued": 27,
-            "pending": 4,
-            "in_progress": 1
+            "success": 41
           },
-          "parallel_files": [
-            "src/security/permission-broker.js",
-            "tests/security/permission-broker.test.mjs"
-          ]
+          "windows_release_run": 46629354972,
+          "artifact_id": 15477358608,
+          "artifact_sha256": "fe3a481ddb1cfbb786c1f14731aaace21f93f5beccfacc87d63894799440d278",
+          "signed": false
         }
       ],
       "startup_test_fix": {
@@ -124,9 +114,16 @@
       },
       "integration_sync": {
         "pr": 3372,
-        "status": "draft_not_mergeable",
-        "head": "3f9cb37910be572573153dee9bd6210cb140a0b8"
-      }
+        "status": "merged_into_integration_only",
+        "commit": "82e7aee746036a14e1eafa25f4ae5ae006dabf8e"
+      },
+      "release_reconciliation": {
+        "pr": 3373,
+        "status": "merged_by_two_parent_commit_into_integration",
+        "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
+        "qualification": "41_workflows_passed"
+      },
+      "next_action": "Registry reconciled preserving workstreams 3 and 4; qualify final integration and coordinate owner identity gate before release."
     },
     "3": {
       "status": "in_progress",
