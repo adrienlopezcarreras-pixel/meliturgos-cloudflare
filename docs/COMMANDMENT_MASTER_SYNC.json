@@ -271,6 +271,13 @@
             "static_passed": 8,
             "windows_ci": "pending",
             "physical": false
+          },
+          "restart_fixture_hardening": {
+            "commit": "e4b09b523055ab6274459f216cfeaa2770fee019",
+            "static_readback": 5,
+            "assertions_removed": 0,
+            "windows_ci": "pending",
+            "physical": false
           }
         },
         "pr3363": {
