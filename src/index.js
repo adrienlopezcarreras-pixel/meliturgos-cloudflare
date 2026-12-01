@@ -28,6 +28,7 @@ import { runCompanionSourceControlPrevalidationRuntime } from "./portability/com
 import { runCompanionInfrastructurePrevalidationRuntime } from "./portability/companion-infrastructure-prevalidation-runtime.js";
 import { maybeHandleAutonomyApi } from "./evolution/autonomy-api.js";
 import { maybeHandleMelWorkApi } from "./work/mel-work-api.js";
+import { maybeHandlePermissionBroker } from "./security/permission-broker.js";
 import { maybeHandleReleaseLaunchBootstrap } from "./evolution/release-launch-bootstrap.js";
 import { maybeHandleSovBackupDownload } from "./portability/google-drive-backup-restore-prevalidation-runtime.js";
 import { runLoraTrainingHeartbeat } from "./learning/lora-training-heartbeat.js";
@@ -564,6 +565,11 @@ async function fetchResolvedRequest(request, env, ctx) {
       if (path.startsWith('/api/work/')) {
         const safeWorkResponse = await maybeHandleWorkPreflight(request, env);
         if (safeWorkResponse) return safeWorkResponse;
+      }
+
+      if (path.startsWith('/api/permissions/v1/') || path === '/permission-center') {
+        const permissionResponse = await maybeHandlePermissionBroker(request, env);
+        if (permissionResponse) return permissionResponse;
       }
 
       if (path.startsWith('/api/mel/work/v1/jobs/')) {
