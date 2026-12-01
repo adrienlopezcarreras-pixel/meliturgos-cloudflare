@@ -1830,7 +1830,12 @@ class BrokerPermissionsForm : Form
     string ownerUser; string ownerPassword;
     readonly List<Dictionary<string,object>> rows=new List<Dictionary<string,object>>();
     Dictionary<string,string> Headers(){return new Dictionary<string,string>{{"Authorization","Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(ownerUser+":"+ownerPassword))}};}
-    Dictionary<string,object> Api(string path,string method,string body){return MelApp.Json.Deserialize<Dictionary<string,object>>(MelApp.Http(MelApp.Server+"/api/permissions/v1"+path,method,body,Headers()));}
+    Dictionary<string,object> Api(string path,string method,string body){
+        Uri endpoint;
+        if(!Uri.TryCreate(MelApp.Server,UriKind.Absolute,out endpoint)||endpoint.Scheme!=Uri.UriSchemeHttps)
+            throw new InvalidOperationException("Le Permission Broker exige une URL HTTPS.");
+        return MelApp.Json.Deserialize<Dictionary<string,object>>(MelApp.Http(endpoint.AbsoluteUri.TrimEnd('/')+"/api/permissions/v1"+path,method,body,Headers()));
+    }
     string V(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)&&v!=null?Convert.ToString(v):"";}
     public BrokerPermissionsForm(){
         Text="MEL Companion — Permission Center";StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(720,480);MinimumSize=new Size(600,380);BackColor=MelApp.Bg;ForeColor=MelApp.Text;Font=new Font("Segoe UI",10f);
