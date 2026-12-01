@@ -15,6 +15,17 @@ function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
 }
 
+function assertLoopIdentity(previous, { owner, taskId, conversationId }) {
+  if (!previous) return;
+  if (previous.owner !== asText(owner) ||
+      (taskId != null && previous.taskId !== asText(taskId)) ||
+      (conversationId != null && previous.conversationId !== asText(conversationId))) {
+    throw Object.assign(new Error('OPEN_LOOP_IDENTITY_MISMATCH'), {
+      code: 'OPEN_LOOP_IDENTITY_MISMATCH', status: 403,
+    });
+  }
+}
+
 function normalizeStatus(status) {
   const value = asText(status).toLowerCase();
   if (ACTIVE_STATUSES.has(value) || TERMINAL_STATUSES.has(value) || value === 'resuming') return value;
@@ -132,7 +143,7 @@ export class D1OpenLoopStore {
   async upsert(input) {
     await this.ready();
     const loop = normalizeLoop(input, input.updatedAt || Date.now());
-    await this.db.prepare(`INSERT INTO mel_open_loops(
+    const result = await this.db.prepare(`INSERT INTO mel_open_loops(
       id, owner, task_id, conversation_id, source_event_id, status, priority,
       next_action, resume_at, checkpoint_json, metadata_json, created_at,
       updated_at, completed_at, lease_token, lease_until
@@ -151,7 +162,10 @@ export class D1OpenLoopStore {
       updated_at=excluded.updated_at,
       completed_at=excluded.completed_at,
       lease_token=excluded.lease_token,
-      lease_until=excluded.lease_until`).bind(
+      lease_until=excluded.lease_until
+    WHERE mel_open_loops.owner=excluded.owner
+      AND mel_open_loops.task_id=excluded.task_id
+      AND mel_open_loops.conversation_id=excluded.conversation_id`).bind(
       loop.id,
       loop.owner,
       loop.taskId,
@@ -169,7 +183,14 @@ export class D1OpenLoopStore {
       loop.leaseToken,
       loop.leaseUntil,
     ).run();
-    return this.get(loop.id);
+    const changed = result?.meta?.changes;
+    if (changed === 0) throw Object.assign(new Error('OPEN_LOOP_IDENTITY_MISMATCH'), {
+      code: 'OPEN_LOOP_IDENTITY_MISMATCH', status: 403,
+    });
+    if (changed !== 1) throw new Error('OPEN_LOOP_UPSERT_UNVERIFIED');
+    const saved = await this.get(loop.id);
+    assertLoopIdentity(saved, loop);
+    return saved;
   }
 
   // A completed resume may commit only while it still owns the exact D1
@@ -251,6 +272,7 @@ export class MemoryOpenLoopStore {
   async upsert(input) {
     const loop = normalizeLoop(input, input.updatedAt || Date.now());
     const previous = this.rows.get(loop.id);
+    assertLoopIdentity(previous, loop);
     if (previous && !input.createdAt) loop.createdAt = previous.createdAt;
     this.rows.set(loop.id, clone(loop));
     return this.get(loop.id);
@@ -348,6 +370,7 @@ export class OpenLoopService {
     const now = this.now();
     const id = asText(input.id) || openLoopId(input);
     const previous = await this.store.get(id);
+    assertLoopIdentity(previous, input);
     if (previous && input.sourceEventId && previous.sourceEventId === input.sourceEventId) return previous;
     return this.store.upsert(normalizeLoop({
       ...previous,
@@ -366,6 +389,7 @@ export class OpenLoopService {
     const now = asNumber(at, this.now());
     const loopId = asText(id) || openLoopId({ taskId, conversationId });
     const previous = await this.store.get(loopId);
+    assertLoopIdentity(previous, { owner, taskId, conversationId });
     if (!previous) {
       if (!taskId || !conversationId) throw new Error('unknown loop requires taskId and conversationId');
       return this.capture({
