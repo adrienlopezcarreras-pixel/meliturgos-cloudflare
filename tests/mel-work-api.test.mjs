@@ -82,3 +82,34 @@ test('mel.work.v1 API refuses wildcard grant and malformed job identifiers', asy
     assert.equal(response.status, 403);
   } finally { db.close(); }
 });
+
+test('mel.work.v1 completion and failure are lease-bound terminal transitions', async () => {
+  const db = sqliteD1();
+  try {
+    const e = env(db);
+    const repo = new D1DevJobRepository(db);
+    await seedGrant(db);
+    const permission = { owner: 'adrien', deviceId: 'VIA-PC-01' };
+    const completedJob = await repo.create({ id: 'mel-work-api-complete-01', requested_by: 'via-test', goal: 'complete' });
+    const claimBody = { agent_id: 'via-win-01', device_id: 'VIA-PC-01', idempotency_key: 'claim:complete:1' };
+    const claim = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + completedJob.id + '/claim', claimBody), e);
+    assert.equal(claim.status, 200);
+    const completed = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + completedJob.id + '/complete', {
+      ...claimBody, evidence: { test: 'finished' },
+    }), e);
+    assert.equal(completed.status, 200);
+    assert.equal((await repo.get(completedJob.id)).status, 'COMPLETED');
+    assert.equal(await repo.heartbeatMelWork(completedJob.id, {
+      agentId: 'via-win-01', idempotencyKey: claimBody.idempotency_key, permission,
+    }), null, 'terminal job cannot renew its lease');
+
+    const failedJob = await repo.create({ id: 'mel-work-api-fail-01', requested_by: 'via-test', goal: 'fail' });
+    const failBody = { agent_id: 'via-win-01', device_id: 'VIA-PC-01', idempotency_key: 'claim:fail:1' };
+    assert.equal((await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + failedJob.id + '/claim', failBody), e)).status, 200);
+    const failed = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + failedJob.id + '/fail', {
+      ...failBody, evidence: { reason: 'test failure' },
+    }), e);
+    assert.equal(failed.status, 200);
+    assert.equal((await repo.get(failedJob.id)).status, 'FAILED');
+  } finally { db.close(); }
+});
