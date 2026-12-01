@@ -74,7 +74,7 @@ async function reconcileRemoteReceipt(db,expectedCommandId=null){
   if(expectedCommandId&&receipt.command_id!==expectedCommandId)return {status:'SUPERSEDED'};
   if(state.status==='SETTLED')return {status:'SETTLED',diagnosis:state.diagnosis};
   const diagnosis=await inspectCompanionSovereigntyReceipt(db,{
-    commandId:receipt.command_id,deviceId:receipt.device_id,
+    commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,
   });
   // A missing row is not proof of no dispatch: an acknowledgement may have
   // been lost. Only a verified terminal result releases this slot.
