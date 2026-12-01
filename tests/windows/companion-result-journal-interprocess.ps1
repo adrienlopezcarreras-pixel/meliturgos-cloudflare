@@ -58,6 +58,13 @@ function Invoke-MelJson {
 
 $payload = Get-Content -LiteralPath $PayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
 Save-CommandResult -body $payload -Journal $Journal
+$originalCipher = [Convert]::ToBase64String([IO.File]::ReadAllBytes($Journal))
+$duplicateRejected = $false
+try { Save-CommandResult -body @{command_id='overwrite-fixture';ok=$false} -Journal $Journal }
+catch { if ($_.Exception.Message -ne 'COMPUTER_RESULT_PENDING_ALREADY') { throw }; $duplicateRejected = $true }
+if (-not $duplicateRejected) { throw 'RESULT_JOURNAL_DUPLICATE_ACCEPTED' }
+if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Journal)) -cne $originalCipher) { throw 'RESULT_JOURNAL_DUPLICATE_CHANGED_CIPHERTEXT' }
+if (@(Get-ChildItem -LiteralPath (Split-Path -Parent $Journal) -Filter '*.tmp' -File).Count -ne 0) { throw 'RESULT_JOURNAL_TEMP_FILE_LEFT_BEHIND' }
 if (Flush-CommandResult) { throw 'RESULT_JOURNAL_NETWORK_OUTAGE_WAS_NOT_SIMULATED' }
 if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_DELETED_WITHOUT_ACK' }
 $cipher = [IO.File]::ReadAllBytes($Journal)

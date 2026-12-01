@@ -5341,8 +5341,12 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
   $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
   $temp = $Journal + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
-  [System.IO.File]::WriteAllBytes($temp,$encrypted)
   try {
+    $stream = [System.IO.FileStream]::new($temp,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None,4096,[System.IO.FileOptions]::WriteThrough)
+    try {
+      $stream.Write($encrypted,0,$encrypted.Length)
+      $stream.Flush($true)
+    } finally { $stream.Dispose() }
     if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
     [System.IO.File]::Move($temp,$Journal)
   } finally {
