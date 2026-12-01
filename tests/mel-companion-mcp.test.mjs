@@ -582,3 +582,39 @@ for(const mode of ['missing','exit','stdout','stderr','duplicate']){
   assert.equal(JSON.stringify(results).includes('"executed":true'),false);
  });
 }
+
+
+for(const [flag,expected] of [
+ ['MEL_MCP_TEST_UNKNOWN_STATUS','MEL_POWERSHELL_STATUS_INVALID'],
+ ['MEL_MCP_TEST_PREMATURE_RECEIPT','MEL_POWERSHELL_STATUS_PREMATURE_RECEIPT']
+]){
+ test('PowerShell MCP refuses invalid command lifecycle: '+flag,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:220,method:'tools/call',
+   params:{name:'mel_companion_powershell_wait',arguments:{
+    computer_id:'win-test',command_id:'00000000-0000-4000-8000-000000000001',wait_ms:0
+   }}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    MEL_MCP_TEST_POWERSHELL_PENDING:'1',
+    [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,expected);
+ });
+}
+test('PowerShell MCP returns last pending snapshot when followup exceeds wait budget',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:221,method:'tools/call',
+  params:{name:'mel_companion_powershell_wait',arguments:{
+   computer_id:'win-test',command_id:'00000000-0000-4000-8000-000000000001',wait_ms:1200
+  }}}],{
+   MEL_MCP_SERVER_URL:'https://mel.example.test/',
+   MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+   MEL_MCP_TEST_POWERSHELL_PENDING:'1',MEL_MCP_TEST_STALLED_FOLLOWUP:'1',
+   NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+  });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.equal(data.status,'PENDING');
+ assert.equal(data.executed,false);
+ assert.equal(data.verified,false);
+});
