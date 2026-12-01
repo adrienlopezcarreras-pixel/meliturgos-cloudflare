@@ -99,7 +99,7 @@ test('persistent D1 polling outage still attempts pending-only timeout cleanup',
 });
 
 test('terminal remote status without result evidence is not success and cannot trigger replay',async()=>{
- for(const resultJson of [null,'{invalid','{}','{"outputs":[]}','{"outputs":[null]}','{"outputs":[[]]}','{"outputs":[{}]}']){
+ for(const resultJson of [null,'{invalid','{}','{"outputs":[]}','{"outputs":[null]}','{"outputs":[[]]}','{"outputs":[{}]}','{"outputs":[{"proof":"first"},{"ok":false}]}','{"outputs":[{"ok":"false"}]}','{"outputs":[{"ok":null}]}']){
   const fixture=fakeDb({successAfterOutage:true,resultJson});
   const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{timeoutMs:1000,pollIntervalMs:100});
   const result=await execute({capability:'sovereignty.source_control',action:'health'});
@@ -179,6 +179,12 @@ test('receipt diagnosis distinguishes evidence from bare status without returnin
  assert.equal((await inspect(base)).reason,'RESULT_UNVERIFIED');
  assert.equal((await inspect({...base,result_json:JSON.stringify({outputs:{0:{proof:'invalid container'}}})})).reason,'RESULT_UNVERIFIED');
  assert.equal((await inspect({...base,result_json:JSON.stringify({outputs:[{ok:false}]})})).outcome,'FAILED');
+ for(const outputs of [[{proof:'first'},{ok:false}],[{ok:'false'}],[{ok:null}]]){
+  const malformed=await inspect({...base,result_json:JSON.stringify({outputs})});
+  assert.equal(malformed.reason,'RESULT_UNVERIFIED');
+  assert.equal(malformed.outcome,'UNKNOWN');
+  assert.equal(malformed.replay_safe,false);
+ }
  assert.equal((await inspect({...base,plan_json:'{}'})).reason,'RECEIPT_PROVENANCE_INVALID');
  assert.equal((await inspect({...base,status:'FAILED'})).outcome,'FAILED');
  assert.equal((await inspect(null)).reason,'RECEIPT_NOT_FOUND');

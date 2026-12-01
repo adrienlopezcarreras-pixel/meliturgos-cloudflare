@@ -111,6 +111,16 @@ function parseJson(v,fallback=null){
 // Internal read-only diagnostic: callers must obtain these identifiers from a
 // previously authorized execution receipt, never from untrusted client input.
 // Do not expose this helper as a public capability or return remote payloads.
+// Each admitted sovereignty plan has exactly one step. Legacy Windows
+// output may omit ok, but a present flag must be a boolean.
+function singleSovereigntyOutput(result){
+  if(!Array.isArray(result?.outputs)||result.outputs.length!==1)return null;
+  const output=result.outputs[0];
+  if(!output||typeof output!=='object'||Array.isArray(output)||!Object.keys(output).length||
+     (Object.hasOwn(output,'ok')&&typeof output.ok!=='boolean'))return null;
+  return output;
+}
+
 export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId,expectedAction=null,expectedSessionId=null,expectedPlanSha256=null}={}){
   const valid=value=>typeof value==='string'&&value.length>0&&value.length<=200&&value===value.trim();
   if(!db||typeof db.prepare!=='function'||!valid(commandId)||!valid(deviceId))
@@ -139,8 +149,8 @@ export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId,
   const base={command_id:commandId,device_id:deviceId,status,outcome:'UNKNOWN',replay_safe:false};
   if(status==='SUCCEEDED'){
     const result=parseJson(row.result_json,null);
-    const output=Array.isArray(result?.outputs)?result.outputs[0]:null;
-    if(!output||typeof output!=='object'||Array.isArray(output)||!Object.keys(output).length)
+    const output=singleSovereigntyOutput(result);
+    if(!output)
       return {...base,reason:'RESULT_UNVERIFIED'};
     return {...base,outcome:output.ok===false?'FAILED':'SUCCEEDED',reason:'TERMINAL_RESULT_RECORDED'};
   }
@@ -323,8 +333,8 @@ export function createCompanionSovereigntyExecutor(env,{
       const status=String(row?.status||'');
       if(status==='SUCCEEDED'){
         const result=parseJson(row?.result_json,null);
-        const output=Array.isArray(result?.outputs)?result.outputs[0]:null;
-        if(!output||typeof output!=='object'||Array.isArray(output)||Object.keys(output).length===0){
+        const output=singleSovereigntyOutput(result);
+        if(!output){
           // A terminal queue status alone cannot prove the action's result.
           // Keep the command identity for reconciliation; never enqueue again here.
           return{ok:false,code:'COMPANION_SOVEREIGNTY_RESULT_UNVERIFIED',
