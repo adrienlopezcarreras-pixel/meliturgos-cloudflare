@@ -21,7 +21,7 @@
       ],
       "verified_heads": {
         "3352": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-        "3369": "a4b4158e033657a175489ac8981a4c1e011b68cd"
+        "3369": "82e7aee746036a14e1eafa25f4ae5ae006dabf8e"
       },
       "ci": {
         "success": 27,
@@ -99,21 +99,12 @@
           "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
           "counts": {
             "success": 11
-          },
-          "mergeable": true
+          }
         },
         {
           "n": 3369,
-          "head": "a4b4158e033657a175489ac8981a4c1e011b68cd",
-          "counts": {
-            "queued": 27,
-            "pending": 4,
-            "in_progress": 1
-          },
-          "parallel_files": [
-            "src/security/permission-broker.js",
-            "tests/security/permission-broker.test.mjs"
-          ]
+          "head": "82e7aee746036a14e1eafa25f4ae5ae006dabf8e",
+          "status": "exact_head_ci_required"
         }
       ],
       "startup_test_fix": {
@@ -123,8 +114,8 @@
       },
       "integration_sync": {
         "pr": 3372,
-        "status": "draft_not_mergeable",
-        "head": "3f9cb37910be572573153dee9bd6210cb140a0b8"
+        "status": "merged_into_integration_only",
+        "commit": "82e7aee746036a14e1eafa25f4ae5ae006dabf8e"
       }
     },
     "3": {
