@@ -18,6 +18,21 @@ test('signed proposal polling is fail-closed and capability-gated', () => {
   assert.match(asset, /catch\s*\{\s*return\s*\}/);
 });
 
+test('PowerShell 5.1 signed HMAC canonical JSON matches ECMAScript and runs in Windows CI', async () => {
+  assert.match(asset, /function ConvertTo-SignedCanonicalJsonString/);
+  assert.match(asset, /function ConvertTo-SignedCanonicalNumber/);
+  assert.match(asset, /function ConvertTo-SignedCanonicalJson\(\$Value\)/);
+  assert.doesNotMatch(asset, /return ConvertTo-Json -InputObject \(ConvertTo-SignedCanonicalValue/);
+  const release = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
+  const triad = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
+  const step = 'Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1';
+  const fixture = 'companion-signed-proposal-canonical-json.ps1';
+  for (const workflow of [release, triad]) {
+    assert.ok(workflow.includes(step), 'Windows PowerShell 5.1 HMAC step is missing');
+    assert.ok(workflow.includes(fixture), 'Windows PowerShell 5.1 HMAC fixture path is missing');
+  }
+});
+
 test('proposal HMAC is verified before the native owner prompt', () => {
   const start = asset.indexOf('function Invoke-SignedProposal');
   const end = asset.indexOf('function Poll-SignedProposalOnce', start);
