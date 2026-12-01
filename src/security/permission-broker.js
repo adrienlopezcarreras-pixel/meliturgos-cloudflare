@@ -274,6 +274,24 @@ export async function maybeHandlePermissionBroker(request, env) {
     }
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
+    // Only the primary owner can enroll existing legacy computers: their
+    // pairing records do not establish secondary ownership.
+    if (url.pathname === API + '/devices' && request.method === 'POST') {
+      if (actor !== String(env.MELITURGOS_USER || '') || owner !== String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || ''))
+        return fail('PERMISSION_DEVICE_ENROLLMENT_PRIMARY_ONLY', 403);
+      let body;
+      try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+      const deviceId = body?.device_id;
+      if (typeof deviceId !== 'string' || !safeId(deviceId) || body?.confirm !== true)
+        return fail('PERMISSION_DEVICE_ENROLLMENT_CONFIRMATION_REQUIRED', 400);
+      const now = Date.now();
+      const result = await env.DB.prepare(`INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at)
+        SELECT id,?,token_hash,?,NULL FROM computer_devices WHERE id=? AND halted=0
+        ON CONFLICT(device_id) DO NOTHING`).bind(owner,now,deviceId).run();
+      if (Number(result.meta?.changes || 0) !== 1)
+        return fail('PERMISSION_DEVICE_ENROLLMENT_CONFLICT_OR_UNAVAILABLE',409);
+      return json({ok:true,device_id:deviceId},201);
+    }
     // Revocation is owner-scoped and idempotent; never expose credential hashes.
     const bindingRevoke = url.pathname.match(/^\/api\/permissions\/v1\/devices\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/revoke$/);
     if (bindingRevoke && request.method === 'POST') {
