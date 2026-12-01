@@ -325,14 +325,29 @@
         "project": "mel-group6705044/MEL-project",
         "mr": 75,
         "branch": "integration/via-mel-companion-audit-20261120",
-        "candidate_head": "3f11a20b78430f835872da10cd47fbfb54f6f744",
-        "pipeline": 3139259050,
-        "qualification": "running",
-        "latest_change": "Shared Blender/Godot supervisor interrupts on owner stop, session loss or failed host probe; regression scenarios added.",
-        "real_windows_tested": false
+        "candidate_head": "c0168143b912515c8cb638234f391576acb67cd4",
+        "pipeline": 3140139357,
+        "qualification": "created; exact two-file Python unit suite passed locally",
+        "latest_change": "Retain owned audio process receipt on failed startup cleanup, expose cleanup_pending and permit targeted stop retry.",
+        "real_windows_tested": false,
+        "local_audio_unit_tests": {
+          "passed": 10,
+          "failed": 0,
+          "scope": "Exact source and test SHA256 verified; injected test hooks, not physical Windows or actual audio process."
+        }
       },
       "budget_extra_eur": 0,
-      "next_action": "Qualify MR !75 exact candidate, continue native Permission Center and reconcile Broker PRs; no LAB changes, no local permission changes."
+      "next_action": "Qualify MR !75 exact candidate, integrate cleanup_pending receipt into native lifecycle, continue native Permission Center and reconcile Broker PR #3368 without relaxing authorization; no LAB changes or local permission changes.",
+      "broker": {
+        "pr": 3368,
+        "candidate_head": "5da13c12cdbc74dd798987b57020dfb5b66cca9c",
+        "mergeable": false,
+        "returned_ci_counts": {
+          "success": 19,
+          "failure": 3
+        },
+        "ci_scope": "first page of PR-triggered workflow runs only"
+      }
     }
   },
   "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
