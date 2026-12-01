@@ -434,3 +434,76 @@ test('concurrent D1 captures cannot transfer ownership after both observe an emp
     assert.deepEqual(await firstStore.get(winner.id), winner);
   } finally { DB.close(); }
 });
+
+for (const kind of ['memory', 'd1']) {
+  test(`${kind} ordinary updates cannot clear a claimed mission`, async () => {
+    const DB = kind === 'd1' ? sqliteD1() : null;
+    const store = DB ? new D1OpenLoopStore(DB) : new MemoryOpenLoopStore();
+    const otherStore = DB ? new D1OpenLoopStore(DB) : store;
+    const service = new OpenLoopService(store, { now: () => 1000 });
+    const other = new OpenLoopService(otherStore, { now: () => 1100 });
+    const input = { owner: 'owner-a', conversationId: 'claim-fence', taskId: 'mission',
+      sourceEventId: 'event-a', checkpoint: { step: 1 } };
+    try {
+      const initial = await service.capture(input);
+      const claimed = await store.claim(initial.id, { token: 'claim', now: 1000, leaseMs: 1000 });
+      assert.equal((await other.capture(input)).leaseToken, 'claim');
+      await assert.rejects(other.capture({ ...input, sourceEventId: 'event-b', checkpoint: { step: 99 } }),
+        { code: 'OPEN_LOOP_CLAIM_ACTIVE' });
+      await assert.rejects(other.recordEvent({ id: initial.id, owner: input.owner, type: 'work.completed',
+        payload: { eventId: 'event-c' } }), { code: 'OPEN_LOOP_CLAIM_ACTIVE' });
+      await assert.rejects(otherStore.upsert({ ...initial, checkpoint: { step: 99 } }),
+        { code: 'OPEN_LOOP_CLAIM_ACTIVE' });
+      assert.deepEqual(await store.get(initial.id), claimed);
+      assert.equal(await otherStore.claim(initial.id, { token: 'second', now: 1100, leaseMs: 1000 }), null);
+      const done = await store.commitClaim({ ...claimed, status: 'completed', checkpoint: { step: 2 } },
+        'claim', { now: 1200 });
+      assert.equal(done.status, 'completed');
+      assert.deepEqual(done.checkpoint, { step: 2 });
+    } finally { DB?.close(); }
+  });
+
+  test(`${kind} expired claims can only be recovered through the claim protocol`, async () => {
+    const DB = kind === 'd1' ? sqliteD1() : null;
+    const store = DB ? new D1OpenLoopStore(DB) : new MemoryOpenLoopStore();
+    const service = new OpenLoopService(store, { now: () => 1000 });
+    const other = new OpenLoopService(store, { now: () => 2001 });
+    const input = { owner: 'owner-a', conversationId: 'claim-expiry-fence', taskId: 'mission',
+      sourceEventId: 'event-a', checkpoint: { step: 1 } };
+    try {
+      const initial = await service.capture(input);
+      await store.claim(initial.id, { token: 'old', now: 1000, leaseMs: 1000 });
+      await assert.rejects(other.capture({ ...input, sourceEventId: 'next' }), { code: 'OPEN_LOOP_CLAIM_ACTIVE' });
+      const next = await store.claim(initial.id, { token: 'new', now: 2001, leaseMs: 1000 });
+      assert.equal(next.leaseToken, 'new');
+      assert.equal(await store.commitClaim({ ...initial, status: 'completed' }, 'old', { now: 2002 }), null);
+    } finally { DB?.close(); }
+  });
+}
+
+test('D1 stale capture read cannot clear a concurrently acquired claim', async () => {
+  const DB = sqliteD1();
+  const firstStore = new D1OpenLoopStore(DB);
+  const secondStore = new D1OpenLoopStore(DB);
+  const service = new OpenLoopService(firstStore, { now: () => 1000 });
+  const input = { owner: 'owner-a', conversationId: 'claim-race', taskId: 'mission',
+    sourceEventId: 'event-a', checkpoint: { step: 1 } };
+  try {
+    const initial = await service.capture(input);
+    const original = secondStore.get.bind(secondStore);
+    let armed = true;
+    secondStore.get = async id => {
+      const row = await original(id);
+      if (armed) {
+        armed = false;
+        await firstStore.claim(id, { token: 'race', now: 1100, leaseMs: 1000 });
+      }
+      return row;
+    };
+    const other = new OpenLoopService(secondStore, { now: () => 1100 });
+    await assert.rejects(other.capture({ ...input, sourceEventId: 'stale' }), { code: 'OPEN_LOOP_CLAIM_ACTIVE' });
+    const saved = await firstStore.get(initial.id);
+    assert.equal(saved.leaseToken, 'race');
+    assert.deepEqual(saved.checkpoint, { step: 1 });
+  } finally { DB.close(); }
+});
