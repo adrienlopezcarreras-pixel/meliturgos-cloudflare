@@ -217,6 +217,13 @@ export class WorkDagRunner {
     this.assertBinding(dag);
     assertActive();
 
+    // A verified terminal checkpoint is a read, not another completion.
+    if (dag.status === WORK_DAG_STATUS.COMPLETED &&
+        dag.nodes.every(node => node.status === WORK_NODE_STATUS.COMPLETED)) {
+      await verifyWorkDag(dag);
+      return dag;
+    }
+
     // Persist may return a new object; never retain node references across
     // checkpoint writes. Refuse ambiguous side effects before any retry.
     const unsafe = dag.nodes.find(node => node.status === WORK_NODE_STATUS.RUNNING && !node.idempotent);
