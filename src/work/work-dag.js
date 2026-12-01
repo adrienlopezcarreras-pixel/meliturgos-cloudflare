@@ -216,14 +216,18 @@ export class WorkDagRunner {
     if (!dag) throw Object.assign(new Error('WORK_DAG_NOT_FOUND'), { code: 'WORK_DAG_NOT_FOUND' });
     this.assertBinding(dag);
 
-    for (const node of dag.nodes) {
-      if (node.status !== WORK_NODE_STATUS.RUNNING) continue;
-      if (!node.idempotent) {
-        node.status = WORK_NODE_STATUS.BLOCKED;
-        node.error = 'INTERRUPTED_NON_IDEMPOTENT_NODE';
-        dag.status = WORK_DAG_STATUS.BLOCKED;
-        return this.persist(dag, 'WORK_DAG_FAIL_CLOSED_ON_INTERRUPTED_NODE', { node_id: node.id });
-      }
+    // Persist may return a new object; never retain node references across
+    // checkpoint writes. Refuse ambiguous side effects before any retry.
+    const unsafe = dag.nodes.find(node => node.status === WORK_NODE_STATUS.RUNNING && !node.idempotent);
+    if (unsafe) {
+      unsafe.status = WORK_NODE_STATUS.BLOCKED;
+      unsafe.error = 'INTERRUPTED_NON_IDEMPOTENT_NODE';
+      dag.status = WORK_DAG_STATUS.BLOCKED;
+      return this.persist(dag, 'WORK_DAG_FAIL_CLOSED_ON_INTERRUPTED_NODE', { node_id: unsafe.id });
+    }
+    const interruptedIds = dag.nodes.filter(node => node.status === WORK_NODE_STATUS.RUNNING).map(node => node.id);
+    for (const id of interruptedIds) {
+      const node = dag.nodes.find(candidate => candidate.id === id);
       node.status = WORK_NODE_STATUS.PENDING;
       node.result = null;
       node.artifacts = [];
