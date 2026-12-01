@@ -24,18 +24,22 @@
         "3369": "18da138940738b4eb71909d23a8d654e8c96a0a1"
       },
       "ci": {
-        "success": 26,
-        "unfinished": 6,
-        "failure": 0,
+        "success": 27,
+        "unfinished": 4,
+        "failure": 1,
         "release_run": 46621970903,
         "release_contract": "success",
-        "package": "in_progress",
+        "package": "success_unsigned",
         "native_windows_54_cases": "success",
         "local_revocation": "success",
         "unsigned_build": "success",
         "packaged_heartbeat_recovery": "success",
         "packaged_engine": "success",
-        "mcp_stdio": "in_progress"
+        "mcp_stdio": "success",
+        "mcp_powershell_launcher": "success",
+        "artifact_upload": "success",
+        "signed_release": "skipped",
+        "failure_detail": "Taskmarket probe expected 202 actual 403; run 46621970342 job 142553956676; coordinate MEL/Broker"
       },
       "tasks": [
         "PowerShell UI marker",
@@ -57,6 +61,10 @@
         "command_id": "1436360c-a736-4604-b469-2b04284f0541",
         "observed_at": "2026-12-01T10:02:14.711Z",
         "candidate_tested": false
+      },
+      "release_branch_compare": {
+        "main_commits_missing": 15,
+        "branch_commits": 39
       }
     },
     "3": {
