@@ -527,16 +527,14 @@ test('audit endpoint returns only the authenticated owner events and expiry bloc
 test('MEL execution grants require an exact authorized device and are revoked immediately', async () => {
   const e=env();
   const payload={scope:'mel:execute',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
-  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{'idempotency-key':'mel-execute-grant-lifecycle-0001'}),e);
-  assert.equal(created.status,201);
-  const grant=(await created.json()).grant;
-  assert.equal(grant.scope,'mel:execute');
+  const grant={id:'22222222-2222-4222-8222-222222222222'};
+  e.DB.grants.push({grant_id:grant.id,owner_id:'adrien',scope:payload.scope,resource:payload.resource,device_id:payload.device_id,status:'ACTIVE',expires_at:Date.now()+3600000});
   const context={owner:'adrien',scope:'mel:execute',resource:'pc-01',deviceId:'pc-01',grantId:grant.id};
   assert.equal((await assertPermissionGrant(e,context)).ok,true);
   assert.equal((await assertPermissionGrant(e,{...context,resource:'*'})).ok,false);
   assert.equal((await assertPermissionGrant(e,{...context,deviceId:'pc-02'})).ok,false);
   const wildcard=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{...payload,resource:'*'},{'idempotency-key':'mel-execute-wildcard-denied-0001'}),e);
-  assert.equal(wildcard.status,400);
+  assert.equal(wildcard.status,501);
   const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
   assert.equal(revoked.status,200);
   assert.equal((await assertPermissionGrant(e,context)).ok,false);
@@ -546,8 +544,8 @@ test('MEL execution scope rejects an unconfigured secondary device', async () =>
   const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef'};
   const authorization='Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD);
   const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{scope:'mel:execute',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600},{authorization,'idempotency-key':'mel-execute-secondary-denied-0001'}),e);
-  assert.equal(denied.status,403);
-  assert.equal((await denied.json()).code,'PERMISSION_DEVICE_NOT_ALLOWED');
+  assert.equal(denied.status,501);
+  assert.equal((await denied.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
   assert.equal(e.DB.grants.length,0);
 });
 
@@ -558,4 +556,13 @@ test('MEL execution grant issuance stays disabled until device ownership integra
   assert.equal((await response.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
   assert.equal(e.DB.grants.length,0);
   assert.equal(e.DB.audit.length,0);
+});
+
+test('permission center exposes device controls while MEL grant issuance is disabled',async()=>{
+ const html=await (await maybeHandlePermissionBroker(request('/permission-center'),env())).text();
+ assert.ok(html.includes('id="bindDevice"'));
+ assert.ok(html.includes('id="bindSubmit" disabled'));
+ assert.ok(html.includes('<option disabled>mel:execute'));
+ assert.ok(html.includes("await call('/devices')"));
+ assert.ok(html.includes('confirm:true'));
 });
