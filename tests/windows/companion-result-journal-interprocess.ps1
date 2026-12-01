@@ -62,6 +62,12 @@ if (Flush-CommandResult) { throw 'RESULT_JOURNAL_NETWORK_OUTAGE_WAS_NOT_SIMULATE
 if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_DELETED_WITHOUT_ACK' }
 $cipher = [IO.File]::ReadAllBytes($Journal)
 if ($cipher.Length -lt 16) { throw 'RESULT_JOURNAL_CIPHERTEXT_TOO_SHORT' }
+if (@(Get-ChildItem -LiteralPath (Split-Path -Parent $Journal) -Filter ((Split-Path -Leaf $Journal) + '.*.tmp') -Force).Count -ne 0) { throw 'RESULT_JOURNAL_TEMP_FILE_LEFT_AFTER_SAVE' }
+$duplicateRejected = $false
+try { Save-CommandResult -body @{command_id='overwrite-fixture'} -Journal $Journal }
+catch { if ($_.Exception.Message -ne 'COMPUTER_RESULT_PENDING_ALREADY') { throw }; $duplicateRejected = $true }
+if (-not $duplicateRejected) { throw 'RESULT_JOURNAL_OVERWRITE_ACCEPTED' }
+if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Journal)) -cne [Convert]::ToBase64String($cipher)) { throw 'RESULT_JOURNAL_CHANGED_ON_DUPLICATE_SAVE' }
 $asText = [Text.Encoding]::UTF8.GetString($cipher)
 if ($asText.Contains('MEL_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK')) { throw 'RESULT_JOURNAL_STORED_AS_PLAINTEXT' }
 [IO.File]::WriteAllText($WriterPidPath,[string]$PID)
