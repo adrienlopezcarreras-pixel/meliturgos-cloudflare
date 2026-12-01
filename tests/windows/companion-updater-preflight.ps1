@@ -5,7 +5,13 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('mel-updater-preflight-' + [Guid]:
 $oldLocal = $env:LOCALAPPDATA
 $source = Join-Path $PSScriptRoot '../../windows-companion/Update-MEL-Computer-Companion.ps1'
 $required = @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')
-function Read-Host { throw 'UNEXPECTED_OWNER_PROMPT' }
+$script:approval = $null
+$script:promptCount = 0
+function Read-Host {
+  $script:promptCount++
+  if ($null -eq $script:approval) { throw 'UNEXPECTED_OWNER_PROMPT' }
+  return $script:approval
+}
 function Start-Process { throw 'UNEXPECTED_PROCESS_START' }
 function Stop-Process { throw 'UNEXPECTED_PROCESS_STOP' }
 function Get-CimInstance { throw 'UNEXPECTED_PROCESS_ENUMERATION' }
@@ -14,7 +20,7 @@ function Snapshot([string]$path) {
     $_.FullName + '|' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
   }) -join "`n")
 }
-function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected) {
+function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false) {
   $caseRoot = Join-Path $root $label
   $env:LOCALAPPDATA = Join-Path $caseRoot 'local'
   $mel = Join-Path $env:LOCALAPPDATA 'MEL'
@@ -32,12 +38,27 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
   }
   if ($missing) { Remove-Item -LiteralPath (Join-Path $package $missing) }
   if ($malformed) { Set-Content -LiteralPath (Join-Path $package 'MEL-PowerShell-Engine.psm1') -Value 'function broken {' -Encoding ASCII }
+  $worker = 'MEL-PowerShell-Worker.ps1'
+  if ($changeSupport) {
+    Set-Content -LiteralPath (Join-Path $package $worker) -Value '# updated fixture worker' -Encoding ASCII
+  }
+  $script:approval = if ($approval) { $approval } else { $null }
+  $script:promptCount = 0
   $before = Snapshot $caseRoot
+  if ($changeSupport -and $approval -ceq 'METTRE_A_JOUR') {
+    $oldWorker = Join-Path $mel $worker
+    $oldHash = (Get-FileHash -LiteralPath $oldWorker -Algorithm SHA256).Hash
+    $newHash = (Get-FileHash -LiteralPath (Join-Path $package $worker) -Algorithm SHA256).Hash
+    if ($oldHash -eq $newHash) { throw 'PREFLIGHT_FIXTURE_WORKER_NOT_CHANGED' }
+    $before = $before.Replace(($oldWorker + '|' + $oldHash),($oldWorker + '|' + $newHash))
+  }
   $failure = $null
   try { & $updater } catch { $failure = $_.Exception.Message }
   if ($expected) {
     if ($failure -ne $expected) { throw "PREFLIGHT_EXPECTED_ERROR:${label}:${failure}" }
   } elseif ($null -ne $failure) { throw "PREFLIGHT_UNEXPECTED_ERROR:${label}:${failure}" }
+  $expectedPrompts = if ($approval) { 1 } else { 0 }
+  if ($script:promptCount -ne $expectedPrompts) { throw "PREFLIGHT_PROMPT_COUNT:$label" }
   if ((Snapshot $caseRoot) -cne $before) { throw "PREFLIGHT_CHANGED_FILES:$label" }
   Write-Host "PASS $label"
 }
@@ -47,7 +68,9 @@ try {
   }
   Run-Case 'malformed-module' '' $true 'COMPANION_PACKAGE_SCRIPT_INVALID:MEL-PowerShell-Engine.psm1'
   Run-Case 'identical-complete-bundle' '' $false ''
-  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=5/5'
+  Run-Case 'owner-declines-support-update' '' $false 'COMPANION_UPDATE_NOT_APPROVED' 'REFUSER' $true
+  Run-Case 'owner-approves-support-only-update' '' $false '' 'METTRE_A_JOUR' $true
+  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=7/7'
 } finally {
   $env:LOCALAPPDATA = $oldLocal
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
