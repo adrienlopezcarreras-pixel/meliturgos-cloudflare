@@ -126,3 +126,20 @@ test('expired lease cannot be renewed by replaying its key', async () => {
     assert.equal(await repo.heartbeatMelWork(job.id,later),null);
   } finally {db.close();}
 });
+
+test('historical lease keys remain rejected across repository reconstruction', async () => {
+  const db = sqliteD1();
+  try {
+    let repo = new D1DevJobRepository(db);
+    const job = await repo.create({id:'mel-work-history-01',requested_by:'test',goal:'historical replay'});
+    const args = {agentId:'via-01',idempotencyKey:'claim:history:1',now:50_000_000,leaseMs:60_000};
+    const first = await repo.claimMelWork(job.id,args);
+    assert.ok(first);
+    repo = new D1DevJobRepository(db);
+    const second = await repo.claimMelWork(job.id,{...args,idempotencyKey:'claim:history:2',now:first.expires_at+1});
+    assert.ok(second);
+    repo = new D1DevJobRepository(db);
+    assert.equal(await repo.claimMelWork(job.id,{...args,now:second.expires_at+1}),null);
+    assert.ok(await repo.claimMelWork(job.id,{...args,idempotencyKey:'claim:history:3',now:second.expires_at+1}));
+  } finally {db.close();}
+});
