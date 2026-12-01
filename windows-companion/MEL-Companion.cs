@@ -75,6 +75,7 @@ static class MelApp
     public static string LastHeartbeatError;
     public static long LastHeartbeatHttpMs;
     public static int LastHeartbeatFailures;
+    public static DateTime NextHeartbeatAttemptUtc = DateTime.MinValue;
     public static NotifyIcon Tray;
     public static HotKeyWindow HotKey;
     public const string HotKeyLabel = "Ctrl+Alt+M";
@@ -1035,8 +1036,19 @@ static class MelApp
         return h;
     }
 
+    static void ScheduleHeartbeatRetry(string errorCode)
+    {
+        LastHeartbeatError = string.IsNullOrWhiteSpace(errorCode) ? "HEARTBEAT_FAILED" : errorCode;
+        LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000);
+        var retryLevel = Math.Min(LastHeartbeatFailures, 7);
+        var delaySeconds = Math.Min(300, 5 * (1 << (retryLevel - 1)));
+        NextHeartbeatAttemptUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
+        LastHeartbeatServerOk = false;
+    }
+
     public static bool Heartbeat()
     {
+        if (DateTime.UtcNow < NextHeartbeatAttemptUtc) return false;
         try
         {
             var bounds = SystemInformation.VirtualScreen;
@@ -1075,8 +1087,8 @@ static class MelApp
             object ok;
             var serverOk = o.TryGetValue("ok", out ok) && Convert.ToBoolean(ok);
             LastHeartbeatServerOk = serverOk;
-            if (serverOk) { LastHeartbeatError = null; LastHeartbeatFailures = 0; }
-            else { LastHeartbeatError = "HEARTBEAT_REJECTED"; LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000); }
+            if (serverOk) { LastHeartbeatError = null; LastHeartbeatFailures = 0; NextHeartbeatAttemptUtc = DateTime.MinValue; }
+            else ScheduleHeartbeatRetry("HEARTBEAT_REJECTED");
             object updateRequired;
             if (o.TryGetValue("engine_update_required", out updateRequired) && updateRequired != null && Convert.ToBoolean(updateRequired))
                 MaybeRefreshCompanionEngine(true);
@@ -1099,7 +1111,7 @@ static class MelApp
             }
             return serverOk && CompanionRunning();
         }
-        catch (Exception ex) { LastHeartbeatError = ex.GetType().Name; LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000); LastHeartbeatServerOk = false; return false; }
+        catch (Exception ex) { ScheduleHeartbeatRetry(ex.GetType().Name); return false; }
     }
 
     // Authenticated, passive cross-device activity view. This is NOT an
