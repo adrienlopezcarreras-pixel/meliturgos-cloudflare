@@ -64,3 +64,22 @@ test('D1 mel.work.v1 can lease a job already claimed by the canonical MEL schedu
     db.close();
   }
 });
+
+test('D1 mel.work.v1 returns the same lease for concurrent identical idempotency keys', async () => {
+  const db = sqliteD1();
+  try {
+    const repository = new D1DevJobRepository(db);
+    const job = await repository.create({ id: 'mel-work-d1-idempotent-race-01', requested_by: 'via-test', goal: 'same-key race' });
+    const claims = await Promise.all([
+      repository.claimMelWork(job.id, { agentId: 'via-win-01', idempotencyKey: 'claim:same-key:1', now: 50_000_000, leaseMs: 60_000 }),
+      repository.claimMelWork(job.id, { agentId: 'via-win-01', idempotencyKey: 'claim:same-key:1', now: 50_000_000, leaseMs: 60_000 }),
+    ]);
+    assert.ok(claims.every(Boolean));
+    assert.equal(claims[0].agent_id, claims[1].agent_id);
+    assert.equal(claims[0].idempotency_key, claims[1].idempotency_key);
+    assert.equal(claims[0].issued_at, claims[1].issued_at);
+    assert.equal(claims[0].expires_at, claims[1].expires_at);
+  } finally {
+    db.close();
+  }
+});
