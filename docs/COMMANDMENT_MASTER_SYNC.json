@@ -20,8 +20,8 @@
         3363
       ],
       "verified_heads": {
-        "3352": "a8fe581b965ff510632421d88a1e7cabed043015",
-        "3369": "a813bc0e56f2323cfed5e2e83915c33ec6983267"
+        "3352": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+        "3369": "d38b6b727d36e745d5214054691f0ba5ace20dac"
       },
       "ci": {
         "success": 27,
@@ -92,6 +92,100 @@
         },
         "observed_at": "2026-12-01T10:11:59.914Z",
         "candidate_tested": false
+      },
+      "latest_qualification": [
+        {
+          "n": 3352,
+          "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+          "counts": {
+            "success": 7,
+            "in_progress": 4
+          },
+          "remaining": [
+            {
+              "name": "mel-work-free-validation",
+              "id": 46624869311,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "gen2-37-web-research-ci",
+              "id": 46624869291,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "windows-release-build",
+              "id": 46624869233,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "gen2-17-multi-cycle-ci",
+              "id": 46624869354,
+              "status": "in_progress",
+              "conclusion": null
+            }
+          ]
+        },
+        {
+          "n": 3369,
+          "head": "d38b6b727d36e745d5214054691f0ba5ace20dac",
+          "counts": {
+            "in_progress": 6,
+            "success": 25,
+            "failure": 1
+          },
+          "remaining": [
+            {
+              "name": "android-apk-build",
+              "id": 46624599924,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "mel-device-01-files-apps-ci",
+              "id": 46624599566,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "MEL Core durable work CI",
+              "id": 46624600195,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "hardware-lab-ci",
+              "id": 46624599968,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "mini-android-windows-triad-audit",
+              "id": 46624599729,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "windows-release-build",
+              "id": 46624599602,
+              "status": "in_progress",
+              "conclusion": null
+            },
+            {
+              "name": "mel-work-free-validation",
+              "id": 46624600049,
+              "status": "completed",
+              "conclusion": "failure"
+            }
+          ]
+        }
+      ],
+      "startup_test_fix": {
+        "commit": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+        "file": "tests/companion-startup-entry.test.mjs",
+        "status": "submitted"
       }
     },
     "3": {
