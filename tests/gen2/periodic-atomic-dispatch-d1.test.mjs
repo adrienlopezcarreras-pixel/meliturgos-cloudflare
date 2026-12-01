@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { dispatchReservedCommand, settleExpiredReservation, planSha256 } from '../../src/portability/atomic-dispatch.mjs';
 
+import { createCompanionSovereigntyExecutor, ensureCompanionSovereigntyTables } from '../../src/portability/companion-sovereignty-executor.js';
 import { createPeriodicCompanionReceiptStore } from '../../src/portability/periodic-companion-receipt-store.js';
 
 let mf, db;
@@ -157,4 +158,58 @@ test('expired bound receipt cannot cancel a different plan or session',async()=>
   await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(f.args.planJson,id).run();
   assert.equal((await recover()).receipt_status,'SETTLED');
   assert.equal((await f.commands())[0].status,'FAILED');
+});
+
+async function liveFixture({mismatch=null,hidePoll=false}={}){
+  await fixture();
+  await ensureCompanionSovereigntyTables(db);
+  const deviceId=crypto.randomUUID(), now=Date.now();
+  await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind(deviceId,'test-only','fixture','windows','[]','[]',0,now,now,JSON.stringify({engine_heartbeat_at:now})).run();
+  const binding=hidePoll?{prepare(sql){
+    if(sql.includes('SELECT status,result_json,error_code')&&sql.includes('FROM computer_commands'))
+      return {bind(){return {first:async()=>null};}};
+    return db.prepare(sql);
+  }}:db;
+  let submitted=0;
+  const execute=createCompanionSovereigntyExecutor({DB:binding},{
+    deviceId,timeoutMs:1000,pollIntervalMs:100,persistReceipt:async()=>true,
+    async dispatchReserved(receipt,{sessionId,planJson}){
+      submitted++;
+      const storedSession=mismatch==='session'?'different-session':sessionId;
+      const storedPlan=mismatch==='plan'?planJson+' ':planJson;
+      const status=hidePoll?'PENDING':'SUCCEEDED';
+      await db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,result_json) VALUES(?,?,?,?,?,?,?)')
+        .bind(receipt.command_id,receipt.device_id,storedSession,storedPlan,status,receipt.prepared_at,JSON.stringify({outputs:[{ok:true,proof:'local fixture'}]})).run();
+      return {confirmed:false}; // uncertain dispatch acknowledgement
+    },
+  });
+  const result=await execute({capability:'sovereignty.source_control',action:'health'});
+  const row=await db.prepare('SELECT * FROM computer_commands WHERE id=?').bind(result.command_id).first();
+  return {result,row,submitted};
+}
+
+test('live atomic polling refuses a terminal row with mismatched session or plan',async()=>{
+  for(const mismatch of ['session','plan']){
+    const {result,row,submitted}=await liveFixture({mismatch});
+    assert.equal(result.ok,false);
+    assert.equal(result.code,'COMPANION_SOVEREIGNTY_RECEIPT_CORRELATION_MISMATCH');
+    assert.equal(result.execution_outcome,'UNKNOWN');
+    assert.equal(row.status,'SUCCEEDED');
+    assert.equal(submitted,1);
+  }
+});
+test('live atomic polling still accepts exact correlation after acknowledgement loss',async()=>{
+  const {result,submitted}=await liveFixture();
+  assert.equal(result.ok,true);
+  assert.equal(result.proof,'local fixture');
+  assert.equal(submitted,1);
+});
+test('timeout cannot cancel an unrelated pending row when atomic polling was unavailable',async()=>{
+  const {result,row,submitted}=await liveFixture({mismatch:'session',hidePoll:true});
+  assert.equal(result.ok,false);
+  assert.equal(result.pending_cancelled,false);
+  assert.equal(result.receipt_diagnosis.reason,'RECEIPT_CORRELATION_MISMATCH');
+  assert.equal(row.status,'PENDING');
+  assert.equal(submitted,1);
 });
