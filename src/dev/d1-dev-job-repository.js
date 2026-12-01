@@ -682,12 +682,12 @@ export class D1DevJobRepository {
       if (current.agent_id === requested.agent_id && current.idempotency_key === requested.idempotency_key) return current;
       return null;
     }
-    if (String(job.status || '').toUpperCase() !== 'QUEUED') return null;
+    if (!['QUEUED', 'CLAIMED'].includes(String(job.status || '').toUpperCase())) return null;
     const melWork = { ...(job.result_json?.mel_work || {}), lease: requested };
     const result = { ...(job.result_json || {}), mel_work: melWork };
     if (!this.db) {
       const row = this.memory.get(id);
-      if (!row || row.status !== 'QUEUED') return null;
+      if (!row || !['QUEUED', 'CLAIMED'].includes(String(row.status || '').toUpperCase())) return null;
       const active = row.result_json?.mel_work?.lease;
       if (active && Number(active.expires_at) > now) return null;
       const claimed = { ...row, result_json: result, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) };
@@ -697,7 +697,7 @@ export class D1DevJobRepository {
     }
     const write = await this.db.prepare(
       "UPDATE dev_jobs SET result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.lease',json(?)),updated_at=? " +
-      "WHERE id=? AND status='QUEUED' " +
+      "WHERE id=? AND status IN ('QUEUED','CLAIMED') " +
       "AND (json_extract(result_json,'$.mel_work.lease.expires_at') IS NULL OR json_extract(result_json,'$.mel_work.lease.expires_at')<=?) " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
       "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
