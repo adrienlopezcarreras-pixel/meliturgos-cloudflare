@@ -818,6 +818,12 @@ test('direct PowerShell execution requires owner authentication, fresh engine an
     assert.equal((await response.json()).code,'COMPUTER_ENGINE_OFFLINE');
     await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
       .bind(JSON.stringify(metadata),'pc-direct-powershell').run();
+    const grantResponse=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+      method:'POST',
+      headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'direct-powershell-exact-pc-grant-0001'},
+      body:JSON.stringify({scope:'companion:powershell',resource:'pc-direct-powershell',device_id:'pc-direct-powershell',ttl_seconds:3600})
+    }),env);
+    assert.equal(grantResponse.status,201);
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
     assert.equal(response.status,202);
     const queued=await response.json();
