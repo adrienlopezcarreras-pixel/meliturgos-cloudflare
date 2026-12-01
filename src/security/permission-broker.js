@@ -10,7 +10,7 @@ const SCOPES = new Set([
 ]);
 // A scope is grantable only after its consumer enforces it at every execution
 // boundary. The V1 implementation currently wires only Windows PowerShell.
-const IMPLEMENTED_SCOPES = new Set(['companion:powershell']);
+const IMPLEMENTED_SCOPES = new Set(['companion:powershell', 'mel:execute']);
 const NO_STORE = { 'cache-control': 'no-store' };
 
 function json(body, status = 200) {
@@ -104,7 +104,7 @@ async function handleCreate(request, env, principal, now) {
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
-  if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId)) return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (['companion:powershell', 'mel:execute'].includes(scope) && (!deviceId || resource === '*' || resource !== deviceId)) return fail('EXECUTION_GRANT_REQUIRES_EXACT_DEVICE', 400);
   if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
@@ -175,8 +175,8 @@ async function handleAuthorize(request, env, principal, now) {
   if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   // PowerShell is always bound to one exact device. Do not let a legacy
   // wildcard row authorize it, even if such a row predates V1 validation.
-  const powershell = scope === 'companion:powershell';
-  const sql = powershell
+  const exactExecution = ['companion:powershell', 'mel:execute'].includes(scope);
+  const sql = exactExecution
     ? `SELECT * FROM permission_grants
        WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
          AND resource=? AND device_id=?
@@ -186,7 +186,7 @@ async function handleAuthorize(request, env, principal, now) {
          AND (resource=? OR resource='*')
          AND (device_id IS NULL OR device_id=?)
        ORDER BY CASE WHEN resource=? THEN 0 ELSE 1 END, created_at DESC LIMIT 1`;
-  const bindings = powershell
+  const bindings = exactExecution
     ? [owner, scope, now, resource, deviceId]
     : [owner, scope, now, resource, deviceId || '', resource];
   const row = await env.DB.prepare(sql).bind(...bindings).first();
@@ -217,15 +217,16 @@ export async function assertPermissionGrant(env, { owner, scope, resource, devic
     return { ok: false, code: 'PERMISSION_SCOPE_NOT_IMPLEMENTED' };
   if (resource !== '*' && !safeId(resource)) return { ok: false, code: 'PERMISSION_RESOURCE_INVALID' };
   const powershell = scope === 'companion:powershell';
-  if (powershell && (!deviceId || resource === '*' || resource !== deviceId))
-    return { ok: false, code: 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' };
+  const exactExecution = ['companion:powershell', 'mel:execute'].includes(scope);
+  if (exactExecution && (!deviceId || resource === '*' || resource !== deviceId))
+    return { ok: false, code: 'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE' };
   if (grantId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(grantId)))
     return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
   const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
   const actor = owner === primaryOwner ? String(env.MELITURGOS_USER || '') : String(env.MEL_PERMISSION_SECONDARY_USER || '');
   if (!permissionBrokerDeviceAllowed(env, { owner, actor }, deviceId))
     return { ok: false, code: 'PERMISSION_DEVICE_NOT_ALLOWED' };
-  const resourcePredicate = powershell
+  const resourcePredicate = exactExecution
     ? 'resource=? AND device_id=?'
     : "(resource=? OR resource='*') AND (device_id IS NULL OR device_id=?)";
   const grantPredicate = grantId === null ? '' : ' AND grant_id=?';
