@@ -184,3 +184,29 @@ test('receipt diagnosis distinguishes evidence from bare status without returnin
  assert.equal((await inspect(null)).reason,'RECEIPT_NOT_FOUND');
  await assert.rejects(inspectCompanionSovereigntyReceipt({prepare(){}},{commandId:'',deviceId:'device-1'}),{code:'COMPANION_RECEIPT_IDENTITY_REQUIRED'});
 });
+
+test('qualified remote action must belong to the admitted capability namespace',async()=>{
+ let touches=0;
+ const execute=createCompanionSovereigntyExecutor({DB:{prepare(){
+  touches++;throw Error('mismatched capability must not reach D1');
+ }}},{deviceId:'pinned-device'});
+ for(const [capability,action] of [
+  ['sovereignty.source_control','sovereignty.ai.invoke'],
+  ['sovereignty.source_control','sovereignty.ai.health'],
+  ['sovereignty.ai','sovereignty.source_control.write_file'],
+  ['sovereignty.runtime','sovereignty.database.execute'],
+  ['sovereignty.storage','sovereignty.scheduler.trigger_now'],
+  ['sovereignty.source_control','sovereignty.source_control.unknown'],
+ ]){
+  assert.deepEqual(await execute({capability,action}),{ok:false,code:'SOVEREIGNTY_ACTION_NOT_ALLOWED'});
+ }
+ assert.equal(touches,0);
+});
+test('fully qualified action within its admitted capability remains usable',async()=>{
+ const fixture=fakeDb({successAfterOutage:true});
+ const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{timeoutMs:1000,pollIntervalMs:100});
+ const result=await execute({capability:'sovereignty.source_control',action:'sovereignty.source_control.health'});
+ assert.equal(result.ok,true);
+ assert.equal(result.proof,'recovered');
+ assert.equal(fixture.inserts,1);
+});
