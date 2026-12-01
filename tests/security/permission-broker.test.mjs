@@ -379,3 +379,17 @@ test('configured owner namespaces isolate grants, audit, idempotency and revocat
   assert.notEqual(other.id,grant.id);
   assert.equal(other.owner,'second-owner');
 });
+
+
+test('Broker-only secondary principal cannot authenticate general operator routes', async()=>{
+  const {permissionBrokerPrincipal,authorized}=await import('../../src/core/security.js');
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef'};
+  const secondary=request('/api/permissions/v1/health','GET',undefined,{authorization:'Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD),'x-owner-id':'adrien'});
+  assert.deepEqual(permissionBrokerPrincipal(secondary,e),{actor:'second-owner',owner:'owner-two'});
+  assert.equal(authorized(secondary,e),false);
+  assert.equal(permissionBrokerPrincipal(secondary,{...e,MEL_PERMISSION_SECONDARY_OWNER_ID:'adrien'}),null);
+  assert.equal(permissionBrokerPrincipal(secondary,{...e,MEL_PERMISSION_SECONDARY_USER:'adrien'}),null);
+  assert.equal(permissionBrokerPrincipal(secondary,{...e,MEL_PERMISSION_SECONDARY_PASSWORD:'short'}),null);
+  assert.equal(permissionBrokerPrincipal(request('/api/permissions/v1/health','GET',undefined,{authorization:'Bearer '+e.MEL_PERMISSION_SECONDARY_PASSWORD}),e),null);
+  assert.deepEqual(permissionBrokerPrincipal(request('/api/permissions/v1/health'),e),{actor:'adrien',owner:'adrien'});
+});
