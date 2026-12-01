@@ -244,6 +244,15 @@ test('mixed interrupted nodes persist unsafe block before any safe retry', async
   assert.equal(result.nodes[1].error,'INTERRUPTED_NON_IDEMPOTENT_NODE');
   assert.equal(calls,0);
   assert.equal((await store.load()).nodes[1].status,WORK_NODE_STATUS.BLOCKED);
+  const blocked = await store.load();
+  let writes = 0;
+  const save = store.save.bind(store);
+  store.save = async checkpoint => { writes++; return save(checkpoint); };
+  for (let tick = 0; tick < 3; tick++) assert.deepEqual(await runner.run(), blocked);
+  assert.equal(writes, 0);
+  assert.equal(calls, 0);
+  assert.equal(blocked.nodes[0].status, WORK_NODE_STATUS.RUNNING);
+  await verifyWorkDag(await store.load());
 });
 
 test('ownership loss during external execution preserves RUNNING checkpoint and stops downstream work', async () => {
