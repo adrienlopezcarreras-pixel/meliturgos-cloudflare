@@ -132,7 +132,24 @@ export function registerOpenLoopCapabilities(bus, { env } = {}) {
           // service commits this checkpoint via its lease-checked transaction.
           [Symbol.for('mel.core.openloop.claim')]: { workDagId, token: loop.leaseToken },
         };
-        const result = await bus.execute('work.run', { id: workDagId, maxSteps: 1 }, claimedContext);
+        let result;
+        try {
+          result = await bus.execute('work.run', { id: workDagId, maxSteps: 1 }, claimedContext);
+        } catch (error) {
+          // A lost execution lease is a recoverable scheduling interruption,
+          // not evidence that the underlying mission failed. Keep its last
+          // trusted checkpoint and retry through the normal guarded path.
+          if (error?.code !== 'WORK_DAG_LEASE_LOST') throw error;
+          return {
+            status: 'resumable',
+            advanced: false,
+            deferred: true,
+            resumeAt: Date.now() + Math.max(1000, Number(input?.retryDelayMs) || 60000),
+            metadata: { ...(loop.metadata || {}), workDagId,
+              resume_reason: 'WORK_DAG_LEASE_LOST',
+              last_work_advanced: false, last_work_deferred: true },
+          };
+        }
         const workStatus = String(result?.status || '').toUpperCase();
         const completed = workStatus === 'COMPLETED';
         const blocked = workStatus === 'BLOCKED';
