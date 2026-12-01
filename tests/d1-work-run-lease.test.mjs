@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acquireD1WorkRunLease, releaseD1WorkRunLease, WORK_RUN_LEASE_TTL_MS } from '../src/work/d1-work-run-lease.js';
+import { acquireD1WorkRunLease, renewD1WorkRunLease, releaseD1WorkRunLease, WORK_RUN_LEASE_TTL_MS } from '../src/work/d1-work-run-lease.js';
 
 function fakeD1() {
   const leases = new Map();
   return {
     leases,
+    paused: false,
     prepare(sql) {
+      const db = this;
       const statement = String(sql).trim().replace(/\s+/g, ' ').toUpperCase();
       const run = async (params = []) => {
         if (statement.startsWith('CREATE TABLE')) return { meta: { changes: 0 } };
@@ -16,6 +18,13 @@ function fakeD1() {
           if (old && old.until > now) return { meta: { changes: 0 } };
           leases.set(id, { token, until });
           return { meta: { changes: 1 } };
+        }
+        if (statement.startsWith('UPDATE WORK_DAG_RUN_LEASES')) {
+          const [until,id,token,now] = params;
+          const old = leases.get(id);
+          if (!old || old.token !== token || old.until <= now || db.paused) return {meta:{changes:0}};
+          old.until = Math.max(old.until,until);
+          return {meta:{changes:1}};
         }
         if (statement.startsWith('DELETE FROM WORK_DAG_RUN_LEASES')) {
           const [id, token] = params;
@@ -73,4 +82,35 @@ test('lease acquisition fails closed on invalid TTL or unverifiable database wri
   await assert.rejects(acquireD1WorkRunLease(db,'job',{now:0,ttlMs:0,token:'x'}),{code:'WORK_DAG_LEASE_TIME_INVALID'});
   const unverified={prepare:()=>({run:async()=>({}),bind:()=>({run:async()=>({})})})};
   await assert.rejects(acquireD1WorkRunLease(unverified,'job',{now:0,ttlMs:1000,token:'x'}),{code:'WORK_DAG_LEASE_WRITE_UNVERIFIED'});
+});
+
+test('heartbeat extends live ownership without shortening it on delayed renewals', async () => {
+  const db=fakeD1();
+  const lease=await acquireD1WorkRunLease(db,'heartbeat',{now:1000,ttlMs:5000,token:'live'});
+  assert.equal(await renewD1WorkRunLease(db,lease,{now:5000,ttlMs:5000}),true);
+  assert.equal(db.leases.get('heartbeat').until,10000);
+  assert.equal(await renewD1WorkRunLease(db,lease,{now:4000,ttlMs:5000}),true);
+  assert.equal(db.leases.get('heartbeat').until,10000);
+  assert.equal(await acquireD1WorkRunLease(db,'heartbeat',{now:6000,ttlMs:5000,token:'other'}),null);
+});
+
+test('heartbeat cannot revive expired or replaced ownership', async () => {
+  const db=fakeD1();
+  const old=await acquireD1WorkRunLease(db,'expired',{now:1000,ttlMs:1000,token:'old'});
+  assert.equal(await renewD1WorkRunLease(db,old,{now:2000,ttlMs:1000}),false);
+  const next=await acquireD1WorkRunLease(db,'expired',{now:2000,ttlMs:1000,token:'next'});
+  assert.equal(await renewD1WorkRunLease(db,old,{now:2100,ttlMs:1000}),false);
+  assert.equal(db.leases.get('expired').token,next.token);
+  assert.equal(db.leases.get('expired').until,3000);
+});
+
+test('heartbeat respects maintenance and rejects unverified writes', async () => {
+  const db=fakeD1();
+  const lease=await acquireD1WorkRunLease(db,'paused',{now:1000,ttlMs:5000,token:'live'});
+  db.paused=true;
+  assert.equal(await renewD1WorkRunLease(db,lease,{now:2000,ttlMs:5000}),false);
+  assert.equal(db.leases.get('paused').until,6000);
+  await assert.rejects(renewD1WorkRunLease(db,lease,{now:2000,ttlMs:0}),{code:'WORK_DAG_LEASE_TIME_INVALID'});
+  const unverified={prepare:()=>({bind:()=>({run:async()=>({})})})};
+  await assert.rejects(renewD1WorkRunLease(unverified,lease,{now:2000,ttlMs:5000}),{code:'WORK_DAG_LEASE_RENEW_UNVERIFIED'});
 });
