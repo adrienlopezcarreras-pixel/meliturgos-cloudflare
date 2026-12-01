@@ -89,3 +89,53 @@ export async function releaseD1WorkRunLease(db, lease) {
   if (!Number.isFinite(changes)) throw leaseError('WORK_DAG_LEASE_RELEASE_UNVERIFIED');
   return changes === 1;
 }
+
+// One timer per active invocation, never overlapping renewal writes. The
+// scheduler is injectable for deterministic lifecycle tests.
+export function startD1WorkRunHeartbeat(db, lease, {
+  intervalMs = WORK_RUN_LEASE_TTL_MS / 3,
+  clock = Date.now,
+  schedule = setTimeout,
+  cancel = clearTimeout,
+} = {}) {
+  assertLeaseInput(db, lease?.dagId);
+  if (!String(lease?.token || '').trim()) throw leaseError('WORK_DAG_LEASE_TOKEN_INVALID');
+  if (!Number.isFinite(intervalMs) || intervalMs < 1_000 || intervalMs >= WORK_RUN_LEASE_TTL_MS ||
+      !Number.isFinite(lease.until)) throw leaseError('WORK_DAG_LEASE_TIME_INVALID');
+  let expiry = lease.until;
+  let stopped = false;
+  let lost = false;
+  let timer = null;
+  let pending = null;
+  function assertActive() {
+    if (stopped || lost || clock() >= expiry) throw leaseError('WORK_DAG_LEASE_LOST');
+  }
+  function arm() {
+    if (!stopped && !lost) timer = schedule(tick, Math.min(intervalMs, Math.max(0, expiry - clock())));
+  }
+  function tick() {
+    timer = null;
+    if (stopped || lost || pending) return;
+    const now = clock();
+    if (now >= expiry) { lost = true; return; }
+    pending = (async () => {
+      try {
+        if (!await renewD1WorkRunLease(db, lease, { now })) lost = true;
+        else expiry = Math.max(expiry, now + WORK_RUN_LEASE_TTL_MS);
+      } catch {
+        lost = true;
+      }
+    })().finally(() => { pending = null; arm(); });
+    return pending;
+  }
+  assertActive();
+  arm();
+  return {
+    assertActive,
+    async stop() {
+      stopped = true;
+      if (timer !== null) { cancel(timer); timer = null; }
+      await pending;
+    },
+  };
+}
