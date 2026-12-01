@@ -13,6 +13,7 @@ on:
       - 'src/devices/computer-use.js'
       - 'tests/computer-agent.test.mjs'
       - 'tests/windows/companion-dev-executor-controls.ps1'
+      - 'tests/windows/companion-permission-center-controls.ps1'
       - 'scripts/mel-dev-bridge.mjs'
       - 'windows-companion/MEL-Companion.cs'
       - 'tests/windows-companion-unattended-access.ps1'
@@ -47,6 +48,9 @@ jobs:
           $sourcePath = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
           & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_NATIVE_COMPILE_FAILED' }
+      - name: Construct native Permission Center without credentials or network
+        shell: powershell
+        run: .\tests\windows\companion-permission-center-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
       - name: Dev Executor controls with real Windows Node processes
         shell: powershell
         run: .\tests\windows\companion-dev-executor-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
