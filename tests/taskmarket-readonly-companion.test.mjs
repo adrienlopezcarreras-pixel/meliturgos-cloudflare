@@ -51,7 +51,7 @@ test('Taskmarket probe requires owner authentication', async () => {
   } finally { DB.close(); }
 });
 
-test('direct owner system.exec is denied; only the dedicated read-only action is available', async () => {
+test('direct owner system.exec requires the dedicated local PowerShell opt-in', async () => {
   const { DB, env } = await seededEnv();
   try {
     const response = await maybeHandleComputerApi(request('/api/computer/v1/pc-control','POST',{
@@ -59,7 +59,7 @@ test('direct owner system.exec is denied; only the dedicated read-only action is
       payload:{command:"Write-Host INJECTED; task list --status open --limit 20"},
     }),env);
     assert.equal(response.status,403);
-    assert.equal((await response.json()).code,'PC_CONTROL_ACTION_NOT_ALLOWED');
+    assert.equal((await response.json()).code,'POWERSHELL_LOCAL_OPT_IN_REQUIRED');
     const commands = await DB.prepare('SELECT id FROM computer_commands WHERE device_id=?').bind('pc-taskmarket').all();
     assert.equal(commands.results.length,0);
   } finally { DB.close(); }
