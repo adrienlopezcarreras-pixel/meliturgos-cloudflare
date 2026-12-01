@@ -837,6 +837,14 @@ static class MelApp
         EngineRestartFailures = Math.Min(EngineRestartFailures + 1, 7);
         int delaySeconds = Math.Min(300, 5 * (1 << (EngineRestartFailures - 1)));
         NextEngineRestartUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
+        // Keep the original startup failure visible; record the retry schedule separately.
+        try
+        {
+            Directory.CreateDirectory(MelDir);
+            File.AppendAllText(Path.Combine(MelDir, "companion-startup.log"),
+                DateTime.UtcNow.ToString("o") + " [engine-supervisor] restart_backoff_seconds=" + delaySeconds + Environment.NewLine);
+        }
+        catch (Exception logError) { System.Diagnostics.Debug.WriteLine("MEL_ENGINE_BACKOFF_LOG_FAILED: " + logError.GetType().Name); }
     }
 
     public static void EnsureCompanion()
