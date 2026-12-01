@@ -2,7 +2,7 @@
 // Disposable local D1 only: no credentials, deployment, or remote database.
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { Miniflare } from 'miniflare';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { dispatchReservedCommand, settleExpiredReservation } from '../../src/portability/atomic-dispatch.mjs';
 
 let mf, db;
@@ -12,8 +12,13 @@ const action = 'sovereignty.source_control.health';
 const plan = {schema:'mel.sovereignty.local-command/v1',internal_executor:true,owner_authorized:true,steps:[{action}]};
 
 before(async () => {
-  mf = new Miniflare({modules:true, script:'export default { fetch() { return new Response("local test only"); } }',
-    compatibilityDate:'2026-01-01',d1Databases:['DB'],d1Persist:false});
+  // The lockfile uses Miniflare 5, whose constructor expects worker configs.
+  // Use its compatibility converter (also used by Wrangler's local D1 CLI).
+  mf = new Miniflare(convertV4MiniflareOptions({
+    modules:true, script:'export default { fetch() { return new Response("local test only"); } }',
+    compatibilityDate:'2026-01-01',
+    d1Databases:{DB:'mel-atomic-dispatch-test'},d1Persist:false,
+  }));
   db = await mf.getD1Database('DB');
   await db.prepare('CREATE TABLE mel_sovereignty_runtime_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)').run();
   await db.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,session_id TEXT NOT NULL,plan_json TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL)').run();
