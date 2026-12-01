@@ -24,12 +24,18 @@
         "3369": "18da138940738b4eb71909d23a8d654e8c96a0a1"
       },
       "ci": {
-        "success": 24,
-        "unfinished": 8,
+        "success": 26,
+        "unfinished": 6,
         "failure": 0,
         "release_run": 46621970903,
         "release_contract": "success",
-        "package": "in_progress"
+        "package": "in_progress",
+        "native_windows_54_cases": "success",
+        "local_revocation": "success",
+        "unsigned_build": "success",
+        "packaged_heartbeat_recovery": "success",
+        "packaged_engine": "success",
+        "mcp_stdio": "in_progress"
       },
       "tasks": [
         "PowerShell UI marker",
