@@ -179,13 +179,31 @@
           "priority": "P0",
           "status": "in_progress",
           "prs": [
-            3352,
             3369,
             3360,
             3363,
-            3368
+            3368,
+            3375
           ],
-          "next": "Comparer les HEAD et préserver les commits uniques avant fermeture"
+          "next": "Réconcilier #3375 avec #3369 après revue du chemin d'exécution par chantier 3; vérifier les modifications uniques de #3360/#3363/#3368 avant fermeture.",
+          "evidence": {
+            "closed_pr_3352": {
+              "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+              "ancestor_of": "f9cf9f57339f69ff7ad4c23145ae233a152adfbf",
+              "unique_commits": 0,
+              "files": 0,
+              "branch_preserved": true
+            },
+            "pr3375": {
+              "head": "37fee7921ff2c4f11a6f7b4416222720e3019205",
+              "draft": true,
+              "ci_success": 3,
+              "ci_failure": 0,
+              "comment": 7311217211,
+              "behind": 7,
+              "ahead": 10
+            }
+          }
         },
         {
           "id": "C4-003",
@@ -218,22 +236,32 @@
               "in_progress": 2,
               "success": 0,
               "failure": 0
-            }
+            },
+            "qualified_integration_head": "f9cf9f57339f69ff7ad4c23145ae233a152adfbf",
+            "qualified_workflows": 41,
+            "artifact_id": 15484972958,
+            "artifact_sha256": "ea0eccbbc788e348eb472aa8c500e75c4022d61f472e65976f0267b0470e2464",
+            "manifest_files_verified": 26,
+            "signed": false
           },
-          "next": "Valider CI exact-HEAD et absence de collision; ne pas certifier le matériel"
+          "next": "Requalifier le HEAD commun après réconciliation; publication signée et recette physique distinctes."
         },
         {
           "id": "C4-004",
           "priority": "P0",
           "status": "pending",
-          "next": "Coordonner diagnostic transport avec chantier 1; qualifier package exact-HEAD après CI et réservation exclusive",
+          "next": "Confirmer version effective du binaire et raccordement MCP 0.4.0; ne pas assimiler observation graphique à recette PowerShell.",
           "evidence": {
             "production_engine": "1.5.31",
             "mcp": "0.3.0",
             "wake_state": "http_fallback",
             "wake_failure": "transport_failure",
             "candidate_tested": false,
-            "observation_command": "e92b98cf-5f09-48ee-b914-ab233a6338d3"
+            "observation_command": "e92b98cf-5f09-48ee-b914-ab233a6338d3",
+            "owner_reported_installation": true,
+            "effective_binary_version_verified": false,
+            "post_install_observation": "fab234d2-ff59-495b-bf44-110e2a9e7319",
+            "post_install_windows_observation": "eff948fa-7df3-4c73-b1a4-83cd49c8390f"
           }
         }
       ],
