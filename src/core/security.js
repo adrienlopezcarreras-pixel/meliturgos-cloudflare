@@ -249,3 +249,28 @@ export function requireAuth(request, env) {
   if (!authorized(request, env)) return { ok: false, response: unauthorizedResponse(request) };
   return { ok: true };
 }
+
+/** Broker-only identity contract. Secondary credentials never enter authorized().
+ * Configuration is server-side; callers cannot select an owner via headers.
+ * Secondary access is Basic-only and disabled unless explicitly configured.
+ */
+export function permissionBrokerPrincipal(request, env) {
+  const primaryUser = String(env.MELITURGOS_USER || '');
+  const primaryPassword = withoutTerminalNewline(env.MELITURGOS_PASSWORD || '');
+  const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || primaryUser);
+  const secondaryUser = String(env.MEL_PERMISSION_SECONDARY_USER || '');
+  const secondaryPassword = withoutTerminalNewline(env.MEL_PERMISSION_SECONDARY_PASSWORD || '');
+  const secondaryOwner = String(env.MEL_PERMISSION_SECONDARY_OWNER_ID || '');
+  const validIdentity = value => value.length > 0 && value.length <= 80 && value === value.trim() && !/[\\x00-\\x1f\\x7f]/.test(value);
+  if (!validIdentity(primaryUser) || !validIdentity(primaryOwner) || !primaryPassword) return null;
+  const header = request.headers.get('Authorization') || '';
+  const basic = basicCredentials(header);
+  const bearer = bearerToken(header);
+  if ((basic && safeEqual(basic.user, primaryUser) && safeEqual(basic.pass, primaryPassword)) ||
+      (bearer && safeEqual(bearer, primaryPassword))) return { actor: primaryUser, owner: primaryOwner };
+  if (!validIdentity(secondaryUser) || !validIdentity(secondaryOwner) || secondaryUser === primaryUser ||
+      secondaryOwner === primaryOwner || secondaryPassword.length < 32 || safeEqual(secondaryPassword, primaryPassword)) return null;
+  if (basic && safeEqual(basic.user, secondaryUser) && safeEqual(basic.pass, secondaryPassword))
+    return { actor: secondaryUser, owner: secondaryOwner };
+  return null;
+}
