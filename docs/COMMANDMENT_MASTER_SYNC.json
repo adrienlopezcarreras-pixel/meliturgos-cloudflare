@@ -411,6 +411,15 @@
         "ci": "pending",
         "physical": false,
         "production": false
+      },
+      "mcp_wait_lifecycle_fix": {
+        "code_commit": "cae6ca634f3b712225480bc14ff6700db2f64fc2",
+        "fixture_commit": "3fcb688689cdca2460bd5764a46369ac87c56667",
+        "tests_commit": "9914873f292a80e4230edfc93b4122d83d4582c8",
+        "contract": "Only four server-defined states; reject premature result or finish time; monotonic deadline limits followup polling; initial snapshot retains 12s transport timeout; no execution confirmation on pending.",
+        "new_regression_cases": 3,
+        "ci": "pending",
+        "physical": false
       }
     },
     "3": {
