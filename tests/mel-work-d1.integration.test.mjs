@@ -89,6 +89,13 @@ test('D1 mel.work.v1 requires an active exact-device Broker grant at claim and e
       agentId: 'via-win-01', idempotencyKey: 'claim:broker-guard:1', now: Date.now(), permission,
       checkpoint: { sequence: 1, phase: 'resume', progress: 10, source_sha: 'e'.repeat(40) },
     }), null, 'revocation blocks checkpoint');
+    const restarted = new D1DevJobRepository(db, { permissionEnv });
+    assert.equal(await restarted.claimMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:broker-guard:2', now: lease.expires_at + 1, permission,
+    }), null, 'revoked grant cannot acquire a fresh lease after reconstruction');
+    assert.equal(await restarted.finalizeMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:broker-guard:1', outcome: 'COMPLETED', permission,
+    }), null, 'revoked grant cannot finalize after reconstruction');
   } finally {
     db.close();
   }
