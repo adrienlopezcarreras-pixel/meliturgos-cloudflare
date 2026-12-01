@@ -2793,7 +2793,7 @@ class Program
             return;
         }
 
-        bool created; mutex=new Mutex(true,"MEL.Companion.Desktop.v2",out created);
+        bool created; mutex=new Mutex(true,@"Global\MEL.Companion.Desktop.v2",out created);
         if (!created)
         {
             if (args == null || !Array.Exists(args, a => a == "--background"))
