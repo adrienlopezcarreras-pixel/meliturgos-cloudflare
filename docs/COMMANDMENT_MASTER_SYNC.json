@@ -21,25 +21,15 @@
       ],
       "verified_heads": {
         "3352": "a8fe581b965ff510632421d88a1e7cabed043015",
-        "3369": "18da138940738b4eb71909d23a8d654e8c96a0a1"
+        "3369": "a813bc0e56f2323cfed5e2e83915c33ec6983267"
       },
       "ci": {
-        "success": 27,
-        "unfinished": 3,
-        "failure": 2,
-        "release_run": 46621970903,
-        "release_contract": "success",
-        "package": "success_unsigned",
-        "native_windows_54_cases": "success",
-        "local_revocation": "success",
-        "unsigned_build": "success",
-        "packaged_heartbeat_recovery": "success",
-        "packaged_engine": "success",
-        "mcp_stdio": "success",
-        "mcp_powershell_launcher": "success",
-        "artifact_upload": "success",
-        "signed_release": "skipped",
-        "failure_detail": "Taskmarket probe expected 202 actual 403; run 46621970342 job 142553956676; coordinate MEL/Broker"
+        "success": 20,
+        "unfinished": 12,
+        "failure": 0,
+        "release_run": 46623703522,
+        "package": "pending",
+        "previous_qualified_head": "18da138940738b4eb71909d23a8d654e8c96a0a1"
       },
       "tasks": [
         "PowerShell UI marker",
@@ -71,7 +61,19 @@
         "status": "merged_into_feature_branch",
         "merge_commit": "a8fe581b965ff510632421d88a1e7cabed043015",
         "main_commits_missing_at_check": 0,
-        "ci_runs": 0
+        "ci_runs": 0,
+        "ci": {
+          "success": 10,
+          "unfinished": 1,
+          "failure": 0,
+          "windows_release_run": 46623403602,
+          "windows_release": "success"
+        }
+      },
+      "last_code_fix": {
+        "commit": "a813bc0e56f2323cfed5e2e83915c33ec6983267",
+        "file": "windows-companion/MEL-Companion.cs",
+        "status": "pending_exact_head_validation"
       }
     },
     "3": {
