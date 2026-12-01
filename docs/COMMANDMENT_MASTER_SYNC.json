@@ -15,10 +15,10 @@
       ],
       "verified_heads": {
         "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8",
-        "3377": "e1ec534b444079bc38b6be5d1e4c846e73791c92"
+        "3377": "94e822b38878e9a1b301e5da91856d884141fcae"
       },
       "candidate_heads": {
-        "3377": "70b34bf3352c2d0463b2740beeb2d2363f6e50ef"
+        "3377": "f37f6f1033b494f94a2865e703a7969f42d480db"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
@@ -37,10 +37,18 @@
             "run": 46651270654
           },
           "previous_exact_head": {
-            "sha": "e1ec534b444079bc38b6be5d1e4c846e73791c92",
+            "sha": "94e822b38878e9a1b301e5da91856d884141fcae",
             "returned_workflows": 10,
             "success": 10,
             "scope": "PR-triggered runs returned by GitHub connector, not production"
+          },
+          "latest_exact_head": {
+            "sha": "f37f6f1033b494f94a2865e703a7969f42d480db",
+            "returned_workflows": 10,
+            "success": 5,
+            "in_progress": 5,
+            "failures": 0,
+            "timeout_run": 46738219594
           }
         }
       },
@@ -61,7 +69,8 @@
         "transient_d1_store_init_recovery",
         "atomic_live_receipt_exact_session_and_plan",
         "atomic_timeout_cleanup_fenced",
-        "remote_timeout_terminal_timestamp"
+        "remote_timeout_terminal_timestamp",
+        "single_step_receipt_cardinality_and_boolean_validation"
       ],
       "dependencies": [
         2,
@@ -72,9 +81,9 @@
         "Full periodic remote reconciliation not yet connected",
         "Permission Broker integration pending",
         "External executor already in flight cannot be assumed cancelled",
-        "PR mergeability not confirmed after latest commits"
+        "MAX production control endpoint unavailable from current web environment; actual stop reason unverified"
       ],
-      "next_action": "Qualify exact candidate head and reconcile main without force push; verify live atomic receipt correlation and timeout fencing, then continue supervisor recovery and Broker integration. No production deployment.",
+      "next_action": "Qualify exact current HEAD, reconcile main without force push, then continue periodic receipt recovery and Broker integration. Diagnose MAX through authorized production status only; no owner-stop override or production deployment.",
       "budget_extra_eur": 0,
       "local_sqlite_proof": {
         "assertions_passed": 10,
@@ -130,6 +139,19 @@
         },
         "ci": "pending exact test HEAD",
         "scope": "terminal timestamp and confirmed write; no permission changes"
+      },
+      "latest_single_output_fix": {
+        "commit": "f37f6f1033b494f94a2865e703a7969f42d480db",
+        "isolated_exact_validator": {
+          "passed": 12,
+          "total": 12
+        },
+        "regression_paths": [
+          "live polling",
+          "read-only receipt reconciliation"
+        ],
+        "ci": "5/10 returned workflows passed; 5 in progress",
+        "production": false
       }
     },
     "2": {
