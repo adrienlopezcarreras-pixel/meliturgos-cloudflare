@@ -5360,7 +5360,7 @@ function Flush-CommandResult {
     $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
     $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
     $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
-    if ($null -eq $ack -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
+    if ($null -eq $ack -or $ack.ok -isnot [bool] -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
     [System.IO.File]::Delete($script:ResultJournal)
     return $true
   } catch {

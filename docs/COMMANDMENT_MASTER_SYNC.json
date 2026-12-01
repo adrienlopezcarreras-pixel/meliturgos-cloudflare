@@ -420,6 +420,18 @@
         "new_regression_cases": 3,
         "ci": "pending",
         "physical": false
+      },
+      "result_journal_strict_ack": {
+        "base": "fe60d05bc9a6546959f0a542edb9c4ca926281ff",
+        "change": "accept only actual boolean true; retain encrypted result on malformed acknowledgement",
+        "negative_cases": [
+          "null",
+          "false",
+          "string true",
+          "integer 1"
+        ],
+        "windows_ci": "pending",
+        "physical": false
       }
     },
     "3": {

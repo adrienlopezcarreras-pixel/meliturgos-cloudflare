@@ -62,6 +62,19 @@ if (Flush-CommandResult) { throw 'RESULT_JOURNAL_NETWORK_OUTAGE_WAS_NOT_SIMULATE
 if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_DELETED_WITHOUT_ACK' }
 $cipher = [IO.File]::ReadAllBytes($Journal)
 if ($cipher.Length -lt 16) { throw 'RESULT_JOURNAL_CIPHERTEXT_TOO_SHORT' }
+
+# The JSON acknowledgement must be a boolean, never a coerced string or number.
+function Invoke-MelJson {
+  param([string]$Path,[string]$Method,$Body)
+  return @{ok=$script:MalformedAck}
+}
+foreach ($invalid in @($null,$false,'true',1)) {
+  $script:MalformedAck=$invalid
+  if (Flush-CommandResult) { throw 'RESULT_JOURNAL_MALFORMED_ACK_ACCEPTED' }
+  if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_DELETED_AFTER_MALFORMED_ACK' }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Journal)) -cne [Convert]::ToBase64String($cipher)) { throw 'RESULT_JOURNAL_CHANGED_AFTER_MALFORMED_ACK' }
+}
+
 if (@(Get-ChildItem -LiteralPath (Split-Path -Parent $Journal) -Filter ((Split-Path -Leaf $Journal) + '.*.tmp') -Force).Count -ne 0) { throw 'RESULT_JOURNAL_TEMP_FILE_LEFT_AFTER_SAVE' }
 $duplicateRejected = $false
 try { Save-CommandResult -body @{command_id='overwrite-fixture'} -Journal $Journal }
