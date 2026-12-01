@@ -29,6 +29,7 @@ if(-not $invalidCreationRejected){throw 'CREATION_DATE_INVALID_VALUE_ACCEPTED'}
 Write-Host 'PASS: native DateTime and DMTF process creation times normalize to the same UTC instant.'
 $MelDir=Join-Path $env:TEMP ('mel-liveness-'+[guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($MelDir)
+try {
 $Headless=$true
 $script:DevExecutorLastRequest=$null
 $script:SupervisionHeartbeatAt=Get-Date '2000-01-01'
@@ -181,7 +182,6 @@ try { PcControl-SystemExec @{command='exit 23';timeout_ms=5000;require_success_e
 catch { if($_.Exception.Message -ne 'SYSTEM_EXEC_NONZERO_EXIT_CODE_23'){throw};$nonZeroRejected=$true }
 if(-not $nonZeroRejected){throw 'NONZERO_EXIT_ACCEPTED_WHEN_SUCCESS_REQUIRED'}
 Write-Host 'PASS: stdout/stderr caps and non-zero exit policy are enforced.'
-try {
   Update-CompanionSupervision
   $request=@{action='Stop';repo='';request_id=('a'*32);issued_at=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();engine_pid=$PID}|ConvertTo-Json -Compress
   $escapedPath=(Join-Path $MelDir 'dev-executor-request.json').Replace("'","''")
@@ -396,11 +396,22 @@ exit 0
     $psi.CreateNoWindow=$true
     $psi.RedirectStandardOutput=$true
     $psi.RedirectStandardError=$true
-    $child=[Diagnostics.Process]::Start($psi)
-    $childOut=$child.StandardOutput.ReadToEnd()
-    $childErr=$child.StandardError.ReadToEnd()
-    $child.WaitForExit()
-    if($child.ExitCode -ne 0){throw ("RESULT_JOURNAL_RESTART_CHILD_FAILED mode=$mode code=$($child.ExitCode) out=$childOut err=$childErr")}
+    $child=$null
+    try {
+      $child=[Diagnostics.Process]::Start($psi)
+      if($null -eq $child){throw 'RESULT_JOURNAL_RESTART_CHILD_NOT_STARTED'}
+      $outTask=$child.StandardOutput.ReadToEndAsync()
+      $errTask=$child.StandardError.ReadToEndAsync()
+      if(-not $child.WaitForExit(30000)){throw "RESULT_JOURNAL_RESTART_CHILD_TIMEOUT mode=$mode"}
+      if(-not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask),5000)){throw "RESULT_JOURNAL_RESTART_PIPE_TIMEOUT mode=$mode"}
+      $childOut=$outTask.GetAwaiter().GetResult()
+      $childErr=$errTask.GetAwaiter().GetResult()
+      if($child.ExitCode -ne 0){throw ("RESULT_JOURNAL_RESTART_CHILD_FAILED mode=$mode code=$($child.ExitCode) out=$childOut err=$childErr")}
+    } finally {
+      if($null -ne $child){
+        try { if(-not $child.HasExited){$child.Kill();[void]$child.WaitForExit(3000)} } finally { $child.Dispose() }
+      }
+    }
     if($mode -eq 'Fail' -and -not (Test-Path -LiteralPath $journalPath)){throw 'RESULT_JOURNAL_LOST_ON_NETWORK_FAILURE'}
   }
   $acked=Get-Content -Raw -Encoding UTF8 -LiteralPath $ackPath | ConvertFrom-Json
