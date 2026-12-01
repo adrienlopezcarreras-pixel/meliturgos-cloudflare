@@ -123,7 +123,19 @@
         "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
         "qualification": "41_workflows_passed"
       },
-      "next_action": "Registry reconciled preserving workstreams 3 and 4; qualify final integration and coordinate owner identity gate before release."
+      "next_action": "Requalify synchronized engine/server version, audit historical PRs 3360/3363 by content, publish only after integration and signing gates.",
+      "version_delivery_fix": {
+        "engine": "1.5.32",
+        "package": "2.3.21",
+        "target_mcp": "0.4.0",
+        "observed_engine": "1.5.31",
+        "observed_mcp": "0.3.0",
+        "first_commit": "48dbc07b5dd99dd486e00a58fb4d9e5eb88189bf",
+        "ci_failure_reason": "Static assertions retained 1.5.31 after engine bump; align current server version and exact version assertions without changing permission logic",
+        "status": "requalification_required",
+        "historical_pr_3352": "closed, integrated via ae303b5d",
+        "physical_candidate_tested": false
+      }
     },
     "3": {
       "status": "in_progress",
