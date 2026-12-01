@@ -165,7 +165,7 @@ test('resume counts a verified completed-node delta but not an unchanged RUNNING
     const { createOpenLoopService }=await import('../../src/conversations/open-loop-service.js');
     const service=createOpenLoopService({DB});
     const loop=await service.store.get('progress-conversation::progress-job');
-    await service.store.upsert({...loop,resumeAt:0},Date.now());
+    await service.store.upsert({...loop,resumeAt:0},{expected:loop});
     const next=await bus.execute('openloop.resume',{limit:1},{owner:'adrien'});
     assert.equal(next.advanced,0);
     assert.equal(next.deferred,0);
@@ -200,7 +200,7 @@ test('lost execution ownership defers autonomous resume and preserves its checkp
     assert.ok(loop.resumeAt>=before+1000);
     const {createOpenLoopService}=await import('../../src/conversations/open-loop-service.js');
     const service=createOpenLoopService({DB});
-    await service.store.upsert({...loop,resumeAt:0},Date.now());
+    await service.store.upsert({...loop,resumeAt:0},{expected:loop});
     const next=await bus.execute('openloop.resume',{limit:1},owner);
     assert.equal(next.advanced,1);
     assert.equal(next.outcomes[0].loop.status,'completed');
