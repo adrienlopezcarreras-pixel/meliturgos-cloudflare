@@ -542,3 +542,20 @@ for(const flag of ['MEL_MCP_TEST_WRONG_ACTION','MEL_MCP_TEST_WRONG_SUBMIT_DEVICE
   assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_INVALID_RESPONSE');
  });
 }
+
+for(const mode of ['missing','exit','stdout','stderr','duplicate']){
+ test('PowerShell MCP refuses malformed terminal execution output: '+mode,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:219,method:'tools/call',
+   params:{name:'mel_companion_powershell_wait',arguments:{
+    computer_id:'win-test',command_id:'00000000-0000-4000-8000-000000000001',wait_ms:0
+   }}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    MEL_MCP_TEST_POWERSHELL_BAD_RECEIPT:mode,
+    NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_RECEIPT_INVALID');
+  assert.equal(JSON.stringify(results).includes('"executed":true'),false);
+ });
+}

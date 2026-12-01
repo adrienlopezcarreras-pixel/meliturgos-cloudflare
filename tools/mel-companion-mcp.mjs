@@ -153,10 +153,14 @@ function formatPowerShellCommand(command){
  const hasReceipt=command?.result!==null&&typeof command?.result==='object'&&!Array.isArray(command.result);
  const result=hasReceipt?command.result:{};
  const outputs=Array.isArray(result.outputs)?result.outputs:[];
- const output=outputs.find(x=>x&&x.action==='system.exec');
+ const execOutputs=outputs.filter(x=>x&&x.action==='system.exec');
+ const output=execOutputs[0];
  const status=String(command?.status||'UNKNOWN');
  const terminal=['SUCCEEDED','FAILED'].includes(status);
  if(terminal&&output){
+  if(execOutputs.length!==1||!Number.isSafeInteger(output.exit_code)||
+     typeof output.stdout!=='string'||typeof output.stderr!=='string')
+   throw new Error('MEL_POWERSHELL_RECEIPT_INVALID');
   return {
    command_id:command.id,status,executed:true,verified:false,
    exit_code:Number.isInteger(output.exit_code)?output.exit_code:null,

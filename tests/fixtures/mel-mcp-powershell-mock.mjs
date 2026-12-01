@@ -35,6 +35,15 @@ globalThis.fetch=async(input,init={})=>{
   const pending=process.env.MEL_MCP_TEST_POWERSHELL_PENDING==='1';
   const revoked=process.env.MEL_MCP_TEST_POWERSHELL_SERVER_REVOKED==='1';
   const failed=revoked||process.env.MEL_MCP_TEST_POWERSHELL_FAILED==='1';
+  const goodOutput={action:'system.exec',exit_code:0,stdout:'MEL_POWERSHELL_FIXTURE_OK',stderr:''};
+  const receiptMode=process.env.MEL_MCP_TEST_POWERSHELL_BAD_RECEIPT;
+  const malformedOutputs={
+   missing:[{action:'system.exec'}],
+   exit:[{...goodOutput,exit_code:'0'}],
+   stdout:[{...goodOutput,stdout:42}],
+   stderr:[{...goodOutput,stderr:null}],
+   duplicate:[goodOutput,goodOutput]
+  };
   return json({
    ok:true,devices:[],selected_id:process.env.MEL_MCP_TEST_WRONG_SELECTED_DEVICE==='1'?'other-fixture':'win-test',
    commands:[{
@@ -42,11 +51,7 @@ globalThis.fetch=async(input,init={})=>{
     status:pending?'PENDING':failed?'FAILED':'SUCCEEDED',
     created_at:1796076000000,claimed_at:pending?null:1796076000100,
     finished_at:pending?null:1796076000200,
-    result:pending||revoked?null:failed?{outputs:[]}:{outputs:[{
-     action:'system.exec',exit_code:0,
-     stdout:'MEL_POWERSHELL_FIXTURE_OK',
-     stderr:''
-    }]},
+    result:pending||revoked?null:failed?{outputs:[]}:{outputs:malformedOutputs[receiptMode]||[goodOutput]},
     error_code:revoked?'PERMISSION_GRANT_REVOKED':failed?'SYSTEM_EXEC_TIMEOUT':null
    }]
   });
