@@ -14,10 +14,11 @@
         3377
       ],
       "verified_heads": {
-        "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8"
+        "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8",
+        "3377": "94e822b38878e9a1b301e5da91856d884141fcae"
       },
       "candidate_heads": {
-        "3377": "2124dd8f0b473bfcaf166fd5a07e7e0561404ee9"
+        "3377": "f37f6f1033b494f94a2865e703a7969f42d480db"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
@@ -34,6 +35,20 @@
           "remote_poll_recovery": {
             "passed": 4,
             "run": 46651270654
+          },
+          "previous_exact_head": {
+            "sha": "94e822b38878e9a1b301e5da91856d884141fcae",
+            "returned_workflows": 10,
+            "success": 10,
+            "scope": "PR-triggered runs returned by GitHub connector, not production"
+          },
+          "latest_exact_head": {
+            "sha": "f37f6f1033b494f94a2865e703a7969f42d480db",
+            "returned_workflows": 10,
+            "success": 5,
+            "in_progress": 5,
+            "failures": 0,
+            "timeout_run": 46738219594
           }
         }
       },
@@ -51,7 +66,11 @@
         "uncertain_enqueue_reconciliation",
         "read_only_receipt_diagnosis",
         "strict_receipt_output_validation",
-        "transient_d1_store_init_recovery"
+        "transient_d1_store_init_recovery",
+        "atomic_live_receipt_exact_session_and_plan",
+        "atomic_timeout_cleanup_fenced",
+        "remote_timeout_terminal_timestamp",
+        "single_step_receipt_cardinality_and_boolean_validation"
       ],
       "dependencies": [
         2,
@@ -61,9 +80,10 @@
         "Qualification exact latest HEAD pending",
         "Full periodic remote reconciliation not yet connected",
         "Permission Broker integration pending",
-        "External executor already in flight cannot be assumed cancelled"
+        "External executor already in flight cannot be assumed cancelled",
+        "MAX production control endpoint unavailable from current web environment; actual stop reason unverified"
       ],
-      "next_action": "Qualify candidate before additional changes, then connect read-only reconciliation to periodic supervisor with durable trusted receipt correlation; no deployment.",
+      "next_action": "Qualify exact current HEAD, reconcile main without force push, then continue periodic receipt recovery and Broker integration. Diagnose MAX through authorized production status only; no owner-stop override or production deployment.",
       "budget_extra_eur": 0,
       "local_sqlite_proof": {
         "assertions_passed": 10,
@@ -102,6 +122,36 @@
       "resolved_ci_blockers": {
         "prepared_founder_05": "9cb9730e8df301392ca6463d1ce2a4f59241150b",
         "companion_startup_assertion": "d785ae2e40cffd8cdadb8fe13f0aadea37b50890"
+      },
+      "latest_live_receipt_fix": {
+        "code_commit": "27a8dda9c820605681f5befc10edc2eb735d6fe7",
+        "test_commit": "8ca52c8cc5cd75dc8a188e802be33225fb635ce7",
+        "tests_added": 3,
+        "ci": "pending",
+        "scope": "local D1 qualification only; no physical Windows or deployment"
+      },
+      "latest_timeout_terminal_fix": {
+        "code_commit": "2c03686c9ecdada446f7d5d009348c92f69bcbf4",
+        "test_commit": "70b34bf3352c2d0463b2740beeb2d2363f6e50ef",
+        "local_sqlite": {
+          "passed": 6,
+          "scope": "isolated exact atomic timeout UPDATE against in-memory SQLite; not full JavaScript runner or cloud D1"
+        },
+        "ci": "pending exact test HEAD",
+        "scope": "terminal timestamp and confirmed write; no permission changes"
+      },
+      "latest_single_output_fix": {
+        "commit": "f37f6f1033b494f94a2865e703a7969f42d480db",
+        "isolated_exact_validator": {
+          "passed": 12,
+          "total": 12
+        },
+        "regression_paths": [
+          "live polling",
+          "read-only receipt reconciliation"
+        ],
+        "ci": "5/10 returned workflows passed; 5 in progress",
+        "production": false
       }
     },
     "2": {
@@ -215,13 +265,68 @@
         "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
         "qualification": "41_workflows_passed"
       },
-      "next_action": "Reconcile main registry before merge; verify owner identity distinction with Broker owner; signed release and candidate PC acceptance remain pending."
+      "next_action": "Qualify exact candidate MCP receipt tests; reconcile Broker contract with chantier 1/3 without relaxing authorization; qualify package before physical acceptance.",
+      "latest_candidate": {
+        "pr": 3369,
+        "head": "b1a106f9202b504ee4b0aa35637d99c755b0bccf",
+        "previous_head": "1381bab0a2e43fd35ddacb2677fd9a1e5775e046",
+        "previous_ci": {
+          "success": 34,
+          "failure": 4,
+          "windows_release_run": 46662707585,
+          "package": "skipped"
+        },
+        "correction": "Reject malformed or duplicate terminal system.exec outputs; preserve uncertain no-output and pending states",
+        "isolated_formatter": {
+          "passed": 8,
+          "previous_false_confirmations": 5,
+          "scope": "isolated exact formatter in JS; not Windows or full MCP integration"
+        },
+        "ci": "pending exact HEAD",
+        "real_pc_candidate_tested": false
+      },
+      "historical_pr_reconciliation": {
+        "3352": {
+          "state": "closed",
+          "ancestor_of_candidate": true
+        },
+        "3360": {
+          "state": "open",
+          "reason": "diverged; full equivalence not proven"
+        },
+        "3363": {
+          "state": "open",
+          "reason": "diverged; full equivalence not proven"
+        }
+      },
+      "current_blockers": [
+        "Production MCP 0.3.0; installed engine reports 1.5.31",
+        "Previous release contract fails on exact-device error code and mel:execute scope enforcement; coordinate with chantier 1/3, do not relax tests",
+        "Signed candidate package and real Windows acceptance pending"
+      ]
     },
     "3": {
-      "status": "awaiting_owner_update",
+      "status": "in_progress",
       "prs": [
         3368
-      ]
+      ],
+      "priorities": {
+        "via_percent": 60,
+        "broker_percent": 40,
+        "lab": "suspended"
+      },
+      "via": {
+        "project": "mel-group6705044/MEL-project",
+        "mr": 75,
+        "branch": "integration/via-mel-companion-audit-20261120",
+        "candidate_head": "3f11a20b78430f835872da10cd47fbfb54f6f744",
+        "pipeline": 3139259050,
+        "qualification": "running",
+        "latest_change": "Shared Blender/Godot supervisor interrupts on owner stop, session loss or failed host probe; regression scenarios added.",
+        "real_windows_tested": false
+      },
+      "budget_extra_eur": 0,
+      "next_action": "Qualify MR !75 exact candidate, continue native Permission Center and reconcile Broker PRs; no LAB changes, no local permission changes."
     }
   },
   "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
