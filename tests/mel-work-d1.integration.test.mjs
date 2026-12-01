@@ -193,8 +193,11 @@ test('D1 mel.work.v1 can lease a job already claimed by the canonical MEL schedu
     const lease = await repository.claimMelWork(job.id, {
       agentId: 'via-win-01', idempotencyKey: 'claim:scheduler-claimed:1', now: 40_000_000, leaseMs: 60_000,
     });
+    assert.ok(lease, 'claimed job with JSON null result must persist its lease');
     assert.equal(lease.agent_id, 'via-win-01');
-    assert.equal((await repository.get(job.id)).status, 'CLAIMED', 'task lease must not mutate canonical scheduler status');
+    const persisted = await repository.get(job.id);
+    assert.deepEqual(persisted.result_json.mel_work.lease, lease);
+    assert.equal(persisted.status, 'CLAIMED', 'task lease must not mutate canonical scheduler status');
   } finally {
     db.close();
   }
@@ -224,7 +227,7 @@ test('D1 mel.work.v1 owner STOP fence prevents a new lease claim', async () => {
   try {
     const repository = new D1DevJobRepository(db);
     const job = await repository.create({ id: 'mel-work-d1-stop-01', requested_by: 'via-test', goal: 'STOP fence' });
-    await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,status,metadata_json,updated_at)
+    await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,status,metadata_json,last_seen)
       VALUES('mel-autonomy-control','PAUSED','{"paused":true,"source":"owner-ui","reason":"owner-stop"}',?)`)
       .bind(30_000_000).run();
     const lease = await repository.claimMelWork(job.id, {
