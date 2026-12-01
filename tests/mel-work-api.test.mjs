@@ -71,7 +71,7 @@ test('mel.work.v1 API refuses wildcard grant and malformed job identifiers', asy
   const db = sqliteD1();
   try {
     const e = env(db);
-    const badRoute = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/../claim', {
+    const badRoute = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/bad%2Fid/claim', {
       agent_id: 'via-win-01', device_id: 'VIA-PC-01',
     }), e);
     assert.equal(badRoute.status, 404);
