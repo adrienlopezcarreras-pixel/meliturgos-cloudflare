@@ -26,6 +26,12 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     const listed=await (await call('/devices')).json();
     assert.equal(listed.devices.length,1);
     assert.equal('token_hash' in listed.devices[0],false);
+    assert.equal(listed.devices[0].status,'ACTIVE');
+    const status=async()=> (await (await call('/devices')).json()).devices[0].status;
+    await db.prepare('DELETE FROM computer_devices WHERE id=?').bind('PC-01').run();
+    assert.equal(await status(),'MISSING');
+    assert.equal(await resolveBoundComputerPrincipal(env,device),null);
+    await db.prepare('INSERT INTO computer_devices VALUES(?,?,0)').bind('PC-01',hash).run();
     const secondaryPassword='s'.repeat(40);
     Object.assign(env,{MEL_PERMISSION_SECONDARY_USER:'other',MEL_PERMISSION_SECONDARY_OWNER_ID:'other-owner',MEL_PERMISSION_SECONDARY_PASSWORD:secondaryPassword,MEL_PERMISSION_SECONDARY_DEVICE_IDS:'PC-01'});
     const secondary=(path,method='GET',body)=>maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1'+path,{method,headers:{authorization:'Basic '+btoa('other:'+secondaryPassword),'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),env);
@@ -33,15 +39,18 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     assert.equal((await secondary('/devices/PC-01/revoke','POST')).status,404);
     assert.equal((await secondary('/devices','POST',{device_id:'PC-01',confirm:true})).status,403);
     await db.prepare('UPDATE computer_devices SET token_hash=? WHERE id=?').bind('different-hash','PC-01').run();
+    assert.equal(await status(),'ROTATED');
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     await db.prepare('UPDATE computer_devices SET token_hash=? WHERE id=?').bind(hash,'PC-01').run();
     await db.prepare('UPDATE computer_devices SET halted=1').run();
+    assert.equal(await status(),'HALTED');
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     await db.prepare('UPDATE computer_devices SET halted=0').run();
     const grantId='22222222-2222-4222-8222-222222222222';
     await db.prepare("INSERT INTO permission_grants(grant_id,owner_id,scope,resource,device_id,status,issued_by,created_at,expires_at,idempotency_key,request_hash) VALUES(?,?,?,?,?,'ACTIVE',?,?,?,?,?)").bind(grantId,'owner','mel:execute','PC-01','PC-01','owner',Date.now(),Date.now()+300000,'test-binding-grant','hash').run();
     const revocations=await Promise.all([call('/devices/PC-01/revoke','POST'),call('/devices/PC-01/revoke','POST')]);
     assert.deepEqual(revocations.map(r=>r.status),[200,200]);
+    assert.equal(await status(),'REVOKED');
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     const audit=await (await call('/audit')).json();
     assert.deepEqual(audit.events.map(x=>x.action).sort(),['DEVICE_BOUND','DEVICE_UNBOUND','GRANT_REVOKED']);
@@ -54,6 +63,7 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     const newDevice=new Request('https://mel.test/',{headers:{authorization:'Bearer '+newToken,'x-mel-computer-id':'PC-01'}});
     assert.deepEqual(await resolveBoundComputerPrincipal(env,newDevice),{owner:'owner',deviceId:'PC-01'});
+    assert.equal(await status(),'ACTIVE');
     assert.equal((await db.prepare('SELECT status FROM permission_grants WHERE grant_id=?').bind(grantId).first()).status,'REVOKED');
   } finally {db.close();}
 });
