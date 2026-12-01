@@ -4,7 +4,8 @@
   "owners": {
     "1": "MEL",
     "2": "Companion normal",
-    "3": "Broker, Permission Center, LAB, VIA"
+    "3": "Broker, Permission Center, LAB, VIA",
+    "4": "Coordination, réconciliation, qualification transversale"
   },
   "reservations": [],
   "workstreams": {
@@ -94,6 +95,55 @@
       "prs": [
         3368
       ]
+    },
+    "4": {
+      "status": "in_progress",
+      "tasks": [
+        {
+          "id": "C4-001",
+          "priority": "P0",
+          "status": "in_progress",
+          "next": "Synchroniser le registre Markdown et JSON sans écraser les autres responsables"
+        },
+        {
+          "id": "C4-002",
+          "priority": "P0",
+          "status": "in_progress",
+          "prs": [
+            3352,
+            3369,
+            3360,
+            3363,
+            3368
+          ],
+          "next": "Comparer les HEAD et préserver les commits uniques avant fermeture"
+        },
+        {
+          "id": "C4-003",
+          "priority": "P0",
+          "status": "in_progress",
+          "files": [
+            "prepared/MEL-FOUNDER-06.json",
+            "tests/mini-usb-provision.test.mjs"
+          ],
+          "evidence": {
+            "head": "18da138940738b4eb71909d23a8d654e8c96a0a1",
+            "run": 46621969773,
+            "job": 142553779359,
+            "identical_package_files": 4,
+            "total_package_files": 5,
+            "coordination_comment": 7307672085
+          },
+          "next": "Réconcilier le snapshot avec le test Broker exact-device sur HEAD stabilisé"
+        },
+        {
+          "id": "C4-004",
+          "priority": "P0",
+          "status": "pending",
+          "next": "Recette interop et Windows réel sur package exact-HEAD, créneau exclusif"
+        }
+      ],
+      "real_windows_candidate_tested": false
     }
   },
   "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
