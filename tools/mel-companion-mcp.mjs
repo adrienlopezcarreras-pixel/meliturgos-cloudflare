@@ -122,7 +122,7 @@ async function submitPowerShell(args){
    throw new Error('MEL_POWERSHELL_HTTP_'+res.status+':'+code);
   }
   if(data?.ok!==true||typeof data.command_id!=='string'||
-     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.command_id)||data.status!=='PENDING')
+     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.command_id)||data.status!=='PENDING'||data.device_id!==body.computer_id||data.action!=='system.exec')
    throw new Error('MEL_POWERSHELL_SUBMIT_INVALID_RESPONSE');
   return {command_id:data.command_id,computer_id:body.computer_id,status:'PENDING',queued:true,executed:false,verified:false};
  }finally{clearTimeout(timeout);}
@@ -143,7 +143,10 @@ async function readPowerShellCommand(computerId,commandId){
   }
   if(data?.ok!==true||!Array.isArray(data.commands)||data.commands.some(c=>!c||typeof c!=='object'||Array.isArray(c)))
    throw new Error('MEL_POWERSHELL_STATUS_INVALID');
-  return data.commands.find(c=>c.id===commandId)||null;
+  if(data.selected_id!==computerId||data.commands.length>1||
+     data.commands.some(c=>c.id!==commandId||c.device_id!==computerId))
+   throw new Error('MEL_POWERSHELL_STATUS_CORRELATION_MISMATCH');
+  return data.commands[0]||null;
  }finally{clearTimeout(timeout);}
 }
 function formatPowerShellCommand(command){

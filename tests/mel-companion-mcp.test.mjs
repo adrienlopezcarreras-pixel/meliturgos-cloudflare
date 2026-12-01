@@ -514,3 +514,31 @@ test('PowerShell MCP distinguishes server revocation without a device receipt',a
  assert.equal(data.device_reported,false);
  assert.equal(data.error_code,'PERMISSION_GRANT_REVOKED');
 });
+
+for(const flag of ['MEL_MCP_TEST_WRONG_SELECTED_DEVICE','MEL_MCP_TEST_WRONG_COMMAND','MEL_MCP_TEST_WRONG_RESULT_DEVICE']){
+ test('PowerShell MCP refuses mismatched receipt: '+flag,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:217,method:'tools/call',
+   params:{name:'mel_companion_powershell_wait',arguments:{
+    computer_id:'win-test',command_id:'00000000-0000-4000-8000-000000000001',wait_ms:0
+   }}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_STATUS_CORRELATION_MISMATCH');
+  assert.equal(JSON.stringify(results).includes('MEL_POWERSHELL_FIXTURE_OK'),false);
+ });
+}
+for(const flag of ['MEL_MCP_TEST_WRONG_ACTION','MEL_MCP_TEST_WRONG_SUBMIT_DEVICE']){
+ test('PowerShell MCP rejects unrelated queue acknowledgement: '+flag,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:218,method:'tools/call',
+   params:{name:'mel_companion_powershell_exec',arguments:{computer_id:'win-test',command:'Get-Date'}}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_INVALID_RESPONSE');
+ });
+}

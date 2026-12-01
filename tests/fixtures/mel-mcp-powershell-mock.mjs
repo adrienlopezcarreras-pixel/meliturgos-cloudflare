@@ -25,7 +25,7 @@ globalThis.fetch=async(input,init={})=>{
    return json({ok:false,code:'FIXTURE_COMMAND_MISMATCH'},400);
   if(process.env.MEL_MCP_TEST_POWERSHELL_DENY==='1')
    return json({ok:false,code:'POWERSHELL_LOCAL_OPT_IN_REQUIRED'},403);
-  return json({ok:true,command_id:commandId,status:'PENDING',action:'system.exec',device_id:'win-test'},202);
+  return json({ok:true,command_id:commandId,status:'PENDING',action:process.env.MEL_MCP_TEST_WRONG_ACTION==='1'?'window.activate':'system.exec',device_id:process.env.MEL_MCP_TEST_WRONG_SUBMIT_DEVICE==='1'?'other-fixture':'win-test'},202);
  }
 
  if(url.pathname==='/api/computer/v1/status'&&method==='GET'){
@@ -36,9 +36,9 @@ globalThis.fetch=async(input,init={})=>{
   const revoked=process.env.MEL_MCP_TEST_POWERSHELL_SERVER_REVOKED==='1';
   const failed=revoked||process.env.MEL_MCP_TEST_POWERSHELL_FAILED==='1';
   return json({
-   ok:true,devices:[],selected_id:'win-test',
+   ok:true,devices:[],selected_id:process.env.MEL_MCP_TEST_WRONG_SELECTED_DEVICE==='1'?'other-fixture':'win-test',
    commands:[{
-    id:commandId,device_id:'win-test',session_id:'fixture-session',
+    id:process.env.MEL_MCP_TEST_WRONG_COMMAND==='1'?'00000000-0000-4000-8000-000000000002':commandId,device_id:process.env.MEL_MCP_TEST_WRONG_RESULT_DEVICE==='1'?'other-fixture':'win-test',session_id:'fixture-session',
     status:pending?'PENDING':failed?'FAILED':'SUCCEEDED',
     created_at:1796076000000,claimed_at:pending?null:1796076000100,
     finished_at:pending?null:1796076000200,
