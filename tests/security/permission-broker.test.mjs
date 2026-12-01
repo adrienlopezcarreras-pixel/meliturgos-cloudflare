@@ -412,7 +412,7 @@ test('secondary principal fails closed for shared password and incomplete config
 
 test('secondary Broker device binding requires an exact configured device', async()=>{
   const {permissionBrokerDeviceAllowed}=await import('../../src/core/security.js');
-  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02,pc-03'};
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef',MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02,pc-03'};
   const p={actor:'second-owner',owner:'owner-two'};
   assert.equal(permissionBrokerDeviceAllowed(e,p,'pc-02'),true);
   assert.equal(permissionBrokerDeviceAllowed(e,p,'pc-03'),true);
@@ -491,4 +491,6 @@ test('execution grant is denied when secondary device binding is removed',async(
     assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_DEVICE_IDS:ids},context)).ok,false,JSON.stringify(ids));
   }
   assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_OWNER_ID:''},context)).ok,false);
+  assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_PASSWORD:''},context)).ok,false);
+  assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_PASSWORD:e.MELITURGOS_PASSWORD},context)).ok,false);
 });
