@@ -477,3 +477,18 @@ test('Broker routes reject noncanonical device identifiers without normalization
   const allowed=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',payload),e);
   assert.equal(allowed.status,200);
 });
+
+test('execution grant is denied when secondary device binding is removed',async()=>{
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef',MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02'};
+  const authorization='Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD);
+  const payload={scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600};
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{authorization,'idempotency-key':'secondary-removal-execution-0001'}),e);
+  assert.equal(created.status,201);
+  const grant=(await created.json()).grant;
+  const context={owner:'owner-two',scope:payload.scope,resource:'pc-02',deviceId:'pc-02',grantId:grant.id};
+  assert.equal((await assertPermissionGrant(e,context)).ok,true);
+  for(const ids of ['', 'pc-03', '*']){
+    assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_DEVICE_IDS:ids},context)).ok,false,JSON.stringify(ids));
+  }
+  assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_OWNER_ID:''},context)).ok,false);
+});
