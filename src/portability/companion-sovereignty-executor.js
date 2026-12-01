@@ -191,10 +191,18 @@ export function createCompanionSovereigntyExecutor(env,{
       steps:[{id:'sovereignty-1',action:qualifiedAction,payload:stepPayload}],
     };
 
-    await env.DB.prepare(`INSERT INTO computer_commands(
-      id,device_id,session_id,plan_json,status,created_at
-    ) VALUES(?,?,?,?,?,?)`)
-      .bind(commandId,device.id,sessionId,JSON.stringify(plan),'PENDING',now).run();
+    let enqueueUnverified=false;
+    try{
+      const inserted=await env.DB.prepare(`INSERT INTO computer_commands(
+        id,device_id,session_id,plan_json,status,created_at
+      ) VALUES(?,?,?,?,?,?)`)
+        .bind(commandId,device.id,sessionId,JSON.stringify(plan),'PENDING',now).run();
+      enqueueUnverified=inserted?.meta?.changes!==1;
+    }catch{
+      // The write may have committed before its acknowledgement was lost.
+      // Do not insert again or choose a replacement device.
+      enqueueUnverified=true;
+    }
 
     const deadline=now+boundedWaitMs;
     const pollDelay=Math.max(100,Math.min(1000,Number(pollIntervalMs)||300));
@@ -266,7 +274,9 @@ export function createCompanionSovereigntyExecutor(env,{
     }catch{finalStatus='UNKNOWN';}
     return{
       ok:false,
-      code:'COMPANION_SOVEREIGNTY_TIMEOUT',
+      code:enqueueUnverified&&!pendingCancelled&&finalStatus==='UNKNOWN'
+        ?'COMPANION_SOVEREIGNTY_ENQUEUE_UNVERIFIED':'COMPANION_SOVEREIGNTY_TIMEOUT',
+      enqueue_unverified:enqueueUnverified,
       command_id:commandId,
       device_id:device.id,
       pending_cancelled:pendingCancelled,
