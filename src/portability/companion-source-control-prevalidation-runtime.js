@@ -1,5 +1,5 @@
 import { companionTaskIntervalOpen } from '../evolution/companion-proof-policy.js';
-import { createCompanionSovereigntyExecutor } from './companion-sovereignty-executor.js';
+import { createCompanionSovereigntyExecutor, inspectCompanionSovereigntyReceipt } from './companion-sovereignty-executor.js';
 import { createCompanionSourceControlAdapter } from './companion-source-control-adapter.js';
 import { SovereigntyCandidateStore, scopeSovereigntyCandidateStore } from './sovereignty-candidate-store.js';
 import { D1AlternativeRegistryStore } from './d1-alternative-registry-store.js';
@@ -7,6 +7,7 @@ import { validateSovereigntyCandidates } from './sovereignty-candidate-validator
 
 const STATE_ID='companion-source-control-prevalidation';
 const DEFAULT_INTERVAL_MS=60*60*1000;
+const RECEIPT_ID=STATE_ID+':remote-receipt';
 
 async function ensureState(db){
   await db.prepare(`CREATE TABLE IF NOT EXISTS mel_sovereignty_runtime_state (
@@ -32,6 +33,60 @@ async function saveState(db,state){
     .bind(STATE_ID,JSON.stringify(state),Date.now()).run();
 }
 
+// The existing runtime state table holds one outstanding remote receipt for
+// this authority. Its exact serialized state is the write fence, not a clock.
+// Never use a receipt supplied by an HTTP client as authority.
+async function readRemoteReceipt(db){
+  await ensureState(db);
+  const row=await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+    .bind(RECEIPT_ID).first();
+  if(!row)return null;
+  let state;
+  try{state=JSON.parse(row.state_json);}catch{}
+  const receipt=state?.receipt;
+  if(state?.schema!=='mel.source-control.remote-receipt/v1'||
+     !['PREPARED','SETTLED'].includes(state.status)||
+     typeof receipt?.command_id!=='string'||!receipt.command_id||
+     typeof receipt?.device_id!=='string'||!receipt.device_id||
+     !/^sovereignty\.source_control\./.test(receipt?.action||'')||
+     !/^[0-9a-f]{40}$/.test(state.source_sha||''))
+    throw Object.assign(new Error('SOURCE_CONTROL_RECEIPT_INVALID'),{code:'SOURCE_CONTROL_RECEIPT_INVALID'});
+  return {state,raw:row.state_json};
+}
+
+async function prepareRemoteReceipt(db,receipt,sourceSha){
+  const previous=await readRemoteReceipt(db);
+  if(previous&&previous.state.status!=='SETTLED')return false;
+  const state={schema:'mel.source-control.remote-receipt/v1',status:'PREPARED',
+    source_sha:sourceSha,receipt};
+  const result=await db.prepare(`INSERT INTO mel_sovereignty_runtime_state(id,state_json,updated_at)
+    VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at
+    WHERE mel_sovereignty_runtime_state.state_json=?`)
+    .bind(RECEIPT_ID,JSON.stringify(state),Date.now(),previous?.raw??null).run();
+  return result?.success!==false&&result?.meta?.changes===1;
+}
+
+async function reconcileRemoteReceipt(db,expectedCommandId=null){
+  const current=await readRemoteReceipt(db);
+  if(!current)return {status:'ABSENT'};
+  const {state,raw}=current;
+  const receipt=state.receipt;
+  if(expectedCommandId&&receipt.command_id!==expectedCommandId)return {status:'SUPERSEDED'};
+  if(state.status==='SETTLED')return {status:'SETTLED',diagnosis:state.diagnosis};
+  const diagnosis=await inspectCompanionSovereigntyReceipt(db,{
+    commandId:receipt.command_id,deviceId:receipt.device_id,
+  });
+  // A missing row is not proof of no dispatch: an acknowledgement may have
+  // been lost. Only a verified terminal result releases this slot.
+  if(!['SUCCEEDED','FAILED'].includes(diagnosis.outcome))return {status:'PENDING',diagnosis};
+  const settled={...state,status:'SETTLED',diagnosis,settled_at:Date.now()};
+  const result=await db.prepare(`UPDATE mel_sovereignty_runtime_state SET state_json=?,updated_at=?
+    WHERE id=? AND state_json=?`)
+    .bind(JSON.stringify(settled),Date.now(),RECEIPT_ID,raw).run();
+  if(result?.success===false||result?.meta?.changes!==1)return {status:'SUPERSEDED'};
+  return {status:'SETTLED',diagnosis};
+}
+
 async function latestOnlineWindows(db,{now=Date.now(),onlineWithinMs=35000}={}){
   const rows=await db.prepare(`SELECT id,last_seen_at,halted,platform,metadata
     FROM computer_devices
@@ -55,6 +110,15 @@ export async function runCompanionSourceControlPrevalidationRuntime(env,{
   sourceSha=String(env?.MEL_DEPLOYED_GIT_SHA||env?.MEL_SOURCE_SHA||'').trim().toLowerCase(),
 }={}){
   if(!env?.DB)return{ok:true,skipped:true,reason:'DB_NOT_CONFIGURED'};
+  // Run reconciliation even while Windows is offline or the deployed SHA is
+  // temporarily unavailable. This tick is read-only with respect to commands.
+  const outstanding=await readRemoteReceipt(env.DB);
+  if(outstanding?.state.status==='PREPARED'){
+    const recovered=await reconcileRemoteReceipt(env.DB,outstanding.state.receipt.command_id);
+    return {ok:recovered.status==='SETTLED',skipped:true,
+      reason:recovered.status==='SETTLED'?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING',
+      receipt_status:recovered.status};
+  }
   if(!/^[0-9a-f]{40}$/.test(sourceSha)){
     return{ok:true,skipped:true,reason:'SOURCE_SHA_UNAVAILABLE'};
   }
@@ -106,10 +170,26 @@ export async function runCompanionSourceControlPrevalidationRuntime(env,{
 
   const registryStore=new D1AlternativeRegistryStore(env.DB);
 
-  const execute=createCompanionSovereigntyExecutor(env,{
-    deviceId:device.id,
-    timeoutMs:Number(env?.MEL_LOCAL_SOVEREIGNTY_COMMAND_TIMEOUT_MS)||90000,
-  });
+  const execute=async input=>{
+    let prepared=null;
+    const transport=createCompanionSovereigntyExecutor(env,{
+      deviceId:device.id,
+      timeoutMs:Number(env?.MEL_LOCAL_SOVEREIGNTY_COMMAND_TIMEOUT_MS)||90000,
+      persistReceipt:async receipt=>{
+        const accepted=await prepareRemoteReceipt(env.DB,receipt,sourceSha);
+        if(accepted)prepared=receipt;
+        return accepted;
+      },
+    });
+    const result=await transport(input);
+    if(!prepared)return result;
+    const recovered=await reconcileRemoteReceipt(env.DB,prepared.command_id);
+    if(recovered.status!=='SETTLED')return {ok:false,code:'SOURCE_CONTROL_REMOTE_RECEIPT_PENDING',
+      command_id:prepared.command_id,device_id:prepared.device_id};
+    // Receipt settlement is not a successful Git proof. The existing
+    // validator still checks the original operation's full evidence.
+    return result;
+  };
 
   const validation=await validateSovereigntyCandidates({
     candidateStore:scopedCandidateStore,
