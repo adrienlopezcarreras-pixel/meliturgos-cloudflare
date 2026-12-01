@@ -393,3 +393,18 @@ test('Broker-only secondary principal cannot authenticate general operator route
   assert.equal(permissionBrokerPrincipal(request('/api/permissions/v1/health','GET',undefined,{authorization:'Bearer '+e.MEL_PERMISSION_SECONDARY_PASSWORD}),e),null);
   assert.deepEqual(permissionBrokerPrincipal(request('/api/permissions/v1/health'),e),{actor:'adrien',owner:'adrien'});
 });
+
+
+test('secondary principal fails closed for shared password and incomplete configuration', async()=>{
+  const {permissionBrokerPrincipal}=await import('../../src/core/security.js');
+  const secret='shared-test-secret-0123456789abcdef';
+  const e={...env(),MELITURGOS_PASSWORD:secret,MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:secret};
+  const req=request('/api/permissions/v1/health','GET',undefined,{authorization:'Basic '+btoa('second-owner:'+secret)});
+  assert.equal(permissionBrokerPrincipal(req,e),null);
+  const distinct={...e,MEL_PERMISSION_SECONDARY_PASSWORD:secret+'-distinct'};
+  const req2=request('/api/permissions/v1/health','GET',undefined,{authorization:'Basic '+btoa('second-owner:'+distinct.MEL_PERMISSION_SECONDARY_PASSWORD)});
+  for(const key of ['MEL_PERMISSION_SECONDARY_USER','MEL_PERMISSION_SECONDARY_OWNER_ID','MEL_PERMISSION_SECONDARY_PASSWORD','MELITURGOS_PASSWORD']) {
+    assert.equal(permissionBrokerPrincipal(req2,{...distinct,[key]:''}),null,key);
+  }
+  assert.equal(permissionBrokerPrincipal(req2,{...distinct,MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two '}),null);
+});
