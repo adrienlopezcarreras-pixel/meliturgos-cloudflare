@@ -116,6 +116,13 @@
         "pr": 3372,
         "status": "merged_into_integration_only",
         "commit": "82e7aee746036a14e1eafa25f4ae5ae006dabf8e"
+      },
+      "release_reconciliation": {
+        "pr": 3373,
+        "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+        "base": "feat/companion-unified-powershell-permissions-20261130",
+        "status": "draft_not_mergeable",
+        "required": "combined exact-head CI before signed publication"
       }
     },
     "3": {
