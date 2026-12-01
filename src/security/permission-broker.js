@@ -288,7 +288,10 @@ export async function maybeHandlePermissionBroker(request, env) {
       const [result] = await env.DB.batch([
         env.DB.prepare(`INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at)
           SELECT id,?,token_hash,?,NULL FROM computer_devices WHERE id=? AND halted=0
-          ON CONFLICT(device_id) DO NOTHING`).bind(owner,now,deviceId),
+          ON CONFLICT(device_id) DO UPDATE SET token_hash=excluded.token_hash,created_at=excluded.created_at,revoked_at=NULL
+          WHERE permission_device_bindings.owner_id=excluded.owner_id
+            AND permission_device_bindings.revoked_at IS NOT NULL
+            AND permission_device_bindings.token_hash<>excluded.token_hash`).bind(owner,now,deviceId),
         env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
           SELECT ?,?,?,NULL,'DEVICE_BOUND',?,? WHERE changes()=1`)
           .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({device_id:deviceId}))
