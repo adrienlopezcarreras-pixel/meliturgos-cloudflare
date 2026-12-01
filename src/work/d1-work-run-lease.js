@@ -51,6 +51,33 @@ export async function acquireD1WorkRunLease(db, dagId, {
   return { dagId: String(dagId), token: String(token), until: timestamp + ttl };
 }
 
+// A heartbeat must prove live ownership at the instant of renewal. It cannot
+// resurrect an expired lease, shorten a newer renewal or bypass maintenance.
+export async function renewD1WorkRunLease(db, lease, {
+  now = Date.now(),
+  ttlMs = WORK_RUN_LEASE_TTL_MS,
+} = {}) {
+  assertLeaseInput(db, lease?.dagId);
+  if (!String(lease?.token || '').trim()) throw leaseError('WORK_DAG_LEASE_TOKEN_INVALID');
+  const timestamp = Number(now);
+  const ttl = Number(ttlMs);
+  if (!Number.isFinite(timestamp) || !Number.isFinite(ttl) || ttl < 1_000 || ttl > WORK_RUN_LEASE_TTL_MS ||
+      !Number.isFinite(timestamp + ttl)) throw leaseError('WORK_DAG_LEASE_TIME_INVALID');
+  const until = timestamp + ttl;
+  const result = await db.prepare(`UPDATE work_dag_run_leases
+    SET lease_until=MAX(lease_until, ?)
+    WHERE dag_id=? AND lease_token=? AND lease_until>?
+      AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')`)
+    .bind(until, lease.dagId, lease.token, timestamp, MAINTENANCE_FENCE_ID).run();
+  const changes = Number(result?.meta?.changes);
+  if (!Number.isFinite(changes) || (changes !== 0 && changes !== 1)) {
+    throw leaseError('WORK_DAG_LEASE_RENEW_UNVERIFIED');
+  }
+  // The boolean is the only evidence returned; a concurrent heartbeat may
+  // have set a later expiry, so do not claim an exact expiry from this write.
+  return changes === 1;
+}
+
 export async function releaseD1WorkRunLease(db, lease) {
   if (!lease) return false;
   assertLeaseInput(db, lease.dagId);
