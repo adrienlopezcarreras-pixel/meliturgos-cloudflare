@@ -333,3 +333,61 @@ test('periodic recovery expires only the exact overdue and unclaimed command',as
     }finally{db.close();}
   }
 });
+
+test('only expired fenced reservations can be settled when the queue row is absent',async()=>{
+  for(const [phase,expired,settles] of [
+    ['RESERVED',true,true],['RESERVED',false,false],
+    ['DISPATCHING',true,false],[undefined,true,false],
+  ]){
+    const {db,id,state}=await receiptRecoveryFixture();
+    try{
+      const now=Date.now();
+      state.dispatch_phase=phase;
+      state.receipt.prepared_at=now-120000;
+      state.receipt.deadline_at=now+(expired?-1000:120000);
+      await db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?')
+        .bind(JSON.stringify(state),id).run();
+      const result=await createPeriodicCompanionReceiptStore(db,'source_control').recoverOutstanding();
+      assert.equal(result.reason,settles?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING');
+      assert.equal(result.remote_status,settles?'NOT_SUBMITTED':'UNKNOWN');
+      const saved=JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+        .bind(id).first()).state_json);
+      assert.equal(saved.status,settles?'SETTLED':'PREPARED');
+      if(settles)assert.equal(saved.diagnosis.reason,'EXPIRED_RESERVATION_NOT_DISPATCHED');
+      assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
+    }finally{db.close();}
+  }
+});
+
+test('a late dispatcher cannot insert after its reservation is recovered',async()=>{
+  const db=await peerReceiptFixture();
+  let raced=false;
+  const wrapper={prepare(sql){
+    const stmt=db.prepare(sql);
+    if(sql.includes('UPDATE mel_sovereignty_runtime_state SET state_json=')){
+      let args=[];
+      const bind=stmt.bind.bind(stmt),run=stmt.run.bind(stmt);
+      stmt.bind=(...values)=>{args=values;return bind(...values);};
+      stmt.run=async()=>{
+        if(!raced&&JSON.parse(args[0]).dispatch_phase==='DISPATCHING'){
+          raced=true;
+          // Pause the dispatcher after it reads the RESERVED snapshot.
+          await new Promise(resolve=>setTimeout(resolve,1100));
+          const recovery=await createPeriodicCompanionReceiptStore(db,'source_control').recoverOutstanding();
+          assert.equal(recovery.receipt_reason,'EXPIRED_RESERVATION_NOT_DISPATCHED');
+        }
+        return run();
+      };
+    }
+    return stmt;
+  }};
+  try{
+    const execute=createPeriodicCompanionReceiptStore(wrapper,'source_control').createExecutor({DB:wrapper},{
+      sourceSha:'a'.repeat(40),deviceId:'device-1',timeoutMs:1000,
+    });
+    const result=await execute({capability:'sovereignty.source_control',action:'health'});
+    assert.equal(raced,true);
+    assert.equal(result.code,'COMPANION_DISPATCH_FENCE_UNVERIFIED');
+    assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
+  }finally{db.close();}
+});
