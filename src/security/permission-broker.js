@@ -27,6 +27,14 @@ function safeId(value) {
 }
 async function ensureTables(db) {
   if (!db?.prepare) throw Object.assign(new Error('PERMISSION_BROKER_DB_REQUIRED'), { status: 503 });
+  // No backfill: existing devices do not acquire a Broker identity automatically.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS permission_device_bindings (
+    device_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  )`).run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS permission_grants (
     grant_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
