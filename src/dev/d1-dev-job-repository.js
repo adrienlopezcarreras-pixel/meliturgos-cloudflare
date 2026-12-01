@@ -717,7 +717,7 @@ export class D1DevJobRepository {
       return requested;
     }
     const write = await this.db.prepare(
-      "UPDATE dev_jobs SET result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.lease',json(?),'$.mel_work.used_keys',json(?)),updated_at=? " +
+      "UPDATE dev_jobs SET result_json=json_set(CASE WHEN json_valid(result_json) THEN CASE WHEN json_type(result_json)='object' THEN result_json ELSE '{}' END ELSE '{}' END,'$.mel_work.lease',json(?),'$.mel_work.used_keys',json(?)),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') " +
       "AND (json_extract(result_json,'$.mel_work.lease.expires_at') IS NULL OR json_extract(result_json,'$.mel_work.lease.expires_at')<=?) " +
       "AND json_extract(result_json,'$.mel_work.lease.idempotency_key') IS NOT ? AND NOT EXISTS (SELECT 1 FROM json_each(result_json,'$.mel_work.used_keys') WHERE value=?) AND COALESCE(json_array_length(result_json,'$.mel_work.used_keys'),0)=? " +
