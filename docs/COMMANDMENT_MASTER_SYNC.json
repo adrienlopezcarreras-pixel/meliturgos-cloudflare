@@ -395,6 +395,22 @@
         "windows_ci": "pending",
         "physical": false,
         "scope": "exclusive encrypted temporary file, disk flush before rename, cleanup and duplicate save tests; permission gates unchanged"
+      },
+      "local_mcp_version_projection": {
+        "implementation": "a1b157f40458fc202deb799ed318dce3e92d40eb",
+        "fixture": "2b0f6b85a565774f72e6aea4142f7dba9d4134ec",
+        "tests": "fa263848ea5a5bc5abeff6988cf572a0127fa153",
+        "fields": [
+          "engine_version",
+          "engine_heartbeat_at",
+          "engine_heartbeat_fresh",
+          "desktop_version",
+          "desktop_heartbeat_at",
+          "desktop_heartbeat_fresh"
+        ],
+        "ci": "pending",
+        "physical": false,
+        "production": false
       }
     },
     "3": {
