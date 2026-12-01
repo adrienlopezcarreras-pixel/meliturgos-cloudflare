@@ -183,3 +183,56 @@ test('concurrent heartbeats never shorten the persisted lease', async () => {
     assert.equal((await repo.heartbeatMelWork(job.id,{...args,now:args.now+1000})).expires_at,args.now+70000);
   } finally {db.close();}
 });
+
+test('D1 mel.work.v1 can lease a job already claimed by the canonical MEL scheduler', async () => {
+  const db = sqliteD1();
+  try {
+    const repository = new D1DevJobRepository(db);
+    const job = await repository.create({ id: 'mel-work-d1-scheduler-claimed-01', requested_by: 'mel-autonomy', goal: 'scheduler handoff' });
+    await repository.update(job.id, { status: 'CLAIMED' });
+    const lease = await repository.claimMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:scheduler-claimed:1', now: 40_000_000, leaseMs: 60_000,
+    });
+    assert.equal(lease.agent_id, 'via-win-01');
+    assert.equal((await repository.get(job.id)).status, 'CLAIMED', 'task lease must not mutate canonical scheduler status');
+  } finally {
+    db.close();
+  }
+});
+
+test('D1 mel.work.v1 returns the same lease for concurrent identical idempotency keys', async () => {
+  const db = sqliteD1();
+  try {
+    const repository = new D1DevJobRepository(db);
+    const job = await repository.create({ id: 'mel-work-d1-idempotent-race-01', requested_by: 'via-test', goal: 'same-key race' });
+    const claims = await Promise.all([
+      repository.claimMelWork(job.id, { agentId: 'via-win-01', idempotencyKey: 'claim:same-key:1', now: 50_000_000, leaseMs: 60_000 }),
+      repository.claimMelWork(job.id, { agentId: 'via-win-01', idempotencyKey: 'claim:same-key:1', now: 50_000_000, leaseMs: 60_000 }),
+    ]);
+    assert.ok(claims.every(Boolean));
+    assert.equal(claims[0].agent_id, claims[1].agent_id);
+    assert.equal(claims[0].idempotency_key, claims[1].idempotency_key);
+    assert.equal(claims[0].issued_at, claims[1].issued_at);
+    assert.equal(claims[0].expires_at, claims[1].expires_at);
+  } finally {
+    db.close();
+  }
+});
+
+test('D1 mel.work.v1 owner STOP fence prevents a new lease claim', async () => {
+  const db = sqliteD1();
+  try {
+    const repository = new D1DevJobRepository(db);
+    const job = await repository.create({ id: 'mel-work-d1-stop-01', requested_by: 'via-test', goal: 'STOP fence' });
+    await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,status,metadata_json,updated_at)
+      VALUES('mel-autonomy-control','PAUSED','{"paused":true,"source":"owner-ui","reason":"owner-stop"}',?)`)
+      .bind(30_000_000).run();
+    const lease = await repository.claimMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:d1-stop:1', now: 30_000_000, leaseMs: 60_000,
+    });
+    assert.equal(lease, null);
+    assert.equal((await repository.get(job.id)).result_json?.mel_work?.lease, undefined);
+  } finally {
+    db.close();
+  }
+});
