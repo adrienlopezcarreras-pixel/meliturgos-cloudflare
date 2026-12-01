@@ -172,3 +172,38 @@ test('resume counts a verified completed-node delta but not an unchanged RUNNING
     assert.equal(calls,2);
   } finally { DB.close(); }
 });
+
+test('lost execution ownership defers autonomous resume and preserves its checkpoint', async () => {
+  const DB=sqliteD1();
+  const bus=fakeBus();
+  const owner={owner:'adrien'};
+  const checkpoint={work:{status:'RUNNING',node_counts:{COMPLETED:1,PENDING:1}}};
+  let calls=0;
+  bus.discover({id:'work.run'},async ()=>{
+    calls++;
+    if(calls===1)throw Object.assign(new Error('WORK_DAG_LEASE_LOST'),{code:'WORK_DAG_LEASE_LOST'});
+    return {status:'COMPLETED',execution_started:true,node_counts:{COMPLETED:2}};
+  });
+  registerOpenLoopCapabilities(bus,{env:{DB,MELITURGOS_USER:'adrien'}});
+  try {
+    await bus.execute('openloop.capture',{taskId:'lost-lease',conversationId:'resume',
+      status:'resumable',resumeAt:0,checkpoint,metadata:{workDagId:'lost-lease'}},owner);
+    const before=Date.now();
+    const first=await bus.execute('openloop.resume',{limit:1,retryDelayMs:1000},owner);
+    assert.equal(first.failed,0);
+    assert.equal(first.advanced,0);
+    assert.equal(first.deferred,1);
+    const loop=first.outcomes[0].loop;
+    assert.equal(loop.status,'resumable');
+    assert.deepEqual(loop.checkpoint,checkpoint);
+    assert.equal(loop.metadata.resume_reason,'WORK_DAG_LEASE_LOST');
+    assert.ok(loop.resumeAt>=before+1000);
+    const {createOpenLoopService}=await import('../../src/conversations/open-loop-service.js');
+    const service=createOpenLoopService({DB});
+    await service.store.upsert({...loop,resumeAt:0},Date.now());
+    const next=await bus.execute('openloop.resume',{limit:1},owner);
+    assert.equal(next.advanced,1);
+    assert.equal(next.outcomes[0].loop.status,'completed');
+    assert.equal(calls,2);
+  } finally {DB.close();}
+});
