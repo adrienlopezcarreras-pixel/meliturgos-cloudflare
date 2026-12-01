@@ -1,0 +1,138 @@
+{
+  "schema": "commandment-master-sync.v1",
+  "budget_extra_eur": 0,
+  "owners": {
+    "1": "MEL",
+    "2": "Companion normal",
+    "3": "Broker, Permission Center, LAB, VIA"
+  },
+  "reservations": [],
+  "workstreams": {
+    "1": {
+      "status": "awaiting_owner_update"
+    },
+    "2": {
+      "status": "in_progress",
+      "prs": [
+        3369,
+        3352,
+        3360,
+        3363
+      ],
+      "verified_heads": {
+        "3352": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+        "3369": "a4b4158e033657a175489ac8981a4c1e011b68cd"
+      },
+      "ci": {
+        "success": 27,
+        "unfinished": 4,
+        "failure": 1,
+        "release_run": 46623703522,
+        "package": "success_unsigned",
+        "previous_qualified_head": "18da138940738b4eb71909d23a8d654e8c96a0a1",
+        "release_contract": "success",
+        "native_windows_54_cases": "success",
+        "packaged_heartbeat_recovery": "success",
+        "failure_run": 46623703203,
+        "mcp_stdio": "success",
+        "mcp_powershell_launcher": "success",
+        "signed_release": "skipped"
+      },
+      "tasks": [
+        "PowerShell UI marker",
+        "bounded execution and runtime qualification",
+        "MCP 0.4.0",
+        "Broker integration and 403 reconciliation",
+        "heartbeat and reconnect",
+        "package and lifecycle",
+        "real Windows tests"
+      ],
+      "dependencies": [
+        1,
+        3
+      ],
+      "real_windows_tested": false,
+      "real_windows_observation": {
+        "engine": "1.5.31",
+        "mcp": "0.3.0",
+        "command_id": "1436360c-a736-4604-b469-2b04284f0541",
+        "observed_at": "2026-12-01T10:02:14.711Z",
+        "candidate_tested": false
+      },
+      "release_branch_compare": {
+        "main_commits_missing": 15,
+        "branch_commits": 39
+      },
+      "release_sync": {
+        "pr": 3370,
+        "status": "merged_into_feature_branch",
+        "merge_commit": "a8fe581b965ff510632421d88a1e7cabed043015",
+        "main_commits_missing_at_check": 0,
+        "ci_runs": 0,
+        "ci": {
+          "success": 10,
+          "unfinished": 1,
+          "failure": 0,
+          "windows_release_run": 46623403602,
+          "windows_release": "success"
+        }
+      },
+      "last_code_fix": {
+        "commit": "a813bc0e56f2323cfed5e2e83915c33ec6983267",
+        "file": "windows-companion/MEL-Companion.cs",
+        "status": "windows_release_workflow_passed_full_regression_pending"
+      },
+      "latest_real_observation": {
+        "command_id": "c3a602f6-7e00-4e45-b0c6-d2786cf86634",
+        "session": 1,
+        "timing": {
+          "queue_ms": 1764,
+          "claim_to_result_ms": 583,
+          "result_detection_ms": 41
+        },
+        "observed_at": "2026-12-01T10:11:59.914Z",
+        "candidate_tested": false
+      },
+      "latest_qualification": [
+        {
+          "n": 3352,
+          "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+          "counts": {
+            "success": 11
+          },
+          "mergeable": true
+        },
+        {
+          "n": 3369,
+          "head": "a4b4158e033657a175489ac8981a4c1e011b68cd",
+          "counts": {
+            "queued": 27,
+            "pending": 4,
+            "in_progress": 1
+          },
+          "parallel_files": [
+            "src/security/permission-broker.js",
+            "tests/security/permission-broker.test.mjs"
+          ]
+        }
+      ],
+      "startup_test_fix": {
+        "commit": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+        "file": "tests/companion-startup-entry.test.mjs",
+        "status": "full_ci_passed"
+      },
+      "integration_sync": {
+        "pr": 3372,
+        "status": "draft_not_mergeable",
+        "head": "3f9cb37910be572573153dee9bd6210cb140a0b8"
+      }
+    },
+    "3": {
+      "status": "awaiting_owner_update",
+      "prs": [
+        3368
+      ]
+    }
+  },
+  "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
+}
