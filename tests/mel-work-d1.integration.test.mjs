@@ -48,3 +48,19 @@ test('D1 mel.work.v1 enforces lease owner, expiry and checkpoint sequence in con
     db.close();
   }
 });
+
+test('D1 mel.work.v1 can lease a job already claimed by the canonical MEL scheduler', async () => {
+  const db = sqliteD1();
+  try {
+    const repository = new D1DevJobRepository(db);
+    const job = await repository.create({ id: 'mel-work-d1-scheduler-claimed-01', requested_by: 'mel-autonomy', goal: 'scheduler handoff' });
+    await repository.update(job.id, { status: 'CLAIMED' });
+    const lease = await repository.claimMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:scheduler-claimed:1', now: 40_000_000, leaseMs: 60_000,
+    });
+    assert.equal(lease.agent_id, 'via-win-01');
+    assert.equal((await repository.get(job.id)).status, 'CLAIMED', 'task lease must not mutate canonical scheduler status');
+  } finally {
+    db.close();
+  }
+});
