@@ -311,7 +311,12 @@ export async function maybeHandlePermissionBroker(request, env) {
         env.DB.prepare('UPDATE permission_device_bindings SET revoked_at=? WHERE device_id=? AND owner_id=? AND revoked_at IS NULL').bind(now,deviceId,owner),
         env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
           SELECT ?,?,?,NULL,'DEVICE_UNBOUND',?,? WHERE changes()=1`)
-          .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({device_id:deviceId}))
+          .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({device_id:deviceId})),
+        env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+          SELECT 'revoke-'||grant_id,owner_id,?,grant_id,'GRANT_REVOKED',?,'{}'
+          FROM permission_grants WHERE owner_id=? AND device_id=? AND scope='mel:execute' AND status='ACTIVE'
+          ON CONFLICT(event_id) DO NOTHING`).bind(actor,now,owner,deviceId),
+        env.DB.prepare("UPDATE permission_grants SET status='REVOKED',revoked_at=? WHERE owner_id=? AND device_id=? AND scope='mel:execute' AND status='ACTIVE'").bind(now,owner,deviceId)
       ]);
       return json({ok:true,device_id:deviceId,revoked:true});
     }
