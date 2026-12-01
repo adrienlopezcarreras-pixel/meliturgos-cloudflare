@@ -192,6 +192,22 @@ export class D1OpenLoopStore {
     return changed === 1 ? this.get(loop.id) : null;
   }
 
+  async renewClaim(id, { token, now = Date.now(), leaseMs = 60_000 } = {}) {
+    await this.ready();
+    const leaseToken = asText(token);
+    const until = now + leaseMs;
+    if (!leaseToken || !Number.isSafeInteger(now) || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || !Number.isSafeInteger(until)) {
+      throw new Error('OPEN_LOOP_CLAIM_RENEW_INVALID');
+    }
+    const result = await this.db.prepare(`UPDATE mel_open_loops
+      SET lease_until=MAX(lease_until, ?)
+      WHERE id=? AND status='resuming' AND lease_token=? AND lease_until>?`)
+      .bind(until, id, leaseToken, now).run();
+    const changed = result?.meta?.changes;
+    if (changed !== 0 && changed !== 1) throw new Error('OPEN_LOOP_CLAIM_RENEW_UNVERIFIED');
+    return changed === 1;
+  }
+
   async listDue({ owner = '', now = Date.now(), limit = 25 } = {}) {
     await this.ready();
     const capped = Math.max(1, Math.min(100, Math.trunc(asNumber(limit, 25))));
@@ -250,6 +266,19 @@ export class MemoryOpenLoopStore {
     return this.get(loop.id);
   }
 
+  async renewClaim(id, { token, now = Date.now(), leaseMs = 60_000 } = {}) {
+    const leaseToken = asText(token);
+    const until = now + leaseMs;
+    if (!leaseToken || !Number.isSafeInteger(now) || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || !Number.isSafeInteger(until)) {
+      throw new Error('OPEN_LOOP_CLAIM_RENEW_INVALID');
+    }
+    const current = this.rows.get(id);
+    if (!current || current.status !== 'resuming' || current.leaseToken !== leaseToken || !(current.leaseUntil > now)) return false;
+    current.leaseUntil = Math.max(current.leaseUntil, until);
+    this.rows.set(id, clone(current));
+    return true;
+  }
+
   async listDue({ owner = '', now = Date.now(), limit = 25 } = {}) {
     return [...this.rows.values()]
       .filter((loop) => (!owner || loop.owner === owner)
@@ -273,12 +302,46 @@ export class MemoryOpenLoopStore {
   }
 }
 
+// Keep the scheduler claim alive only while its execution callback is active.
+// Loss of ownership cannot authorize another execution or a stale commit.
+function startOpenLoopClaimHeartbeat(store, claimed, { now, leaseMs, schedule, cancel }) {
+  let expiry = claimed.leaseUntil;
+  let timer = null, pending = null, stopped = false, lost = false;
+  const interval = Math.max(1, Math.floor(leaseMs / 3));
+  const arm = () => {
+    if (!stopped && !lost) timer = schedule(tick, Math.min(interval, Math.max(0, expiry - now())));
+  };
+  function tick() {
+    timer = null;
+    if (stopped || lost || pending) return;
+    const at = now();
+    if (at >= expiry) { lost = true; return; }
+    pending = Promise.resolve().then(async () => {
+      if (await store.renewClaim(claimed.id, { token: claimed.leaseToken, now: at, leaseMs })) {
+        expiry = Math.max(expiry, at + leaseMs);
+      } else lost = true;
+    }).catch(() => { lost = true; }).finally(() => { pending = null; arm(); });
+    return pending;
+  }
+  arm();
+  return {
+    async stop() {
+      stopped = true;
+      if (timer !== null) { cancel(timer); timer = null; }
+      await pending;
+      return !lost && now() < expiry;
+    },
+  };
+}
+
 export class OpenLoopService {
-  constructor(store, { now = () => Date.now(), id = () => crypto.randomUUID() } = {}) {
+  constructor(store, { now = () => Date.now(), id = () => crypto.randomUUID(), schedule = setTimeout, cancel = clearTimeout } = {}) {
     if (!store) throw new Error('open-loop store required');
     this.store = store;
     this.now = now;
     this.id = id;
+    this.schedule = schedule;
+    this.cancel = cancel;
   }
 
   async capture(input = {}) {
@@ -343,6 +406,7 @@ export class OpenLoopService {
 
   async resumeDue({ owner = '', limit = 10, execute, leaseMs = 60_000, retryDelayMs = 60_000 } = {}) {
     if (typeof execute !== 'function') throw new Error('execute callback required');
+    leaseMs = Math.max(1000, Math.trunc(asNumber(leaseMs, 60_000)));
     const now = this.now();
     const due = await this.store.listDue({ owner, now, limit });
     const outcomes = [];
@@ -350,9 +414,15 @@ export class OpenLoopService {
     for (const candidate of due) {
       const token = this.id();
       const claimed = await this.store.claim(candidate.id, { token, now: this.now(), leaseMs });
-      if (!claimed) continue;
+      if (!claimed || claimed.leaseToken !== token || !(claimed.leaseUntil > this.now())) continue;
+      const heartbeat = startOpenLoopClaimHeartbeat(this.store, claimed, {
+        now: this.now, leaseMs, schedule: this.schedule, cancel: this.cancel,
+      });
+      const deferLost = async () => ({ id: candidate.id, ok: false, advanced: false, deferred: true,
+        error: 'OPEN_LOOP_CLAIM_SUPERSEDED', loop: await this.store.get(candidate.id) });
       try {
         const result = await execute(clone(claimed));
+        if (!await heartbeat.stop()) { outcomes.push(await deferLost()); continue; }
         const settledAt = this.now();
         const completed = result?.completed === true;
         const status = completed ? 'completed' : normalizeStatus(result?.status || 'resumable');
@@ -375,6 +445,7 @@ export class OpenLoopService {
         }
         outcomes.push({ id: candidate.id, ok: true, advanced: result?.advanced === true, deferred: result?.deferred === true, loop: saved });
       } catch (error) {
+        if (!await heartbeat.stop()) { outcomes.push(await deferLost()); continue; }
         const settledAt = this.now();
         const saved = await this.store.commitClaim(normalizeLoop({
           ...claimed,
