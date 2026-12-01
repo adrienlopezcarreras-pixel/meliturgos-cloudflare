@@ -253,7 +253,17 @@
       "historical_reconciliation": {
         "pr3360": {
           "identical_files_verified": 13,
-          "missing": "Windows triad CI qualification restored (54 cases, signed HMAC, mutex, bounded execution, packaged heartbeat recovery and per-user ACL); pending full content audit and CI"
+          "missing": "Windows triad CI qualification restored (54 cases, signed HMAC, mutex, bounded execution, packaged heartbeat recovery and per-user ACL); pending full content audit and CI",
+          "latest_audit": {
+            "source_head": "b2af9e5f8089486d0ef446c7b71fa8a8de926d94",
+            "compared_head": "b1a106f9202b504ee4b0aa35637d99c755b0bccf",
+            "runtime_test": "AST extraction replaces brittle string extraction; remaining test body unchanged",
+            "mandatory_ci_gate_restored": "0be86f6066bf98c090703811b45df9e7fcb704e7",
+            "targeted_test_files": 5,
+            "ci": "pending",
+            "physical": false,
+            "closure": "pending complete audit"
+          }
         },
         "pr3363": {
           "identical_added_files_verified": 5,
