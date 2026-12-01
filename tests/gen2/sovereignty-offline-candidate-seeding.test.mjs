@@ -283,3 +283,53 @@ test('periodic local AI recovers its own receipt without sending another probe',
     assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
   }finally{db.close();}
 });
+
+test('periodic recovery expires only the exact overdue and unclaimed command',async()=>{
+  for(const [status,claimedAt,finishedAt,deadlineOffset,wrongAction,wrongDevice,canExpire] of [
+    ['PENDING',null,null,-1000,false,false,true],
+    ['PENDING',null,null,120000,false,false,false],
+    ['RUNNING',1000,null,-1000,false,false,false],
+    ['CLAIMED',1000,null,-1000,false,false,false],
+    ['PENDING',1000,null,-1000,false,false,false],
+    ['PENDING',null,1000,-1000,false,false,false],
+    ['PENDING',null,null,-1000,true,false,false],
+    ['PENDING',null,null,-1000,false,true,false],
+  ]){
+    const {db,id,state,plan}=await receiptRecoveryFixture();
+    try{
+      await db.prepare('ALTER TABLE computer_commands ADD COLUMN claimed_at INTEGER').run();
+      await db.prepare('ALTER TABLE computer_commands ADD COLUMN finished_at INTEGER').run();
+      const now=Date.now();
+      state.receipt.prepared_at=now-120000;
+      state.receipt.deadline_at=now+deadlineOffset;
+      await db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?')
+        .bind(JSON.stringify(state),id).run();
+      const remotePlan=wrongAction
+        ? JSON.stringify({...JSON.parse(plan),steps:[{action:'sovereignty.source_control.health'}]})
+        : plan;
+      const actualPlan=wrongAction&&JSON.parse(remotePlan).steps[0].action===state.receipt.action
+        ? JSON.stringify({...JSON.parse(plan),steps:[{action:'sovereignty.source_control.seed'}]})
+        : remotePlan;
+      await db.prepare(`INSERT INTO computer_commands(id,device_id,plan_json,status,result_json,error_code,claimed_at,finished_at)
+        VALUES(?,?,?,?,?,?,?,?)`)
+        .bind('command-1',wrongDevice?'other-device':'device-1',actualPlan,status,null,null,claimedAt,finishedAt).run();
+      const recovered=await createPeriodicCompanionReceiptStore(db,'source_control').recoverOutstanding();
+      assert.equal(recovered.reason,canExpire?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING');
+      assert.equal(recovered.replay_safe,false);
+      const command=await db.prepare('SELECT * FROM computer_commands WHERE id=?').bind('command-1').first();
+      assert.equal(command.status,canExpire?'FAILED':status);
+      assert.equal(command.error_code,canExpire?'COMPANION_PERIODIC_RECEIPT_EXPIRED':null);
+      if(canExpire){
+        assert.ok(command.finished_at>=now);
+        assert.equal(recovered.receipt_reason,'EXPIRED_PENDING_COMMAND_CANCELLED');
+      }else{
+        assert.equal(command.claimed_at,claimedAt);
+        assert.equal(command.finished_at,finishedAt);
+      }
+      const saved=JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+        .bind(id).first()).state_json);
+      assert.equal(saved.status,canExpire?'SETTLED':'PREPARED');
+      assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
+    }finally{db.close();}
+  }
+});
