@@ -280,6 +280,14 @@ static class MelApp
                 return false;
             }
 
+            var latestVersion = ReadEngineVersion(latest);
+            var installedVersion = File.Exists(CompanionPath) ? ReadEngineVersion(File.ReadAllText(CompanionPath)) : null;
+            if (latestVersion == null || (installedVersion != null && latestVersion.CompareTo(installedVersion) < 0))
+            {
+                LastEngineRefreshStatus = "ENGINE_VERSION_REJECTED";
+                return false;
+            }
+
             var latestBytes = new UTF8Encoding(false).GetBytes(latest);
             var latestHash = Sha256Hex(latestBytes);
             var currentHash = File.Exists(CompanionPath) ? Sha256Hex(File.ReadAllBytes(CompanionPath)) : "";
@@ -581,10 +589,44 @@ static class MelApp
         } catch { LastEngineStartError="ENGINE_STOP_UNCONFIRMED"; return false; }
     }
 
+    static System.Version ReadEngineVersion(string script)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(script,
+            @"(?m)^\s*\$Version\s*=\s*""([0-9]+\.[0-9]+\.[0-9]+)""[ \t]*\r?$");
+        System.Version version;
+        return match.Success && System.Version.TryParse(match.Groups[1].Value, out version) ? version : null;
+    }
+
+    static void InstallEmbeddedEngine()
+    {
+        var embedded = Convert.FromBase64String(CompanionB64);
+        var embeddedVersion = ReadEngineVersion(Encoding.UTF8.GetString(embedded));
+        if (embeddedVersion == null) throw new InvalidDataException("MEL_EMBEDDED_ENGINE_VERSION_INVALID");
+        if (File.Exists(CompanionPath))
+        {
+            var installedVersion = ReadEngineVersion(File.ReadAllText(CompanionPath));
+            if (installedVersion == null || installedVersion.CompareTo(embeddedVersion) >= 0) return;
+        }
+
+        var temp = CompanionPath + ".install-" + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temp, embedded);
+            if (!File.Exists(CompanionPath)) File.Move(temp, CompanionPath);
+            else
+            {
+                var installedVersion = ReadEngineVersion(File.ReadAllText(CompanionPath));
+                if (installedVersion != null && installedVersion.CompareTo(embeddedVersion) < 0)
+                    File.Replace(temp, CompanionPath, null);
+            }
+        }
+        finally { File.Delete(temp); }
+    }
+
     public static void InstallFiles(bool startup)
     {
         Directory.CreateDirectory(MelDir);
-        File.WriteAllBytes(CompanionPath, Convert.FromBase64String(CompanionB64));
+        InstallEmbeddedEngine();
         File.WriteAllBytes(AdbWifiPath, Convert.FromBase64String(AdbWifiB64));
         var packagedAndroidPairing = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "MEL-Android-WiFi-Pairing.ps1");
         if (File.Exists(packagedAndroidPairing) && !string.Equals(Path.GetFullPath(packagedAndroidPairing), Path.GetFullPath(AndroidWifiPairingPath), StringComparison.OrdinalIgnoreCase)) File.Copy(packagedAndroidPairing, AndroidWifiPairingPath, true);

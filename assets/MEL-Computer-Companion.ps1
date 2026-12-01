@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.28"
+$Version = "1.5.30"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -150,7 +150,7 @@ function Update-DevExecutorPanel {
   $controls.start.Enabled = -not $view.running
 }
 
-function New-MelTrayIcon {
+function New-MelTrayIcon([switch]$GrantRecovery) {
   $bmp = New-Object System.Drawing.Bitmap 32,32
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   try {
@@ -184,7 +184,7 @@ function New-MelTrayIcon {
 
   $notify = New-Object System.Windows.Forms.NotifyIcon
   $notify.Icon = $icon
-  $notify.Text = "MEL Companion"
+  $notify.Text = if($GrantRecovery){"MEL Companion — autorisation à renouveler"}else{"MEL Companion"}
   $notify.ContextMenuStrip = $menu
   $notify.Visible = $true
 
@@ -1119,29 +1119,46 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         # The application can display a save dialog or refuse closure.
         $localVerification="unconfirmed"
       } else {
+        # Never make a native activation request from an unexpected foreground.
+        # A null foreground can occur during an asynchronous Windows transition.
+        # After requesting activation, observe passively; never retry native input.
+        $active = [MelNative]::GetForegroundWindow()
+        if ($active -ne $foreground -and $active -ne $activationWindow) {
+          throw "SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_BEFORE"
+        }
         if ([MelNative]::IsIconic($activationWindow)) {
           # SW_RESTORE targets only the explicitly authorized window.
           if (-not [MelNative]::ShowWindowAsync($activationWindow,9)) {
             throw "SIGNED_PROPOSAL_ACTIVATION_RESTORE_FAILED"
           }
+          $active = [MelNative]::GetForegroundWindow()
         }
-        $active = [MelNative]::GetForegroundWindow()
-        if ($active -ne $foreground -and $active -ne $activationWindow) {
-          throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
+        if ($active -ne [IntPtr]::Zero -and $active -ne $foreground -and $active -ne $activationWindow) {
+          throw "SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_AFTER_RESTORE"
         }
-        if ($active -ne $activationWindow) {
+        if ($active -eq $foreground -and $active -ne $activationWindow) {
+          Assert-LocalRemoteAccess
+          if ($script:MelExitRequested -or [MelNative]::GetForegroundWindow() -ne $foreground) {
+            throw "SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_BEFORE"
+          }
           [void][MelNative]::SetForegroundWindow($activationWindow)
         }
         $activationClock = [System.Diagnostics.Stopwatch]::StartNew()
+        $stableSamples=0
         while ($true) {
-          $active = [MelNative]::GetForegroundWindow()
-          if ($active -eq $activationWindow -and -not [MelNative]::IsIconic($activationWindow)) { break }
-          if ($active -ne $foreground -and $active -ne $activationWindow) {
-            throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"
-          }
           Assert-LocalRemoteAccess
-          if ($script:MelExitRequested -or $activationClock.ElapsedMilliseconds -ge 400) {
+          if ($script:MelExitRequested -or $activationClock.ElapsedMilliseconds -ge 1000) {
             throw "SIGNED_PROPOSAL_ACTIVATION_UNCONFIRMED"
+          }
+          $active = [MelNative]::GetForegroundWindow()
+          if ($active -eq $activationWindow -and -not [MelNative]::IsIconic($activationWindow)) {
+            $stableSamples++
+            if ($stableSamples -ge 2) { break }
+          } else {
+            $stableSamples=0
+            if ($active -ne [IntPtr]::Zero -and $active -ne $foreground -and $active -ne $activationWindow) {
+              throw "SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_DURING_VERIFY"
+            }
           }
           Start-Sleep -Milliseconds 25
         }
@@ -1199,8 +1216,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }elseif($action -eq "windows.input.key"){
       if($isAltTab){
-        foreach($key in @(0x09,0x10,0x11,0x12,0x5B,0x5C)){
-          if([MelNative]::GetAsyncKeyState($key) -band 0x8000){throw "SIGNED_PROPOSAL_KEY_ALREADY_PRESSED"}
+        foreach($modifierVirtualKey in @(0x09,0x10,0x11,0x12,0x5B,0x5C)){
+          if([MelNative]::GetAsyncKeyState($modifierVirtualKey) -band 0x8000){throw "SIGNED_PROPOSAL_KEY_ALREADY_PRESSED"}
         }
         if([MelNative]::GetForegroundWindow() -ne $foreground){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
         [MelNative]::keybd_event(0x12,0,0,[UIntPtr]::Zero)
@@ -1877,9 +1894,17 @@ function Resolve-SignedApp([string]$name) {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
   }
   $name=$name.Trim()
+  # Exact aliases for the six locally authorized applications only.
+  # All aliases still pass through Resolve-App and the same local allowlist.
+  if ($name -in @("Bloc-notes","Bloc notes")) { $name="notepad" }
   if ($name -eq "Calculatrice") { $name="calculator" }
+  if ($name -in @("Explorateur","Windows Explorer","Explorateur Windows")) { $name="explorer" }
+  if ($name -eq "Microsoft Edge") { $name="msedge" }
+  if ($name -eq "Google Chrome") { $name="chrome" }
+  if ($name -eq "Mozilla Firefox") { $name="firefox" }
   if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
   if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
+    $name=$name.ToLowerInvariant()
     return @{ name=$name; id=(Resolve-App $name) }
   }
   $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath -ErrorAction Stop | ConvertFrom-Json
@@ -4912,6 +4937,12 @@ function Start-HiddenImageEngine {
 
 try { Start-HiddenImageEngine } catch {}
 if (-not $NoTrayUi) { $trayResources = New-MelTrayIcon }
+elseif (-not $Headless -and [Environment]::UserInteractive -and
+        (Get-SignedControlGrant) -and -not (Get-SignedControlGrant -Extended)) {
+  # A native launcher can update the engine without updating its permissions UI.
+  # Offer the existing local opt-in. The old grant keeps its original scope.
+  $trayResources = New-MelTrayIcon -GrantRecovery
+}
 $script:SupervisionHeartbeatAt = Get-Date "2000-01-01"
 $script:ExpressUiWatch = $null
 try {

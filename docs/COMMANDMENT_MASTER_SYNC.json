@@ -1,0 +1,85 @@
+{
+  "schema": "commandment-master-sync.v1",
+  "budget_extra_eur": 0,
+  "owners": {
+    "1": "MEL",
+    "2": "Companion normal",
+    "3": "Broker, Permission Center, LAB, VIA"
+  },
+  "reservations": [],
+  "workstreams": {
+    "1": {
+      "status": "awaiting_owner_update"
+    },
+    "2": {
+      "status": "in_progress",
+      "prs": [
+        3369,
+        3352,
+        3360,
+        3363
+      ],
+      "verified_heads": {
+        "3352": "8d08536dd57c7c5ad942bfa6fcef2bec7c2c9a22",
+        "3369": "18da138940738b4eb71909d23a8d654e8c96a0a1"
+      },
+      "ci": {
+        "success": 27,
+        "unfinished": 3,
+        "failure": 2,
+        "release_run": 46621970903,
+        "release_contract": "success",
+        "package": "success_unsigned",
+        "native_windows_54_cases": "success",
+        "local_revocation": "success",
+        "unsigned_build": "success",
+        "packaged_heartbeat_recovery": "success",
+        "packaged_engine": "success",
+        "mcp_stdio": "success",
+        "mcp_powershell_launcher": "success",
+        "artifact_upload": "success",
+        "signed_release": "skipped",
+        "failure_detail": "Taskmarket probe expected 202 actual 403; run 46621970342 job 142553956676; coordinate MEL/Broker"
+      },
+      "tasks": [
+        "PowerShell UI marker",
+        "bounded execution and runtime qualification",
+        "MCP 0.4.0",
+        "Broker integration and 403 reconciliation",
+        "heartbeat and reconnect",
+        "package and lifecycle",
+        "real Windows tests"
+      ],
+      "dependencies": [
+        1,
+        3
+      ],
+      "real_windows_tested": false,
+      "real_windows_observation": {
+        "engine": "1.5.31",
+        "mcp": "0.3.0",
+        "command_id": "1436360c-a736-4604-b469-2b04284f0541",
+        "observed_at": "2026-12-01T10:02:14.711Z",
+        "candidate_tested": false
+      },
+      "release_branch_compare": {
+        "main_commits_missing": 15,
+        "branch_commits": 39
+      },
+      "release_sync": {
+        "pr": 3370,
+        "head": "b44a2245f0beea34a9067ad851d7c757e967a883",
+        "base": "8d08536dd57c7c5ad942bfa6fcef2bec7c2c9a22",
+        "mergeable": true,
+        "status": "open_not_merged"
+      }
+    },
+    "3": {
+      "status": "awaiting_owner_update",
+      "prs": [
+        3368
+      ]
+    }
+  },
+  "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
+}
