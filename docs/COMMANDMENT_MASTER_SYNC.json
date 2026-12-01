@@ -157,7 +157,15 @@
           "id": "C4-004",
           "priority": "P0",
           "status": "pending",
-          "next": "Recette interop et Windows réel sur package exact-HEAD, créneau exclusif"
+          "next": "Coordonner diagnostic transport avec chantier 1; qualifier package exact-HEAD après CI et réservation exclusive",
+          "evidence": {
+            "production_engine": "1.5.31",
+            "mcp": "0.3.0",
+            "wake_state": "http_fallback",
+            "wake_failure": "transport_failure",
+            "candidate_tested": false,
+            "observation_command": "e92b98cf-5f09-48ee-b914-ab233a6338d3"
+          }
         }
       ],
       "real_windows_candidate_tested": false
