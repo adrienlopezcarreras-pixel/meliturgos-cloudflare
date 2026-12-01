@@ -379,3 +379,174 @@ test('configured owner namespaces isolate grants, audit, idempotency and revocat
   assert.notEqual(other.id,grant.id);
   assert.equal(other.owner,'second-owner');
 });
+
+
+test('Broker-only secondary principal cannot authenticate general operator routes', async()=>{
+  const {permissionBrokerPrincipal,authorized}=await import('../../src/core/security.js');
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef'};
+  const secondary=request('/api/permissions/v1/health','GET',undefined,{authorization:'Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD),'x-owner-id':'adrien'});
+  assert.deepEqual(permissionBrokerPrincipal(secondary,e),{actor:'second-owner',owner:'owner-two'});
+  assert.equal(authorized(secondary,e),false);
+  assert.equal(permissionBrokerPrincipal(secondary,{...e,MEL_PERMISSION_SECONDARY_OWNER_ID:'adrien'}),null);
+  assert.equal(permissionBrokerPrincipal(secondary,{...e,MEL_PERMISSION_SECONDARY_USER:'adrien'}),null);
+  assert.equal(permissionBrokerPrincipal(secondary,{...e,MEL_PERMISSION_SECONDARY_PASSWORD:'short'}),null);
+  assert.equal(permissionBrokerPrincipal(request('/api/permissions/v1/health','GET',undefined,{authorization:'Bearer '+e.MEL_PERMISSION_SECONDARY_PASSWORD}),e),null);
+  assert.deepEqual(permissionBrokerPrincipal(request('/api/permissions/v1/health'),e),{actor:'adrien',owner:'adrien'});
+});
+
+
+test('secondary principal fails closed for shared password and incomplete configuration', async()=>{
+  const {permissionBrokerPrincipal}=await import('../../src/core/security.js');
+  const secret='shared-test-secret-0123456789abcdef';
+  const e={...env(),MELITURGOS_PASSWORD:secret,MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:secret};
+  const req=request('/api/permissions/v1/health','GET',undefined,{authorization:'Basic '+btoa('second-owner:'+secret)});
+  assert.equal(permissionBrokerPrincipal(req,e),null);
+  const distinct={...e,MEL_PERMISSION_SECONDARY_PASSWORD:secret+'-distinct'};
+  const req2=request('/api/permissions/v1/health','GET',undefined,{authorization:'Basic '+btoa('second-owner:'+distinct.MEL_PERMISSION_SECONDARY_PASSWORD)});
+  for(const key of ['MEL_PERMISSION_SECONDARY_USER','MEL_PERMISSION_SECONDARY_OWNER_ID','MEL_PERMISSION_SECONDARY_PASSWORD','MELITURGOS_PASSWORD']) {
+    assert.equal(permissionBrokerPrincipal(req2,{...distinct,[key]:''}),null,key);
+  }
+  assert.equal(permissionBrokerPrincipal(req2,{...distinct,MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two '}),null);
+});
+
+
+test('secondary Broker device binding requires an exact configured device', async()=>{
+  const {permissionBrokerDeviceAllowed}=await import('../../src/core/security.js');
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef',MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02,pc-03'};
+  const p={actor:'second-owner',owner:'owner-two'};
+  assert.equal(permissionBrokerDeviceAllowed(e,p,'pc-02'),true);
+  assert.equal(permissionBrokerDeviceAllowed(e,p,'pc-03'),true);
+  for(const id of ['pc-01','*','pc-02 ','PC-02','',null]) assert.equal(permissionBrokerDeviceAllowed(e,p,id),false);
+  for(const ids of ['', '*','pc-02,','pc-02, pc-03',Array(65).fill('pc-02').join(',')]) assert.equal(permissionBrokerDeviceAllowed({...e,MEL_PERMISSION_SECONDARY_DEVICE_IDS:ids},p,'pc-02'),false);
+  assert.equal(permissionBrokerDeviceAllowed(e,{actor:'intruder',owner:'owner-two'},'pc-02'),false);
+  assert.equal(permissionBrokerDeviceAllowed(e,{actor:'second-owner',owner:'adrien'},'pc-02'),false);
+  assert.equal(permissionBrokerDeviceAllowed(e,{actor:'adrien',owner:'adrien'},'pc-01'),true);
+});
+
+
+test('secondary Broker owner completes exact-device grant, authorization and revocation without crossing namespaces',async()=>{
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef',MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02'};
+  const secondary={authorization:'Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD),'x-owner-id':'adrien'};
+  const payload={scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600};
+  const create=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{...secondary,'idempotency-key':'secondary-owner-device-grant-0001'}),e);
+  assert.equal(create.status,201);
+  const grant=(await create.json()).grant;
+  assert.equal(grant.owner,'owner-two');
+  assert.equal(e.DB.grants[0].issued_by,'second-owner');
+  const authorized=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',payload,secondary),e);
+  assert.equal(authorized.status,200);
+  assert.equal((await authorized.json()).authorized,true);
+  const primaryList=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants'),e);
+  assert.deepEqual((await primaryList.json()).grants,[]);
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'},secondary),e);
+  assert.equal(denied.status,403);
+  assert.equal((await denied.json()).code,'PERMISSION_DEVICE_NOT_ALLOWED');
+  const outside=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600},{...secondary,'idempotency-key':'secondary-owner-device-denied-0001'}),e);
+  assert.equal(outside.status,403);
+  assert.equal(e.DB.grants.length,1);
+  const primaryRevoke=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
+  assert.equal(primaryRevoke.status,404);
+  const revoke=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{},secondary),e);
+  assert.equal(revoke.status,200);
+  const after=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',payload,secondary),e);
+  assert.equal(after.status,403);
+  assert.equal((await after.json()).authorized,false);
+});
+
+test('secondary Broker identity cannot create grants without configured device binding',async()=>{
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef'};
+  const secondary={authorization:'Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD)};
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600},{...secondary,'idempotency-key':'secondary-without-device-0001'}),e);
+  assert.equal(denied.status,403);
+  assert.equal(e.DB.grants.length,0);
+});
+
+test('Broker routes reject noncanonical device identifiers without normalization',async()=>{
+  const e=env();
+  const exact='p'.repeat(128);
+  const payload={scope:'companion:powershell',resource:exact,device_id:exact,ttl_seconds:3600};
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{'idempotency-key':'canonical-device-grant-0001'}),e);
+  assert.equal(created.status,201);
+  for(const id of [' '+exact,exact+' ',exact+'x',exact+'\n',null,123]){
+    for(const path of ['/api/permissions/v1/grants','/api/permissions/v1/authorize']){
+      const response=await maybeHandlePermissionBroker(request(path,'POST',{...payload,device_id:id},{'idempotency-key':'canonical-device-invalid-0001'}),e);
+      assert.equal(response.status,400, path+' '+JSON.stringify(id));
+    }
+  }
+  assert.equal(e.DB.grants.length,1);
+  const allowed=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',payload),e);
+  assert.equal(allowed.status,200);
+});
+
+test('execution grant is denied when secondary device binding is removed',async()=>{
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef',MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02'};
+  const authorization='Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD);
+  const payload={scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600};
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{authorization,'idempotency-key':'secondary-removal-execution-0001'}),e);
+  assert.equal(created.status,201);
+  const grant=(await created.json()).grant;
+  const context={owner:'owner-two',scope:payload.scope,resource:'pc-02',deviceId:'pc-02',grantId:grant.id};
+  assert.equal((await assertPermissionGrant(e,context)).ok,true);
+  for(const ids of ['', 'pc-03', '*']){
+    assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_DEVICE_IDS:ids},context)).ok,false,JSON.stringify(ids));
+  }
+  assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_OWNER_ID:''},context)).ok,false);
+  assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_PASSWORD:''},context)).ok,false);
+  assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_PASSWORD:e.MELITURGOS_PASSWORD},context)).ok,false);
+});
+
+test('permission center displays authenticated owner and guards duplicate submission',async()=>{
+  const response=await maybeHandlePermissionBroker(request('/permission-center'),env());
+  assert.equal(response.status,200);
+  const html=await response.text();
+  assert.ok(html.includes('id="identity"'));
+  assert.ok(html.includes('id="submitGrant" disabled'));
+  assert.ok(html.includes("await call('/health')"));
+  assert.ok(html.includes("textContent='Propriétaire connecté : '+identity.owner"));
+  assert.ok(html.includes('if(button.disabled)return;button.disabled=true'));
+  assert.ok(html.includes('finally{button.disabled=false}'));
+  const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.doesNotThrow(()=>new Function(script));
+});
+
+test('audit endpoint returns only the authenticated owner events and expiry blocks execution',async()=>{
+  const e=env();
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:60
+  },{'idempotency-key':'audit-expiry-lifecycle-00000001'}),e);
+  assert.equal(created.status,201);
+  const grant=(await created.json()).grant;
+  const audit=await maybeHandlePermissionBroker(request('/api/permissions/v1/audit','GET'),e);
+  assert.equal(audit.status,200);
+  const events=(await audit.json()).events;
+  assert.ok(events.some(event=>event.action==='GRANT_CREATED'&&event.grant_id===grant.id));
+  const expired=await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'},grant.expires_at+1);
+  assert.equal(expired.ok,false);
+});
+
+test('MEL execution grants require an exact authorized device and are revoked immediately', async () => {
+  const e=env();
+  const payload={scope:'mel:execute',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{'idempotency-key':'mel-execute-grant-lifecycle-0001'}),e);
+  assert.equal(created.status,201);
+  const grant=(await created.json()).grant;
+  assert.equal(grant.scope,'mel:execute');
+  const context={owner:'adrien',scope:'mel:execute',resource:'pc-01',deviceId:'pc-01',grantId:grant.id};
+  assert.equal((await assertPermissionGrant(e,context)).ok,true);
+  assert.equal((await assertPermissionGrant(e,{...context,resource:'*'})).ok,false);
+  assert.equal((await assertPermissionGrant(e,{...context,deviceId:'pc-02'})).ok,false);
+  const wildcard=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{...payload,resource:'*'},{'idempotency-key':'mel-execute-wildcard-denied-0001'}),e);
+  assert.equal(wildcard.status,400);
+  const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
+  assert.equal(revoked.status,200);
+  assert.equal((await assertPermissionGrant(e,context)).ok,false);
+});
+
+test('MEL execution scope rejects an unconfigured secondary device', async () => {
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef'};
+  const authorization='Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD);
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{scope:'mel:execute',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600},{authorization,'idempotency-key':'mel-execute-secondary-denied-0001'}),e);
+  assert.equal(denied.status,403);
+  assert.equal((await denied.json()).code,'PERMISSION_DEVICE_NOT_ALLOWED');
+  assert.equal(e.DB.grants.length,0);
+});

@@ -10,7 +10,100 @@
   "reservations": [],
   "workstreams": {
     "1": {
-      "status": "awaiting_owner_update"
+      "status": "in_progress",
+      "prs": [
+        3377
+      ],
+      "verified_heads": {
+        "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8"
+      },
+      "candidate_heads": {
+        "3377": "2124dd8f0b473bfcaf166fd5a07e7e0561404ee9"
+      },
+      "ci": {
+        "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
+        "3377": {
+          "qualified_intermediate_head": "887bd89c4fb2ede884c24befc14421789b83dafd",
+          "targeted_steps": "success",
+          "mel_work_free": "success",
+          "run": 46648788015,
+          "combined_head": "pending",
+          "remote_device_selection": {
+            "passed": 17,
+            "run": 46650919355
+          },
+          "remote_poll_recovery": {
+            "passed": 4,
+            "run": 46651270654
+          }
+        }
+      },
+      "latest_code": [
+        "atomic_plan_creation",
+        "multi_node_checkpoint_recovery",
+        "fenced_lease_renewal",
+        "heartbeat_lifecycle_in_work_run",
+        "ownership_loss_recovery_tests",
+        "autonomous_retry_after_lease_loss",
+        "scheduler_claim_expiry_fence",
+        "fresh_per_mission_claim_time",
+        "remote_liveness_validation",
+        "remote_poll_reconnect_no_replay",
+        "uncertain_enqueue_reconciliation",
+        "read_only_receipt_diagnosis",
+        "strict_receipt_output_validation",
+        "transient_d1_store_init_recovery"
+      ],
+      "dependencies": [
+        2,
+        3
+      ],
+      "blockers": [
+        "Qualification exact latest HEAD pending",
+        "Full periodic remote reconciliation not yet connected",
+        "Permission Broker integration pending",
+        "External executor already in flight cannot be assumed cancelled"
+      ],
+      "next_action": "Qualify candidate before additional changes, then connect read-only reconciliation to periodic supervisor with durable trusted receipt correlation; no deployment.",
+      "budget_extra_eur": 0,
+      "local_sqlite_proof": {
+        "assertions_passed": 10,
+        "scope": "isolated exact SQL statements, not deployed Cloudflare D1 or full JS runner"
+      },
+      "heartbeat_local_integration": {
+        "head": "887bd89c4fb2ede884c24befc14421789b83dafd",
+        "source_blob": "1d3304e86a67148262839395ba661899a144fc67",
+        "node": "22.16.0",
+        "passed": 5,
+        "failed": 0,
+        "scope": "Exact lease module, real local SQLite file with two connections, minimal D1 adapter and maintenance constant, simulated clock/disconnect plus real timer cancellation; not Cloudflare production or Windows",
+        "scenarios": [
+          "atomic acquisition and expiry with successor",
+          "renewal beyond initial expiry and maintenance fence",
+          "out-of-order monotonic renewal",
+          "simulated database disconnect and subsequent takeover",
+          "real timer cancellation"
+        ]
+      },
+      "superseded_prs": {
+        "3376": {
+          "state": "closed",
+          "replacement": 3377,
+          "verified_exact_code_and_test_blob": true,
+          "prior_targeted_tests": "37/37"
+        }
+      },
+      "initialization_recovery_local": {
+        "passed": 2,
+        "failed_before_fix": 2,
+        "scope": "isolated init method copied from source, Node 22.16.0, local SQLite and concurrent mock promise; complete module CI pending",
+        "commit": "98b0303e2a04c0e5f6fa14e901587d542cc52343",
+        "test_commit": "2124dd8f0b473bfcaf166fd5a07e7e0561404ee9"
+      },
+      "resolved_ci_blockers": {
+        "prepared_founder_05": "9cb9730e8df301392ca6463d1ce2a4f59241150b",
+        "companion_startup_assertion": "d785ae2e40cffd8cdadb8fe13f0aadea37b50890"
+      }
     },
     "2": {
       "status": "in_progress",
@@ -144,7 +237,7 @@
         "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
         "qualification": "41_workflows_passed"
       },
-      "next_action": "C3 resolve narrow secondary Broker routing on main; reconcile divergent main, integrate preparation branch, run Windows preflight and Permission Center controls on exact merged HEAD; do not publish or install before gates.",
+      "next_action": "Verify prepared reconciliation, coordinate C3 scoped routing fix; do not merge to main or deploy until gates pass.",
       "version_delivery_fix": {
         "engine": "1.5.32",
         "package": "2.3.21",
@@ -232,6 +325,28 @@
           "transport": "mock HTTP, actual Node subprocesses",
           "physical": false
         }
+      },
+      "reconciliation_preparation": {
+        "base": "63ddbbee32bf708882037be2112369b67043c395",
+        "companion_parent": "acead36c884109d0f2f7754f00d62f650465c6e8",
+        "adopted_main_files": [
+          "src/core/security.js",
+          "src/dev/d1-dev-job-repository.js",
+          "src/evolution/mel-work-contract.js",
+          "src/index.js",
+          "src/security/permission-broker.js",
+          "src/work/mel-work-api.js",
+          "tests/mel-work-api.test.mjs",
+          "tests/mel-work-contract.test.mjs",
+          "tests/mel-work-d1.integration.test.mjs",
+          "tests/security/permission-broker.test.mjs"
+        ],
+        "blockers": [
+          "Broker secondary identity is rejected by global HTTP auth policy before Broker handler; C3 owns correction",
+          "Run new Windows updater and Permission Center tests",
+          "Requalify merged exact HEAD and confirm physical candidate before signed publication"
+        ],
+        "production": false
       }
     },
     "3": {
