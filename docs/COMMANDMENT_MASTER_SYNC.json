@@ -145,6 +145,27 @@
           "identical_added_files_verified": 5,
           "status": "remaining modified files to compare"
         }
+      },
+      "latest_runtime_fix": {
+        "failed_head": "ad62fd8cad19899327fa77cfc331af3e69ec3639",
+        "failed_run": 46648223404,
+        "failed_job": 142645070779,
+        "reason": "Obsolete exact function signature in isolated system.exec runtime fixture; IndexOf returned -1 after optional commandId added.",
+        "resolution": "Extract unique real production function via PowerShell AST; retain all runtime assertions and all permission gates.",
+        "release_run": 46648223300,
+        "release_status": "success_unsigned",
+        "physical_candidate_tested": false
+      },
+      "mcp_production_gap": {
+        "status": "open",
+        "production": "0.3.0",
+        "local_stdio": "0.4.0",
+        "files": [
+          "src/devices/companion-mcp-readonly.js",
+          "src/devices/companion-mcp-integration.js",
+          "src/devices/computer-companion-api.js"
+        ],
+        "constraint": "Existing OAuth verifier filters status/control only; no implicit upgrade from graphical control to PowerShell. Broker owner mapping and distinct authorization contract required."
       }
     },
     "3": {
