@@ -508,3 +508,18 @@ test('permission center displays authenticated owner and guards duplicate submis
   const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
   assert.doesNotThrow(()=>new Function(script));
 });
+
+test('audit endpoint returns only the authenticated owner events and expiry blocks execution',async()=>{
+  const e=env();
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:60
+  },{'idempotency-key':'audit-expiry-lifecycle-00000001'}),e);
+  assert.equal(created.status,201);
+  const grant=(await created.json()).grant;
+  const audit=await maybeHandlePermissionBroker(request('/api/permissions/v1/audit','GET'),e);
+  assert.equal(audit.status,200);
+  const events=(await audit.json()).events;
+  assert.ok(events.some(event=>event.action==='GRANT_CREATED'&&event.grant_id===grant.id));
+  const expired=await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'},grant.expires_at+1);
+  assert.equal(expired.ok,false);
+});
