@@ -263,6 +263,14 @@
             "ci": "pending",
             "physical": false,
             "closure": "pending complete audit"
+          },
+          "hmac_regression": {
+            "commit": "a56051df8f3f2eabb7b9a38f1c4d9561400211bf",
+            "restored_test_blob": "d75f2dfdf424cca886e9f520ea632e3e94ff6a8c",
+            "static_assertions": 8,
+            "static_passed": 8,
+            "windows_ci": "pending",
+            "physical": false
           }
         },
         "pr3363": {
