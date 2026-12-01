@@ -1,0 +1,67 @@
+import { permissionBrokerPrincipal } from '../core/security.js';
+import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
+
+const PREFIX = '/api/mel/work/v1/jobs/';
+const NO_STORE = { 'cache-control': 'no-store' };
+
+function response(body, status = 200) {
+  return Response.json(body, { status, headers: NO_STORE });
+}
+function safeJobId(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+}
+async function readBody(request) {
+  try {
+    const value = await request.json();
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Authenticated MEL work boundary. The owner is derived from Broker
+ * credentials, never from request JSON. Every mutation rechecks the exact
+ * owner/device mel:execute grant inside the canonical job repository.
+ */
+export async function maybeHandleMelWorkApi(request, env, { repository = null, now = Date.now } = {}) {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith(PREFIX)) return null;
+  if (request.method !== 'POST') return response({ ok: false, code: 'METHOD_NOT_ALLOWED' }, 405);
+  const principal = permissionBrokerPrincipal(request, env);
+  if (!principal) return response({ ok: false, code: 'AUTH_REQUIRED' }, 401);
+  const match = url.pathname.slice(PREFIX.length).match(/^([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/(claim|heartbeat|checkpoint)$/);
+  if (!match || !safeJobId(match[1])) return response({ ok: false, code: 'MEL_WORK_ROUTE_INVALID' }, 404);
+  const [, jobId, operation] = match;
+  const body = await readBody(request);
+  if (!body) return response({ ok: false, code: 'INVALID_JSON' }, 400);
+  const agentId = typeof body.agent_id === 'string' ? body.agent_id : '';
+  const deviceId = typeof body.device_id === 'string' ? body.device_id : '';
+  const permission = { owner: principal.owner, deviceId, grantId: body.grant_id ?? null };
+  const idempotencyKey = request.headers.get('idempotency-key') || body.idempotency_key || '';
+  const repo = repository || new D1DevJobRepository(env.DB, { permissionEnv: env });
+  if (repository && !repository.permissionEnv) repository.permissionEnv = env;
+
+  try {
+    let result;
+    if (operation === 'claim') {
+      result = await repo.claimMelWork(jobId, {
+        agentId, idempotencyKey, leaseMs: body.lease_ms ?? 60_000, now: now(), permission,
+      });
+    } else if (operation === 'heartbeat') {
+      result = await repo.heartbeatMelWork(jobId, {
+        agentId, idempotencyKey, leaseMs: body.lease_ms ?? 60_000, now: now(), permission,
+      });
+    } else {
+      result = await repo.checkpointMelWork(jobId, {
+        agentId, idempotencyKey, checkpoint: body.checkpoint, now: now(), permission,
+      });
+    }
+    if (!result) return response({ ok: false, code: 'MEL_WORK_NOT_AUTHORIZED_OR_CONFLICT' }, 403);
+    return response({ ok: true, operation, result });
+  } catch (error) {
+    const code = typeof error?.code === 'string' ? error.code : 'MEL_WORK_REQUEST_FAILED';
+    const status = code.endsWith('_INVALID') || code.includes('REQUIRED') || code.includes('TOO_LARGE') ? 400 : 409;
+    return response({ ok: false, code }, status);
+  }
+}
