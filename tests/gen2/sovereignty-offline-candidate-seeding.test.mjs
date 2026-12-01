@@ -1,4 +1,5 @@
 import { runCompanionAiPrevalidationRuntime } from '../../src/portability/companion-ai-prevalidation-runtime.js';
+import { planSha256 } from '../../src/portability/atomic-dispatch.mjs';
 import { createPeriodicCompanionReceiptStore } from '../../src/portability/periodic-companion-receipt-store.js';
 import { ensureCompanionSovereigntyTables } from '../../src/portability/companion-sovereignty-executor.js';
 import test from 'node:test';
@@ -437,5 +438,70 @@ for(const [pendingAuthority,otherAuthority] of Object.keys(periodicAuthorities).
       assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
       assert.equal(await store.recoverOutstanding(),null);
     }finally{db.close();}
+  });
+}
+
+
+for(const [pendingAuthority,otherAuthority] of Object.keys(periodicAuthorities).flatMap(a=>
+  Object.keys(periodicAuthorities).filter(b=>a!==b).map(b=>[a,b]))){
+  test(`periodic ${otherAuthority} recovers bound peer commands after restart (${pendingAuthority})`,async()=>{
+    for(const scenario of [
+      {status:'PENDING',expired:true,settles:true},
+      {status:'PENDING',expired:false,settles:false},
+      {status:'CLAIMED',expired:true,claimed:true,settles:false},
+      {status:'RUNNING',expired:true,claimed:true,settles:false},
+      {status:'PENDING',expired:true,claimed:true,settles:false},
+      {status:'PENDING',expired:true,wrongSession:true,settles:false},
+      {status:'PENDING',expired:true,wrongPlan:true,settles:false},
+      {status:'SUCCEEDED',expired:true,claimed:true,terminal:true,settles:true},
+    ]){
+      const db=await peerReceiptFixture();
+      try{
+        const {id,schema,capability}=periodicAuthorities[pendingAuthority];
+        const now=Date.now();
+        const action=capability+'.health';
+        const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',
+          internal_executor:true,owner_authorized:true,steps:[{action}]});
+        const state={schema,status:'PREPARED',dispatch_phase:'DISPATCHING',
+          source_sha:'a'.repeat(40),session_id:'peer-session',
+          plan_sha256:await planSha256(plan),
+          receipt:{command_id:'peer-command',device_id:'device-1',action,
+            prepared_at:now-120000,deadline_at:now+(scenario.expired?-1000:120000)}};
+        const actualPlan=scenario.wrongPlan?plan+' ':plan;
+        await db.prepare('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)')
+          .bind(id,JSON.stringify(state),now).run();
+        await db.prepare(`INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,
+          created_at,claimed_at,finished_at,result_json,error_code) VALUES(?,?,?,?,?,?,?,?,?,?)`)
+          .bind('peer-command','device-1',scenario.wrongSession?'other-session':'peer-session',
+            actualPlan,scenario.status,now-120000,scenario.claimed?now-110000:null,
+            scenario.terminal?now-2000:null,
+            scenario.terminal?JSON.stringify({outputs:[{ok:true,proof:'private'}]}):null,null).run();
+        const before=await db.prepare('SELECT * FROM computer_commands').first();
+        const result=await createPeriodicCompanionReceiptStore(db,otherAuthority).recoverOutstanding();
+        assert.equal(result.reason,scenario.settles?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING',
+          JSON.stringify(scenario));
+        assert.equal(result.replay_safe,false);
+        const commands=(await db.prepare('SELECT * FROM computer_commands').all()).results;
+        assert.equal(commands.length,1);
+        const savedRows=(await db.prepare('SELECT * FROM mel_sovereignty_runtime_state').all()).results;
+        assert.equal(savedRows.length,1);
+        assert.equal(savedRows[0].id,id);
+        const saved=JSON.parse(savedRows[0].state_json);
+        assert.equal(saved.status,scenario.settles?'SETTLED':'PREPARED');
+        if(scenario.settles&&!scenario.terminal){
+          assert.equal(commands[0].status,'FAILED');
+          assert.equal(commands[0].error_code,'COMPANION_PERIODIC_RECEIPT_EXPIRED');
+          assert.ok(commands[0].finished_at>=now);
+          assert.equal(saved.diagnosis.reason,'EXPIRED_PENDING_COMMAND_CANCELLED');
+        }else{
+          assert.deepEqual(commands[0],before);
+        }
+        if(scenario.terminal){
+          assert.equal(saved.diagnosis.outcome,'SUCCEEDED');
+          assert.equal(JSON.stringify(saved).includes('private'),false);
+        }
+        if(!scenario.settles)assert.deepEqual(saved,state);
+      }finally{db.close();}
+    }
   });
 }
