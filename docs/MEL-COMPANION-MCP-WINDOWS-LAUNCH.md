@@ -1,18 +1,33 @@
-# MEL Companion MCP — Windows local launch
+# MEL Companion MCP — Windows local launch (0.4.0)
 
-This is a local **owner-authenticated** MCP stdio server. Its input tool submits bounded click, navigation-key, or Unicode text-entry proposals. Every action requires explicit native Windows approval and one-use server authorization; the adapter does not directly control the PC. It is not a hosted MCP connector, a Windows installer, or proof of a live ChatGPT connection.
+This is the local **owner-authenticated** stdio adapter `mel-companion-consented`, version 0.4.0. It is not the hosted OAuth MCP connector `mel-companion-control` (0.3.0). Installing the Windows package does not update the hosted connector, change OAuth scopes, grant PowerShell access, or prove that ChatGPT can call the local adapter.
 
-1. Install Node.js 22+ locally and obtain an authorized MEL owner token through the existing MEL owner process.
-2. In a trusted local MCP client's secret/environment configuration set `MEL_MCP_SERVER_URL` to the MEL HTTPS origin (for example, `https://your-mel-server.example/`) and `MEL_MCP_OWNER_TOKEN` to the secret owner token. Never commit or paste the token into a repository, command line, or chat.
-3. From the **extracted Windows release ZIP**, configure the MCP client to launch PowerShell using `-NoProfile -NonInteractive -File <extracted-folder>\\Start-MEL-Companion-MCP.ps1`. If working from the source repository instead, use `<repository>\\windows-companion\\Start-MEL-Companion-MCP.ps1`. The script needs no token argument.
-4. Confirm `tools/list` exposes `mel_companion_status` and `mel_companion_propose`, and an authenticated status request returns the expected device. Do not describe the connection as live before this verification.
+## Configure an authorized local MCP client
 
-If Node, the adapter, or environment variables are missing, the launcher fails closed. The MCP adapter cannot execute shell commands or install apps. `mel_companion_propose` can submit a bounded click, allowlisted navigation-key request, or Unicode text-entry request (1–4,000 characters) to the existing signed-proposal API. For text, the native Companion displays the exact text in a read-only confirmation window, verifies that the foreground application has an editable control focused, and only then inserts it. The native Companion must independently obtain local approval before attempting any input. A pending response is not proof of execution. The owner's client must support local stdio MCP; remote ChatGPT plugins are not automatically connected.
+1. Install Node.js 22+ locally and obtain the authorized owner token through the existing MEL owner process.
+2. In the trusted client's secret/environment configuration set `MEL_MCP_SERVER_URL` to the MEL HTTPS origin (for example, `https://your-mel-server.example/`) and `MEL_MCP_OWNER_TOKEN` to the owner token. Never put credentials in the repository, command line, logs, or chat. Do not substitute the device pairing token.
+3. Configure the local stdio client to launch PowerShell with `-NoProfile -NonInteractive -File <extracted-folder>\\Start-MEL-Companion-MCP.ps1`. From source, use `<repository>\\windows-companion\\Start-MEL-Companion-MCP.ps1`. After a successful native update, the launcher and adapter are also copied to the installed MEL directory. No token argument is needed.
+4. Verify `initialize` reports `mel-companion-consented` 0.4.0 and `tools/list` returns the four tools below. Then verify the authenticated status of the exact paired computer. The launcher fails closed if Node, the adapter, or configuration is missing or invalid.
 
-## Safe validation sequence
+## Tool contract
 
-1. Check that the device is online, not halted, and that remote access is enabled using `mel_companion_status`.
-2. Submit one `windows.input.click` with integer `x` and `y` screen coordinates (0–16384), one `windows.input.key` with an allowed navigation key, or one `windows.input.type` with a text payload of 1–4,000 characters to `mel_companion_propose` and the selected `computer_id`.
-3. Confirm the response says `pending_native_confirmation`. It does **not** mean the input was performed.
-4. For text entry, inspect the exact proposed text in the native Windows confirmation dialog before approving. The owner must explicitly approve the Windows dialog. Check status afterward; a signed receipt describes what Companion reported, not independent visual verification.
-5. STOP, missing authorization, expired proposals, offline device, or owner refusal must prevent input. Never claim the chat is connected until the actual MCP client has been configured and verified.
+| Tool | Purpose |
+| --- | --- |
+| `mel_companion_status` | Read owner-authenticated connection and recent command status. |
+| `mel_companion_propose` | Submit bounded mouse, navigation-key or Unicode text proposals for native approval. |
+| `mel_companion_powershell_exec` | Queue an explicitly owner-requested PowerShell command through the existing server command route. |
+| `mel_companion_powershell_wait` | Read the exact result for the specified computer and command ID. |
+
+The proposal route retains native confirmation and signed-request checks. Text entry requires an editable foreground control; a pending proposal does not prove execution.
+
+The PowerShell route is separate: it requires owner authentication, an online non-halted Windows device with fresh engine heartbeat, active local remote access, explicit local PowerShell opt-in and an active Permission Broker grant `companion:powershell` bound to that exact device. The server and engine enforce authorization independently. Do not use GUI input, alternative credentials, or another device to evade a denial.
+
+## Safe validation
+
+1. Check status and the exact device identity. Verify the installed executable and engine versions independently.
+2. With the applicable local and central permissions already granted, submit one owner-requested, non-destructive diagnostic using the PowerShell tool.
+3. Record the returned command ID. A `PENDING` response proves queue acceptance only.
+4. Call the wait tool with the same computer ID and command ID. A wait timeout does not cancel the underlying command; query the same ID rather than resubmitting. A terminal receipt is a device assertion, not independent proof.
+5. Verify the reported output and authorization denial tests on the physical candidate. STOP, missing or revoked authorization, offline engine, and expired grants must not allow new execution.
+
+The local adapter has four tools; it does not replace the hosted connector's observation, Windows control, receipt and emergency STOP tools. Keep the existing hosted connector until its independently authorized PowerShell integration is qualified. Do not claim a live ChatGPT connection solely from a package build or local stdio handshake.
