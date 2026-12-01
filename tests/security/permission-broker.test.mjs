@@ -494,3 +494,17 @@ test('execution grant is denied when secondary device binding is removed',async(
   assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_PASSWORD:''},context)).ok,false);
   assert.equal((await assertPermissionGrant({...e,MEL_PERMISSION_SECONDARY_PASSWORD:e.MELITURGOS_PASSWORD},context)).ok,false);
 });
+
+test('permission center displays authenticated owner and guards duplicate submission',async()=>{
+  const response=await maybeHandlePermissionBroker(request('/permission-center'),env());
+  assert.equal(response.status,200);
+  const html=await response.text();
+  assert.ok(html.includes('id="identity"'));
+  assert.ok(html.includes('id="submitGrant" disabled'));
+  assert.ok(html.includes("await call('/health')"));
+  assert.ok(html.includes("textContent='Propriétaire connecté : '+identity.owner"));
+  assert.ok(html.includes('if(button.disabled)return;button.disabled=true'));
+  assert.ok(html.includes('finally{button.disabled=false}'));
+  const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  assert.doesNotThrow(()=>new Function(script));
+});
