@@ -36,6 +36,30 @@ function assertLoopUnclaimed(previous) {
   }
 }
 
+// Compare the entire mutable snapshot, not only updatedAt: two legitimate
+// writers can observe the same clock tick. No schema migration is necessary.
+const SNAPSHOT_COLUMNS = [
+  'source_event_id', 'status', 'priority', 'next_action', 'resume_at',
+  'checkpoint_json', 'metadata_json', 'created_at', 'updated_at',
+  'completed_at', 'lease_token', 'lease_until',
+];
+function loopSnapshot(loop) {
+  return loop ? [
+    loop.sourceEventId, loop.status, loop.priority, loop.nextAction, loop.resumeAt,
+    JSON.stringify(loop.checkpoint || {}), JSON.stringify(loop.metadata || {}),
+    loop.createdAt, loop.updatedAt, loop.completedAt, loop.leaseToken, loop.leaseUntil,
+  ] : SNAPSHOT_COLUMNS.map(() => null);
+}
+function loopWriteConflict() {
+  return Object.assign(new Error('OPEN_LOOP_WRITE_CONFLICT'), {
+    code: 'OPEN_LOOP_WRITE_CONFLICT', status: 409,
+  });
+}
+function assertExpectedIdentity(expected, loop) {
+  if (expected && expected.id !== loop.id) throw loopWriteConflict();
+  assertLoopIdentity(expected, loop);
+}
+
 function normalizeStatus(status) {
   const value = asText(status).toLowerCase();
   if (ACTIVE_STATUSES.has(value) || TERMINAL_STATUSES.has(value) || value === 'resuming') return value;
@@ -150,9 +174,10 @@ export class D1OpenLoopStore {
     return rowToLoop(await this.db.prepare('SELECT * FROM mel_open_loops WHERE id=?').bind(id).first());
   }
 
-  async upsert(input) {
+  async upsert(input, { expected = null } = {}) {
     await this.ready();
     const loop = normalizeLoop(input, input.updatedAt || Date.now());
+    assertExpectedIdentity(expected, loop);
     const result = await this.db.prepare(`INSERT INTO mel_open_loops(
       id, owner, task_id, conversation_id, source_event_id, status, priority,
       next_action, resume_at, checkpoint_json, metadata_json, created_at,
@@ -176,7 +201,9 @@ export class D1OpenLoopStore {
     WHERE mel_open_loops.owner=excluded.owner
       AND mel_open_loops.task_id=excluded.task_id
       AND mel_open_loops.conversation_id=excluded.conversation_id
-      AND mel_open_loops.lease_token IS NULL`).bind(
+      AND mel_open_loops.lease_token IS NULL
+      AND ?=1
+      ${SNAPSHOT_COLUMNS.map(column => `AND mel_open_loops.${column} IS ?`).join('\n      ')}`).bind(
       loop.id,
       loop.owner,
       loop.taskId,
@@ -193,6 +220,8 @@ export class D1OpenLoopStore {
       loop.completedAt,
       loop.leaseToken,
       loop.leaseUntil,
+      expected ? 1 : 0,
+      ...loopSnapshot(expected),
     ).run();
     const changed = result?.meta?.changes;
     if (changed === 0) {
@@ -201,9 +230,7 @@ export class D1OpenLoopStore {
       assertLoopUnclaimed(current);
       // A claim may have settled between the rejected write and this read.
       // Still reject the stale write; do not retry an obsolete snapshot.
-      throw Object.assign(new Error('OPEN_LOOP_WRITE_CONFLICT'), {
-        code: 'OPEN_LOOP_WRITE_CONFLICT', status: 409,
-      });
+      throw loopWriteConflict();
     }
     if (changed !== 1) throw new Error('OPEN_LOOP_UPSERT_UNVERIFIED');
     const saved = await this.get(loop.id);
@@ -287,11 +314,15 @@ export class MemoryOpenLoopStore {
     return clone(this.rows.get(id) || null);
   }
 
-  async upsert(input) {
+  async upsert(input, { expected = null } = {}) {
     const loop = normalizeLoop(input, input.updatedAt || Date.now());
+    assertExpectedIdentity(expected, loop);
     const previous = this.rows.get(loop.id);
     assertLoopIdentity(previous, loop);
     assertLoopUnclaimed(previous);
+    if (Boolean(previous) !== Boolean(expected) || (previous && JSON.stringify(loopSnapshot(previous)) !== JSON.stringify(loopSnapshot(expected)))) {
+      throw loopWriteConflict();
+    }
     if (previous && !input.createdAt) loop.createdAt = previous.createdAt;
     this.rows.set(loop.id, clone(loop));
     return this.get(loop.id);
@@ -402,7 +433,7 @@ export class OpenLoopService {
       checkpoint: input.checkpoint ?? previous?.checkpoint ?? {},
       leaseToken: null,
       leaseUntil: null,
-    }, now));
+    }, now), { expected: previous });
   }
 
   async recordEvent({ id = '', type, taskId, conversationId, owner = '', payload = {}, at } = {}) {
@@ -412,7 +443,7 @@ export class OpenLoopService {
     assertLoopIdentity(previous, { owner, taskId, conversationId });
     if (!previous) {
       if (!taskId || !conversationId) throw new Error('unknown loop requires taskId and conversationId');
-      return this.capture({
+      return this.store.upsert(normalizeLoop({
         id: loopId,
         taskId,
         conversationId,
@@ -422,8 +453,10 @@ export class OpenLoopService {
         nextAction: payload.nextAction || '',
         resumeAt: payload.resumeAt ?? 0,
         checkpoint: payload.checkpoint || {},
-        metadata: { lastEventType: asText(type) },
-      });
+        metadata: { ...(payload.metadata || {}), lastEventType: asText(type) },
+        createdAt: now,
+        updatedAt: now,
+      }, now), { expected: null });
     }
 
     const eventId = asText(payload.eventId);
@@ -446,7 +479,7 @@ export class OpenLoopService {
       completedAt: TERMINAL_STATUSES.has(status) ? now : null,
       leaseToken: null,
       leaseUntil: null,
-    }, now));
+    }, now), { expected: previous });
   }
 
   async resumeDue({ owner = '', limit = 10, execute, leaseMs = 60_000, retryDelayMs = 60_000 } = {}) {
