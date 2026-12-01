@@ -26,6 +26,16 @@ function assertLoopIdentity(previous, { owner, taskId, conversationId }) {
   }
 }
 
+function assertLoopUnclaimed(previous) {
+  // Only the claim protocol can settle or recover a claimed mission. In
+  // particular, a late event must not release an expired claim either.
+  if (previous?.leaseToken) {
+    throw Object.assign(new Error('OPEN_LOOP_CLAIM_ACTIVE'), {
+      code: 'OPEN_LOOP_CLAIM_ACTIVE', status: 409,
+    });
+  }
+}
+
 function normalizeStatus(status) {
   const value = asText(status).toLowerCase();
   if (ACTIVE_STATUSES.has(value) || TERMINAL_STATUSES.has(value) || value === 'resuming') return value;
@@ -165,7 +175,8 @@ export class D1OpenLoopStore {
       lease_until=excluded.lease_until
     WHERE mel_open_loops.owner=excluded.owner
       AND mel_open_loops.task_id=excluded.task_id
-      AND mel_open_loops.conversation_id=excluded.conversation_id`).bind(
+      AND mel_open_loops.conversation_id=excluded.conversation_id
+      AND mel_open_loops.lease_token IS NULL`).bind(
       loop.id,
       loop.owner,
       loop.taskId,
@@ -184,9 +195,16 @@ export class D1OpenLoopStore {
       loop.leaseUntil,
     ).run();
     const changed = result?.meta?.changes;
-    if (changed === 0) throw Object.assign(new Error('OPEN_LOOP_IDENTITY_MISMATCH'), {
-      code: 'OPEN_LOOP_IDENTITY_MISMATCH', status: 403,
-    });
+    if (changed === 0) {
+      const current = await this.get(loop.id);
+      assertLoopIdentity(current, loop);
+      assertLoopUnclaimed(current);
+      // A claim may have settled between the rejected write and this read.
+      // Still reject the stale write; do not retry an obsolete snapshot.
+      throw Object.assign(new Error('OPEN_LOOP_WRITE_CONFLICT'), {
+        code: 'OPEN_LOOP_WRITE_CONFLICT', status: 409,
+      });
+    }
     if (changed !== 1) throw new Error('OPEN_LOOP_UPSERT_UNVERIFIED');
     const saved = await this.get(loop.id);
     assertLoopIdentity(saved, loop);
@@ -273,6 +291,7 @@ export class MemoryOpenLoopStore {
     const loop = normalizeLoop(input, input.updatedAt || Date.now());
     const previous = this.rows.get(loop.id);
     assertLoopIdentity(previous, loop);
+    assertLoopUnclaimed(previous);
     if (previous && !input.createdAt) loop.createdAt = previous.createdAt;
     this.rows.set(loop.id, clone(loop));
     return this.get(loop.id);
@@ -372,6 +391,7 @@ export class OpenLoopService {
     const previous = await this.store.get(id);
     assertLoopIdentity(previous, input);
     if (previous && input.sourceEventId && previous.sourceEventId === input.sourceEventId) return previous;
+    assertLoopUnclaimed(previous);
     return this.store.upsert(normalizeLoop({
       ...previous,
       ...input,
@@ -408,6 +428,7 @@ export class OpenLoopService {
 
     const eventId = asText(payload.eventId);
     if (eventId && previous.sourceEventId === eventId) return previous;
+    assertLoopUnclaimed(previous);
     const status = eventStatus(type, payload) || previous.status;
     return this.store.upsert(normalizeLoop({
       ...previous,
