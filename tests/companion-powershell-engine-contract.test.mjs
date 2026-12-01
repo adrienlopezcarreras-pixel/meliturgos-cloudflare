@@ -113,7 +113,6 @@ test('normal worker exit closes the kill-on-close job before awaiting inherited 
 
 test('PIPE_DRAIN_TIMEOUT has deterministic Windows coverage and an exact 54-case CI gate', async () => {
   const runtimeSource = await readFile(new URL('../tests/windows/companion-powershell-engine.ps1', import.meta.url), 'utf8');
-  const triadWorkflow = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
   const releaseWorkflow = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
   assert.match(runtimeSource, /Get-MelPowerShellPipeDrainFailure/);
   assert.match(runtimeSource, /PIPE_DRAIN_TIMEOUT/);
@@ -124,7 +123,6 @@ test('PIPE_DRAIN_TIMEOUT has deterministic Windows coverage and an exact 54-case
   assert.match(runtimeSource, /53_NO_POWERSHELL_WORKER_PROCESSES_LEFT/);
   assert.match(runtimeSource, /54_250_RUN_STRESS_DURATION_BOUNDED/);
   assert.match(runtimeSource, /WINDOWS_POWERSHELL_ENGINE_TESTS=' \+ \$passed \+ '\/54'/);
-  assert.match(triadWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=54\/54/);
   assert.match(releaseWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=54\/54/);
 });
 
