@@ -240,3 +240,46 @@ for (const kind of ['memory', 'd1']) {
     }
   });
 }
+
+for (const kind of ['memory','d1']) {
+  test(`expired ${kind} claim cannot commit even without a replacement worker`, async () => {
+    const DB=kind==='d1'?sqliteD1():null;
+    const store=DB?new D1OpenLoopStore(DB):new MemoryOpenLoopStore();
+    let now=1000, seq=0;
+    const service=new OpenLoopService(store,{now:()=>now,id:()=>`lease-${++seq}`});
+    try {
+      await service.capture({conversationId:'expiry',taskId:'task',resumeAt:0,checkpoint:{cursor:1}});
+      const first=await service.resumeDue({leaseMs:1000,execute:async()=>{
+        now=2000;
+        return {completed:true,checkpoint:{cursor:99}};
+      }});
+      assert.equal(first[0].ok,false);
+      assert.equal(first[0].deferred,true);
+      assert.deepEqual((await store.get('expiry::task')).checkpoint,{cursor:1});
+      now=2001;
+      const next=await service.resumeDue({leaseMs:1000,execute:async()=>({completed:true,checkpoint:{cursor:2}})});
+      assert.equal(next[0].ok,true);
+      assert.equal(next[0].loop.completedAt,2001);
+      assert.deepEqual(next[0].loop.checkpoint,{cursor:2});
+    } finally {DB?.close();}
+  });
+  test(`${kind} batch gives each mission a fresh lease and uses settlement time`, async()=>{
+    const DB=kind==='d1'?sqliteD1():null;
+    const store=DB?new D1OpenLoopStore(DB):new MemoryOpenLoopStore();
+    let now=1000,seq=0;
+    const service=new OpenLoopService(store,{now:()=>now,id:()=>`lease-${++seq}`});
+    try {
+      await service.capture({conversationId:'batch',taskId:'first',priority:2,resumeAt:0});
+      await service.capture({conversationId:'batch',taskId:'second',priority:1,resumeAt:0});
+      const outcomes=await service.resumeDue({leaseMs:1000,retryDelayMs:1000,execute:async loop=>{
+        if(loop.taskId==='first'){assert.equal(loop.leaseUntil,2000);now=1900;return {completed:true};}
+        assert.equal(loop.leaseUntil,2900);
+        now=2500;
+        throw Error('temporary outage');
+      }});
+      assert.equal(outcomes[0].loop.completedAt,1900);
+      assert.equal(outcomes[1].loop.resumeAt,3500);
+      assert.equal(outcomes[1].loop.updatedAt,2500);
+    } finally {DB?.close();}
+  });
+}
