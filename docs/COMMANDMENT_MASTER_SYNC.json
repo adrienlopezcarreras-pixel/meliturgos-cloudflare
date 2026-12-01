@@ -24,16 +24,19 @@
         "3369": "a813bc0e56f2323cfed5e2e83915c33ec6983267"
       },
       "ci": {
-        "success": 25,
-        "unfinished": 6,
+        "success": 27,
+        "unfinished": 4,
         "failure": 1,
         "release_run": 46623703522,
-        "package": "pending",
+        "package": "success_unsigned",
         "previous_qualified_head": "18da138940738b4eb71909d23a8d654e8c96a0a1",
         "release_contract": "success",
         "native_windows_54_cases": "success",
-        "packaged_heartbeat_recovery": "in_progress",
-        "failure_run": 46623703203
+        "packaged_heartbeat_recovery": "success",
+        "failure_run": 46623703203,
+        "mcp_stdio": "success",
+        "mcp_powershell_launcher": "success",
+        "signed_release": "skipped"
       },
       "tasks": [
         "PowerShell UI marker",
@@ -77,7 +80,7 @@
       "last_code_fix": {
         "commit": "a813bc0e56f2323cfed5e2e83915c33ec6983267",
         "file": "windows-companion/MEL-Companion.cs",
-        "status": "pending_exact_head_validation"
+        "status": "windows_release_workflow_passed_full_regression_pending"
       },
       "latest_real_observation": {
         "command_id": "c3a602f6-7e00-4e45-b0c6-d2786cf86634",
