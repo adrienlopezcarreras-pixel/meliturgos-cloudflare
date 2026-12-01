@@ -60,3 +60,75 @@ test('offline Companion still persists local Git alternative without inventing a
     assert.equal(rows[0].metadata.activation_allowed,false);
   }finally{db.close();}
 });
+
+async function receiptRecoveryFixture(){
+  const db=sqliteD1();
+  await db.prepare(`CREATE TABLE mel_sovereignty_runtime_state(
+    id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
+  await db.prepare(`CREATE TABLE computer_commands(
+    id TEXT PRIMARY KEY,device_id TEXT NOT NULL,plan_json TEXT NOT NULL,
+    status TEXT NOT NULL,result_json TEXT,error_code TEXT)`).run();
+  const id='companion-source-control-prevalidation:remote-receipt';
+  const state={schema:'mel.source-control.remote-receipt/v1',status:'PREPARED',
+    source_sha:'a'.repeat(40),receipt:{command_id:'command-1',device_id:'device-1',
+      action:'sovereignty.source_control.health',prepared_at:1000,deadline_at:2000}};
+  const plan=JSON.stringify({schema:'mel.sovereignty.local-command/v1',
+    internal_executor:true,owner_authorized:true,steps:[{action:state.receipt.action}]});
+  await db.prepare('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)')
+    .bind(id,JSON.stringify(state),1000).run();
+  return {db,id,state,plan};
+}
+
+test('periodic Git recovery does not submit another command while original result is uncertain',async()=>{
+  const {db,id,state,plan}=await receiptRecoveryFixture();
+  try{
+    const options={force:true,sourceSha:''};
+    const run=()=>runCompanionSourceControlPrevalidationRuntime({DB:db},options);
+    const original=JSON.stringify(state);
+    assert.equal((await run()).reason,'REMOTE_RECEIPT_PENDING');
+    await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)')
+      .bind('command-1','device-1',plan,'RUNNING',null,null).run();
+    assert.equal((await run()).reason,'REMOTE_RECEIPT_PENDING');
+    await db.prepare('UPDATE computer_commands SET status=?,result_json=? WHERE id=?')
+      .bind('SUCCEEDED','{}','command-1').run();
+    assert.equal((await run()).reason,'REMOTE_RECEIPT_PENDING');
+    assert.equal((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+      .bind(id).first()).state_json,original);
+    const rows=await db.prepare('SELECT * FROM computer_commands').all();
+    assert.equal(rows.results.length,1);
+    assert.equal(rows.results[0].result_json,'{}');
+  }finally{db.close();}
+});
+
+test('periodic Git recovery settles only a verified correlated terminal receipt',async()=>{
+  const {db,id,plan}=await receiptRecoveryFixture();
+  try{
+    await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)')
+      .bind('command-1','other-device',plan,'SUCCEEDED',JSON.stringify({outputs:[{proof:'private'}]}),null).run();
+    const run=()=>runCompanionSourceControlPrevalidationRuntime({DB:db},{force:true,sourceSha:''});
+    assert.equal((await run()).reason,'REMOTE_RECEIPT_PENDING');
+    await db.prepare('UPDATE computer_commands SET device_id=? WHERE id=?')
+      .bind('device-1','command-1').run();
+    const result=await run();
+    assert.equal(result.reason,'REMOTE_RECEIPT_RECONCILED');
+    assert.equal(result.skipped,true);
+    const saved=JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+      .bind(id).first()).state_json);
+    assert.equal(saved.status,'SETTLED');
+    assert.equal(saved.diagnosis.outcome,'SUCCEEDED');
+    assert.equal(JSON.stringify(saved).includes('private'),false);
+    assert.equal((await run()).reason,'SOURCE_SHA_UNAVAILABLE');
+    assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
+  }finally{db.close();}
+});
+
+test('periodic Git recovery fails closed on a malformed durable receipt',async()=>{
+  const {db,id}=await receiptRecoveryFixture();
+  try{
+    await db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?')
+      .bind('{}',id).run();
+    await assert.rejects(runCompanionSourceControlPrevalidationRuntime({DB:db},{force:true,sourceSha:'a'.repeat(40)}),
+      {code:'SOURCE_CONTROL_RECEIPT_INVALID'});
+    assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
+  }finally{db.close();}
+});
