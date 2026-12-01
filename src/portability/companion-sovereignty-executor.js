@@ -216,13 +216,21 @@ export function createCompanionSovereigntyExecutor(env,{
 
       const status=String(row?.status||'');
       if(status==='SUCCEEDED'){
-        const result=parseJson(row?.result_json,{});
+        const result=parseJson(row?.result_json,null);
         const output=Array.isArray(result?.outputs)?result.outputs[0]:null;
+        if(!output||typeof output!=='object'||Array.isArray(output)||Object.keys(output).length===0){
+          // A terminal queue status alone cannot prove the action's result.
+          // Keep the command identity for reconciliation; never enqueue again here.
+          return{ok:false,code:'COMPANION_SOVEREIGNTY_RESULT_UNVERIFIED',
+            command_id:commandId,device_id:device.id,last_known_status:'SUCCEEDED',
+            execution_outcome:'UNKNOWN',poll_failures:pollFailures};
+        }
         return{
           ok:true,
+          ...output,
+          // Correlation is server-owned, not supplied by the device output.
           command_id:commandId,
           device_id:device.id,
-          ...(output&&typeof output==='object'?output:{}),
         };
       }
       if(status==='FAILED'){
