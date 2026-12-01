@@ -86,6 +86,29 @@ test('owner authenticated status response hides internal details',async()=>{
  assert.equal(output.includes('SECRET_HOST'),false);
 });
 
+test('MCP status separates desktop and engine versions and heartbeat freshness',async()=>{
+ for(const mode of ['valid','invalid','absent']){
+  const [reply]=await request([{jsonrpc:'2.0',id:111,method:'tools/call',params:{name:'mel_companion_status',arguments:{computer_id:'win-1'}}}],{
+   MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'local-fixture-secret',
+   NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-fetch-mock.mjs',MEL_MCP_TEST_VERSIONS:mode
+  });
+  assert.equal(reply.result.isError,undefined);
+  const raw=reply.result.content[0].text;
+  const device=JSON.parse(raw).devices[0];
+  assert.equal(device.engine_version,mode==='valid'?'1.5.32':null);
+  assert.equal(device.desktop_version,mode==='valid'?'2.3.21':null);
+  assert.equal(device.engine_heartbeat_fresh,mode==='valid');
+  assert.equal(device.desktop_heartbeat_fresh,false);
+  if(mode==='valid'){
+   assert.ok(device.engine_heartbeat_at>device.desktop_heartbeat_at);
+  }else{
+   assert.equal(device.engine_heartbeat_at,null);
+   if(mode==='absent')assert.equal(device.desktop_heartbeat_at,null);
+  }
+  assert.equal(raw.includes('DO_NOT_EXPOSE'),false);
+ }
+});
+
 test('rejects HTML masquerading as successful status',async()=>{
  const results=await request([{jsonrpc:'2.0',id:12,method:'tools/call',params:{name:'mel_companion_status',arguments:{}}}],{
   MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-token',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-invalid-content-mock.mjs'
