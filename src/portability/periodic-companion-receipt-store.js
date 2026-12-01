@@ -1,5 +1,6 @@
 import { createCompanionSovereigntyExecutor, inspectCompanionSovereigntyReceipt } from './companion-sovereignty-executor.js';
 import { isLocalSovereigntyAction } from './local-sovereignty-actions.js';
+import { dispatchReservedCommand, settleExpiredReservation } from './atomic-dispatch.mjs';
 
 // Fixed internal authorities, not caller-supplied storage keys or permissions.
 // Retain the original Git receipt key/schema; all authorities use the same D1 table.
@@ -77,20 +78,13 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       .bind(config.id,JSON.stringify(state),Date.now(),...peerBindings,previous?.raw??null).run();
     return result?.success!==false&&result?.meta?.changes===1;
   }
-  // A dispatcher must acquire the durable transition before inserting.
-  // Expiry recovery uses the same snapshot CAS, so it cannot race this fence.
-  async function authorizeDispatch(receipt){
+  // The actual queue write is fenced by the identical reservation snapshot
+  // inside the transaction. An absent batch capability must fail closed.
+  async function dispatchReserved(receipt,{sessionId,planJson}){
     const current=await read();
-    if(!current)return false;
-    const {state,raw}=current;
-    if(state.status!=='PREPARED'||state.dispatch_phase!=='RESERVED'||
-       JSON.stringify(state.receipt)!==JSON.stringify(receipt)||
-       Date.now()>=receipt.deadline_at)return false;
-    const next={...state,dispatch_phase:'DISPATCHING'};
-    const result=await db.prepare(`UPDATE mel_sovereignty_runtime_state SET state_json=?,updated_at=?
-      WHERE id=? AND state_json=?`)
-      .bind(JSON.stringify(next),Date.now(),config.id,raw).run();
-    return result?.success!==false&&result?.meta?.changes===1;
+    if(!current||current.state.status!=='PREPARED'||current.state.dispatch_phase!=='RESERVED'||
+       JSON.stringify(current.state.receipt)!==JSON.stringify(receipt))return {confirmed:false};
+    return dispatchReservedCommand(db,{slot:config.id,raw:current.raw,sessionId,planJson});
   }
   // Recover the existing timeout policy after a Worker restart. Never
   // cancel claimed/running work, infer absence, or enqueue from recovery.
@@ -141,9 +135,13 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     // queue. Only a fenced RESERVED snapshot can prove non-submission.
     if(state.dispatch_phase==='RESERVED'&&Date.now()>=receipt.deadline_at&&
        diagnosis.reason==='RECEIPT_NOT_FOUND'){
-      diagnosis={command_id:receipt.command_id,device_id:receipt.device_id,
-        status:'NOT_SUBMITTED',outcome:'NOT_SUBMITTED',
-        reason:'EXPIRED_RESERVATION_NOT_DISPATCHED',replay_safe:false};
+      // CAS and global command-ID absence are checked in the same SQL write.
+      // A late dispatcher or an ID collision cannot release this reservation.
+      if(await settleExpiredReservation(db,{slot:config.id,raw})){
+        return {status:'SETTLED',diagnosis:{command_id:receipt.command_id,device_id:receipt.device_id,
+          status:'NOT_SUBMITTED',outcome:'NOT_SUBMITTED',reason:'EXPIRED_RESERVATION_NOT_DISPATCHED',replay_safe:false}};
+      }
+      return {status:'PENDING',diagnosis};
     }
     if(repairExpired)diagnosis=await expirePending(receipt,raw,diagnosis);
     if(!['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(diagnosis.outcome))return {status:'PENDING',diagnosis};
@@ -173,7 +171,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
           if(accepted)prepared=receipt;
           return accepted;
         },
-        authorizeDispatch,
+        dispatchReserved,
       });
       const result=await transport(input);
       if(!prepared)return result;

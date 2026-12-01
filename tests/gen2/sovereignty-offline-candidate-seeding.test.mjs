@@ -170,7 +170,7 @@ test('all eight infrastructure targets respect an outstanding shared remote rece
 });
 
 async function peerReceiptFixture(){
-  const db=sqliteD1();
+  const db=sqliteD1({transactionalBatch:true});
   await ensureCompanionSovereigntyTables(db);
   await db.prepare(`CREATE TABLE mel_sovereignty_runtime_state(
     id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
@@ -219,7 +219,14 @@ test('simultaneous periodic authorities observing empty peer slots admit only on
   const barrier=new Promise(resolve=>release=resolve);
   function binding(){
     let reads=0;
-    return {prepare(sql){
+    return {async batch(statements){
+      const results=await db.batch(statements);
+      if(results[1]?.meta?.changes===1){
+        await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=? WHERE status='PENDING'")
+          .bind(JSON.stringify({outputs:[{ok:true}]})).run();
+      }
+      return results;
+    },prepare(sql){
       const stmt=db.prepare(sql);
       if(sql.includes('SELECT state_json FROM mel_sovereignty_runtime_state')){
         const first=stmt.first.bind(stmt);
@@ -227,17 +234,6 @@ test('simultaneous periodic authorities observing empty peer slots admit only on
           const row=await first(...args);
           if(++reads===3){if(++arrived===3)release();await barrier;}
           return row;
-        };
-      }
-      if(sql.includes('INSERT INTO computer_commands')){
-        let values=[];
-        const bind=stmt.bind.bind(stmt),run=stmt.run.bind(stmt);
-        stmt.bind=(...args)=>{values=args;return bind(...args);};
-        stmt.run=async()=>{
-          const saved=await run();
-          await db.prepare('UPDATE computer_commands SET status=?,result_json=? WHERE id=?')
-            .bind('SUCCEEDED',JSON.stringify({outputs:[{ok:true}]}),values[0]).run();
-          return saved;
         };
       }
       return stmt;
@@ -362,24 +358,15 @@ test('only expired fenced reservations can be settled when the queue row is abse
 test('a late dispatcher cannot insert after its reservation is recovered',async()=>{
   const db=await peerReceiptFixture();
   let raced=false;
-  const wrapper={prepare(sql){
-    const stmt=db.prepare(sql);
-    if(sql.includes('UPDATE mel_sovereignty_runtime_state SET state_json=')){
-      let args=[];
-      const bind=stmt.bind.bind(stmt),run=stmt.run.bind(stmt);
-      stmt.bind=(...values)=>{args=values;return bind(...values);};
-      stmt.run=async()=>{
-        if(!raced&&JSON.parse(args[0]).dispatch_phase==='DISPATCHING'){
-          raced=true;
-          // Pause the dispatcher after it reads the RESERVED snapshot.
-          await new Promise(resolve=>setTimeout(resolve,1100));
-          const recovery=await createPeriodicCompanionReceiptStore(db,'source_control').recoverOutstanding();
-          assert.equal(recovery.receipt_reason,'EXPIRED_RESERVATION_NOT_DISPATCHED');
-        }
-        return run();
-      };
+  const wrapper={prepare:sql=>db.prepare(sql),async batch(statements){
+    // Pause before the transaction, not inside it.
+    if(!raced){
+      raced=true;
+      await new Promise(resolve=>setTimeout(resolve,1100));
+      const recovery=await createPeriodicCompanionReceiptStore(db,'source_control').recoverOutstanding();
+      assert.equal(recovery.receipt_reason,'EXPIRED_RESERVATION_NOT_DISPATCHED');
     }
-    return stmt;
+    return db.batch(statements);
   }};
   try{
     const execute=createPeriodicCompanionReceiptStore(wrapper,'source_control').createExecutor({DB:wrapper},{
@@ -387,7 +374,35 @@ test('a late dispatcher cannot insert after its reservation is recovered',async(
     });
     const result=await execute({capability:'sovereignty.source_control',action:'health'});
     assert.equal(raced,true);
-    assert.equal(result.code,'COMPANION_DISPATCH_FENCE_UNVERIFIED');
+    assert.equal(result.ok,false);
     assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
   }finally{db.close();}
 });
+
+for(const lostAck of [false,true]){
+  test(`periodic transaction ${lostAck?'lost acknowledgement':'rollback'} never submits twice`,async()=>{
+    const db=await peerReceiptFixture();
+    let batches=0;
+    const wrapper={prepare:sql=>db.prepare(sql),async batch(statements){
+      batches++;
+      if(lostAck){
+        await db.batch(statements);
+        await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?")
+          .bind(JSON.stringify({outputs:[{proof:'recovered'}]})).run();
+        throw Error('ack lost after commit');
+      }
+      return db.batch([statements[0],{async run(){throw Error('interruption between writes');}}]);
+    }};
+    try{
+      const store=createPeriodicCompanionReceiptStore(wrapper,'source_control');
+      const execute=store.createExecutor({DB:wrapper},{sourceSha:'a'.repeat(40),deviceId:'device-1',timeoutMs:1000});
+      const result=await execute({capability:'sovereignty.source_control',action:'health'});
+      assert.equal(batches,1);
+      assert.equal(result.ok,lostAck);
+      const rows=(await db.prepare('SELECT * FROM computer_commands').all()).results;
+      assert.equal(rows.length,lostAck?1:0);
+      if(lostAck)assert.equal(result.proof,'recovered');
+      assert.equal(await store.recoverOutstanding(),null);
+    }finally{db.close();}
+  });
+}

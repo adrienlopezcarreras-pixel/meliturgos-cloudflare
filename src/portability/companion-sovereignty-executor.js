@@ -150,11 +150,14 @@ export function createCompanionSovereigntyExecutor(env,{
   onlineWithinMs=35000,
   persistReceipt=null,
   authorizeDispatch=null,
+  dispatchReserved=null,
 }={}){
   if(!env?.DB)throw Object.assign(new Error('COMPANION_SOVEREIGNTY_DB_REQUIRED'),{code:'COMPANION_SOVEREIGNTY_DB_REQUIRED'});
 
   if(authorizeDispatch!==null&&(typeof authorizeDispatch!=='function'||typeof persistReceipt!=='function'))
     throw new TypeError('COMPANION_DISPATCH_FENCE_INVALID');
+  if(dispatchReserved!==null&&(typeof dispatchReserved!=='function'||typeof persistReceipt!=='function'||authorizeDispatch!==null))
+    throw new TypeError('COMPANION_ATOMIC_DISPATCH_INVALID');
 
   return async function execute({capability,action,repository=null,namespace=null,database=null,service=null,payload={}}={}){
     const capabilityId=String(capability||'').trim();
@@ -234,12 +237,14 @@ export function createCompanionSovereigntyExecutor(env,{
     };
 
     // Internal callers may durably record correlation before any command can run.
+    let durableReceipt=null;
     if(persistReceipt!==null){
       if(typeof persistReceipt!=='function')throw new TypeError('COMPANION_RECEIPT_PERSISTENCE_INVALID');
       const receipt=Object.freeze({
         command_id:commandId,device_id:device.id,action:qualifiedAction,
         prepared_at:now,deadline_at:now+boundedWaitMs,
       });
+      durableReceipt=receipt;
       try{
         if(await persistReceipt(receipt)!==true)throw Error('receipt not confirmed');
       }catch{
@@ -263,11 +268,18 @@ export function createCompanionSovereigntyExecutor(env,{
 
     let enqueueUnverified=false;
     try{
-      const inserted=await env.DB.prepare(`INSERT INTO computer_commands(
-        id,device_id,session_id,plan_json,status,created_at
-      ) VALUES(?,?,?,?,?,?)`)
-        .bind(commandId,device.id,sessionId,JSON.stringify(plan),'PENDING',now).run();
-      enqueueUnverified=inserted?.meta?.changes!==1;
+      if(dispatchReserved!==null){
+        // Transaction owns both insertion and receipt transition. Never fall
+        // back to ordinary insertion if the transaction acknowledgement fails.
+        const inserted=await dispatchReserved(durableReceipt,{sessionId,planJson:JSON.stringify(plan)});
+        enqueueUnverified=inserted?.confirmed!==true;
+      }else{
+        const inserted=await env.DB.prepare(`INSERT INTO computer_commands(
+          id,device_id,session_id,plan_json,status,created_at
+        ) VALUES(?,?,?,?,?,?)`)
+          .bind(commandId,device.id,sessionId,JSON.stringify(plan),'PENDING',now).run();
+        enqueueUnverified=inserted?.meta?.changes!==1;
+      }
     }catch{
       // The write may have committed before its acknowledgement was lost.
       // Do not insert again or choose a replacement device.

@@ -1,0 +1,116 @@
+// Run after npm ci in the existing MEL repository, using locked Miniflare.
+// Disposable local D1 only: no credentials, deployment, or remote database.
+import test, { before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { Miniflare } from 'miniflare';
+import { dispatchReservedCommand, settleExpiredReservation } from '../../src/portability/atomic-dispatch.mjs';
+
+let mf, db;
+const SLOT = 'companion-source-control-prevalidation:remote-receipt';
+const schema = 'mel.source-control.remote-receipt/v1';
+const action = 'sovereignty.source_control.health';
+const plan = {schema:'mel.sovereignty.local-command/v1',internal_executor:true,owner_authorized:true,steps:[{action}]};
+
+before(async () => {
+  mf = new Miniflare({modules:true, script:'export default { fetch() { return new Response("local test only"); } }',
+    compatibilityDate:'2026-01-01',d1Databases:['DB'],d1Persist:false});
+  db = await mf.getD1Database('DB');
+  await db.prepare('CREATE TABLE mel_sovereignty_runtime_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)').run();
+  await db.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,session_id TEXT NOT NULL,plan_json TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL)').run();
+});
+after(async () => { if(mf) await mf.dispose(); });
+
+async function fixture({expired=false}={}){
+  await db.batch([db.prepare('DELETE FROM computer_commands'),db.prepare('DELETE FROM mel_sovereignty_runtime_state')]);
+  const now=Date.now();
+  const state={schema,status:'PREPARED',dispatch_phase:'RESERVED',source_sha:'a'.repeat(40),receipt:{
+    command_id:crypto.randomUUID(),device_id:'fixture-pc',action,prepared_at:now-120000,deadline_at:now+(expired?-5000:120000),
+  }};
+  const raw=JSON.stringify(state);
+  await db.prepare('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)').bind(SLOT,raw,now).run();
+  const args={slot:SLOT,raw,sessionId:crypto.randomUUID(),planJson:JSON.stringify(plan)};
+  const read=async()=>JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?').bind(SLOT).first()).state_json);
+  const commands=async()=>(await db.prepare('SELECT * FROM computer_commands').all()).results;
+  return {state,raw,args,read,commands};
+}
+
+// Fail closed if Miniflare is unavailable or if D1 batch semantics differ.
+// All tests execute against the actual local binding, never a fallback mock.
+test('D1 batch executes SELECT and returns the verified result',async()=>{
+  const result=await db.batch([db.prepare('SELECT 1 AS verified')]);
+  assert.equal(result.length,1);
+  assert.equal(result[0].success,true);
+  assert.equal(result[0].results[0].verified,1);
+});
+
+test('D1 rolls back both prior writes when the final SELECT raises an error',async()=>{
+  const f=await fixture();
+  await assert.rejects(db.batch([
+    db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind('{}',SLOT),
+    db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind(f.state.receipt.command_id,'fixture-pc','fixture-session',JSON.stringify(plan),'PENDING',Date.now()),
+    db.prepare("SELECT json('MEL_ATOMIC_DISPATCH_INVARIANT_FAILED') AS verified"),
+  ]));
+  assert.deepEqual(await f.read(),f.state);
+  assert.deepEqual(await f.commands(),[]);
+});
+
+test('V3 submits a correlated command and prevents stale retries on D1',async()=>{
+  const f=await fixture();
+  assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,true);
+  const state=await f.read(), rows=await f.commands();
+  assert.equal(state.dispatch_phase,'DISPATCHING');
+  assert.equal(typeof state.dispatch_attempt_id,'string');
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].id,f.state.receipt.command_id);
+  assert.equal(rows[0].device_id,f.state.receipt.device_id);
+  assert.equal(rows[0].session_id,f.args.sessionId);
+  assert.equal(rows[0].plan_json,f.args.planJson);
+  assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,false);
+  assert.deepEqual(await f.commands(),rows);
+  assert.deepEqual(await f.read(),state);
+});
+
+test('parallel D1 batches admit exactly one dispatch from a shared reservation',async()=>{
+  const f=await fixture();
+  const results=await Promise.all(Array.from({length:8},()=>dispatchReservedCommand(db,{...f.args,sessionId:crypto.randomUUID()})));
+  assert.equal(results.filter(r=>r.confirmed).length,1);
+  assert.equal((await f.commands()).length,1);
+  assert.equal((await f.read()).dispatch_phase,'DISPATCHING');
+});
+
+test('D1 expired reservation cannot be dispatched or recovered twice',async()=>{
+  const f=await fixture({expired:true});
+  const results=await Promise.all([dispatchReservedCommand(db,f.args),settleExpiredReservation(db,f.args),settleExpiredReservation(db,f.args)]);
+  assert.equal(results[0].confirmed,false);
+  assert.equal(results.slice(1).filter(Boolean).length,1);
+  assert.deepEqual(await f.commands(),[]);
+  assert.equal((await f.read()).diagnosis.outcome,'NOT_SUBMITTED');
+});
+
+test('D1 command ID collision on a different device prevents recovery',async()=>{
+  const f=await fixture({expired:true});
+  await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind(f.state.receipt.command_id,'different-pc','old-session',f.args.planJson,'RUNNING',Date.now()).run();
+  assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,false);
+  assert.equal(await settleExpiredReservation(db,f.args),false);
+  assert.deepEqual(await f.read(),f.state);
+  assert.equal((await f.commands())[0].device_id,'different-pc');
+});
+
+test('loss of acknowledgement after an actual D1 batch does not duplicate work',async()=>{
+  const f=await fixture();
+  const uncertain={prepare:sql=>db.prepare(sql),async batch(statements){await db.batch(statements);throw Error('response lost after commit');}};
+  assert.equal((await dispatchReservedCommand(uncertain,f.args)).confirmed,false);
+  assert.equal((await f.read()).dispatch_phase,'DISPATCHING');
+  assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,false);
+  assert.equal((await f.commands()).length,1);
+});
+
+test('D1 trigger refusing the queue insertion aborts the transaction',async()=>{
+  const f=await fixture();
+  await db.prepare('CREATE TRIGGER refuse_queue BEFORE INSERT ON computer_commands BEGIN SELECT RAISE(IGNORE); END').run();
+  try{
+    assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,false);
+    assert.deepEqual(await f.read(),f.state);
+    assert.deepEqual(await f.commands(),[]);
+  }finally{await db.prepare('DROP TRIGGER refuse_queue').run();}
+});
