@@ -1,4 +1,7 @@
 name: deploy-cloudflare-release
+# Optional correlation metadata for the independently approved owner plan.
+# This title does not grant permission and is never executed as shell code.
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.owner_release_plan_id != '' && format('MEL owner {0} {1} {2} d{3}a{4}s{5}b{6}m{7}o{8}p{9}', inputs.owner_release_plan_id, inputs.expected_sha, inputs.release_branch, inputs.companion_desktop_release && '1' || '0', inputs.autonomous_release && '1' || '0', inputs.companion_mcp_status_only && '1' || '0', inputs.full_r2_backup && '1' || '0', inputs.owner_max_autorelease && '1' || '0', inputs.owner_start_after_verified_release && '1' || '0', inputs.approval == 'DEPLOY_APPROVED' && '1' || '0') || github.event.head_commit.message || github.workflow }}
 
 on:
   push:
@@ -6,6 +9,11 @@ on:
       - 'release/mel-hardware-v0.1.0'
   workflow_dispatch:
     inputs:
+      owner_release_plan_id:
+        description: Optional owner release plan correlation ID (not an approval)
+        required: false
+        default: ''
+        type: string
       release_branch:
         description: Exact release/* branch that points to the approved canonical candidate
         required: true

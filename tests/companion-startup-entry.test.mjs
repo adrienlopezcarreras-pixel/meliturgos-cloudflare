@@ -21,6 +21,7 @@ test('real EXE startup harness preserves pre-existing Startup folder entries', (
   assert.match(script, /GetField\(\$name, \$flags\)/);
   assert.match(script, /Get-MelField 'StartupCmd'/);
   assert.match(script, /Get-MelField 'LegacyStartupCmd'/);
+  assert.match(script, /Get-MelField 'InstalledExe'/);
   assert.match(script, /ReadAllBytes\(\$path\)/);
   assert.match(script, /WriteAllBytes\(\$path, \[byte\[\]\]\$state\.Bytes\)/);
   assert.match(script, /finally[\s\S]*foreach \(\$path in \$paths\)/);

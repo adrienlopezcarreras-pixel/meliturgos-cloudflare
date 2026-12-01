@@ -31,6 +31,13 @@ on:
       - 'tests/gen2/companion-ble-channel.test.mjs'
       - '.github/workflows/windows-release-build.yml'
       - 'src/roadmap/master-roadmap.js'
+      - 'scripts/mel-owner-companion-release.mjs'
+      - 'src/evolution/companion-owner-release-*.js'
+      - 'src/evolution/companion-owner-release-*.mjs'
+      - 'src/evolution/owner-release-cli-auth.mjs'
+      - 'tests/companion-owner-release-*.test.mjs'
+      - 'tests/owner-release-cli-auth.test.mjs'
+      - 'tests/helpers/sqlite-d1.mjs'
   push:
     branches:
       - main
@@ -61,6 +68,13 @@ on:
       - 'tests/gen2/windows-release-contract.test.mjs'
       - '.github/workflows/windows-release-build.yml'
       - 'src/roadmap/master-roadmap.js'
+      - 'scripts/mel-owner-companion-release.mjs'
+      - 'src/evolution/companion-owner-release-*.js'
+      - 'src/evolution/companion-owner-release-*.mjs'
+      - 'src/evolution/owner-release-cli-auth.mjs'
+      - 'tests/companion-owner-release-*.test.mjs'
+      - 'tests/owner-release-cli-auth.test.mjs'
+      - 'tests/helpers/sqlite-d1.mjs'
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -117,6 +131,8 @@ jobs:
         run: node --test tests/companion-powershell-engine-contract.test.mjs tests/companion-exec-pipe-drain.test.mjs
       - name: Companion startup entry lifecycle contract
         run: node --test tests/companion-startup-entry.test.mjs
+      - name: Owner release lifecycle, D1 CAS and CLI identity contracts
+        run: node --test tests/companion-owner-release-plan.test.mjs tests/companion-owner-release-d1.test.mjs tests/owner-release-cli-auth.test.mjs tests/companion-owner-release-gh.test.mjs
       - name: Repository syntax
         run: npm run check
 
