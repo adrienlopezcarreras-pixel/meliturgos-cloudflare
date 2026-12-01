@@ -541,7 +541,8 @@ test('system.exec rechecks remote command authorization and kills descendants on
   const authorization = asset.slice(performEnd, asset.indexOf('function Assert-LocalRemoteAccess(', performEnd));
   assert.ok(exec.includes('Assert-ActiveRemoteCommand $commandId'));
   assert.ok(exec.includes('$authorizationClock.ElapsedMilliseconds -ge 1000'));
-  assert.ok(exec.includes('Stop-PcControlProcessTree $p'));
+  assert.ok(exec.includes('[MelPcJobObject]::Terminate($job,1)'));
+  assert.ok(exec.includes('Assert-LocalPowerShellOptIn'));
   assert.ok(perform.includes('PcControl-SystemExec $payload $commandId'));
   assert.ok(authorization.includes('COMPUTER_REMOTE_COMMAND_REVOKED'));
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
