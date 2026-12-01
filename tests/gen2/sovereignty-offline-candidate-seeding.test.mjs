@@ -135,3 +135,33 @@ test('periodic Git recovery fails closed on a malformed durable receipt',async()
     assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
   }finally{db.close();}
 });
+
+test('all eight infrastructure targets respect an outstanding shared remote receipt',async()=>{
+  const {db,id,state,plan}=await receiptRecoveryFixture();
+  const infraId='companion-infrastructure-prevalidation:remote-receipt';
+  try{
+    const infraState={...state,schema:'mel.infrastructure.remote-receipt/v1',
+      source_sha:null,receipt:{...state.receipt,action:'sovereignty.storage.health'}};
+    const infraPlan=JSON.stringify({...JSON.parse(plan),steps:[{action:infraState.receipt.action}]});
+    await db.prepare('UPDATE mel_sovereignty_runtime_state SET id=?,state_json=? WHERE id=?')
+      .bind(infraId,JSON.stringify(infraState),id).run();
+    await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)')
+      .bind('command-1','device-1',infraPlan,'RUNNING',null,null).run();
+    for(const targetLayer of COMPANION_INFRASTRUCTURE_LOCAL_CANDIDATES.map(row=>row.layer)){
+      const result=await runCompanionInfrastructurePrevalidationRuntime({DB:db},{force:true,targetLayer});
+      assert.equal(result.reason,'REMOTE_RECEIPT_PENDING',targetLayer);
+      assert.equal(result.skipped,true);
+    }
+    assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
+    await db.prepare('UPDATE computer_commands SET status=?,result_json=? WHERE id=?')
+      .bind('SUCCEEDED',JSON.stringify({outputs:[{proof:'private'}]}),'command-1').run();
+    const result=await runCompanionInfrastructurePrevalidationRuntime({DB:db},{force:true});
+    assert.equal(result.reason,'REMOTE_RECEIPT_RECONCILED');
+    const saved=JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+      .bind(infraId).first()).state_json);
+    assert.equal(saved.status,'SETTLED');
+    assert.equal(saved.diagnosis.outcome,'SUCCEEDED');
+    assert.equal(JSON.stringify(saved).includes('private'),false);
+    assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
+  }finally{db.close();}
+});
