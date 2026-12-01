@@ -25,19 +25,6 @@ function clean(value, max = 160) {
 function safeId(value) {
   return /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(String(value || ''));
 }
-function actorFromRequest(request, env) {
-  // requireAuth has already checked the credential. Never take the actor from
-  // a request body or query string.
-  const header = request.headers.get('authorization') || '';
-  if (/^basic\s/i.test(header)) {
-    try {
-      const decoded = atob(header.slice(6).trim());
-      const split = decoded.indexOf(':');
-      if (split > 0) return clean(decoded.slice(0, split), 80);
-    } catch { /* requireAuth will have rejected malformed credentials */ }
-  }
-  return clean(env.MELITURGOS_USER, 80);
-}
 async function ensureTables(db) {
   if (!db?.prepare) throw Object.assign(new Error('PERMISSION_BROKER_DB_REQUIRED'), { status: 503 });
   await db.prepare(`CREATE TABLE IF NOT EXISTS permission_grants (
@@ -247,7 +234,9 @@ export async function maybeHandlePermissionBroker(request, env) {
   if (url.pathname !== UI && !url.pathname.startsWith(API)) return null;
   const auth = requireAuth(request, env);
   if (!auth.ok) return auth.response;
-  const actor = actorFromRequest(request, env);
+  // The operator credential was verified by requireAuth against this configured
+  // identity. Do not decode untrusted headers a second time (UTF-8 divergence).
+  const actor = clean(env.MELITURGOS_USER, 80);
   const owner = clean(env.MEL_PERMISSION_OWNER_ID || actor, 80);
   if (!actor || !owner) return fail('PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED', 503);
   try {
