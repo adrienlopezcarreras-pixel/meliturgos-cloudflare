@@ -3,7 +3,9 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
-import { dispatchReservedCommand, settleExpiredReservation } from '../../src/portability/atomic-dispatch.mjs';
+import { dispatchReservedCommand, settleExpiredReservation, planSha256 } from '../../src/portability/atomic-dispatch.mjs';
+
+import { createPeriodicCompanionReceiptStore } from '../../src/portability/periodic-companion-receipt-store.js';
 
 let mf, db;
 const SLOT = 'companion-source-control-prevalidation:remote-receipt';
@@ -21,7 +23,7 @@ before(async () => {
   }));
   db = await mf.getD1Database('DB');
   await db.prepare('CREATE TABLE mel_sovereignty_runtime_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)').run();
-  await db.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,session_id TEXT NOT NULL,plan_json TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL)').run();
+  await db.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,session_id TEXT NOT NULL,plan_json TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,result_json TEXT,error_code TEXT,claimed_at INTEGER,finished_at INTEGER)').run();
 });
 after(async () => { if(mf) await mf.dispose(); });
 
@@ -52,7 +54,7 @@ test('D1 rolls back both prior writes when the final SELECT raises an error',asy
   const f=await fixture();
   await assert.rejects(db.batch([
     db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind('{}',SLOT),
-    db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind(f.state.receipt.command_id,'fixture-pc','fixture-session',JSON.stringify(plan),'PENDING',Date.now()),
+    db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)').bind(f.state.receipt.command_id,'fixture-pc','fixture-session',JSON.stringify(plan),'PENDING',Date.now()),
     db.prepare("SELECT json('MEL_ATOMIC_DISPATCH_INVARIANT_FAILED') AS verified"),
   ]));
   assert.deepEqual(await f.read(),f.state);
@@ -65,6 +67,8 @@ test('V3 submits a correlated command and prevents stale retries on D1',async()=
   const state=await f.read(), rows=await f.commands();
   assert.equal(state.dispatch_phase,'DISPATCHING');
   assert.equal(typeof state.dispatch_attempt_id,'string');
+  assert.equal(state.session_id,f.args.sessionId);
+  assert.equal(state.plan_sha256,await planSha256(f.args.planJson));
   assert.equal(rows.length,1);
   assert.equal(rows[0].id,f.state.receipt.command_id);
   assert.equal(rows[0].device_id,f.state.receipt.device_id);
@@ -94,7 +98,7 @@ test('D1 expired reservation cannot be dispatched or recovered twice',async()=>{
 
 test('D1 command ID collision on a different device prevents recovery',async()=>{
   const f=await fixture({expired:true});
-  await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)').bind(f.state.receipt.command_id,'different-pc','old-session',f.args.planJson,'RUNNING',Date.now()).run();
+  await db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)').bind(f.state.receipt.command_id,'different-pc','old-session',f.args.planJson,'RUNNING',Date.now()).run();
   assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,false);
   assert.equal(await settleExpiredReservation(db,f.args),false);
   assert.deepEqual(await f.read(),f.state);
@@ -118,4 +122,39 @@ test('D1 trigger refusing the queue insertion aborts the transaction',async()=>{
     assert.deepEqual(await f.read(),f.state);
     assert.deepEqual(await f.commands(),[]);
   }finally{await db.prepare('DROP TRIGGER refuse_queue').run();}
+});
+
+test('recreated receipt store rejects a terminal row with a different session or exact plan bytes',async()=>{
+  const f=await fixture();
+  assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,true);
+  const recover=()=>createPeriodicCompanionReceiptStore(db,'source_control').recoverOutstanding();
+  const id=f.state.receipt.command_id;
+  await db.prepare("UPDATE computer_commands SET status='FAILED',session_id=? WHERE id=?").bind('wrong-session',id).run();
+  assert.equal((await recover()).receipt_reason,'RECEIPT_CORRELATION_MISMATCH');
+  assert.equal((await f.read()).status,'PREPARED');
+  await db.prepare('UPDATE computer_commands SET session_id=?,plan_json=? WHERE id=?').bind(f.args.sessionId,f.args.planJson+' ',id).run();
+  assert.equal((await recover()).receipt_reason,'RECEIPT_CORRELATION_MISMATCH');
+  assert.equal((await f.read()).status,'PREPARED');
+  await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(f.args.planJson,id).run();
+  assert.equal((await recover()).receipt_status,'SETTLED');
+  assert.equal((await f.read()).diagnosis.outcome,'FAILED');
+  assert.equal((await f.commands()).length,1);
+});
+
+test('expired bound receipt cannot cancel a different plan or session',async()=>{
+  const f=await fixture();
+  assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,true);
+  const state=await f.read(), id=f.state.receipt.command_id;
+  state.receipt.deadline_at=Date.now()-1;
+  await db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind(JSON.stringify(state),SLOT).run();
+  await db.prepare('UPDATE computer_commands SET session_id=? WHERE id=?').bind('other-session',id).run();
+  const recover=()=>createPeriodicCompanionReceiptStore(db,'source_control').recoverOutstanding();
+  assert.equal((await recover()).receipt_reason,'RECEIPT_CORRELATION_MISMATCH');
+  assert.equal((await f.commands())[0].status,'PENDING');
+  await db.prepare('UPDATE computer_commands SET session_id=?,plan_json=? WHERE id=?').bind(f.args.sessionId,f.args.planJson+' ',id).run();
+  assert.equal((await recover()).receipt_reason,'RECEIPT_CORRELATION_MISMATCH');
+  assert.equal((await f.commands())[0].status,'PENDING');
+  await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?').bind(f.args.planJson,id).run();
+  assert.equal((await recover()).receipt_status,'SETTLED');
+  assert.equal((await f.commands())[0].status,'FAILED');
 });

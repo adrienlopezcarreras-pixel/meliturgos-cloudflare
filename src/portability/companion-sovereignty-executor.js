@@ -1,3 +1,4 @@
+import { planSha256 } from './atomic-dispatch.mjs';
 import { isLocalSovereigntyAction } from './local-sovereignty-actions.js';
 import {evaluateMeasuredOptionalCompute} from '../devices/companion-compute-admission.js';
 
@@ -110,19 +111,24 @@ function parseJson(v,fallback=null){
 // Internal read-only diagnostic: callers must obtain these identifiers from a
 // previously authorized execution receipt, never from untrusted client input.
 // Do not expose this helper as a public capability or return remote payloads.
-export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId,expectedAction=null}={}){
+export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId,expectedAction=null,expectedSessionId=null,expectedPlanSha256=null}={}){
   const valid=value=>typeof value==='string'&&value.length>0&&value.length<=200&&value===value.trim();
   if(!db||typeof db.prepare!=='function'||!valid(commandId)||!valid(deviceId))
     throw Object.assign(new Error('COMPANION_RECEIPT_IDENTITY_REQUIRED'),{code:'COMPANION_RECEIPT_IDENTITY_REQUIRED'});
   const unknown=reason=>({command_id:commandId,device_id:deviceId,
     status:'UNKNOWN',outcome:'UNKNOWN',reason,replay_safe:false});
+  const bound=expectedSessionId!==null||expectedPlanSha256!==null;
+  if(bound&&(!valid(expectedSessionId)||typeof expectedPlanSha256!=='string'||!/^[0-9a-f]{64}$/.test(expectedPlanSha256)))
+    return unknown('RECEIPT_CORRELATION_INVALID');
   let row;
   try{
-    row=await db.prepare(`SELECT status,plan_json,result_json,error_code
+    row=await db.prepare(`SELECT status,plan_json,result_json,error_code${bound?',session_id':''}
       FROM computer_commands WHERE id=? AND device_id=? LIMIT 1`)
       .bind(commandId,deviceId).first();
   }catch{return unknown('RECEIPT_READ_UNAVAILABLE');}
   if(!row)return unknown('RECEIPT_NOT_FOUND');
+  if(bound&&(row.session_id!==expectedSessionId||typeof row.plan_json!=='string'||
+    await planSha256(row.plan_json)!==expectedPlanSha256))return unknown('RECEIPT_CORRELATION_MISMATCH');
   const plan=parseJson(row.plan_json,null);
   if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.internal_executor!==true||
      plan.owner_authorized!==true||!Array.isArray(plan.steps)||plan.steps.length!==1||

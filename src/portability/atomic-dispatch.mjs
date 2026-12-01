@@ -19,6 +19,11 @@ function reservation(slot, raw) {
       r.deadline_at <= r.prepared_at) throw new Error('MEL_ATOMIC_RESERVATION_INVALID');
   return state;
 }
+// Hash the exact UTF-8 bytes persisted in computer_commands, not a reserialized plan.
+export async function planSha256(planJson) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(planJson));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
 const changed = result => result?.success !== false && result?.meta?.changes === 1;
 
 // The queue insertion and RESERVED -> DISPATCHING transition are one batch.
@@ -36,7 +41,8 @@ export async function dispatchReservedCommand(db, { slot, raw, sessionId, planJs
   // unique to this invocation. Do not rely on connection-local changes()
   // being preserved across D1 statements.
   const attemptId = crypto.randomUUID();
-  const next = JSON.stringify({ ...state, dispatch_phase: 'DISPATCHING', dispatch_attempt_id: attemptId });
+  const next = JSON.stringify({ ...state, dispatch_phase: 'DISPATCHING', dispatch_attempt_id: attemptId,
+    session_id: sessionId, plan_sha256: await planSha256(planJson) });
   const advance = db.prepare(`UPDATE mel_sovereignty_runtime_state SET state_json=?,updated_at=${NOW_SQL}
     WHERE id=? AND state_json=? AND ${NOW_SQL} < ?
       AND NOT EXISTS (SELECT 1 FROM computer_commands WHERE id=?)`)

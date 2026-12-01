@@ -1,6 +1,6 @@
 import { createCompanionSovereigntyExecutor, inspectCompanionSovereigntyReceipt } from './companion-sovereignty-executor.js';
 import { isLocalSovereigntyAction } from './local-sovereignty-actions.js';
-import { dispatchReservedCommand, settleExpiredReservation } from './atomic-dispatch.mjs';
+import { dispatchReservedCommand, settleExpiredReservation, planSha256 } from './atomic-dispatch.mjs';
 
 // Fixed internal authorities, not caller-supplied storage keys or permissions.
 // Retain the original Git receipt key/schema; all authorities use the same D1 table.
@@ -44,6 +44,9 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       !Number.isSafeInteger(receipt.deadline_at)||receipt.deadline_at<=receipt.prepared_at||
       !(validSha(state.source_sha)||(!cfg.requiresSha&&state.source_sha===null)))
       throw fail(cfg);
+    const bound=state.session_id!==undefined||state.plan_sha256!==undefined;
+    if(bound&&(state.dispatch_phase!=='DISPATCHING'||!validId(state.session_id)||
+      typeof state.plan_sha256!=='string'||!/^[0-9a-f]{64}$/.test(state.plan_sha256)))throw fail(cfg);
     if(state.status==='SETTLED'&&(!state.diagnosis||
       state.diagnosis.command_id!==receipt.command_id||state.diagnosis.device_id!==receipt.device_id||
       !['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(state.diagnosis.outcome)))
@@ -88,15 +91,17 @@ export function createPeriodicCompanionReceiptStore(db,authority){
   }
   // Recover the existing timeout policy after a Worker restart. Never
   // cancel claimed/running work, infer absence, or enqueue from recovery.
-  async function expirePending(receipt,raw,diagnosis){
+  async function expirePending(receipt,raw,diagnosis,correlation){
+    const bound=correlation.expectedSessionId!==null;
     const now=Date.now();
     if(now<receipt.deadline_at||diagnosis.status!=='PENDING')return diagnosis;
     try{
-      const row=await db.prepare(`SELECT plan_json FROM computer_commands
+      const row=await db.prepare(`SELECT plan_json${bound?',session_id':''} FROM computer_commands
         WHERE id=? AND device_id=? AND status='PENDING'
           AND claimed_at IS NULL AND finished_at IS NULL`)
         .bind(receipt.command_id,receipt.device_id).first();
-      if(row){
+      if(row&&(!bound||(row.session_id===correlation.expectedSessionId&&
+        typeof row.plan_json==='string'&&await planSha256(row.plan_json)===correlation.expectedPlanSha256))){
         let plan;try{plan=JSON.parse(row.plan_json);}catch{}
         if(plan?.schema==='mel.sovereignty.local-command/v1'&&
            plan.internal_executor===true&&plan.owner_authorized===true&&
@@ -106,8 +111,9 @@ export function createPeriodicCompanionReceiptStore(db,authority){
             SET status='FAILED',finished_at=?,error_code='COMPANION_PERIODIC_RECEIPT_EXPIRED'
             WHERE id=? AND device_id=? AND status='PENDING'
               AND claimed_at IS NULL AND finished_at IS NULL AND plan_json=?
+              ${bound?'AND session_id=?':''}
               AND EXISTS (SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=? AND state_json=?)`)
-            .bind(now,receipt.command_id,receipt.device_id,row.plan_json,config.id,raw).run();
+            .bind(now,receipt.command_id,receipt.device_id,row.plan_json,...(bound?[correlation.expectedSessionId]:[]),config.id,raw).run();
           if(result?.success!==false&&result?.meta?.changes===1){
             return {...diagnosis,status:'FAILED',outcome:'FAILED',reason:'EXPIRED_PENDING_COMMAND_CANCELLED'};
           }
@@ -115,7 +121,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       }
       // A claim or completion may have raced the conditional cancellation.
       return await inspectCompanionSovereigntyReceipt(db,{
-        commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,
+        commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,...correlation,
       });
     }catch{
       return {...diagnosis,reason:'RECEIPT_EXPIRY_WRITE_UNVERIFIED'};
@@ -128,8 +134,12 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     const receipt=state.receipt;
     if(expectedCommandId&&receipt.command_id!==expectedCommandId)return {status:'SUPERSEDED'};
     if(state.status==='SETTLED')return {status:'SETTLED',diagnosis:state.diagnosis};
+    // A dispatching receipt without the durable binding cannot prove provenance.
+    if(state.dispatch_phase==='DISPATCHING'&&state.session_id===undefined)
+      return {status:'PENDING',diagnosis:{status:'UNKNOWN',outcome:'UNKNOWN',reason:'RECEIPT_CORRELATION_MISSING',replay_safe:false}};
+    const correlation={expectedSessionId:state.session_id??null,expectedPlanSha256:state.plan_sha256??null};
     let diagnosis=await inspectCompanionSovereigntyReceipt(db,{
-      commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,
+      commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,...correlation,
     });
     // Legacy receipts and DISPATCHING receipts may already have reached the
     // queue. Only a fenced RESERVED snapshot can prove non-submission.
@@ -143,7 +153,9 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       }
       return {status:'PENDING',diagnosis};
     }
-    if(repairExpired)diagnosis=await expirePending(receipt,raw,diagnosis);
+    // An atomic RESERVED state cannot legitimately own a queued command.
+    if(state.dispatch_phase==='RESERVED')return {status:'PENDING',diagnosis};
+    if(repairExpired)diagnosis=await expirePending(receipt,raw,diagnosis,correlation);
     if(!['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(diagnosis.outcome))return {status:'PENDING',diagnosis};
     const settled={...state,status:'SETTLED',diagnosis,settled_at:Date.now()};
     const result=await db.prepare(`UPDATE mel_sovereignty_runtime_state SET state_json=?,updated_at=?
