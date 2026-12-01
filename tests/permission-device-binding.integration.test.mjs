@@ -22,6 +22,15 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     const listed=await (await call('/devices')).json();
     assert.equal(listed.devices.length,1);
     assert.equal('token_hash' in listed.devices[0],false);
+    const secondaryPassword='s'.repeat(40);
+    Object.assign(env,{MEL_PERMISSION_SECONDARY_USER:'other',MEL_PERMISSION_SECONDARY_OWNER_ID:'other-owner',MEL_PERMISSION_SECONDARY_PASSWORD:secondaryPassword,MEL_PERMISSION_SECONDARY_DEVICE_IDS:'PC-01'});
+    const secondary=(path,method='GET',body)=>maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1'+path,{method,headers:{authorization:'Basic '+btoa('other:'+secondaryPassword),'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),env);
+    assert.deepEqual((await (await secondary('/devices')).json()).devices,[]);
+    assert.equal((await secondary('/devices/PC-01/revoke','POST')).status,404);
+    assert.equal((await secondary('/devices','POST',{device_id:'PC-01',confirm:true})).status,403);
+    await db.prepare('UPDATE computer_devices SET token_hash=? WHERE id=?').bind('different-hash','PC-01').run();
+    assert.equal(await resolveBoundComputerPrincipal(env,device),null);
+    await db.prepare('UPDATE computer_devices SET token_hash=? WHERE id=?').bind(hash,'PC-01').run();
     await db.prepare('UPDATE computer_devices SET halted=1').run();
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     await db.prepare('UPDATE computer_devices SET halted=0').run();
