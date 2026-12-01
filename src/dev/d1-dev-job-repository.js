@@ -759,6 +759,42 @@ export class D1DevJobRepository {
     return Number(write?.meta?.changes) === 1 ? renewed : null;
   }
 
+  async finalizeMelWork(id, { agentId, idempotencyKey, outcome, evidence = {}, now = Date.now(), permission = null } = {}) {
+    if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
+    await this.init();
+    const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey } = await import('../evolution/mel-work-contract.js');
+    const agent_id = normalizeMelWorkAgentId(agentId);
+    const idempotency_key = normalizeMelWorkIdempotencyKey(idempotencyKey);
+    if (!['COMPLETED', 'FAILED'].includes(outcome)) throw Object.assign(new TypeError('MEL_WORK_OUTCOME_INVALID'), { code: 'MEL_WORK_OUTCOME_INVALID' });
+    if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence) || new TextEncoder().encode(JSON.stringify(evidence)).byteLength > 16 * 1024) {
+      throw Object.assign(new TypeError('MEL_WORK_FINAL_EVIDENCE_INVALID'), { code: 'MEL_WORK_FINAL_EVIDENCE_INVALID' });
+    }
+    const job = await this.get(id);
+    if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
+    const lease = job.result_json?.mel_work?.lease;
+    if (!lease || lease.agent_id !== agent_id || lease.idempotency_key !== idempotency_key || Number(lease.expires_at) <= now) return null;
+    const final = { outcome, evidence, finalized_at: now, agent_id };
+    if (!this.db) {
+      const row = this.memory.get(id);
+      const latest = row?.result_json?.mel_work?.lease;
+      if (!row || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
+      const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), outcome: final, lease: { ...latest, expires_at: now } } };
+      const updated = { ...row, status: outcome, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) };
+      this.memory.set(id, updated);
+      await this.recordEvolution(updated, 'JOB_UPDATED', { mel_work: outcome, agent_id });
+      return final;
+    }
+    const write = await this.db.prepare(
+      "UPDATE dev_jobs SET status=?,result_json=json_set(result_json,'$.mel_work.outcome',json(?),'$.mel_work.lease.expires_at',?),updated_at=? " +
+      "WHERE id=? AND status IN ('QUEUED','CLAIMED') AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? AND json_extract(result_json,'$.mel_work.lease.expires_at')>?"
+    ).bind(outcome, JSON.stringify(final), now, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, idempotency_key, now).run();
+    if (Number(write?.meta?.changes) !== 1) return null;
+    const updated = await this.get(id);
+    await this.recordEvolution(updated, 'JOB_UPDATED', { mel_work: outcome, agent_id });
+    return final;
+  }
+
   async checkpointMelWork(id, { agentId, idempotencyKey, checkpoint, now = Date.now(), permission = null } = {}) {
     if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
     await this.init();
