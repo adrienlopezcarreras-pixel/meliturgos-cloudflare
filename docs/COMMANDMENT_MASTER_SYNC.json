@@ -18,7 +18,7 @@
         "3377": "e1ec534b444079bc38b6be5d1e4c846e73791c92"
       },
       "candidate_heads": {
-        "3377": "8ca52c8cc5cd75dc8a188e802be33225fb635ce7"
+        "3377": "70b34bf3352c2d0463b2740beeb2d2363f6e50ef"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
@@ -60,7 +60,8 @@
         "strict_receipt_output_validation",
         "transient_d1_store_init_recovery",
         "atomic_live_receipt_exact_session_and_plan",
-        "atomic_timeout_cleanup_fenced"
+        "atomic_timeout_cleanup_fenced",
+        "remote_timeout_terminal_timestamp"
       ],
       "dependencies": [
         2,
@@ -119,6 +120,16 @@
         "tests_added": 3,
         "ci": "pending",
         "scope": "local D1 qualification only; no physical Windows or deployment"
+      },
+      "latest_timeout_terminal_fix": {
+        "code_commit": "2c03686c9ecdada446f7d5d009348c92f69bcbf4",
+        "test_commit": "70b34bf3352c2d0463b2740beeb2d2363f6e50ef",
+        "local_sqlite": {
+          "passed": 6,
+          "scope": "isolated exact atomic timeout UPDATE against in-memory SQLite; not full JavaScript runner or cloud D1"
+        },
+        "ci": "pending exact test HEAD",
+        "scope": "terminal timestamp and confirmed write; no permission changes"
       }
     },
     "2": {
