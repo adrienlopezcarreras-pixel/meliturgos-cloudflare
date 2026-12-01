@@ -4,6 +4,7 @@ import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 import { migrate } from '../persistence/migrations.js';
 import { createDevJobCheckpoint, verifyDevJobCheckpoint } from './dev-job-checkpoint.js';
 import { D1EvolutionLedger } from '../evolution/evolution-ledger.js';
+import { assertPermissionGrant } from '../security/permission-broker.js';
 import { isRotatableProviderExhaustion, ROTATABLE_PROVIDER_EXHAUSTION_SQL, PASSIVE_QUEUED_AUTONOMY_SQL, isPassiveQueuedAutonomyJob, isSecondPassQueued, singleFlightAutonomyMission, SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
 
 // Durable prerequisite waits own no execution slot; admission remains atomic.
@@ -174,11 +175,24 @@ const LIGHT_LIST_SQL = `SELECT id,created_at,updated_at,status,requested_by,goal
   FROM dev_jobs ORDER BY created_at DESC LIMIT 100`;
 
 export class D1DevJobRepository {
-  constructor(db, { memoryStore = null, evolutionLedger = null } = {}) {
+  constructor(db, { memoryStore = null, evolutionLedger = null, permissionEnv = null } = {}) {
     this.db = db;
+    this.permissionEnv = permissionEnv;
     this.memory = memoryStore ?? new Map();
     this.ready = null;
     this.evolutionLedger = evolutionLedger || (db ? new D1EvolutionLedger(db) : null);
+  }
+
+  async assertMelWorkExecutionPermission(permission) {
+    if (!this.permissionEnv) return true;
+    const owner = typeof permission?.owner === 'string' ? permission.owner : '';
+    const deviceId = typeof permission?.deviceId === 'string' ? permission.deviceId : '';
+    const grantId = permission?.grantId ?? null;
+    if (!owner || !deviceId) return false;
+    const result = await assertPermissionGrant(this.permissionEnv, {
+      owner, scope: 'mel:execute', resource: deviceId, deviceId, grantId,
+    });
+    return result.ok === true;
   }
 
   async recordEvolution(job, stage, evidence = {}) {
@@ -671,7 +685,8 @@ export class D1DevJobRepository {
 
   // mel.work.v1 task leases live on the canonical dev_jobs row. They do not
   // create a parallel queue or change the existing Bridge lifecycle status.
-  async claimMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000 } = {}) {
+  async claimMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000, permission = null } = {}) {
+    if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
     await this.init();
     const { createMelWorkLease } = await import('../evolution/mel-work-contract.js');
     const requested = createMelWorkLease({ agentId, idempotencyKey, now, leaseMs });
@@ -708,7 +723,8 @@ export class D1DevJobRepository {
     return updated?.result_json?.mel_work?.lease || null;
   }
 
-  async heartbeatMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000 } = {}) {
+  async heartbeatMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000, permission = null } = {}) {
+    if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
     await this.init();
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, normalizeMelWorkLeaseMs } = await import('../evolution/mel-work-contract.js');
     const agent_id = normalizeMelWorkAgentId(agentId);
@@ -738,7 +754,8 @@ export class D1DevJobRepository {
     return Number(write?.meta?.changes) === 1 ? renewed : null;
   }
 
-  async checkpointMelWork(id, { agentId, idempotencyKey, checkpoint, now = Date.now() } = {}) {
+  async checkpointMelWork(id, { agentId, idempotencyKey, checkpoint, now = Date.now(), permission = null } = {}) {
+    if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
     await this.init();
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, assertMelWorkCheckpointAdvances } = await import('../evolution/mel-work-contract.js');
     const agent_id = normalizeMelWorkAgentId(agentId);
