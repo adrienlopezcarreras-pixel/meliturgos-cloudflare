@@ -147,6 +147,7 @@ export function createCompanionSovereigntyExecutor(env,{
   pollIntervalMs=300,
   timeoutMs=12000,
   onlineWithinMs=35000,
+  persistReceipt=null,
 }={}){
   if(!env?.DB)throw Object.assign(new Error('COMPANION_SOVEREIGNTY_DB_REQUIRED'),{code:'COMPANION_SOVEREIGNTY_DB_REQUIRED'});
 
@@ -226,6 +227,23 @@ export function createCompanionSovereigntyExecutor(env,{
       internal_executor:true,
       steps:[{id:'sovereignty-1',action:qualifiedAction,payload:stepPayload}],
     };
+
+    // Internal callers may durably record correlation before any command can run.
+    if(persistReceipt!==null){
+      if(typeof persistReceipt!=='function')throw new TypeError('COMPANION_RECEIPT_PERSISTENCE_INVALID');
+      const receipt=Object.freeze({
+        command_id:commandId,device_id:device.id,action:qualifiedAction,
+        prepared_at:now,deadline_at:now+boundedWaitMs,
+      });
+      try{
+        if(await persistReceipt(receipt)!==true)throw Error('receipt not confirmed');
+      }catch{
+        return{ok:false,code:'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED',
+          command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED'};
+      }
+      if(Date.now()>=receipt.deadline_at)return{ok:false,code:'COMPANION_RECEIPT_PREPARATION_EXPIRED',
+        command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED'};
+    }
 
     let enqueueUnverified=false;
     try{
