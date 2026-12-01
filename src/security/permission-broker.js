@@ -285,9 +285,14 @@ export async function maybeHandlePermissionBroker(request, env) {
       if (typeof deviceId !== 'string' || !safeId(deviceId) || body?.confirm !== true)
         return fail('PERMISSION_DEVICE_ENROLLMENT_CONFIRMATION_REQUIRED', 400);
       const now = Date.now();
-      const result = await env.DB.prepare(`INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at)
-        SELECT id,?,token_hash,?,NULL FROM computer_devices WHERE id=? AND halted=0
-        ON CONFLICT(device_id) DO NOTHING`).bind(owner,now,deviceId).run();
+      const [result] = await env.DB.batch([
+        env.DB.prepare(`INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at)
+          SELECT id,?,token_hash,?,NULL FROM computer_devices WHERE id=? AND halted=0
+          ON CONFLICT(device_id) DO NOTHING`).bind(owner,now,deviceId),
+        env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+          SELECT ?,?,?,NULL,'DEVICE_BOUND',?,? WHERE changes()=1`)
+          .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({device_id:deviceId}))
+      ]);
       if (Number(result.meta?.changes || 0) !== 1)
         return fail('PERMISSION_DEVICE_ENROLLMENT_CONFLICT_OR_UNAVAILABLE',409);
       return json({ok:true,device_id:deviceId},201);
@@ -298,7 +303,13 @@ export async function maybeHandlePermissionBroker(request, env) {
       const deviceId = bindingRevoke[1];
       const row = await env.DB.prepare('SELECT device_id FROM permission_device_bindings WHERE device_id=? AND owner_id=?').bind(deviceId, owner).first();
       if (!row) return fail('PERMISSION_DEVICE_BINDING_NOT_FOUND', 404);
-      await env.DB.prepare('UPDATE permission_device_bindings SET revoked_at=? WHERE device_id=? AND owner_id=? AND revoked_at IS NULL').bind(Date.now(), deviceId, owner).run();
+      const now = Date.now();
+      await env.DB.batch([
+        env.DB.prepare('UPDATE permission_device_bindings SET revoked_at=? WHERE device_id=? AND owner_id=? AND revoked_at IS NULL').bind(now,deviceId,owner),
+        env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+          SELECT ?,?,?,NULL,'DEVICE_UNBOUND',?,? WHERE changes()=1`)
+          .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({device_id:deviceId}))
+      ]);
       return json({ok:true,device_id:deviceId,revoked:true});
     }
     if (url.pathname === API + '/devices' && request.method === 'GET') {
