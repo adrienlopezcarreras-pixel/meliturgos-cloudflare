@@ -286,6 +286,13 @@
             "windows_ci": "pending",
             "physical": false,
             "scope": "final local and remote authorization recheck before success receipt; no new grant or permissions"
+          },
+          "liveness_ci_gate": {
+            "commit": "5a406d27f14ad4d61f49b48c5f9977bfb0085bee",
+            "markers_verified": 4,
+            "timeout_minutes": 8,
+            "ci": "pending",
+            "physical": false
           }
         },
         "pr3363": {
