@@ -18,18 +18,27 @@
         "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8"
       },
       "candidate_heads": {
-        "3377": "a232f336471a53572934694630dd4cbee9fe4dd6"
+        "3377": "887bd89c4fb2ede884c24befc14421789b83dafd"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
-        "3377": "latest_candidate_pending; heartbeat integration previous head workflows queued or running"
+        "3377": {
+          "qualified_intermediate_head": "7469951d848e17ba6256e7569f23c1d5c8a18922",
+          "targeted_lease_and_recovery_steps": "success",
+          "run": 46647840266,
+          "latest_head": "queued_or_pending",
+          "latest_run": 46648788015
+        }
       },
       "latest_code": [
         "atomic_plan_creation",
         "multi_node_checkpoint_recovery",
         "fenced_lease_renewal",
         "heartbeat_lifecycle_in_work_run",
-        "ownership_loss_recovery_tests"
+        "ownership_loss_recovery_tests",
+        "autonomous_retry_after_lease_loss",
+        "scheduler_claim_expiry_fence",
+        "fresh_per_mission_claim_time"
       ],
       "dependencies": [
         2,
@@ -40,8 +49,12 @@
         "Exact HEAD heartbeat and interruption tests not yet qualified",
         "External executor already in flight cannot be assumed cancelled"
       ],
-      "next_action": "Qualify exact candidate, verify actual lease-loss behavior and transport/reconnection; reconcile Companion startup fix through coordinated integration. No Windows GUI reservation.",
-      "budget_extra_eur": 0
+      "next_action": "Freeze candidate HEAD while CI qualifies; coordinate existing Companion startup fix on main before full qualification; then address remote reconnect.",
+      "budget_extra_eur": 0,
+      "local_sqlite_proof": {
+        "assertions_passed": 10,
+        "scope": "isolated exact SQL statements, not deployed Cloudflare D1 or full JS runner"
+      }
     },
     "2": {
       "status": "in_progress",
