@@ -1,4 +1,4 @@
-import { requireAuth } from '../core/security.js';
+import { permissionBrokerPrincipal, permissionBrokerDeviceAllowed, unauthorizedResponse } from '../core/security.js';
 
 const API = '/api/permissions/v1';
 const UI = '/permission-center';
@@ -90,9 +90,10 @@ async function listGrants(db, owner) {
     WHERE owner_id = ? ORDER BY created_at DESC LIMIT 200`).bind(owner).all();
   return (result.results || []).map(toGrant);
 }
-async function handleCreate(request, env, actor, owner, now) {
+async function handleCreate(request, env, principal, now) {
   let body;
   try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+  const { actor, owner } = principal;
   const scope = clean(body?.scope, 80);
   const resource = clean(body?.resource, 180);
   const deviceId = clean(body?.device_id, 128) || null;
@@ -104,6 +105,7 @@ async function handleCreate(request, env, actor, owner, now) {
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
   if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId)) return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
   const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ttl_seconds: ttl }));
@@ -157,18 +159,20 @@ async function handleRevoke(request, env, actor, owner, grantId, now) {
   const updated = await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=?').bind(grantId).first();
   return json({ ok: true, grant: toGrant(updated) });
 }
-async function handleAuthorize(request, env, owner, now) {
+async function handleAuthorize(request, env, principal, now) {
   let body;
   try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
   const scope = clean(body?.scope, 80);
   const resource = clean(body?.resource, 180);
   const deviceId = clean(body?.device_id, 128);
+  const owner = principal.owner;
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
   if (!IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId))
     return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   // PowerShell is always bound to one exact device. Do not let a legacy
   // wildcard row authorize it, even if such a row predates V1 validation.
   const powershell = scope === 'companion:powershell';
@@ -232,13 +236,11 @@ export async function assertPermissionGrant(env, { owner, scope, resource, devic
 export async function maybeHandlePermissionBroker(request, env) {
   const url = new URL(request.url);
   if (url.pathname !== UI && !url.pathname.startsWith(API)) return null;
-  const auth = requireAuth(request, env);
-  if (!auth.ok) return auth.response;
-  // The operator credential was verified by requireAuth against this configured
-  // identity. Do not decode untrusted headers a second time (UTF-8 divergence).
-  const actor = clean(env.MELITURGOS_USER, 80);
-  const owner = clean(env.MEL_PERMISSION_OWNER_ID || actor, 80);
-  if (!actor || !owner) return fail('PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED', 503);
+  // Authentication is scoped to the Broker. Do not allow release-smoke
+  // credentials or caller-provided owner headers to select an identity.
+  const principal = permissionBrokerPrincipal(request, env);
+  if (!principal) return unauthorizedResponse(request);
+  const { actor, owner } = principal;
   try {
     await ensureTables(env.DB);
     if (url.pathname === UI && request.method === 'GET') {
@@ -251,10 +253,10 @@ export async function maybeHandlePermissionBroker(request, env) {
       return json({ ok: true, schema: 'mel.permission-broker.grants/v1', grants: await listGrants(env.DB, owner) });
     }
     if (url.pathname === API + '/grants' && request.method === 'POST') {
-      return await handleCreate(request, env, actor, owner, Date.now());
+      return await handleCreate(request, env, principal, Date.now());
     }
     if (url.pathname === API + '/authorize' && request.method === 'POST') {
-      return await handleAuthorize(request, env, owner, Date.now());
+      return await handleAuthorize(request, env, principal, Date.now());
     }
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
