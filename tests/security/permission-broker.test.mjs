@@ -25,7 +25,9 @@ class Statement {
         this.db.audit.push({ event_id:id, owner_id:owner, actor_id:actor, grant_id:grant, action:'GRANT_REVOKED', event_at:at, details_json:'{}' });
         return { success:true, meta:{changes:1} };
       }
-      const [id, owner, actor, grant, action, at, details] = this.args;
+      // The atomic creation INSERT uses a SQL literal for the action.
+      const args = s.includes("'GRANT_CREATED'") ? [...this.args.slice(0,4), 'GRANT_CREATED', ...this.args.slice(4)] : this.args;
+      const [id, owner, actor, grant, action, at, details] = args;
       this.db.audit.push({ event_id:id, owner_id:owner, actor_id:actor, grant_id:grant, action, event_at:at, details_json:details });
       return { success:true, meta:{changes:1} };
     }
