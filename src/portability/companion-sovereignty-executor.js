@@ -110,7 +110,7 @@ function parseJson(v,fallback=null){
 // Internal read-only diagnostic: callers must obtain these identifiers from a
 // previously authorized execution receipt, never from untrusted client input.
 // Do not expose this helper as a public capability or return remote payloads.
-export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId}={}){
+export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId,expectedAction=null}={}){
   const valid=value=>typeof value==='string'&&value.length>0&&value.length<=200&&value===value.trim();
   if(!db||typeof db.prepare!=='function'||!valid(commandId)||!valid(deviceId))
     throw Object.assign(new Error('COMPANION_RECEIPT_IDENTITY_REQUIRED'),{code:'COMPANION_RECEIPT_IDENTITY_REQUIRED'});
@@ -126,7 +126,8 @@ export async function inspectCompanionSovereigntyReceipt(db,{commandId,deviceId}
   const plan=parseJson(row.plan_json,null);
   if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.internal_executor!==true||
      plan.owner_authorized!==true||!Array.isArray(plan.steps)||plan.steps.length!==1||
-     !isLocalSovereigntyAction(plan.steps[0]?.action))
+     !isLocalSovereigntyAction(plan.steps[0]?.action)||
+     (expectedAction!==null&&plan.steps[0]?.action!==expectedAction))
     return unknown('RECEIPT_PROVENANCE_INVALID');
   const status=String(row.status||'');
   const base={command_id:commandId,device_id:deviceId,status,outcome:'UNKNOWN',replay_safe:false};
