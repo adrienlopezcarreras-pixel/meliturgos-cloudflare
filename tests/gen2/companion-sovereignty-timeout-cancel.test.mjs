@@ -210,3 +210,45 @@ test('fully qualified action within its admitted capability remains usable',asyn
  assert.equal(result.proof,'recovered');
  assert.equal(fixture.inserts,1);
 });
+
+test('durable caller records exact remote receipt before queue admission',async()=>{
+ const fixture=fakeDb({successAfterOutage:true});
+ let prepared;
+ const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{
+  persistReceipt:async receipt=>{
+   assert.equal(fixture.inserts,0);
+   assert.equal(Object.isFrozen(receipt),true);
+   assert.equal(receipt.action,'sovereignty.source_control.health');
+   assert.equal(receipt.deadline_at-receipt.prepared_at,1000);
+   assert.equal(Object.keys(receipt).length,5);
+   prepared=receipt;
+   return true;
+  },
+  timeoutMs:1000,pollIntervalMs:100,
+ });
+ const result=await execute({capability:'sovereignty.source_control',action:'health'});
+ assert.equal(result.ok,true);
+ assert.equal(fixture.inserts,1);
+ assert.equal(result.command_id,prepared.command_id);
+ assert.equal(result.device_id,prepared.device_id);
+});
+test('durable receipt failure or expiry prevents all queue writes',async()=>{
+ for(const persistReceipt of [async()=>false,async()=>undefined,async()=>{throw Error('storage unavailable')} ]){
+  const fixture=fakeDb({successAfterOutage:true});
+  const result=await createCompanionSovereigntyExecutor({DB:fixture.db},{persistReceipt,timeoutMs:1000})({
+   capability:'sovereignty.source_control',action:'health'
+  });
+  assert.equal(result.code,'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED');
+  assert.equal(result.execution_outcome,'NOT_SUBMITTED');
+  assert.equal(fixture.inserts,0);
+  assert.equal(fixture.updates.length,0);
+ }
+ const fixture=fakeDb({successAfterOutage:true});
+ const result=await createCompanionSovereigntyExecutor({DB:fixture.db},{
+  persistReceipt:async()=>{await new Promise(resolve=>setTimeout(resolve,1010));return true;},timeoutMs:1000
+ })({capability:'sovereignty.source_control',action:'health'});
+ assert.equal(result.code,'COMPANION_RECEIPT_PREPARATION_EXPIRED');
+ assert.equal(result.execution_outcome,'NOT_SUBMITTED');
+ assert.equal(fixture.inserts,0);
+ assert.equal(fixture.updates.length,0);
+});
