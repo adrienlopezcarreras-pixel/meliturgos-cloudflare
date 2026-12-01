@@ -353,3 +353,29 @@ test('Broker preserves authenticated UTF-8 operator identity for Basic and Beare
   const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/health','GET',undefined,{authorization:'Basic '+btoa('other:secret')}),e);
   assert.equal(denied.status,401);
 });
+
+
+test('configured owner namespaces isolate grants, audit, idempotency and revocation', async()=>{
+  const a=env();
+  const b={...a,MELITURGOS_USER:'second-owner',MELITURGOS_PASSWORD:'second-secret'};
+  const auth={authorization:'Basic '+btoa('second-owner:second-secret')};
+  const payload={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const key='broker-owner-isolation-0001';
+  const first=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{'idempotency-key':key}),a);
+  assert.equal(first.status,201);
+  const grant=(await first.json()).grant;
+  const list=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','GET',undefined,auth),b);
+  assert.equal(list.status,200);
+  assert.deepEqual((await list.json()).grants,[]);
+  const audit=await maybeHandlePermissionBroker(request('/api/permissions/v1/audit','GET',undefined,auth),b);
+  assert.equal(audit.status,200);
+  assert.deepEqual((await audit.json()).events,[]);
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{},auth),b);
+  assert.equal(denied.status,404);
+  assert.equal(a.DB.grants[0].status,'ACTIVE');
+  const second=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{...auth,'idempotency-key':key}),b);
+  assert.equal(second.status,201);
+  const other=(await second.json()).grant;
+  assert.notEqual(other.id,grant.id);
+  assert.equal(other.owner,'second-owner');
+});
