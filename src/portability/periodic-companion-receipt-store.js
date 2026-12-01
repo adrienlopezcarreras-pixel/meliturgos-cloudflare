@@ -35,6 +35,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
   function validate(state,cfg=config){
     const receipt=state?.receipt;
     if(state?.schema!==cfg.schema||!['PREPARED','SETTLED'].includes(state.status)||
+      (state.dispatch_phase!==undefined&&!['RESERVED','DISPATCHING'].includes(state.dispatch_phase))||
       !validId(receipt?.command_id)||!validId(receipt?.device_id)||
       !isLocalSovereigntyAction(receipt?.action)||
       !cfg.layers.includes(receipt.action.split('.')[1])||
@@ -58,7 +59,7 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     return {state,raw:row.state_json};
   }
   async function prepare(receipt,sourceSha){
-    const state={schema:config.schema,status:'PREPARED',
+    const state={schema:config.schema,status:'PREPARED',dispatch_phase:'RESERVED',
       source_sha:validSha(sourceSha)?sourceSha:null,receipt};
     validate(state);
     const previous=await read();
@@ -74,6 +75,21 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at
       WHERE mel_sovereignty_runtime_state.state_json=?`)
       .bind(config.id,JSON.stringify(state),Date.now(),...peerBindings,previous?.raw??null).run();
+    return result?.success!==false&&result?.meta?.changes===1;
+  }
+  // A dispatcher must acquire the durable transition before inserting.
+  // Expiry recovery uses the same snapshot CAS, so it cannot race this fence.
+  async function authorizeDispatch(receipt){
+    const current=await read();
+    if(!current)return false;
+    const {state,raw}=current;
+    if(state.status!=='PREPARED'||state.dispatch_phase!=='RESERVED'||
+       JSON.stringify(state.receipt)!==JSON.stringify(receipt)||
+       Date.now()>=receipt.deadline_at)return false;
+    const next={...state,dispatch_phase:'DISPATCHING'};
+    const result=await db.prepare(`UPDATE mel_sovereignty_runtime_state SET state_json=?,updated_at=?
+      WHERE id=? AND state_json=?`)
+      .bind(JSON.stringify(next),Date.now(),config.id,raw).run();
     return result?.success!==false&&result?.meta?.changes===1;
   }
   // Recover the existing timeout policy after a Worker restart. Never
@@ -111,21 +127,24 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       return {...diagnosis,reason:'RECEIPT_EXPIRY_WRITE_UNVERIFIED'};
     }
   }
-  async function reconcile(expectedCommandId=null,{notSubmitted=false,repairExpired=false}={}){
+  async function reconcile(expectedCommandId=null,{repairExpired=false}={}){
     const current=await read();
     if(!current)return {status:'ABSENT'};
     const {state,raw}=current;
     const receipt=state.receipt;
     if(expectedCommandId&&receipt.command_id!==expectedCommandId)return {status:'SUPERSEDED'};
     if(state.status==='SETTLED')return {status:'SETTLED',diagnosis:state.diagnosis};
-    // NOT_SUBMITTED is allowed only from this invocation's executor, never
-    // inferred from a missing row or supplied by a remote result.
-    let diagnosis=notSubmitted&&expectedCommandId===receipt.command_id
-      ? {command_id:receipt.command_id,device_id:receipt.device_id,status:'NOT_SUBMITTED',
-         outcome:'NOT_SUBMITTED',reason:'LOCAL_PREPARATION_EXPIRED',replay_safe:false}
-      : await inspectCompanionSovereigntyReceipt(db,{
-        commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,
-      });
+    let diagnosis=await inspectCompanionSovereigntyReceipt(db,{
+      commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,
+    });
+    // Legacy receipts and DISPATCHING receipts may already have reached the
+    // queue. Only a fenced RESERVED snapshot can prove non-submission.
+    if(state.dispatch_phase==='RESERVED'&&Date.now()>=receipt.deadline_at&&
+       diagnosis.reason==='RECEIPT_NOT_FOUND'){
+      diagnosis={command_id:receipt.command_id,device_id:receipt.device_id,
+        status:'NOT_SUBMITTED',outcome:'NOT_SUBMITTED',
+        reason:'EXPIRED_RESERVATION_NOT_DISPATCHED',replay_safe:false};
+    }
     if(repairExpired)diagnosis=await expirePending(receipt,raw,diagnosis);
     if(!['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(diagnosis.outcome))return {status:'PENDING',diagnosis};
     const settled={...state,status:'SETTLED',diagnosis,settled_at:Date.now()};
@@ -154,14 +173,11 @@ export function createPeriodicCompanionReceiptStore(db,authority){
           if(accepted)prepared=receipt;
           return accepted;
         },
+        authorizeDispatch,
       });
       const result=await transport(input);
       if(!prepared)return result;
-      // Only a positively confirmed pre-dispatch expiry may release an
-      // absent command. An uncertain insertion never releases the slot.
-      const notSubmitted=result?.code==='COMPANION_RECEIPT_PREPARATION_EXPIRED'&&
-        result.execution_outcome==='NOT_SUBMITTED'&&result.command_id===prepared.command_id;
-      const recovered=await reconcile(prepared.command_id,{notSubmitted});
+      const recovered=await reconcile(prepared.command_id);
       if(recovered.status!=='SETTLED')return {ok:false,code:'PERIODIC_REMOTE_RECEIPT_PENDING',
         command_id:prepared.command_id,device_id:prepared.device_id};
       return result;
