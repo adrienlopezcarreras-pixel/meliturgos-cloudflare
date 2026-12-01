@@ -34,3 +34,4 @@ Contrat unique de permissions, commandes/résultats, supervision et reprise; bud
 - C4-003 (P0) : package MEL-FOUNDER-06, quatre fichiers sur cinq identiques sur HEAD 18da138940738b4eb71909d23a8d654e8c96a0a1 ; préserver le test Broker exact-device. Preuve CI 46621969773, job 142553779359, commentaire #3369 id 7307672085. Reconstruction non validée.
 - C4-004 (P0) : qualification interop et Windows physique sur package exact-HEAD, créneau exclusif préalable. Aucun test physique du candidat certifié.
 - Budget supplémentaire : 0 EUR. Aucun changement de permission locale, aucune publication.
+- C4-003 : correction d38b6b727d36e745d5214054691f0ba5ace20dac ; 5/5 snapshots identiques, anciennes lignes conservées, CI en qualification (17 succès, 15 en cours, 0 échec à la lecture).
