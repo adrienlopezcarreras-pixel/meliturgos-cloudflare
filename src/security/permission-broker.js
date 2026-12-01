@@ -95,8 +95,8 @@ async function handleCreate(request, env, principal, now) {
   try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
   const { actor, owner } = principal;
   const scope = clean(body?.scope, 80);
-  const resource = clean(body?.resource, 180);
-  const deviceId = clean(body?.device_id, 128) || null;
+  const resource = typeof body?.resource === 'string' ? body.resource : '';
+  const deviceId = typeof body?.device_id === 'string' ? body.device_id : null;
   const ttl = Number(body?.ttl_seconds);
   const idem = clean(request.headers.get('idempotency-key'), 128);
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
@@ -163,8 +163,8 @@ async function handleAuthorize(request, env, principal, now) {
   let body;
   try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
   const scope = clean(body?.scope, 80);
-  const resource = clean(body?.resource, 180);
-  const deviceId = clean(body?.device_id, 128);
+  const resource = typeof body?.resource === 'string' ? body.resource : '';
+  const deviceId = typeof body?.device_id === 'string' ? body.device_id : '';
   const owner = principal.owner;
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
   if (!IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
