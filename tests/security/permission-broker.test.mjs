@@ -313,3 +313,29 @@ test('grants are bound to owner, scope, device and expiry; idempotency is safe',
   assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-02',deviceId:'pc-02'})).ok,false);
   assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'},grant.expires_at+1)).ok,false);
 });
+
+
+test('permission center renders a valid revoke button and exposes expired state', async()=>{
+  const response=await maybeHandlePermissionBroker(request('/permission-center'),env());
+  assert.equal(response.status,200);
+  const html=await response.text();
+  assert.ok(html.includes("el('button','danger', 'Révoquer')"));
+  assert.ok(!html.includes("el('button danger'"));
+  assert.ok(html.includes("g.expires_at<=Date.now()?'EXPIRED':g.status"));
+  assert.ok(html.includes("Échec du chargement : "));
+});
+
+test('async authorization database failure returns a controlled JSON error', async()=>{
+  const e=env();
+  const prepare=e.DB.prepare.bind(e.DB);
+  e.DB.prepare=(sql)=>{
+    const statement=prepare(sql);
+    if(sql.includes("status='ACTIVE'")) statement.first=async()=>{throw Object.assign(new Error('test failure'),{code:'TEST_DB_FAILURE',status:503});};
+    return statement;
+  };
+  const response=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
+    scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'
+  }),e);
+  assert.equal(response.status,503);
+  assert.equal((await response.json()).code,'TEST_DB_FAILURE');
+});
