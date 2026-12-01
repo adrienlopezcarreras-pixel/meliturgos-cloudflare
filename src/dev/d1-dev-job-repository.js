@@ -669,6 +669,107 @@ export class D1DevJobRepository {
     return resumed;
   }
 
+  // mel.work.v1 task leases live on the canonical dev_jobs row. They do not
+  // create a parallel queue or change the existing Bridge lifecycle status.
+  async claimMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000 } = {}) {
+    await this.init();
+    const { createMelWorkLease } = await import('../evolution/mel-work-contract.js');
+    const requested = createMelWorkLease({ agentId, idempotencyKey, now, leaseMs });
+    const job = await this.get(id);
+    if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
+    const current = job.result_json?.mel_work?.lease;
+    if (current && Number(current.expires_at) > now) {
+      if (current.agent_id === requested.agent_id && current.idempotency_key === requested.idempotency_key) return current;
+      return null;
+    }
+    if (String(job.status || '').toUpperCase() !== 'QUEUED') return null;
+    const melWork = { ...(job.result_json?.mel_work || {}), lease: requested };
+    const result = { ...(job.result_json || {}), mel_work: melWork };
+    if (!this.db) {
+      const row = this.memory.get(id);
+      if (!row || row.status !== 'QUEUED') return null;
+      const active = row.result_json?.mel_work?.lease;
+      if (active && Number(active.expires_at) > now) return null;
+      const claimed = { ...row, result_json: result, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) };
+      this.memory.set(id, claimed);
+      await this.recordEvolution(claimed, 'JOB_UPDATED', { mel_work: 'LEASE_CLAIMED', agent_id: requested.agent_id });
+      return requested;
+    }
+    const write = await this.db.prepare(
+      "UPDATE dev_jobs SET result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.lease',json(?)),updated_at=? " +
+      "WHERE id=? AND status='QUEUED' " +
+      "AND (json_extract(result_json,'$.mel_work.lease.expires_at') IS NULL OR json_extract(result_json,'$.mel_work.lease.expires_at')<=?) " +
+      "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
+      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
+    ).bind(JSON.stringify(requested), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, now, MAINTENANCE_FENCE_ID).run();
+    if (Number(write?.meta?.changes) !== 1) return null;
+    const updated = await this.get(id);
+    await this.recordEvolution(updated, 'JOB_UPDATED', { mel_work: 'LEASE_CLAIMED', agent_id: requested.agent_id });
+    return updated?.result_json?.mel_work?.lease || null;
+  }
+
+  async heartbeatMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000 } = {}) {
+    await this.init();
+    const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, normalizeMelWorkLeaseMs } = await import('../evolution/mel-work-contract.js');
+    const agent_id = normalizeMelWorkAgentId(agentId);
+    const idempotency_key = normalizeMelWorkIdempotencyKey(idempotencyKey);
+    const duration = normalizeMelWorkLeaseMs(leaseMs);
+    const job = await this.get(id);
+    if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
+    const current = job.result_json?.mel_work?.lease;
+    if (!current || current.agent_id !== agent_id || current.idempotency_key !== idempotency_key || Number(current.expires_at) <= now) return null;
+    const renewed = { ...current, expires_at: now + duration };
+    if (!this.db) {
+      const row = this.memory.get(id);
+      const latest = row?.result_json?.mel_work?.lease;
+      if (!row || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
+      const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), lease: renewed } };
+      this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
+      return renewed;
+    }
+    const write = await this.db.prepare(
+      "UPDATE dev_jobs SET result_json=json_set(result_json,'$.mel_work.lease.expires_at',?),updated_at=? " +
+      "WHERE id=? AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
+      "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
+      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
+    ).bind(renewed.expires_at, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, idempotency_key, now, MAINTENANCE_FENCE_ID).run();
+    return Number(write?.meta?.changes) === 1 ? renewed : null;
+  }
+
+  async checkpointMelWork(id, { agentId, idempotencyKey, checkpoint, now = Date.now() } = {}) {
+    await this.init();
+    const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, assertMelWorkCheckpointAdvances } = await import('../evolution/mel-work-contract.js');
+    const agent_id = normalizeMelWorkAgentId(agentId);
+    const idempotency_key = normalizeMelWorkIdempotencyKey(idempotencyKey);
+    const job = await this.get(id);
+    if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
+    const lease = job.result_json?.mel_work?.lease;
+    if (!lease || lease.agent_id !== agent_id || lease.idempotency_key !== idempotency_key || Number(lease.expires_at) <= now) return null;
+    const previous = job.result_json?.mel_work?.checkpoint || null;
+    const next = assertMelWorkCheckpointAdvances(previous, checkpoint);
+    if (!this.db) {
+      const row = this.memory.get(id);
+      const latest = row?.result_json?.mel_work;
+      if (!row || latest?.lease?.agent_id !== agent_id || latest?.lease?.idempotency_key !== idempotency_key || Number(latest?.lease?.expires_at) <= now) return null;
+      if (Number(latest?.checkpoint?.sequence || 0) !== Number(previous?.sequence || 0)) return null;
+      const result_json = { ...(row.result_json || {}), mel_work: { ...latest, checkpoint: next } };
+      this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
+      return next;
+    }
+    const write = await this.db.prepare(
+      "UPDATE dev_jobs SET result_json=json_set(result_json,'$.mel_work.checkpoint',json(?)),updated_at=? " +
+      "WHERE id=? AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
+      "AND COALESCE(json_extract(result_json,'$.mel_work.checkpoint.sequence'),0)=? " +
+      "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
+      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
+    ).bind(JSON.stringify(next), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, idempotency_key, now, Number(previous?.sequence || 0), MAINTENANCE_FENCE_ID).run();
+    return Number(write?.meta?.changes) === 1 ? next : null;
+  }
+
   async checkpoint(id, evidence = {}) {
     const job = await this.get(id);
     if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
