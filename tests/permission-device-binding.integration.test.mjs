@@ -23,7 +23,10 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     assert.deepEqual(concurrent.map(r=>r.status).sort((a,b)=>a-b),[201,409]);
     assert.deepEqual(await resolveBoundComputerPrincipal(env,device),{owner:'owner',deviceId:'PC-01'});
     assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,409);
-    const listed=await (await call('/devices')).json();
+    const listResponse=await call('/devices');
+    assert.equal(listResponse.status,200);
+    const listed=await listResponse.json();
+    assert.equal(listed.ok,true);
     assert.equal(listed.can_enroll,true);
     assert.equal(listed.devices.length,1);
     assert.equal('token_hash' in listed.devices[0],false);
@@ -36,7 +39,10 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     const secondaryPassword='s'.repeat(40);
     Object.assign(env,{MEL_PERMISSION_SECONDARY_USER:'other',MEL_PERMISSION_SECONDARY_OWNER_ID:'other-owner',MEL_PERMISSION_SECONDARY_PASSWORD:secondaryPassword,MEL_PERMISSION_SECONDARY_DEVICE_IDS:'PC-01'});
     const secondary=(path,method='GET',body)=>maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1'+path,{method,headers:{authorization:'Basic '+btoa('other:'+secondaryPassword),'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),env);
-    const secondaryList=await (await secondary('/devices')).json();
+    const secondaryResponse=await secondary('/devices');
+    assert.equal(secondaryResponse.status,200);
+    const secondaryList=await secondaryResponse.json();
+    assert.equal(secondaryList.ok,true);
     assert.equal(secondaryList.can_enroll,false);
     assert.deepEqual(secondaryList.devices,[]);
     assert.equal((await secondary('/devices/PC-01/revoke','POST')).status,404);
