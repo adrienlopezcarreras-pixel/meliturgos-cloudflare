@@ -92,3 +92,21 @@ test('D1 mel.work.v1 requires an active exact-device Broker grant at claim and e
     db.close();
   }
 });
+
+test('D1 lease cannot be replayed or mutated by a different owner or device', async () => {
+  const db = sqliteD1();
+  try {
+    const repo = new D1DevJobRepository(db);
+    const job = await repo.create({ id: 'mel-work-identity-01', requested_by: 'test', goal: 'identity isolation' });
+    const args = { agentId: 'via-01', idempotencyKey: 'claim:identity:1', now: 50_000_000, leaseMs: 60_000, permission: { owner: 'owner-a', deviceId: 'pc-a' } };
+    assert.ok(await repo.claimMelWork(job.id, args));
+    for (const permission of [{owner:'owner-b',deviceId:'pc-a'},{owner:'owner-a',deviceId:'pc-b'}]) {
+      const wrong = {...args, permission};
+      assert.equal(await repo.claimMelWork(job.id, wrong), null);
+      assert.equal(await repo.heartbeatMelWork(job.id, wrong), null);
+      assert.equal(await repo.checkpointMelWork(job.id, {...wrong, checkpoint:{}}), null);
+      assert.equal(await repo.finalizeMelWork(job.id, {...wrong, outcome:'COMPLETED'}), null);
+    }
+    assert.ok(await repo.heartbeatMelWork(job.id, args));
+  } finally { db.close(); }
+});
