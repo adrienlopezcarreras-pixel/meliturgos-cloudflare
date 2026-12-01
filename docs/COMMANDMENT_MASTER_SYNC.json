@@ -21,7 +21,7 @@
       ],
       "verified_heads": {
         "3352": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-        "3369": "82e7aee746036a14e1eafa25f4ae5ae006dabf8e"
+        "3369": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe"
       },
       "ci": {
         "success": 27,
@@ -119,10 +119,9 @@
       },
       "release_reconciliation": {
         "pr": 3373,
-        "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-        "base": "feat/companion-unified-powershell-permissions-20261130",
-        "status": "draft_not_mergeable",
-        "required": "combined exact-head CI before signed publication"
+        "status": "merged_by_two_parent_commit_into_integration",
+        "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
+        "qualification": "pending"
       }
     },
     "3": {
