@@ -974,7 +974,7 @@ async function controlState(request,env,a,url){
  // A new opt-in does not revive a command cancelled by a prior STOP.
  const id=safe(url.searchParams.get("command_id"));
  if(!id)return json({ok:false,code:"COMPUTER_CONTROL_COMMAND_REQUIRED"},400);
- const command=await env.DB.prepare("SELECT status FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
+ const command=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
   .bind(id,a.device.id).first();
  if(!command)return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
  const plan=parse(command.plan_json,{});
