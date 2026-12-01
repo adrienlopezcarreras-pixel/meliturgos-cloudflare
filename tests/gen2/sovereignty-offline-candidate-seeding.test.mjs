@@ -1,3 +1,4 @@
+import { runCompanionAiPrevalidationRuntime } from '../../src/portability/companion-ai-prevalidation-runtime.js';
 import { createPeriodicCompanionReceiptStore } from '../../src/portability/periodic-companion-receipt-store.js';
 import { ensureCompanionSovereigntyTables } from '../../src/portability/companion-sovereignty-executor.js';
 import test from 'node:test';
@@ -177,29 +178,34 @@ async function peerReceiptFixture(){
   await db.prepare(`INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,
     halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)`)
     .bind('device-1','fixture','fixture','windows','[]','[]',0,now,now,
-      JSON.stringify({engine_heartbeat_at:now})).run();
+      JSON.stringify({engine_heartbeat_at:now,engine_version:'1.5.31',local_compute_enabled:true})).run();
   return db;
 }
 
-for(const [pendingAuthority,otherAuthority] of [
-  ['source_control','infrastructure'],['infrastructure','source_control'],
-]){
+const periodicAuthorities={
+  source_control:{id:'companion-source-control-prevalidation:remote-receipt',
+    schema:'mel.source-control.remote-receipt/v1',capability:'sovereignty.source_control'},
+  infrastructure:{id:'companion-infrastructure-prevalidation:remote-receipt',
+    schema:'mel.infrastructure.remote-receipt/v1',capability:'sovereignty.storage'},
+  ai:{id:'companion-ai-prevalidation:remote-receipt',
+    schema:'mel.ai.remote-receipt/v1',capability:'sovereignty.ai'},
+};
+for(const [pendingAuthority,otherAuthority] of Object.keys(periodicAuthorities).flatMap(a=>
+  Object.keys(periodicAuthorities).filter(b=>a!==b).map(b=>[a,b]))){
   test(`pending ${pendingAuthority} receipt fences ${otherAuthority} queue admission`,async()=>{
     const db=await peerReceiptFixture();
     try{
-      const isGit=pendingAuthority==='source_control';
-      const id=isGit?'companion-source-control-prevalidation:remote-receipt'
-        :'companion-infrastructure-prevalidation:remote-receipt';
+      const {id,schema,capability}=periodicAuthorities[pendingAuthority];
       const now=Date.now();
-      const state={schema:isGit?'mel.source-control.remote-receipt/v1':'mel.infrastructure.remote-receipt/v1',
+      const state={schema,
         status:'PREPARED',source_sha:'a'.repeat(40),receipt:{command_id:'older',device_id:'device-1',
-          action:isGit?'sovereignty.source_control.health':'sovereignty.storage.health',
+          action:capability+'.health',
           prepared_at:now-1000,deadline_at:now+1000}};
       await db.prepare('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)')
         .bind(id,JSON.stringify(state),now).run();
       const execute=createPeriodicCompanionReceiptStore(db,otherAuthority).createExecutor({DB:db},
         {sourceSha:'a'.repeat(40),deviceId:'device-1',timeoutMs:1000});
-      const result=await execute({capability:otherAuthority==='source_control'?'sovereignty.source_control':'sovereignty.storage',action:'health'});
+      const result=await execute({capability:periodicAuthorities[otherAuthority].capability,action:'health'});
       assert.equal(result.code,'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED');
       assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
       assert.equal((await db.prepare('SELECT * FROM mel_sovereignty_runtime_state').all()).results.length,1);
@@ -219,7 +225,7 @@ test('simultaneous periodic authorities observing empty peer slots admit only on
         const first=stmt.first.bind(stmt);
         stmt.first=async(...args)=>{
           const row=await first(...args);
-          if(++reads===2){if(++arrived===2)release();await barrier;}
+          if(++reads===3){if(++arrived===3)release();await barrier;}
           return row;
         };
       }
@@ -238,17 +244,42 @@ test('simultaneous periodic authorities observing empty peer slots admit only on
     }};
   }
   try{
-    const a=binding(),b=binding(),opts={sourceSha:'a'.repeat(40),deviceId:'device-1',timeoutMs:10000};
+    const a=binding(),b=binding(),c=binding(),opts={sourceSha:'a'.repeat(40),deviceId:'device-1',timeoutMs:10000};
     const git=createPeriodicCompanionReceiptStore(a,'source_control').createExecutor({DB:a},opts);
     const infra=createPeriodicCompanionReceiptStore(b,'infrastructure').createExecutor({DB:b},opts);
+    const ai=createPeriodicCompanionReceiptStore(c,'ai').createExecutor({DB:c},opts);
     const results=await Promise.all([
       git({capability:'sovereignty.source_control',action:'health'}),
       infra({capability:'sovereignty.storage',action:'health'}),
+      ai({capability:'sovereignty.ai',action:'health'}),
     ]);
-    assert.equal(arrived,2);
+    assert.equal(arrived,3);
     assert.equal(results.filter(row=>row.ok===true).length,1);
-    assert.equal(results.filter(row=>row.code==='COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED').length,1);
+    assert.equal(results.filter(row=>row.code==='COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED').length,2);
     assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
     assert.equal((await db.prepare('SELECT * FROM mel_sovereignty_runtime_state').all()).results.length,1);
+  }finally{db.close();}
+});
+
+test('periodic local AI recovers its own receipt without sending another probe',async()=>{
+  const {db,id,state,plan}=await receiptRecoveryFixture();
+  const {id:aiId,schema,capability}=periodicAuthorities.ai;
+  try{
+    const aiState={...state,schema,source_sha:null,receipt:{...state.receipt,action:capability+'.health'}};
+    const aiPlan=JSON.stringify({...JSON.parse(plan),steps:[{action:aiState.receipt.action}]});
+    await db.prepare('UPDATE mel_sovereignty_runtime_state SET id=?,state_json=? WHERE id=?')
+      .bind(aiId,JSON.stringify(aiState),id).run();
+    const run=()=>runCompanionAiPrevalidationRuntime({DB:db},{force:true});
+    assert.equal((await run()).reason,'REMOTE_RECEIPT_PENDING');
+    await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?,?,?)')
+      .bind('command-1','device-1',aiPlan,'RUNNING',null,null).run();
+    assert.equal((await run()).reason,'REMOTE_RECEIPT_PENDING');
+    await db.prepare('UPDATE computer_commands SET status=?,result_json=? WHERE id=?')
+      .bind('SUCCEEDED',JSON.stringify({outputs:[{ready:true,model:'fixture'}]}),'command-1').run();
+    const result=await run();
+    assert.equal(result.reason,'REMOTE_RECEIPT_RECONCILED');
+    assert.equal(result.skipped,true);
+    assert.equal(result.prevalidated,undefined);
+    assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
   }finally{db.close();}
 });
