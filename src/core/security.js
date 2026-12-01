@@ -261,7 +261,7 @@ export function permissionBrokerPrincipal(request, env) {
   const secondaryUser = String(env.MEL_PERMISSION_SECONDARY_USER || '');
   const secondaryPassword = withoutTerminalNewline(env.MEL_PERMISSION_SECONDARY_PASSWORD || '');
   const secondaryOwner = String(env.MEL_PERMISSION_SECONDARY_OWNER_ID || '');
-  const validIdentity = value => value.length > 0 && value.length <= 80 && value === value.trim() && !/[\\x00-\\x1f\\x7f]/.test(value);
+  const validIdentity = value => value.length > 0 && value.length <= 80 && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
   if (!validIdentity(primaryUser) || !validIdentity(primaryOwner) || !primaryPassword) return null;
   const header = request.headers.get('Authorization') || '';
   const basic = basicCredentials(header);
