@@ -150,3 +150,15 @@ test('Job Object support is initialized before the worker starts to avoid a fast
   assert.ok(assign > start, 'assign the running worker to the already-created Job Object');
   assert.match(task.slice(start,assign), /Assign immediately after Start/);
 });
+
+test('integrated engine upgrades the previously installed 1.5.31 instead of retaining it', async () => {
+  const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  assert.equal(assets, dist);
+  const match = assets.match(/^\$Version\s*=\s*"(\d+)\.(\d+)\.(\d+)"/m);
+  assert.ok(match, 'engine must advertise a numeric version');
+  const [major, minor, patch] = match.slice(1).map(Number);
+  assert.ok(major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch > 31))),
+    'new native PowerShell engine must be newer than installed 1.5.31');
+  assert.match(installerSource, /installedVersion\.CompareTo\(embeddedVersion\)\s*>=\s*0/);
+});
