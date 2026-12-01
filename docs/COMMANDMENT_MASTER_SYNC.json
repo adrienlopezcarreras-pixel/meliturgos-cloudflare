@@ -25,8 +25,8 @@
       },
       "ci": {
         "success": 27,
-        "unfinished": 4,
-        "failure": 1,
+        "unfinished": 3,
+        "failure": 2,
         "release_run": 46621970903,
         "release_contract": "success",
         "package": "success_unsigned",
@@ -65,6 +65,13 @@
       "release_branch_compare": {
         "main_commits_missing": 15,
         "branch_commits": 39
+      },
+      "release_sync": {
+        "pr": 3370,
+        "head": "b44a2245f0beea34a9067ad851d7c757e967a883",
+        "base": "8d08536dd57c7c5ad942bfa6fcef2bec7c2c9a22",
+        "mergeable": true,
+        "status": "open_not_merged"
       }
     },
     "3": {
