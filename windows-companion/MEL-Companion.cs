@@ -1075,6 +1075,21 @@ static class MelApp
     }
 
     public static void OpenMel() { try { Process.Start(Server); } catch { } }
+    public static void OpenPermissionCenter()
+    {
+        Uri serverUri;
+        if (!Uri.TryCreate(Server, UriKind.Absolute, out serverUri) || serverUri.Scheme != Uri.UriSchemeHttps || !String.IsNullOrEmpty(serverUri.UserInfo))
+        {
+            MessageBox.Show("Adresse HTTPS du serveur requise.", "Permission Center");
+            return;
+        }
+        try {
+            var url = new Uri(serverUri, "/permission-center");
+            Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
+        } catch (Exception ex) {
+            MessageBox.Show("Impossible d'ouvrir le Permission Center : " + ex.Message, "Permission Center");
+        }
+    }
 
     public static Icon MakeIcon()
     {
@@ -1200,10 +1215,12 @@ static class MelApp
         Tray = new NotifyIcon(); Tray.Icon = MakeIcon(); Tray.Text = "MEL Companion"; Tray.Visible = true;
         var menu = new ContextMenuStrip(); menu.BackColor = Panel; menu.ForeColor = Text; menu.Font = new Font("Segoe UI", 10);
         var open = menu.Items.Add("Ouvrir MEL"); var show = menu.Items.Add("Afficher le compagnon");
-        var permissions = menu.Items.Add("Autorisations");
+        var permissions = menu.Items.Add("Autorisations locales");
+        var centralPermissions = menu.Items.Add("Permission Center — droits centraux");
         menu.Items.Add("-"); var quit = menu.Items.Add("Quitter MEL Companion");
         open.Click += delegate { OpenMel(); }; show.Click += delegate { ShowMain(); };
         permissions.Click += delegate { using (var form = new PermissionsForm()) form.ShowDialog(); };
+        centralPermissions.Click += delegate { OpenPermissionCenter(); };
         quit.Click += delegate { Exit(); };
         Tray.ContextMenuStrip = menu;
         Tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowMain(); };
