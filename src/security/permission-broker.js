@@ -274,6 +274,19 @@ export async function maybeHandlePermissionBroker(request, env) {
     }
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
+    // Revocation is owner-scoped and idempotent; never expose credential hashes.
+    const bindingRevoke = url.pathname.match(/^\/api\/permissions\/v1\/devices\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/revoke$/);
+    if (bindingRevoke && request.method === 'POST') {
+      const deviceId = bindingRevoke[1];
+      const row = await env.DB.prepare('SELECT device_id FROM permission_device_bindings WHERE device_id=? AND owner_id=?').bind(deviceId, owner).first();
+      if (!row) return fail('PERMISSION_DEVICE_BINDING_NOT_FOUND', 404);
+      await env.DB.prepare('UPDATE permission_device_bindings SET revoked_at=? WHERE device_id=? AND owner_id=? AND revoked_at IS NULL').bind(Date.now(), deviceId, owner).run();
+      return json({ok:true,device_id:deviceId,revoked:true});
+    }
+    if (url.pathname === API + '/devices' && request.method === 'GET') {
+      const rows = await env.DB.prepare('SELECT device_id,created_at,revoked_at FROM permission_device_bindings WHERE owner_id=? ORDER BY device_id').bind(owner).all();
+      return json({ok:true,devices:rows.results || []});
+    }
     if (url.pathname === API + '/audit' && request.method === 'GET') {
       const rows = await env.DB.prepare(`SELECT event_id, actor_id, grant_id, action, event_at, details_json
         FROM permission_audit WHERE owner_id=? ORDER BY event_at DESC LIMIT 200`).bind(owner).all();
