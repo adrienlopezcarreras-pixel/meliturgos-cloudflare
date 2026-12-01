@@ -213,6 +213,26 @@ async function propose(args){
   return {request_id:data.request_id,status:'pending_native_confirmation',executed:false,verified:false};
  }finally{clearTimeout(timeout);}
 }
+// Keep authenticated heartbeat reports separate from installed-binary proof.
+function reportedVersion(value){
+ return typeof value==='string'&&value.length<=80&&/^\d+\.\d+\.\d+(?:[.-][A-Za-z0-9]+)*$/.test(value)?value:null;
+}
+function reportedHeartbeat(value){
+ return Number.isSafeInteger(value)&&value>0?value:null;
+}
+function versionStatus(metadata,now){
+ const engineAt=reportedHeartbeat(metadata?.engine_heartbeat_at);
+ const desktopAt=reportedHeartbeat(metadata?.supervisor_heartbeat_at);
+ const fresh=at=>at!==null&&at<=now&&now-at<35000;
+ return {
+  engine_version:reportedVersion(metadata?.engine_version),
+  engine_heartbeat_at:engineAt,
+  engine_heartbeat_fresh:fresh(engineAt),
+  desktop_version:reportedVersion(metadata?.version),
+  desktop_heartbeat_at:desktopAt,
+  desktop_heartbeat_fresh:fresh(desktopAt)
+ };
+}
 async function getStatus(args){
  if(!validUrl)throw new Error('MEL_MCP_SERVER_URL_MUST_BE_HTTPS_ORIGIN');
  if(!ownerToken)throw new Error('MEL_MCP_OWNER_TOKEN_NOT_SET');
@@ -243,10 +263,12 @@ async function getStatus(args){
   let data;
   try{data=JSON.parse(raw);}catch{throw new Error('MEL_STATUS_INVALID_JSON');}
   if(!data||typeof data!=='object'||data.ok!==true||!Array.isArray(data.devices)||data.devices.some(d=>!d||typeof d!=='object'||Array.isArray(d))||(data.commands!==undefined&&(!Array.isArray(data.commands)||data.commands.some(c=>!c||typeof c!=='object'||Array.isArray(c)))))throw new Error('MEL_STATUS_INVALID');
+  const statusAt=Date.now();
   return {devices:data.devices.map(d=>({
    id:String(d.id||''),name:String(d.name||''),online:d.online===true,
    halted:d.halted===true,remote_access_enabled:d.metadata?.remote_access_enabled===true,
-   last_seen_at:Number(d.last_seen_at||0),platform:String(d.platform||'')
+   last_seen_at:Number(d.last_seen_at||0),platform:String(d.platform||''),
+   ...versionStatus(d.metadata,statusAt)
   })),selected_id:data.selected_id||null,
    commands:(Array.isArray(data.commands)?data.commands:[]).slice(0,20).map(c=>({
     id:String(c.id||''),status:String(c.status||''),created_at:Number(c.created_at||0),
