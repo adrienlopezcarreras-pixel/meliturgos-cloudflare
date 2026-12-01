@@ -453,10 +453,27 @@ test('secondary Broker owner completes exact-device grant, authorization and rev
   assert.equal((await after.json()).authorized,false);
 });
 
-test('secondary Broker identity cannot reach grants or health without configured device binding',async()=>{
+test('secondary Broker identity cannot create grants without configured device binding',async()=>{
   const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef'};
   const secondary={authorization:'Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD)};
   const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600},{...secondary,'idempotency-key':'secondary-without-device-0001'}),e);
   assert.equal(denied.status,403);
   assert.equal(e.DB.grants.length,0);
+});
+
+test('Broker routes reject noncanonical device identifiers without normalization',async()=>{
+  const e=env();
+  const exact='p'.repeat(128);
+  const payload={scope:'companion:powershell',resource:exact,device_id:exact,ttl_seconds:3600};
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{'idempotency-key':'canonical-device-grant-0001'}),e);
+  assert.equal(created.status,201);
+  for(const id of [' '+exact,exact+' ',exact+'x',exact+'\n',null,123]){
+    for(const path of ['/api/permissions/v1/grants','/api/permissions/v1/authorize']){
+      const response=await maybeHandlePermissionBroker(request(path,'POST',{...payload,device_id:id},{'idempotency-key':'canonical-device-invalid-0001'}),e);
+      assert.equal(response.status,400, path+' '+JSON.stringify(id));
+    }
+  }
+  assert.equal(e.DB.grants.length,1);
+  const allowed=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',payload),e);
+  assert.equal(allowed.status,200);
 });
