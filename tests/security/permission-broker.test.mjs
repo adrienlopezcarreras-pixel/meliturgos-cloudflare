@@ -550,3 +550,12 @@ test('MEL execution scope rejects an unconfigured secondary device', async () =>
   assert.equal((await denied.json()).code,'PERMISSION_DEVICE_NOT_ALLOWED');
   assert.equal(e.DB.grants.length,0);
 });
+
+test('MEL execution grant issuance stays disabled until device ownership integration is qualified', async()=>{
+  const e=env();
+  const response=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{scope:'mel:execute',resource:'PC-01',device_id:'PC-01',ttl_seconds:300},{'idempotency-key':'mel-execution-disabled-01'}),e);
+  assert.equal(response.status,501);
+  assert.equal((await response.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
+  assert.equal(e.DB.grants.length,0);
+  assert.equal(e.DB.audit.length,0);
+});
