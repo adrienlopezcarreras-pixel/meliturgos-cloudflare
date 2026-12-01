@@ -48,3 +48,47 @@ test('D1 mel.work.v1 enforces lease owner, expiry and checkpoint sequence in con
     db.close();
   }
 });
+
+test('D1 mel.work.v1 requires an active exact-device Broker grant at claim and every later boundary', async () => {
+  const db = sqliteD1();
+  try {
+    const permissionEnv = { DB: db, MELITURGOS_USER: 'adrien', MELITURGOS_PASSWORD: 'test-primary-secret' };
+    const repository = new D1DevJobRepository(db, { permissionEnv });
+    const job = await repository.create({ id: 'mel-work-d1-broker-guard-01', requested_by: 'via-test', goal: 'Broker enforcement' });
+    const permission = { owner: 'adrien', deviceId: 'VIA-PC-01' };
+    const now = Date.now();
+    assert.equal(await repository.claimMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:broker-guard:1', now, leaseMs: 60_000,
+      permission: { owner: 'adrien', deviceId: 'VIA-PC-01' },
+    }), null, 'missing Broker grant denies claim');
+
+    await db.prepare(`INSERT INTO permission_grants
+      (grant_id,owner_id,scope,resource,device_id,status,issued_by,created_at,expires_at,revoked_at,idempotency_key,request_hash)
+      VALUES(?,?,?,?,?,'ACTIVE',?,?,?,NULL,?,?)`).bind(
+        '11111111-1111-4111-8111-111111111111','adrien','mel:execute','VIA-PC-01','VIA-PC-01',
+        'adrien',now,now+300_000,'mel-work-broker-guard-01','hash',
+      ).run();
+    const lease = await repository.claimMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:broker-guard:1', now: Date.now(), leaseMs: 60_000,
+      permission,
+    });
+    assert.ok(lease, 'active exact-device Broker grant permits claim');
+    assert.equal(await repository.heartbeatMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:broker-guard:1', now: Date.now(), leaseMs: 60_000,
+      permission: { owner: 'adrien', deviceId: 'OTHER-PC' },
+    }), null, 'wrong device blocks heartbeat');
+
+    await db.prepare("UPDATE permission_grants SET status='REVOKED',revoked_at=? WHERE grant_id=?")
+      .bind(Date.now(),'11111111-1111-4111-8111-111111111111').run();
+    assert.equal(await repository.heartbeatMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:broker-guard:1', now: Date.now(), leaseMs: 60_000,
+      permission,
+    }), null, 'revocation blocks heartbeat immediately');
+    assert.equal(await repository.checkpointMelWork(job.id, {
+      agentId: 'via-win-01', idempotencyKey: 'claim:broker-guard:1', now: Date.now(), permission,
+      checkpoint: { sequence: 1, phase: 'resume', progress: 10, source_sha: 'e'.repeat(40) },
+    }), null, 'revocation blocks checkpoint');
+  } finally {
+    db.close();
+  }
+});
