@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createCompanionSovereigntyExecutor} from '../../src/portability/companion-sovereignty-executor.js';
-function fakeDb({claimed=false,pollOutages=0,successAfterOutage=false}={}){
+function fakeDb({claimed=false,pollOutages=0,successAfterOutage=false,resultJson=JSON.stringify({outputs:[{proof:'recovered'}]})}={}){
  const commands=new Map(),updates=[],polls=[];
  let inserts=0;
  const db={
@@ -14,7 +14,7 @@ function fakeDb({claimed=false,pollOutages=0,successAfterOutage=false}={}){
         if(sql.includes('result_json')){
          polls.push(args);
          if(pollOutages>0){pollOutages--;throw Error('temporary D1 read failure');}
-         if(successAfterOutage)return {status:'SUCCEEDED',result_json:JSON.stringify({outputs:[{proof:'recovered'}]})};
+         if(successAfterOutage)return {status:'SUCCEEDED',result_json:resultJson};
         }
         return {status:claimed?'RUNNING':'PENDING'};
        }
@@ -85,4 +85,30 @@ test('persistent D1 polling outage still attempts pending-only timeout cleanup',
  assert.ok(result.poll_failures>0);
  assert.equal(fixture.updates.length,1);
  assert.match(fixture.updates[0].sql,/status='PENDING'/);
+});
+
+test('terminal remote status without result evidence is not success and cannot trigger replay',async()=>{
+ for(const resultJson of [null,'{invalid','{}','{"outputs":[]}','{"outputs":[null]}','{"outputs":[[]]}','{"outputs":[{}]}']){
+  const fixture=fakeDb({successAfterOutage:true,resultJson});
+  const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{timeoutMs:1000,pollIntervalMs:100});
+  const result=await execute({capability:'sovereignty.source_control',action:'health'});
+  assert.equal(result.ok,false);
+  assert.equal(result.code,'COMPANION_SOVEREIGNTY_RESULT_UNVERIFIED');
+  assert.equal(result.execution_outcome,'UNKNOWN');
+  assert.equal(result.last_known_status,'SUCCEEDED');
+  assert.equal(fixture.inserts,1);
+  assert.deepEqual(fixture.polls[0],[result.command_id,result.device_id]);
+  assert.equal(fixture.updates.length,0);
+ }
+});
+test('remote output cannot replace authoritative command correlation',async()=>{
+ const fixture=fakeDb({successAfterOutage:true,resultJson:JSON.stringify({outputs:[{ok:false,code:'LOCAL_FAILURE',command_id:'wrong-command',device_id:'wrong-device'}]})});
+ const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{timeoutMs:1000,pollIntervalMs:100});
+ const result=await execute({capability:'sovereignty.source_control',action:'health'});
+ assert.equal(result.ok,false);
+ assert.equal(result.code,'LOCAL_FAILURE');
+ assert.equal(result.device_id,'my-win-pc');
+ assert.equal(fixture.commands.has(result.command_id),true);
+ assert.deepEqual(fixture.polls[0],[result.command_id,result.device_id]);
+ assert.equal(fixture.inserts,1);
 });
