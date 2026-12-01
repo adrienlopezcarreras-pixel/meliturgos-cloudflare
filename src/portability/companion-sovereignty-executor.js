@@ -360,11 +360,11 @@ export function createCompanionSovereigntyExecutor(env,{
     let receiptDiagnosis=null;
     try{
       const cancelled=await env.DB.prepare(`UPDATE computer_commands
-        SET status='FAILED',error_code='COMPANION_SOVEREIGNTY_TIMEOUT'
+        SET status='FAILED',finished_at=?,error_code='COMPANION_SOVEREIGNTY_TIMEOUT'
         WHERE id=? AND device_id=? AND status='PENDING'
           ${atomicDispatch?'AND session_id=? AND plan_json=? AND claimed_at IS NULL AND finished_at IS NULL':''}`)
-        .bind(commandId,device.id,...(atomicDispatch?[sessionId,planJson]:[])).run();
-      pendingCancelled=Number(cancelled?.meta?.changes||0)>0;
+        .bind(Date.now(),commandId,device.id,...(atomicDispatch?[sessionId,planJson]:[])).run();
+      pendingCancelled=cancelled?.success!==false&&cancelled?.meta?.changes===1;
       if(pendingCancelled)finalStatus='FAILED';
       else{
         receiptDiagnosis=await inspectCompanionSovereigntyReceipt(env.DB,{commandId,deviceId:device.id,
