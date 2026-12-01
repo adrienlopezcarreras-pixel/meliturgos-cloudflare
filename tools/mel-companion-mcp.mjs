@@ -147,12 +147,13 @@ async function readPowerShellCommand(computerId,commandId){
  }finally{clearTimeout(timeout);}
 }
 function formatPowerShellCommand(command){
- const result=command?.result&&typeof command.result==='object'?command.result:{};
+ const hasReceipt=command?.result!==null&&typeof command?.result==='object'&&!Array.isArray(command.result);
+ const result=hasReceipt?command.result:{};
  const outputs=Array.isArray(result.outputs)?result.outputs:[];
  const output=outputs.find(x=>x&&x.action==='system.exec');
  const status=String(command?.status||'UNKNOWN');
  const terminal=['SUCCEEDED','FAILED'].includes(status);
- if(output){
+ if(terminal&&output){
   return {
    command_id:command.id,status,executed:true,verified:false,
    exit_code:Number.isInteger(output.exit_code)?output.exit_code:null,
@@ -170,7 +171,7 @@ function formatPowerShellCommand(command){
   verified:false,
   error_code:command?.error_code||null,
   finished_at:command?.finished_at??null,
-  device_reported:terminal
+  device_reported:terminal&&hasReceipt
  };
 }
 async function waitPowerShell(args){

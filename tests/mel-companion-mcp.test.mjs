@@ -490,3 +490,27 @@ test('PowerShell MCP rejects malformed owner token before any HTTP request',asyn
  assert.equal(results[0].result.isError,true);
  assert.match(results[0].result.content[0].text,/MEL_MCP_OWNER_TOKEN_INVALID/);
 });
+
+test('PowerShell MCP distinguishes server revocation without a device receipt',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:216,method:'tools/call',
+  params:{name:'mel_companion_powershell_wait',arguments:{
+   computer_id:'win-test',
+   command_id:'00000000-0000-4000-8000-000000000001',
+   wait_ms:0
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+  MEL_MCP_TEST_POWERSHELL_SERVER_REVOKED:'1',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.equal(data.status,'FAILED');
+ assert.equal(data.executed,null);
+ assert.equal(data.execution_state,'UNKNOWN');
+ assert.equal(data.verified,false);
+ assert.equal(data.device_reported,false);
+ assert.equal(data.error_code,'PERMISSION_GRANT_REVOKED');
+});
