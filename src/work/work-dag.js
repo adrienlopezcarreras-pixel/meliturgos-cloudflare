@@ -207,7 +207,7 @@ export class WorkDagRunner {
     return this.store.save(dag);
   }
 
-  async run(initialDag = null, { maxSteps = Infinity } = {}) {
+  async run(initialDag = null, { maxSteps = Infinity, assertActive = () => {} } = {}) {
     // A bounded number of nodes per invocation lets cron resume long jobs
     // without keeping a single HTTP request or Worker alive for the whole job.
     const budget = maxSteps === Infinity ? Infinity : Math.max(1, Math.min(16, Number(maxSteps) || 1));
@@ -215,6 +215,7 @@ export class WorkDagRunner {
     let dag = initialDag || await this.store.load();
     if (!dag) throw Object.assign(new Error('WORK_DAG_NOT_FOUND'), { code: 'WORK_DAG_NOT_FOUND' });
     this.assertBinding(dag);
+    assertActive();
 
     // Persist may return a new object; never retain node references across
     // checkpoint writes. Refuse ambiguous side effects before any retry.
@@ -227,6 +228,7 @@ export class WorkDagRunner {
     }
     const interruptedIds = dag.nodes.filter(node => node.status === WORK_NODE_STATUS.RUNNING).map(node => node.id);
     for (const id of interruptedIds) {
+      assertActive();
       const node = dag.nodes.find(candidate => candidate.id === id);
       node.status = WORK_NODE_STATUS.PENDING;
       node.result = null;
@@ -237,6 +239,7 @@ export class WorkDagRunner {
     }
 
     while (true) {
+      assertActive();
       if (dag.nodes.every((node) => node.status === WORK_NODE_STATUS.COMPLETED)) {
         dag.status = WORK_DAG_STATUS.COMPLETED;
         return this.persist(dag, 'WORK_DAG_COMPLETED');
@@ -264,6 +267,7 @@ export class WorkDagRunner {
       const node = dag.nodes.find((candidate) => candidate.id === ready.id);
 
       try {
+        assertActive();
         if (node.kind === 'TEACHER') {
           const request = node.payload?.request;
           if (!request || request.type !== 'MEL_TEACHER_REVIEW_REQUEST' || !request.request_id) {
@@ -278,6 +282,7 @@ export class WorkDagRunner {
         const executor = this.executors[node.kind] || this.executors[node.kind.toLowerCase()];
         if (!executor) throw Object.assign(new Error(`WORK_EXECUTOR_REQUIRED:${node.kind}`), { code: 'WORK_EXECUTOR_REQUIRED' });
         const result = clean(await executor(node, dag));
+        assertActive();
         const artifacts = Array.isArray(result?.artifacts) ? clean(result.artifacts) : [];
         node.result = result;
         node.artifacts = artifacts;
@@ -293,6 +298,10 @@ export class WorkDagRunner {
           return this.persist(dag, 'WORK_DAG_YIELDED_FOR_RESUME', { completed_now: completedNow, budget });
         }
       } catch (error) {
+        // Lost ownership is not a task failure; preserve the last durable
+        // RUNNING checkpoint for the next legitimate owner.
+        assertActive();
+        if (error?.code === 'WORK_DAG_LEASE_LOST') throw error;
         node.status = WORK_NODE_STATUS.FAILED;
         node.error = String(error?.code || error?.message || error).slice(0, 1000);
         dag.status = WORK_DAG_STATUS.BLOCKED;
