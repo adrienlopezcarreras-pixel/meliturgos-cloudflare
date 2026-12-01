@@ -701,26 +701,29 @@ export class D1DevJobRepository {
       return null;
     }
     if (!['QUEUED', 'CLAIMED'].includes(String(job.status || '').toUpperCase())) return null;
-    const melWork = { ...(job.result_json?.mel_work || {}), lease: requested };
+    const history = [...new Set([...(job.result_json?.mel_work?.used_keys || []), ...(current ? [current.idempotency_key] : [])])];
+    if (history.includes(requested.idempotency_key) || history.length >= 4096) return null;
+    const melWork = { ...(job.result_json?.mel_work || {}), used_keys: [...history, requested.idempotency_key], lease: requested };
     const result = { ...(job.result_json || {}), mel_work: melWork };
     if (!this.db) {
       const row = this.memory.get(id);
       if (!row || !['QUEUED', 'CLAIMED'].includes(String(row.status || '').toUpperCase())) return null;
       const active = row.result_json?.mel_work?.lease;
       if (active && (Number(active.expires_at) > now || active.idempotency_key === requested.idempotency_key)) return null;
+      if ((row.result_json?.mel_work?.used_keys || []).includes(requested.idempotency_key)) return null;
       const claimed = { ...row, result_json: result, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) };
       this.memory.set(id, claimed);
       await this.recordEvolution(claimed, 'JOB_UPDATED', { mel_work: 'LEASE_CLAIMED', agent_id: requested.agent_id });
       return requested;
     }
     const write = await this.db.prepare(
-      "UPDATE dev_jobs SET result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.lease',json(?)),updated_at=? " +
+      "UPDATE dev_jobs SET result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.lease',json(?),'$.mel_work.used_keys',json(?)),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') " +
       "AND (json_extract(result_json,'$.mel_work.lease.expires_at') IS NULL OR json_extract(result_json,'$.mel_work.lease.expires_at')<=?) " +
-      "AND json_extract(result_json,'$.mel_work.lease.idempotency_key') IS NOT ? " +
+      "AND json_extract(result_json,'$.mel_work.lease.idempotency_key') IS NOT ? AND NOT EXISTS (SELECT 1 FROM json_each(result_json,'$.mel_work.used_keys') WHERE value=?) AND COALESCE(json_array_length(result_json,'$.mel_work.used_keys'),0)=? " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
       "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
-    ).bind(JSON.stringify(requested), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, now, requested.idempotency_key, MAINTENANCE_FENCE_ID).run();
+    ).bind(JSON.stringify(requested), JSON.stringify(melWork.used_keys), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, now, requested.idempotency_key, requested.idempotency_key, (job.result_json?.mel_work?.used_keys || []).length, MAINTENANCE_FENCE_ID).run();
     if (Number(write?.meta?.changes) !== 1) {
       const raced = await this.get(id);
       const existing = raced?.result_json?.mel_work?.lease;
