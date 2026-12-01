@@ -284,6 +284,14 @@ export function permissionBrokerDeviceAllowed(env, principal, deviceId) {
   if (principal.owner === primaryOwner && principal.actor === String(env.MELITURGOS_USER || '')) return true;
   if (principal.owner !== String(env.MEL_PERMISSION_SECONDARY_OWNER_ID || '') ||
       principal.actor !== String(env.MEL_PERMISSION_SECONDARY_USER || '') || !principal.owner || !principal.actor) return false;
+  const primaryPassword = withoutTerminalNewline(env.MELITURGOS_PASSWORD || '');
+  const secondaryPassword = withoutTerminalNewline(env.MEL_PERMISSION_SECONDARY_PASSWORD || '');
+  const primaryUser = String(env.MELITURGOS_USER || '');
+  const validIdentity = value => value.length > 0 && value.length <= 80 && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+  if (!validIdentity(primaryUser) || !validIdentity(primaryOwner) || !primaryPassword ||
+      !validIdentity(principal.actor) || !validIdentity(principal.owner) ||
+      principal.actor === primaryUser || principal.owner === primaryOwner ||
+      secondaryPassword.length < 32 || safeEqual(secondaryPassword, primaryPassword)) return false;
   const configured = String(env.MEL_PERMISSION_SECONDARY_DEVICE_IDS || '');
   const ids = configured.split(',');
   if (!configured || ids.length > 64 || ids.some(id => !/^[A-Za-z0-9._:-]{1,128}$/.test(id))) return false;
