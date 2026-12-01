@@ -176,7 +176,7 @@ async function handleAuthorize(request, env, principal, now) {
   const deviceId = typeof body?.device_id === 'string' ? body.device_id : '';
   const owner = principal.owner;
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
-  if (!IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
+  if (scope === 'mel:execute' || !IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (['companion:powershell', 'mel:execute'].includes(scope) && (!deviceId || resource === '*' || resource !== deviceId))
