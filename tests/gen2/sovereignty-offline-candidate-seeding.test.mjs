@@ -1,3 +1,5 @@
+import { createPeriodicCompanionReceiptStore } from '../../src/portability/periodic-companion-receipt-store.js';
+import { ensureCompanionSovereigntyTables } from '../../src/portability/companion-sovereignty-executor.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
@@ -163,5 +165,90 @@ test('all eight infrastructure targets respect an outstanding shared remote rece
     assert.equal(saved.diagnosis.outcome,'SUCCEEDED');
     assert.equal(JSON.stringify(saved).includes('private'),false);
     assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
+  }finally{db.close();}
+});
+
+async function peerReceiptFixture(){
+  const db=sqliteD1();
+  await ensureCompanionSovereigntyTables(db);
+  await db.prepare(`CREATE TABLE mel_sovereignty_runtime_state(
+    id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
+  const now=Date.now()-1000;
+  await db.prepare(`INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,
+    halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)`)
+    .bind('device-1','fixture','fixture','windows','[]','[]',0,now,now,
+      JSON.stringify({engine_heartbeat_at:now})).run();
+  return db;
+}
+
+for(const [pendingAuthority,otherAuthority] of [
+  ['source_control','infrastructure'],['infrastructure','source_control'],
+]){
+  test(`pending ${pendingAuthority} receipt fences ${otherAuthority} queue admission`,async()=>{
+    const db=await peerReceiptFixture();
+    try{
+      const isGit=pendingAuthority==='source_control';
+      const id=isGit?'companion-source-control-prevalidation:remote-receipt'
+        :'companion-infrastructure-prevalidation:remote-receipt';
+      const now=Date.now();
+      const state={schema:isGit?'mel.source-control.remote-receipt/v1':'mel.infrastructure.remote-receipt/v1',
+        status:'PREPARED',source_sha:'a'.repeat(40),receipt:{command_id:'older',device_id:'device-1',
+          action:isGit?'sovereignty.source_control.health':'sovereignty.storage.health',
+          prepared_at:now-1000,deadline_at:now+1000}};
+      await db.prepare('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)')
+        .bind(id,JSON.stringify(state),now).run();
+      const execute=createPeriodicCompanionReceiptStore(db,otherAuthority).createExecutor({DB:db},
+        {sourceSha:'a'.repeat(40),deviceId:'device-1',timeoutMs:1000});
+      const result=await execute({capability:otherAuthority==='source_control'?'sovereignty.source_control':'sovereignty.storage',action:'health'});
+      assert.equal(result.code,'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED');
+      assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,0);
+      assert.equal((await db.prepare('SELECT * FROM mel_sovereignty_runtime_state').all()).results.length,1);
+    }finally{db.close();}
+  });
+}
+
+test('simultaneous periodic authorities observing empty peer slots admit only one queue write',async()=>{
+  const db=await peerReceiptFixture();
+  let arrived=0,release;
+  const barrier=new Promise(resolve=>release=resolve);
+  function binding(){
+    let reads=0;
+    return {prepare(sql){
+      const stmt=db.prepare(sql);
+      if(sql.includes('SELECT state_json FROM mel_sovereignty_runtime_state')){
+        const first=stmt.first.bind(stmt);
+        stmt.first=async(...args)=>{
+          const row=await first(...args);
+          if(++reads===2){if(++arrived===2)release();await barrier;}
+          return row;
+        };
+      }
+      if(sql.includes('INSERT INTO computer_commands')){
+        let values=[];
+        const bind=stmt.bind.bind(stmt),run=stmt.run.bind(stmt);
+        stmt.bind=(...args)=>{values=args;return bind(...args);};
+        stmt.run=async()=>{
+          const saved=await run();
+          await db.prepare('UPDATE computer_commands SET status=?,result_json=? WHERE id=?')
+            .bind('SUCCEEDED',JSON.stringify({outputs:[{ok:true}]}),values[0]).run();
+          return saved;
+        };
+      }
+      return stmt;
+    }};
+  }
+  try{
+    const a=binding(),b=binding(),opts={sourceSha:'a'.repeat(40),deviceId:'device-1',timeoutMs:10000};
+    const git=createPeriodicCompanionReceiptStore(a,'source_control').createExecutor({DB:a},opts);
+    const infra=createPeriodicCompanionReceiptStore(b,'infrastructure').createExecutor({DB:b},opts);
+    const results=await Promise.all([
+      git({capability:'sovereignty.source_control',action:'health'}),
+      infra({capability:'sovereignty.storage',action:'health'}),
+    ]);
+    assert.equal(arrived,2);
+    assert.equal(results.filter(row=>row.ok===true).length,1);
+    assert.equal(results.filter(row=>row.code==='COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED').length,1);
+    assert.equal((await db.prepare('SELECT * FROM computer_commands').all()).results.length,1);
+    assert.equal((await db.prepare('SELECT * FROM mel_sovereignty_runtime_state').all()).results.length,1);
   }finally{db.close();}
 });
