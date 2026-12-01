@@ -197,10 +197,22 @@ export function createCompanionSovereigntyExecutor(env,{
       .bind(commandId,device.id,sessionId,JSON.stringify(plan),'PENDING',now).run();
 
     const deadline=now+boundedWaitMs;
+    const pollDelay=Math.max(100,Math.min(1000,Number(pollIntervalMs)||300));
+    let pollFailures=0;
     while(Date.now()<deadline){
-      const row=await env.DB.prepare(`SELECT status,result_json,error_code
-        FROM computer_commands WHERE id=? AND device_id=? LIMIT 1`)
-        .bind(commandId,device.id).first();
+      let row;
+      try{
+        row=await env.DB.prepare(`SELECT status,result_json,error_code
+          FROM computer_commands WHERE id=? AND device_id=? LIMIT 1`)
+          .bind(commandId,device.id).first();
+      }catch{
+        // A temporary read outage must not abandon or replay an admitted
+        // remote command. Resume polling the same device and command ID.
+        pollFailures++;
+        const remaining=deadline-Date.now();
+        if(remaining>0)await sleep(Math.min(pollDelay,remaining));
+        continue;
+      }
 
       const status=String(row?.status||'');
       if(status==='SUCCEEDED'){
@@ -221,7 +233,8 @@ export function createCompanionSovereigntyExecutor(env,{
           device_id:device.id,
         };
       }
-      await sleep(Math.max(100,Math.min(1000,Number(pollIntervalMs)||300)));
+      const remaining=deadline-Date.now();
+      if(remaining>0)await sleep(Math.min(pollDelay,remaining));
     }
 
     // Revoke a still-pending command when the caller gives up. Otherwise a
@@ -251,6 +264,7 @@ export function createCompanionSovereigntyExecutor(env,{
       pending_cancelled:pendingCancelled,
       work_may_still_run:!pendingCancelled,
       last_known_status:finalStatus,
+      poll_failures:pollFailures,
     };
   };
 }
