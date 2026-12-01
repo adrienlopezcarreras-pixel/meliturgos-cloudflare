@@ -6,6 +6,7 @@ on:
       - 'src/api/native-chat.js'
       - 'src/work/mel-general-kickoff.js'
       - 'src/work/work-dag.js'
+      - 'tests/work-dag-resume.test.mjs'
       - 'src/work/d1-work-run-lease.js'
       - 'src/capabilities/work-capabilities.js'
       - 'tests/work-augmentio-goal-context.test.mjs'
@@ -55,6 +56,8 @@ jobs:
         run: node --test tests/d1-work-run-lease.test.mjs
       - name: Validate existing Work DAG contracts
         run: node --test tests/mel-work-kickoff.test.mjs
+      - name: Validate interrupted Work DAG recovery and durable checkpoints
+        run: node --test tests/work-dag-resume.test.mjs
       - name: Preserve candidate-branch precondition for isolated Dev Bridge tests
         run: git switch -c candidate/mel-core-durable-ci
       - name: Full regression suite
