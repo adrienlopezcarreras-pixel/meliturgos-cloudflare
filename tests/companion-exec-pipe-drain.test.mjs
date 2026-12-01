@@ -6,7 +6,7 @@ import { CURRENT_COMPANION_ENGINE_VERSION } from '../src/devices/computer-compan
 test('system.exec drains both pipes into bounded buffers and contains the process tree', async () => {
   for (const file of ['../assets/MEL-Computer-Companion.ps1', '../dist/MEL-Computer-Companion.ps1']) {
     const ps = await readFile(new URL(file, import.meta.url), 'utf8');
-    const start = ps.indexOf('function PcControl-SystemExec($payload)');
+    const start = ps.indexOf('function PcControl-SystemExec($payload,');
     const end = ps.indexOf('function Perform-PcControl', start);
     assert.ok(start > 0 && end > start, file + ': system.exec function must exist');
     const exec = ps.slice(start, end);
