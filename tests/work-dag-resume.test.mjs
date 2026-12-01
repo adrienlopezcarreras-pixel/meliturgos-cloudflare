@@ -294,3 +294,28 @@ test('ownership loss during a non-idempotent executor never permits automatic re
   assert.equal(result.nodes[1].status,WORK_NODE_STATUS.PENDING);
   assert.equal(calls,1);
 });
+
+test('verified terminal mission resumes without modifying its completion receipt', async () => {
+  const {store,job}=await setup('terminal-resume-no-rewrite');
+  await store.save(createWorkDag({jobId:job.id,goal:'Preserve completed mission',
+    nodes:[{id:'one',idempotent:true}]}));
+  let calls=0;
+  const runner=new WorkDagRunner({store,executors:{TASK:async()=>{
+    calls++;return {artifacts:[{name:'proof'}]};
+  }}});
+  const completed=await runner.run();
+  assert.equal(completed.status,WORK_DAG_STATUS.COMPLETED);
+  assert.equal(await verifyWorkDag(completed),true);
+  let writes=0;
+  const originalSave=store.save.bind(store);
+  store.save=async dag=>{writes++;return originalSave(dag);};
+  const restarted=new WorkDagRunner({store,executors:{TASK:async()=>{calls++;}}});
+  for(let n=0;n<3;n++)assert.deepEqual(await restarted.run(),completed);
+  assert.equal(writes,0);
+  assert.equal(calls,1);
+  assert.equal(completed.audit.filter(row=>row.event==='WORK_DAG_COMPLETED').length,1);
+  await assert.rejects(restarted.run({...completed,goal:'tampered'}),
+    {code:'WORK_DAG_INTEGRITY_MISMATCH'});
+  assert.equal(writes,0);
+  assert.deepEqual(await store.load(),completed);
+});
