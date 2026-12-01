@@ -128,10 +128,44 @@
       }
     },
     "3": {
-      "status": "awaiting_owner_update",
+      "status": "in_progress",
       "prs": [
-        3368
-      ]
+        3368,
+        3371,
+        3369
+      ],
+      "permission_center": {
+        "pr": 3371,
+        "status": "merged_into_integration",
+        "qualified_head": "8021baaadcbfcb88ed2a02120c93b834a0bd634a",
+        "ci_success": 7,
+        "merge_commit": "a4b4158e033657a175489ac8981a4c1e011b68cd"
+      },
+      "latest_qualification": {
+        "head": "82e7aee746036a14e1eafa25f4ae5ae006dabf8e",
+        "counts": {
+          "queued": 21,
+          "pending": 4,
+          "success": 5,
+          "in_progress": 2
+        }
+      },
+      "lab": {
+        "status": "paused",
+        "resume": "explicit_owner_instruction_only"
+      },
+      "tasks": [
+        "Separate authenticated owner identities",
+        "Integrate Broker with MEL and VIA",
+        "Qualify common Windows package and physical candidate"
+      ],
+      "physical_candidate_tested": false,
+      "production_deployed": false,
+      "dependencies": [
+        1,
+        2
+      ],
+      "budget_extra_eur": 0
     }
   },
   "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
