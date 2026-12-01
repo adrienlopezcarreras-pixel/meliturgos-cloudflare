@@ -283,3 +283,84 @@ for (const kind of ['memory','d1']) {
     } finally {DB?.close();}
   });
 }
+
+function claimHeartbeatTestScheduler() {
+  let seq=0;
+  const pending=new Map();
+  return {
+    schedule(fn){const id=++seq;pending.set(id,fn);return id;},
+    cancel(id){pending.delete(id);},
+    async tick(){const all=[...pending];pending.clear();for(const [,fn] of all)await fn();},
+    get size(){return pending.size;},
+  };
+}
+
+for(const kind of ['memory','d1']){
+  test(`${kind} active scheduler heartbeat extends claim beyond original expiry without duplicate execution`,async()=>{
+    const DB=kind==='d1'?sqliteD1():null;
+    const store=DB?new D1OpenLoopStore(DB):new MemoryOpenLoopStore();
+    const otherStore=DB?new D1OpenLoopStore(DB):store;
+    let now=1000, entered, unblock, active, calls=0;
+    const started=new Promise(resolve=>entered=resolve);
+    const hold=new Promise(resolve=>unblock=resolve);
+    const timers=claimHeartbeatTestScheduler();
+    const service=new OpenLoopService(store,{now:()=>now,id:()=> 'first',schedule:timers.schedule,cancel:timers.cancel});
+    const other=new OpenLoopService(otherStore,{now:()=>now,id:()=> 'second',schedule:timers.schedule,cancel:timers.cancel});
+    try{
+      await service.capture({conversationId:'heartbeat',taskId:'long',owner:'owner',resumeAt:0});
+      active=service.resumeDue({owner:'owner',leaseMs:1000,execute:async()=>{
+        calls++;entered();await hold;return {completed:true,checkpoint:{step:1}};
+      }});
+      await started;
+      now=1500;await timers.tick();
+      now=2001;
+      const competitor=await other.resumeDue({owner:'owner',leaseMs:1000,execute:async()=>{
+        calls++;return {completed:true,checkpoint:{step:999}};
+      }});
+      assert.equal(competitor.length,0);
+      unblock();
+      assert.equal((await active)[0].ok,true);
+      assert.equal((await store.get('heartbeat::long')).checkpoint.step,1);
+      assert.equal(calls,1);
+      assert.equal(timers.size,0);
+    }finally{unblock();await active?.catch(()=>{});DB?.close();}
+  });
+
+  test(`${kind} scheduler heartbeat cannot renew expired or superseded claims`,async()=>{
+    const DB=kind==='d1'?sqliteD1():null;
+    const store=DB?new D1OpenLoopStore(DB):new MemoryOpenLoopStore();
+    const service=new OpenLoopService(store,{now:()=>1000});
+    try{
+      const loop=await service.capture({conversationId:'heartbeat',taskId:'crash',resumeAt:0});
+      await store.claim(loop.id,{token:'old',now:1000,leaseMs:1000});
+      assert.equal(await store.renewClaim(loop.id,{token:'old',now:2000,leaseMs:1000}),false);
+      await store.claim(loop.id,{token:'new',now:2001,leaseMs:1000});
+      assert.equal(await store.renewClaim(loop.id,{token:'old',now:2100,leaseMs:1000}),false);
+      assert.equal(await store.renewClaim(loop.id,{token:'new',now:2100,leaseMs:1000}),true);
+      assert.equal((await store.get(loop.id)).leaseUntil,3100);
+    }finally{DB?.close();}
+  });
+}
+
+test('scheduler heartbeat renewal outage preserves checkpoint and defers the result',async()=>{
+  let now=1000,entered,unblock,active;
+  const store=new MemoryOpenLoopStore(),timers=claimHeartbeatTestScheduler();
+  const service=new OpenLoopService(store,{now:()=>now,id:()=> 'first',schedule:timers.schedule,cancel:timers.cancel});
+  const started=new Promise(resolve=>entered=resolve);
+  const hold=new Promise(resolve=>unblock=resolve);
+  try{
+    await service.capture({conversationId:'outage',taskId:'task',checkpoint:{step:1},resumeAt:0});
+    active=service.resumeDue({leaseMs:1000,execute:async()=>{
+      entered();await hold;return {completed:true,checkpoint:{step:2}};
+    }});
+    await started;
+    store.renewClaim=async()=>{throw Error('D1 unavailable');};
+    now=1300;await timers.tick();
+    unblock();
+    const result=await active;
+    assert.equal(result[0].ok,false);
+    assert.equal(result[0].deferred,true);
+    assert.deepEqual((await store.get('outage::task')).checkpoint,{step:1});
+    assert.equal(timers.size,0);
+  }finally{unblock();await active?.catch(()=>{});}
+});
