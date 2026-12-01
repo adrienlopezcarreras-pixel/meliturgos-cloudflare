@@ -8,12 +8,22 @@ export function sqliteD1({ maintenanceFence = false } = {}) {
       let params = [];
       return {
         bind(...values) { params = values; return this; },
-        async run() { const result = sqlite.prepare(sql).run(...params); return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } }; },
+        run() { const result = sqlite.prepare(sql).run(...params); return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } }; },
         async all() { return { results: sqlite.prepare(sql).all(...params) }; },
         async first(column) { const row = sqlite.prepare(sql).get(...params) || null; return column ? row?.[column] : row; }
       };
     },
-    async batch(statements) { const results=[]; for(const statement of statements) results.push(await statement.run()); return results; },
+    async batch(statements) {
+      sqlite.exec('BEGIN');
+      try {
+        const results=statements.map(statement=>statement.run());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch(error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
     close() { sqlite.close(); }
   };
   return db;
