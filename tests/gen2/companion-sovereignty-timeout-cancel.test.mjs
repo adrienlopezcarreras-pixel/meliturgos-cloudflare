@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createCompanionSovereigntyExecutor} from '../../src/portability/companion-sovereignty-executor.js';
-function fakeDb({claimed=false,pollOutages=0,successAfterOutage=false,resultJson=JSON.stringify({outputs:[{proof:'recovered'}]})}={}){
+function fakeDb({claimed=false,pollOutages=0,successAfterOutage=false,resultJson=JSON.stringify({outputs:[{proof:'recovered'}]}),enqueueAckLost=false,enqueueNeverCommitted=false}={}){
  const commands=new Map(),updates=[],polls=[];
  let inserts=0;
  const db={
@@ -11,6 +11,7 @@ function fakeDb({claimed=false,pollOutages=0,successAfterOutage=false,resultJson
      return{
       async first(){
        if(sql.includes('FROM computer_commands')){
+        if(enqueueNeverCommitted)return null;
         if(sql.includes('result_json')){
          polls.push(args);
          if(pollOutages>0){pollOutages--;throw Error('temporary D1 read failure');}
@@ -29,10 +30,16 @@ function fakeDb({claimed=false,pollOutages=0,successAfterOutage=false,resultJson
        return{results:[]};
       },
       async run(){
-       if(sql.includes('INSERT INTO computer_commands')){inserts++;commands.set(args[0],{status:'PENDING'});return{meta:{changes:1}};}
+       if(sql.includes('INSERT INTO computer_commands')){
+        inserts++;
+        if(enqueueNeverCommitted)throw Error('enqueue unavailable');
+        commands.set(args[0],{status:'PENDING'});
+        if(enqueueAckLost)throw Error('acknowledgement lost after commit');
+        return{meta:{changes:1}};
+       }
        if(sql.includes('UPDATE computer_commands')){
          updates.push({sql,args});
-         return{meta:{changes:claimed?0:1}};
+         return{meta:{changes:claimed||enqueueNeverCommitted?0:1}};
        }
        return{meta:{changes:0}};
       }
@@ -111,4 +118,30 @@ test('remote output cannot replace authoritative command correlation',async()=>{
  assert.equal(fixture.commands.has(result.command_id),true);
  assert.deepEqual(fixture.polls[0],[result.command_id,result.device_id]);
  assert.equal(fixture.inserts,1);
+});
+
+test('lost enqueue acknowledgement reconciles original command without a second insert',async()=>{
+ const fixture=fakeDb({enqueueAckLost:true,successAfterOutage:true});
+ const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{timeoutMs:1000,pollIntervalMs:100});
+ const result=await execute({capability:'sovereignty.source_control',action:'health'});
+ assert.equal(result.ok,true);
+ assert.equal(result.proof,'recovered');
+ assert.equal(fixture.inserts,1);
+ assert.equal(fixture.commands.has(result.command_id),true);
+ assert.deepEqual(fixture.polls[0],[result.command_id,result.device_id]);
+ assert.equal(fixture.updates.length,0);
+});
+test('unverified enqueue without a visible command remains unknown, never resubmitted',async()=>{
+ const fixture=fakeDb({enqueueNeverCommitted:true});
+ const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{timeoutMs:1000,pollIntervalMs:100});
+ const result=await execute({capability:'sovereignty.source_control',action:'health'});
+ assert.equal(result.ok,false);
+ assert.equal(result.code,'COMPANION_SOVEREIGNTY_ENQUEUE_UNVERIFIED');
+ assert.equal(result.enqueue_unverified,true);
+ assert.equal(result.last_known_status,'UNKNOWN');
+ assert.equal(result.pending_cancelled,false);
+ assert.equal(result.work_may_still_run,true);
+ assert.equal(fixture.inserts,1);
+ assert.equal(fixture.commands.size,0);
+ assert.equal(fixture.updates.length,1);
 });
