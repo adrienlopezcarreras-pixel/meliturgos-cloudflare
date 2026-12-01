@@ -1639,6 +1639,10 @@ class PermissionsForm : Form
         var save=new Button {Text="Appliquer",Width=145,Height=42,Font=new Font("Segoe UI",10f),
             FlatStyle=FlatStyle.Flat,BackColor=MelApp.Cyan,ForeColor=Color.FromArgb(3,18,27)};
         save.Click+=Apply; actions.Controls.Add(save);
+        var central=new Button {Text="Droits centralisés",Width=165,Height=42,Font=new Font("Segoe UI",10f),
+            FlatStyle=FlatStyle.Flat,BackColor=MelApp.Glass,ForeColor=MelApp.Text};
+        central.Click+=delegate { using(var dlg=new BrokerPermissionsForm()) dlg.ShowDialog(this); };
+        actions.Controls.Add(central);
         var cancel=new Button {Text="Annuler",Width=125,Height=42,Font=new Font("Segoe UI",10f),
             FlatStyle=FlatStyle.Flat,BackColor=MelApp.Glass,ForeColor=MelApp.Text};
         cancel.Click+=delegate{Close();}; actions.Controls.Add(cancel);
@@ -1817,6 +1821,29 @@ class PermissionsForm : Form
                 "MEL Companion",MessageBoxButtons.OK,MessageBoxIcon.Error);
         }
     }
+}
+
+
+class BrokerPermissionsForm : Form
+{
+    readonly ListBox grants=new ListBox(); readonly Label status=new Label();
+    readonly List<Dictionary<string,object>> rows=new List<Dictionary<string,object>>();
+    Dictionary<string,string> Headers(){return new Dictionary<string,string>{{"Authorization","Bearer "+MelApp.Token},{"X-MEL-Computer-ID",MelApp.ComputerId}};}
+    Dictionary<string,object> Api(string path,string method,string body){return MelApp.Json.Deserialize<Dictionary<string,object>>(MelApp.Http(MelApp.Server+"/api/permissions/v1"+path,method,body,Headers()));}
+    string V(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)&&v!=null?Convert.ToString(v):"";}
+    public BrokerPermissionsForm(){
+        Text="MEL Companion — Permission Center";StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(720,480);MinimumSize=new Size(600,380);BackColor=MelApp.Bg;ForeColor=MelApp.Text;Font=new Font("Segoe UI",10f);
+        Controls.Add(new Label{Text="Droits centralisés du propriétaire",Dock=DockStyle.Top,Height=48,Font=new Font("Segoe UI",13f,FontStyle.Bold),ForeColor=MelApp.Text,Padding=new Padding(12,8,0,0)});
+        grants.Dock=DockStyle.Fill;grants.BackColor=MelApp.Panel;grants.ForeColor=MelApp.Text;grants.Font=new Font("Segoe UI",9f);Controls.Add(grants);
+        var footer=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=92,Padding=new Padding(10),FlowDirection=FlowDirection.LeftToRight,WrapContents=true,BackColor=MelApp.Bg};
+        var refresh=new Button{Text="Actualiser",Width=110,Height=36};refresh.Click+=delegate{LoadGrants();};footer.Controls.Add(refresh);
+        var create=new Button{Text="Autoriser PowerShell (1 h)",Width=190,Height=36};create.Click+=delegate{CreateGrant();};footer.Controls.Add(create);
+        var revoke=new Button{Text="Révoquer le droit sélectionné",Width=205,Height=36};revoke.Click+=delegate{RevokeSelected();};footer.Controls.Add(revoke);
+        status.Dock=DockStyle.Bottom;status.Height=28;status.ForeColor=MelApp.Muted;Controls.Add(status);Controls.Add(footer);footer.BringToFront();status.BringToFront();Shown+=delegate{LoadGrants();};
+    }
+    void LoadGrants(){try{var result=Api("/grants","GET",null);rows.Clear();grants.Items.Clear();var items=result.ContainsKey("grants")?result["grants"] as System.Collections.IEnumerable:null;if(items!=null)foreach(var item in items){var row=item as Dictionary<string,object>;if(row==null)continue;rows.Add(row);grants.Items.Add(V(row,"scope")+" · "+V(row,"resource")+" · "+V(row,"status")+" · expire "+V(row,"expires_at"));}status.Text="Identité vérifiée par le Broker · "+rows.Count+" droit(s)";}catch(Exception ex){status.Text="Broker indisponible : "+ex.Message;}}
+    void CreateGrant(){if(String.IsNullOrWhiteSpace(MelApp.ComputerId)||String.IsNullOrWhiteSpace(MelApp.Token)){status.Text="Companion doit être appairé.";return;}if(MessageBox.Show("Attribuer à cet appareil un droit PowerShell valable une heure ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;try{var payload=new Dictionary<string,object>{{"scope","companion:powershell"},{"resource",MelApp.ComputerId},{"device_id",MelApp.ComputerId},{"ttl_seconds",3600}};var h=Headers();h["idempotency-key"]="native-"+Guid.NewGuid().ToString("N");var raw=MelApp.Http(MelApp.Server+"/api/permissions/v1/grants","POST",MelApp.Json.Serialize(payload),h);var result=MelApp.Json.Deserialize<Dictionary<string,object>>(raw);status.Text=result.ContainsKey("ok")&&Convert.ToBoolean(result["ok"])?"Droit attribué.":"Attribution non confirmée.";LoadGrants();}catch(Exception ex){status.Text="Attribution refusée : "+ex.Message;}}
+    void RevokeSelected(){int i=grants.SelectedIndex;if(i<0||i>=rows.Count){status.Text="Sélectionne un droit.";return;}var id=V(rows[i],"id");if(id.Length==0){status.Text="Identifiant absent.";return;}if(MessageBox.Show("Révoquer immédiatement ce droit ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;try{Api("/grants/"+Uri.EscapeDataString(id)+"/revoke","POST","{}");status.Text="Révocation demandée.";LoadGrants();}catch(Exception ex){status.Text="Révocation refusée : "+ex.Message;}}
 }
 
 class MainForm : Form
