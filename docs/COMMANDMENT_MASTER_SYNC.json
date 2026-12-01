@@ -14,10 +14,11 @@
         3377
       ],
       "verified_heads": {
-        "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8"
+        "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8",
+        "3377": "e1ec534b444079bc38b6be5d1e4c846e73791c92"
       },
       "candidate_heads": {
-        "3377": "2124dd8f0b473bfcaf166fd5a07e7e0561404ee9"
+        "3377": "8ca52c8cc5cd75dc8a188e802be33225fb635ce7"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
@@ -34,6 +35,12 @@
           "remote_poll_recovery": {
             "passed": 4,
             "run": 46651270654
+          },
+          "previous_exact_head": {
+            "sha": "e1ec534b444079bc38b6be5d1e4c846e73791c92",
+            "returned_workflows": 10,
+            "success": 10,
+            "scope": "PR-triggered runs returned by GitHub connector, not production"
           }
         }
       },
@@ -51,7 +58,9 @@
         "uncertain_enqueue_reconciliation",
         "read_only_receipt_diagnosis",
         "strict_receipt_output_validation",
-        "transient_d1_store_init_recovery"
+        "transient_d1_store_init_recovery",
+        "atomic_live_receipt_exact_session_and_plan",
+        "atomic_timeout_cleanup_fenced"
       ],
       "dependencies": [
         2,
@@ -61,9 +70,10 @@
         "Qualification exact latest HEAD pending",
         "Full periodic remote reconciliation not yet connected",
         "Permission Broker integration pending",
-        "External executor already in flight cannot be assumed cancelled"
+        "External executor already in flight cannot be assumed cancelled",
+        "PR mergeability not confirmed after latest commits"
       ],
-      "next_action": "Qualify candidate before additional changes, then connect read-only reconciliation to periodic supervisor with durable trusted receipt correlation; no deployment.",
+      "next_action": "Qualify exact candidate head and reconcile main without force push; verify live atomic receipt correlation and timeout fencing, then continue supervisor recovery and Broker integration. No production deployment.",
       "budget_extra_eur": 0,
       "local_sqlite_proof": {
         "assertions_passed": 10,
@@ -102,6 +112,13 @@
       "resolved_ci_blockers": {
         "prepared_founder_05": "9cb9730e8df301392ca6463d1ce2a4f59241150b",
         "companion_startup_assertion": "d785ae2e40cffd8cdadb8fe13f0aadea37b50890"
+      },
+      "latest_live_receipt_fix": {
+        "code_commit": "27a8dda9c820605681f5befc10edc2eb735d6fe7",
+        "test_commit": "8ca52c8cc5cd75dc8a188e802be33225fb635ce7",
+        "tests_added": 3,
+        "ci": "pending",
+        "scope": "local D1 qualification only; no physical Windows or deployment"
       }
     },
     "2": {
