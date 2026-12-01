@@ -110,8 +110,8 @@
           "n": 3369,
           "head": "a04f9430ec4380f6ff0ea717f00fde3a0e5d510d",
           "counts": {
-            "success": 40,
-            "unfinished": 1,
+            "success": 41,
+            "unfinished": 0,
             "failure": 0
           },
           "windows_release_run": 46653303226,
@@ -124,7 +124,8 @@
           "artifact_id": 15493461046,
           "artifact_sha256": "4d0105f137faa49a8ac36cee5825fbb9c1aa7187d2c93845b7e49bb8554b935b",
           "signed": false,
-          "physical_candidate_tested": false
+          "physical_candidate_tested": false,
+          "triad_workflow_result": "success"
         }
       ],
       "startup_test_fix": {
@@ -143,7 +144,7 @@
         "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
         "qualification": "41_workflows_passed"
       },
-      "next_action": "Reconcile main with C1/C3 and integrate preparation branch; requalify exact merged HEAD; signed publication and physical acceptance remain gated.",
+      "next_action": "C3 resolve narrow secondary Broker routing on main; reconcile divergent main, integrate preparation branch, run Windows preflight and Permission Center controls on exact merged HEAD; do not publish or install before gates.",
       "version_delivery_fix": {
         "engine": "1.5.32",
         "package": "2.3.21",
@@ -209,17 +210,28 @@
       },
       "preparation_branch": {
         "branch": "fix/companion-mcp-receipt-provenance-20261201",
-        "head_before_registry": "ac1b5eb86128b98f558cc0dd2d2e521bc11bc236",
+        "head_before_registry": "5e2663e1c7b7d533f5e698621f047767f0ea5b13",
         "commits": [
           "0a97f147ba89b80adee51e511da102e8d37b3dfa",
           "2fd3670dbafc80f1b523928fef33528376dc7f42",
           "7ceae5555a481abf9b8a3191408c79028f35cf75",
-          "ac1b5eb86128b98f558cc0dd2d2e521bc11bc236"
+          "ac1b5eb86128b98f558cc0dd2d2e521bc11bc236",
+          "5e2663e1c7b7d533f5e698621f047767f0ea5b13"
         ],
         "receipt_fix": "6 Node stdio processes passed with mock HTTP",
         "updater_preflight": "7 cases written; Windows run pending",
         "permission_center_controls": "5 cases written; Windows run pending",
-        "merged": false
+        "merged": false,
+        "mcp_receipt_and_correlation": {
+          "commit": "5e2663e1c7b7d533f5e698621f047767f0ea5b13",
+          "node_version": "22.16.0",
+          "checks": 11,
+          "passed": 11,
+          "adapter_blob": "bb567253e78f9f1e741940711bb2b5f1cbf402c5",
+          "fixture_blob": "a74987ddac9ced8b2152877ec6e70649f4e0d92f",
+          "transport": "mock HTTP, actual Node subprocesses",
+          "physical": false
+        }
       }
     },
     "3": {
