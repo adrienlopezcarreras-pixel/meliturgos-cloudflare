@@ -125,3 +125,13 @@ test('canonical worker mounts Permission Center and mel.work.v1 API routes', asy
   }), env, {});
   assert.equal(workRoute.status, 401, 'mel.work.v1 route is mounted and rejects unauthenticated callers');
 });
+
+test('MEL API rejects a removed secondary device before repository access', async () => {
+  const e = { MELITURGOS_USER: 'adrien', MELITURGOS_PASSWORD: 'primary-test-secret', MEL_PERMISSION_SECONDARY_USER: 'second-owner', MEL_PERMISSION_SECONDARY_OWNER_ID: 'owner-two', MEL_PERMISSION_SECONDARY_PASSWORD: 'secondary-test-secret-0123456789abcdef', MEL_PERMISSION_SECONDARY_DEVICE_IDS: 'OTHER-PC' };
+  const auth = 'Basic ' + btoa('second-owner:' + e.MEL_PERMISSION_SECONDARY_PASSWORD);
+  for (const op of ['claim','heartbeat','checkpoint','complete','fail']) {
+    const result = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/job-01/' + op, { agent_id: 'via-01', device_id: 'VIA-PC-01' }, auth), e, { repository: { permissionEnv: e } });
+    assert.equal(result.status, 403);
+    assert.equal((await result.json()).code, 'PERMISSION_DEVICE_NOT_ALLOWED');
+  }
+});
