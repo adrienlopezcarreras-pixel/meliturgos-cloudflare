@@ -1827,8 +1827,9 @@ class PermissionsForm : Form
 class BrokerPermissionsForm : Form
 {
     readonly ListBox grants=new ListBox(); readonly Label status=new Label();
+    string ownerUser; string ownerPassword;
     readonly List<Dictionary<string,object>> rows=new List<Dictionary<string,object>>();
-    Dictionary<string,string> Headers(){return new Dictionary<string,string>{{"Authorization","Bearer "+MelApp.Token},{"X-MEL-Computer-ID",MelApp.ComputerId}};}
+    Dictionary<string,string> Headers(){return new Dictionary<string,string>{{"Authorization","Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(ownerUser+":"+ownerPassword))}};}
     Dictionary<string,object> Api(string path,string method,string body){return MelApp.Json.Deserialize<Dictionary<string,object>>(MelApp.Http(MelApp.Server+"/api/permissions/v1"+path,method,body,Headers()));}
     string V(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)&&v!=null?Convert.ToString(v):"";}
     public BrokerPermissionsForm(){
@@ -1839,7 +1840,18 @@ class BrokerPermissionsForm : Form
         var refresh=new Button{Text="Actualiser",Width=110,Height=36};refresh.Click+=delegate{LoadGrants();};footer.Controls.Add(refresh);
         var create=new Button{Text="Autoriser PowerShell (1 h)",Width=190,Height=36};create.Click+=delegate{CreateGrant();};footer.Controls.Add(create);
         var revoke=new Button{Text="Révoquer le droit sélectionné",Width=205,Height=36};revoke.Click+=delegate{RevokeSelected();};footer.Controls.Add(revoke);
-        status.Dock=DockStyle.Bottom;status.Height=28;status.ForeColor=MelApp.Muted;Controls.Add(status);Controls.Add(footer);footer.BringToFront();status.BringToFront();Shown+=delegate{LoadGrants();};
+        status.Dock=DockStyle.Bottom;status.Height=28;status.ForeColor=MelApp.Muted;Controls.Add(status);Controls.Add(footer);footer.BringToFront();status.BringToFront();Shown+=delegate{if(PromptOwnerCredentials())LoadGrants();else Close();};
+        FormClosed+=delegate{ownerPassword=null;ownerUser=null;};
+    }
+
+    bool PromptOwnerCredentials(){
+        using(var dialog=new Form()){dialog.Text="Authentification Permission Broker";dialog.StartPosition=FormStartPosition.CenterParent;dialog.ClientSize=new Size(420,190);dialog.FormBorderStyle=FormBorderStyle.FixedDialog;dialog.MaximizeBox=false;dialog.MinimizeBox=false;
+            var user=new TextBox{Left=150,Top=22,Width=235};var pass=new TextBox{Left=150,Top=62,Width=235,UseSystemPasswordChar=true};
+            dialog.Controls.Add(new Label{Text="Identifiant propriétaire",Left=16,Top=25,Width=130});dialog.Controls.Add(user);
+            dialog.Controls.Add(new Label{Text="Mot de passe",Left=16,Top=65,Width=130});dialog.Controls.Add(pass);
+            var ok=new Button{Text="Se connecter",Left=270,Top=112,Width=115,DialogResult=DialogResult.OK};var cancel=new Button{Text="Annuler",Left=165,Top=112,Width=95,DialogResult=DialogResult.Cancel};dialog.Controls.Add(ok);dialog.Controls.Add(cancel);dialog.AcceptButton=ok;dialog.CancelButton=cancel;
+            if(dialog.ShowDialog(this)!=DialogResult.OK)return false;ownerUser=user.Text;ownerPassword=pass.Text;return !String.IsNullOrWhiteSpace(ownerUser)&&!String.IsNullOrEmpty(ownerPassword);
+        }
     }
     void LoadGrants(){try{var result=Api("/grants","GET",null);rows.Clear();grants.Items.Clear();var items=result.ContainsKey("grants")?result["grants"] as System.Collections.IEnumerable:null;if(items!=null)foreach(var item in items){var row=item as Dictionary<string,object>;if(row==null)continue;rows.Add(row);grants.Items.Add(V(row,"scope")+" · "+V(row,"resource")+" · "+V(row,"status")+" · expire "+V(row,"expires_at"));}status.Text="Identité vérifiée par le Broker · "+rows.Count+" droit(s)";}catch(Exception ex){status.Text="Broker indisponible : "+ex.Message;}}
     void CreateGrant(){if(String.IsNullOrWhiteSpace(MelApp.ComputerId)||String.IsNullOrWhiteSpace(MelApp.Token)){status.Text="Companion doit être appairé.";return;}if(MessageBox.Show("Attribuer à cet appareil un droit PowerShell valable une heure ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;try{var payload=new Dictionary<string,object>{{"scope","companion:powershell"},{"resource",MelApp.ComputerId},{"device_id",MelApp.ComputerId},{"ttl_seconds",3600}};var h=Headers();h["idempotency-key"]="native-"+Guid.NewGuid().ToString("N");var raw=MelApp.Http(MelApp.Server+"/api/permissions/v1/grants","POST",MelApp.Json.Serialize(payload),h);var result=MelApp.Json.Deserialize<Dictionary<string,object>>(raw);status.Text=result.ContainsKey("ok")&&Convert.ToBoolean(result["ok"])?"Droit attribué.":"Attribution non confirmée.";LoadGrants();}catch(Exception ex){status.Text="Attribution refusée : "+ex.Message;}}
