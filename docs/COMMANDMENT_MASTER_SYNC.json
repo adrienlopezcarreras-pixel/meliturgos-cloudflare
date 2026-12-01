@@ -22,7 +22,7 @@
       ],
       "verified_heads": {
         "3352": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-        "3369": "89ae03b3c4e900d72c69b42b3b81263957e45289"
+        "3369": "a04f9430ec4380f6ff0ea717f00fde3a0e5d510d"
       },
       "ci": {
         "success": 27,
@@ -105,6 +105,26 @@
           "artifact_id": 15477358608,
           "artifact_sha256": "fe3a481ddb1cfbb786c1f14731aaace21f93f5beccfacc87d63894799440d278",
           "signed": false
+        },
+        {
+          "n": 3369,
+          "head": "a04f9430ec4380f6ff0ea717f00fde3a0e5d510d",
+          "counts": {
+            "success": 40,
+            "unfinished": 1,
+            "failure": 0
+          },
+          "windows_release_run": 46653303226,
+          "windows_triad_run": 46653302768,
+          "windows_triad_job": 142662958059,
+          "windows_triad_job_result": "success",
+          "native_powershell_cases": "54/54",
+          "stress_invocations": 250,
+          "heartbeat_endurance": 250,
+          "artifact_id": 15493461046,
+          "artifact_sha256": "4d0105f137faa49a8ac36cee5825fbb9c1aa7187d2c93845b7e49bb8554b935b",
+          "signed": false,
+          "physical_candidate_tested": false
         }
       ],
       "startup_test_fix": {
@@ -123,7 +143,7 @@
         "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
         "qualification": "41_workflows_passed"
       },
-      "next_action": "Requalify synchronized engine/server version, audit historical PRs 3360/3363 by content, publish only after integration and signing gates.",
+      "next_action": "Reconcile main with C1/C3 and integrate preparation branch; requalify exact merged HEAD; signed publication and physical acceptance remain gated.",
       "version_delivery_fix": {
         "engine": "1.5.32",
         "package": "2.3.21",
@@ -168,7 +188,7 @@
         "constraint": "Existing OAuth verifier filters status/control only; no implicit upgrade from graphical control to PowerShell. Broker owner mapping and distinct authorization contract required."
       },
       "desktop_version_reporting": {
-        "status": "implemented_pending_ci",
+        "status": "ci_passed_physical_pending",
         "source": "Authenticated Windows supervisor heartbeat metadata.version, separate from engine heartbeat",
         "fields": [
           "desktop_version",
@@ -178,7 +198,7 @@
         "physical_candidate_tested": false
       },
       "native_update_bundle": {
-        "status": "implemented_pending_ci",
+        "status": "ci_passed_physical_pending",
         "files": [
           "MEL-PowerShell-Engine.psm1",
           "MEL-PowerShell-Worker.ps1",
@@ -186,6 +206,20 @@
         ],
         "behavior": "Require complete bundle and parse PS1/PSM1 before owner prompt; install through existing support transaction and rollback. No pairing or permission changes.",
         "physical_candidate_tested": false
+      },
+      "preparation_branch": {
+        "branch": "fix/companion-mcp-receipt-provenance-20261201",
+        "head_before_registry": "ac1b5eb86128b98f558cc0dd2d2e521bc11bc236",
+        "commits": [
+          "0a97f147ba89b80adee51e511da102e8d37b3dfa",
+          "2fd3670dbafc80f1b523928fef33528376dc7f42",
+          "7ceae5555a481abf9b8a3191408c79028f35cf75",
+          "ac1b5eb86128b98f558cc0dd2d2e521bc11bc236"
+        ],
+        "receipt_fix": "6 Node stdio processes passed with mock HTTP",
+        "updater_preflight": "7 cases written; Windows run pending",
+        "permission_center_controls": "5 cases written; Windows run pending",
+        "merged": false
       }
     },
     "3": {
