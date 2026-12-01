@@ -76,7 +76,42 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       .bind(config.id,JSON.stringify(state),Date.now(),...peerBindings,previous?.raw??null).run();
     return result?.success!==false&&result?.meta?.changes===1;
   }
-  async function reconcile(expectedCommandId=null,{notSubmitted=false}={}){
+  // Recover the existing timeout policy after a Worker restart. Never
+  // cancel claimed/running work, infer absence, or enqueue from recovery.
+  async function expirePending(receipt,raw,diagnosis){
+    const now=Date.now();
+    if(now<receipt.deadline_at||diagnosis.status!=='PENDING')return diagnosis;
+    try{
+      const row=await db.prepare(`SELECT plan_json FROM computer_commands
+        WHERE id=? AND device_id=? AND status='PENDING'
+          AND claimed_at IS NULL AND finished_at IS NULL`)
+        .bind(receipt.command_id,receipt.device_id).first();
+      if(row){
+        let plan;try{plan=JSON.parse(row.plan_json);}catch{}
+        if(plan?.schema==='mel.sovereignty.local-command/v1'&&
+           plan.internal_executor===true&&plan.owner_authorized===true&&
+           Array.isArray(plan.steps)&&plan.steps.length===1&&
+           plan.steps[0]?.action===receipt.action&&isLocalSovereigntyAction(receipt.action)){
+          const result=await db.prepare(`UPDATE computer_commands
+            SET status='FAILED',finished_at=?,error_code='COMPANION_PERIODIC_RECEIPT_EXPIRED'
+            WHERE id=? AND device_id=? AND status='PENDING'
+              AND claimed_at IS NULL AND finished_at IS NULL AND plan_json=?
+              AND EXISTS (SELECT 1 FROM mel_sovereignty_runtime_state WHERE id=? AND state_json=?)`)
+            .bind(now,receipt.command_id,receipt.device_id,row.plan_json,config.id,raw).run();
+          if(result?.success!==false&&result?.meta?.changes===1){
+            return {...diagnosis,status:'FAILED',outcome:'FAILED',reason:'EXPIRED_PENDING_COMMAND_CANCELLED'};
+          }
+        }
+      }
+      // A claim or completion may have raced the conditional cancellation.
+      return await inspectCompanionSovereigntyReceipt(db,{
+        commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,
+      });
+    }catch{
+      return {...diagnosis,reason:'RECEIPT_EXPIRY_WRITE_UNVERIFIED'};
+    }
+  }
+  async function reconcile(expectedCommandId=null,{notSubmitted=false,repairExpired=false}={}){
     const current=await read();
     if(!current)return {status:'ABSENT'};
     const {state,raw}=current;
@@ -85,12 +120,13 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     if(state.status==='SETTLED')return {status:'SETTLED',diagnosis:state.diagnosis};
     // NOT_SUBMITTED is allowed only from this invocation's executor, never
     // inferred from a missing row or supplied by a remote result.
-    const diagnosis=notSubmitted&&expectedCommandId===receipt.command_id
+    let diagnosis=notSubmitted&&expectedCommandId===receipt.command_id
       ? {command_id:receipt.command_id,device_id:receipt.device_id,status:'NOT_SUBMITTED',
          outcome:'NOT_SUBMITTED',reason:'LOCAL_PREPARATION_EXPIRED',replay_safe:false}
       : await inspectCompanionSovereigntyReceipt(db,{
         commandId:receipt.command_id,deviceId:receipt.device_id,expectedAction:receipt.action,
       });
+    if(repairExpired)diagnosis=await expirePending(receipt,raw,diagnosis);
     if(!['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(diagnosis.outcome))return {status:'PENDING',diagnosis};
     const settled={...state,status:'SETTLED',diagnosis,settled_at:Date.now()};
     const result=await db.prepare(`UPDATE mel_sovereignty_runtime_state SET state_json=?,updated_at=?
@@ -102,10 +138,11 @@ export function createPeriodicCompanionReceiptStore(db,authority){
   async function recoverOutstanding(){
     const outstanding=await read();
     if(outstanding?.state.status!=='PREPARED')return null;
-    const recovered=await reconcile(outstanding.state.receipt.command_id);
+    const recovered=await reconcile(outstanding.state.receipt.command_id,{repairExpired:true});
     return {ok:recovered.status==='SETTLED',skipped:true,
       reason:recovered.status==='SETTLED'?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING',
-      receipt_status:recovered.status};
+      receipt_status:recovered.status,remote_status:recovered.diagnosis?.status??'UNKNOWN',
+      receipt_reason:recovered.diagnosis?.reason??'RECEIPT_STATE_CHANGED',replay_safe:false};
   }
   function createExecutor(env,{sourceSha,deviceId,timeoutMs}={}){
     return async input=>{
