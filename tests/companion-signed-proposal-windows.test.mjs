@@ -412,7 +412,10 @@ test('system.exec timeout terminates the owned process tree, not only its root',
   assert.ok(helper.includes("'/F'"));
   assert.match(helper, /SYSTEM_EXEC_TREE_KILL_UNAVAILABLE/);
   const exec = asset.slice(helperEnd, asset.indexOf('function Perform-PcControl(', helperEnd));
-  assert.ok(exec.includes('Stop-PcControlProcessTree $p'));
+  assert.ok(exec.includes('[MelPcJobObject]::CreateKillOnClose()'));
+  assert.ok(exec.includes('[MelPcJobObject]::Assign($job,$p.Handle)'));
+  assert.ok(exec.includes('[MelPcJobObject]::Terminate($job,1)'));
+  assert.ok(exec.includes('[MelPcJobObject]::Close($job)'));
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
   assert.match(fixture, /Start-Process -FilePath '\$childPowerShell'/);
   assert.match(fixture, /TIMED_OUT_DESCENDANT_STILL_RUNNING/);
@@ -429,7 +432,9 @@ test('system.exec bounds inherited pipes when the parent exits before its child'
   assert.ok(helper.includes('Stop-Process -Id'));
   const exec = asset.slice(helperEnd, asset.indexOf('function Perform-PcControl(', helperEnd));
   assert.ok(exec.includes('Task]::WaitAll'));
-  assert.ok(exec.includes('Stop-PcControlProcessDescendants'));
+  assert.ok(exec.includes('[MelPcJobObject]::Terminate($job,0)'));
+  assert.ok(exec.includes('Task]::WaitAll'));
+  assert.ok(exec.includes('SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT'));
   assert.ok(exec.includes('SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT'));
   const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
   assert.ok(fixture.includes('INHERITED_PIPE_DRAIN_NOT_BOUNDED'));
@@ -448,8 +453,10 @@ test('system.exec fixture covers stdout/stderr caps and non-zero exits', async (
   assert.ok(fixture.includes('SYSTEM_EXEC_NONZERO_EXIT_CODE_23'));
   assert.ok(fixture.includes('PASS: stdout/stderr caps and non-zero exit policy are enforced.'));
   const exec = asset.slice(asset.indexOf('function PcControl-SystemExec('), asset.indexOf('function Perform-PcControl('));
-  assert.ok(exec.includes('PcControl-LimitText $out 65536'));
-  assert.ok(exec.includes('PcControl-LimitText $err 32768'));
+  assert.ok(exec.includes('ReadAsync($p.StandardOutput,65536)'));
+  assert.ok(exec.includes('ReadAsync($p.StandardError,32768)'));
+  assert.ok(exec.includes('$out.Truncated'));
+  assert.ok(exec.includes('$err.Truncated'));
   assert.ok(exec.includes('SYSTEM_EXEC_NONZERO_EXIT_CODE_'));
 });
 
@@ -497,9 +504,9 @@ test('descendant cleanup is bounded to the root process lifetime and guards PID 
   assert.ok(helper.includes('Convert-PcControlCreationDateUtc $child.CreationDate'));
   assert.ok(helper.includes('$RootExitedAt.ToUniversalTime()'));
   const exec = asset.slice(end, asset.indexOf('function Perform-PcControl(', end));
-  assert.ok(exec.includes('$rootStartedAt = $p.StartTime'));
-  assert.ok(exec.includes('$rootExitedAt = $p.ExitTime'));
-  assert.ok(exec.includes('Stop-PcControlProcessDescendants ([int]$p.Id) $rootStartedAt $rootExitedAt'));
+  assert.ok(exec.includes('[MelPcJobObject]::CreateKillOnClose()'));
+  assert.ok(exec.includes('[MelPcJobObject]::Assign($job,$p.Handle)'));
+  assert.ok(exec.includes('[MelPcJobObject]::Terminate($job,0)'));
 });
 
 
@@ -567,7 +574,7 @@ test('system.exec enforces local grant revocation during a running command', asy
   assert.ok(localCommand, 'local revocation command fixture must exist');
   assert.match(localCommand, /WriteAllText\('\$localGrantPath','\{.*remote_access_enabled.*true,.*allowed_apps.*notepad.*\}'\)/);
   assert.doesNotMatch(localCommand, /allowed_apps.*powershell/, 'revocation fixture must remove the PowerShell opt-in');
-  assert.ok(fixture.includes('REMOTE_ACCESS_DISABLED_LOCALLY'));
+  assert.ok(fixture.includes('LOCAL_POWERSHELL_OPT_IN_REQUIRED'));
   assert.ok(fixture.includes('LOCAL_POWERSHELL_REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
   assert.ok(fixture.includes('PASS: dedicated PowerShell opt-in revocation is re-read during system.exec and terminates the real child process tree.'));
   assert.ok(localCommand.indexOf('Start-Process') < localCommand.indexOf('remote_access_enabled'));
@@ -596,8 +603,9 @@ test('extended desktop actions remain locally scoped to the target app allowlist
   const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
   assert.match(policy, /\$Taskbar -or \$WindowTarget -or \$AltTab/);
   assert.match(policy, /Get-SignedControlGrant -Extended/);
-  assert.match(policy, /return \$current\.allowed_apps -contains "explorer"/);
-  assert.match(policy, /\$app -in @\("notepad","calculator","explorer","msedge","chrome","firefox"\)/);
-  assert.match(policy, /allowed_apps -contains \$app/);
-  assert.doesNotMatch(policy, /WindowsTerminal|powershell/i);
+  assert.match(policy, /if \(\$current\.allowed_apps -contains "explorer"\) \{ return \$true \}/);
+  assert.match(policy, /\$app -notin @\("notepad","calculator","explorer","msedge","chrome","firefox","powershell"\)/);
+  assert.match(policy, /\$current\.allowed_apps -notcontains \$app/);
+  assert.match(policy, /Test-SignedPowerShellTerminal -WindowTitle/);
+  assert.match(policy, /terminal_not_exclusively_powershell/);
 });
