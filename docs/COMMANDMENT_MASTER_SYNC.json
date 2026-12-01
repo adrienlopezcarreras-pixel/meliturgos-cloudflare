@@ -1,0 +1,55 @@
+{
+  "schema": "commandment-master-sync.v1",
+  "budget_extra_eur": 0,
+  "owners": {
+    "1": "MEL",
+    "2": "Companion normal",
+    "3": "Broker, Permission Center, LAB, VIA"
+  },
+  "reservations": [],
+  "workstreams": {
+    "1": {
+      "status": "awaiting_owner_update"
+    },
+    "2": {
+      "status": "in_progress",
+      "prs": [
+        3369,
+        3352,
+        3360,
+        3363
+      ],
+      "verified_heads": {
+        "3352": "8d08536dd57c7c5ad942bfa6fcef2bec7c2c9a22",
+        "3369": "18da138940738b4eb71909d23a8d654e8c96a0a1"
+      },
+      "ci": {
+        "success": 13,
+        "unfinished": 19,
+        "failure": 0,
+        "release_run": 46621970903
+      },
+      "tasks": [
+        "PowerShell UI marker",
+        "bounded execution and runtime qualification",
+        "MCP 0.4.0",
+        "Broker integration and 403 reconciliation",
+        "heartbeat and reconnect",
+        "package and lifecycle",
+        "real Windows tests"
+      ],
+      "dependencies": [
+        1,
+        3
+      ],
+      "real_windows_tested": false
+    },
+    "3": {
+      "status": "awaiting_owner_update",
+      "prs": [
+        3368
+      ]
+    }
+  },
+  "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."
+}
