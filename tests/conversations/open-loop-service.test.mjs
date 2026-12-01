@@ -507,3 +507,70 @@ test('D1 stale capture read cannot clear a concurrently acquired claim', async (
     assert.deepEqual(saved.checkpoint, { step: 1 });
   } finally { DB.close(); }
 });
+
+for (const kind of ['memory', 'd1']) {
+  test(`${kind} stale same-millisecond snapshot cannot overwrite a newer checkpoint`, async () => {
+    const DB = kind === 'd1' ? sqliteD1() : null;
+    const store = DB ? new D1OpenLoopStore(DB) : new MemoryOpenLoopStore();
+    const other = DB ? new D1OpenLoopStore(DB) : store;
+    const service = new OpenLoopService(store, { now: () => 1000 });
+    try {
+      const first = await service.capture({ owner: 'owner-a', conversationId: 'snapshot', taskId: 'mission',
+        checkpoint: { step: 1 }, sourceEventId: 'event-1' });
+      const stale = await other.get(first.id);
+      const newer = await service.capture({ owner: first.owner, conversationId: first.conversationId,
+        taskId: first.taskId, checkpoint: { step: 2 }, sourceEventId: 'event-2' });
+      assert.equal(newer.updatedAt, stale.updatedAt);
+      await assert.rejects(other.upsert({ ...stale, checkpoint: { step: 0 } }, { expected: stale }),
+        { code: 'OPEN_LOOP_WRITE_CONFLICT' });
+      await assert.rejects(other.upsert({ ...newer, checkpoint: { step: 99 } }),
+        { code: 'OPEN_LOOP_WRITE_CONFLICT' });
+      assert.deepEqual(await store.get(first.id), newer);
+    } finally { DB?.close(); }
+  });
+
+  test(`${kind} ordinary stale snapshot cannot overwrite completed claim`, async () => {
+    const DB = kind === 'd1' ? sqliteD1() : null;
+    const store = DB ? new D1OpenLoopStore(DB) : new MemoryOpenLoopStore();
+    const service = new OpenLoopService(store, { now: () => 1000 });
+    try {
+      const first = await service.capture({ conversationId: 'snapshot-completion', taskId: 'mission',
+        checkpoint: { step: 1 }, resumeAt: 0 });
+      const claim = await store.claim(first.id, { token: 'worker', now: 1000, leaseMs: 1000 });
+      const done = await store.commitClaim({ ...claim, status: 'completed', checkpoint: { step: 2 },
+        leaseToken: null, leaseUntil: null }, 'worker', { now: 1100 });
+      await assert.rejects(store.upsert({ ...first, checkpoint: { step: 0 } }, { expected: first }),
+        { code: 'OPEN_LOOP_WRITE_CONFLICT' });
+      assert.deepEqual(await store.get(first.id), done);
+    } finally { DB?.close(); }
+  });
+}
+
+test('D1 concurrent same-owner event and capture preserve the winning snapshot', async () => {
+  const DB = sqliteD1();
+  const first = new D1OpenLoopStore(DB), second = new D1OpenLoopStore(DB);
+  try {
+    const service = new OpenLoopService(first, { now: () => 1000 });
+    const input = { owner: 'owner-a', conversationId: 'snapshot-race', taskId: 'mission',
+      sourceEventId: 'initial', checkpoint: { step: 1 } };
+    const original = await service.capture(input);
+    const get = second.get.bind(second);
+    let armed = true;
+    second.get = async id => {
+      const previous = await get(id);
+      if (armed) {
+        armed = false;
+        await service.recordEvent({ id, owner: input.owner, type: 'checkpoint.ready',
+          payload: { eventId: 'winner', checkpoint: { step: 2 }, metadata: { proof: true } } });
+      }
+      return previous;
+    };
+    await assert.rejects(new OpenLoopService(second, { now: () => 1000 }).capture({
+      ...input, sourceEventId: 'loser', checkpoint: { step: 0 },
+    }), { code: 'OPEN_LOOP_WRITE_CONFLICT' });
+    const saved = await first.get(original.id);
+    assert.deepEqual(saved.checkpoint, { step: 2 });
+    assert.equal(saved.metadata.proof, true);
+    assert.equal(saved.sourceEventId, 'winner');
+  } finally { DB.close(); }
+});
