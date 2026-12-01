@@ -1,4 +1,4 @@
-import { permissionBrokerPrincipal } from '../core/security.js';
+import { permissionBrokerPrincipal, permissionBrokerDeviceAllowed } from '../core/security.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 
 const PREFIX = '/api/mel/work/v1/jobs/';
@@ -37,6 +37,7 @@ export async function maybeHandleMelWorkApi(request, env, { repository = null, n
   if (!body) return response({ ok: false, code: 'INVALID_JSON' }, 400);
   const agentId = typeof body.agent_id === 'string' ? body.agent_id : '';
   const deviceId = typeof body.device_id === 'string' ? body.device_id : '';
+  if (!deviceId || !permissionBrokerDeviceAllowed(env, principal, deviceId)) return response({ ok: false, code: 'PERMISSION_DEVICE_NOT_ALLOWED' }, 403);
   const permission = { owner: principal.owner, deviceId, grantId: body.grant_id ?? null };
   const idempotencyKey = request.headers.get('idempotency-key') || body.idempotency_key || '';
   const repo = repository || new D1DevJobRepository(env.DB, { permissionEnv: env });
