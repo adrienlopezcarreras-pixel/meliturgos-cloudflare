@@ -149,8 +149,12 @@ export function createCompanionSovereigntyExecutor(env,{
   timeoutMs=12000,
   onlineWithinMs=35000,
   persistReceipt=null,
+  authorizeDispatch=null,
 }={}){
   if(!env?.DB)throw Object.assign(new Error('COMPANION_SOVEREIGNTY_DB_REQUIRED'),{code:'COMPANION_SOVEREIGNTY_DB_REQUIRED'});
+
+  if(authorizeDispatch!==null&&(typeof authorizeDispatch!=='function'||typeof persistReceipt!=='function'))
+    throw new TypeError('COMPANION_DISPATCH_FENCE_INVALID');
 
   return async function execute({capability,action,repository=null,namespace=null,database=null,service=null,payload={}}={}){
     const capabilityId=String(capability||'').trim();
@@ -244,6 +248,17 @@ export function createCompanionSovereigntyExecutor(env,{
       }
       if(Date.now()>=receipt.deadline_at)return{ok:false,code:'COMPANION_RECEIPT_PREPARATION_EXPIRED',
         command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED'};
+      if(authorizeDispatch!==null){
+        try{
+          if(await authorizeDispatch(receipt)!==true)throw Error('dispatch fence not confirmed');
+        }catch{
+          return{ok:false,code:'COMPANION_DISPATCH_FENCE_UNVERIFIED',
+            command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED'};
+        }
+        // An acknowledged fence is not permission to dispatch after expiry.
+        if(Date.now()>=receipt.deadline_at)return{ok:false,code:'COMPANION_RECEIPT_PREPARATION_EXPIRED',
+          command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED'};
+      }
     }
 
     let enqueueUnverified=false;
