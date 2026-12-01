@@ -364,3 +364,73 @@ test('scheduler heartbeat renewal outage preserves checkpoint and defers the res
     assert.equal(timers.size,0);
   }finally{unblock();await active?.catch(()=>{});}
 });
+
+for (const kind of ['memory', 'd1']) {
+  test(`${kind} capture and events reject conflicting owners without disclosing or overwriting existing mission`, async () => {
+    const DB = kind === 'd1' ? sqliteD1() : null;
+    const store = DB ? new D1OpenLoopStore(DB) : new MemoryOpenLoopStore();
+    const service = new OpenLoopService(store, { now: () => 1000 });
+    const input = { conversationId: 'owner-scope', taskId: 'mission', owner: 'owner-a',
+      sourceEventId: 'event-1', checkpoint: { step: 1 } };
+    try {
+      const first = await service.capture(input);
+      for (const owner of ['owner-b', '']) {
+        await assert.rejects(service.capture({ ...input, owner }), { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
+        await assert.rejects(service.capture({ ...input, owner, sourceEventId: 'event-2',
+          checkpoint: { step: 999 } }), { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
+        await assert.rejects(service.recordEvent({ id: first.id, owner, type: 'work.completed',
+          payload: { eventId: 'event-1' } }), { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
+        await assert.rejects(store.upsert({ ...first, owner }), { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
+      }
+      assert.deepEqual(await store.get(first.id), first);
+      const event = await service.recordEvent({ id: first.id, owner: input.owner, type: 'checkpoint.ready',
+        payload: { eventId: 'event-2', checkpoint: { step: 2 } } });
+      assert.equal(event.status, 'resumable');
+      assert.deepEqual(event.checkpoint, { step: 2 });
+    } finally { DB?.close(); }
+  });
+
+  test(`${kind} identity collisions cannot replace a different conversation-task pair`, async () => {
+    const DB = kind === 'd1' ? sqliteD1() : null;
+    const store = DB ? new D1OpenLoopStore(DB) : new MemoryOpenLoopStore();
+    const service = new OpenLoopService(store, { now: () => 1000 });
+    try {
+      const first = await service.capture({ owner: 'owner-a', conversationId: 'a::b', taskId: 'c',
+        sourceEventId: 'same', checkpoint: { step: 1 } });
+      await assert.rejects(service.capture({ owner: 'owner-a', conversationId: 'a', taskId: 'b::c',
+        sourceEventId: 'same' }), { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
+      await assert.rejects(store.upsert({ ...first, taskId: 'different' }), { code: 'OPEN_LOOP_IDENTITY_MISMATCH' });
+      assert.deepEqual(await store.get(first.id), first);
+    } finally { DB?.close(); }
+  });
+}
+
+test('concurrent D1 captures cannot transfer ownership after both observe an empty registry', async () => {
+  const DB = sqliteD1();
+  const firstStore = new D1OpenLoopStore(DB), secondStore = new D1OpenLoopStore(DB);
+  let reads = 0, release;
+  const barrier = new Promise(resolve => { release = resolve; });
+  for (const store of [firstStore, secondStore]) {
+    const original = store.get.bind(store);
+    store.get = async id => {
+      const row = await original(id);
+      if (reads < 2) {
+        if (++reads === 2) release();
+        await barrier;
+      }
+      return row;
+    };
+  }
+  try {
+    const input = { conversationId: 'race', taskId: 'mission', sourceEventId: 'event' };
+    const results = await Promise.allSettled([
+      new OpenLoopService(firstStore).capture({ ...input, owner: 'owner-a', checkpoint: { owner: 'a' } }),
+      new OpenLoopService(secondStore).capture({ ...input, owner: 'owner-b', checkpoint: { owner: 'b' } }),
+    ]);
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+    const rejected = results.find(r => r.status === 'rejected');
+    assert.equal(rejected.reason.code, 'OPEN_LOOP_IDENTITY_MISMATCH');
+    const winner = results.find(r => r.status === 'fulfilled').value;
+    assert.deepEqual(await firstStore.get(winner.id), winner);
+  } finally { DB.close(); }
+});
