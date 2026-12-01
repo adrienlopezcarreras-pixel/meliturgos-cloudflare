@@ -110,3 +110,19 @@ test('D1 lease cannot be replayed or mutated by a different owner or device', as
     assert.ok(await repo.heartbeatMelWork(job.id, args));
   } finally { db.close(); }
 });
+
+test('expired lease cannot be renewed by replaying its key', async () => {
+  const db = sqliteD1();
+  try {
+    const repo = new D1DevJobRepository(db);
+    const job = await repo.create({id:'mel-work-expired-key-01',requested_by:'test',goal:'expired key'});
+    const args = {agentId:'via-01',idempotencyKey:'claim:expired:1',now:50_000_000,leaseMs:60_000};
+    const lease = await repo.claimMelWork(job.id,args);
+    assert.ok(lease);
+    const later = {...args,now:lease.expires_at+1};
+    assert.equal(await repo.claimMelWork(job.id,later),null);
+    assert.equal(await repo.heartbeatMelWork(job.id,later),null);
+    assert.ok(await repo.claimMelWork(job.id,{...later,idempotencyKey:'claim:expired:2'}));
+    assert.equal(await repo.heartbeatMelWork(job.id,later),null);
+  } finally {db.close();}
+});
