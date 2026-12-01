@@ -278,6 +278,14 @@
             "assertions_removed": 0,
             "windows_ci": "pending",
             "physical": false
+          },
+          "final_authorization": {
+            "commit": "e98f7bd102c3d40341df0a7f45716cd059d605df",
+            "engine_blob": "493258a7f2af7b93b47ebcb4a6ea8dbdc39d67fd",
+            "static_readback": 4,
+            "windows_ci": "pending",
+            "physical": false,
+            "scope": "final local and remote authorization recheck before success receipt; no new grant or permissions"
           }
         },
         "pr3363": {
