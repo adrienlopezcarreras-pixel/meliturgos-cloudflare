@@ -24,30 +24,31 @@ const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/.test(value);
 export function createPeriodicCompanionReceiptStore(db,authority){
   const config=Object.hasOwn(AUTHORITIES,authority)?AUTHORITIES[authority]:null;
   if(!config||!db?.prepare)throw Error('PERIODIC_COMPANION_RECEIPT_STORE_INVALID');
-  const fail=()=>Object.assign(new Error(config.invalid),{code:config.invalid});
-  function validate(state){
+  const peer=authority==='source_control'?AUTHORITIES.infrastructure:AUTHORITIES.source_control;
+  const fail=cfg=>Object.assign(new Error(cfg.invalid),{code:cfg.invalid});
+  function validate(state,cfg=config){
     const receipt=state?.receipt;
-    if(state?.schema!==config.schema||!['PREPARED','SETTLED'].includes(state.status)||
+    if(state?.schema!==cfg.schema||!['PREPARED','SETTLED'].includes(state.status)||
       !validId(receipt?.command_id)||!validId(receipt?.device_id)||
       !isLocalSovereigntyAction(receipt?.action)||
-      !config.layers.includes(receipt.action.split('.')[1])||
+      !cfg.layers.includes(receipt.action.split('.')[1])||
       !Number.isSafeInteger(receipt.prepared_at)||receipt.prepared_at<=0||
       !Number.isSafeInteger(receipt.deadline_at)||receipt.deadline_at<=receipt.prepared_at||
-      !(validSha(state.source_sha)||(!config.requiresSha&&state.source_sha===null)))
-      throw fail();
+      !(validSha(state.source_sha)||(!cfg.requiresSha&&state.source_sha===null)))
+      throw fail(cfg);
     if(state.status==='SETTLED'&&(!state.diagnosis||
       state.diagnosis.command_id!==receipt.command_id||state.diagnosis.device_id!==receipt.device_id||
       !['SUCCEEDED','FAILED','NOT_SUBMITTED'].includes(state.diagnosis.outcome)))
-      throw fail();
+      throw fail(cfg);
   }
-  async function read(){
+  async function read(cfg=config){
     await db.prepare(`CREATE TABLE IF NOT EXISTS mel_sovereignty_runtime_state (
       id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)`).run();
     const row=await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
-      .bind(config.id).first();
+      .bind(cfg.id).first();
     if(!row)return null;
-    let state;try{state=JSON.parse(row.state_json);}catch{throw fail();}
-    validate(state);
+    let state;try{state=JSON.parse(row.state_json);}catch{throw fail(cfg);}
+    validate(state,cfg);
     return {state,raw:row.state_json};
   }
   async function prepare(receipt,sourceSha){
@@ -56,10 +57,15 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     validate(state);
     const previous=await read();
     if(previous&&previous.state.status!=='SETTLED')return false;
+    const competing=await read(peer);
+    if(competing&&competing.state.status!=='SETTLED')return false;
+    // The peer snapshot must still be identical at the actual SQL write.
+    // Two authorities observing idle slots cannot both acquire them.
     const result=await db.prepare(`INSERT INTO mel_sovereignty_runtime_state(id,state_json,updated_at)
-      VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at
+      SELECT ?,?,? WHERE (SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?) IS ?
+      ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at
       WHERE mel_sovereignty_runtime_state.state_json=?`)
-      .bind(config.id,JSON.stringify(state),Date.now(),previous?.raw??null).run();
+      .bind(config.id,JSON.stringify(state),Date.now(),peer.id,competing?.raw??null,previous?.raw??null).run();
     return result?.success!==false&&result?.meta?.changes===1;
   }
   async function reconcile(expectedCommandId=null,{notSubmitted=false}={}){
