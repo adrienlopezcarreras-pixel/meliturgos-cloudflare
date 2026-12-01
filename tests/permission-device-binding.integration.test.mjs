@@ -57,3 +57,14 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     assert.equal((await db.prepare('SELECT status FROM permission_grants WHERE grant_id=?').bind(grantId).first()).status,'REVOKED');
   } finally {db.close();}
 });
+
+test('SQLite D1 harness rolls back a failed batch including its audit writes',async()=>{
+ const db=sqliteD1();
+ try {
+  await db.prepare('CREATE TABLE probe(id TEXT PRIMARY KEY)').run();
+  await assert.rejects(db.batch([db.prepare('INSERT INTO probe VALUES (?)').bind('one'),db.prepare('INSERT INTO probe VALUES (?)').bind('one')]));
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM probe').first()).n,0);
+  await db.batch([db.prepare('INSERT INTO probe VALUES (?)').bind('two')]);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM probe').first()).n,1);
+ } finally {db.close();}
+});
