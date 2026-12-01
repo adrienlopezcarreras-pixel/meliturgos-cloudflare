@@ -232,7 +232,45 @@
         "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
         "qualification": "41_workflows_passed"
       },
-      "next_action": "Reconcile main registry before merge; verify owner identity distinction with Broker owner; signed release and candidate PC acceptance remain pending."
+      "next_action": "Qualify exact candidate MCP receipt tests; reconcile Broker contract with chantier 1/3 without relaxing authorization; qualify package before physical acceptance.",
+      "latest_candidate": {
+        "pr": 3369,
+        "head": "b1a106f9202b504ee4b0aa35637d99c755b0bccf",
+        "previous_head": "1381bab0a2e43fd35ddacb2677fd9a1e5775e046",
+        "previous_ci": {
+          "success": 34,
+          "failure": 4,
+          "windows_release_run": 46662707585,
+          "package": "skipped"
+        },
+        "correction": "Reject malformed or duplicate terminal system.exec outputs; preserve uncertain no-output and pending states",
+        "isolated_formatter": {
+          "passed": 8,
+          "previous_false_confirmations": 5,
+          "scope": "isolated exact formatter in JS; not Windows or full MCP integration"
+        },
+        "ci": "pending exact HEAD",
+        "real_pc_candidate_tested": false
+      },
+      "historical_pr_reconciliation": {
+        "3352": {
+          "state": "closed",
+          "ancestor_of_candidate": true
+        },
+        "3360": {
+          "state": "open",
+          "reason": "diverged; full equivalence not proven"
+        },
+        "3363": {
+          "state": "open",
+          "reason": "diverged; full equivalence not proven"
+        }
+      },
+      "current_blockers": [
+        "Production MCP 0.3.0; installed engine reports 1.5.31",
+        "Previous release contract fails on exact-device error code and mel:execute scope enforcement; coordinate with chantier 1/3, do not relax tests",
+        "Signed candidate package and real Windows acceptance pending"
+      ]
     },
     "3": {
       "status": "in_progress",
