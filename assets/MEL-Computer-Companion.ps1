@@ -4228,7 +4228,10 @@ function PcControl-SystemExec($payload,[string]$commandId="") {
   $command = [string]$payload.command
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
   if ($command.Length -gt 8192) { throw "SYSTEM_COMMAND_TOO_LONG" }
-  $requiresLocalPowerShellOptIn = $payload.require_local_powershell_permission -eq $true
+  $requiresLocalPowerShellOptIn = $false
+  if ($null -ne $payload -and $payload.PSObject.Properties.Name -contains "require_local_powershell_permission") {
+    $requiresLocalPowerShellOptIn = $payload.require_local_powershell_permission -eq $true
+  }
   if ($requiresLocalPowerShellOptIn) {
     if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
     Assert-LocalPowerShellOptIn
