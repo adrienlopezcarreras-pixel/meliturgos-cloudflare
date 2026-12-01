@@ -213,3 +213,15 @@ test('timeout cannot cancel an unrelated pending row when atomic polling was una
   assert.equal(row.status,'PENDING');
   assert.equal(submitted,1);
 });
+
+test('timeout records the terminal timestamp only for the exact pending command',async()=>{
+  const {result,row,submitted}=await liveFixture({hidePoll:true});
+  assert.equal(result.pending_cancelled,true);
+  assert.equal(result.work_may_still_run,false);
+  assert.equal(row.status,'FAILED');
+  assert.equal(row.error_code,'COMPANION_SOVEREIGNTY_TIMEOUT');
+  assert.ok(Number.isSafeInteger(row.finished_at));
+  assert.ok(row.finished_at>=row.created_at);
+  assert.equal(row.claimed_at,null);
+  assert.equal(submitted,1);
+});
