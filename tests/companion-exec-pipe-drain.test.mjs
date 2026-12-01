@@ -21,6 +21,8 @@ test('system.exec drains both pipes into bounded buffers and contains the proces
     assert.ok(exec.indexOf('Terminate($job,0)') > exec.indexOf('$p.WaitForExit()'), 'detached descendants must be stopped after the parent exits');
     assert.match(exec, /Task\]::WaitAll\(/);
     assert.match(exec, /SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT/);
+    const finalChecks = exec.slice(exec.indexOf('$err = $errTask.GetAwaiter().GetResult()'), exec.indexOf('action="system.exec"'));
+    assert.match(finalChecks, /Assert-LocalPowerShellOptIn[\s\S]*Assert-ActiveRemoteCommand \$commandId[\s\S]*Assert-LocalPowerShellOptIn/);
     assert.match(exec, /stdout_truncated/);
     assert.match(exec, /stderr_truncated/);
     assert.doesNotMatch(exec, /ReadToEndAsync/);

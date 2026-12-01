@@ -4307,6 +4307,10 @@ function PcControl-SystemExec($payload,[string]$commandId="") {
     }
     $out = $outTask.GetAwaiter().GetResult()
     $err = $errTask.GetAwaiter().GetResult()
+    # Revalidate after the process and its descendants stop, before reporting success.
+    if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+    if (-not [string]::IsNullOrWhiteSpace($commandId)) { Assert-ActiveRemoteCommand $commandId }
+    if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
     if ($requireSuccessExit -and $p.ExitCode -ne 0) {
       throw "SYSTEM_EXEC_NONZERO_EXIT_CODE_$($p.ExitCode)"
     }
