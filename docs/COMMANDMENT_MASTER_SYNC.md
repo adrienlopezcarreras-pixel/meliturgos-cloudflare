@@ -26,3 +26,11 @@ Registre commun initialisé le 1er décembre 2026. Chaque chantier actualise sa 
 ## Règles communes
 
 Contrat unique de permissions, commandes/résultats, supervision et reprise; budget supplémentaire 0 EUR; préserver OAuth et secrets; aucune fusion ou publication non qualifiée. Les observations ne constituent pas une preuve d'exécution.
+
+## Chantier 4 — coordination et réconciliation
+
+- C4-001 (P0) : registre commun, mises à jour concurrentes protégées.
+- C4-002 (P0) : réconciliation des PR #3352, #3369, #3360, #3363, #3368 ; préserver les commits uniques.
+- C4-003 (P0) : package MEL-FOUNDER-06, quatre fichiers sur cinq identiques sur HEAD 18da138940738b4eb71909d23a8d654e8c96a0a1 ; préserver le test Broker exact-device. Preuve CI 46621969773, job 142553779359, commentaire #3369 id 7307672085. Reconstruction non validée.
+- C4-004 (P0) : qualification interop et Windows physique sur package exact-HEAD, créneau exclusif préalable. Aucun test physique du candidat certifié.
+- Budget supplémentaire : 0 EUR. Aucun changement de permission locale, aucune publication.
