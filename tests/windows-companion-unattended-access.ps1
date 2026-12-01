@@ -253,7 +253,7 @@ $execStart = $source.IndexOf('function PcControl-SystemExec(')
 $execEnd = $source.IndexOf('function Perform-PcControl(', $execStart)
 if ($execStart -lt 0 -or $execEnd -le $execStart) { throw 'DIRECT_POWERSHELL_EXEC_HANDLER_MISSING' }
 $execSource = $source.Substring($execStart,$execEnd-$execStart)
-if (-not $execSource.Contains('$payload.require_local_powershell_permission')) { throw 'DIRECT_POWERSHELL_EXEC_MARKER_MISSING' }
+if (-not $execSource.Contains('$payloadValues[''require_local_powershell_permission'']') -or -not $execSource.Contains("'require_local_powershell_permission'")) { throw 'DIRECT_POWERSHELL_EXEC_MARKER_MISSING' }
 if ([regex]::Matches($execSource,'Assert-LocalPowerShellOptIn').Count -lt 3) { throw 'DIRECT_POWERSHELL_OPT_IN_NOT_RECHECKED' }
 Write-Host 'COMPANION_DIRECT_POWERSHELL_OPT_IN_AND_REVOCATION_OK'
 
