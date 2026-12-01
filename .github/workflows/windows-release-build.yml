@@ -191,6 +191,10 @@ jobs:
             if ($errors.Count -gt 0) { throw "POWERSHELL_PARSE_FAILED:${file}:$($errors[0].Message)" }
           }
 
+      - name: Qualify owner updater preflight without modifying the installed PC
+        shell: powershell
+        run: .\tests\windows\companion-updater-preflight.ps1
+
       - name: Prove PNG screenshot upload is a raw byte array
         shell: pwsh
         run: ./tests/windows-companion-png-payload.ps1
