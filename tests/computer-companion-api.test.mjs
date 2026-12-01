@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { maybeHandleComputerApi, COMPUTER_API_BASE } from '../src/devices/computer-companion-api.js';
 import { maybeHandlePermissionBroker } from '../src/security/permission-broker.js';
+import { CompanionProposalWake } from '../src/devices/companion-proposal-wake.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -853,4 +854,32 @@ test('direct PowerShell execution requires owner authentication, fresh engine an
     }),env);
     assert.equal(unauthenticated.status,401);
   }finally{DB.close();}
+});
+
+
+test('CompanionProposalWake notifies connected sockets with the exact ready signal',async()=>{
+  const sent=[];
+  const live={send:value=>sent.push(value),close(){}};
+  const dead={send(){throw new Error('socket closed')},close(){}};
+  const ctx={getWebSockets:()=>[live,dead]};
+  const wake=new CompanionProposalWake(ctx);
+  const response=await wake.fetch(new Request('https://wake.test/notify',{method:'POST'}));
+  assert.equal(response.status,204);
+  assert.deepEqual(sent,['ready']);
+});
+
+test('CompanionProposalWake enforces notification-only sockets and rejects unknown routes',async()=>{
+  const wake=new CompanionProposalWake({getWebSockets:()=>[]});
+  const response=await wake.fetch(new Request('https://wake.test/unknown',{method:'GET'}));
+  assert.equal(response.status,404);
+  let closed=null;
+  wake.webSocketMessage({close:(code,reason)=>{closed={code,reason}}});
+  assert.deepEqual(closed,{code:1008,reason:'Notifications only'});
+});
+
+test('CompanionProposalWake bounds concurrent connections and rejects missing upgrades',async()=>{
+  const wake=new CompanionProposalWake({getWebSockets:()=>Array.from({length:4},()=>({}))});
+  assert.equal((await wake.fetch(new Request('https://wake.test/connect',{headers:{upgrade:'websocket'}}))).status,429);
+  assert.equal((await wake.fetch(new Request('https://wake.test/connect'))).status,404);
+  assert.equal((await wake.fetch(new Request('https://wake.test/notify'))).status,404);
 });
