@@ -422,3 +422,41 @@ test('secondary Broker device binding requires an exact configured device', asyn
   assert.equal(permissionBrokerDeviceAllowed(e,{actor:'second-owner',owner:'adrien'},'pc-02'),false);
   assert.equal(permissionBrokerDeviceAllowed(e,{actor:'adrien',owner:'adrien'},'pc-01'),true);
 });
+
+
+test('secondary Broker owner completes exact-device grant, authorization and revocation without crossing namespaces',async()=>{
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef',MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02'};
+  const secondary={authorization:'Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD),'x-owner-id':'adrien'};
+  const payload={scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600};
+  const create=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{...secondary,'idempotency-key':'secondary-owner-device-grant-0001'}),e);
+  assert.equal(create.status,201);
+  const grant=(await create.json()).grant;
+  assert.equal(grant.owner,'owner-two');
+  assert.equal(e.DB.grants[0].issued_by,'second-owner');
+  const authorized=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',payload,secondary),e);
+  assert.equal(authorized.status,200);
+  assert.equal((await authorized.json()).authorized,true);
+  const primaryList=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants'),e);
+  assert.deepEqual((await primaryList.json()).grants,[]);
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'},secondary),e);
+  assert.equal(denied.status,403);
+  assert.equal((await denied.json()).code,'PERMISSION_DEVICE_NOT_ALLOWED');
+  const outside=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600},{...secondary,'idempotency-key':'secondary-owner-device-denied-0001'}),e);
+  assert.equal(outside.status,403);
+  assert.equal(e.DB.grants.length,1);
+  const primaryRevoke=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
+  assert.equal(primaryRevoke.status,404);
+  const revoke=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{},secondary),e);
+  assert.equal(revoke.status,200);
+  const after=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',payload,secondary),e);
+  assert.equal(after.status,403);
+  assert.equal((await after.json()).authorized,false);
+});
+
+test('secondary Broker identity cannot reach grants or health without configured device binding',async()=>{
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef'};
+  const secondary={authorization:'Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD)};
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600},{...secondary,'idempotency-key':'secondary-without-device-0001'}),e);
+  assert.equal(denied.status,403);
+  assert.equal(e.DB.grants.length,0);
+});
