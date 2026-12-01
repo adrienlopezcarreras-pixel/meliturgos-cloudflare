@@ -30,7 +30,7 @@ export async function maybeHandleMelWorkApi(request, env, { repository = null, n
   if (request.method !== 'POST') return response({ ok: false, code: 'METHOD_NOT_ALLOWED' }, 405);
   const principal = permissionBrokerPrincipal(request, env);
   if (!principal) return response({ ok: false, code: 'AUTH_REQUIRED' }, 401);
-  const match = url.pathname.slice(PREFIX.length).match(/^([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/(claim|heartbeat|checkpoint)$/);
+  const match = url.pathname.slice(PREFIX.length).match(/^([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/(claim|heartbeat|checkpoint|complete|fail)$/);
   if (!match || !safeJobId(match[1])) return response({ ok: false, code: 'MEL_WORK_ROUTE_INVALID' }, 404);
   const [, jobId, operation] = match;
   const body = await readBody(request);
@@ -52,9 +52,14 @@ export async function maybeHandleMelWorkApi(request, env, { repository = null, n
       result = await repo.heartbeatMelWork(jobId, {
         agentId, idempotencyKey, leaseMs: body.lease_ms ?? 60_000, now: now(), permission,
       });
-    } else {
+    } else if (operation === 'checkpoint') {
       result = await repo.checkpointMelWork(jobId, {
         agentId, idempotencyKey, checkpoint: body.checkpoint, now: now(), permission,
+      });
+    } else {
+      result = await repo.finalizeMelWork(jobId, {
+        agentId, idempotencyKey, outcome: operation === 'complete' ? 'COMPLETED' : 'FAILED',
+        evidence: body.evidence ?? {}, now: now(), permission,
       });
     }
     if (!result) return response({ ok: false, code: 'MEL_WORK_NOT_AUTHORIZED_OR_CONFLICT' }, 403);
