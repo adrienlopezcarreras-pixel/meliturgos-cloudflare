@@ -20,7 +20,7 @@
         3363
       ],
       "verified_heads": {
-        "3352": "8d08536dd57c7c5ad942bfa6fcef2bec7c2c9a22",
+        "3352": "a8fe581b965ff510632421d88a1e7cabed043015",
         "3369": "18da138940738b4eb71909d23a8d654e8c96a0a1"
       },
       "ci": {
@@ -68,10 +68,10 @@
       },
       "release_sync": {
         "pr": 3370,
-        "head": "b44a2245f0beea34a9067ad851d7c757e967a883",
-        "base": "8d08536dd57c7c5ad942bfa6fcef2bec7c2c9a22",
-        "mergeable": true,
-        "status": "open_not_merged"
+        "status": "merged_into_feature_branch",
+        "merge_commit": "a8fe581b965ff510632421d88a1e7cabed043015",
+        "main_commits_missing_at_check": 0,
+        "ci_runs": 0
       }
     },
     "3": {
