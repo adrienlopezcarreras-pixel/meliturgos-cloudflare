@@ -53,10 +53,10 @@
       ],
       "real_windows_tested": false,
       "real_windows_observation": {
-        "engine": "1.5.31",
-        "mcp": "0.3.0",
-        "command_id": "1436360c-a736-4604-b469-2b04284f0541",
-        "observed_at": "2026-12-01T10:02:14.711Z",
+        "command_id": "acc9ea13-0b5a-40a4-8045-22ab76eff67a",
+        "observed_at": "2026-12-01T10:32:28.183Z",
+        "session": 1,
+        "claim_to_result_ms": 737,
         "candidate_tested": false
       },
       "release_branch_compare": {
@@ -95,16 +95,12 @@
       },
       "latest_qualification": [
         {
-          "n": 3352,
-          "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-          "counts": {
-            "success": 11
-          }
-        },
-        {
           "n": 3369,
-          "head": "82e7aee746036a14e1eafa25f4ae5ae006dabf8e",
-          "status": "exact_head_ci_required"
+          "head": "a46902c53b3ad055447f4af1ed5ac911c980ecfd",
+          "counts": {
+            "queued": 37,
+            "pending": 4
+          }
         }
       ],
       "startup_test_fix": {
