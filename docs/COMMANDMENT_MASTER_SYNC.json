@@ -21,7 +21,7 @@
       ],
       "verified_heads": {
         "3352": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-        "3369": "3fdac6c137e0f5a8f6bbc2146b770267163a72ec"
+        "3369": "60e96c794f5514056e6957b6b7088a4bb9141809"
       },
       "ci": {
         "success": 27,
@@ -98,26 +98,27 @@
           "n": 3352,
           "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
           "counts": {
-            "success": 10,
-            "in_progress": 1
+            "success": 11
           },
           "windows_package": "success"
         },
         {
           "n": 3369,
-          "head": "3fdac6c137e0f5a8f6bbc2146b770267163a72ec",
-          "counts": {
-            "success": 26,
-            "in_progress": 6
-          },
-          "taskmarket_validation": "success",
-          "windows_release_run": 46625237967
+          "head": "60e96c794f5514056e6957b6b7088a4bb9141809",
+          "counts": {},
+          "status": "awaiting_workflow_registration",
+          "parallel_files": [
+            "prepared/MEL-FOUNDER-06.json",
+            "tests/android-update-companion.test.mjs",
+            "tests/mini-flash-companion.test.mjs",
+            "tests/mini-usb-provision.test.mjs"
+          ]
         }
       ],
       "startup_test_fix": {
         "commit": "66b7e0a4cac854e1abffc647452c51f7908af44b",
         "file": "tests/companion-startup-entry.test.mjs",
-        "status": "windows_package_and_targeted_tests_passed"
+        "status": "full_ci_passed"
       }
     },
     "3": {
