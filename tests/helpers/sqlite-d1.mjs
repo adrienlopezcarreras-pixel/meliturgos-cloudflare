@@ -8,7 +8,8 @@ export function sqliteD1({ maintenanceFence = false } = {}) {
       let params = [];
       return {
         bind(...values) { params = values; return this; },
-        run() { const result = sqlite.prepare(sql).run(...params); return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } }; },
+        runSync() { const result = sqlite.prepare(sql).run(...params); return { success: true, meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) } }; },
+        async run() { return this.runSync(); },
         async all() { return { results: sqlite.prepare(sql).all(...params) }; },
         async first(column) { const row = sqlite.prepare(sql).get(...params) || null; return column ? row?.[column] : row; }
       };
@@ -16,7 +17,7 @@ export function sqliteD1({ maintenanceFence = false } = {}) {
     async batch(statements) {
       sqlite.exec('BEGIN');
       try {
-        const results=statements.map(statement=>statement.run());
+        const results=statements.map(statement=>statement.runSync());
         sqlite.exec('COMMIT');
         return results;
       } catch(error) {
