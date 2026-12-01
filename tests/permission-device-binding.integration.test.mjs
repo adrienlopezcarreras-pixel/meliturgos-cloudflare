@@ -38,10 +38,22 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     await db.prepare('UPDATE computer_devices SET halted=1').run();
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     await db.prepare('UPDATE computer_devices SET halted=0').run();
+    const grantId='22222222-2222-4222-8222-222222222222';
+    await db.prepare("INSERT INTO permission_grants(grant_id,owner_id,scope,resource,device_id,status,issued_by,created_at,expires_at,idempotency_key,request_hash) VALUES(?,?,?,?,?,'ACTIVE',?,?,?,?,?)").bind(grantId,'owner','mel:execute','PC-01','PC-01','owner',Date.now(),Date.now()+300000,'test-binding-grant','hash').run();
     const revocations=await Promise.all([call('/devices/PC-01/revoke','POST'),call('/devices/PC-01/revoke','POST')]);
     assert.deepEqual(revocations.map(r=>r.status),[200,200]);
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     const audit=await (await call('/audit')).json();
-    assert.deepEqual(audit.events.map(x=>x.action).sort(),['DEVICE_BOUND','DEVICE_UNBOUND']);
+    assert.deepEqual(audit.events.map(x=>x.action).sort(),['DEVICE_BOUND','DEVICE_UNBOUND','GRANT_REVOKED']);
+    assert.equal((await db.prepare('SELECT status FROM permission_grants WHERE grant_id=?').bind(grantId).first()).status,'REVOKED');
+    assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,409);
+    const newToken='b'.repeat(43);
+    const newHash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(newToken)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+    await db.prepare('UPDATE computer_devices SET token_hash=? WHERE id=?').bind(newHash,'PC-01').run();
+    assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,201);
+    assert.equal(await resolveBoundComputerPrincipal(env,device),null);
+    const newDevice=new Request('https://mel.test/',{headers:{authorization:'Bearer '+newToken,'x-mel-computer-id':'PC-01'}});
+    assert.deepEqual(await resolveBoundComputerPrincipal(env,newDevice),{owner:'owner',deviceId:'PC-01'});
+    assert.equal((await db.prepare('SELECT status FROM permission_grants WHERE grant_id=?').bind(grantId).first()).status,'REVOKED');
   } finally {db.close();}
 });
