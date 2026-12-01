@@ -4,6 +4,7 @@ import { maybeHandleComputerApi } from '../src/devices/computer-companion-api.js
 import { taskmarketReadonlyPcCommand } from '../src/devices/taskmarket-readonly-companion.js';
 import { COMPUTER_COMMAND_STATUS } from '../src/devices/computer-command-status.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
+import { maybeHandlePermissionBroker } from '../src/security/permission-broker.js';
 
 const ownerAuth = 'Basic ' + Buffer.from('adrien:test').toString('base64');
 function request(path, method='GET', body=null, authenticated=true) {
@@ -24,6 +25,11 @@ async function seededEnv({ halted=0, lastSeen=Date.now(), remoteAccess=true }={}
   await DB.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?, ?,?,?)')
     .bind('pc-taskmarket','unused-token-hash','Windows Companion','windows',JSON.stringify(['computer.use']),JSON.stringify([]),halted,Date.now(),lastSeen,JSON.stringify({ remote_access_enabled: remoteAccess }))
     .run();
+  const grant = await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants', {
+    method:'POST', headers:{ authorization:ownerAuth, 'content-type':'application/json', 'idempotency-key':'test-taskmarket-powershell-grant-0001' },
+    body:JSON.stringify({ scope:'companion:powershell', resource:'pc-taskmarket', device_id:'pc-taskmarket', ttl_seconds:3600 })
+  }), env);
+  assert.equal(grant.status, 201);
   return { DB, env };
 }
 
