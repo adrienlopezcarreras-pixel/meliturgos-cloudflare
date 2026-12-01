@@ -107,8 +107,11 @@ test('periodic Git recovery settles only a verified correlated terminal receipt'
       .bind('command-1','other-device',plan,'SUCCEEDED',JSON.stringify({outputs:[{proof:'private'}]}),null).run();
     const run=()=>runCompanionSourceControlPrevalidationRuntime({DB:db},{force:true,sourceSha:''});
     assert.equal((await run()).reason,'REMOTE_RECEIPT_PENDING');
-    await db.prepare('UPDATE computer_commands SET device_id=? WHERE id=?')
-      .bind('device-1','command-1').run();
+    await db.prepare('UPDATE computer_commands SET device_id=?,plan_json=? WHERE id=?')
+      .bind('device-1',JSON.stringify({...JSON.parse(plan),steps:[{action:'sovereignty.source_control.seed'}]}),'command-1').run();
+    assert.equal((await run()).reason,'REMOTE_RECEIPT_PENDING');
+    await db.prepare('UPDATE computer_commands SET plan_json=? WHERE id=?')
+      .bind(plan,'command-1').run();
     const result=await run();
     assert.equal(result.reason,'REMOTE_RECEIPT_RECONCILED');
     assert.equal(result.skipped,true);
