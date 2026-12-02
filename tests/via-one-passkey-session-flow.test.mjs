@@ -1,0 +1,28 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {webcrypto} from 'node:crypto';
+import {createD1PasskeyCredentials} from '../src/via-one/d1-passkey-credentials.js';
+import {createD1PasskeyChallenges} from '../src/via-one/d1-passkey-challenges.js';
+import {createPasskeyAuthentication} from '../src/via-one/passkey-authentication.js';
+import {createD1IdentityStore} from '../src/via-one/d1-identity-store.js';
+import {createIdentitySessions} from '../src/via-one/identity-sessions.js';
+test('passkey proof to session with real SQLite stores and simulated WebAuthn verifier',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
+ const rpID='example.invalid',origin='https://example.invalid',now=()=>1000000;
+ const context={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',binding_id:'browser',edition:'founder',temporary:true};
+ const credentials=createD1PasskeyCredentials(adapter,{rpID});
+ const challenges=createD1PasskeyChallenges(adapter);
+ await credentials.register(context,{id:'credential',userHandle:'handle',publicKey:new Uint8Array([1,2]),counter:0},now());
+ const webAuthn={async generateAuthenticationOptions(){return {challenge:'a'.repeat(43),rpId:rpID,userVerification:'required'}},async verifyAuthenticationResponse(){return {verified:true,authenticationInfo:{userVerified:true,credentialID:'credential',origin,rpID,newCounter:1}}}};
+ const passkeys=createPasskeyAuthentication({rpID,origin,webAuthn,challenges,credentials,resolveContext:async()=>context,cryptoProvider:webcrypto,now});
+ const sessions=createIdentitySessions({store:createD1IdentityStore(adapter),verifyAuthentication:e=>passkeys.verify({},e),checkMembership:async p=>p.owner_id===context.owner_id,cryptoProvider:webcrypto,now});
+ const {challenge_id}=await passkeys.begin({});
+ const evidence={challenge_id,response:{id:'credential',rawId:'credential',type:'public-key',response:{userHandle:'handle'}}};
+ const issued=await sessions.issue(evidence);
+ assert.equal((await sessions.resolve(issued.token)).owner_id,'owner');
+ assert.equal((await credentials.find(context,'credential')).counter,1);
+ await assert.rejects(sessions.issue(evidence),{code:'VIA_PASSKEY_CHALLENGE_DENIED'});
+ assert.equal(await sessions.revoke(issued.token),true);assert.equal(await sessions.resolve(issued.token),null);
+});
