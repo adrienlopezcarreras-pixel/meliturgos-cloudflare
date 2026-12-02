@@ -131,7 +131,19 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Process-Command'
   },$true)
   if (-not $processAst) { throw 'RESULT_JOURNAL_PROCESS_FUNCTION_MISSING' }
+  $cleanupAst = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Complete-CommandAppCleanup'
+  },$true)
+  if (-not $cleanupAst) { throw 'RESULT_JOURNAL_CLEANUP_FUNCTION_MISSING' }
+  . ([scriptblock]::Create($cleanupAst.Extent.Text))
   . ([scriptblock]::Create($processAst.Extent.Text))
+  # Synthetic commands do not own applications; the real cleanup function
+  # must return without inspecting or closing any process.
+  $script:CommandAppCleanup = $null
+  if ($null -ne (Complete-CommandAppCleanup 'synthetic-no-apps')) {
+    throw 'RESULT_JOURNAL_UNEXPECTED_CLEANUP_RECEIPT'
+  }
   $script:ResultJournal = Join-Path $root 'never-created-result.bin'
   $script:ResultSubmitCalls = @()
   $script:SimulateStorageFailure = $true
