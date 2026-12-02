@@ -425,13 +425,14 @@ async function enqueueIdempotentPowerShell(env,{owner,key,deviceId,session,reque
  return json({ok:true,command_id:recorded.command_id,status:command.status,action:"system.exec",device_id:deviceId,replayed},replayed?200:202);
 }
 
-async function ownerPcControl(request,env){
+async function ownerPcControl(request,env,{requireIdempotency=false}={}){
  const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id),action=safe(b.action,160);
  const a=await authorizeOwnerOrPcProof(request,env,{action});if(!a.ok)return a.response;await tables(env);
  const payload=b.payload&&typeof b.payload==="object"?b.payload:{};
  if(!id)return json({ok:false,code:"COMPUTER_ID_REQUIRED"},400);
  if(!PC_CONTROL_ACTIONS.has(action))return json({ok:false,code:"PC_CONTROL_ACTION_NOT_ALLOWED"},403);
+ if(requireIdempotency&&(action!=="system.exec"||!(/^[A-Za-z0-9._:-]{8,128}$/.test(request.headers.get("idempotency-key")||""))))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_REQUIRED"},400);
  if(action.startsWith("mini.readonly.")&&a.kind!=="owner"&&!["mini.readonly.discover","mini.readonly.backup.audit"].includes(action))return json({ok:false,code:"MINI_READONLY_OWNER_ONLY"},403);
  if((action==="mini.readonly.security"||action==="mini.readonly.backup")&&payload.ack_bootloader_reset!==true)return json({ok:false,code:"MINI_BOOTLOADER_RESET_ACK_REQUIRED"},400);
  if(action==="mini.readonly.backup"&&payload.ack_local_backup!==true)return json({ok:false,code:"MINI_BACKUP_ACK_REQUIRED"},400);
@@ -1568,6 +1569,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.resume&&request.method==="POST")return ownerHalt(request,env,false);
  if(url.pathname===COMPUTER_ROUTES.power&&request.method==="POST")return ownerPower(request,env);
  if(url.pathname===COMPUTER_ROUTES.sovereigntyCommand&&request.method==="POST")return ownerSovereigntyCommand(request,env);
+ if(url.pathname===COMPUTER_ROUTES.pcControl+"/idempotent"&&request.method==="POST")return ownerPcControl(request,env,{requireIdempotency:true});
  if(url.pathname===COMPUTER_ROUTES.pcControl&&request.method==="POST")return ownerPcControl(request,env);
  if(url.pathname===COMPUTER_ROUTES.deviceFile&&request.method==="GET")return serveDeviceFileByTicket(request,env);
  if(url.pathname===COMPUTER_ROUTES.installer&&request.method==="GET")return asset(request,env,"MEL-Computer-Setup.ps1");
