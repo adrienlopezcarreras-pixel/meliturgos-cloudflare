@@ -20,17 +20,17 @@ permissions:
 jobs:
   fast-forward:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           token: ${{ github.token }}
-      # Briefly coalesce owner merges before fetching the newest canonical main.
-      # Manual recovery stays immediate. Never cancel a ref update in flight.
+      # Wait for a bounded quiet window before fetching the newest main.
+      # Manual recovery stays immediate; actual candidate pushes remain immediate.
       - name: Coalesce successive main pushes
         if: github.event_name == 'push'
-        run: sleep 30
+        run: node scripts/ci/candidate-sync-coalescence.mjs
       - name: Fast-forward candidate/mel-clean-autonomy to main
         env:
           GH_TOKEN: ${{ github.token }}

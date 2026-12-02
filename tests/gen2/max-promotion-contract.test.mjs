@@ -255,8 +255,8 @@ test('successful full evidence is retained but identical main skips a second pro
 
 test('candidate sync coalesces automatic main pushes and only reuses current successful proof artifacts',async()=>{
  const s=await read('.github/workflows/candidate-fast-forward.yml');
- assert.match(s,/name: Coalesce successive main pushes\n        if: github\.event_name == 'push'\n        run: sleep 30/);
- assert.ok(s.indexOf('run: sleep 30')<s.indexOf('git fetch --quiet origin main'));
+ assert.match(s,/name: Coalesce successive main pushes\n        if: github\.event_name == 'push'\n        run: node scripts\/ci\/candidate-sync-coalescence\.mjs/);
+ assert.ok(s.indexOf('run: node scripts/ci/candidate-sync-coalescence.mjs')<s.indexOf('git fetch --quiet origin main'));
  assert.match(s,/cancel-in-progress: false/);
  assert.match(s,/\.head_sha==\$sha and \.status=="completed" and \.conclusion=="success"/);
  assert.match(s,/\.expired==false and \.size_in_bytes>0/);
