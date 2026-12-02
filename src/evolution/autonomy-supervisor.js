@@ -8,7 +8,7 @@ import { approvedEvolutionRoadmap } from '../roadmap/evolution-autonomy-queue.js
 import { flattenRoadmap, ROADMAP_STATUSES, isClosedRoadmapStatus } from '../roadmap/master-roadmap.js';
 import { isClaimedPreparedDevBridgeJob } from '../dev/bridge-job-state.js';
 import { providerRetryContext, isRotatableProviderExhaustion, isLegacyRequeuedMission, isSecondPassQueued, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
-import { unmetSoftwarePrerequisites, preparedBypassesExhaustion } from './own-roadmap-advance.js';
+import { unmetSoftwarePrerequisites, createSoftwarePrerequisiteChecker, preparedBypassesExhaustion } from './own-roadmap-advance.js';
 export { providerRetryContext } from './provider-exhaustion-rotation.js';
 
 // Strict category order: roadmap, recorded errors, then ecosystem watches.
@@ -262,8 +262,19 @@ function compareActiveJobs(left, right) {
     || String(left?.id || '').localeCompare(String(right?.id || ''));
 }
 
+// Match Array.find even if historical roadmap data contains duplicate IDs.
+function firstRoadmapById(roadmap) {
+  const byId = new Map();
+  for (const row of roadmap) if (!byId.has(row.id)) byId.set(row.id, row);
+  return byId;
+}
+
 export function selectActionableAutonomyJobs(jobs = [], { epochMs = 0, roadmap = flattenRoadmap(), completedIds = [], verifiedIds = [], excludeIds = [], limit = 4 } = {}) {
   const closedIds = new Set(roadmap.filter(isVerifiedRoadmap).map(item => item.id));
+  const byId = firstRoadmapById(roadmap);
+  const verified = new Set(verifiedIds);
+  const hasUnverified = roadmap.some(row => !isVerifiedRoadmap(row) && !verified.has(row.id));
+  const unmet = createSoftwarePrerequisiteChecker(roadmap, verifiedIds);
   const epoch = Number(epochMs) || 0;
   const excluded = new Set(excludeIds);
   return (Array.isArray(jobs) ? jobs : [])
@@ -271,10 +282,10 @@ export function selectActionableAutonomyJobs(jobs = [], { epochMs = 0, roadmap =
     .filter(job => !ROADMAP_RETIRED_IDS[roadmapIdFromJob(job)])
     .filter(job => !closedIds.has(roadmapIdFromJob(job)))
     .filter(job => {
-      const item = roadmap.find(row => row.id === roadmapIdFromJob(job));
-      if (!item && roadmap.some(row => !isVerifiedRoadmap(row) && !verifiedIds.includes(row.id))) return false;
+      const item = byId.get(roadmapIdFromJob(job));
+      if (!item && hasUnverified) return false;
       return !item || (!BLOCKED_ROADMAP.has(String(item.status || '').toUpperCase())
-        && !unmetSoftwarePrerequisites(item, roadmap, verifiedIds).length);
+        && !unmet(item).length);
     })
     .filter((job) => !TERMINAL_JOB.has(String(job?.status || '').toUpperCase()))
     .filter((job) => !isPassiveRuntimeJob(job) && !isSecondPassQueued(job))
@@ -301,6 +312,7 @@ export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedId
   const completed = new Set(completedIds);
   const blocked = new Set(blockedIds);
   const active = new Set(activeIds);
+  const unmet = createSoftwarePrerequisiteChecker(roadmap, verifiedIds);
   // First-pass admission only: never pre-empt the current job or promote a
   // second-pass QUEUED mission. All existing proof/dependency gates still run.
   const rank = (a, b) => Number(a.mode !== 'VERIFY_RUNTIME') - Number(b.mode !== 'VERIFY_RUNTIME')
@@ -310,9 +322,9 @@ export function selectNextAutonomyItem({ roadmap = flattenRoadmap(), completedId
     .filter((item) => item && item.id)
     .filter((item) => !isVerifiedRoadmap(item))
     .filter((item) => !BLOCKED_ROADMAP.has(String(item.status || '').trim().toUpperCase()))
-    .filter((item) => !unmetSoftwarePrerequisites(item, roadmap, verifiedIds).length)
     .filter((item) => !active.has(item.id))
-    .filter((item) => !completed.has(item.id) || String(item.status).toUpperCase() === 'REGRESSED');
+    .filter((item) => !completed.has(item.id) || String(item.status).toUpperCase() === 'REGRESSED')
+    .filter((item) => !unmet(item).length);
   // A live mission stays excluded. A prepared package is only eligible once
   // every item that has not spent its attempt budget is already taken.
   return open.filter((item) => !blocked.has(item.id)).sort(rank)[0]
@@ -399,14 +411,15 @@ export class AutonomySupervisor {
     const verifiedRoadmapIds = new Set(this.roadmap.filter(isVerifiedRoadmap).map(item => item.id));
     const recertificationIds = new Set(this.roadmap.filter(row => row.recertification_only === true || row.mode === 'VERIFY_RUNTIME').map(row => row.id));
     const softwareVerifiedIds = new Set();
+    const roadmapById = firstRoadmapById(this.roadmap);
     for (const job of jobs) if (isAcceptedRoadmapCodeJob(job)
-      && this.roadmap.find(row => row.id === roadmapIdFromJob(job))?.status !== 'REGRESSED') {
+      && roadmapById.get(roadmapIdFromJob(job))?.status !== 'REGRESSED') {
       softwareVerifiedIds.add(roadmapIdFromJob(job));
       if (!recertificationIds.has(roadmapIdFromJob(job))) verifiedRoadmapIds.add(roadmapIdFromJob(job));
     }
     for (const job of jobs) if (recertificationIds.has(roadmapIdFromJob(job))
       && isAcceptedRuntimeRecertificationJob(job)
-      && this.roadmap.find(row => row.id === roadmapIdFromJob(job))?.status !== 'REGRESSED')
+      && roadmapById.get(roadmapIdFromJob(job))?.status !== 'REGRESSED')
       verifiedRoadmapIds.add(roadmapIdFromJob(job));
     for (const item of evolutionItems || []) if (isClosedRoadmapStatus(item.status)) verifiedRoadmapIds.add('EVOLUTION-' + item.id);
     const reopenedIds = new Set(this.roadmap.filter(item => String(item.status).toUpperCase() === 'REGRESSED').map(item => item.id));

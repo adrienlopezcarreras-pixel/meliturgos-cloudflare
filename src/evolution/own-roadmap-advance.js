@@ -36,19 +36,26 @@ function external(item) {
   return EXTERNAL.has(status) || EXTERNAL.has(acceptance);
 }
 
-export function unmetSoftwarePrerequisites(item, roadmap = [], verifiedIds = []) {
+// Build the dependency index once per selection snapshot, never across ticks.
+export function createSoftwarePrerequisiteChecker(roadmap = [], verifiedIds = []) {
   const passed = new Set(verifiedIds);
   const byId = new Map();
   for (const row of roadmap) {
     if (row?.id) byId.set(row.id, row);
     if (closed(row)) passed.add(row.id);
   }
-  const deps = Array.isArray(item?.depends_on) ? item.depends_on : [];
-  return deps.filter(id => {
-    const parent = byId.get(id);
-    if (parent && external(parent)) return false;
-    return !passed.has(id);
-  });
+  return item => {
+    const deps = Array.isArray(item?.depends_on) ? item.depends_on : [];
+    return deps.filter(id => {
+      const parent = byId.get(id);
+      if (parent && external(parent)) return false;
+      return !passed.has(id);
+    });
+  };
+}
+
+export function unmetSoftwarePrerequisites(item, roadmap = [], verifiedIds = []) {
+  return createSoftwarePrerequisiteChecker(roadmap, verifiedIds)(item);
 }
 
 export function preparedBypassesExhaustion(itemId, preparedIds = OWN_PREPARED_IDS) {
