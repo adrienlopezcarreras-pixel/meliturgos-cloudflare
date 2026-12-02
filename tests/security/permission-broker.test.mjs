@@ -54,8 +54,8 @@ class Statement {
     return null;
   }
   async all() {
-    if (this.sql.includes('FROM permission_grants')) return { results:this.db.grants.filter(x=>x.owner_id===this.args[0]).sort((a,b)=>b.created_at-a.created_at) };
-    if (this.sql.includes('FROM permission_audit')) return { results:this.db.audit.filter(x=>x.owner_id===this.args[0]) };
+    if (this.sql.includes('FROM permission_grants')) return { results:this.db.grants.filter(x=>x.owner_id===this.args[0]&&(this.args.length===1||x.grant_id===this.args[1])).sort((a,b)=>b.created_at-a.created_at).slice(0,200) };
+    if (this.sql.includes('FROM permission_audit')) return { results:this.db.audit.filter(x=>x.owner_id===this.args[0]&&(this.args.length===1||x.grant_id===this.args[1])).sort((a,b)=>b.event_at-a.event_at).slice(0,200) };
     return { results:[] };
   }
 }
@@ -319,7 +319,7 @@ test('permission center renders a valid revoke button and exposes expired state'
   const response=await maybeHandlePermissionBroker(request('/permission-center'),env());
   assert.equal(response.status,200);
   const html=await response.text();
-  assert.ok(html.includes("el('button','danger', 'Révoquer')"));
+  assert.match(html,/el\('button',\s*'danger',\s*'Révoquer'\)/);
   assert.ok(!html.includes("el('button danger'"));
   assert.ok(html.includes("g.effective_status"));
   assert.ok(html.includes("Échec du chargement : "));
@@ -503,9 +503,11 @@ test('permission center displays authenticated owner and guards duplicate submis
   assert.ok(html.includes('id="identity"'));
   assert.ok(html.includes('id="submitGrant" disabled'));
   assert.ok(html.includes("await call('/health')"));
-  assert.ok(html.includes("textContent='Propriétaire connecté : '+identity.owner"));
-  assert.ok(html.includes('if(button.disabled)return;button.disabled=true'));
-  assert.ok(html.includes('finally{button.disabled=false}'));
+  assert.ok(html.includes("textContent='Propriétaire connecté : '+owner"));
+  assert.ok(html.includes('if(button.disabled||submitting||!viewedOwner)return;submitting=true;button.disabled=true'));
+  assert.ok(html.includes('finally{submitting=false;button.disabled=!viewedOwner}'));
+  assert.ok(html.includes('await requireOwner(owner)'));
+  assert.ok(html.includes('await completeRequest(slot,key)'));
   const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
   assert.doesNotThrow(()=>new Function(script));
 });
@@ -633,41 +635,74 @@ test('overlong idempotency keys cannot alias a valid request key',async()=>{
   assert.equal(e.DB.grants.length,1);
 });
 
-test('web form reuses the same key after a lost grant response and rotates it after confirmation',async()=>{
-  const response=await maybeHandlePermissionBroker(request('/permission-center'),env());
-  const html=await response.text();
-  const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+test('browser reuses lost request, verifies D1 readback and separates owner changes',async()=>{
+  const e=env();
+  const response=await maybeHandlePermissionBroker(request('/permission-center'),e);
+  const script=(await response.text()).match(/<script>([\s\S]*?)<\/script>/)[1];
   const nodes=new Map();
   const values={scope:'companion:powershell',resource:'pc-01',device:'pc-01',ttl:'3600'};
-  const document={getElementById(id){
-    if(!nodes.has(id))nodes.set(id,{value:values[id],disabled:id==='submitGrant',handlers:{},addEventListener(type,fn){this.handlers[type]=fn;},replaceChildren(){},append(){}});
+  function node(){return {handlers:{},addEventListener(type,fn){this.handlers[type]=fn;},replaceChildren(){},append(){}}}
+  const document={createElement:node,getElementById(id){
+    if(!nodes.has(id))nodes.set(id,{...node(),value:values[id],disabled:id==='submitGrant'});
     return nodes.get(id);
   }};
   const keys=[];
-  let counter=0;
-  const crypto={randomUUID:()=>String(++counter)};
+  let counter=0,lose=true,ownerChanged=false,switchDuringAudit=false;
+  const uuid={randomUUID:()=>('fixture-request-key-'+String(++counter)),subtle:globalThis.crypto.subtle};
+  const data=new Map();
+  const storage={get length(){return data.size},key(i){return [...data.keys()][i]??null},getItem(k){return data.get(k)??null},setItem(k,v){data.set(k,v)},removeItem(k){data.delete(k)}};
+  let tail=Promise.resolve();
+  const nav={locks:{request(_name,_opts,fn){const work=tail.then(fn);tail=work.catch(()=>{});return work}}};
   const fetch=async(path,opts)=>{
-    if(opts.method==='POST'){
+    const method=opts.method||'GET';
+    if(ownerChanged&&path.endsWith('/health'))return Response.json({ok:true,schema:'mel.permission-broker/v1',storage:'D1',owner:'other'});
+    const result=await maybeHandlePermissionBroker(request(path,method,opts.body===undefined?undefined:JSON.parse(opts.body),opts.headers),e);
+    if(switchDuringAudit&&path.endsWith('/audit'))ownerChanged=true;
+    if(method==='POST'){
       keys.push(opts.headers['idempotency-key']);
-      if(keys.length===1)throw new Error('response lost');
-      return Response.json({ok:true,grant:{id:'confirmed-grant'}});
+      if(lose){lose=false;throw Error('response lost')}
     }
-    if(path.endsWith('/health'))return Response.json({ok:true,owner:'adrien'});
-    if(path.endsWith('/grants'))return Response.json({ok:true,grants:[]});
-    if(path.endsWith('/devices'))return Response.json({ok:true,can_enroll:true,devices:[]});
-    if(path.endsWith('/audit'))return Response.json({ok:true,events:[]});
-    throw new Error('Unexpected request '+path);
+    return result;
   };
-  const page=new Function('document','fetch','crypto',script+'\nreturn {refresh};')(document,fetch,crypto);
+  const openPage=()=>new Function('document','fetch','crypto','localStorage','navigator',script+'\nreturn {refresh};')(document,fetch,uuid,storage,nav);
+  let page=openPage();
   await page.refresh();
   const submit=()=>document.getElementById('grant').handlers.submit({preventDefault(){}});
+  await submit();assert.equal(e.DB.grants.length,1);
+  assert.equal(data.size,1);
+  assert.ok([...data.keys()].every(k=>/^mel\.permission\.pending\.v1\.[a-f0-9]{64}$/.test(k)));
+  assert.ok([...data.keys()].every(k=>!k.includes('adrien')&&!k.includes('pc-01')));
+  page=openPage();await page.refresh();
+  ownerChanged=true;await submit();assert.equal(keys.length,1);
+  assert.equal(document.getElementById('submitGrant').disabled,true);
+  assert.equal(document.getElementById('identity').textContent,'Identité non vérifiée');
+  ownerChanged=false;await page.refresh();await submit();
+  assert.equal(e.DB.grants.length,1);
+  assert.match(document.getElementById('message').textContent,/Droit attribué/);
   await submit();
-  await submit();
-  await submit();
-  assert.deepEqual(keys,['1','1','2']);
+  assert.deepEqual(keys,['fixture-request-key-1','fixture-request-key-1','fixture-request-key-2']);
+  assert.equal(e.DB.grants.length,2);
+  assert.equal(data.size,0);
+  switchDuringAudit=true;
+  await assert.rejects(page.refresh(),/PERMISSION_OWNER_CHANGED/);
+  assert.equal(document.getElementById('identity').textContent,'Identité non vérifiée');
+  assert.equal(document.getElementById('grants').textContent,'Données indisponibles.');
+  assert.equal(document.getElementById('audit').textContent,'Données indisponibles.');
+  assert.equal(document.getElementById('submitGrant').disabled,true);
+  switchDuringAudit=false;ownerChanged=false;await page.refresh();
+  storage.setItem=()=>{throw Error('storage unavailable')};
+  await submit();assert.equal(keys.length,3);assert.equal(e.DB.grants.length,2);
   assert.equal(document.getElementById('submitGrant').disabled,false);
 });
 
+test('expected owner header refuses a stale browser identity before mutation',async()=>{
+  const e=env(),body={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',body,{'idempotency-key':'stale-browser-owner-0001','x-mel-expected-permission-owner':'other'}),e);
+  assert.equal(denied.status,409);
+  assert.equal((await denied.json()).code,'PERMISSION_OWNER_CHANGED');
+  assert.equal(e.DB.grants.length,0);
+  assert.equal(e.DB.audit.length,0);
+});
 
 test('full Worker admits secondary credentials only to exact Broker routes', async()=>{
   const {default:app}=await import('../../src/index.js');
@@ -745,11 +780,54 @@ test('a configured secondary device is reserved against primary grants and exist
   assert.equal((await revoked.json()).grant.status,'REVOKED');
 });
 
+test('receipt readback survives inventory truncation and never crosses owner boundaries',async()=>{
+  const e=env(),body={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',body,{'idempotency-key':'old-receipt-filter-test-0001'}),e);
+  assert.equal(created.status,201);
+  const grant=(await created.json()).grant;
+  const revoke=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
+  assert.equal(revoke.status,200);
+  const latest=e.DB.grants[0].created_at+10000;
+  for(let i=0;i<201;i++){
+    const id=crypto.randomUUID();
+    e.DB.grants.push({...e.DB.grants[0],grant_id:id,created_at:latest+i});
+    e.DB.audit.push({...e.DB.audit[0],event_id:crypto.randomUUID(),grant_id:id,event_at:latest+i});
+  }
+  const get=async(path,context=e)=>maybeHandlePermissionBroker(request('/api/permissions/v1/'+path),context);
+  assert.equal((await (await get('grants')).json()).grants.some(g=>g.id===grant.id),false);
+  assert.equal((await (await get('audit')).json()).events.some(g=>g.grant_id===grant.id),false);
+  const query='?grant_id='+grant.id;
+  const filtered=await (await get('grants'+query)).json();
+  assert.equal(filtered.grants.length,1);
+  assert.equal(filtered.grants[0].id,grant.id);
+  assert.equal(filtered.grants[0].status,'REVOKED');
+  const log=await (await get('audit'+query)).json();
+  assert.deepEqual(log.events.map(x=>x.action).sort(),['GRANT_CREATED','GRANT_REVOKED']);
+  const other={...e,MEL_PERMISSION_OWNER_ID:'other'};
+  assert.deepEqual((await (await get('grants'+query,other)).json()).grants,[]);
+  assert.deepEqual((await (await get('audit'+query,other)).json()).events,[]);
+  for(const path of ['grants','audit']){
+    assert.equal((await get(path+'?grant_id=invalid')).status,400);
+    assert.equal((await get(path+query+'&grant_id='+grant.id)).status,400);
+  }
+});
+
 test('permission center exposes device controls while MEL grant issuance is disabled',async()=>{
  const html=await (await maybeHandlePermissionBroker(request('/permission-center'),env())).text();
  assert.ok(html.includes('id="bindDevice"'));
  assert.ok(html.includes('id="bindSubmit" disabled'));
  assert.ok(html.includes('<option disabled>mel:execute'));
- assert.ok(html.includes("await call('/devices')"));
+ assert.ok(html.includes("await call('/devices',opts)"));
  assert.ok(html.includes('confirm:true'));
+});
+
+
+test('device mutations reject a stale displayed owner before any D1 write',async()=>{
+ const e=env();
+ for(const path of ['/api/permissions/v1/devices','/api/permissions/v1/devices/pc-01/revoke']){
+  const response=await maybeHandlePermissionBroker(request(path,'POST',{device_id:'pc-01',confirm:true},{'x-mel-expected-permission-owner':'other'}),e);
+  assert.equal(response.status,409);
+  assert.equal((await response.json()).code,'PERMISSION_OWNER_CHANGED');
+ }
+ assert.equal(e.DB.audit.length,0);
 });
