@@ -321,7 +321,7 @@ test('permission center renders a valid revoke button and exposes expired state'
   const html=await response.text();
   assert.ok(html.includes("el('button','danger', 'Révoquer')"));
   assert.ok(!html.includes("el('button danger'"));
-  assert.ok(html.includes("g.expires_at<=Date.now()?'EXPIRED':g.status"));
+  assert.ok(html.includes("g.effective_status"));
   assert.ok(html.includes("Échec du chargement : "));
 });
 
