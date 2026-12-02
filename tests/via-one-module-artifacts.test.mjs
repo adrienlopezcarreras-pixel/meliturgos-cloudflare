@@ -69,3 +69,29 @@ test('directory junction or symlink cannot redirect artifact storage',async t=>{
  await assert.rejects(f.store.prepare(f.envelope,policy,f.source),{code:'VIA_ARTIFACT_DIRECTORY_UNSAFE'});
  assert.deepEqual(await readdir(outside),[]);
 });
+
+test('real signature and stored artifact integrate with durable release selection',async t=>{
+ const f=await fixture(t);
+ const {DatabaseSync}=await import('node:sqlite');
+ const {createReleaseManager}=await import('../src/via-one/release-manager.js');
+ const {createSqliteReleaseStore}=await import('../src/via-one/sqlite-release-store.js');
+ const db=new DatabaseSync(join(f.root,'journal.db'));
+ try{
+  const manager=createReleaseManager({target,store:createSqliteReleaseStore(db),verifier:f.verifier,admit:async()=>true,checkHealth:async({manifest})=>{await f.store.inspector(manifest).inspect();return true;}});
+  await f.store.prepare(f.envelope,policy,f.source);
+  const staged=await manager.stage(f.envelope,f.store.inspector(f.manifest));
+  assert.equal(staged.active,null);assert.equal(staged.trial.sequence,1);
+  const activated=await manager.resolveTrial(1);
+  assert.equal(activated.active.sequence,1);assert.equal(activated.execution_authorized,false);
+  await assert.rejects(manager.stage(f.envelope,f.store.inspector(f.manifest)),{code:'VIA_UPDATE_ROLLBACK_REJECTED'});
+ }finally{db.close();}
+});
+test('separate commercial trust root rejects a founder signature',async t=>{
+ const f=await fixture(t);
+ const {publicKey}=generateKeyPairSync('ed25519');
+ const raw=publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('hex');
+ const commercialVerifier=createUpdateVerifier({trustedKeys:[{id:'release-key',channel:'stable',public_key:raw}],subtle:webcrypto.subtle,now:()=>time});
+ const commercial=await createModuleArtifactStore({root:f.root,target:{...target,edition:'commercial'},verifier:commercialVerifier,admit:async()=>true});
+ await assert.rejects(commercial.prepare(f.envelope,policy,f.source),{code:'VIA_UPDATE_SIGNATURE_INVALID'});
+ assert.deepEqual(await readdir(f.root),['input']);
+});
