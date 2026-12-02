@@ -34,36 +34,51 @@ test('MCP observation traverses real SQLite queue, exact paired device claim and
   };
   await heartbeat(id,token);
   await heartbeat(other,otherToken);
-  let observations=null,proofError=null;
-  // Simulate the independent HTTP polling client while the wake transport
-  // is unavailable. SQL insertion, claim and result are all real.
+  let wakeCalls=0;
+  // A failed wake request must never invoke the polling client.
   env.COMPANION_PROPOSAL_WAKE={idFromName:name=>name,get:name=>({fetch:async()=>{
-   try{
-    assert.equal(name,id);
+   assert.equal(name,id);
+   wakeCalls++;
+   return new Response(null,{status:503});
+  }})};
+  // This independent HTTP client runs concurrently with the MCP request,
+  // rather than being invoked by the wake mock. Bound the polling deadline
+  // so failures do not leave asynchronous work running after DB.close().
+  const pollAndComplete=async()=>{
+   const deadline=Date.now()+4000;
+   let claim=null;
+   while(Date.now()<deadline){
     const wrong=await deviceCall(other,otherToken,'/commands');
     assert.equal(wrong.status,200);
     assert.equal((await wrong.json()).command,null);
     const claimResponse=await deviceCall(id,token,'/commands');
     assert.equal(claimResponse.status,200);
-    const claim=(await claimResponse.json()).command;
-    assert.ok(claim);
-    assert.deepEqual(claim.plan.steps.map(step=>step.action),['ui.snapshot']);
-    assert.equal(claim.plan.steps[0].observation_surface,'express');
-    const again=await deviceCall(id,token,'/commands');
-    assert.equal((await again.json()).command,null);
-    const payload={command_id:claim.id,ok:true,result:{outputs:[{action:'ui.snapshot',observation_surface:'express',process:'notepad'}]}};
-    const rejected=await deviceCall(other,otherToken,'/result',payload);
-    assert.equal(rejected.status,409);
-    const accepted=await deviceCall(id,token,'/result',payload);
-    assert.equal(accepted.status,200);
-    assert.equal((await accepted.json()).ok,true);
-    observations={id:claim.id};
-   }catch(error){proofError=error;throw error;}
-   return new Response(null,{status:503});
-  }})};
-  const result=await observeCompanionForMcp(env,{computer_id:id,include_screenshot:false,observation_surface:'express',timeoutMs:3000});
-  assert.ifError(proofError);
-  assert.equal(result.command_id,observations.id);
+    claim=(await claimResponse.json()).command;
+    if(claim)break;
+    await new Promise(resolve=>setTimeout(resolve,20));
+   }
+   assert.ok(claim,'independent HTTP polling must claim the pending MCP observation');
+   assert.deepEqual(claim.plan.steps.map(step=>step.action),['ui.snapshot']);
+   assert.equal(claim.plan.steps[0].observation_surface,'express');
+   const again=await deviceCall(id,token,'/commands');
+   assert.equal((await again.json()).command,null);
+   const payload={command_id:claim.id,ok:true,result:{outputs:[{action:'ui.snapshot',observation_surface:'express',process:'notepad'}]}};
+   const rejected=await deviceCall(other,otherToken,'/result',payload);
+   assert.equal(rejected.status,409);
+   const accepted=await deviceCall(id,token,'/result',payload);
+   assert.equal(accepted.status,200);
+   assert.equal((await accepted.json()).ok,true);
+   return claim.id;
+  };
+  const [observed,polled]=await Promise.allSettled([
+   observeCompanionForMcp(env,{computer_id:id,include_screenshot:false,observation_surface:'express',timeoutMs:5000}),
+   pollAndComplete()
+  ]);
+  if(polled.status==='rejected')throw polled.reason;
+  if(observed.status==='rejected')throw observed.reason;
+  const result=observed.value;
+  assert.equal(wakeCalls,1);
+  assert.equal(result.command_id,polled.value);
   assert.equal(result.computer_id,id);
   const rows=(await DB.prepare('SELECT device_id,status,claimed_at,finished_at FROM computer_commands').all()).results;
   assert.equal(rows.length,1);
