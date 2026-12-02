@@ -189,6 +189,24 @@ const LIGHT_LIST_SQL = `SELECT id,created_at,updated_at,status,requested_by,goal
   candidate_branch,approval_status,error
   FROM dev_jobs ORDER BY created_at DESC LIMIT 100`;
 
+// A scoped invocation must still hold its lease at SQL execution time, and
+// must belong to the same owner-control generation. A read before UPDATE
+// cannot establish either property atomically across isolates.
+const runtimeWriteAuthority = Symbol('runtime-write-authority');
+const RUNTIME_WRITE_FENCE_SQL = ` AND EXISTS (
+  SELECT 1 FROM dev_bridge_state l WHERE l.bridge_id='runtime-lease:autonomy-heartbeat'
+    AND l.status=? AND l.last_seen>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+) AND EXISTS (
+  SELECT 1 FROM dev_bridge_state c WHERE c.bridge_id='mel-autonomy-control'
+    AND c.status IN ('RUNNING','MAX_AUTONOMY')
+    AND CASE WHEN json_valid(c.metadata_json) THEN
+      COALESCE(json_extract(c.metadata_json,'$.paused'),0)=0
+      AND COALESCE(json_extract(c.metadata_json,'$.owner_stopped'),0)=0
+      AND COALESCE(json_extract(c.metadata_json,'$.owner_control_version'),json_extract(c.metadata_json,'$.updated_at'),c.last_seen)=?
+    ELSE 0 END
+) AND ` + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL +
+  " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')";
+
 export class D1DevJobRepository {
   constructor(db, { memoryStore = null, evolutionLedger = null, permissionEnv = null } = {}) {
     this.db = db;
@@ -196,6 +214,42 @@ export class D1DevJobRepository {
     this.memory = memoryStore ?? new Map();
     this.ready = null;
     this.evolutionLedger = evolutionLedger || (db ? new D1EvolutionLedger(db) : null);
+  }
+
+  // Create an independent view, never mutate the original/shared repository.
+  // This is a D1-only capability: the caller must supply the acquired lease
+  // owner and the persisted owner-control version from that invocation.
+  scopeAutonomyRuntimeWrites({ owner, controlVersion, signal = null } = {}) {
+    if (!this.db || typeof owner !== 'string' || !owner.trim()
+      || !Number.isSafeInteger(controlVersion) || controlVersion <= 0) {
+      throw Object.assign(new Error('AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED'), {
+        code: 'AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED',
+      });
+    }
+    if (this[runtimeWriteAuthority]) {
+      throw Object.assign(new Error('AUTONOMY_RUNTIME_WRITE_SCOPE_IMMUTABLE'), {
+        code: 'AUTONOMY_RUNTIME_WRITE_SCOPE_IMMUTABLE',
+      });
+    }
+    const scoped = Object.create(this);
+    Object.defineProperty(scoped, runtimeWriteAuthority, {
+      value: Object.freeze({ owner, controlVersion, signal }),
+    });
+    return scoped;
+  }
+
+  prepareRuntimeMutation(sql) {
+    const authority = this[runtimeWriteAuthority];
+    if (!authority) return this.db.prepare(sql);
+    authority.signal?.throwIfAborted();
+    const stmt = this.db.prepare(sql + RUNTIME_WRITE_FENCE_SQL);
+    return {
+      bind: (...params) => {
+        authority.signal?.throwIfAborted();
+        const bound = stmt.bind(...params, `LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID);
+        return { run: () => { authority.signal?.throwIfAborted(); return bound.run(); } };
+      },
+    };
   }
 
   async resolveMelWorkExecutionPermission(permission) {
@@ -285,7 +339,7 @@ export class D1DevJobRepository {
     return j;
     }
     // Same SQL statement as the insertion: a preflight read cannot close this race.
-    const admission = await this.db.prepare("INSERT INTO dev_jobs(id,created_at,updated_at,status,requested_by,goal,optional_context,plan_json,files_json,patch_json,tests_json,result_json,candidate_branch,approval_status,error) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (?<>'mel-autonomy' OR " + NO_REPAIR_LANE_SQL + ") AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') AND (?='' OR NOT EXISTS (SELECT 1 FROM dev_jobs WHERE requested_by='mel-autonomy' AND " + "(" + ACTIVE_JOB_SQL + " OR status='WAITING_DEPENDENCY') AND json_extract(optional_context,'$.roadmap_id')=?)) AND (?=0 OR NOT EXISTS (SELECT 1 FROM dev_jobs WHERE requested_by='mel-autonomy' AND " + ACTIVE_JOB_SQL + " AND NOT COALESCE(" + ROTATABLE_PROVIDER_EXHAUSTION_SQL + ",0) AND NOT COALESCE(" + PASSIVE_QUEUED_AUTONOMY_SQL + ",0))) AND (?<> 'revenue-watch' OR (SELECT COUNT(*) FROM dev_jobs WHERE " + "(" + ACTIVE_JOB_SQL + " OR status='WAITING_DEPENDENCY') AND json_extract(optional_context,'$.source')='revenue-watch') < " + MAX_ACTIVE_REVENUE_JOBS + ")")
+    const admission = await this.prepareRuntimeMutation("INSERT INTO dev_jobs(id,created_at,updated_at,status,requested_by,goal,optional_context,plan_json,files_json,patch_json,tests_json,result_json,candidate_branch,approval_status,error) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE (?<>'mel-autonomy' OR " + NO_REPAIR_LANE_SQL + ") AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') AND (?='' OR NOT EXISTS (SELECT 1 FROM dev_jobs WHERE requested_by='mel-autonomy' AND " + "(" + ACTIVE_JOB_SQL + " OR status='WAITING_DEPENDENCY') AND json_extract(optional_context,'$.roadmap_id')=?)) AND (?=0 OR NOT EXISTS (SELECT 1 FROM dev_jobs WHERE requested_by='mel-autonomy' AND " + ACTIVE_JOB_SQL + " AND NOT COALESCE(" + ROTATABLE_PROVIDER_EXHAUSTION_SQL + ",0) AND NOT COALESCE(" + PASSIVE_QUEUED_AUTONOMY_SQL + ",0))) AND (?<> 'revenue-watch' OR (SELECT COUNT(*) FROM dev_jobs WHERE " + "(" + ACTIVE_JOB_SQL + " OR status='WAITING_DEPENDENCY') AND json_extract(optional_context,'$.source')='revenue-watch') < " + MAX_ACTIVE_REVENUE_JOBS + ")")
       .bind(j.id, j.created_at, j.updated_at, j.status, j.requested_by, j.goal, JSON.stringify(j.optional_context), null, '[]', null, '[]', null, null, j.approval_status, null, j.requested_by, MAINTENANCE_FENCE_ID, objectiveId(j), objectiveId(j), exclusiveAutonomyAdmission(j) ? 1 : 0, j.optional_context?.source || '')
       .run();
     if (Number(admission?.meta?.changes) !== 1) {
@@ -546,7 +600,7 @@ export class D1DevJobRepository {
       this.memory.set(id, n);
       return n;
     }
-    const write = await this.db.prepare('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?')
+    const write = await this.prepareRuntimeMutation('UPDATE dev_jobs SET goal=?,optional_context=?,updated_at=?,status=?,plan_json=?,files_json=?,patch_json=?,tests_json=?,result_json=?,candidate_branch=?,approval_status=?,error=? WHERE id=? AND (status IS NULL OR status<>\'CANCELLED\') AND updated_at=? AND status IS ? AND COALESCE(result_json,\'null\')=? AND COALESCE(plan_json,\'null\')=?')
       .bind(n.goal, JSON.stringify(n.optional_context), n.updated_at, n.status, JSON.stringify(n.plan_json), JSON.stringify(n.files_json || []), JSON.stringify(n.patch_json), JSON.stringify(n.tests_json || []), JSON.stringify(n.result_json), n.candidate_branch, n.approval_status, n.error, id, raw.updated_at, raw.status, raw.result_json ?? 'null', raw.plan_json ?? 'null')
       .run();
     if (write.meta?.changes === 0) throw conflict();
@@ -610,7 +664,7 @@ export class D1DevJobRepository {
       + " AND NOT EXISTS (SELECT 1 FROM dev_jobs WHERE id<>? AND requested_by='mel-autonomy' AND "
       + ACTIVE_JOB_SQL + " AND NOT COALESCE(" + ROTATABLE_PROVIDER_EXHAUSTION_SQL + ",0)"
       + " AND NOT COALESCE(" + PASSIVE_QUEUED_AUTONOMY_SQL + ",0))";
-    const write = await this.db.prepare(statement).bind(
+    const write = await this.prepareRuntimeMutation(statement).bind(
       updatedAt, JSON.stringify(result), id, job.updated_at,
       raw?.result_json ?? 'null', raw?.plan_json ?? 'null', MAINTENANCE_FENCE_ID, id).run();
     if (Number(write?.meta?.changes) !== 1) return null;
@@ -667,7 +721,7 @@ export class D1DevJobRepository {
       +" AND NOT EXISTS (SELECT 1 FROM dev_jobs WHERE id<>? AND requested_by='mel-autonomy' AND "
       +ACTIVE_JOB_SQL+" AND NOT COALESCE("+ROTATABLE_PROVIDER_EXHAUSTION_SQL+",0)"
       +" AND NOT COALESCE("+PASSIVE_QUEUED_AUTONOMY_SQL+",0))";
-    const written=await this.db.prepare(sql).bind(
+    const written=await this.prepareRuntimeMutation(sql).bind(
       updatedAt,id,job.updated_at,raw?.result_json??'null',raw?.plan_json??'null',
       MAINTENANCE_FENCE_ID,id).run();
     if(Number(written?.meta?.changes)!==1)return null;
@@ -692,7 +746,7 @@ export class D1DevJobRepository {
       +" AND COALESCE(json_extract(result_json,'$.repair_cycle.status'),'')<>'EXHAUSTED'"
       +" AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')"
       +" AND NOT EXISTS (SELECT 1 FROM dev_jobs other WHERE other.id<>dev_jobs.id AND other.requested_by='mel-autonomy' AND other.status IN ('CLAIMED','PLANNING'))";
-    const write=await this.db.prepare(sql).bind(at,id,job.updated_at,job.result_json===null?'null':JSON.stringify(job.result_json),
+    const write=await this.prepareRuntimeMutation(sql).bind(at,id,job.updated_at,job.result_json===null?'null':JSON.stringify(job.result_json),
       job.plan_json===null?'null':JSON.stringify(job.plan_json),MAX_AUTONOMOUS_REPAIR_ATTEMPTS,MAINTENANCE_FENCE_ID).run();
     if(Number(write?.meta?.changes)!==1)return null;
     const claimed=await this.get(id);
@@ -724,7 +778,7 @@ export class D1DevJobRepository {
       + " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED')"
       + " AND NOT EXISTS (SELECT 1 FROM dev_jobs WHERE id<>? AND requested_by='mel-autonomy' AND "
       + ACTIVE_JOB_SQL + " AND NOT COALESCE(" + ROTATABLE_PROVIDER_EXHAUSTION_SQL + ",0) AND NOT COALESCE(" + PASSIVE_QUEUED_AUTONOMY_SQL + ",0))";
-    const write = await this.db.prepare(statement).bind(prior, updatedAt, JSON.stringify(result), id,
+    const write = await this.prepareRuntimeMutation(statement).bind(prior, updatedAt, JSON.stringify(result), id,
       job.updated_at, MAINTENANCE_FENCE_ID, id).run();
     if (Number(write?.meta?.changes) !== 1) return null;
     const resumed = await this.get(id);
@@ -976,7 +1030,7 @@ export class D1DevJobRepository {
       return claimed;
     }
 
-    const r = await this.db.prepare(
+    const r = await this.prepareRuntimeMutation(
       'UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')'
         + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'"
         + " AND (requested_by <> 'mel-autonomy' OR (" + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + " AND ("+THIS_REPAIR_LANE_SQL+" OR ("+NO_REPAIR_LANE_SQL+" AND id=(" + SINGLE_FLIGHT_AUTONOMY_JOB_SQL + ')))))'
@@ -1019,7 +1073,7 @@ export class D1DevJobRepository {
     if (!candidate) return null;
     if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id);
     const expectedStatus = String(candidate.status || '').toUpperCase();
-    const r = await this.db.prepare('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'")
+    const r = await this.prepareRuntimeMutation('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'")
       .bind('CLAIMED', Date.now(), candidate.id, expectedStatus, MAINTENANCE_FENCE_ID)
       .run();
     return r.meta?.changes === 1 ? this.get(candidate.id) : null;
