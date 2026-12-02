@@ -164,20 +164,47 @@ export function createPeriodicCompanionReceiptStore(db,authority){
     if(result?.success===false||result?.meta?.changes!==1)return {status:'SUPERSEDED'};
     return {status:'SETTLED',diagnosis};
   }
+  async function recoverAuthority(cfg){
+    const outstanding=await read(cfg);
+    if(outstanding?.state.status!=='PREPARED')return null;
+    const recovered=await reconcile(outstanding.state.receipt.command_id,{repairExpired:true,cfg});
+    return {ok:recovered.status==='SETTLED',skipped:true,
+      reason:recovered.status==='SETTLED'?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING',
+      receipt_status:recovered.status,remote_status:recovered.diagnosis?.status??'UNKNOWN',
+      receipt_reason:recovered.diagnosis?.reason??'RECEIPT_STATE_CHANGED',replay_safe:false};
+  }
   async function recoverOutstanding(){
-    // A disabled or delayed periodic lane must not permanently hold the
-    // global receipt fence. Any lane may reconcile a known peer slot, using
-    // that slot's schema and the same exact-command CAS, never peer dispatch.
+    // Candidate validation retains its fail-closed admission behavior.
     for(const cfg of [config,...peers]){
-      const outstanding=await read(cfg);
-      if(outstanding?.state.status!=='PREPARED')continue;
-      const recovered=await reconcile(outstanding.state.receipt.command_id,{repairExpired:true,cfg});
-      return {ok:recovered.status==='SETTLED',skipped:true,
-        reason:recovered.status==='SETTLED'?'REMOTE_RECEIPT_RECONCILED':'REMOTE_RECEIPT_PENDING',
-        receipt_status:recovered.status,remote_status:recovered.diagnosis?.status??'UNKNOWN',
-        receipt_reason:recovered.diagnosis?.reason??'RECEIPT_STATE_CHANGED',replay_safe:false};
+      const recovered=await recoverAuthority(cfg);
+      if(recovered)return recovered;
     }
     return null;
+  }
+  async function recoverAllOutstanding(){
+    // A legacy or inconsistent database may contain multiple outstanding
+    // slots. Never let an unresolved or unreadable slot starve its peers.
+    // Each recovery still uses the original exact-command CAS, and admission
+    // continues to fail closed while any slot is unresolved or invalid.
+    const recoveries=[];
+    for(const [authority,cfg] of Object.entries(AUTHORITIES)){
+      try{
+        const recovered=await recoverAuthority(cfg);
+        if(recovered)recoveries.push({authority,...recovered});
+      }catch{
+        recoveries.push({authority,ok:false,skipped:true,
+          reason:'REMOTE_RECEIPT_PENDING',receipt_status:'UNKNOWN',
+          remote_status:'UNKNOWN',receipt_reason:'RECEIPT_RECOVERY_UNAVAILABLE',
+          replay_safe:false});
+      }
+    }
+    if(recoveries.length===0)return null;
+    if(recoveries.length===1)return recoveries[0];
+    const ok=recoveries.every(recovery=>recovery.ok);
+    return {ok,skipped:true,reason:ok?'REMOTE_RECEIPTS_RECONCILED':'REMOTE_RECEIPTS_PENDING',
+      receipt_status:ok?'SETTLED':'PENDING',
+      receipt_reason:ok?'ALL_OBSERVED_RECEIPTS_SETTLED':'UNRESOLVED_RECEIPTS_REMAIN',
+      replay_safe:false,recoveries};
   }
   function createExecutor(env,{sourceSha,deviceId,timeoutMs}={}){
     return async input=>{
@@ -199,13 +226,13 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       return result;
     };
   }
-  return Object.freeze({recoverOutstanding,createExecutor});
+  return Object.freeze({recoverOutstanding,recoverAllOutstanding,createExecutor});
 }
 
 // Scheduled recovery is independent of candidate validation, device liveness
 // and source SHA. It never creates or replays a remote command.
 export async function runPeriodicCompanionReceiptRecovery(env){
   if(!env?.DB)return {ok:true,skipped:true,reason:'DB_NOT_CONFIGURED'};
-  const recovered=await createPeriodicCompanionReceiptStore(env.DB,'source_control').recoverOutstanding();
+  const recovered=await createPeriodicCompanionReceiptStore(env.DB,'source_control').recoverAllOutstanding();
   return recovered??{ok:true,skipped:true,reason:'NO_OUTSTANDING_REMOTE_RECEIPT'};
 }
