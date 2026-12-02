@@ -120,3 +120,13 @@ test('repair repository cannot write a Council verdict for a different mission',
  await assert.rejects(()=>scoped.persistVerificationCouncilVerdict(f.job.id,{}),{code:'AUTONOMY_REPAIR_JOB_OUT_OF_SCOPE'});
  assert.equal(await f.journal(),null);
 });
+
+test('database clock rejects a verdict after absolute cycle expiry even before lease release or local abort',async t=>{
+ const f=await fixture(t);
+ const record={decision:'APPROVED',mode:'VERIFY_EXISTING',head:SHA,jobs:[f.job.id],reviews:[],reviewed_at:Date.now(),attempts:1};
+ await assert.rejects(()=>f.scoped.persistVerificationCouncilVerdict(f.job.id,{expected:f.job,record,signal:f.owner.signal,deadline:Date.now()-1}),{code:'JOB_UPDATE_CONFLICT'});
+ assert.equal(f.owner.signal.aborted,false);
+ assert.equal(await f.journal(),null);
+ const saved=await f.scoped.persistVerificationCouncilVerdict(f.job.id,{expected:f.job,record,signal:f.owner.signal,deadline:Date.now()+60000});
+ assert.ok(saved.review_write_id);
+});
