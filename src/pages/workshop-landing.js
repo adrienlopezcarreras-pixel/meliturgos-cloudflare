@@ -1,3 +1,4 @@
+import { VIA_THEME_CSS } from '../via-one/theme.generated.js';
 import { describeWorkshopSkills, workshopSkillSummary } from '../workshop/workshop-skills.js';
 
 export const WORKSHOP_MODE_SWITCH_CSS = `
@@ -40,33 +41,37 @@ export function renderWorkshopLanding() {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
 <title>MEL · Mode Workshop</title>
 <style>
-:root{color-scheme:dark;font:16px system-ui,sans-serif;background:#07111f;color:#f8fafc}
+${VIA_THEME_CSS}
 *{box-sizing:border-box}
-body{margin:0;min-height:100dvh;background:radial-gradient(circle at 20% 0%,#14334b,transparent 40%),#07111f}
-main{max-width:1080px;margin:auto;padding:clamp(20px,4vw,52px)}
-header{display:flex;align-items:center;gap:14px;margin-bottom:30px}
-header img{width:52px;height:52px;border-radius:50%}
-header small{display:block;color:#9bb4c9}
-h1{font-size:clamp(27px,4vw,42px);margin:0 0 8px}
-p{line-height:1.55;color:#bdcad8}
-nav{display:flex;gap:12px;flex-wrap:wrap;margin:25px 0}
-a{color:#c5e6ff;border:1px solid #496883;padding:11px 16px;border-radius:12px;text-decoration:none}
-a:hover,a:focus-visible{background:#203c55;outline:2px solid #91d7ff}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
-.card{border:1px solid #364a62;background:#111f32;padding:18px;border-radius:16px}
-.card h2{margin:0 0 8px;font-size:19px}
-.card p{margin:0;font-size:14px}
-.card .status{font-size:13px;color:#facc7e}
-.notice{background:#18283c;border-left:3px solid #60a5fa;padding:16px;border-radius:8px;margin:22px 0}
+body{margin:0;min-height:100dvh;background:var(--bg);color:var(--ink)}
+main{max-width:1080px;margin:auto;padding:clamp(20px,4vw,48px)}
+header{display:flex;align-items:center;gap:14px;margin-bottom:32px}
+header img{width:52px;height:52px;border-radius:var(--radius-card)}
+header small{display:block;color:var(--muted)}
+h1{font-size:clamp(27px,4vw,40px);margin:0 0 8px;letter-spacing:-.04em}
+p{line-height:var(--line-height);color:var(--muted)}
+nav{display:flex;gap:12px;flex-wrap:wrap;margin:24px 0}
+a{display:inline-flex;align-items:center;min-height:var(--target);color:var(--accent);border:1px solid var(--line);background:var(--paper);padding:10px 16px;border-radius:var(--radius-control);text-decoration:none;font-weight:600}
+a:hover{background:var(--tint)}
+a:focus-visible{outline:var(--focus-width) solid var(--accent);outline-offset:var(--focus-offset)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px}
+.card{border:1px solid var(--line);background:var(--paper);padding:20px;border-radius:var(--radius-card);box-shadow:var(--shadow)}
+.card h2{margin:0 0 12px;font-size:19px}
+.card p{margin:8px 0 0;font-size:14px}
+.card .status{font-size:var(--font-small);color:var(--warning);font-weight:600}
+.notice{background:var(--paper);border:1px solid var(--line);border-left:3px solid var(--accent);padding:16px;border-radius:var(--radius-control);margin:24px 0}
+.notice p{margin:8px 0 0}
+@media(forced-colors:active){a:focus-visible{outline:3px solid Highlight}}
 </style>
 </head>
 <body>
 <main>
 <header>
   <img src="/assets/avatars/mel-full.webp" alt="">
-  <div><strong>MEL</strong><small>Vérité Interdite — Atelier</small></div>
+  <div><strong>MEL · VIA ONE</strong><small>Vérité Interdite — Atelier</small></div>
 </header>
 <h1>Mode Workshop</h1>
 <nav aria-label="Changer de mode MEL">
