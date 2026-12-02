@@ -67,6 +67,12 @@ class Statement {
       this.db.dags.set(id, { ...row, job_id, status, record_json, updated_at });
       return { success: true, meta: { changes: 1 } };
     }
+    if (this.sql.startsWith('INSERT OR IGNORE INTO work_dags')) {
+      const [id,job_id,status,record_json,created_at,updated_at] = this.args;
+      if (this.db.dags.has(id)) return { success:true, meta:{changes:0} };
+      this.db.dags.set(id,{id,job_id,status,record_json,created_at,updated_at});
+      return { success:true, meta:{changes:1} };
+    }
     if (this.sql.startsWith('INSERT INTO work_dags')) {
       const [id,job_id,status,record_json,created_at,updated_at] = this.args;
       this.db.dags.set(id,{id,job_id,status,record_json,created_at,updated_at}); return { success:true };
@@ -220,4 +226,48 @@ test('work.plan.materialize rejects a persisted plan that references an unknown 
     error=>error.code==='WORK_PLAN_CAPABILITY_NOT_FOUND'
   );
   assert.equal(db.dags.size,0);
+});
+
+test('concurrent plan materialization never replaces the winning DAG', async () => {
+  const db = new FakeD1();
+  const bus = createDefaultCapabilityBus({env:{DB:db}});
+  const ctx = {owner:'adrien',requestId:'race-save',permissions:[]};
+  await bus.execute('work.plan.save',{
+    id:'race-plan',goal:'Preserve winning DAG',
+    steps:[{id:'one',capability:'echo',input:{value:'one'},idempotent:true}],
+  },ctx);
+  let reads = 0;
+  let release;
+  const barrier = new Promise(resolve => { release = resolve; });
+  const prepare = db.prepare.bind(db);
+  let writes = 0;
+  db.prepare = sql => {
+    const stmt = prepare(sql);
+    if (sql.startsWith('SELECT record_json FROM work_dags WHERE id=')) {
+      const first = stmt.first.bind(stmt);
+      stmt.first = async () => {
+        if (++reads <= 2) {
+          if (reads === 2) release();
+          await barrier;
+          return null;
+        }
+        return first();
+      };
+    }
+    if (/^INSERT (?:OR IGNORE )?INTO work_dags/.test(sql)) {
+      const run = stmt.run.bind(stmt);
+      stmt.run = async () => {
+        const before = db.dags.get('work-race-plan');
+        const result = await run();
+        if (db.dags.get('work-race-plan') !== before) writes++;
+        return result;
+      };
+    }
+    return stmt;
+  };
+  const results = await Promise.all(['a','b'].map(id =>
+    bus.execute('work.plan.materialize',{id:'race-plan'},{...ctx,requestId:id})));
+  assert.equal(writes,1);
+  assert.equal(db.dags.size,1);
+  for (const result of results) assert.equal(result.plan.work_dag_id,'work-race-plan');
 });

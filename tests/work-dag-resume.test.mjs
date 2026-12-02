@@ -213,3 +213,118 @@ test('a simulated Work mission persists request, execution, artifact and receipt
   assert.ok(tampered.reasons.includes('WORK_ARTIFACT_REQUIRED'));
   assert.ok(tampered.reasons.includes('WORK_INTEGRITY_INVALID'));
 });
+
+test('multiple interrupted idempotent nodes recover across fresh persisted snapshots', async () => {
+  const { store, job } = await setup('multi-interrupted-safe');
+  const dag = createWorkDag({ jobId: job.id, goal: 'Recover both nodes',
+    nodes: [{id:'a',idempotent:true},{id:'b',idempotent:true}] });
+  for (const node of dag.nodes) { node.status = WORK_NODE_STATUS.RUNNING; node.attempts = 1; }
+  await store.save(dag);
+  const calls = [];
+  const runner = new WorkDagRunner({store,executors:{TASK:async node => { calls.push(node.id); return {ok:true}; }}});
+  const result = await runner.run();
+  assert.equal(result.status, WORK_DAG_STATUS.COMPLETED);
+  assert.deepEqual(calls,['a','b']);
+  assert.deepEqual(result.nodes.map(node=>node.attempts),[2,2]);
+  assert.deepEqual(result.audit.filter(row=>row.event==='WORK_NODE_RECOVERED_FOR_RETRY').map(row=>row.node_id),['a','b']);
+  await verifyWorkDag(await store.load());
+});
+
+test('mixed interrupted nodes persist unsafe block before any safe retry', async () => {
+  const { store, job } = await setup('multi-interrupted-unsafe');
+  const dag = createWorkDag({jobId:job.id,goal:'Do not repeat uncertain side effects',
+    nodes:[{id:'safe',idempotent:true},{id:'unsafe',idempotent:false}]});
+  for (const node of dag.nodes) { node.status = WORK_NODE_STATUS.RUNNING; node.attempts = 1; }
+  await store.save(dag);
+  let calls = 0;
+  const runner = new WorkDagRunner({store,executors:{TASK:async()=>{calls++;return {ok:true};}}});
+  const result = await runner.run();
+  assert.equal(result.status,WORK_DAG_STATUS.BLOCKED);
+  assert.equal(result.nodes[1].status,WORK_NODE_STATUS.BLOCKED);
+  assert.equal(result.nodes[1].error,'INTERRUPTED_NON_IDEMPOTENT_NODE');
+  assert.equal(calls,0);
+  assert.equal((await store.load()).nodes[1].status,WORK_NODE_STATUS.BLOCKED);
+  const blocked = await store.load();
+  let writes = 0;
+  const save = store.save.bind(store);
+  store.save = async checkpoint => { writes++; return save(checkpoint); };
+  for (let tick = 0; tick < 3; tick++) assert.deepEqual(await runner.run(), blocked);
+  assert.equal(writes, 0);
+  assert.equal(calls, 0);
+  assert.equal(blocked.nodes[0].status, WORK_NODE_STATUS.RUNNING);
+  await verifyWorkDag(await store.load());
+});
+
+test('ownership loss during external execution preserves RUNNING checkpoint and stops downstream work', async () => {
+  const { store, job } = await setup('heartbeat-loss-during-executor');
+  const dag = createWorkDag({jobId:job.id,goal:'Recover without losing committed work',
+    nodes:[{id:'done',idempotent:true},{id:'interrupted',idempotent:true,depends_on:['done']},
+      {id:'later',idempotent:true,depends_on:['interrupted']}]});
+  await store.save(dag);
+  const calls=[];
+  let active=true;
+  const assertActive=()=>{if(!active)throw Object.assign(new Error('WORK_DAG_LEASE_LOST'),{code:'WORK_DAG_LEASE_LOST'});};
+  const first=new WorkDagRunner({store,executors:{TASK:async node=>{
+    calls.push(node.id);
+    if(node.id==='interrupted')active=false;
+    return {artifacts:[{name:node.id}]};
+  }}});
+  await assert.rejects(first.run(null,{assertActive}),{code:'WORK_DAG_LEASE_LOST'});
+  const checkpoint=await store.load();
+  assert.deepEqual(checkpoint.nodes.map(n=>n.status),['COMPLETED','RUNNING','PENDING']);
+  assert.deepEqual(checkpoint.artifacts.map(a=>a.node_id),['done']);
+  assert.deepEqual(calls,['done','interrupted']);
+  assert.equal(checkpoint.audit.some(a=>a.event==='WORK_NODE_FAILED'),false);
+  const successor=new WorkDagRunner({store,executors:{TASK:async node=>{
+    calls.push(node.id);return {artifacts:[{name:node.id}]};
+  }}});
+  const result=await successor.run();
+  assert.equal(result.status,WORK_DAG_STATUS.COMPLETED);
+  assert.deepEqual(calls,['done','interrupted','interrupted','later']);
+  assert.deepEqual(result.nodes.map(n=>n.attempts),[1,2,1]);
+  await verifyWorkDag(await store.load());
+});
+
+test('ownership loss during a non-idempotent executor never permits automatic replay', async () => {
+  const {store,job}=await setup('heartbeat-loss-unsafe-executor');
+  await store.save(createWorkDag({jobId:job.id,goal:'Avoid ambiguous side effects',
+    nodes:[{id:'unsafe',idempotent:false},{id:'later',idempotent:true,depends_on:['unsafe']}]}));
+  let calls=0;
+  let active=true;
+  const first=new WorkDagRunner({store,executors:{TASK:async()=>{calls++;active=false;return {ok:true};}}});
+  await assert.rejects(first.run(null,{assertActive:()=>{
+    if(!active)throw Object.assign(new Error('WORK_DAG_LEASE_LOST'),{code:'WORK_DAG_LEASE_LOST'});
+  }}),{code:'WORK_DAG_LEASE_LOST'});
+  assert.equal((await store.load()).nodes[0].status,WORK_NODE_STATUS.RUNNING);
+  const successor=new WorkDagRunner({store,executors:{TASK:async()=>{calls++;return {ok:true};}}});
+  const result=await successor.run();
+  assert.equal(result.status,WORK_DAG_STATUS.BLOCKED);
+  assert.equal(result.nodes[0].error,'INTERRUPTED_NON_IDEMPOTENT_NODE');
+  assert.equal(result.nodes[1].status,WORK_NODE_STATUS.PENDING);
+  assert.equal(calls,1);
+});
+
+test('verified terminal mission resumes without modifying its completion receipt', async () => {
+  const {store,job}=await setup('terminal-resume-no-rewrite');
+  await store.save(createWorkDag({jobId:job.id,goal:'Preserve completed mission',
+    nodes:[{id:'one',idempotent:true}]}));
+  let calls=0;
+  const runner=new WorkDagRunner({store,executors:{TASK:async()=>{
+    calls++;return {artifacts:[{name:'proof'}]};
+  }}});
+  const completed=await runner.run();
+  assert.equal(completed.status,WORK_DAG_STATUS.COMPLETED);
+  assert.equal(await verifyWorkDag(completed),true);
+  let writes=0;
+  const originalSave=store.save.bind(store);
+  store.save=async dag=>{writes++;return originalSave(dag);};
+  const restarted=new WorkDagRunner({store,executors:{TASK:async()=>{calls++;}}});
+  for(let n=0;n<3;n++)assert.deepEqual(await restarted.run(),completed);
+  assert.equal(writes,0);
+  assert.equal(calls,1);
+  assert.equal(completed.audit.filter(row=>row.event==='WORK_DAG_COMPLETED').length,1);
+  await assert.rejects(restarted.run({...completed,goal:'tampered'}),
+    {code:'WORK_DAG_INTEGRITY_MISMATCH'});
+  assert.equal(writes,0);
+  assert.deepEqual(await store.load(),completed);
+});

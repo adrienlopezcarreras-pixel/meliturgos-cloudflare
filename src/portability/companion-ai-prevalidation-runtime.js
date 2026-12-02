@@ -2,7 +2,7 @@ import { probeLowRefusalAdapter } from './ai-low-refusal-probe.js';
 import { createAlternativeRegistry } from './prevalidated-alternative-registry.js';
 import { SovereigntyCandidateStore } from './sovereignty-candidate-store.js';
 import { D1AlternativeRegistryStore } from './d1-alternative-registry-store.js';
-import { createCompanionSovereigntyExecutor } from './companion-sovereignty-executor.js';
+import { createPeriodicCompanionReceiptStore } from './periodic-companion-receipt-store.js';
 import { createCompanionLocalAiAdapter } from './companion-local-ai-adapter.js';
 
 export const COMPANION_LOCAL_AI_CANDIDATE_ID='companion-local-ai';
@@ -43,11 +43,21 @@ export async function runCompanionAiPrevalidationRuntime(env={},{
   ttlMs=30*24*60*60*1000,
 }={}){
   if(!env?.DB&&!candidateStore)return{ok:true,skipped:true,reason:'DB_NOT_CONFIGURED'};
+  // Production periodic probes share the persistent command fence. Injected
+  // executors remain an internal test seam; they do not enable local consent.
+  const receiptStore=env.DB&&!execute?createPeriodicCompanionReceiptStore(env.DB,'ai'):null;
+  if(receiptStore){
+    const recovered=await receiptStore.recoverOutstanding();
+    if(recovered)return recovered;
+  }
   const candidates=candidateStore||new SovereigntyCandidateStore(env.DB);
   const registryDb=registryStore||new D1AlternativeRegistryStore(env.DB);
   await seed(candidates,{now,force});
 
-  const executor=execute||createCompanionSovereigntyExecutor(env,{timeoutMs:120000});
+  const executor=execute||receiptStore.createExecutor(env,{
+    sourceSha:clean(sourceSha||env.MEL_DEPLOYED_GIT_SHA,80).toLowerCase(),
+    timeoutMs:120000,
+  });
   let health;
   try{
     health=await executor({capability:'sovereignty.ai',action:'health',payload:{}});
