@@ -178,6 +178,8 @@ on:
       - 'src/diagnostics/runtime-observability.js'
       - 'src/diagnostics/self-audit-supervisor.js'
       - 'src/diagnostics/error-ledger.js'
+      - 'src/diagnostics/outcome-loop.js'
+      - 'tests/outcome-loop.test.mjs'
       - 'tests/error-ledger.test.mjs'
       - 'src/diagnostics/system-readiness.js'
       - 'src/evaluation/capability-watch-runtime.js'
