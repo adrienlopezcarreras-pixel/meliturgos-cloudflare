@@ -95,6 +95,11 @@ on:
 permissions:
   contents: read
 
+# Cancel obsolete checks of the same PR only; manual and release runs stay independent.
+concurrency:
+  group: windows-release-build-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   contract:
     runs-on: ubuntu-latest
