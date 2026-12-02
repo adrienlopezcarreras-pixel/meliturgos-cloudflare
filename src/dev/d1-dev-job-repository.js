@@ -477,6 +477,11 @@ export class D1DevJobRepository {
   // trip between them. Never cache the returned snapshot across scheduler calls.
   async listAutonomySchedulerSnapshot() {
     if (!this.db || typeof this.db.batch !== 'function') return null;
+    // A caller may intentionally override a view (scope, fault injection,
+    // custom adapter). The batch cannot substitute raw SQL for that contract.
+    const canonical = D1DevJobRepository.prototype;
+    if (this.list !== canonical.list || this.listActiveAutonomyJobs !== canonical.listActiveAutonomyJobs
+        || this.listAutonomyAcceptanceJobs !== canonical.listAutonomyAcceptanceJobs) return null;
     await this.init();
     const rows = await this.db.batch([
       this.db.prepare(LIGHT_LIST_SQL),
