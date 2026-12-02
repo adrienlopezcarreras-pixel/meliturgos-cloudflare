@@ -6,7 +6,7 @@ import { errorFingerprint, queueErrorRepairs, recordError } from '../src/diagnos
 
 const T = Date.parse('2026-10-26T07:20:00Z');
 async function repairJob(db, id, status, updatedAt = T) {
-  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL, goal TEXT, requested_by TEXT, optional_context TEXT)').run();
   await db.prepare('INSERT INTO dev_jobs(id,status,updated_at) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at').bind(id,status,updatedAt).run();
 }
 
@@ -219,5 +219,62 @@ test('successful long repair is not repeated based on observations before its co
     await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: completedAt + 1000 });
     assert.equal((await queueErrorRepairs(db, { enqueue, now: completedAt + 1000 })).queued, 1);
     assert.equal(calls, 2);
+  } finally { db.close(); }
+});
+
+test('orphan pointer is reconciled only to an existing exact canonical repair without replay', async () => {
+  const { deriveDevelopmentJobId } = await import('../src/evolution/development-request-identity.js');
+  const { createHash } = await import('node:crypto');
+  const db = sqliteD1();
+  try {
+    let calls = 0, request;
+    const enqueue = async options => { calls++; request = options; return { job_id: 'lost-pointer' }; };
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T });
+    await queueErrorRepairs(db, { enqueue, now: T });
+    const id = await deriveDevelopmentJobId(request);
+    const seed = 'error-ledger\n' + request.requestKey.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0,200) + '\n' + request.goal.toLowerCase();
+    assert.equal(id, 'error-ledger-' + createHash('sha256').update(seed).digest('hex').slice(0,32));
+    await repairJob(db, id, 'WAITING_DEPENDENCY');
+    const later = T + 86400000;
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: later })).reconciliation.status, 'RECONCILIATION_REQUIRED');
+    await db.prepare('UPDATE dev_jobs SET goal=?,requested_by=?,optional_context=? WHERE id=?')
+      .bind(request.goal,'mel-autonomy',JSON.stringify({source:'error-ledger'}),id).run();
+    const mismatch = await queueErrorRepairs(db, { enqueue, now: later });
+    assert.equal(mismatch.reconciliation.status, 'RECONCILIATION_REQUIRED', 'source alone is not proof of request identity');
+    await db.prepare('UPDATE dev_jobs SET optional_context=? WHERE id=?')
+      .bind(JSON.stringify({source:'error-ledger',request_key:request.requestKey.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0,200)}),id).run();
+    const restored = await queueErrorRepairs(db, { enqueue, now: later });
+    assert.equal(restored.reconciliation.status, 'NO_MISSING_REPAIRS');
+    assert.equal(restored.queued, 0);
+    const row = await db.prepare('SELECT * FROM mel_error_ledger').first();
+    assert.equal(row.job_id,id);
+    assert.equal(row.repairs,1);
+    assert.equal(row.queued_at,T);
+    assert.equal(calls,1);
+  } finally { db.close(); }
+});
+
+test('orphan reconciliation advances beyond an irrecoverable first page and wraps durably', async () => {
+  const { deriveDevelopmentJobId } = await import('../src/evolution/development-request-identity.js');
+  const db = sqliteD1();
+  try {
+    let calls = 0, last;
+    const enqueue = async request => { last = request; return { job_id: 'lost-' + (++calls) }; };
+    for (let i=0; i<21; i++) {
+      await recordError(db, { source: 'MAX', code: 'ERR_' + String(i).padStart(2,'0'), now:T });
+      await queueErrorRepairs(db, { enqueue, now:T });
+    }
+    const id = await deriveDevelopmentJobId(last);
+    await repairJob(db,id,'WAITING_DEPENDENCY');
+    await db.prepare('UPDATE dev_jobs SET goal=?,requested_by=?,optional_context=? WHERE id=?')
+      .bind(last.goal,'mel-autonomy',JSON.stringify({source:'error-ledger',request_key:last.requestKey.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0,200)}),id).run();
+    const later = T + 86400000;
+    await queueErrorRepairs(db,{enqueue,now:later});
+    assert.equal((await db.prepare("SELECT job_id FROM mel_error_ledger WHERE code='ERR_20'").first()).job_id,'lost-21');
+    assert.match((await db.prepare('SELECT fingerprint FROM mel_error_reconciliation_cursor WHERE id=1').first()).fingerprint,/ERR_19$/);
+    await queueErrorRepairs(db,{enqueue,now:later+1000});
+    assert.equal((await db.prepare("SELECT job_id FROM mel_error_ledger WHERE code='ERR_20'").first()).job_id,id);
+    assert.equal((await db.prepare('SELECT fingerprint FROM mel_error_reconciliation_cursor WHERE id=1').first()).fingerprint,'');
+    assert.equal(calls,21);
   } finally { db.close(); }
 });
