@@ -38,6 +38,10 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       , CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.command_queue_diag.received_at') END AS command_queue_seen
       , CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.engine_refresh_status') END AS engine_refresh_status
+      , CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.engine_refresh_at') END AS engine_refresh_at
+      , CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN CASE json_type(metadata, '$.remote_access_enabled') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END END AS remote_access_flag
       , CASE WHEN platform = 'windows' AND json_valid(allowed_apps)
         THEN CASE WHEN json_type(allowed_apps) = 'array'
@@ -105,6 +109,16 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       ...(row?.platform === "windows" && online && freshSupervisor &&
         typeof row?.supervisor_version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(row.supervisor_version)
         ? { desktop_version: row.supervisor_version, desktop_heartbeat_at: supervisorSeen } : {}),
+      // Only bounded supervisor states, never raw exception text or local paths.
+      // An old attempt can explain a failure, but is not proof of a new engine.
+      ...(row?.platform === "windows" && online && freshSupervisor &&
+        !row.archived_at &&
+        ["NOT_RUN","NOT_CONFIGURED","CHECKING","INVALID_REMOTE_PAYLOAD","INVALID_REMOTE_CONTRACT",
+          "ENGINE_VERSION_REJECTED","CURRENT","SYNTAX_REJECTED","FAILED","RESTART_FAILED","UPDATED"].includes(row.engine_refresh_status)
+        ? { engine_refresh_status: row.engine_refresh_status,
+          ...(Number.isSafeInteger(row.engine_refresh_at) && row.engine_refresh_at > 0 &&
+            row.engine_refresh_at <= supervisorSeen && row.engine_refresh_at <= now
+            ? { engine_refresh_at: row.engine_refresh_at } : {}) } : {}),
       ...(freshEngine && typeof version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(version)
         ? { engine_version: version, engine_heartbeat_at: engineSeen } : {})
     };
