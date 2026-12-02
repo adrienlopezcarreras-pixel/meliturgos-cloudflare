@@ -105,6 +105,8 @@ test('mel.work.v1 completion and failure are lease-bound terminal transitions', 
   try {
     const e = env(db);
     const repo = new D1DevJobRepository(db);
+    // Initialize the canonical D1 migrations before inserting the bound device fixture.
+    await repo.init();
     await seedGrant(db);
     await seedBinding(db);
     const permission = { owner: 'adrien', deviceId: 'VIA-PC-01' };
