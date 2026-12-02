@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {createNodeIdentityProvider} from '../src/via-one/node-identity-provider.js';
+import {createD1IdentityAccounts} from '../src/via-one/d1-identity-accounts.js';
+import {createD1TotpSecretStore,createTotpSecretVault} from '../src/via-one/totp-secret-vault.js';
+import {hashPassword} from '../src/via-one/node-password-verifier.js';
+import {hotp} from '../src/via-one/totp-authentication.js';
+import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
+const origin='https://example.invalid',prefix='/api/via-one/identity/v1/';
+async function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
+ const c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',edition:'founder'};
+ let time=3000000,source='trusted-source',calls=0;
+ const now=()=>time,{accounts}=await provisionSessionFixture(adapter,c);
+ await accounts.replacePassword(c,1,await hashPassword('fixture-long-password'),time);
+ const key=await webcrypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const config={activeKeyId:'v1',resolveKey:async()=>key,cryptoProvider:webcrypto};
+ const vault=createTotpSecretVault({store:createD1TotpSecretStore(adapter),...config});
+ await vault.seal(c,'factor',webcrypto.getRandomValues(new Uint8Array(20)));
+ const provider=createNodeIdentityProvider({db:adapter,origin,rpID:'example.invalid',webAuthn:{async generateAuthenticationOptions(){calls++;return {challenge:'A'.repeat(43),rpId:'example.invalid',userVerification:'required'};},async verifyAuthenticationResponse(){throw Error('not qualified');}},resolveSource:async()=>source,now,...config});
+ const code=await hotp((await vault.load(c,'factor')).key,100,{cryptoProvider:webcrypto});
+ const req=(route,{token,session,body,headers={}}={})=>new Request(origin+prefix+route,{method:body===undefined?'GET':'POST',headers:{origin,'content-type':'application/json',cookie:[token?'__Host-via_binding='+token:'',session||''].filter(Boolean).join('; '),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
+ return {db,adapter,c,provider,code,req,accounts,advance:n=>time+=n,source:s=>source=s,calls:()=>calls};
+}
+test('server grant, opaque binding and exact membership; revoked membership cannot be regranted',async t=>{const f=await fixture(t),ctx=f.provider.contexts;assert.equal(await ctx.bind(f.c),null);assert.equal(await ctx.grant({...f.c,owner_id:'unknown'}),false);assert.equal(await ctx.grant(f.c),true);const b=await ctx.bind(f.c);assert.ok(b);assert.notEqual(f.db.prepare('SELECT token_hash FROM via_login_bindings').get().token_hash,b.token);const p=await ctx.resolve(b.token);assert.equal(p.temporary,true);assert.equal(p.owner_id,'owner');assert.equal(await ctx.checkMembership({...p,workspace_id:'other'}),false);assert.equal(await ctx.checkMembership({...p,edition:'commercial'}),false);assert.equal(await ctx.revokeMembership(f.c),true);assert.equal(await ctx.resolve(b.token),null);assert.equal(await ctx.grant(f.c),false);});
+test('binding expiration and explicit revocation',async t=>{const f=await fixture(t),ctx=f.provider.contexts;await ctx.grant(f.c);const a=await ctx.bind(f.c),b=await ctx.bind(f.c);assert.equal(await ctx.revokeBinding(a.token),true);assert.equal(await ctx.resolve(a.token),null);assert.ok(await ctx.resolve(b.token));f.advance(300000);assert.equal(await ctx.resolve(b.token),null);});
+test('real password, encrypted TOTP and persistent membership produce a session; device revocation blocks it',async t=>{const f=await fixture(t),ctx=f.provider.contexts;await ctx.grant(f.c);const b=await ctx.bind(f.c);const body={password:'fixture-long-password',code:f.code};const r=await f.provider.fetch(f.req('password-totp',{token:b.token,body}));assert.equal(r.status,200);assert.equal((await r.json()).session.temporary,true);const session=r.headers.get('set-cookie').split(';')[0];assert.equal((await f.provider.fetch(f.req('session',{session}))).status,200);await ctx.revokeMembership(f.c);assert.equal((await f.provider.fetch(f.req('session',{session}))).status,401);});
+test('missing or ambiguous binding and unavailable trusted source fail closed',async t=>{const f=await fixture(t),ctx=f.provider.contexts;await ctx.grant(f.c);const b=await ctx.bind(f.c);const body={};assert.equal((await f.provider.fetch(f.req('passkey/begin',{body,headers:{'x-owner':'owner'}}))).status,401);assert.equal((await f.provider.fetch(f.req('passkey/begin',{body,headers:{cookie:'__Host-via_binding='+b.token+'; __Host-via_binding='+b.token}}))).status,401);f.source(null);assert.equal((await f.provider.fetch(f.req('passkey/begin',{token:b.token,body}))).status,401);assert.equal(f.calls(),0);f.source('trusted-source');assert.equal((await f.provider.fetch(f.req('passkey/begin',{token:b.token,body}))).status,200);assert.equal(f.calls(),1);});
+test('isolated Worker mount forwards only VIA binding and session cookies to provider',async t=>{const {maybeHandleViaIdentity}=await import('../src/via-one/identity-mount.js');const f=await fixture(t),ctx=f.provider.contexts;await ctx.grant(f.c);const b=await ctx.bind(f.c);let seen;const env={VIA_IDENTITY_ENABLED:'true',VIA_IDENTITY_ORIGIN:origin,MEL_PUBLIC_ORIGIN:'https://mel.example.invalid',VIA_IDENTITY_SERVICE:{fetch:r=>{seen=r;return f.provider.fetch(r);}}};const body={password:'fixture-long-password',code:f.code};const r=await maybeHandleViaIdentity(f.req('password-totp',{body,headers:{cookie:'legacy=private; __Host-via_binding='+b.token,authorization:'Bearer legacy'}}),env);assert.equal(r.status,200);assert.equal(seen.headers.get('cookie'),'__Host-via_binding='+b.token);assert.equal(seen.headers.get('authorization'),null);const session=r.headers.get('set-cookie').split(';')[0];assert.equal((await maybeHandleViaIdentity(f.req('session',{session}),env)).status,200);assert.equal((await maybeHandleViaIdentity(f.req('session',{headers:{cookie:'__Host-via_binding='+b.token+'; __Host-via_binding='+b.token}}),env)).status,503);});

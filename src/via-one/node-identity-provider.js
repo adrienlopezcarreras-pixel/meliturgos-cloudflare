@@ -1,0 +1,33 @@
+// VIA ONE — compose identity services on Node. Developed by Adrien Lopez.
+// Host must bootstrap the account/factor tables and supply real WebAuthn, key custody
+// and trusted source resolution. No public account, device or binding provisioning.
+import {createD1LoginContext} from './d1-login-context.js';
+import {createD1IdentityAccounts} from './d1-identity-accounts.js';
+import {createD1IdentityStore} from './d1-identity-store.js';
+import {createD1AuthAttempts} from './d1-auth-attempts.js';
+import {createD1PasskeyChallenges} from './d1-passkey-challenges.js';
+import {createD1PasskeyCredentials} from './d1-passkey-credentials.js';
+import {createD1TotpReplay} from './d1-totp-replay.js';
+import {createD1TotpSecretStore,createTotpSecretVault} from './totp-secret-vault.js';
+import {createNodeAccountAuthentication} from './node-account-authentication.js';
+import {createPasswordTotpAuthentication} from './totp-authentication.js';
+import {createPasskeyAuthentication} from './passkey-authentication.js';
+import {createIdentityBrowserRuntime} from './identity-http.js';
+function binding(request){const cookies=(request.headers.get('cookie')||'').split(';').map(s=>s.trim()).filter(s=>s.startsWith('__Host-via_binding='));return cookies.length===1&&/^__Host-via_binding=[a-f0-9]{64}$/.test(cookies[0])?cookies[0].slice('__Host-via_binding='.length):null;}
+export function createNodeIdentityProvider({db,origin,rpID,webAuthn,activeKeyId,resolveKey,resolveSource,cryptoProvider=globalThis.crypto,now=()=>Date.now()}={}){
+ if(typeof resolveSource!=='function')throw Error('VIA_PROVIDER_SOURCE_REQUIRED');
+ const contexts=createD1LoginContext(db,{cryptoProvider,now}),accounts=createD1IdentityAccounts(db),replay=createD1TotpReplay(db),budget=createD1AuthAttempts(db,{now});
+ const resolveContext=request=>contexts.resolve(binding(request));
+ const reserveAttempt=async request=>{const c=await resolveContext(request);if(!c)return false;const source_id=await resolveSource(request);return budget.reserve({...c,account_id:c.owner_id,source_id});};
+ const accountAuth=createNodeAccountAuthentication({accounts,resolveContext,now});
+ const vault=createTotpSecretVault({store:createD1TotpSecretStore(db),activeKeyId,resolveKey,cryptoProvider});
+ const loadFactor=async c=>{
+  const r=await db.prepare('SELECT MIN(factor_id) AS factor_id,COUNT(*) AS n FROM via_totp_replay WHERE tenant_id=? AND owner_id=? AND edition=? AND revoked=0').bind(c.tenant_id,c.owner_id,c.edition).first();
+  return r?.n===1?await vault.load(c,r.factor_id):null;
+ };
+ const totp=createPasswordTotpAuthentication({reserveAttempt,verifyPassword:accountAuth.verifyPassword,loadFactor,consumeStep:replay.consume,cryptoProvider,now});
+ const passwordTotp={async verify(request,evidence){const before=await resolveContext(request);if(!before)throw Error('VIA_PROVIDER_CONTEXT_DENIED');const proof=await totp.verify(request,evidence);const after=await resolveContext(request);if(JSON.stringify(before)!==JSON.stringify(after))throw Error('VIA_PROVIDER_CONTEXT_DENIED');return proof;}};
+ const passkeys=createPasskeyAuthentication({rpID,origin,webAuthn,challenges:createD1PasskeyChallenges(db),credentials:createD1PasskeyCredentials(db,{rpID}),resolveContext,cryptoProvider,now});
+ const fetch=createIdentityBrowserRuntime({origin,store:createD1IdentityStore(db),passkeys,passwordTotp,checkMembership:contexts.checkMembership,reservePasskeyAttempt:reserveAttempt,cryptoProvider,now});
+ return Object.freeze({fetch,contexts});
+}

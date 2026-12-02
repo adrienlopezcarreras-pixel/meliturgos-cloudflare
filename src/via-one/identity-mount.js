@@ -7,10 +7,14 @@ const routes=new Map([['session','GET'],['passkey/begin','POST'],['passkey/finis
 const safeHeaders={'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY','strict-transport-security':'max-age=31536000','content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"};
 function httpsOrigin(value){try{const u=new URL(value);return u.protocol==='https:'&&u.origin===value?value:null;}catch{return null;}}
 const reply=(status,error,extra={})=>Response.json({ok:false,error},{status,headers:{...safeHeaders,...extra}});
-function sessionCookie(value){
- const parts=(value||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith('__Host-via_session='));
- if(parts.length>1||parts.some(x=>!/^__Host-via_session=[a-f0-9]{64}$/.test(x)))throw Error('INVALID_COOKIE');
- return parts[0]||null;
+function identityCookies(value){
+ const parts=(value||'').split(';').map(x=>x.trim()),out=[];
+ for(const name of ['__Host-via_session','__Host-via_binding']){
+  const found=parts.filter(x=>x.startsWith(name+'='));
+  if(found.length>1||found.some(x=>!/^__Host-via_(session|binding)=[a-f0-9]{64}$/.test(x)))throw Error('INVALID_COOKIE');
+  if(found.length)out.push(found[0]);
+ }
+ return out.join('; ')||null;
 }
 function secure(response){const headers=new Headers(response.headers);for(const [k,v] of Object.entries(safeHeaders))if(!headers.has(k))headers.set(k,v);return new Response(response.body,{status:response.status,headers});}
 export async function maybeHandleViaIdentity(request,env={}){
@@ -30,7 +34,7 @@ export async function maybeHandleViaIdentity(request,env={}){
  try{
   const headers=new Headers();
   for(const name of ['origin','content-type','content-length','sec-fetch-site']){const value=request.headers.get(name);if(value!==null)headers.set(name,value);}
-  const cookie=sessionCookie(request.headers.get('cookie'));if(cookie)headers.set('cookie',cookie);
+  const cookie=identityCookies(request.headers.get('cookie'));if(cookie)headers.set('cookie',cookie);
   // Deliberately omit Authorization, legacy cookies, user/role and source headers.
   const upstream=await env.VIA_IDENTITY_SERVICE.fetch(new Request(request,{headers,redirect:'manual'}));
   if(!(upstream instanceof Response)||![200,400,401,403,404,405,409,429,503].includes(upstream.status)||!/^application\/json(?:\s*;|$)/i.test(upstream.headers.get('content-type')||''))return reply(503,'IDENTITY_UNAVAILABLE');
