@@ -228,3 +228,27 @@ test('a 422 from the release wrapper uses existing protected exact-SHA dispatche
   assert.match(helper, /\[ "\$code" != "204" \]/);
   assert.doesNotMatch(helper, /\|\| true/);
 });
+
+test('candidate sync does not dispatch duplicate active exact-SHA qualifications',async()=>{
+ const s=await read('.github/workflows/candidate-fast-forward.yml');
+ assert.match(s,/head_sha=\$candidate_sha/);
+ assert.match(s,/branch=candidate%2Fmel-clean-autonomy/);
+ assert.match(s,/CANDIDATE_FULL_CI_ALREADY_ACTIVE/);
+ assert.match(s,/CANDIDATE_CI_SUPERSEDED/);
+ assert.ok(s.indexOf('CANDIDATE_CI_SUPERSEDED')<s.indexOf('CANDIDATE_FULL_CI_ALREADY_ACTIVE'));
+ assert.ok(s.indexOf('CANDIDATE_FULL_CI_ALREADY_ACTIVE')<s.indexOf('full-candidate-ci.yml/dispatches'));
+ assert.match(s,/CANDIDATE_FULL_CI_DISPATCH_FAILED/);
+});
+test('successful full evidence is retained but identical main skips a second promotion request',async()=>{
+ const s=await read('.github/workflows/full-candidate-ci.yml');
+ const p=await read('.github/workflows/mel-candidate-promotion.yml');
+ assert.match(s,/run: npm ci/);
+ assert.match(s,/npm test 2>&1/);
+ assert.match(s,/name: founder-mission-test-evidence/);
+ assert.match(s,/run: node scripts\/runtime-security-gate.mjs/);
+ assert.match(s,/CANDIDATE_ALREADY_ON_MAIN/);
+ assert.match(s,/if: steps\.promotion_guard\.outputs\.needed == 'true'/);
+ assert.match(s,/MAIN_SHA_UNAVAILABLE/);
+ assert.match(p,/workflow_run:\n    workflows: \[full-candidate-ci\]\n    branches: \[candidate\/mel-clean-autonomy\]/);
+ assert.match(p,/if \[ "\$MAIN" = "\$CAND" \]; then echo "IN_SYNC/);
+});

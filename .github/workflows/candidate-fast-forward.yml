@@ -38,6 +38,18 @@ jobs:
             git push origin origin/main:refs/heads/candidate/mel-clean-autonomy
             candidate_sha="$(git rev-parse origin/main)"
             echo "Candidate fast-forwarded to $candidate_sha."
+            # Do not dispatch a second run for a SHA already under qualification,
+            # or dispatch for a candidate that has moved since our fast-forward.
+            observed="$(git ls-remote origin refs/heads/candidate/mel-clean-autonomy | cut -f1)"
+            if [ "$observed" != "$candidate_sha" ]; then
+              echo "CANDIDATE_CI_SUPERSEDED expected=$candidate_sha observed=$observed"
+              exit 0
+            fi
+            active="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-candidate-ci.yml/runs?branch=candidate%2Fmel-clean-autonomy&head_sha=$candidate_sha&per_page=100" --jq '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha=="'"$candidate_sha"'" and .status!="completed")] | length')"
+            if [ "$active" -gt 0 ]; then
+              echo "CANDIDATE_FULL_CI_ALREADY_ACTIVE sha=$candidate_sha"
+              exit 0
+            fi
             # The GITHUB_TOKEN push intentionally suppresses the broad push-event
             # fan-out. Dispatch only the one mandatory exact-SHA full candidate CI.
             code="$(curl --silent --show-error --max-time 30 --request POST \
