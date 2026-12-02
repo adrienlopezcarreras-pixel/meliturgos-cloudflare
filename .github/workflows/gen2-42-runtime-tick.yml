@@ -42,11 +42,19 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Reuse proven exact-SHA contracts on protected main
+        id: contract_reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/max-tick-contract-reuse.mjs
       - name: Install exact lockfile
+        if: steps.contract_reuse.outputs.reuse != 'true'
         run: npm ci
       - name: Syntax gate
+        if: steps.contract_reuse.outputs.reuse != 'true'
         run: npm run check
       - name: Dev Bridge and bootstrap runtime contracts
+        if: steps.contract_reuse.outputs.reuse != 'true'
         run: node --test tests/gen2/github-actions-oidc.test.mjs tests/integration/dev-runtime-api.test.mjs tests/release-launch-bootstrap.test.mjs tests/gen2/runtime-tick-lease-retry-contract.test.mjs
 
   tick:
@@ -63,12 +71,11 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The transport uses only curl, Bash, Node builtins and the checked-in
+      # reconciliation helpers. Dependencies are validated by the contract job.
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22
-          cache: npm
-      - name: Install exact lockfile
-        run: npm ci
       - name: Run bounded GEN2-42 action with GitHub Actions OIDC
         env:
           ONLY_JOB_ID: ${{ inputs.only_job_id || '' }}

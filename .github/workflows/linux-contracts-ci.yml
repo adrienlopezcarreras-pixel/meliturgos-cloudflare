@@ -2,6 +2,7 @@ name: Linux Contracts CI
 on:
   pull_request:
     paths:
+      - '.github/workflows/candidate-fast-forward.yml'
       - '.github/workflows/cloud-bridge-auth-ci.yml'
       - '.github/workflows/cloudflare-api-relay.yml'
       - '.github/workflows/companion-benchmark-ui-ci.yml'
@@ -89,6 +90,7 @@ on:
       - 'scripts/check-release-council-proof.mjs'
       - 'scripts/check-release-proof-shell.mjs'
       - 'scripts/check-syntax.mjs'
+      - 'scripts/ci/candidate-sync-coalescence.mjs'
       - 'scripts/ci/companion-device-plan.mjs'
       - 'scripts/ci/linux-contracts-plan.mjs'
       - 'scripts/ci/mel-autonomy-plan.mjs'
@@ -263,6 +265,7 @@ on:
       - 'tests/chat-readonly-explanation.test.mjs'
       - 'tests/chat-rich-renderer.test.mjs'
       - 'tests/chat-stream.test.mjs'
+      - 'tests/ci-candidate-sync-coalescence.test.mjs'
       - 'tests/ci-companion-device-plan.test.mjs'
       - 'tests/ci-linux-contracts-plan.test.mjs'
       - 'tests/ci-mel-autonomy-plan.test.mjs'

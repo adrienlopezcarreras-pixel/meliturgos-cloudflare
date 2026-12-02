@@ -205,6 +205,58 @@ test('GEN2-42 provider outage with no active job does not burn the remaining rec
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });
 
+test('MAX reuses only an original exact-SHA protected-main contract execution, never a skipped or foreign proof', async () => {
+  const { findContractProof } = await import('../../scripts/ci/max-tick-contract-reuse.mjs');
+  const repo = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
+  const sha = 'a'.repeat(40);
+  const env = { GITHUB_REPOSITORY: repo, GITHUB_REF: 'refs/heads/main', GITHUB_REF_PROTECTED: 'true',
+    GITHUB_SHA: sha, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_RUN_ID: '99', GH_TOKEN: 'test-only' };
+  const run = { id: 12, head_sha: sha, head_branch: 'main', path: '.github/workflows/gen2-42-runtime-tick.yml',
+    event: 'workflow_dispatch', repository: { full_name: repo }, head_repository: { full_name: repo } };
+  const job = { id: 34, name: 'contract', head_sha: sha, status: 'completed', conclusion: 'success',
+    steps: ['Install exact lockfile', 'Syntax gate', 'Dev Bridge and bootstrap runtime contracts']
+      .map(name => ({ name, status: 'completed', conclusion: 'success' })) };
+  async function check(runs, jobs, override = {}) {
+    return findContractProof({ env: { ...env, ...override }, fetchImpl: async url => ({
+      ok: true, json: async () => url.includes('/jobs?') ? { jobs } : { workflow_runs: runs },
+    }) });
+  }
+  assert.deepEqual(await check([run], [job]), { reuse: true, reason: 'EXACT_SHA_CONTRACT_PROOF', run_id: 12, job_id: 34 });
+  for (const runs of [[{ ...run, head_sha: 'b'.repeat(40) }], [{ ...run, id: 99 }],
+    [{ ...run, head_branch: 'candidate' }], [{ ...run, event: 'pull_request' }],
+    [{ ...run, head_repository: { full_name: 'foreign/repo' } }], [{ ...run, path: '.github/workflows/other.yml' }]]) {
+    assert.equal((await check(runs, [job])).reuse, false);
+  }
+  for (const j of [{ ...job, head_sha: 'b'.repeat(40) }, { ...job, conclusion: 'failure' },
+    { ...job, status: 'in_progress' }, { ...job, steps: job.steps.slice(0, 2) },
+    { ...job, steps: job.steps.map(s => ({ ...s, conclusion: 'skipped' })) }]) {
+    assert.equal((await check([run], [j])).reuse, false);
+  }
+  assert.equal((await check([run], [job], { GITHUB_REF_PROTECTED: 'false' })).reuse, false);
+  assert.equal((await check([run], [job], { GITHUB_REF: 'refs/heads/ops/gen2-42-runtime-tick' })).reuse, false);
+  const unavailable = await findContractProof({ env, fetchImpl: async () => { throw Error('offline'); } });
+  assert.equal(unavailable.reuse, false);
+});
+
+test('MAX transport does not reinstall dependencies after contract validation, and proof misses run all original gates', async () => {
+  const source = await readFile(new URL('../../.github/workflows/gen2-42-runtime-tick.yml', import.meta.url), 'utf8');
+  const contract = source.slice(source.indexOf('  contract:'), source.indexOf('  tick:'));
+  assert.equal((contract.match(/if: steps\.contract_reuse\.outputs\.reuse != 'true'/g) || []).length, 3);
+  assert.match(contract, /run: npm ci/);
+  assert.match(contract, /run: npm run check/);
+  assert.match(contract, /run: node --test/);
+  const transport = source.slice(source.indexOf('  tick:'));
+  assert.match(transport, /needs: contract/);
+  assert.doesNotMatch(transport, /run: npm ci|cache: npm/);
+  assert.match(transport, /audience=meliturgos-worker/);
+  for (const path of ['scripts/mel-release-reconcile-needed.mjs','scripts/mel-autonomous-release-dispatch.mjs']) {
+    const helper = await readFile(new URL('../../' + path, import.meta.url), 'utf8');
+    for (const match of helper.matchAll(/^import .* from ['"]([^'"]+)['"];/gm)) {
+      assert.ok(match[1].startsWith('node:') || match[1].startsWith('./'), 'transport imports only builtins and checked-in helpers');
+    }
+  }
+});
+
 // The actual Bash continuation must hand off a cooldown without sleeping,
 // dispatching, or retaining the production lock. The dependent job owns only
 // the timer and ordinary workflow request, not the authenticated runtime.
