@@ -809,7 +809,7 @@ export function autonomyQueueReadBlocker(state) {
     : null;
 }
 
-export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null } = {}) {
+export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null, runtimeDeadline = null } = {}) {
   runtimeSignal?.throwIfAborted();
   const jobRepository = repository || new D1DevJobRepository(env.DB);
   const activityEpoch = epochMs ?? await readActivityListEpoch(env?.DB, { strict: true });
@@ -1293,7 +1293,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         : null;
       runtimeSignal?.throwIfAborted();
       const council = gate.ok && job ? await reviewVerificationEvidence(env, {
-        job, implementation, ciRunId, liveChecks, missionTestProof: founderProof, signal: runtimeSignal, repository: jobRepository,
+        job, implementation, ciRunId, liveChecks, missionTestProof: founderProof, signal: runtimeSignal, repository: jobRepository, deadline: runtimeDeadline,
       }).catch(() => null) : null;
       runtimeSignal?.throwIfAborted();
       const proofFailureCode = council?.decision === 'MISSION_TEST_EVIDENCE_REQUIRED' && founderProof?.ok === false && /^MISSION_TEST_[A-Z0-9_]+$/.test(String(founderProof.code || ''))
