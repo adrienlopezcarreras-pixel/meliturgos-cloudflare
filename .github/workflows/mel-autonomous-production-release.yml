@@ -54,37 +54,9 @@ on:
       - '.github/workflows/mel-self-audit-supervisor-ci.yml'
       - '.github/workflows/companion-mcp-readonly.yml'
       - '.github/workflows/companion-proposal-contract.yml'
-  # A merged PR is a separate event when an integration's GITHUB_TOKEN
-  # suppresses follow-on push workflows. Keep the same batch and SHA gates.
-  pull_request:
-    types: [closed]
-    branches: [main]
-    paths-ignore:
-      - 'scripts/ci/**'
-      - 'tests/ci-*.test.mjs'
-      - '.github/workflows/linux-contracts-ci.yml'
-      - '.github/workflows/companion-main-contracts-ci.yml'
-      - '.github/workflows/companion-device-contracts-ci.yml'
-      - '.github/workflows/companion-compute-contracts-ci.yml'
-      - '.github/workflows/companion-benchmark-ui-ci.yml'
-      - '.github/workflows/companion-independent-gpu-consent-ci.yml'
-      - '.github/workflows/companion-native-compute-optin-ci.yml'
-      - '.github/workflows/companion-local-ai-latency-ci.yml'
-      - '.github/workflows/companion-ollama-result-route-ci.yml'
-      - '.github/workflows/native-chat-companion-fallback-ci.yml'
-      - '.github/workflows/mel-work-free-validation.yml'
-      - '.github/workflows/mel-runtime-contracts-ci.yml'
-      - '.github/workflows/mel-evidence-contracts-ci.yml'
-      - '.github/workflows/mel-autonomy-contracts-ci.yml'
-      - '.github/workflows/gen2-17-multi-cycle-ci.yml'
-      - '.github/workflows/gen2-44-observability-ci.yml'
-      - '.github/workflows/gen2-45-audit-ci.yml'
-      - '.github/workflows/gen2-55-data-integrity-ci.yml'
-      - '.github/workflows/mel-context-02-long-context-ci.yml'
-      - '.github/workflows/mel-res-03-provider-escape-ci.yml'
-      - '.github/workflows/mel-self-audit-supervisor-ci.yml'
-      - '.github/workflows/companion-mcp-readonly.yml'
-      - '.github/workflows/companion-proposal-contract.yml'
+  # Merges delivered as main pushes request one release, not two.
+  # MEL candidate promotion dispatches explicitly after a GITHUB_TOKEN write;
+  # hourly reconciliation catches integrations without a delivered push.
   schedule:
     - cron: '7 * * * *'
 
@@ -98,7 +70,7 @@ concurrency:
 
 jobs:
   promote-and-dispatch:
-    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository) || github.actor == 'adrienlopezcarreras-pixel' || github.actor == 'github-actions[bot]') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'deploy-cloudflare-release' && github.event.workflow_run.status == 'completed') || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main' && github.event.pull_request.merged_by.login == 'adrienlopezcarreras-pixel')) }}
+    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository) || github.actor == 'adrienlopezcarreras-pixel' || github.actor == 'github-actions[bot]') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'deploy-cloudflare-release' && github.event.workflow_run.status == 'completed') || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -115,8 +87,8 @@ jobs:
         env:
           MEL_FULL_R2_BACKUP: ${{ inputs.full_r2_backup && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
-          MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}
+          MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}
           MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}
-          MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && '3600000' || '0' }}
+          MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push') && '3600000' || '0' }}
           MEL_CATCHUP_COMPLETED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
         run: node scripts/mel-autonomous-release-dispatch.mjs

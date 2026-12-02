@@ -157,22 +157,22 @@ test('successful releases do not recursively re-dispatch when main is already cu
   assert.ok(touched.every(line => line.startsWith('GET ')));
 });
 
-test('production releases are batched across hourly, push, and owner-merged PR triggers', () => {
+test('production releases are batched across hourly and main push triggers', () => {
   const yaml = readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url), 'utf8');
   const on = yaml.slice(yaml.indexOf('\non:\n'), yaml.indexOf('\npermissions:'));
   assert.ok(on.includes('  workflow_dispatch:'));
   assert.match(on, /- cron: '\d{1,2} \* \* \* \*'/, 'at most one scheduled release per hour');
-  // A merge may request a release only through the one-hour batch window.
-  assert.ok(on.includes('  pull_request:\n    types: [closed]'));
-  assert.ok(yaml.includes("github.event.pull_request.merged == true"));
-  assert.ok(yaml.includes("MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && '3600000' || '0' }}"));
+  // A merge is delivered as a main push; do not launch a second release on close.
+  assert.doesNotMatch(on, /^  pull_request:/m);
+  assert.match(on, /^  push:\n    branches: \[main\]/m);
+  assert.ok(yaml.includes("MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push') && '3600000' || '0' }}"));
   assert.ok(on.includes('  workflow_run:'), 'a completed deployment must check whether main advanced during its run');
   assert.ok(on.includes('workflows: [deploy-cloudflare-release]'));
   assert.ok(on.includes('types: [completed]'));
   assert.ok(yaml.includes("MEL_CATCHUP_COMPLETED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}"));
   assert.ok(!on.includes('*/15'), 'no 15-minute release polling');
   assert.ok(yaml.includes("github.ref == 'refs/heads/main'"));
-  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}"));
+  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}"));
 });
 
 test('hourly promotion uses protected refs and deduplicates failed exact SHAs', () => {
@@ -180,7 +180,7 @@ test('hourly promotion uses protected refs and deduplicates failed exact SHAs', 
   assert.ok(yaml.includes("  schedule:\n    - cron: '7 * * * *'"));
   assert.ok(yaml.includes("github.event_name == 'schedule' && github.ref == 'refs/heads/main'"));
   assert.ok(yaml.includes("MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}"));
-  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}"));
+  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}"));
   assert.ok(!yaml.includes('owner_max_autorelease: true'));
 });
 
@@ -511,11 +511,14 @@ test('production completion catch-up uses SHA-aware deduplication and an exact u
   assert.match(yaml,/MEL_REQUIRE_PROTECTED_REFS:.*workflow_run/);
 });
 
-test('owner-merged integration PRs may trigger batched release regardless of PR author', () => {
+test('MEL promotion retains an explicit dispatch when its token suppresses push events', () => {
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url),'utf8');
- assert.ok(yaml.includes("github.event.pull_request.merged_by.login == 'adrienlopezcarreras-pixel'"));
- assert.ok(!yaml.includes("github.event.pull_request.user.login == 'adrienlopezcarreras-pixel'"));
- assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS:"));
+ const promotion=readFileSync(new URL('../.github/workflows/mel-candidate-promotion.yml', import.meta.url),'utf8');
+ assert.doesNotMatch(yaml,/^  pull_request:/m);
+ assert.ok(promotion.includes('/actions/workflows/mel-autonomous-production-release.yml/dispatches'));
+ assert.ok(promotion.includes('dispatch_release'));
+ assert.ok(yaml.includes('MEL_REQUIRE_PROTECTED_REFS:'));
+ assert.match(yaml,/^  schedule:/m);
 });
 
 test('scheduled production catch-up is not blocked by scheduler actor identity', () => {
@@ -535,15 +538,13 @@ test('production completion catch-up supports dispatched and release-branch push
  assert.ok(yaml.includes("MEL_CATCHUP_COMPLETED_SHA:"));
 });
 
-test('CI-only pushes and merged PRs avoid redundant immediate release requests without disabling reconciliation',()=>{
+test('CI-only pushes avoid redundant immediate release requests without disabling reconciliation',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
  const events=yaml.slice(yaml.indexOf('\non:\n'),yaml.indexOf('\npermissions:'));
- const push=events.slice(events.indexOf('  push:\n'),events.indexOf('  # A merged PR'));
- const pr=events.slice(events.indexOf('  pull_request:\n'),events.indexOf('  schedule:\n'));
+ const push=events.slice(events.indexOf('  push:\n'),events.indexOf('  schedule:\n'));
  const patterns=s=>[...s.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
  assert.match(push,/branches: \[main\]\n    paths-ignore:/);
- assert.match(pr,/types: \[closed\]\n    branches: \[main\]\n    paths-ignore:/);
- assert.deepEqual(patterns(push),patterns(pr));
+ assert.doesNotMatch(events,/^  pull_request:/m);
  assert.deepEqual(patterns(push),["scripts/ci/**","tests/ci-*.test.mjs",".github/workflows/linux-contracts-ci.yml",".github/workflows/companion-main-contracts-ci.yml",".github/workflows/companion-device-contracts-ci.yml",".github/workflows/companion-compute-contracts-ci.yml",".github/workflows/companion-benchmark-ui-ci.yml",".github/workflows/companion-independent-gpu-consent-ci.yml",".github/workflows/companion-native-compute-optin-ci.yml",".github/workflows/companion-local-ai-latency-ci.yml",".github/workflows/companion-ollama-result-route-ci.yml",".github/workflows/native-chat-companion-fallback-ci.yml",".github/workflows/mel-work-free-validation.yml",".github/workflows/mel-runtime-contracts-ci.yml",".github/workflows/mel-evidence-contracts-ci.yml",".github/workflows/mel-autonomy-contracts-ci.yml",".github/workflows/gen2-17-multi-cycle-ci.yml",".github/workflows/gen2-44-observability-ci.yml",".github/workflows/gen2-45-audit-ci.yml",".github/workflows/gen2-55-data-integrity-ci.yml",".github/workflows/mel-context-02-long-context-ci.yml",".github/workflows/mel-res-03-provider-escape-ci.yml",".github/workflows/mel-self-audit-supervisor-ci.yml",".github/workflows/companion-mcp-readonly.yml",".github/workflows/companion-proposal-contract.yml"]);
  for(const path of ['src/**','package.json','wrangler.jsonc','.github/workflows/**','.github/workflows/deploy-cloudflare-release.yml','.github/workflows/mel-autonomous-production-release.yml','.github/workflows/candidate-fast-forward.yml','.github/workflows/contingency-external-monitor.yml','scripts/**','tests/**'])assert.ok(!patterns(push).includes(path),path);
  assert.match(events,/^  schedule:\n    - cron: '7 \* \* \* \*'/m);

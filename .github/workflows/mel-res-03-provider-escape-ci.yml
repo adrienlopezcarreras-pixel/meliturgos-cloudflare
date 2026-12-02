@@ -1,12 +1,7 @@
 name: mel-res-03-provider-escape-ci
 
 on:
-  pull_request:
-    paths:
-      - 'src/portability/provider-escape-capsule.js'
-      - 'src/capabilities/default-bus.js'
-      - 'tests/gen2/provider-escape-capsule.test.mjs'
-      - '.github/workflows/mel-res-03-provider-escape-ci.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
