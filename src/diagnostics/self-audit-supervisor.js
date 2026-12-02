@@ -388,7 +388,7 @@ function compactTaskResult(value) {
   };
 }
 
-async function capture(name, fn) {
+async function captureTask(name, fn) {
   try {
     const value = await fn();
     const status = String(value?.status || '');
@@ -638,6 +638,14 @@ async function runSelfAuditCycle(env = {}, {
     const fence = await env.DB.prepare('SELECT status FROM dev_bridge_state WHERE bridge_id=?').bind(MAINTENANCE_FENCE_ID).first();
     if (!valid || fence?.status === 'PAUSED') throw Object.assign(new Error('SELF_AUDIT_LEASE_LOST'), { code: 'SELF_AUDIT_LEASE_LOST' });
   };
+  // Fail outside the task error catcher: loss of ownership is not a failed
+  // capability and must stop this audit before the next task starts.
+  const capture = async (name, fn) => {
+    await assertLease();
+    const result = await captureTask(name, fn);
+    await assertLease();
+    return result;
+  };
   const previousStress = deps.readLatestStress
     ? await deps.readLatestStress()
     : await readLatestStress(env);
@@ -665,10 +673,26 @@ async function runSelfAuditCycle(env = {}, {
 
   if (due.includes('HEARTBEAT')) {
     // Golden rule: every recorded error becomes a MAX repair task.
-    results.push(await capture('error-ledger', async () => (deps.queueErrorRepairs || queueErrorRepairs)(env.DB, {
-      enqueue: options => (deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest)({ env, ...options }),
-      now: current,
-    })));
+    results.push(await capture('error-ledger', async () => {
+      // Read-only release smoke must not admit repairs through the ledger.
+      // Re-read STOP/MAX state even if it changed after the initial snapshot.
+      if (repairEnabled === false) return { ok: true, skipped: true, status: 'ERROR_REPAIRS_DISABLED' };
+      const admission = await readControl();
+      if (admission?.paused === true || admission?.max_autonomy !== true) {
+        return { ok: true, skipped: true, status: 'ERROR_REPAIRS_DEFERRED' };
+      }
+      return (deps.queueErrorRepairs || queueErrorRepairs)(env.DB, {
+        enqueue: async options => {
+          await assertLease();
+          const latest = await readControl();
+          if (latest?.paused === true || latest?.max_autonomy !== true) {
+            return { error: 'AUTONOMY_REPAIR_DEFERRED' };
+          }
+          return (deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest)({ env, ...options });
+        },
+        now: current,
+      });
+    }));
   }
 
   if (due.includes('DAILY')) {
@@ -761,6 +785,7 @@ async function runSelfAuditCycle(env = {}, {
     }));
   }
 
+  await assertLease();
   // Golden rule registry: every failed background task (watch, LoRA, WORK,
   // memory, backups…) is recorded; its repair stays the streak → Council path.
   for (const row of results.filter(r => r.ok !== true && !['development-audit', 'domain-audit', 'error-ledger'].includes(r.name))) {
