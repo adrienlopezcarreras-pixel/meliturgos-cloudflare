@@ -618,3 +618,19 @@ test('PowerShell MCP returns last pending snapshot when followup exceeds wait bu
  assert.equal(data.executed,false);
  assert.equal(data.verified,false);
 });
+
+for(const flag of ['MEL_MCP_TEST_LOST_SUBMIT_ACK','MEL_MCP_TEST_ABORTED_SUBMIT']){
+ test('PowerShell MCP reports uncertain submission without automatic replay: '+flag,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:222,method:'tools/call',
+   params:{name:'mel_companion_powershell_exec',arguments:{computer_id:'win-test',command:'Get-Date'}}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results.length,1);
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  assert.equal(JSON.stringify(results).includes('"queued":true'),false);
+  assert.equal(JSON.stringify(results).includes('"executed":true'),false);
+ });
+}
