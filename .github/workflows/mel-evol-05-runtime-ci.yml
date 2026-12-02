@@ -2,22 +2,7 @@ name: mel-evol-05-runtime-ci
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'src/evolution/skill-registry.js'
-      - 'src/evolution/d1-skill-registry-store.js'
-      - 'src/evolution/skill-registry-evidence-bridge.js'
-      - 'src/capabilities/skill-registry-capabilities.js'
-      - 'src/capabilities/default-bus.js'
-      - 'src/router.js'
-      - 'src/roadmap/master-roadmap.js'
-      - 'tests/gen2/skill-registry.test.mjs'
-      - 'tests/gen2/skill-registry-d1.test.mjs'
-      - 'tests/gen2/skill-registry-evidence-bridge.test.mjs'
-      - 'tests/gen2/skill-registry-runtime.test.mjs'
-      - 'tests/release-production-smoke-routes.test.mjs'
-      - '.github/workflows/deploy-cloudflare-release.yml'
-      - '.github/workflows/mel-evol-05-runtime-ci.yml'
+  # PR validation consolidated in mel-runtime-contracts-ci.yml.
   push:
     branches:
       - 'roadmap/mel-evol-05-runtime-proof-20260925'

@@ -37,6 +37,13 @@ globalThis.fetch=async(input,init={})=>{
    if(submitReads!==1)throw new Error('FIXTURE_UNEXPECTED_REPLAY');
    throw new DOMException('Fixture: response deadline expired','AbortError');
   }
+  if(['MEL_MCP_TEST_SUBMIT_503','MEL_MCP_TEST_SUBMIT_BAD_JSON','MEL_MCP_TEST_SUBMIT_BAD_CONTENT_TYPE','MEL_MCP_TEST_SUBMIT_BAD_REFUSAL'].some(flag=>process.env[flag]==='1')){
+   if(submitReads!==1)throw new Error('FIXTURE_UNEXPECTED_REPLAY');
+   if(process.env.MEL_MCP_TEST_SUBMIT_503==='1')return json({ok:false,code:'TEMPORARY_FAILURE'},503);
+   if(process.env.MEL_MCP_TEST_SUBMIT_BAD_JSON==='1')return new Response('{broken',{status:202,headers:{'content-type':'application/json'}});
+   if(process.env.MEL_MCP_TEST_SUBMIT_BAD_CONTENT_TYPE==='1')return new Response('unconfirmed',{status:202,headers:{'content-type':'text/plain'}});
+   return json({code:'POWERSHELL_LOCAL_OPT_IN_REQUIRED'},403);
+  }
   if(process.env.MEL_MCP_TEST_POWERSHELL_DENY==='1')
    return json({ok:false,code:'POWERSHELL_LOCAL_OPT_IN_REQUIRED'},403);
   return json({ok:true,command_id:commandId,status:'PENDING',replayed:false,action:process.env.MEL_MCP_TEST_WRONG_ACTION==='1'?'window.activate':'system.exec',device_id:process.env.MEL_MCP_TEST_WRONG_SUBMIT_DEVICE==='1'?'other-fixture':'win-test'},202);

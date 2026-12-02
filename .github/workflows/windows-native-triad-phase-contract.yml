@@ -1,10 +1,9 @@
 name: Windows Native Triad Phase Contract
 on:
-  pull_request:
-    paths:
-      - 'windows-companion/MEL-Companion.cs'
-      - 'tests/windows-native-triad-phase-label.test.mjs'
-      - '.github/workflows/windows-native-triad-phase-contract.yml'
+  workflow_dispatch:
+
+# Automatic PR and main push validation is routed by device-triad-validation-ci.yml.
+
 permissions:
   contents: read
 jobs:

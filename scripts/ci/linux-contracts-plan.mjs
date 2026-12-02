@@ -1,0 +1,263 @@
+import {selectPlan as selectDevice} from './companion-device-plan.mjs';
+import {selectPlan as selectRuntime} from './mel-runtime-plan.mjs';
+// Shared Linux validation: no deployment, no credentials. Keep original family contracts.
+export const families = [
+  {
+    "name": "companion-compute-contracts-ci",
+    "paths": [
+      ".github/workflows/companion-compute-claim-ci.yml",
+      ".github/workflows/companion-compute-contracts-ci.yml",
+      ".github/workflows/companion-late-ollama-result-ci.yml",
+      ".github/workflows/companion-native-resource-telemetry-ci.yml",
+      ".github/workflows/companion-ollama-consent-gate-ci.yml",
+      ".github/workflows/companion-ollama-cooperative-cancel-ci.yml",
+      ".github/workflows/companion-ollama-gpu-proof-ci.yml",
+      ".github/workflows/companion-ollama-result-proof-ci.yml",
+      ".github/workflows/companion-owner-compute-status-ci.yml",
+      ".github/workflows/companion-prebootstrap-deadline-ci.yml",
+      "assets/MEL-Computer-Companion.ps1",
+      "dist/MEL-Computer-Companion.ps1",
+      "src/devices/companion-compute-admission.js",
+      "src/devices/computer-companion-api.js",
+      "src/portability/companion-local-ai-adapter.js",
+      "src/portability/companion-sovereignty-executor.js",
+      "tests/ci-validation-policy.test.mjs",
+      "tests/gen2/companion-ai-prevalidation-runtime.test.mjs",
+      "tests/gen2/companion-compute-admission.test.mjs",
+      "tests/gen2/companion-compute-claim-safety.test.mjs",
+      "tests/gen2/companion-late-ollama-result.test.mjs",
+      "tests/gen2/companion-native-resource-telemetry.test.mjs",
+      "tests/gen2/companion-ollama-consent-gate.test.mjs",
+      "tests/gen2/companion-ollama-cooperative-cancel.test.mjs",
+      "tests/gen2/companion-ollama-gpu-proof.test.mjs",
+      "tests/gen2/companion-ollama-result-proof.test.mjs",
+      "tests/gen2/companion-ollama-result-route.integration.test.mjs",
+      "tests/gen2/companion-owner-compute-status.test.mjs",
+      "tests/gen2/companion-prebootstrap-deadline.test.mjs",
+      "tests/windows/companion-ollama-http-cancel-smoke.ps1",
+      "tests/windows/companion-system-exec-liveness-smoke.ps1",
+      "windows-companion/MEL-Companion.cs"
+    ]
+  },
+  {
+    "name": "companion-device-contracts-ci",
+    "paths": [
+      ".github/workflows/companion-device-contracts-ci.yml",
+      ".github/workflows/companion-mcp-readonly.yml",
+      ".github/workflows/companion-proposal-contract.yml",
+      ".github/workflows/hardware-lab-ci.yml",
+      ".github/workflows/mel-device-01-files-apps-ci.yml",
+      ".github/workflows/mel-device-02-power-control-ci.yml",
+      ".github/workflows/publish-waveshare-firmware.yml",
+      "assets/MEL-Computer-Companion.ps1",
+      "assets/MEL-Computer-Setup.ps1",
+      "dist/MEL-*.ps1",
+      "dist/MEL-Computer-Companion.ps1",
+      "dist/MEL-Computer-Setup.ps1",
+      "package-lock.json",
+      "package.json",
+      "scripts/check-syntax.mjs",
+      "scripts/ci/companion-device-plan.mjs",
+      "scripts/run-tests.mjs",
+      "scripts/runtime-security-gate.mjs",
+      "src/api/native-chat.js",
+      "src/api/voice-transcribe.js",
+      "src/capabilities/computer-runtime-capabilities.js",
+      "src/devices/companion-mcp-*.js",
+      "src/devices/computer-*.js",
+      "src/devices/computer-companion-api.js",
+      "src/devices/computer-use.js",
+      "src/devices/waveshare-terminal-api.js",
+      "src/index.js",
+      "src/pages/full-interface-v2.js",
+      "tests/*computer*.test.mjs",
+      "tests/*terminal*.test.mjs",
+      "tests/ci-companion-device-plan.test.mjs",
+      "tests/companion-mcp-*.test.mjs",
+      "tests/companion-proposal-capabilities.test.mjs",
+      "tests/computer-companion-api.test.mjs",
+      "tests/fixtures/mel-mcp-*.mjs",
+      "tests/gen2/computer-use.test.mjs",
+      "tests/gen2/mel-device-01-files-apps.test.mjs",
+      "tests/helpers/sqlite-d1.mjs",
+      "tests/mel-companion-mcp.test.mjs",
+      "tests/mel-device-02-power-control.test.mjs",
+      "tests/voice-internal-device.test.mjs",
+      "tools/mel-companion-mcp.mjs",
+      "tools/mini-updater/verify-previous-release.mjs"
+    ]
+  },
+  {
+    "name": "mel-runtime-contracts-ci",
+    "paths": [
+      ".github/workflows/deploy-cloudflare-release.yml",
+      ".github/workflows/durable-state-runtime-ci.yml",
+      ".github/workflows/gen2-37-web-research-ci.yml",
+      ".github/workflows/mel-autonomous-production-release.yml",
+      ".github/workflows/mel-conn-01-public-chat-ci.yml",
+      ".github/workflows/mel-evol-05-runtime-ci.yml",
+      ".github/workflows/mel-runtime-contracts-ci.yml",
+      ".github/workflows/mel-sov-ai-auto-close.yml",
+      ".github/workflows/release-downstream-proof-decoupled.yml",
+      ".github/workflows/release-observability-smoke-ci.yml",
+      "package-lock.json",
+      "package.json",
+      "release-tools/predeploy-backup-refresh/d1-export.mjs",
+      "release-tools/predeploy-backup-refresh/runner.mjs",
+      "release-tools/predeploy-backup-refresh/worker.js",
+      "scripts/check-release-council-proof.mjs",
+      "scripts/check-release-proof-shell.mjs",
+      "scripts/check-syntax.mjs",
+      "scripts/ci/mel-runtime-plan.mjs",
+      "scripts/mel-autonomous-release-dispatch.mjs",
+      "scripts/prove-media-02-release.mjs",
+      "scripts/release-autonomy-deep-proof.sh",
+      "scripts/run-tests.mjs",
+      "scripts/runtime-security-gate.mjs",
+      "scripts/verify-downstream-proof-attestation.mjs",
+      "scripts/verify-github-downstream-run.mjs",
+      "src/api/public-wordpress-chat.js",
+      "src/api/research-api.js",
+      "src/capabilities/d1-console-capabilities.js",
+      "src/capabilities/default-bus.js",
+      "src/capabilities/event-bus-capabilities.js",
+      "src/capabilities/planning-capabilities.js",
+      "src/capabilities/skill-registry-capabilities.js",
+      "src/capabilities/web-research-capability.js",
+      "src/connectors/wordpress.js",
+      "src/core/security.js",
+      "src/devices/web-capability.js",
+      "src/evaluation/capability-watch-runtime.js",
+      "src/evolution/d1-skill-registry-store.js",
+      "src/evolution/skill-registry-evidence-bridge.js",
+      "src/evolution/skill-registry.js",
+      "src/roadmap/master-roadmap.js",
+      "src/router.js",
+      "src/search/web-source-quality.js",
+      "src/security/http-auth-policy.js",
+      "src/security/runtime-permissions.js",
+      "src/services/internet-service.js",
+      "src/services/web-tool.js",
+      "tests/autonomous-release-exact-main.test.mjs",
+      "tests/ci-mel-runtime-plan.test.mjs",
+      "tests/d1-console-capabilities.test.mjs",
+      "tests/gen2/capability-watch-production-proof.test.mjs",
+      "tests/gen2/durable-state-capabilities.test.mjs",
+      "tests/gen2/event-bus-d1.test.mjs",
+      "tests/gen2/projects-decisions-d1.test.mjs",
+      "tests/gen2/public-chat-auth-surface.test.mjs",
+      "tests/gen2/release-downstream-proof-decoupled.test.mjs",
+      "tests/gen2/runtime-observability.test.mjs",
+      "tests/gen2/skill-registry-d1.test.mjs",
+      "tests/gen2/skill-registry-evidence-bridge.test.mjs",
+      "tests/gen2/skill-registry-runtime.test.mjs",
+      "tests/gen2/skill-registry.test.mjs",
+      "tests/gen2/sov-ai-auto-close.test.mjs",
+      "tests/gen2/timeline-d1.test.mjs",
+      "tests/gen2/web-source-quality.test.mjs",
+      "tests/gen2/wordpress-public-chat.test.mjs",
+      "tests/max-release-handoff-diagnostics.test.mjs",
+      "tests/mel-autonomous-release-dispatch.test.mjs",
+      "tests/native-chat-web-research.test.mjs",
+      "tests/operator-auth.test.mjs",
+      "tests/phase5-web-research.test.mjs",
+      "tests/predeploy-backup-refresh-multipart.test.mjs",
+      "tests/predeploy-d1-backup-large-table.test.mjs",
+      "tests/release-council-proof.test.mjs",
+      "tests/release-downstream-summary-gate.test.mjs",
+      "tests/release-media-bootstrap-propagation.test.mjs",
+      "tests/release-predeploy-backup-reuse.test.mjs",
+      "tests/release-predeploy-r2-retry.test.mjs",
+      "tests/release-production-smoke-routes.test.mjs",
+      "tests/shardvault-release-request-budget.test.mjs",
+      "tests/system-readiness.test.mjs",
+      "tests/verify-downstream-proof-attestation.test.mjs",
+      "tests/verify-github-downstream-run.test.mjs",
+      "tests/web-research-capability.test.mjs",
+      "tests/wordpress-public-connector.test.mjs"
+    ]
+  },
+  {
+    "name": "companion-benchmark-ui-ci",
+    "paths": [
+      "windows-companion/MEL-Companion.cs",
+      "tests/gen2/companion-benchmark-ui.test.mjs",
+      ".github/workflows/companion-benchmark-ui-ci.yml"
+    ]
+  }
+];
+export const sharedPaths = [
+  ".github/workflows/linux-contracts-ci.yml",
+  "scripts/ci/linux-contracts-plan.mjs",
+  "tests/ci-linux-contracts-plan.test.mjs",
+  "tests/ci-validation-policy.test.mjs",
+  "tests/ci-companion-device-plan.test.mjs",
+  "tests/ci-mel-runtime-plan.test.mjs"
+];
+export const computeTests = [
+  "tests/gen2/companion-ai-prevalidation-runtime.test.mjs",
+  "tests/gen2/companion-compute-admission.test.mjs",
+  "tests/gen2/companion-compute-claim-safety.test.mjs",
+  "tests/gen2/companion-late-ollama-result.test.mjs",
+  "tests/gen2/companion-native-resource-telemetry.test.mjs",
+  "tests/gen2/companion-ollama-consent-gate.test.mjs",
+  "tests/gen2/companion-ollama-cooperative-cancel.test.mjs",
+  "tests/gen2/companion-ollama-gpu-proof.test.mjs",
+  "tests/gen2/companion-ollama-result-proof.test.mjs",
+  "tests/gen2/companion-ollama-result-route.integration.test.mjs",
+  "tests/gen2/companion-owner-compute-status.test.mjs",
+  "tests/gen2/companion-prebootstrap-deadline.test.mjs"
+];
+export const benchmarkTests = [
+  "tests/gen2/companion-benchmark-ui.test.mjs"
+];
+export const deviceSyntax = [
+  "tools/mel-companion-mcp.mjs",
+  "src/devices/companion-mcp-readonly.js",
+  "src/devices/companion-mcp-d1-status.js",
+  "src/devices/companion-mcp-integration.js",
+  "src/devices/companion-mcp-oauth.js",
+  "src/devices/companion-mcp-metadata.js",
+  "src/devices/computer-companion-api.js",
+  "src/index.js",
+  "tests/companion-proposal-capabilities.test.mjs",
+  "tests/computer-companion-api.test.mjs"
+];
+export function pathMatches(pattern,path) {
+ const re=pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[|\\{}()[\]^$+?.]/g,'\\$&')).join('');
+ return new RegExp('^'+re+'$').test(path);
+}
+export function selectPlan(changed,{manual=false,files=[]}={}) {
+ if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
+ const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
+ const matched=families.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
+ const active=matched.length?matched:families;
+ const force=all||!matched.length;
+ const tests=new Set(),syntax=new Set(),routingTests=new Set();
+ let install=false,security=false,check=false,proof=false,full=false;
+ for(const f of active) {
+  if(f.name==='companion-compute-contracts-ci') {
+   for(const t of computeTests)tests.add(t);
+   routingTests.add('tests/ci-validation-policy.test.mjs');
+  } else if(f.name==='companion-benchmark-ui-ci') {
+   for(const t of benchmarkTests)tests.add(t);
+  } else if(f.name==='companion-device-contracts-ci') {
+   const p=selectDevice(changed,{manual:force,files});
+   for(const t of p.tests)tests.add(t);
+   for(const t of deviceSyntax)syntax.add(t);
+   routingTests.add('tests/ci-companion-device-plan.test.mjs');
+   install=security=check=true;
+   full ||= p.full;
+  } else if(f.name==='mel-runtime-contracts-ci') {
+   const p=selectRuntime(changed,{manual:force});
+   for(const t of p.tests)tests.add(t);
+   for(const t of p.syntax)syntax.add(t);
+   routingTests.add('tests/ci-mel-runtime-plan.test.mjs');
+   install=security=true;
+   check ||= p.check; proof ||= p.proof; full ||= p.full;
+  } else throw Error('unhandled family '+f.name);
+ }
+ // Routing assertions are executed separately before business tests.
+ for(const t of routingTests)tests.delete(t);
+ return {families:active.map(f=>f.name),tests:[...tests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install,security,check,proof,full};
+}

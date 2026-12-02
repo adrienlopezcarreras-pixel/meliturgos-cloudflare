@@ -292,3 +292,21 @@ test('MEL WORK binds the original grant and rejects a replacement on the existin
     assert.equal(next.grant_id,newGrant);
   } finally {db.close();}
 });
+
+
+test('MEL WORK denies same-key replay while owner STOP is active', async () => {
+  const db=sqliteD1();
+  try {
+    const repo=new D1DevJobRepository(db);
+    const job=await repo.create({id:'mel-work-stop-replay-01',requested_by:'via-test',goal:'STOP replay fence'});
+    const args={agentId:'via-win-01',idempotencyKey:'claim:stop-replay:1',now:Date.now(),leaseMs:60000};
+    const lease=await repo.claimMelWork(job.id,args);
+    assert.ok(lease);
+    assert.deepEqual(await repo.claimMelWork(job.id,args),lease);
+    await db.prepare("INSERT INTO dev_bridge_state(bridge_id,status,metadata_json,last_seen) VALUES('mel-autonomy-control','PAUSED','{}',?)").bind(args.now+1).run();
+    const restarted=new D1DevJobRepository(db);
+    assert.equal(await restarted.claimMelWork(job.id,{...args,now:args.now+2}),null);
+    assert.equal(await restarted.heartbeatMelWork(job.id,{...args,now:args.now+2}),null);
+    assert.deepEqual((await restarted.get(job.id)).result_json.mel_work.lease,lease);
+  } finally {db.close();}
+});

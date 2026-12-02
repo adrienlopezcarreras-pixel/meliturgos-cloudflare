@@ -709,14 +709,33 @@ export class D1DevJobRepository {
     await this.init();
     const { createMelWorkLease } = await import('../evolution/mel-work-contract.js');
     const requested = { ...createMelWorkLease({ agentId, idempotencyKey, now, leaseMs }), owner_id: permission?.owner ?? null, device_id: permission?.deviceId ?? null, ...(grantId ? { grant_id: grantId } : {}) };
+    // A replay must satisfy the same live STOP, maintenance and grant fences
+    // as a new claim, including after a losing concurrent UPDATE.
+    const readAuthorizedReplay = async (lease) => {
+      if (!matchesIdentity(lease) || lease?.agent_id !== requested.agent_id ||
+          lease?.idempotency_key !== requested.idempotency_key || Number(lease.expires_at) <= now) return null;
+      if (!this.db) return lease;
+      const row = await this.db.prepare(
+        "SELECT result_json FROM dev_jobs WHERE id=? AND status IN ('QUEUED','CLAIMED') " +
+        "AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
+        "AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
+        "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? " +
+        "AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? " +
+        "AND json_extract(result_json,'$.mel_work.lease.grant_id') IS ? " +
+        "AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
+        "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
+        "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + grantFence.sql
+      ).bind(id, requested.agent_id, requested.idempotency_key, permission?.owner ?? null,
+        permission?.deviceId ?? null, grantId, now, MAINTENANCE_FENCE_ID, ...grantFence.bindings).first();
+      return row ? JSON.parse(row.result_json).mel_work.lease : null;
+    };
     const job = await this.get(id);
     if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
     const current = job.result_json?.mel_work?.lease;
     if (!['QUEUED', 'CLAIMED'].includes(String(job.status || '').toUpperCase())) return null;
     if (current && Number(current.expires_at) <= now && current.idempotency_key === requested.idempotency_key) return null;
     if (current && Number(current.expires_at) > now) {
-      if (matchesIdentity(current) && current.agent_id === requested.agent_id && current.idempotency_key === requested.idempotency_key) return current;
-      return null;
+      return readAuthorizedReplay(current);
     }
     if (!['QUEUED', 'CLAIMED'].includes(String(job.status || '').toUpperCase())) return null;
     const history = [...new Set([...(job.result_json?.mel_work?.used_keys || []), ...(current ? [current.idempotency_key] : [])])];
@@ -745,8 +764,7 @@ export class D1DevJobRepository {
     if (Number(write?.meta?.changes) !== 1) {
       const raced = await this.get(id);
       const existing = raced?.result_json?.mel_work?.lease;
-      if (existing && matchesIdentity(existing) && existing.agent_id === requested.agent_id && existing.idempotency_key === requested.idempotency_key && Number(existing.expires_at) > now) return existing;
-      return null;
+      return readAuthorizedReplay(existing);
     }
     const updated = await this.get(id);
     await this.recordEvolution(updated, 'JOB_UPDATED', { mel_work: 'LEASE_CLAIMED', agent_id: requested.agent_id });

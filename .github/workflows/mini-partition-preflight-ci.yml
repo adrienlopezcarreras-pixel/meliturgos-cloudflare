@@ -1,60 +1,10 @@
 name: MINI partition preflight CI
 on:
-  pull_request:
-    paths:
-      - 'tools/mini-updater/inspect_partitions.py'
-      - 'tests/mini-partition-python-fixtures.test.mjs'
-      - 'tests/mini-local-readonly-preflight.test.mjs'
-      - 'tools/mini-updater/local_readonly_preflight.py'
-      - 'tools/mini-updater/inspect_image.py'
-      - 'tools/mini-updater/inspect_ota_state.py'
-      - 'tests/mini-ota-select-preflight.test.mjs'
-      - 'tools/mini-updater/inspect_ota_backup.py'
-      - 'tools/mini-updater/ota_backup_worker.py'
-      - 'tools/mini-updater/plan_ota_upgrade.py'
-      - 'tests/mini-ota-upgrade-plan.test.mjs'
-      - 'tests/mini-ota-backup-preflight.test.mjs'
-      - 'tests/mini-companion-owner-readonly.test.mjs'
-      - 'tests/mini-companion-async-backup.test.mjs'
-      - 'src/devices/mini-readonly-companion.js'
-      - 'src/devices/mini-maintenance-companion.js'
-      - 'src/devices/mini-firmware-stage-companion.js'
-      - 'tests/mini-firmware-stage-companion.test.mjs'
-      - 'tests/mini-companion-maintenance-assess.test.mjs'
-      - 'scripts/cloudflare-api-relay-runner.mjs'
-      - 'assets/MEL-Computer-Companion.ps1'
-      - 'dist/MEL-Computer-Companion.ps1'
-      - 'src/devices/computer-companion-api.js'
-      - 'tests/mini-firmware-image-preflight.test.mjs'
-      - '.github/workflows/mini-partition-preflight-ci.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tools/mini-updater/inspect_partitions.py'
-      - 'tests/mini-partition-python-fixtures.test.mjs'
-      - 'tests/mini-local-readonly-preflight.test.mjs'
-      - 'tools/mini-updater/local_readonly_preflight.py'
-      - 'tools/mini-updater/inspect_image.py'
-      - 'tools/mini-updater/inspect_ota_state.py'
-      - 'tests/mini-ota-select-preflight.test.mjs'
-      - 'tools/mini-updater/inspect_ota_backup.py'
-      - 'tools/mini-updater/ota_backup_worker.py'
-      - 'tools/mini-updater/plan_ota_upgrade.py'
-      - 'tests/mini-ota-upgrade-plan.test.mjs'
-      - 'tests/mini-ota-backup-preflight.test.mjs'
-      - 'tests/mini-companion-owner-readonly.test.mjs'
-      - 'tests/mini-companion-async-backup.test.mjs'
-      - 'src/devices/mini-readonly-companion.js'
-      - 'src/devices/mini-maintenance-companion.js'
-      - 'src/devices/mini-firmware-stage-companion.js'
-      - 'tests/mini-firmware-stage-companion.test.mjs'
-      - 'tests/mini-companion-maintenance-assess.test.mjs'
-      - 'scripts/cloudflare-api-relay-runner.mjs'
-      - 'assets/MEL-Computer-Companion.ps1'
-      - 'dist/MEL-Computer-Companion.ps1'
-      - 'src/devices/computer-companion-api.js'
-      - 'tests/mini-firmware-image-preflight.test.mjs'
-      - '.github/workflows/mini-partition-preflight-ci.yml'
+  workflow_dispatch:
+  workflow_call:
+
+# Automatic PR and main push validation is routed by device-triad-validation-ci.yml.
+
 permissions:
   contents: read
 # Only supersede obsolete validation of the same PR; never cancel a manual or push run.

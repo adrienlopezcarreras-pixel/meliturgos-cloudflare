@@ -1,16 +1,8 @@
 name: mel-conn-01-public-chat-ci
 
 on:
-  pull_request:
-    paths:
-      - 'src/api/public-wordpress-chat.js'
-      - 'src/connectors/wordpress.js'
-      - 'src/router.js'
-      - 'src/security/http-auth-policy.js'
-      - 'tests/gen2/public-chat-auth-surface.test.mjs'
-      - 'tests/gen2/wordpress-public-chat.test.mjs'
-      - 'tests/wordpress-public-connector.test.mjs'
-      - '.github/workflows/mel-conn-01-public-chat-ci.yml'
+  # PR validation consolidated in mel-runtime-contracts-ci.yml.
+  workflow_dispatch:
 
 permissions:
   contents: read

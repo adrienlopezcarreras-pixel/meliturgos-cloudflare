@@ -1,0 +1,76 @@
+name: Companion Device Contracts CI
+on:
+  # Automatic PR validation is consolidated in linux-contracts-ci.yml.
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: companion-device-contracts-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install exact lockfile once
+        run: npm ci
+      - name: Route and deduplicate existing tests
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test tests/ci-companion-device-plan.test.mjs
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync,writeFileSync} from 'node:fs';
+          import {selectPlan} from './scripts/ci/companion-device-plan.mjs';
+          const manual=process.env.CI_EVENT==='workflow_dispatch';
+          const split=buf=>buf.toString().split('\0').filter(Boolean);
+          let changed=[];
+          if(!manual){
+            for(const sha of [process.env.CI_BASE,process.env.CI_HEAD]){
+              if(!/^[a-f0-9]{40}$/.test(sha||'')) throw Error('missing exact PR SHA');
+            }
+            // --no-renames captures both removed and added paths.
+            changed=split(execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'...'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}));
+          }
+          const files=split(execFileSync('git',['ls-files','-z'],{maxBuffer:32*1024*1024}));
+          const plan=selectPlan(changed,{manual,files});
+          writeFileSync(process.env.RUNNER_TEMP+'/device-ci-plan.json',JSON.stringify(plan));
+          console.log(JSON.stringify(plan,null,2));
+          JS
+      - name: Syntax and runtime dependency security (once)
+        run: |
+          npm run check
+          node --check tools/mel-companion-mcp.mjs
+          node --check src/devices/companion-mcp-readonly.js
+          node --check src/devices/companion-mcp-d1-status.js
+          node --check src/devices/companion-mcp-integration.js
+          node --check src/devices/companion-mcp-oauth.js
+          node --check src/devices/companion-mcp-metadata.js
+          node --check src/devices/computer-companion-api.js
+          node --check src/index.js
+          node --check tests/companion-proposal-capabilities.test.mjs
+          node --check tests/computer-companion-api.test.mjs
+          node scripts/runtime-security-gate.mjs
+      - name: Selected tests and existing full regression gate
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          const plan=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/device-ci-plan.json','utf8'));
+          execFileSync(process.execPath,['--test',...plan.tests],{stdio:'inherit'});
+          if(plan.full){
+            execFileSync('git',['switch','-c','candidate/companion-device-ci'],{stdio:'inherit'});
+            execFileSync('npm',['test'],{stdio:'inherit'});
+          }
+          JS
