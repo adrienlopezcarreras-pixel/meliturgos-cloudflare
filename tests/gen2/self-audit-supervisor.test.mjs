@@ -634,3 +634,58 @@ test('owner STOP during Council blocks repair admission and retains the retry fi
   assert.equal(queued, 0);
   assert.deepEqual(store.state.repair_fingerprints, []);
 });
+
+test('release smoke disables error-ledger admission even when MAX is active', async () => {
+  const result = await runMelSelfAuditSupervisor({}, {
+    bus: fakeBus(), stateStore: new MemoryStateStore(), forceLevel: 'HEARTBEAT',
+    maxLevel: 'HEARTBEAT', repairEnabled: false,
+    deps: baseDeps({
+      getAutonomyControl: async () => ({ max_autonomy: true, paused: false }),
+      queueErrorRepairs: async () => { throw Error('forbidden ledger admission'); },
+    }),
+  });
+  assert.equal(result.report.tasks['error-ledger'].status, 'ERROR_REPAIRS_DISABLED');
+  assert.equal(result.report.tasks['error-ledger'].skipped, true);
+});
+
+test('owner STOP during ledger scan defers repair admission', async () => {
+  let paused = false, admissions = 0;
+  const result = await runMelSelfAuditSupervisor({}, {
+    bus: fakeBus(), stateStore: new MemoryStateStore(), forceLevel: 'HEARTBEAT',
+    maxLevel: 'HEARTBEAT',
+    deps: baseDeps({
+      getAutonomyControl: async () => ({ max_autonomy: !paused, paused }),
+      queueErrorRepairs: async (_db, { enqueue }) => {
+        paused = true;
+        assert.deepEqual(await enqueue({ goal: 'repair' }), { error: 'AUTONOMY_REPAIR_DEFERRED' });
+        return { ok: true, status: 'ERROR_REPAIRS_QUEUED', queued: 0 };
+      },
+      enqueueDevelopment: async () => { admissions++; return { job_id: 'forbidden' }; },
+    }),
+  });
+  assert.equal(admissions, 0);
+  assert.equal(result.report.tasks['error-ledger'].ok, true);
+});
+
+test('maintenance started during health refresh prevents the next audit task and state commit', async () => {
+  const { sqliteD1 } = await import('../helpers/sqlite-d1.mjs');
+  const { MAINTENANCE_FENCE_ID } = await import('../../src/maintenance/maintenance-gate.js');
+  const db = sqliteD1();
+  try {
+    await db.prepare('CREATE TABLE IF NOT EXISTS dev_bridge_state (bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)').run();
+    const store = new D1SelfAuditStateStore(db);
+    const bus = fakeBus({
+      refreshHealthAll: async () => {
+        await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,'PAUSED','{}')").bind(MAINTENANCE_FENCE_ID, Date.now()).run();
+        return [];
+      },
+    });
+    const result = await runMelSelfAuditSupervisor({ DB: db }, {
+      bus, stateStore: store, forceLevel: 'DAILY', maxLevel: 'DAILY',
+      deps: baseDeps({ readCapabilityUsageEvidence: async () => ({}) }),
+    });
+    assert.equal(result.status, 'SELF_AUDIT_LEASE_LOST');
+    assert.equal(bus.calls.length, 0);
+    assert.equal((await store.load()).last_report, null);
+  } finally { db.close(); }
+});
