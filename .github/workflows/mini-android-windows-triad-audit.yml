@@ -12,7 +12,7 @@ permissions:
 jobs:
   firmware-protocol-stress:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Compile exact MINI protocol/ADPCM on host
@@ -25,6 +25,16 @@ jobs:
             -o /tmp/mini-triad-protocol-stress
       - name: Run 10000 frame and 1000 codec block cycles
         run: /tmp/mini-triad-protocol-stress
+      - name: Check MINI / Android / Windows integration invariants
+        if: always() && !cancelled()
+        run: node scripts/mini-triad-audit.mjs --report artifacts/mini-triad-audit.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mini-triad-architecture-audit-${{ github.sha }}
+          path: artifacts/mini-triad-audit.json
+          if-no-files-found: error
+          retention-days: 30
 
   backend-companion-stress:
     runs-on: ubuntu-latest
@@ -220,18 +230,3 @@ jobs:
           path: artifacts/windows/*
           if-no-files-found: warn
           retention-days: 14
-
-  cross-device-architecture-gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Check MINI / Android / Windows integration invariants
-        run: node scripts/mini-triad-audit.mjs --report artifacts/mini-triad-audit.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: mini-triad-architecture-audit-${{ github.sha }}
-          path: artifacts/mini-triad-audit.json
-          if-no-files-found: error
-          retention-days: 30

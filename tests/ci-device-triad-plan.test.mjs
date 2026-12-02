@@ -40,3 +40,20 @@ test('original paths and complete reusable jobs stay wired',()=>{
  assert.match(router,/node --test tests\/windows-native-triad-phase-label.test.mjs tests\/companion-triad-activity-readonly.test.mjs/);
  assert.match(router,/permissions:\n  contents: read/);
 });
+
+test('firmware host stress and architecture audit share a runner without dropping either proof',()=>{
+ const w=readFileSync(new URL('../.github/workflows/mini-android-windows-triad-audit.yml',import.meta.url),'utf8');
+ const job=w.slice(w.indexOf('  firmware-protocol-stress:'),w.indexOf('  backend-companion-stress:'));
+ assert.match(job,/Compile exact MINI protocol\/ADPCM on host/);
+ assert.match(job,/Run 10000 frame and 1000 codec block cycles/);
+ assert.match(job,/Check MINI \/ Android \/ Windows integration invariants\n        if: always\(\) && !cancelled\(\)/);
+ assert.match(job,/node scripts\/mini-triad-audit.mjs --report artifacts\/mini-triad-audit.json/);
+ assert.match(job,/name: mini-triad-architecture-audit-/);
+ assert.match(job,/if-no-files-found: error/);
+ assert.match(job,/retention-days: 30/);
+ assert.equal((job.match(/uses: actions\/checkout@/g)||[]).length,1);
+ assert.doesNotMatch(w,/^  cross-device-architecture-gate:/m);
+ assert.equal((w.match(/runs-on:/g)||[]).length,4);
+ assert.match(w,/^  android-build-and-unit-tests:/m);
+ assert.match(w,/^  windows-companion-package-stress:/m);
+});
