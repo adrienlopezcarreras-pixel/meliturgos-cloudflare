@@ -384,6 +384,11 @@ function compactTaskResult(value) {
     blocked: Number.isFinite(Number(value.blocked)) ? Number(value.blocked) : undefined,
     candidate_count: Number.isFinite(Number(value.candidate_count)) ? Number(value.candidate_count) : undefined,
     source_sha: clean(value.source_sha || '', 80) || undefined,
+    ...(typeof value.measurement_complete === 'boolean' ? {
+      measurement_complete: value.measurement_complete,
+      unmeasured_sources: (Array.isArray(value.unmeasured_sources) ? value.unmeasured_sources : [])
+        .slice(0, 20).map(name => clean(name, 80)),
+    } : {}),
     ...(value.reconciliation?.status === 'RECONCILIATION_REQUIRED' ? {
       reconciliation: {
         status: 'RECONCILIATION_REQUIRED',
@@ -843,7 +848,7 @@ async function runSelfAuditCycle(env = {}, {
   const outcomeLoop = measureOutcomeRepairs(state.outcome_repairs || {}, currentFindings, {
     // Without both audit reports, absence of a code is not proof of repair.
     measured: [...outcomeAudits].every(name => results.some(row =>
-      row.name === name && Array.isArray(row.value?.findings))),
+      row.name === name && Array.isArray(row.value?.findings) && row.value.measurement_complete !== false)),
     now: current,
   });
   const developmentFindings = findingsForRepair(currentFindings, outcomeLoop);
