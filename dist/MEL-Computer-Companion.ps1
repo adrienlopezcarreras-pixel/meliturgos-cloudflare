@@ -5394,6 +5394,48 @@ function Submit-CommandResult($body) {
 
 # A command can span multiple steps. Cleanup is opt-in at the explicit
 # command boundary, never inferred from an arbitrary desktop observation.
+# Immutable per-launch journal. A pending launch without a trustworthy identity
+# is never guessed from process names. A close attempt is fenced before WM_CLOSE.
+function Read-AppCleanupJournal([string]$path) {
+  $encrypted = [IO.File]::ReadAllBytes($path)
+  $plain = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  return ([Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json)
+}
+function Get-AppCleanupJournalRoot {
+  return ($script:ResultJournal + ".cleanup")
+}
+function Restore-CommandAppCleanup($scope) {
+  $root = Get-AppCleanupJournalRoot
+  if (-not [IO.Directory]::Exists($root)) { return }
+  foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter "*.intent" -File -ErrorAction Stop | Select-Object -First 256)) {
+    $base = $file.FullName.Substring(0,$file.FullName.Length - 7)
+    try {
+      $intent = Read-AppCleanupJournal $file.FullName
+      if ([string]$intent.session_id -cne $scope.session_id -or [string]$intent.device_id -cne $ComputerId) { continue }
+      if ([IO.File]::Exists($base + ".attempt")) {
+        # No retry after an ambiguous close: it may have displayed a save dialog.
+        $scope.skipped.Add(@{ app=$intent.app; status="previous_close_unconfirmed"; journal_id=$file.BaseName })
+        continue
+      }
+      if (-not [IO.File]::Exists($base + ".owned")) {
+        $scope.skipped.Add(@{ app=$intent.app; status="interrupted_launch_identity_unknown"; journal_id=$file.BaseName })
+        continue
+      }
+      $owned = Read-AppCleanupJournal ($base + ".owned")
+      if ([string]$intent.app -cne "powershell" -or [string]$owned.app -cne [string]$intent.app -or
+          [int]$owned.pid -le 0 -or [long]$owned.started_ticks -le 0) { throw "CLEANUP_JOURNAL_INVALID" }
+      $scope.owned.Add(@{ app=$owned.app; pid=[int]$owned.pid; started_ticks=[long]$owned.started_ticks; journal=$base })
+    } catch { $scope.skipped.Add(@{ status="cleanup_journal_unreadable"; journal_id=$file.BaseName }) }
+  }
+}
+function Remove-CompletedAppCleanupJournal([string]$base) {
+  if ([string]::IsNullOrWhiteSpace($base)) { return }
+  # Remove intent first so a crash here cannot replay a completed close.
+  foreach ($suffix in @(".intent",".owned",".attempt")) {
+    try { [IO.File]::Delete($base + $suffix) } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED" }
+  }
+}
+
 function Start-CommandOwnedApp([string]$app,[string]$exe) {
   $scope = $script:CommandAppCleanup
   if ($null -eq $scope) { Start-Process $exe -ErrorAction Stop; return }
@@ -5406,6 +5448,8 @@ function Start-CommandOwnedApp([string]$app,[string]$exe) {
     return
   }
   $before = @(Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $journal = Join-Path (Get-AppCleanupJournalRoot) ([Guid]::NewGuid().ToString("N"))
+  Save-CommandResult @{ session_id=$scope.session_id; device_id=$ComputerId; app=$app } ($journal + ".intent")
   $launchAt = [DateTime]::UtcNow
   $p = Start-Process $exe -PassThru -ErrorAction Stop
   if ($null -eq $p) {
@@ -5418,7 +5462,9 @@ function Start-CommandOwnedApp([string]$app,[string]$exe) {
       $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
       return
     }
-    $scope.owned.Add(@{ app=$app; pid=$p.Id; started_ticks=$started.Ticks })
+    $entry = @{ app=$app; pid=$p.Id; started_ticks=$started.Ticks; journal=$journal }
+    $scope.owned.Add($entry)
+    Save-CommandResult $entry ($journal + ".owned")
   } catch {
     $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
   } finally { $p.Dispose() }
@@ -5448,6 +5494,8 @@ function Complete-CommandAppCleanup([string]$commandId) {
           if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks -or $p.MainWindowHandle -ne $hwnd) {
             $row.status="identity_changed"
           } else {
+            # Atomic create-new fence, also across companion engine restarts.
+            Save-CommandResult @{ pid=$entry.pid; started_ticks=$entry.started_ticks; window_handle=$hwnd.ToInt64().ToString() } ($entry.journal + ".attempt")
             [void](Close-AppGracefully $entry.app ($hwnd.ToInt64().ToString()) $commandId)
             if ($p.WaitForExit(750)) { $row.status="closed" }
             else {
@@ -5461,6 +5509,9 @@ function Complete-CommandAppCleanup([string]$commandId) {
       }
     } catch { $row.status="cleanup_blocked"; $row.reason=[string]$_.Exception.Message }
     finally { if ($p) { $p.Dispose() } }
+    if ($row.status -in @("closed","window_closed","already_exited","identity_changed")) {
+      Remove-CompletedAppCleanupJournal $entry.journal
+    }
     $results += ,$row
   }
   return @{ resources=$results; complete=(@($results | Where-Object { $_.status -notin @("closed","window_closed","already_exited") }).Count -eq 0) }
@@ -5474,10 +5525,17 @@ function Process-Command($command) {
   $cleanupReceipt = $null
   $script:CommandAppCleanup = $null
   if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
-    $script:CommandAppCleanup = @{ owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
+    if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
+      throw "CLEANUP_SESSION_MISMATCH"
+    }
+    $script:CommandAppCleanup = @{ session_id=[string]$command.session_id; owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
   }
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
+    if ($null -ne $script:CommandAppCleanup) {
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      Restore-CommandAppCleanup $script:CommandAppCleanup
+    }
     if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
       if ([string]$command.plan.schema -ne 'mel.companion.desktop-view-request/v1' -or
           [string]$command.plan.action -ne 'desktop.view.request' -or
