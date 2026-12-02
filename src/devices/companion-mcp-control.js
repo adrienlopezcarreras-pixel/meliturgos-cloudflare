@@ -214,6 +214,19 @@ export function resumeExpressEvents(snapshot, previous) {
   return { status: "continuous", cursor, events: pending };
 }
 
+// Preserve the two safe, server-side queue phases. Never include a command
+// payload, device identifier, timestamps or raw diagnostic objects in MCP errors.
+export function observationFailureCode(command) {
+  const code = command?.code || "COMPANION_OBSERVE_FAILED";
+  if (code !== "COMPUTER_AGENT_TIMEOUT") return code;
+  const diagnostics = command.timeout_diagnostics;
+  if (diagnostics?.command_status === "PENDING" && diagnostics.phase === "NOT_CLAIMED")
+    return "COMPUTER_AGENT_TIMEOUT_NOT_CLAIMED";
+  if (diagnostics?.command_status === "RUNNING" && diagnostics.phase === "CLAIMED_NO_RESULT")
+    return "COMPUTER_AGENT_TIMEOUT_CLAIMED_NO_RESULT";
+  return code;
+}
+
 export async function observeCompanionForMcp(env, { computer_id = "", include_screenshot = true, wait_for_ui_change_ms = 0, element_name, screenshot_scope, observation_surface, event_cursor, event_source, element_page_offset, element_page_window, signal, timeoutMs = 45_000 } = {}) {
   const device = await getCompanionDevice(env, computer_id);
   if (observation_surface === "express" && event_source === "heartbeat") {
@@ -245,7 +258,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     signal,
     notifyReady: () => signalCompanionWorkReady(env, device.id)
   });
-  if (command?.ok !== true) throw fail(command?.code || "COMPANION_OBSERVE_FAILED");
+  if (command?.ok !== true) throw fail(observationFailureCode(command));
   const outputs = Array.isArray(command.outputs) ? command.outputs : [];
   if (outputs.length !== steps.length || outputs[0]?.action !== "ui.snapshot" ||
       (element_name !== undefined && outputs[0].element_name !== element_name) ||

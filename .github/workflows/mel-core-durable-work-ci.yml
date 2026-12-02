@@ -1,31 +1,7 @@
 name: MEL Core durable work CI
 
 on:
-  pull_request:
-    paths:
-      - 'src/api/native-chat.js'
-      - 'src/work/mel-general-kickoff.js'
-      - 'src/work/work-dag.js'
-      - 'tests/work-dag-resume.test.mjs'
-      - 'src/work/d1-work-run-lease.js'
-      - 'src/capabilities/work-capabilities.js'
-      - 'tests/work-augmentio-goal-context.test.mjs'
-      - 'src/capabilities/open-loop-capabilities.js'
-      - 'src/conversations/open-loop-service.js'
-      - 'tests/conversations/open-loop-capabilities.test.mjs'
-      - 'tests/conversations/open-loop-service.test.mjs'
-      - 'tests/conversations/work-open-loop-integration.test.mjs'
-      - 'src/index.js'
-      - 'src/portability/periodic-companion-receipt-store.js'
-      - 'src/portability/atomic-dispatch.mjs'
-      - 'src/portability/companion-sovereignty-executor.js'
-      - 'tests/gen2/periodic-atomic-dispatch*.test.mjs'
-      - 'src/pages/full-interface-v2.js'
-      - 'tests/mel-general-durable-work.test.mjs'
-      - 'tests/d1-work-run-lease.test.mjs'
-      - 'src/work/d1-work-dag-store.js'
-      - 'tests/d1-work-dag-leased-checkpoints.test.mjs'
-      - '.github/workflows/mel-core-durable-work-ci.yml'
+  # PR validation consolidated in mel-autonomy-contracts-ci.yml.
   workflow_dispatch:
 
 permissions:

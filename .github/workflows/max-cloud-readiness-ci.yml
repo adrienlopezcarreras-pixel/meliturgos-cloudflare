@@ -15,15 +15,7 @@ on:
       - 'tests/autonomy-supervisor-revision-priority.test.mjs'
       - 'tests/mentor-engine.test.mjs'
       - '.github/workflows/max-cloud-readiness-ci.yml'
-  pull_request:
-    paths:
-      - 'src/evolution/**'
-      - 'src/dev/d1-dev-job-repository.js'
-      - 'src/learning/mentor-engine.js'
-      - 'tests/max-*.test.mjs'
-      - 'tests/autonomy-supervisor-revision-priority.test.mjs'
-      - 'tests/mentor-engine.test.mjs'
-      - '.github/workflows/max-cloud-readiness-ci.yml'
+  # PR validation consolidated in mel-autonomy-contracts-ci.yml.
   workflow_dispatch:
 
 permissions:
