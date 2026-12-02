@@ -16,6 +16,10 @@ on:
       - 'tests/conversations/open-loop-service.test.mjs'
       - 'tests/conversations/work-open-loop-integration.test.mjs'
       - 'src/index.js'
+      - 'src/portability/periodic-companion-receipt-store.js'
+      - 'src/portability/atomic-dispatch.mjs'
+      - 'src/portability/companion-sovereignty-executor.js'
+      - 'tests/gen2/periodic-atomic-dispatch*.test.mjs'
       - 'src/pages/full-interface-v2.js'
       - 'tests/mel-general-durable-work.test.mjs'
       - 'tests/d1-work-run-lease.test.mjs'
@@ -40,6 +44,8 @@ jobs:
       - run: npm ci
       - name: Verify syntax and imports
         run: npm run check
+      - name: Verify atomic remote receipt recovery on local D1
+        run: node --test tests/gen2/periodic-atomic-dispatch-d1.test.mjs tests/gen2/periodic-atomic-dispatch.test.mjs
       - name: Verify open-loop truthful progress and deferred runs
         run: node --test tests/conversations/open-loop-capabilities.test.mjs
       - name: Prove claim-owner compare-and-swap and expired resume recovery
