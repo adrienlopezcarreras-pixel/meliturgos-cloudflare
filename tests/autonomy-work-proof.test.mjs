@@ -57,3 +57,37 @@ test('runtime proof fails closed without the AI binding', async () => {
     (error) => error?.code === 'AI_BINDING_MISSING',
   );
 });
+
+test('an aborted proof cannot persist a late model response', async () => {
+  let entered, release;
+  const started = new Promise(resolve => { entered = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const env = { AI: { async run(model) { entered(); await held; return { response: 'ack:'+model }; } } };
+  const repository = new D1DevJobRepository(null, { memoryStore: new Map() });
+  const job = await repository.create({ id: 'proof-abort', requested_by: 'mel-autonomy', goal: 'target' });
+  const controller = new AbortController();
+  const running = runRuntimeWorkDagResumeProof(env, { repository, targetJobId: job.id, signal: controller.signal });
+  const rejected = assert.rejects(running, { code: 'RUNTIME_WORK_DAG_PROOF_ABORTED' });
+  try {
+    await Promise.race([started, running]);
+    controller.abort();
+    await rejected;
+  } finally { release(); }
+  assert.equal((await repository.get(job.id)).result_json?.autonomy_proofs, undefined);
+});
+
+test('a concurrent checkpoint is not overwritten by proof persistence', async () => {
+  const env = { AI: { async run(model) { return { response: 'ack:'+model }; } } };
+  const repository = new D1DevJobRepository(null, { memoryStore: new Map() });
+  const job = await repository.create({ id: 'proof-cas', requested_by: 'mel-autonomy', goal: 'target' });
+  const concurrent = Object.create(repository);
+  concurrent.update = async (id, patch, options) => {
+    assert.equal(options?.expected?.id, id);
+    const latest = await repository.get(id);
+    await repository.update(id, { result_json: { ...latest.result_json, checkpoint: 'newer' } }, { expected: latest });
+    return repository.update(id, patch, options);
+  };
+  await assert.rejects(() => runRuntimeWorkDagResumeProof(env, { repository: concurrent, targetJobId: job.id }), { code: 'JOB_UPDATE_CONFLICT' });
+  assert.equal((await repository.get(job.id)).result_json.checkpoint, 'newer');
+  assert.equal((await repository.get(job.id)).result_json.autonomy_proofs, undefined);
+});
