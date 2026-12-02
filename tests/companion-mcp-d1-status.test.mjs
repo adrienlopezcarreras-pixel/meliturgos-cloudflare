@@ -148,3 +148,26 @@ test('command queue diagnostic is bounded to a fresh direct Windows engine heart
   assert.ok(devices.slice(states.length).every(d=>!Object.hasOwn(d,'command_queue_state')&&!Object.hasOwn(d,'command_queue_observed_at')));
   assert.ok(!JSON.stringify(devices).includes('PRIVATE_PATH_OR_COMMAND'));
 });
+
+test('engine refresh reports only bounded states from a fresh Windows supervisor, not private error text', async () => {
+  const now=1_800_000_000_000;
+  const pc={platform:'windows',last_seen_at:now-1,supervisor_seen:now-1,engine_refresh_at:now-10000};
+  const states=['NOT_RUN','NOT_CONFIGURED','CHECKING','INVALID_REMOTE_PAYLOAD','INVALID_REMOTE_CONTRACT',
+    'ENGINE_VERSION_REJECTED','CURRENT','SYNTAX_REJECTED','FAILED','RESTART_FAILED','UPDATED'];
+  const rows=[...states.map(engine_refresh_status=>({...pc,engine_refresh_status,engine_refresh_error:'PRIVATE_PATH_OR_TOKEN'})),
+    {...pc,engine_refresh_status:'PRIVATE_PATH_OR_TOKEN'},
+    {...pc,engine_refresh_status:'FAILED',supervisor_seen:now-35000},
+    {...pc,engine_refresh_status:'FAILED',supervisor_seen:now+1},
+    {...pc,engine_refresh_status:'FAILED',platform:'android'},
+    {...pc,engine_refresh_status:'FAILED',last_seen_at:now-35000},
+    {...pc,engine_refresh_status:'FAILED',archived_at:now-500},
+    {...pc,engine_refresh_status:'CHECKING',engine_refresh_at:now+1}];
+  const {devices}=await readCompanionStatusFromD1({DB:fakeDb(rows)},now);
+  assert.deepEqual(devices.slice(0,states.length).map(d=>d.engine_refresh_status),states);
+  assert.equal(devices[0].engine_refresh_at,now-10000);
+  assert.ok(devices.slice(states.length,-1).every(d=>!Object.hasOwn(d,'engine_refresh_status')));
+  assert.equal(devices.at(-1).engine_refresh_status,'CHECKING');
+  assert.equal(Object.hasOwn(devices.at(-1),'engine_refresh_at'),false);
+  assert.ok(!JSON.stringify(devices).includes('PRIVATE_PATH_OR_TOKEN'));
+  assert.ok(devices.every(d=>!Object.hasOwn(d,'engine_refresh_error')&&!Object.hasOwn(d,'engine_version')));
+});
