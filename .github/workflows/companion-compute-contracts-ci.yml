@@ -1,0 +1,71 @@
+name: Companion Compute Contracts CI
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/companion-compute-claim-ci.yml'
+      - '.github/workflows/companion-compute-contracts-ci.yml'
+      - '.github/workflows/companion-late-ollama-result-ci.yml'
+      - '.github/workflows/companion-native-resource-telemetry-ci.yml'
+      - '.github/workflows/companion-ollama-consent-gate-ci.yml'
+      - '.github/workflows/companion-ollama-gpu-proof-ci.yml'
+      - '.github/workflows/companion-ollama-result-proof-ci.yml'
+      - '.github/workflows/companion-owner-compute-status-ci.yml'
+      - '.github/workflows/companion-prebootstrap-deadline-ci.yml'
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'src/devices/companion-compute-admission.js'
+      - 'src/devices/computer-companion-api.js'
+      - 'src/portability/companion-local-ai-adapter.js'
+      - 'src/portability/companion-sovereignty-executor.js'
+      - 'tests/ci-validation-policy.test.mjs'
+      - 'tests/gen2/companion-ai-prevalidation-runtime.test.mjs'
+      - 'tests/gen2/companion-compute-admission.test.mjs'
+      - 'tests/gen2/companion-compute-claim-safety.test.mjs'
+      - 'tests/gen2/companion-late-ollama-result.test.mjs'
+      - 'tests/gen2/companion-native-resource-telemetry.test.mjs'
+      - 'tests/gen2/companion-ollama-consent-gate.test.mjs'
+      - 'tests/gen2/companion-ollama-cooperative-cancel.test.mjs'
+      - 'tests/gen2/companion-ollama-gpu-proof.test.mjs'
+      - 'tests/gen2/companion-ollama-result-proof.test.mjs'
+      - 'tests/gen2/companion-ollama-result-route.integration.test.mjs'
+      - 'tests/gen2/companion-owner-compute-status.test.mjs'
+      - 'tests/gen2/companion-prebootstrap-deadline.test.mjs'
+      - 'windows-companion/MEL-Companion.cs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: companion-compute-contracts-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Combined compute contracts (each test file exactly once)
+        run: >
+          node --test
+          tests/gen2/companion-ai-prevalidation-runtime.test.mjs
+          tests/gen2/companion-compute-admission.test.mjs
+          tests/gen2/companion-compute-claim-safety.test.mjs
+          tests/gen2/companion-late-ollama-result.test.mjs
+          tests/gen2/companion-native-resource-telemetry.test.mjs
+          tests/gen2/companion-ollama-consent-gate.test.mjs
+          tests/gen2/companion-ollama-cooperative-cancel.test.mjs
+          tests/gen2/companion-ollama-gpu-proof.test.mjs
+          tests/gen2/companion-ollama-result-proof.test.mjs
+          tests/gen2/companion-ollama-result-route.integration.test.mjs
+          tests/gen2/companion-owner-compute-status.test.mjs
+          tests/gen2/companion-prebootstrap-deadline.test.mjs
+      - name: CI routing and coverage contract
+        run: node --test tests/ci-validation-policy.test.mjs

@@ -1,12 +1,7 @@
 name: Companion Ollama Result Proof CI
+# Automatic PR coverage is consolidated in companion-compute-contracts-ci.yml.
 on:
-  pull_request:
-    paths:
-      - 'src/devices/companion-compute-admission.js'
-      - 'src/devices/computer-companion-api.js'
-      - 'tests/gen2/companion-ollama-result-proof.test.mjs'
-      - 'tests/gen2/companion-ollama-result-route.integration.test.mjs'
-      - '.github/workflows/companion-ollama-result-proof-ci.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # Only supersede obsolete validation of the same PR; never cancel a manual or push run.

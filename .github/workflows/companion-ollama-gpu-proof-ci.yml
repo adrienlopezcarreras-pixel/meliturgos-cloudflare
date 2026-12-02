@@ -1,12 +1,7 @@
 name: Companion Ollama GPU Proof CI
+# Automatic PR coverage is consolidated in companion-compute-contracts-ci.yml.
 on:
-  pull_request:
-    paths:
-      - 'assets/MEL-Computer-Companion.ps1'
-      - 'dist/MEL-Computer-Companion.ps1'
-      - 'src/portability/companion-local-ai-adapter.js'
-      - 'tests/gen2/companion-ollama-gpu-proof.test.mjs'
-      - '.github/workflows/companion-ollama-gpu-proof-ci.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 # Only supersede obsolete validation of the same PR; never cancel a manual or push run.
