@@ -257,3 +257,41 @@ test('scheduled recovery never cancels or replays an expired claimed command',as
   assert.deepEqual(await f.commands(),before);
   assert.equal((await f.read()).status,'PREPARED');
 });
+
+const INFRA_SLOT='companion-infrastructure-prevalidation:remote-receipt';
+async function insertExpiredInfrastructureReservation(f){
+  const state={...f.state,schema:'mel.infrastructure.remote-receipt/v1',
+    receipt:{...f.state.receipt,command_id:crypto.randomUUID(),deadline_at:Date.now()-1}};
+  await db.prepare('INSERT INTO mel_sovereignty_runtime_state VALUES(?,?,?)')
+    .bind(INFRA_SLOT,JSON.stringify(state),Date.now()).run();
+  return async()=>JSON.parse((await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+    .bind(INFRA_SLOT).first()).state_json);
+}
+
+test('scheduled recovery settles a peer despite another active reservation',async()=>{
+  const f=await fixture();
+  const readPeer=await insertExpiredInfrastructureReservation(f);
+  const result=await runPeriodicCompanionReceiptRecovery({DB:db});
+  assert.equal(result.ok,false);
+  assert.equal(result.receipt_status,'PENDING');
+  assert.equal(result.recoveries.find(r=>r.authority==='source_control').receipt_status,'PENDING');
+  assert.equal(result.recoveries.find(r=>r.authority==='infrastructure').receipt_status,'SETTLED');
+  assert.deepEqual(await f.read(),f.state);
+  assert.equal((await readPeer()).diagnosis.outcome,'NOT_SUBMITTED');
+  assert.deepEqual(await f.commands(),[]);
+});
+
+test('scheduled recovery isolates a corrupt authority without clearing its fence',async()=>{
+  const f=await fixture();
+  const readPeer=await insertExpiredInfrastructureReservation(f);
+  await db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind('{}',SLOT).run();
+  const result=await runPeriodicCompanionReceiptRecovery({DB:db});
+  assert.equal(result.ok,false);
+  assert.equal(result.recoveries.find(r=>r.authority==='source_control').receipt_reason,'RECEIPT_RECOVERY_UNAVAILABLE');
+  assert.equal(result.recoveries.find(r=>r.authority==='infrastructure').receipt_status,'SETTLED');
+  assert.deepEqual(await f.read(),{});
+  assert.equal((await readPeer()).diagnosis.outcome,'NOT_SUBMITTED');
+  assert.deepEqual(await f.commands(),[]);
+  await assert.rejects(createPeriodicCompanionReceiptStore(db,'infrastructure').recoverOutstanding(),
+    {code:'SOURCE_CONTROL_RECEIPT_INVALID'});
+});
