@@ -97,23 +97,46 @@ export function auditCore({ errors = [], memory = {}, sessions = {}, lastBackupA
 }
 
 export async function runDomainAudit(db, { now = Date.now() } = {}) {
-  const rows = async sql => (await db.prepare(sql).all().catch(() => ({ results: [] })))?.results || [];
-  // A missing table means "not measured", never a finding.
-  const one = async (sql, ...binds) => { try { return await db.prepare(sql).bind(...binds).first(); } catch { return null; } };
+  // A failed read is not an empty, healthy dataset. Keep source names only;
+  // never publish SQL errors or private data in measurement diagnostics.
+  const unmeasured = new Set();
+  const measure = async (name, read, fallback) => {
+    try {
+      const value = await read();
+      if (value == null) throw Error('NO_MEASUREMENT');
+      return value;
+    } catch {
+      unmeasured.add(name);
+      return fallback;
+    }
+  };
+  const rows = (name, sql, ...binds) => measure(name, async () => {
+    const statement = db.prepare(sql);
+    const result = await (binds.length ? statement.bind(...binds) : statement).all();
+    if (!Array.isArray(result?.results)) throw Error('INVALID_MEASUREMENT');
+    return result.results;
+  }, []);
+  const one = (name, sql, ...binds) => measure(name, () => {
+    const statement = db.prepare(sql);
+    return (binds.length ? statement.bind(...binds) : statement).first();
+  }, null);
   const weekAgo = now - WEEK_MS;
   const [events, states, cycles, errors, memory, sessions, backup, architecture] = await Promise.all([
-    rows('SELECT id, user_excerpt, issues_json, response_excerpt, created_at FROM mel_response_quality_events ORDER BY created_at DESC LIMIT 500'),
-    rows('SELECT id, state_json, updated_at FROM capability_watch_state'),
-    rows('SELECT id, state, updated_at FROM mel_work_cycles ORDER BY updated_at DESC LIMIT 500'),
-    (async () => { try { return (await db.prepare(`SELECT path, response_status AS status, substr(coalesce(error_message, ''), 1, 120) AS error, count(*) AS n FROM audit_logs
-      WHERE timestamp > ? AND (response_status >= 500 OR error_message IS NOT NULL) GROUP BY 1, 2, 3 ORDER BY n DESC LIMIT 20`).bind(weekAgo).all())?.results || []; } catch { return []; } })(),
-    one("SELECT count(*) AS pending, sum(CASE WHEN created_at < ? THEN 1 ELSE 0 END) AS pending_old FROM memory_candidates WHERE status = 'PENDING'", weekAgo),
-    one('SELECT count(*) AS expired FROM web_sessions WHERE expires_at < ?', now),
-    one('SELECT max(created_at) AS last FROM backup_objects'),
-    readArchitectureReport(db),
+    rows('chat', 'SELECT id, user_excerpt, issues_json, response_excerpt, created_at FROM mel_response_quality_events ORDER BY created_at DESC LIMIT 500'),
+    rows('watch', 'SELECT id, state_json, updated_at FROM capability_watch_state'),
+    rows('work', 'SELECT id, state, updated_at FROM mel_work_cycles ORDER BY updated_at DESC LIMIT 500'),
+    rows('runtime', `SELECT path, response_status AS status, substr(coalesce(error_message, ''), 1, 120) AS error, count(*) AS n FROM audit_logs
+      WHERE timestamp > ? AND (response_status >= 500 OR error_message IS NOT NULL) GROUP BY 1, 2, 3 ORDER BY n DESC LIMIT 20`, weekAgo),
+    one('memory', "SELECT count(*) AS pending, sum(CASE WHEN created_at < ? THEN 1 ELSE 0 END) AS pending_old FROM memory_candidates WHERE status = 'PENDING'", weekAgo),
+    one('sessions', 'SELECT count(*) AS expired FROM web_sessions WHERE expires_at < ?', now),
+    one('backup', 'SELECT max(created_at) AS last FROM backup_objects'),
+    measure('architecture', () => readArchitectureReport(db), null),
   ]);
   const findings = [...auditChat(events, { now }), ...auditWatch(states, { now }), ...auditWork(cycles, { now }),
     ...auditCore({ errors, memory: memory || {}, sessions: sessions || {}, lastBackupAt: backup ? backup.last : undefined }, { now }),
     ...architectureFindings(architecture, { now })];
-  return { ok: findings.length === 0, status: findings.length ? 'DOMAIN_AUDIT_FAILED' : 'DOMAIN_AUDIT_OK', findings };
+  const measurement_complete = unmeasured.size === 0;
+  return { ok: measurement_complete && findings.length === 0,
+    status: !measurement_complete ? 'DOMAIN_AUDIT_INCOMPLETE' : findings.length ? 'DOMAIN_AUDIT_FAILED' : 'DOMAIN_AUDIT_OK',
+    findings, measurement_complete, unmeasured_sources: [...unmeasured].sort() };
 }
