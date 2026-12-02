@@ -83,3 +83,53 @@ test('real readiness report consumes accepted software receipts rather than stal
   report = (await getAutonomyReadiness({ repository })).manifest_01;
   assert.equal(report.priorities.find(row => row.roadmap_id === id).verified, false, 'invalid CI cannot become report evidence');
 });
+
+
+test('live proof shares a deadline, preserves earlier reads and rejects late evidence', async () => {
+  const calls = [];
+  let release;
+  let observed;
+  const gate = new Promise(resolve => { release = resolve; });
+  const ids = ['gmail.messages.search', 'calendar.events.read', 'drive.files.list'];
+  try {
+    const results = await runLiveChecks({}, ids, {
+      budgetMs: 30,
+      createRuntime: async () => ({ bus: { execute: async (id, _input, context) => {
+        calls.push(id);
+        observed = context.signal;
+        if (id === ids[0]) return { messages: [] };
+        await gate;
+        return { events: [] };
+      } } }),
+    });
+    assert.deepEqual(calls, ids.slice(0, 2));
+    assert.equal(observed.aborted, true);
+    assert.equal(results[0].ok, true);
+    assert.deepEqual(results.slice(1).map(row => [row.ok, row.outcome, row.code]),
+      [[false, 'FAILED', 'LIVE_PROOF_TIMEOUT'], [false, 'FAILED', 'LIVE_PROOF_TIMEOUT']]);
+    assert.equal(liveProofGate(ids, results, { goal: "[MEL-FOUNDER-01] erreur d'authentification exacte" }).ok, false);
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ids.slice(0, 2));
+    assert.equal(results[1].ok, false);
+  } finally { release(); }
+});
+
+test('expired runtime construction cannot start a live proof read later', async () => {
+  let release;
+  let calls = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  try {
+    const result = await runLiveChecks({}, ['drive.files.list'], {
+      budgetMs: 10,
+      createRuntime: async () => {
+        await gate;
+        return { bus: { execute: async () => { calls++; return { files: [] }; } } };
+      },
+    });
+    assert.equal(result[0].code, 'LIVE_PROOF_TIMEOUT');
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 0);
+  } finally { release(); }
+});
