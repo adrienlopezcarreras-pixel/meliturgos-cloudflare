@@ -1,25 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 
-test('backup-only recovery remains inside the sole canonical release workflow', async () => {
+test('backup-only recovery delegates to the sole canonical release workflow without reporting a deployment run', async () => {
   const dir=new URL('../.github/workflows/',import.meta.url);
-  const names=await readdir(dir);
-  assert.ok(!names.includes('mel-production-backup-recovery.yml'));
+  const wrapper=await readFile(new URL('mel-production-backup-recovery.yml',dir),'utf8');
+  assert.match(wrapper,/^name: MEL production backup recovery/m);
+  assert.match(wrapper,/workflow_dispatch:/);
+  assert.doesNotMatch(wrapper,/^  (push|pull_request|schedule|workflow_run):/m);
+  assert.match(wrapper,/uses: \.\/\.github\/workflows\/deploy-cloudflare-release\.yml/);
+  assert.match(wrapper,/approval: BACKUP_RECOVERY_APPROVED/);
+  assert.doesNotMatch(wrapper,/wrangler\s+(deploy|publish)|\brun:/);
   const y=await readFile(new URL('deploy-cloudflare-release.yml',dir),'utf8');
-  assert.match(y,/^  deploy:\n    if: github.event_name != 'workflow_dispatch' \|\| inputs.approval != 'BACKUP_RECOVERY_APPROVED'/m);
+  assert.match(y,/workflow_call:/);
+  assert.match(y,/^  deploy:\n    if: github.workflow == 'deploy-cloudflare-release'/m);
   assert.match(y,/^  post-release-health:\n[\s\S]*?    needs: deploy/m);
   assert.match(y,/^  resume-verified-repair:\n[\s\S]*?    needs: \[deploy, post-release-health\]/m);
   const r=y.slice(y.indexOf('\n  backup-recovery:\n'));
   assert.ok(r.startsWith('\n  backup-recovery:\n'));
-  assert.match(r,/if: github.event_name == 'workflow_dispatch' && inputs.approval == 'BACKUP_RECOVERY_APPROVED'/);
+  assert.match(r,/if: github.workflow == 'MEL production backup recovery'/);
   assert.match(r,/test "\$REQUEST_REF" = refs\/heads\/main/);
+  assert.match(r,/test "\$REQUEST_EVENT" = workflow_dispatch/);
+  assert.match(r,/test "\$REQUEST_WORKFLOW_REF" = "\$GITHUB_REPOSITORY\/.github\/workflows\/mel-production-backup-recovery.yml@refs\/heads\/main"/);
   assert.match(r,/test "\$REQUEST_ACTOR" = "\$REPOSITORY_OWNER"/);
   assert.match(r,/test "\$TRIGGERING_ACTOR" = "\$REPOSITORY_OWNER"/);
   assert.match(r,/test "\$REQUESTED_APPROVAL" = BACKUP_RECOVERY_APPROVED/);
   assert.match(r,/test "\$REQUESTED_RELEASE_BRANCH" = "\$RELEASE_BRANCH"/);
   assert.match(y,/group: mel-production-release-pipeline/);
   assert.match(y,/cancel-in-progress: false/);
+  assert.match(r,/permissions:\n      contents: read/);
   assert.match(r,/EXPECTED_PRODUCTION_SHA: \$\{\{ inputs.expected_sha \}\}/);
   assert.match(r,/git merge-base --is-ancestor/);
   assert.match(r,/b\?\.source_sha!==process\.env\.CURRENT_PRODUCTION_SHA/);

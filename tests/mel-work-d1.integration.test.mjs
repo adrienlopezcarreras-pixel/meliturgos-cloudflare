@@ -40,10 +40,10 @@ test('D1 mel.work.v1 enforces lease owner, expiry and checkpoint sequence in con
       checkpoint: { sequence: 1, phase: 'compile', progress: 40, source_sha: 'd'.repeat(40) },
     });
     assert.equal(checkpoint.sequence, 1);
-    assert.equal(await repository.checkpointMelWork(job.id, {
+    assert.rejects( repository.checkpointMelWork(job.id, {
       agentId: 'companion-win-01', idempotencyKey: 'claim:d1-checkpoint:1', now: 20_030_000,
       checkpoint: { sequence: 1, phase: 'replay', progress: 50, source_sha: 'd'.repeat(40) },
-    }), null, 'conditional write rejects stale checkpoint sequence');
+    }), /MEL_WORK_CHECKPOINT_NOT_MONOTONIC/);
   } finally {
     db.close();
   }

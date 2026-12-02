@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       approval:
-        description: Type DEPLOY_APPROVED for a release or BACKUP_RECOVERY_APPROVED for backup only
+        description: Type DEPLOY_APPROVED to authorize the production mutation
         required: true
         type: string
       autonomous_release:
@@ -55,6 +55,18 @@ on:
         default: ''
         type: string
 
+  workflow_call:
+    inputs:
+      release_branch:
+        required: true
+        type: string
+      expected_sha:
+        required: true
+        type: string
+      approval:
+        required: true
+        type: string
+
 permissions:
   contents: read
   actions: write
@@ -69,7 +81,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.event_name != 'workflow_dispatch' || inputs.approval != 'BACKUP_RECOVERY_APPROVED'
+    if: github.workflow == 'deploy-cloudflare-release'
     # Cross-workflow secret/identity lane, distinct from whole-release ordering.
     # Child probes must be able to acquire this lane after deployment.
     concurrency:
@@ -1680,7 +1692,7 @@ jobs:
 
   backup-recovery:
     name: Recover encrypted backup of existing production without deployment
-    if: github.event_name == 'workflow_dispatch' && inputs.approval == 'BACKUP_RECOVERY_APPROVED'
+    if: github.workflow == 'MEL production backup recovery'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -1691,6 +1703,8 @@ jobs:
       REQUESTED_RELEASE_BRANCH: ${{ inputs.release_branch }}
       REQUESTED_APPROVAL: ${{ inputs.approval }}
       REQUEST_REF: ${{ github.ref }}
+      REQUEST_WORKFLOW_REF: ${{ github.workflow_ref }}
+      REQUEST_EVENT: ${{ github.event_name }}
       REQUEST_ACTOR: ${{ github.actor }}
       TRIGGERING_ACTOR: ${{ github.triggering_actor }}
       REPOSITORY_OWNER: ${{ github.repository_owner }}
@@ -1701,6 +1715,8 @@ jobs:
           set -euo pipefail
           test "$REQUESTED_APPROVAL" = BACKUP_RECOVERY_APPROVED
           test "$REQUEST_REF" = refs/heads/main
+          test "$REQUEST_EVENT" = workflow_dispatch
+          test "$REQUEST_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/mel-production-backup-recovery.yml@refs/heads/main"
           test "$REQUEST_ACTOR" = "$REPOSITORY_OWNER"
           test "$TRIGGERING_ACTOR" = "$REPOSITORY_OWNER"
           test "$REQUESTED_RELEASE_BRANCH" = "$RELEASE_BRANCH"

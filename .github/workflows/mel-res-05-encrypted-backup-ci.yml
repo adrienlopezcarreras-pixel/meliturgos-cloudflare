@@ -9,6 +9,7 @@ on:
     paths:
       - "src/backup/**"
       - ".github/workflows/deploy-cloudflare-release.yml"
+      - ".github/workflows/mel-production-backup-recovery.yml"
       - "tests/production-backup-recovery-workflow.test.mjs"
       - "src/dev/d1-dev-job-repository.js"
       - "tests/maintenance/**"
