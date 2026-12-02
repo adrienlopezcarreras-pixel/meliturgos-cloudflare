@@ -67,3 +67,15 @@ test('a persistent finding is linked to a single job and resolved only when a la
   assert.deepEqual(gone.resolved.map(row => [row.code, row.job_id]), [['CHAT_OFF_TOPIC', 'job-a']]);
   assert.equal(repairJobFor(gone.ledger, 'CHAT_OFF_TOPIC'), null);
 });
+
+test('a changing group of findings cannot re-admit a finding inside its grace period', () => {
+  const ledger = recordRepairs({}, [finding('FIRST')], { now: T0, jobId: 'original-job' });
+  const current = [finding('FIRST'), finding('SECOND')];
+  const early = measureOutcomeRepairs(ledger, current, { measured: true, now: T0 + DAY });
+  assert.deepEqual(findingsForRepair(current, early).map(row => row.code), ['SECOND']);
+  const late = measureOutcomeRepairs(ledger, current, { measured: true, now: T0 + 7 * DAY });
+  const admitted = findingsForRepair(current, late);
+  assert.deepEqual(admitted.map(row => row.code), ['FIRST', 'SECOND']);
+  assert.equal(admitted[0].reopened, true);
+  assert.equal(early.ledger.FIRST.job_id, 'original-job');
+});
