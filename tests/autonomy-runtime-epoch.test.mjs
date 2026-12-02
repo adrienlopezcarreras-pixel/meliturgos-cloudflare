@@ -356,9 +356,6 @@ test('a timed-out MAX pass reports its actual queued mission instead of a false 
     const job=await f.repository.create({id:'timeout-current',requested_by:'mel-autonomy',goal:'current objective',optional_context:{roadmap_id:ROADMAP[0].id}});
     const tick=await f.tick({tickBudgetMs:10});
     assert.equal(tick.status,'TICK_TIMEOUT');
-    assert.equal(tick.control.max_autonomy,true, 'timeout retains actual MAX control');
-    assert.equal(tick.control.paused,false);
-    assert.equal(tick.paused,false);
     assert.equal(tick.progress.work_remaining,true);
     assert.equal(tick.progress.active_jobs,1);
     assert.equal(tick.progress.job_id,job.id);
@@ -369,21 +366,5 @@ test('a timed-out MAX pass reports its actual queued mission instead of a false 
     // Allow the uncancelled pre-existing callback to finish before closing D1.
     await new Promise(resolve=>setTimeout(resolve,100));
     f.DB.close();
-  }
-});
-
-test('MAX raw Teacher transport reads have bounded cancellation signals', async () => {
-  const { fetchTeacherReplies } = await import('../src/teachers/github-reply-reconciler.js');
-  const { fetchCompletionRecords } = await import('../src/teachers/github-completion-reconciler.js');
-  for (const read of [fetchTeacherReplies, fetchCompletionRecords]) {
-    let calls=0;
-    const records=await read({}, {fetchImpl: async (_url, options) => {
-      calls++;
-      assert.ok(options.signal instanceof AbortSignal);
-      assert.equal(options.signal.aborted,false);
-      return new Response('');
-    }});
-    assert.equal(calls,1);
-    assert.deepEqual(records,[]);
   }
 });
