@@ -26,6 +26,7 @@ import { createProviderEscapeCapsule, providerEscapeSummary, validateProviderEsc
 import { boundRecentMessages, compileHistoricalDecisionCapsule, buildContext } from '../core/orchestrator/context-builder.js';
 import { proveEcosystemTeacherHandoff } from '../evaluation/capability-watch-runtime.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
+import { providerWaitProofFields } from './autonomy-progress-identity.js';
 import { AUTONOMY_RUNTIME_LEASE_MS } from './autonomy-runtime-lease.js';
 import { maybeHandleConnectionSettingsApi } from '../api/connection-settings-api.js';
 import { D1AlternativeRegistryStore } from '../portability/d1-alternative-registry-store.js';
@@ -870,6 +871,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         next_roadmap_id: tick.progress.next_roadmap_id || null,
         job_id: tick.progress.job_id || null,
         job_status: tick.progress.job_status || null,
+        ...providerWaitProofFields(tick.progress),
       } : null,
       watchdog: tick?.watchdog && typeof tick.watchdog === 'object' ? {
         status: tick.watchdog.status || null,
@@ -1032,6 +1034,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         next_roadmap_id: tick.progress.next_roadmap_id || null,
         job_id: tick.progress.job_id || null,
         job_status: tick.progress.job_status || null,
+        ...providerWaitProofFields(tick.progress),
       } : null,
       watchdog: tick?.watchdog && typeof tick.watchdog === 'object' ? {
         status: tick.watchdog.status || null,
