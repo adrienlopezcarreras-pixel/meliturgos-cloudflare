@@ -34,11 +34,12 @@ export function measureOutcomeRepairs(ledger = {}, findings = [], { measured = f
 }
 
 /** Findings sent to the repair mission, with the proof of a failed earlier repair. */
-export function findingsForRepair(findings = [], { persisting = [], escalated = [] } = {}) {
+export function findingsForRepair(findings = [], { ledger = {}, persisting = [], escalated = [] } = {}) {
   const failedBefore = new Map(persisting.map(row => [row.code, row.attempts]));
   const blocked = new Set(escalated.map(row => row.code));
   return findings
-    .filter(row => !blocked.has(row.code))
+    // A changed group fingerprint must not bypass an individual finding's grace period.
+    .filter(row => !blocked.has(row.code) && (!Object.hasOwn(ledger, row.code) || failedBefore.has(row.code)))
     .map(row => (failedBefore.has(row.code)
       ? { ...row, reopened: true, detail: `${row.detail} — toujours présent après ${failedBefore.get(row.code)} réparation(s) : la correction précédente n’a pas suffi` }
       : row));
