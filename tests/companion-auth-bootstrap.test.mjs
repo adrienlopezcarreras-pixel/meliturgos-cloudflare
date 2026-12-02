@@ -246,7 +246,7 @@ test('code-only auth refresh retains live OAuth client and KV, never secret cont
 });
 
 
-test('canonical owner auth preflight is isolated from production deployment and never uploads', () => {
+test('canonical owner auth preflight stays isolated and never uploads artifacts', () => {
   const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
   const start=workflow.indexOf('\n  companion-auth-refresh-preflight:\n');
   const end=workflow.indexOf('\n  backup-recovery:\n',start);
@@ -272,4 +272,51 @@ test('OAuth refresh uses the same pinned checkout action as canonical deploy', (
   const pin = text => text.match(/uses: actions\/checkout@([a-f0-9]{40})(?:\s|$)/)?.[1];
   assert.ok(pin(canonical));
   assert.equal(pin(refresh),pin(canonical));
+});
+
+
+test('OAuth version promotion verifies candidate and never rolls back unrelated production', async () => {
+  const {publishAuthRefresh,uploadedAuthVersion}=await import('../scripts/publish-companion-auth-release.mjs');
+  const previous='11111111-1111-1111-1111-111111111111',candidate='22222222-2222-2222-2222-222222222222',
+    other='33333333-3333-3333-3333-333333333333';
+  const config={vars:{COMPANION_MCP_POWERSHELL_ENABLED:'false'}};
+  const receipt=JSON.stringify({type:'version-upload',worker_name:'mel-companion-auth',version_id:candidate});
+  assert.equal(uploadedAuthVersion(receipt),candidate);
+  assert.throws(()=>uploadedAuthVersion(receipt+'\n'+receipt),/AUTH_UPLOAD_RECEIPT_INVALID/);
+  assert.throws(()=>uploadedAuthVersion(receipt.replace('mel-companion-auth','meliturgos')),/AUTH_UPLOAD_RECEIPT_INVALID/);
+  const fixture=(mode)=>{
+    let current=previous;const actions=[];
+    return {actions,run:()=>publishAuthRefresh({
+      inspect:async()=>({previousVersion:current,config}),
+      discovery:async()=>({ok:true}),
+      upload:async()=>{actions.push('upload');if(mode==='drift')current=other;return candidate;},
+      activate:async id=>{actions.push('activate:'+id);if(mode==='not-applied')throw Error('rejected');current=id;if(mode==='lost-receipt')throw Error('transport');},
+      active:async()=>current,
+      verify:async id=>{actions.push('verify:'+id);if(id===candidate&&mode==='concurrent'){current=other;throw Error('drift');}
+        if(id===candidate&&mode==='bad-proof')throw Error('proof');assert.equal(current,id);},
+      restore:async id=>{actions.push('restore:'+id);current=id;}
+    })};
+  };
+  const ok=fixture('ok');assert.equal((await ok.run()).candidate,candidate);
+  assert.deepEqual(ok.actions,['upload','activate:'+candidate,'verify:'+candidate]);
+  for(const mode of ['bad-proof','lost-receipt']){
+    const f=fixture(mode);await assert.rejects(f.run(),/AUTH_PROMOTION_FAILED_ROLLBACK_VERIFIED/);
+    assert.deepEqual(f.actions.slice(-2),['restore:'+previous,'verify:'+previous]);
+  }
+  for(const [mode,error] of [['drift','AUTH_REFRESH_BASELINE_CHANGED'],['concurrent','AUTH_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW'],['not-applied','AUTH_PROMOTION_NOT_APPLIED']]){
+    const f=fixture(mode);await assert.rejects(f.run(),new RegExp(error));assert.ok(!f.actions.some(x=>x.startsWith('restore:')));
+    if(mode==='drift')assert.deepEqual(f.actions,['upload']);
+  }
+});
+
+test('OAuth publication mode is opt-in, mutually exclusive, separately approved and isolated', () => {
+  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+  const job=workflow.split('\n  companion-auth-refresh-preflight:\n')[1].split('\n  backup-recovery:')[0];
+  assert.match(workflow,/companion_auth_publish:\n[^\n]+\n\s+required: false\n\s+default: false/);
+  assert.match(workflow,/&& !\(github\.event_name == 'workflow_dispatch' && inputs\.companion_auth_publish\)/);
+  assert.match(job,/test "\$AUTH_PREPARE" = "false"/);
+  assert.match(job,/test "\$APPROVAL" = "AUTH_REFRESH_APPROVED"/);
+  assert.match(job,/if: inputs\.companion_auth_publish/);
+  assert.match(job,/run: node scripts\/publish-companion-auth-release\.mjs/);
+  assert.match(job,/test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
 });
