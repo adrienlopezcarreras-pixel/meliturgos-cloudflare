@@ -928,12 +928,18 @@ test('direct PowerShell execution requires owner authentication, fresh engine an
     assert.equal(accepted[0].command_id,accepted[1].command_id);
     assert.deepEqual(accepted.map(x=>x.replayed).sort(),[false,true]);
     const idemId=accepted[0].command_id;
+    const lookup=(device='pc-direct-powershell',key='direct-powershell-replay-0001',auth=ownerAuth)=>new Request('https://mel.test/api/computer/v1/pc-control/idempotent?computer_id='+encodeURIComponent(device),{headers:{authorization:auth,'idempotency-key':key}});
+    const found=await maybeHandleComputerApi(lookup(),env);
+    assert.equal(found.status,200);
+    assert.deepEqual(await found.json(),{ok:true,computer_id:'pc-direct-powershell',request_key:'direct-powershell-replay-0001',command_id:idemId,status:'PENDING'});
+    for(const [req,status] of [[lookup('other-pc'),404],[lookup('pc-direct-powershell','unknown-request-0001'),404],[lookup('pc-direct-powershell','short'),400],[lookup('pc-direct-powershell','direct-powershell-replay-0001','Bearer invalid'),401]])assert.equal((await maybeHandleComputerApi(req,env)).status,status);
     count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
     assert.equal(Number(count.count),2);
     const conflict=await maybeHandleComputerApi(keyed({...requestBody,payload:{...requestBody.payload,command:'Get-Date'}}),env);
     assert.equal(conflict.status,409);
     assert.equal((await conflict.json()).code,'POWERSHELL_IDEMPOTENCY_CONFLICT');
     await DB.prepare("UPDATE computer_commands SET status='SUCCEEDED' WHERE id=?").bind(idemId).run();
+    assert.equal((await (await maybeHandleComputerApi(lookup(),env)).json()).status,'SUCCEEDED');
     const terminalReplay=await maybeHandleComputerApi(keyed(),env);
     assert.equal(terminalReplay.status,200);
     assert.equal((await terminalReplay.json()).status,'SUCCEEDED');
@@ -941,6 +947,7 @@ test('direct PowerShell execution requires owner authentication, fresh engine an
     const retired=await maybeHandleComputerApi(keyed(),env);
     assert.equal(retired.status,410);
     assert.equal((await retired.json()).code,'POWERSHELL_REQUEST_RETIRED');
+    assert.equal((await maybeHandleComputerApi(lookup(),env)).status,410);
     count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
     assert.equal(Number(count.count),1);
 

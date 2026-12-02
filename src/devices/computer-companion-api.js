@@ -1,7 +1,7 @@
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
-import { requireAuth, permissionBrokerPrincipal } from "../core/security.js";
+import { requireAuth, permissionBrokerPrincipal, permissionBrokerDeviceAllowed } from "../core/security.js";
 import { authorizeGitHubActionsOidcRequest } from "../security/github-actions-oidc.js";
 import { evaluateComputerUsePlan } from "./computer-use.js";
 import { getVerifiedShardVaultCodeArchive } from "../continuity/shardvault-runtime.js";
@@ -445,6 +445,30 @@ async function enqueueIdempotentPowerShell(env,{owner,key,deviceId,session,reque
  if(!command)return json({ok:false,code:"POWERSHELL_REQUEST_RETIRED"},410);
  const replayed=recorded.command_id!==cid;
  return json({ok:true,command_id:recorded.command_id,status:command.status,action:"system.exec",device_id:deviceId,replayed},replayed?200:202);
+}
+
+// Owner-only read-only reconciliation; never enqueue, renew a grant, or
+// initialize the ledger. Absence does not prove that an in-flight POST failed.
+async function ownerPowerShellRequestStatus(request,env,url){
+ const principal=permissionBrokerPrincipal(request,env);
+ if(!principal)return json({ok:false,code:"AUTH_REQUIRED"},401);
+ const owner=authenticatedPrimaryPowerShellOwner(request,env);
+ if(!owner)
+  return json({ok:false,code:"POWERSHELL_OWNER_AUTH_REQUIRED"},403);
+ const id=url.searchParams.get("computer_id");
+ const key=request.headers.get("idempotency-key")||"";
+ if(url.searchParams.getAll("computer_id").length!==1||!id||!(/^[A-Za-z0-9._:-]{1,128}$/.test(id))||!(/^[A-Za-z0-9._:-]{8,128}$/.test(key)))
+  return json({ok:false,code:"POWERSHELL_REQUEST_LOOKUP_INVALID"},400);
+ if(!permissionBrokerDeviceAllowed(env,principal,id))return json({ok:false,code:"POWERSHELL_OWNER_DEVICE_MISMATCH"},403);
+ let row;
+ try{
+  row=await env.DB.prepare("SELECT p.command_id,c.status FROM computer_powershell_requests p LEFT JOIN computer_commands c ON c.id=p.command_id AND c.device_id=p.device_id WHERE p.owner_id=? AND p.request_key=? AND p.device_id=? LIMIT 1").bind(owner,key,id).first();
+ }catch{return json({ok:false,code:"POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE"},503);}
+ if(!row)return json({ok:false,code:"POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY"},404);
+ if(row.status==null)return json({ok:false,code:"POWERSHELL_REQUEST_RETIRED"},410);
+ if(!["PENDING","RUNNING","SUCCEEDED","FAILED"].includes(row.status)||typeof row.command_id!=="string"||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(row.command_id)))
+  return json({ok:false,code:"POWERSHELL_REQUEST_LOOKUP_INVALID_RECORD"},503);
+ return json({ok:true,computer_id:id,request_key:key,command_id:row.command_id,status:row.status});
 }
 
 async function ownerPcControl(request,env,{requireIdempotency=false}={}){
@@ -1624,6 +1648,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.resume&&request.method==="POST")return ownerHalt(request,env,false);
  if(url.pathname===COMPUTER_ROUTES.power&&request.method==="POST")return ownerPower(request,env);
  if(url.pathname===COMPUTER_ROUTES.sovereigntyCommand&&request.method==="POST")return ownerSovereigntyCommand(request,env);
+ if(url.pathname===COMPUTER_ROUTES.pcControl+"/idempotent"&&request.method==="GET")return ownerPowerShellRequestStatus(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.pcControl+"/idempotent"&&request.method==="POST")return ownerPcControl(request,env,{requireIdempotency:true});
  if(url.pathname===COMPUTER_ROUTES.pcControl&&request.method==="POST")return ownerPcControl(request,env);
  if(url.pathname===COMPUTER_ROUTES.deviceFile&&request.method==="GET")return serveDeviceFileByTicket(request,env);

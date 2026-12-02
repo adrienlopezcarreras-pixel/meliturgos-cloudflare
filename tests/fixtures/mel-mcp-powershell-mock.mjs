@@ -49,6 +49,11 @@ globalThis.fetch=async(input,init={})=>{
   return json({ok:true,command_id:commandId,status:'PENDING',replayed:false,action:process.env.MEL_MCP_TEST_WRONG_ACTION==='1'?'window.activate':'system.exec',device_id:process.env.MEL_MCP_TEST_WRONG_SUBMIT_DEVICE==='1'?'other-fixture':'win-test'},202);
  }
 
+ if(url.pathname==='/api/computer/v1/pc-control/idempotent'&&method==='GET'){
+  if(submitReads!==0||url.searchParams.get('computer_id')!=='win-test'||headers['idempotency-key']!=='00000000-0000-4000-8000-000000000002'||init.body!==undefined)return json({ok:false,code:'FIXTURE_LOOKUP_CONTRACT_MISMATCH'},400);
+  if(process.env.MEL_MCP_TEST_LOOKUP_MISSING==='1')return json({ok:false,code:'POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY'},404);
+  return json({ok:true,computer_id:'win-test',request_key:process.env.MEL_MCP_TEST_WRONG_LOOKUP_KEY==='1'?'different-key':headers['idempotency-key'],command_id:commandId,status:'SUCCEEDED'});
+ }
  if(url.pathname==='/api/computer/v1/status'&&method==='GET'){
   if(url.searchParams.get('computer_id')!=='win-test'||
      url.searchParams.get('command_id')!==commandId)
