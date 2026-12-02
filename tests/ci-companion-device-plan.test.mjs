@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {families as mainFamilies,sharedPaths as mainSharedPaths,selectMainPlan} from '../scripts/ci/companion-main-plan.mjs';
 import {suites,sharedPaths,pathMatches,selectPlan} from '../scripts/ci/companion-device-plan.mjs';
 
 const fixtures=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs'];
@@ -38,7 +39,8 @@ test('original tests, event paths and non-PR triggers remain intact',()=>{
   const legacy=read('.github/workflows/'+s.name+'.yml');
   assert.doesNotMatch(legacy,/^  pull_request:/m);
   assert.match(legacy,/^  workflow_dispatch:/m);
-  if(['mel-device-01-files-apps-ci','companion-proposal-contract','companion-mcp-readonly'].includes(s.name))assert.match(legacy,/^  push:/m);
+  if(s.name==='mel-device-01-files-apps-ci')assert.match(legacy,/^  push:/m);
+  if(mainFamilies.some(f=>f.name===s.name))assert.doesNotMatch(legacy,/^  push:/m);
   for(const p of s.paths)assert.ok(entry.includes("      - '"+p+"'"),p);
   const old=[...new Set([...legacy.matchAll(/node --test ([^\n]+)/g)].flatMap(m=>[...m[1].matchAll(/tests\/[\w.*\/-]+\.test\.mjs/g)].map(x=>x[0])))];
   assert.deepEqual(old,s.tests);
@@ -55,4 +57,19 @@ test('new owner-consented MCP fixtures trigger full API file including direct Po
  assert.deepEqual(p.suites,['companion-mcp-readonly']);
  assert.ok(p.tests.includes('tests/computer-companion-api.test.mjs'));
  assert.ok(p.tests.includes('tests/mel-companion-mcp.test.mjs'));
+});
+
+test('main MCP and proposal push contracts share one runner with exact routing and no duplicated full API test',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const entry=read('companion-main-contracts-ci');
+ for(const f of mainFamilies){
+  const legacy=read(f.name);assert.doesNotMatch(legacy,/^  push:/m);assert.match(legacy,/^  workflow_dispatch:/m);
+  for(const path of f.paths){assert.ok(entry.includes("      - '"+path+"'"),path);const p=selectMainPlan([path]);assert.ok(f.name==='companion-mcp-readonly'?p.mcp:p.proposal,path);}
+ }
+ for(const path of mainSharedPaths)assert.ok(entry.includes("      - '"+path+"'"),path);
+ const a=selectMainPlan(['tools/mel-companion-mcp.mjs']);assert.ok(a.mcp&&!a.proposal&&a.directPowerShellOnly);
+ const b=selectMainPlan(['tests/companion-proposal-capabilities.test.mjs']);assert.ok(!b.mcp&&b.proposal&&!b.directPowerShellOnly);
+ const c=selectMainPlan(['src/devices/computer-companion-api.js']);assert.ok(c.mcp&&c.proposal&&!c.directPowerShellOnly);assert.equal(c.tests.filter(t=>t==='tests/computer-companion-api.test.mjs').length,1);
+ for(const p of [selectMainPlan([]),selectMainPlan(['unknown']),selectMainPlan([],{manual:true})])assert.ok(p.mcp&&p.proposal);
+ assert.equal((entry.match(/runs-on:/g)||[]).length,1);assert.match(entry,/permissions:\n  contents: read/);assert.match(entry,/checkout SHA mismatch/);
 });

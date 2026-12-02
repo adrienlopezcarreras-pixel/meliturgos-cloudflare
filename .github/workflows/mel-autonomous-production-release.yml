@@ -20,15 +20,71 @@ on:
   workflow_run:
     workflows: [deploy-cloudflare-release]
     types: [completed]
+  # A CI-only change should not immediately request a production deployment.
+  # The hourly reconciliation and manual/catch-up paths remain unchanged.
+  # Use an explicit allowlist of ignored validation files, never all workflows.
   # Owner-merged PRs reach main without a MEL promotion, and GitHub skips most
   # hourly schedules. A push releases only when no release started in the last
   # hour (MEL_RELEASE_BATCH_WINDOW_MS), so releases stay batched.
   push:
     branches: [main]
+    paths-ignore:
+      - 'scripts/ci/**'
+      - 'tests/ci-*.test.mjs'
+      - '.github/workflows/linux-contracts-ci.yml'
+      - '.github/workflows/companion-main-contracts-ci.yml'
+      - '.github/workflows/companion-device-contracts-ci.yml'
+      - '.github/workflows/companion-compute-contracts-ci.yml'
+      - '.github/workflows/companion-benchmark-ui-ci.yml'
+      - '.github/workflows/companion-independent-gpu-consent-ci.yml'
+      - '.github/workflows/companion-native-compute-optin-ci.yml'
+      - '.github/workflows/companion-local-ai-latency-ci.yml'
+      - '.github/workflows/companion-ollama-result-route-ci.yml'
+      - '.github/workflows/native-chat-companion-fallback-ci.yml'
+      - '.github/workflows/mel-work-free-validation.yml'
+      - '.github/workflows/mel-runtime-contracts-ci.yml'
+      - '.github/workflows/mel-evidence-contracts-ci.yml'
+      - '.github/workflows/mel-autonomy-contracts-ci.yml'
+      - '.github/workflows/gen2-17-multi-cycle-ci.yml'
+      - '.github/workflows/gen2-44-observability-ci.yml'
+      - '.github/workflows/gen2-45-audit-ci.yml'
+      - '.github/workflows/gen2-55-data-integrity-ci.yml'
+      - '.github/workflows/mel-context-02-long-context-ci.yml'
+      - '.github/workflows/mel-res-03-provider-escape-ci.yml'
+      - '.github/workflows/mel-self-audit-supervisor-ci.yml'
+      - '.github/workflows/companion-mcp-readonly.yml'
+      - '.github/workflows/companion-proposal-contract.yml'
   # A merged PR is a separate event when an integration's GITHUB_TOKEN
   # suppresses follow-on push workflows. Keep the same batch and SHA gates.
   pull_request:
     types: [closed]
+    branches: [main]
+    paths-ignore:
+      - 'scripts/ci/**'
+      - 'tests/ci-*.test.mjs'
+      - '.github/workflows/linux-contracts-ci.yml'
+      - '.github/workflows/companion-main-contracts-ci.yml'
+      - '.github/workflows/companion-device-contracts-ci.yml'
+      - '.github/workflows/companion-compute-contracts-ci.yml'
+      - '.github/workflows/companion-benchmark-ui-ci.yml'
+      - '.github/workflows/companion-independent-gpu-consent-ci.yml'
+      - '.github/workflows/companion-native-compute-optin-ci.yml'
+      - '.github/workflows/companion-local-ai-latency-ci.yml'
+      - '.github/workflows/companion-ollama-result-route-ci.yml'
+      - '.github/workflows/native-chat-companion-fallback-ci.yml'
+      - '.github/workflows/mel-work-free-validation.yml'
+      - '.github/workflows/mel-runtime-contracts-ci.yml'
+      - '.github/workflows/mel-evidence-contracts-ci.yml'
+      - '.github/workflows/mel-autonomy-contracts-ci.yml'
+      - '.github/workflows/gen2-17-multi-cycle-ci.yml'
+      - '.github/workflows/gen2-44-observability-ci.yml'
+      - '.github/workflows/gen2-45-audit-ci.yml'
+      - '.github/workflows/gen2-55-data-integrity-ci.yml'
+      - '.github/workflows/mel-context-02-long-context-ci.yml'
+      - '.github/workflows/mel-res-03-provider-escape-ci.yml'
+      - '.github/workflows/mel-self-audit-supervisor-ci.yml'
+      - '.github/workflows/companion-mcp-readonly.yml'
+      - '.github/workflows/companion-proposal-contract.yml'
   schedule:
     - cron: '7 * * * *'
 

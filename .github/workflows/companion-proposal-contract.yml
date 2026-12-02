@@ -1,12 +1,6 @@
 name: Companion proposal contract
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/devices/computer-companion-api.js'
-      - 'tests/companion-proposal-capabilities.test.mjs'
-      - 'tests/computer-companion-api.test.mjs'
-      - '.github/workflows/companion-proposal-contract.yml'
+  # Main push validation is consolidated in companion-main-contracts-ci.yml.
   # PR coverage is routed by companion-device-contracts-ci.yml.
   workflow_dispatch:
 concurrency:
