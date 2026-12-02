@@ -178,6 +178,42 @@ test('one provider failure rotates the mission, then it wakes on new context', a
   } finally {Date.now=now;}
 });
 
+test('identical provider recovery sweeps have a durable ceiling and reopen on changed context', async t => {
+  const {persistBridgePreparationDiagnostic}=await import('../src/evolution/autonomy-runtime-core.js');
+  const {repository,id}=await fixture(t);
+  const originalNow=Date.now;
+  let clock=originalNow();
+  const roadmap=[{id:'MEL-FOUNDER-01',title:'A',status:'IN_PROGRESS',priority:'P0'}];
+  try {
+    Date.now=()=>clock;
+    const reject=()=>persistBridgePreparationDiagnostic(repository,id,{status:'NOT_READY',code:'MENTOR_PROVIDER_TIMEOUT'});
+    await reject();
+    for(let i=1;i<=3;i++){
+      const before=await repository.get(id);
+      clock=before.result_json.autonomy_deferral.retry_after+1;
+      const resumed=await new AutonomySupervisor({repository,roadmap}).ensureNextJob();
+      assert.equal(resumed.job?.id,id);
+      assert.equal(resumed.job.result_json.provider_recovery_sweep.count,i);
+      await reject();
+    }
+    const before=await repository.get(id);
+    clock=before.result_json.autonomy_deferral.retry_after+1;
+    for(let i=0;i<4;i++){
+      const parked=await new AutonomySupervisor({repository,roadmap}).ensureNextJob();
+      assert.equal(parked.job,null);
+      assert.equal(parked.complete,false);
+      assert.equal(parked.external_progress.reason,'PROVIDER_EXHAUSTED_CONTEXT_REQUIRED');
+      assert.equal(parked.external_progress.recovery_sweeps,3);
+      assert.deepEqual(await repository.get(id),before);
+      clock+=600000;
+    }
+    await repository.update(id,{result_json:{...before.result_json,implementation_proposal:{...before.result_json.implementation_proposal,candidate_sha:'b'.repeat(40)}}},{expected:before});
+    const reopened=await new AutonomySupervisor({repository,roadmap}).ensureNextJob();
+    assert.equal(reopened.job?.id,id);
+    assert.equal((await repository.list()).length,1);
+  } finally {Date.now=originalNow;}
+});
+
 test('legacy Council cooldown without a provider call receives a bounded scheduling attempt', async () => {
   const { boundedCouncilDeferral } = await import('../src/evolution/provider-exhaustion-rotation.js');
   const start = 1792749000000;
