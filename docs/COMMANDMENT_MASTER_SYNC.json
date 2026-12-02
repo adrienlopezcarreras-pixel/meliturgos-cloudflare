@@ -351,7 +351,7 @@
         "project": "mel-group6705044/MEL-project",
         "mr": 75,
         "branch": "integration/via-mel-companion-audit-20261120",
-        "candidate_head": "2e5b32bbdcedae9b63de2d252e220998333faa95",
+        "candidate_head": "aa41e4518cae5dbcf58ff0578fd570bb221b41f5",
         "pipeline": 3140139357,
         "qualification": "created; exact two-file Python unit suite passed locally",
         "latest_change": "Retain owned audio process receipt on failed startup cleanup, expose cleanup_pending and permit targeted stop retry.",
@@ -369,11 +369,17 @@
           "ci": "running",
           "pipeline": 3141647805,
           "physical_windows": false,
-          "remaining": "native attended grant and revoke, audit display and full acceptance"
+          "remaining": "native attended grant creation and full acceptance; qualify native revocation and web panel",
+          "native_existing_features": "WinForms owner login, inventory, audit and explicitly confirmed revocation",
+          "native_fix": {
+            "commit": "aa41e4518cae5dbcf58ff0578fd570bb221b41f5",
+            "scope": "validate effective_status transition in native revocation receipt; refuse expired selection and inconsistent receipt",
+            "tests": "added, not executed"
+          }
         }
       },
       "budget_extra_eur": 0,
-      "next_action": "Qualify Broker #3368 exact candidate, complete native Permission Center mutation and audit workflows with explicit owner confirmation and local consent. VIA read-only integration committed, not yet tested. No LAB restart, extra spend or local permission changes.",
+      "next_action": "Qualify Broker #3368 exact candidate; finish native owner-confirmed grant creation; verify existing native audit and revocation against new effective_status. No LAB restart, extra spend or local permission changes.",
       "broker": {
         "pr": 3368,
         "candidate_head": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
