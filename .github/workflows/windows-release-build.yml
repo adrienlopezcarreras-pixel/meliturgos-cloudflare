@@ -55,6 +55,53 @@ on:
       - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
       - 'scripts/ci/windows-validation-plan.mjs'
       - 'tests/ci-windows-validation-plan.test.mjs'
+      - '.github/workflows/android-apk-build.yml'
+      - '.github/workflows/android-companion-maintenance-ci.yml'
+      - '.github/workflows/android-release-build.yml'
+      - '.github/workflows/device-triad-validation-ci.yml'
+      - '.github/workflows/mini-android-windows-triad-audit.yml'
+      - '.github/workflows/mini-partition-preflight-ci.yml'
+      - '.github/workflows/windows-native-triad-phase-contract.yml'
+      - '.github/workflows/windows-triad-readonly-contract.yml'
+      - 'android-companion/**'
+      - 'contracts/mel-link-v2.json'
+      - 'docs/MINI-ANDROID-WINDOWS-TRIAD-AUDIT-2026-10-10.md'
+      - 'firmware/waveshare-terminal/**'
+      - 'scripts/ci/device-triad-plan.mjs'
+      - 'scripts/cloudflare-api-relay-runner.mjs'
+      - 'scripts/mini-triad-audit.mjs'
+      - 'src/devices/android-apk-stage-companion.js'
+      - 'src/devices/android-maintenance-companion.js'
+      - 'src/devices/mini-firmware-stage-companion.js'
+      - 'src/devices/mini-maintenance-companion.js'
+      - 'src/devices/mini-readonly-companion.js'
+      - 'src/devices/triad-activity-readonly.js'
+      - 'tests/android-companion-maintenance.test.mjs'
+      - 'tests/ci-device-triad-plan.test.mjs'
+      - 'tests/companion-triad-activity-readonly.test.mjs'
+      - 'tests/mini-companion-async-backup.test.mjs'
+      - 'tests/mini-companion-maintenance-assess.test.mjs'
+      - 'tests/mini-companion-owner-readonly.test.mjs'
+      - 'tests/mini-firmware-image-preflight.test.mjs'
+      - 'tests/mini-firmware-stage-*.mjs'
+      - 'tests/mini-firmware-stage-companion.test.mjs'
+      - 'tests/mini-local-readonly-preflight.test.mjs'
+      - 'tests/mini-ota-backup-preflight.test.mjs'
+      - 'tests/mini-ota-select-preflight.test.mjs'
+      - 'tests/mini-ota-upgrade-plan.test.mjs'
+      - 'tests/mini-partition-python-fixtures.test.mjs'
+      - 'tests/mini-triad-protocol-contract.test.mjs'
+      - 'tests/mini-triad-protocol-stress.cpp'
+      - 'tests/windows-native-triad-phase-label.test.mjs'
+      - 'tests/write-android-maintenance-scripts.mjs'
+      - 'tools/android-companion/MEL-Android-WiFi-Pairing.ps1'
+      - 'tools/mini-updater/inspect_image.py'
+      - 'tools/mini-updater/inspect_ota_backup.py'
+      - 'tools/mini-updater/inspect_ota_state.py'
+      - 'tools/mini-updater/inspect_partitions.py'
+      - 'tools/mini-updater/local_readonly_preflight.py'
+      - 'tools/mini-updater/ota_backup_worker.py'
+      - 'tools/mini-updater/plan_ota_upgrade.py'
   push:
     branches:
       - main
@@ -92,6 +139,49 @@ on:
       - 'tests/companion-owner-release-*.test.mjs'
       - 'tests/owner-release-cli-auth.test.mjs'
       - 'tests/helpers/sqlite-d1.mjs'
+      - '.github/workflows/android-apk-build.yml'
+      - '.github/workflows/android-companion-maintenance-ci.yml'
+      - '.github/workflows/android-release-build.yml'
+      - '.github/workflows/device-triad-validation-ci.yml'
+      - '.github/workflows/mini-android-windows-triad-audit.yml'
+      - '.github/workflows/mini-partition-preflight-ci.yml'
+      - 'android-companion/**'
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'contracts/mel-link-v2.json'
+      - 'docs/MINI-ANDROID-WINDOWS-TRIAD-AUDIT-2026-10-10.md'
+      - 'firmware/waveshare-terminal/**'
+      - 'scripts/ci/device-triad-plan.mjs'
+      - 'scripts/cloudflare-api-relay-runner.mjs'
+      - 'scripts/mini-triad-audit.mjs'
+      - 'src/devices/android-apk-stage-companion.js'
+      - 'src/devices/android-maintenance-companion.js'
+      - 'src/devices/mini-firmware-stage-companion.js'
+      - 'src/devices/mini-maintenance-companion.js'
+      - 'src/devices/mini-readonly-companion.js'
+      - 'tests/android-companion-maintenance.test.mjs'
+      - 'tests/ci-device-triad-plan.test.mjs'
+      - 'tests/mini-companion-async-backup.test.mjs'
+      - 'tests/mini-companion-maintenance-assess.test.mjs'
+      - 'tests/mini-companion-owner-readonly.test.mjs'
+      - 'tests/mini-firmware-image-preflight.test.mjs'
+      - 'tests/mini-firmware-stage-*.mjs'
+      - 'tests/mini-firmware-stage-companion.test.mjs'
+      - 'tests/mini-local-readonly-preflight.test.mjs'
+      - 'tests/mini-ota-backup-preflight.test.mjs'
+      - 'tests/mini-ota-select-preflight.test.mjs'
+      - 'tests/mini-ota-upgrade-plan.test.mjs'
+      - 'tests/mini-partition-python-fixtures.test.mjs'
+      - 'tests/mini-triad-protocol-contract.test.mjs'
+      - 'tests/mini-triad-protocol-stress.cpp'
+      - 'tests/write-android-maintenance-scripts.mjs'
+      - 'tools/android-companion/MEL-Android-WiFi-Pairing.ps1'
+      - 'tools/mini-updater/inspect_image.py'
+      - 'tools/mini-updater/inspect_ota_backup.py'
+      - 'tools/mini-updater/inspect_ota_state.py'
+      - 'tools/mini-updater/inspect_partitions.py'
+      - 'tools/mini-updater/local_readonly_preflight.py'
+      - 'tools/mini-updater/ota_backup_worker.py'
+      - 'tools/mini-updater/plan_ota_upgrade.py'
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -123,6 +213,8 @@ jobs:
     outputs:
       package: ${{ steps.route.outputs.package }}
       ui: ${{ steps.route.outputs.ui }}
+      triad: ${{ steps.route.outputs.triad }}
+      shared_windows: ${{ steps.route.outputs.shared_windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -136,15 +228,15 @@ jobs:
         id: route
         env:
           CI_EVENT: ${{ github.event_name }}
-          CI_BASE: ${{ github.event.pull_request.base.sha }}
-          CI_HEAD: ${{ github.event.pull_request.head.sha }}
-          CI_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CI_BASE_REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
         run: |
           node --test tests/ci-windows-validation-plan.test.mjs
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync} from 'node:fs';
-          import {selectPlan} from './scripts/ci/windows-validation-plan.mjs';
+          import {selectUnifiedPlan} from './scripts/ci/windows-validation-plan.mjs';
           const event=process.env.CI_EVENT;
           let changed=[];
           if(event==='pull_request'){
@@ -154,7 +246,11 @@ jobs:
             if(!process.env.CI_BASE_REF)throw Error('missing PR base ref');
             changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'...'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
           }
-          const plan=selectPlan(changed,{event,baseRef:process.env.CI_BASE_REF});
+          if(event==='push'&&/^[a-f0-9]{40}$/.test(process.env.CI_BASE||'')&&!/^0+$/.test(process.env.CI_BASE)){
+            try{changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'..'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);}
+            catch{console.log('Push base unavailable: run conservative qualification');}
+          }
+          const plan=selectUnifiedPlan(changed,{event,baseRef:process.env.CI_BASE_REF});
           for(const [key,value] of Object.entries(plan))appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');
           console.log(JSON.stringify(plan));
           JS
@@ -205,7 +301,7 @@ jobs:
 
   package:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     needs: contract
     if: needs.contract.outputs.package == 'true' || needs.contract.outputs.ui == 'true'
     env:
@@ -274,7 +370,7 @@ jobs:
         shell: powershell
         run: .\tests\windows-companion-unattended-access.ps1
       - name: System.exec liveness, pipe draining, owner stop and timeout smoke
-        if: needs.contract.outputs.ui == 'true'
+        if: needs.contract.outputs.ui == 'true' && needs.contract.outputs.shared_windows != 'true'
         shell: powershell
         run: .\tests\windows\companion-system-exec-liveness-smoke.ps1
       - name: Verify encrypted result journal survives network outage across PowerShell processes
@@ -323,6 +419,8 @@ jobs:
             'windows-companion/MEL-PowerShell-Worker.ps1',
             'windows-companion/Test-MEL-PowerShell-Engine.ps1',
             'tests/windows/companion-powershell-engine.ps1',
+            'tests/windows/companion-system-exec-runtime.ps1',
+            'tests/windows/companion-system-exec-liveness-smoke.ps1',
             'windows-companion/MEL-PowerShell-Engine.psm1',
             'windows-companion/MEL-PowerShell-Worker.ps1',
             'windows-companion/Test-MEL-PowerShell-Engine.ps1',
@@ -370,6 +468,33 @@ jobs:
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-global-mutex.ps1"
           if ($LASTEXITCODE -ne 0) { throw "GLOBAL_MUTEX_TEST_EXIT_$LASTEXITCODE" }
 
+      - name: Exercise system.exec bounded pipes and Windows Job Object on Windows PowerShell 5.1
+        if: needs.contract.outputs.shared_windows == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-system-exec-runtime.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "SYSTEM_EXEC_RUNTIME_TEST_EXIT_$LASTEXITCODE" }
+      - name: Qualify Companion supervision, revocation and durable result recovery
+        if: needs.contract.outputs.shared_windows == 'true'
+        shell: powershell
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testOutput = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-system-exec-liveness-smoke.ps1" 2>&1
+          $exitCode = $LASTEXITCODE
+          $testOutput | ForEach-Object { Write-Host $_ }
+          if ($exitCode -ne 0) { throw "COMPANION_LIVENESS_TEST_EXIT_$exitCode" }
+          $log = $testOutput -join "`n"
+          foreach ($marker in @(
+            'PASS: 48-second real child retains liveness and owner controls',
+            'PASS: dedicated PowerShell opt-in revocation is re-read during system.exec',
+            'PASS: unavailable authorization probe fails closed',
+            'PASS: DPAPI result journal survives process restart and network failure'
+          )) {
+            if (!$log.Contains($marker)) { throw "COMPANION_LIVENESS_EVIDENCE_MISSING:$marker" }
+          }
+
       - name: Prove unattended opt-in and immediate local revocation on Windows
         if: needs.contract.outputs.package == 'true'
         shell: pwsh
@@ -400,6 +525,31 @@ jobs:
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
 
+      - name: Execute real Windows Companion self-test without pairing
+        if: needs.contract.outputs.shared_windows == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = 'artifacts/windows/MEL-Windows-2.3.21.zip'
+          if (!(Test-Path $zip)) { throw 'COMPANION_PACKAGE_MISSING' }
+          $dir = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke'
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $exe = Join-Path $dir 'MEL-Companion.exe'
+          if (!(Test-Path $exe)) { throw 'COMPANION_EXE_MISSING' }
+          $reportPath = Join-Path $env:LOCALAPPDATA 'MEL/self-test.json'
+          if (Test-Path $reportPath) { Remove-Item $reportPath -Force }
+          $process = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "COMPANION_SELF_TEST_EXIT_$($process.ExitCode)" }
+          if (!(Test-Path $reportPath)) { throw 'COMPANION_SELF_TEST_REPORT_MISSING' }
+          $report = Get-Content -Path $reportPath -Raw | ConvertFrom-Json
+          if ($report.schema -ne 'mel.windows-companion-self-test.v1') { throw 'COMPANION_SELF_TEST_SCHEMA_INVALID' }
+          if ($report.version -ne '2.3.21') { throw 'COMPANION_SELF_TEST_VERSION_INVALID' }
+          if ($report.remote_access_enabled -ne $false) { throw 'COMPANION_REMOTE_ACCESS_UNEXPECTEDLY_ENABLED' }
+          if ($report.config_loaded -ne $false) { throw 'COMPANION_RUNNER_HAS_UNEXPECTED_PAIRING' }
+          Write-Host "COMPANION_REAL_EXE_SELF_TEST_PASS version=$($report.version) remote_access=false"
+          New-Item -ItemType Directory -Force -Path artifacts/windows | Out-Null
+          Copy-Item $reportPath (Join-Path $env:RUNNER_TEMP 'windows-real-exe-self-test.json')
+
       - name: Exercise actual packaged Heartbeat 503-to-200 recovery on loopback only
         if: needs.contract.outputs.package == 'true'
         shell: powershell
@@ -407,6 +557,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
           $exe = Join-Path $stage 'MEL-Companion.exe'
+          if ('${{ needs.contract.outputs.shared_windows }}' -eq 'true') {
+            $archiveExe = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke/MEL-Companion.exe'
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $archiveExe -Algorithm SHA256).Hash) { throw 'TRIAD_WINDOWS_ARCHIVE_EXE_MISMATCH' }
+            $exe = $archiveExe
+          }
           & ./tests/windows/companion-heartbeat-loopback.ps1 -CompanionExe $exe
 
       - name: Prove packaged PowerShell engine is complete and executable
@@ -586,6 +741,69 @@ jobs:
           path: artifacts/windows/*
           if-no-files-found: error
           retention-days: 30
+
+      - name: Verify installed PowerShell engine ACL is per-user
+        if: needs.contract.outputs.shared_windows == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $engineRoot = Join-Path $env:LOCALAPPDATA 'MEL'
+          $packageDir = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke'
+          New-Item -ItemType Directory -Force -Path $engineRoot | Out-Null
+          foreach ($name in @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')) {
+            $source = Join-Path $packageDir $name
+            if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "POWERSHELL_ENGINE_PACKAGE_FILE_MISSING:$name" }
+            Copy-Item -LiteralPath $source -Destination (Join-Path $engineRoot $name) -Force
+          }
+          $targets = @($engineRoot) + @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1' | ForEach-Object { Join-Path $engineRoot $_ })
+          $ownerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $broadSids = @('S-1-1-0','S-1-5-11','S-1-5-32-545')
+          $writeMask = [int64]([Security.AccessControl.FileSystemRights]::Write -bor [Security.AccessControl.FileSystemRights]::Modify -bor [Security.AccessControl.FileSystemRights]::FullControl -bor [Security.AccessControl.FileSystemRights]::Delete)
+          foreach ($target in $targets) {
+            if (!(Test-Path -LiteralPath $target)) { throw "POWERSHELL_ENGINE_ACL_TARGET_MISSING:$target" }
+            $item = Get-Item -LiteralPath $target -Force
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "POWERSHELL_ENGINE_ACL_REPARSE_POINT:$target" }
+            $acl = Get-Acl -LiteralPath $target
+            $rules = @($acl.Access)
+            foreach ($rule in $rules) {
+              if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+              try { $sid = $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+              catch { $sid = [string]$rule.IdentityReference.Value }
+              if ($broadSids -contains $sid -and (([int64]$rule.FileSystemRights -band $writeMask) -ne 0)) {
+                throw "POWERSHELL_ENGINE_ACL_BROAD_WRITE:${target}:$sid"
+              }
+            }
+            $ownerWrite = @($rules | Where-Object {
+              $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+              $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq $ownerSid -and
+              (([int64]$_.FileSystemRights -band $writeMask) -ne 0)
+            })
+            if ($ownerWrite.Count -eq 0) { throw "POWERSHELL_ENGINE_ACL_OWNER_WRITE_MISSING:$target" }
+          }
+          Write-Host 'POWERSHELL_ENGINE_ACL_PER_USER_PASS'
+      - name: Exercise real PowerShell MINI firmware stage with valid and tampered images
+        if: needs.contract.outputs.shared_windows == 'true'
+        run: node --test tests/mini-firmware-stage-windows.e2e.mjs
+      - name: Preserve Triad self-test report in its original evidence bundle
+        if: ${{ always() && !cancelled() && needs.contract.outputs.shared_windows == 'true' }}
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'windows-real-exe-self-test.json'
+          if (Test-Path -LiteralPath $report) { Copy-Item $report 'artifacts/windows/windows-real-exe-self-test.json' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() && !cancelled() && needs.contract.outputs.shared_windows == 'true' }}
+        with:
+          name: mini-triad-windows-evidence-${{ github.sha }}
+          path: artifacts/windows/*
+          if-no-files-found: warn
+          retention-days: 14
+
+  triad:
+    needs: contract
+    if: ${{ !cancelled() && needs.contract.outputs.triad == 'true' }}
+    uses: ./.github/workflows/device-triad-validation-ci.yml
+    with:
+      skip_windows: ${{ needs.contract.outputs.shared_windows == 'true' }}
 
   publish-signed-release:
     name: Publish owner-approved signed Windows release

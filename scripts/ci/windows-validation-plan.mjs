@@ -1,3 +1,4 @@
+import {suites as triadSuites,sharedPaths as triadSharedPaths,selectPlan as selectTriad} from './device-triad-plan.mjs';
 export const packagePaths = [
   "assets/MEL-Computer-*.ps1",
   "windows-companion/**",
@@ -70,4 +71,57 @@ export function selectPlan(paths,{event='pull_request',baseRef='main'}={}){
  const uiMatch=all||paths.some(p=>uiPaths.some(g=>matches(g,p)));
  if(!pkg&&!uiMatch)return {package:true,ui:baseRef==='main'};
  return {package:pkg,ui:baseRef==='main'&&uiMatch};
+}
+
+export const windowsPushPaths = [
+  "assets/MEL-Computer-*.ps1",
+  "windows-companion/**",
+  "tests/windows/companion-*.ps1",
+  "tests/companion-powershell-engine-contract.test.mjs",
+  "tests/companion-exec-pipe-drain.test.mjs",
+  "tests/companion-engine-version.test.mjs",
+  "tests/companion-heartbeat-recovery.test.mjs",
+  "tests/companion-heartbeat-loopback.test.mjs",
+  "tools/mel-companion-mcp.mjs",
+  "tests/mel-companion-mcp.test.mjs",
+  "tests/fixtures/mel-mcp-*.mjs",
+  "dist/MEL-Waveshare-Flash.ps1",
+  "tests/computer-companion-api.test.mjs",
+  "dist/MEL-Computer-Companion.ps1",
+  "src/devices/computer-companion-api.js",
+  "src/security/permission-broker.js",
+  "tests/security/permission-broker.test.mjs",
+  "tests/companion-proposal-capabilities.test.mjs",
+  "tests/companion-signed-proposal-windows.test.mjs",
+  "tests/companion-startup-entry.test.mjs",
+  "scripts/*windows-release*.ps1",
+  "scripts/companion-local-ai-benchmark.ps1",
+  "tests/gen2/windows-release-contract.test.mjs",
+  ".github/workflows/windows-release-build.yml",
+  "src/roadmap/master-roadmap.js",
+  "scripts/mel-owner-companion-release.mjs",
+  "src/evolution/companion-owner-release-*.js",
+  "src/evolution/companion-owner-release-*.mjs",
+  "src/evolution/owner-release-cli-auth.mjs",
+  "tests/companion-owner-release-*.test.mjs",
+  "tests/owner-release-cli-auth.test.mjs",
+  "tests/helpers/sqlite-d1.mjs"
+];
+export const triadPrPaths = [...new Set([...triadSharedPaths,...triadSuites.flatMap(s=>s.pr)])];
+export const triadPushPaths = [...new Set([...triadSharedPaths,...triadSuites.flatMap(s=>s.push)])];
+export function selectUnifiedPlan(paths,{event='pull_request',baseRef='main'}={}){
+ if(!Array.isArray(paths)||paths.some(p=>typeof p!=='string'))throw Error('invalid path list');
+ if(event==='workflow_dispatch')return {package:true,ui:false,triad:false,shared_windows:false};
+ if(!['push','pull_request'].includes(event))throw Error('unsupported event');
+ const pr=event==='pull_request';
+ const triadAllowed=pr||baseRef==='main';
+ const windowsPatterns=pr?[...packagePaths,...uiPaths,...sharedPaths]:windowsPushPaths;
+ const triadPatterns=pr?triadPrPaths:triadPushPaths;
+ const winMatch=paths.some(p=>windowsPatterns.some(g=>matches(g,p)));
+ const triadMatch=paths.some(p=>triadPatterns.some(g=>matches(g,p)));
+ const unknown=!paths.length||(!winMatch&&!triadMatch);
+ const windows=winMatch||unknown?selectPlan(paths,{event,baseRef}):{package:false,ui:false};
+ const triad=triadAllowed&&(triadMatch||unknown);
+ const shared_windows=triad&&windows.package&&selectTriad(paths,{event}).includes('mini-android-windows-triad-audit');
+ return {...windows,triad,shared_windows};
 }
