@@ -84,3 +84,33 @@ test('native handoff issuance needs exact browser consent and produces only a na
  const native=createNativeHandoff({db:f.adapter,resolveSession:f.provider.resolveSession,authorizeHandoff:async()=>false,reserveAttempt:async()=>true,cryptoProvider:webcrypto,now:()=>now});const receipt=await native.exchange({},{code:issued.code,verifier});assert.ok(receipt);assert.equal(await f.provider.resolveSession(receipt.token),null);assert.equal((await native.resolve(receipt.token)).execution_authorized,false);await ctx.revokeMembership(f.c);assert.equal(await native.resolve(receipt.token),null);assert.equal(counter,1);
 });
 test('handoff issuer disabled by default',async t=>{const f=await fixture(t);assert.equal((await f.provider.fetch(f.req('handoff/begin',{body:{challenge:'a'.repeat(64)}}))).status,503);});
+
+test('enrollment needs both opt-ins and the real session registry; never grants membership or issues a session',async t=>{
+ const {createD1IdentityStore}=await import('../src/via-one/d1-identity-store.js');
+ const {createD1PasskeyCredentials}=await import('../src/via-one/d1-passkey-credentials.js');
+ const {maybeHandleViaIdentity}=await import('../src/via-one/identity-mount.js');
+ const {createHash}=await import('node:crypto');
+ let counter=0;
+ const f=await fixture(t,false,{enableTrustedDeviceEnrollment:true,webAuthn:{async generateAuthenticationOptions(){return {challenge:'A'.repeat(43),rpId:'example.invalid',userVerification:'required'};},async verifyAuthenticationResponse(o){assert.equal(o.requireUserVerification,true);return {verified:true,authenticationInfo:{userVerified:true,credentialID:'enrollment-key',origin,rpID:'example.invalid',newCounter:++counter}};}}});
+ const ctx=f.provider.contexts,now=3000000,target={...f.c,device_id:'new-pc'};
+ await ctx.grant(f.c);await ctx.grant(target);
+ await createD1PasskeyCredentials(f.adapter,{rpID:'example.invalid'}).register(f.c,{id:'enrollment-key',userHandle:'handle',publicKey:new Uint8Array([1]),counter:0},now);
+ f.db.prepare('INSERT INTO via_trusted_device_keys(key_id,tenant_id,workspace_id,owner_id,device_id,edition,public_key,registered_at) VALUES (?,?,?,?,?,?,?,?)').run('existing-device-key',f.c.tenant_id,f.c.workspace_id,f.c.owner_id,f.c.device_id,f.c.edition,'fixture',now);
+ const token='c'.repeat(64),session='__Host-via_session='+token;
+ assert.equal(await createD1IdentityStore(f.adapter).issue({...f.c,session_id:'enrollment-session',authentication_id:'enrollment-proof',token_hash:createHash('sha256').update(token).digest('hex'),method:'passkey',temporary:false,credential_id:'enrollment-key',credential_rp_id:'example.invalid',issued_at:now,expires_at:now+3600000}),true);
+ const env={VIA_IDENTITY_ENABLED:'true',VIA_DEVICE_ENROLLMENT_ENABLED:'true',VIA_IDENTITY_ORIGIN:origin,MEL_PUBLIC_ORIGIN:'https://mel.invalid',VIA_IDENTITY_SERVICE:{fetch:f.provider.fetch}};
+ const req=(phase,body,headers={})=>f.req('devices/enrollment/'+phase,{session,body,headers}),post=(phase,body)=>maybeHandleViaIdentity(req(phase,body),env);
+ const pair=await webcrypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+ const public_key=Buffer.from(await webcrypto.subtle.exportKey('raw',pair.publicKey)).toString('hex'),start={target_device_id:target.device_id,public_key};
+ const disabled=await fixture(t);assert.equal((await disabled.provider.fetch(disabled.req('devices/enrollment/begin',{body:start}))).status,503);
+ assert.equal((await maybeHandleViaIdentity(req('begin',start),{...env,VIA_DEVICE_ENROLLMENT_ENABLED:'false'})).status,503);
+ assert.equal((await maybeHandleViaIdentity(req('begin',start,{authorization:'Bearer injected'}),env)).status,403);
+ assert.equal((await post('begin',{...start,owner_id:'other'})).status,400);
+ const began=await post('begin',start);assert.equal(began.status,200);const d=await began.json();
+ const approval=await post('consent',{message:d.message});assert.equal(approval.status,200);const a=await approval.json();
+ const signature=Buffer.from(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,new TextEncoder().encode(d.message))).toString('hex');
+ const body={challenge_id:d.challenge_id,signature,consent:{challenge_id:a.challenge_id,response:{id:'enrollment-key',rawId:'enrollment-key',type:'public-key',response:{userHandle:'handle'}}}};
+ const finish=await post('finish',body);assert.equal(finish.status,200);assert.equal(finish.headers.get('set-cookie'),null);assert.deepEqual(await finish.json(),{ok:true,key_id:d.key_id,session_issued:false,execution_authorized:false});
+ assert.equal((await post('finish',body)).status,403);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_login_memberships').get().n,2);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_identity_sessions_v3').get().n,1);
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_trusted_device_keys').get().n,2);assert.equal(counter,1);
+});
