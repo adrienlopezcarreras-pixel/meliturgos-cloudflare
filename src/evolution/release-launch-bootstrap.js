@@ -26,7 +26,7 @@ import { createProviderEscapeCapsule, providerEscapeSummary, validateProviderEsc
 import { boundRecentMessages, compileHistoricalDecisionCapsule, buildContext } from '../core/orchestrator/context-builder.js';
 import { proveEcosystemTeacherHandoff } from '../evaluation/capability-watch-runtime.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
-import { providerWaitProofFields } from './autonomy-progress-identity.js';
+import { providerWaitProofFields, providerWaitBlockReason } from './autonomy-progress-identity.js';
 import { AUTONOMY_RUNTIME_LEASE_MS } from './autonomy-runtime-lease.js';
 import { maybeHandleConnectionSettingsApi } from '../api/connection-settings-api.js';
 import { D1AlternativeRegistryStore } from '../portability/d1-alternative-registry-store.js';
@@ -865,7 +865,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         events: Array.isArray(tick.progress.events) ? tick.progress.events.slice(0, 20) : [],
         work_remaining: tick.progress.work_remaining === true,
         waiting_external: tick.progress.waiting_external === true,
-        block_reason: tick.progress.block_reason || null,
+        block_reason: providerWaitBlockReason(tick.progress),
         active_jobs: Number.isFinite(Number(tick.progress.active_jobs)) ? Number(tick.progress.active_jobs) : null,
         completed_roadmap_items: Number.isFinite(Number(tick.progress.completed_roadmap_items)) ? Number(tick.progress.completed_roadmap_items) : null,
         next_roadmap_id: tick.progress.next_roadmap_id || null,
@@ -1028,7 +1028,7 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
         events: Array.isArray(tick.progress.events) ? tick.progress.events.slice(0, 20) : [],
         work_remaining: tick.progress.work_remaining === true,
         waiting_external: tick.progress.waiting_external === true,
-        block_reason: tick.progress.block_reason || null,
+        block_reason: providerWaitBlockReason(tick.progress),
         active_jobs: Number.isFinite(Number(tick.progress.active_jobs)) ? Number(tick.progress.active_jobs) : null,
         completed_roadmap_items: Number.isFinite(Number(tick.progress.completed_roadmap_items)) ? Number(tick.progress.completed_roadmap_items) : null,
         next_roadmap_id: tick.progress.next_roadmap_id || null,
