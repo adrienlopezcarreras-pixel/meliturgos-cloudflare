@@ -1,21 +1,7 @@
 name: hardware-lab-ci
 
 on:
-  pull_request:
-    paths:
-      - 'src/devices/waveshare-terminal-api.js'
-      - 'src/devices/computer-*.js'
-      - 'src/capabilities/computer-runtime-capabilities.js'
-      - 'src/api/native-chat.js'
-      - 'src/api/voice-transcribe.js'
-      - 'src/pages/full-interface-v2.js'
-      - 'dist/MEL-*.ps1'
-      - 'tests/*terminal*.test.mjs'
-      - 'tests/*computer*.test.mjs'
-      - 'tests/voice-internal-device.test.mjs'
-      - '.github/workflows/publish-waveshare-firmware.yml'
-      - 'tools/mini-updater/verify-previous-release.mjs'
-      - '.github/workflows/hardware-lab-ci.yml'
+  # PR coverage is routed by companion-device-contracts-ci.yml.
   workflow_dispatch:
 
 permissions:
