@@ -290,6 +290,7 @@ test('OAuth version promotion verifies candidate and never rolls back unrelated 
       inspect:async()=>({previousVersion:current,config}),
       discovery:async()=>({ok:true}),
       upload:async()=>{actions.push('upload');if(mode==='drift')current=other;return candidate;},
+      inspectCandidate:async()=>mode==='candidate-drift'?{vars:{COMPANION_MCP_POWERSHELL_ENABLED:'true'}}:config,
       activate:async id=>{actions.push('activate:'+id);if(mode==='not-applied')throw Error('rejected');current=id;if(mode==='lost-receipt')throw Error('transport');},
       active:async()=>current,
       verify:async id=>{actions.push('verify:'+id);if(id===candidate&&mode==='concurrent'){current=other;throw Error('drift');}
@@ -303,7 +304,7 @@ test('OAuth version promotion verifies candidate and never rolls back unrelated 
     const f=fixture(mode);await assert.rejects(f.run(),/AUTH_PROMOTION_FAILED_ROLLBACK_VERIFIED/);
     assert.deepEqual(f.actions.slice(-2),['restore:'+previous,'verify:'+previous]);
   }
-  for(const [mode,error] of [['drift','AUTH_REFRESH_BASELINE_CHANGED'],['concurrent','AUTH_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW'],['not-applied','AUTH_PROMOTION_NOT_APPLIED']]){
+  for(const [mode,error] of [['candidate-drift','AUTH_CANDIDATE_SETTINGS_MISMATCH'],['drift','AUTH_REFRESH_BASELINE_CHANGED'],['concurrent','AUTH_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW'],['not-applied','AUTH_PROMOTION_NOT_APPLIED']]){
     const f=fixture(mode);await assert.rejects(f.run(),new RegExp(error));assert.ok(!f.actions.some(x=>x.startsWith('restore:')));
     if(mode==='drift')assert.deepEqual(f.actions,['upload']);
   }
@@ -333,6 +334,7 @@ test('issuer-only PowerShell staging preserves baseline bindings and restores di
       stagePowerShell:true,inspect:async()=>({previousVersion:live,config:original}),
       discovery:async()=>({ok:true}),
       upload:async conf=>{assert.deepEqual(conf,enabled);assert.equal(original.vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');return candidate;},
+      inspectCandidate:async id=>{assert.equal(id,candidate);return enabled;},
       activate:async id=>{live=id;},
       active:async()=>live,
       verify:async(id,conf)=>{
@@ -395,6 +397,7 @@ test('issuer staging refuses promotion when public resource discovery drifts dur
     stagePowerShell:true,inspect:async()=>({previousVersion:previous,config}),
     discovery:async()=>{calls.push('discovery');return {ok:!drift};},
     upload:async()=>{calls.push('upload');drift=true;return candidate;},
+    inspectCandidate:async()=>({vars:{COMPANION_MCP_POWERSHELL_ENABLED:'true'}}),
     activate:async()=>calls.push('activate'),active:async()=>previous,
     verify:async()=>calls.push('verify'),restore:async()=>calls.push('restore')
   }),/AUTH_STAGE_DISCOVERY_CHANGED/);
@@ -472,7 +475,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         if(url.endsWith('/mel-companion-auth/deployments')){
           authReads++;return Response.json(deployment(mode==='drift'&&authReads>=3?resVersion:authVersion));
         }
-        if(url.endsWith('/mel-companion-auth/settings'))return Response.json(authSettings);
+        if(url.includes('/mel-companion-auth/versions/'))return Response.json({success:true,result:{id:url.split('/').at(-1),resources:{bindings:authSettings.result.bindings,script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags}}}});
         if(url.endsWith('/meliturgos/deployments'))return Response.json(deployment(resVersion));
         if(url.endsWith('/meliturgos/settings'))return Response.json(resourceSettings);
       }else{
@@ -494,4 +497,38 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('wrong-sha'),/RESOURCE_DEPLOYED_SHA_MISMATCH/);
   await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
   await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+});
+
+
+test('OAuth release reads the serving version, not the latest uploaded candidate settings', async()=>{
+  const {inspectAuthRefresh,inspectAuthVersion}=await import('../scripts/prepare-companion-auth-release.mjs');
+  const previous='11111111-1111-1111-1111-111111111111',candidate='22222222-2222-2222-2222-222222222222';
+  const binding=(name,text)=>({name,type:'plain_text',text});
+  const version=(id,flag)=>({success:true,result:{id,resources:{
+    script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags},
+    bindings:[binding('GITHUB_OAUTH_ENABLED','true'),binding('GITHUB_OWNER_USER_ID',config.vars.GITHUB_OWNER_USER_ID),
+      binding('GITHUB_OAUTH_REDIRECT_URI',config.vars.GITHUB_OAUTH_REDIRECT_URI),binding('GITHUB_OAUTH_CLIENT_ID','fixture-client-id'),
+      {name:'OAUTH_KV',type:'kv_namespace',namespace_id:'1234567890abcdef1234567890abcdef'},
+      {name:'GITHUB_OAUTH_CLIENT_SECRET',type:'secret_text'},binding('COMPANION_MCP_POWERSHELL_ENABLED',flag)]
+  }}});
+  let serving=previous;const paths=[];
+  const fetchImpl=async(url,options)=>{
+    assert.equal(options.method,'GET');assert.equal(options.redirect,'error');
+    const path=new URL(url).pathname.split('/mel-companion-auth')[1];paths.push(path);
+    if(path==='/deployments')return Response.json({success:true,result:{deployments:[{versions:[{version_id:serving,percentage:100}]}]}});
+    if(path==='/versions/'+previous)return Response.json(version(previous,'false'));
+    if(path==='/versions/'+candidate)return Response.json(version(candidate,'true'));
+    throw Error('latest settings must never be consulted');
+  };
+  const creds={accountId:'1'.repeat(32),apiToken:'fixture-token',fetchImpl};
+  const baseline=await inspectAuthRefresh(config,creds);
+  assert.equal(baseline.previousVersion,previous);
+  assert.equal(baseline.config.vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');
+  assert.equal((await inspectAuthVersion(config,{...creds,versionId:candidate,expectedPowerShell:true})).vars.COMPANION_MCP_POWERSHELL_ENABLED,'true');
+  assert.deepEqual(paths,['/deployments','/versions/'+previous,'/deployments','/versions/'+candidate]);
+  serving=candidate;
+  await assert.rejects(inspectAuthRefresh(config,creds),/AUTH_POWERSHELL_ALREADY_ENABLED/);
+  assert.equal((await inspectAuthRefresh(config,{...creds,expectedPowerShell:true})).previousVersion,candidate);
+  await assert.rejects(inspectAuthVersion(config,{...creds,versionId:candidate,expectedPowerShell:true,
+    fetchImpl:async()=>Response.json(version(previous,'true'))}),/AUTH_VERSION_SETTINGS_INVALID/);
 });
