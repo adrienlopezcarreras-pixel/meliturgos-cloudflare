@@ -152,3 +152,55 @@ test('release reconciliation reads explicit owner state from the authenticated r
   assert.match(source, /reconcileDueRelease\(\{ proof: JSON\.parse\(readFileSync\('tick-response\.raw\.json','utf8'\)\)/);
   assert.doesNotMatch(source, /readFileSync\('gen2-42-runtime-tick-proof\.json'/);
 });
+
+test('GEN2-42 provider outage with no active job does not burn the remaining recursive tick budget', async () => {
+  const source = await readFile(new URL('../../.github/workflows/gen2-42-runtime-tick.yml', import.meta.url), 'utf8');
+  const start = source.indexOf('      - name: Continue event-driven autonomy while work is advancing\n');
+  const end = source.indexOf('      - name: Upload sanitized tick proof\n', start);
+  assert.ok(start >= 0 && end > start);
+  const section = source.slice(start, end);
+  const index = section.indexOf('        run: |\n');
+  assert.ok(index >= 0);
+  const script = section.slice(index + '        run: |\n'.length)
+    .split('\n').map(line => line.startsWith('          ') ? line.slice(10) : line).join('\n');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mel-provider-outage-tick-'));
+  try {
+    const bin = path.join(dir,'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin,'curl'), '#!/bin/sh\nprintf dispatched > curl-called\nprintf 204\n', {mode:0o755});
+    const base = { advanced:false, paused:false, max_autonomy:true, bridge_preparation_ready:false,
+      progress:{advanced:false,work_remaining:true,waiting_external:false,block_reason:'ALL_PROVIDERS_FAILED',
+        active_jobs:0,job_id:'approved-mission',job_status:'TEACHER_APPROVED'},
+      watchdog:{tripped:false} };
+    const cases = [
+      ['outage', {}, {}, '19', 0, 'AUTONOMY_CHAIN_DEFERRED_PROVIDER_OUTAGE', false],
+      ['outage at cap', {}, {}, '20', 0, 'AUTONOMY_CHAIN_DEFERRED_PROVIDER_OUTAGE', false],
+      ['real progress', {advanced:true}, {advanced:true}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
+      ['other block', {}, {block_reason:'OTHER_TRANSIENT_BLOCK'}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
+      ['active jobs', {}, {active_jobs:1}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
+      ['unknown job count', {}, {active_jobs:null}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
+      ['different job state', {}, {job_status:'QUEUED'}, '19', 0, 'AUTONOMY_CHAIN_CONTINUED', true],
+      ['watchdog trip', {watchdog:{tripped:true}}, {}, '19', 67, 'MAX_PROGRESS_WATCHDOG_TRIPPED', false],
+      ['owner paused', {paused:true}, {}, '19', 0, 'AUTONOMY_CHAIN_IDLE', false],
+    ];
+    for (const [label,top,progress,depth,status,marker,dispatch] of cases) {
+      for (const f of ['curl-called','autonomy-next-dispatch.json'])fs.rmSync(path.join(dir,f),{force:true});
+      const proof={...base,...top,progress:{...base.progress,...progress}};
+      fs.writeFileSync(path.join(dir,'gen2-42-runtime-tick-proof.json'), JSON.stringify(proof));
+      const result=spawnSync('bash',['-c',script],{
+        cwd:dir,encoding:'utf8',timeout:10000,
+        env:{...process.env,PATH:bin+path.delimiter+process.env.PATH,ONLY_JOB_ID:'',CHAIN_DEPTH:depth,GH_TOKEN:'mock-only',GITHUB_REPOSITORY:'test/repo'}
+      });
+      assert.equal(result.status,status,label+': '+(result.stderr||result.error||''));
+      assert.ok(result.stdout.includes(marker),label+': '+result.stdout);
+      assert.equal(fs.existsSync(path.join(dir,'curl-called')),dispatch,label);
+      assert.equal(fs.existsSync(path.join(dir,'autonomy-next-dispatch.json')),dispatch,label);
+    }
+    assert.match(source,/cron: '17 \* \* \* \*'/);
+    assert.ok(source.includes('AUTONOMY_CHAIN_PROVIDER_RETRY_WAIT'));
+    assert.ok(source.includes('group: mel-launch-bootstrap-token'));
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
