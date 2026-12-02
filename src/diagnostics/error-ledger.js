@@ -82,12 +82,18 @@ async function repairSnapshot(db, row, options) {
 // Repair only the ledger pointer, never create or execute a missing job.
 // The frozen request and an existing exact canonical job are both required.
 async function reconcileMissingRepairLinks(db, now) {
+  // A bounded pass must not repeatedly examine the same unrepairable prefix.
+  // Persist one cursor, not one row per failed candidate. Wrap at the end.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS mel_error_reconciliation_cursor (
+    id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL)`).run();
+  const cursor = await db.prepare('SELECT fingerprint FROM mel_error_reconciliation_cursor WHERE id=1').first();
+  const after = cursor?.fingerprint || '';
   const candidates = (await db.prepare(`SELECT e.fingerprint,e.job_id,e.repairs,s.request_json
     FROM mel_error_ledger e JOIN mel_error_repair_snapshot s
       ON s.fingerprint=e.fingerprint AND s.generation=e.repairs
-    WHERE e.status='QUEUED' AND e.queued_at <= ?
+    WHERE e.status='QUEUED' AND e.queued_at <= ? AND e.fingerprint > ?
       AND NOT EXISTS (SELECT 1 FROM dev_jobs j WHERE j.id=e.job_id)
-    ORDER BY e.queued_at ASC,e.fingerprint ASC LIMIT 20`).bind(now - DAY_MS).all())?.results || [];
+    ORDER BY e.fingerprint ASC LIMIT 20`).bind(now - DAY_MS, after).all())?.results || [];
   for (const row of candidates) {
     let request;
     try { request = JSON.parse(row.request_json); } catch { continue; }
@@ -107,6 +113,11 @@ async function reconcileMissingRepairLinks(db, now) {
         AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=?)`)
       .bind(id,row.fingerprint,Number(row.repairs),row.job_id,id).run();
   }
+  // Update only after the page was processed. If execution stops, replaying
+  // the same page is harmless because each pointer update is conditional.
+  const next = candidates.length === 20 ? candidates[candidates.length - 1].fingerprint : '';
+  await db.prepare(`INSERT INTO mel_error_reconciliation_cursor(id,fingerprint) VALUES(1,?)
+    ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint`).bind(next).run();
 }
 
 /** Hourly: hand new errors, and errors back after a repair, to MAX. */
