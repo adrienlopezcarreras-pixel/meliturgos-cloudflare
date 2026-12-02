@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import { CURRENT_COMPANION_ENGINE_VERSION } from '../src/devices/computer-companion-api.js';
 
 const asset = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
 const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.30"/);
+  assert.match(asset, new RegExp('\\$Version = "' + CURRENT_COMPANION_ENGINE_VERSION.replace(/\./g, '\\.') + '"'));
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -313,6 +314,22 @@ test('activation tolerates only null foreground during passive verification and 
   assert.match(loop, /\$active -ne \[IntPtr\]::Zero -and \$active -ne \$foreground -and \$active -ne \$activationWindow/);
   assert.match(loop, /SIGNED_PROPOSAL_ACTIVATION_FOREGROUND_CHANGED_DURING_VERIFY/);
   assert.match(loop, /\$stableSamples -ge 2/);
+});
+
+
+test('PowerShell 5.1 signed HMAC canonical JSON matches ECMAScript and runs in Windows CI', async () => {
+  assert.match(asset, /function ConvertTo-SignedCanonicalJsonString/);
+  assert.match(asset, /function ConvertTo-SignedCanonicalNumber/);
+  assert.match(asset, /function ConvertTo-SignedCanonicalJson\(\$Value\)/);
+  assert.doesNotMatch(asset, /return ConvertTo-Json -InputObject \(ConvertTo-SignedCanonicalValue/);
+  const release = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
+  const triad = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
+  const step = 'Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1';
+  const fixture = 'companion-signed-proposal-canonical-json.ps1';
+  for (const workflow of [release, triad]) {
+    assert.ok(workflow.includes(step), 'Windows PowerShell 5.1 HMAC step is missing');
+    assert.ok(workflow.includes(fixture), 'Windows PowerShell 5.1 HMAC fixture path is missing');
+  }
 });
 
 test('extended desktop actions remain locally scoped to the target app allowlist', () => {
