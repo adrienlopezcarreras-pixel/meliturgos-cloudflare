@@ -131,3 +131,20 @@ test('PowerShell local readiness is explicit, read-only and fails closed on stal
   assert.ok(status.devices.every(d => !Object.hasOwn(d, 'remote_access_flag') &&
     !Object.hasOwn(d, 'powershell_opt_in_flag') && !Object.hasOwn(d, 'permission_grant_id')));
 });
+
+test('command queue diagnostic is bounded to a fresh direct Windows engine heartbeat', async () => {
+  const now=1_800_000_000_000;
+  const pc={platform:'windows',last_seen_at:now-1,engine_seen:now-1,command_queue_seen:now-1};
+  const states=["starting","supervision_failed","proposal_poll_failed","journal_read_failed","journal_delivery_failed","journal_cleanup_failed","claim_failed","halted","executing","processing_failed","completed","idle"];
+  const rows=[...states.map(command_queue_state=>({...pc,command_queue_state})),
+    {...pc,command_queue_state:'PRIVATE_PATH_OR_COMMAND'},
+    {...pc,command_queue_state:'idle',command_queue_seen:now-20001},
+    {...pc,command_queue_state:'idle',command_queue_seen:now+1},
+    {...pc,command_queue_state:'idle',engine_seen:now-35000},
+    {...pc,command_queue_state:'idle',platform:'android'},
+    {...pc,command_queue_state:'idle',last_seen_at:now-35000}];
+  const {devices}=await readCompanionStatusFromD1({DB:fakeDb(rows)},now);
+  assert.deepEqual(devices.slice(0,states.length).map(d=>d.command_queue_state),states);
+  assert.ok(devices.slice(states.length).every(d=>!Object.hasOwn(d,'command_queue_state')&&!Object.hasOwn(d,'command_queue_observed_at')));
+  assert.ok(!JSON.stringify(devices).includes('PRIVATE_PATH_OR_COMMAND'));
+});

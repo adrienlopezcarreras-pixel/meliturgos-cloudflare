@@ -5,6 +5,8 @@ name: claude-ops
 on:
   pull_request:
     paths:
+      - 'scripts/ops/branch-cleanup.mjs'
+      - 'tests/ops-branch-cleanup.test.mjs'
       - 'scripts/ops/r2-account-usage.mjs'
       - 'tests/maintenance/r2-account-usage.test.mjs'
       - '.github/workflows/claude-ops.yml'
@@ -33,7 +35,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: 22
-      - run: node --test tests/maintenance/r2-account-usage.test.mjs
+      - run: node --test tests/maintenance/r2-account-usage.test.mjs tests/ops-branch-cleanup.test.mjs
 
   run:
     if: github.event_name == 'workflow_dispatch'
@@ -59,14 +61,27 @@ jobs:
         run: |
           set -o pipefail
           node scripts/ops/worker-errors.mjs | tee worker-errors.json
-      - name: Branch cleanup
+      - name: Plan branch cleanup (no deletion)
         if: inputs.action == 'branch-cleanup'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          APPLY: ${{ inputs.apply }}
+          APPLY: 'false'
         run: |
           git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*'
           node scripts/ops/branch-cleanup.mjs
+      - name: Preserve cleanup recovery inventory before deletion
+        if: inputs.action == 'branch-cleanup'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: branch-cleanup-recovery-inventory
+          path: branch-cleanup-backup.json
+          if-no-files-found: error
+      - name: Apply exact-SHA branch cleanup
+        if: inputs.action == 'branch-cleanup' && inputs.apply == true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APPLY: 'true'
+        run: node scripts/ops/branch-cleanup.mjs
       - name: Read R2 account metrics without billing assumptions
         if: inputs.action == 'r2-usage'
         env:

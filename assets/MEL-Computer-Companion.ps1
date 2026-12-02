@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.32"
+$Version = "1.5.33"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1979,6 +1979,7 @@ function Send-Heartbeat {
     elseif(Get-SignedControlGrant){"legacy"}
     else{"inactive"}
   $body.heartbeat_diag = $diag
+  if ($script:CommandQueueState) { $body.command_queue_state = $script:CommandQueueState }
   $started = Get-Date
   try {
     $ack = Invoke-MelJson -Path "/api/computer/v1/heartbeat" -Method "POST" -Body $body -TimeoutSec $TimeoutSec
@@ -5354,6 +5355,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
 # DPAPI protects the local record for the signed-in Windows user.
 $script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
 $script:SignedReceiptJournal = $script:ResultJournal + ".signed"
+$script:CommandQueueState = "starting"
 $script:SignedReceiptRetryAt = [DateTime]::MinValue
 function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
@@ -5377,15 +5379,19 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
 }
 function Flush-CommandResult {
   if (-not [System.IO.File]::Exists($script:ResultJournal)) { return $true }
+  $failureState = "journal_read_failed"
   try {
     $encrypted = [System.IO.File]::ReadAllBytes($script:ResultJournal)
     $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
     $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+    $failureState = "journal_delivery_failed"
     $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
     if ($null -eq $ack -or $ack.ok -isnot [bool] -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
+    $failureState = "journal_cleanup_failed"
     [System.IO.File]::Delete($script:ResultJournal)
     return $true
   } catch {
+    $script:CommandQueueState = $failureState
     Write-Warning "MEL_RESULT_DELIVERY_UNCONFIRMED"
     return $false
   }
@@ -5652,22 +5658,32 @@ try {
 while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   try {
+    $failureState = "supervision_failed"
     Update-CompanionSupervision
+    $failureState = "proposal_poll_failed"
     $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
     Poll-SignedProposalOnce $proposalWait
     # Do not claim another action while a completed action has no receipt.
     if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
+    $failureState = "claim_failed"
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
+    if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }
     if ($reply.halted -eq $true) {
+      $script:CommandQueueState = "halted"
       Start-Sleep -Seconds 2
       continue
     }
     if ($null -ne $reply.command) {
+      $failureState = "processing_failed"
+      $script:CommandQueueState = "executing"
       Process-Command $reply.command
+      if ($script:CommandQueueState -eq "executing") { $script:CommandQueueState = "completed" }
       continue
     }
+    $script:CommandQueueState = "idle"
   } catch {
+    $script:CommandQueueState = $failureState
     Start-Sleep -Seconds 3
   }
   $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
