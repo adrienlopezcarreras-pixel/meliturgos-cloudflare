@@ -936,3 +936,51 @@ test('CompanionProposalWake bounds concurrent connections and rejects missing up
   assert.equal((await wake.fetch(new Request('https://wake.test/connect'))).status,404);
   assert.equal((await wake.fetch(new Request('https://wake.test/notify'))).status,404);
 });
+
+test('expired read-only observation receipt releases the journal without reviving or accepting sensitive commands',async()=>{
+ const DB=sqliteD1();
+ try{
+  const computerId='pc-expired-observation';
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+  const code=(await (await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env)).json()).code;
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{
+   method:'POST',headers:{'content-type':'application/json'},
+   body:JSON.stringify({pair_code:code,computer_id:computerId,platform:'windows',name:'Observation fixture'})
+  }),env);
+  assert.equal(pair.status,200);
+  const {token}=await pair.json();
+  const post=async(commandId,ok=true)=>maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/result',{
+   method:'POST',headers:{authorization:'Bearer '+token,'x-mel-computer-id':computerId,'content-type':'application/json'},
+   body:JSON.stringify({command_id:commandId,ok,result:{outputs:[{action:'ui.snapshot',window_title:'DISCARD_PRIVATE_SNAPSHOT'}]}})
+  }),env);
+  const now=Date.now();
+  const plan={schema:'mel.devices.computer-use.v1',steps:[{action:'ui.snapshot'}]};
+  const cases=[
+   ['late',plan,'COMPUTER_AGENT_TIMEOUT',now-2000,null,true],
+   ['cancelled',plan,'COMPUTER_COMMAND_CANCELLED',now-2000,null,true],
+   ['unclaimed',plan,'COMPUTER_AGENT_TIMEOUT',null,null,false],
+   ['shell',{...plan,steps:[{action:'system.exec'}]},'COMPUTER_AGENT_TIMEOUT',now-2000,null,false],
+   ['input',{...plan,steps:[{action:'keyboard.type'}]},'COMPUTER_AGENT_TIMEOUT',now-2000,null,false],
+   ['capture',{...plan,steps:[{action:'ui.snapshot'},{action:'screen.capture'}]},'COMPUTER_AGENT_TIMEOUT',now-2000,null,false],
+   ['cleanup',{...plan,cleanup_on_completion:true},'COMPUTER_AGENT_TIMEOUT',now-2000,null,false],
+   ['revoked',plan,'PERMISSION_GRANT_REVOKED',now-2000,null,false],
+   ['recorded',plan,'COMPUTER_AGENT_TIMEOUT',now-2000,'{"outputs":[]}',false]
+  ];
+  for(const [id,p,error,claimed,recorded,allowed] of cases){
+   await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind(id,computerId,'session',JSON.stringify(p),'FAILED',now-3000,claimed,now-1000,recorded,error).run();
+   for(let attempt=0;attempt<(allowed?2:1);attempt++){
+    const response=await post(id);
+    assert.equal(response.status,allowed?200:409,id);
+    const body=await response.json();
+    if(allowed){assert.equal(body.disposition,'discarded_expired_observation');assert.equal(body.command_id,id);assert.equal(body.executed,null);}
+    else assert.equal(body.code,'COMPUTER_RESULT_NOT_RUNNING');
+   }
+   const row=await DB.prepare('SELECT status,finished_at,result_json,error_code FROM computer_commands WHERE id=?').bind(id).first();
+   // node:sqlite returns null-prototype rows; compare every persisted field.
+   assert.ok(row,id);
+   assert.deepEqual({...row},{status:'FAILED',finished_at:now-1000,result_json:recorded,error_code:error},id);
+  }
+  assert.equal((await post('unknown')).status,409);
+ }finally{DB.close();}
+});
