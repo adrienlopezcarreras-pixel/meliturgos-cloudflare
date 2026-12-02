@@ -16,7 +16,8 @@ on:
         type: boolean
         default: false
   # Trust completed runs of this repository even when their actor is a GitHub App.
-  # The inner job gate still requires the exact deploy workflow and completion.
+  # Use the workflow file path, not its mutable run title, for completion catch-up.
+  # The inner gate still requires the same repository and a completed run.
   workflow_run:
     workflows: [deploy-cloudflare-release]
     types: [completed]
@@ -70,7 +71,7 @@ concurrency:
 
 jobs:
   promote-and-dispatch:
-    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository) || github.actor == 'adrienlopezcarreras-pixel' || github.actor == 'github-actions[bot]') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.name == 'deploy-cloudflare-release' && github.event.workflow_run.status == 'completed') || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository) || github.actor == 'adrienlopezcarreras-pixel' || github.actor == 'github-actions[bot]') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/deploy-cloudflare-release.yml' && github.event.workflow_run.repository.full_name == github.repository && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.status == 'completed') || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -562,7 +562,11 @@ for(const flag of ['MEL_MCP_TEST_WRONG_ACTION','MEL_MCP_TEST_WRONG_SUBMIT_DEVICE
     [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
    });
   assert.equal(results[0].result.isError,true);
-  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  const uncertain=JSON.parse(results[0].result.content[0].text);
+  assert.equal(uncertain.code,'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  assert.equal(uncertain.computer_id,'win-test');
+  assert.match(uncertain.request_key,/^[0-9a-f-]{36}$/);
+  assert.equal(uncertain.executed,null);
   assert.equal(JSON.stringify(results).includes('"queued":true'),false);
  });
 }
@@ -630,7 +634,11 @@ for(const flag of ['MEL_MCP_TEST_LOST_SUBMIT_ACK','MEL_MCP_TEST_ABORTED_SUBMIT',
    });
   assert.equal(results.length,1);
   assert.equal(results[0].result.isError,true);
-  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  const uncertain=JSON.parse(results[0].result.content[0].text);
+  assert.equal(uncertain.code,'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  assert.equal(uncertain.computer_id,'win-test');
+  assert.match(uncertain.request_key,/^[0-9a-f-]{36}$/);
+  assert.equal(uncertain.executed,null);
   assert.equal(JSON.stringify(results).includes('"queued":true'),false);
   assert.equal(JSON.stringify(results).includes('"executed":true'),false);
  });
@@ -648,4 +656,22 @@ test('PowerShell MCP fails closed if the idempotent route is not deployed',async
  assert.equal(results[0].result.isError,true);
  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_HTTP_404:COMPUTER_ROUTE_NOT_FOUND');
  assert.equal(JSON.stringify(results).includes('"queued":true'),false);
+});
+
+test('PowerShell request-key lookup reads existing command without submitting again',async()=>{
+ const key='00000000-0000-4000-8000-000000000002';
+ const env={MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'};
+ const call=(args)=>({jsonrpc:'2.0',id:301,method:'tools/call',params:{name:'mel_companion_powershell_wait',arguments:args}});
+ const [found]=await request([call({computer_id:'win-test',request_key:key,wait_ms:0})],env);
+ assert.equal(found.result.isError,undefined);
+ assert.equal(JSON.parse(found.result.content[0].text).status,'SUCCEEDED');
+ const [wrong]=await request([call({computer_id:'win-test',request_key:key,wait_ms:0})],{...env,MEL_MCP_TEST_WRONG_LOOKUP_KEY:'1'});
+ assert.equal(wrong.result.isError,true);
+ assert.match(wrong.result.content[0].text,/CORRELATION_MISMATCH_DO_NOT_RETRY_SUBMISSION/);
+ const [missing]=await request([call({computer_id:'win-test',request_key:key,wait_ms:0})],{...env,MEL_MCP_TEST_LOOKUP_MISSING:'1'});
+ assert.equal(missing.result.isError,true);
+ assert.match(missing.result.content[0].text,/UNCONFIRMED_DO_NOT_RETRY/);
+ const [both]=await request([call({computer_id:'win-test',request_key:key,command_id:key,wait_ms:0})],env);
+ assert.equal(both.result.isError,true);
+ assert.match(both.result.content[0].text,/INVALID_POWERSHELL_WAIT_ARGUMENTS/);
 });

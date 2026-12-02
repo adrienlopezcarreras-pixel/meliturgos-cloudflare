@@ -25,9 +25,10 @@ const powerShellTool={
 const powerShellWaitTool={
  name:'mel_companion_powershell_wait',
  description:'Read the exact owner-authenticated result of a previously queued MEL PowerShell command. A timeout returns the current PENDING or RUNNING state; it does not cancel the command.',
- inputSchema:{type:'object',required:['computer_id','command_id'],properties:{
+ inputSchema:{type:'object',required:['computer_id'],oneOf:[{required:['command_id']},{required:['request_key']}],properties:{
   computer_id:{type:'string',minLength:1,maxLength:128,pattern:'^[!-~]+$'},
   command_id:{type:'string',pattern:'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$'},
+  request_key:{type:'string',pattern:'^[A-Za-z0-9._:-]{8,128}$'},
   wait_ms:{type:'integer',minimum:0,maximum:30000}
  },additionalProperties:false}
 };
@@ -73,13 +74,14 @@ function validatePowerShellArgs(args){
 function validatePowerShellWaitArgs(args){
  if(!args||typeof args!=='object'||Array.isArray(args))throw new Error('INVALID_POWERSHELL_WAIT_ARGUMENTS');
  const keys=Object.keys(args);
- if(keys.some(k=>!['computer_id','command_id','wait_ms'].includes(k))||
-    !keys.includes('computer_id')||!keys.includes('command_id'))throw new Error('INVALID_POWERSHELL_WAIT_ARGUMENTS');
+ if(keys.some(k=>!['computer_id','command_id','request_key','wait_ms'].includes(k))||
+    !keys.includes('computer_id')||keys.includes('command_id')===keys.includes('request_key'))throw new Error('INVALID_POWERSHELL_WAIT_ARGUMENTS');
  if(typeof args.computer_id!=='string'||args.computer_id.length<1||args.computer_id.length>128||/[^\x21-\x7e]/.test(args.computer_id))throw new Error('INVALID_COMPUTER_ID');
- if(typeof args.command_id!=='string'||!/^([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/.test(args.command_id))throw new Error('INVALID_COMMAND_ID');
+ if(keys.includes('command_id')&&(typeof args.command_id!=='string'||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(args.command_id))))throw new Error('INVALID_COMMAND_ID');
+ if(keys.includes('request_key')&&(typeof args.request_key!=='string'||!(/^[A-Za-z0-9._:-]{8,128}$/.test(args.request_key))))throw new Error('INVALID_REQUEST_KEY');
  const waitMs=args.wait_ms===undefined?10000:args.wait_ms;
  if(!Number.isSafeInteger(waitMs)||waitMs<0||waitMs>30000)throw new Error('INVALID_WAIT_MS');
- return {computer_id:args.computer_id,command_id:args.command_id,wait_ms:waitMs};
+ return {computer_id:args.computer_id,command_id:args.command_id,request_key:args.request_key,wait_ms:waitMs};
 }
 function assertPowerShellOwnerConfiguration(){
  if(!validUrl)throw new Error('MEL_MCP_SERVER_URL_MUST_BE_HTTPS_ORIGIN');
@@ -135,7 +137,27 @@ async function submitPowerShell(args){
  }catch{
   // Once fetch has started, any uncorrelated or unreadable acknowledgement
   // may conceal an accepted command. Never encourage a fresh submission.
-  throw definitiveRejection||new Error('MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  throw definitiveRejection||new Error(JSON.stringify({code:'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY',computer_id:body.computer_id,request_key:requestKey,executed:null,verified:false}));
+ }finally{clearTimeout(timeout);}
+}
+async function resolvePowerShellRequest(computerId,requestKey){
+ assertPowerShellOwnerConfiguration();
+ const url=new URL('/api/computer/v1/pc-control/idempotent',serverUrl);
+ url.searchParams.set('computer_id',computerId);
+ const controller=new AbortController();
+ const timeout=setTimeout(()=>controller.abort(),12000);
+ try{
+  const res=await fetch(url,{method:'GET',headers:{authorization:'Bearer '+ownerToken,accept:'application/json','idempotency-key':requestKey},redirect:'error',signal:controller.signal});
+  const data=await readBoundedJson(res,16384,'MEL_POWERSHELL_LOOKUP');
+  if(!res.ok){
+   const code=typeof data?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(data.code)?data.code:'UNKNOWN';
+   throw new Error('MEL_POWERSHELL_LOOKUP_HTTP_'+res.status+':'+code+':DO_NOT_RETRY_SUBMISSION');
+  }
+  if(data?.ok!==true||data.computer_id!==computerId||data.request_key!==requestKey||
+     typeof data.command_id!=='string'||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(data.command_id))||
+     !['PENDING','RUNNING','SUCCEEDED','FAILED'].includes(data.status))
+   throw new Error('MEL_POWERSHELL_LOOKUP_CORRELATION_MISMATCH_DO_NOT_RETRY_SUBMISSION');
+  return data.command_id;
  }finally{clearTimeout(timeout);}
 }
 async function readPowerShellCommand(computerId,commandId,timeoutMs=12000){
@@ -204,7 +226,8 @@ async function waitPowerShell(args){
  // A single initial snapshot is always attempted, even for wait_ms=0.
  // Additional polling must not outlive the requested monotonic deadline.
  const deadline=performance.now()+body.wait_ms;
- let command=await readPowerShellCommand(body.computer_id,body.command_id);
+ const commandId=body.command_id??await resolvePowerShellRequest(body.computer_id,body.request_key);
+ let command=await readPowerShellCommand(body.computer_id,commandId);
  if(!command)throw new Error('MEL_POWERSHELL_COMMAND_NOT_FOUND');
  while(!['SUCCEEDED','FAILED'].includes(command.status)){
   const remaining=deadline-performance.now();
@@ -213,7 +236,7 @@ async function waitPowerShell(args){
   const budget=Math.floor(deadline-performance.now());
   if(budget<=0)break;
   try{
-   const next=await readPowerShellCommand(body.computer_id,body.command_id,Math.min(12000,budget));
+   const next=await readPowerShellCommand(body.computer_id,commandId,Math.min(12000,budget));
    if(!next)throw new Error('MEL_POWERSHELL_COMMAND_NOT_FOUND');
    command=next;
   }catch(e){
