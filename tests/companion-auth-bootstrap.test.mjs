@@ -532,3 +532,18 @@ test('OAuth release reads the serving version, not the latest uploaded candidate
   await assert.rejects(inspectAuthVersion(config,{...creds,versionId:candidate,expectedPowerShell:true,
     fetchImpl:async()=>Response.json(version(previous,'true'))}),/AUTH_VERSION_SETTINGS_INVALID/);
 });
+
+
+test('version API normalizes only the documented calendar-date or midnight UTC compatibility date',async()=>{
+  const {authVersionSettings}=await import('../scripts/prepare-companion-auth-release.mjs');
+  const id='11111111-1111-1111-1111-111111111111';
+  const response=date=>({success:true,result:{id,resources:{bindings:[],script_runtime:{compatibility_date:date}}}});
+  for(const date of ['2025-01-01','2025-01-01T00:00:00Z','2025-01-01T00:00:00.000Z']){
+    const parsed=authVersionSettings(response(date),id);
+    assert.equal(parsed.result.compatibility_date,'2025-01-01');
+    assert.deepEqual(parsed.result.compatibility_flags,[]);
+  }
+  for(const date of ['2025-01-01T12:00:00Z','2025-01-01T00:00:00+02:00','2025-01-01-extra',null]){
+    assert.throws(()=>authVersionSettings(response(date),id),/AUTH_VERSION_SETTINGS_INVALID/);
+  }
+});
