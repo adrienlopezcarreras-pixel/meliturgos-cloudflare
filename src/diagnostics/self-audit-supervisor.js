@@ -846,7 +846,31 @@ async function runSelfAuditCycle(env = {}, {
       row.name === name && Array.isArray(row.value?.findings))),
     now: current,
   });
-  const developmentFindings = findingsForRepair(currentFindings, outcomeLoop);
+  // A grace deadline does not prove a linked repair has finished. Read the
+  // canonical job by ID (the bounded weekly list can omit an older job).
+  const deferredRepairs = [];
+  const checkedJobs = new Map();
+  const terminalStatuses = new Set(['CANCELLED','FAILED','COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED']);
+  for (const row of outcomeLoop.persisting) {
+    const jobId = outcomeLoop.ledger[row.code]?.job_id;
+    let status = 'REPAIR_ID_UNAVAILABLE';
+    if (jobId) {
+      if (!checkedJobs.has(jobId)) {
+        let observed;
+        try {
+          const job = deps.getDevJob ? await deps.getDevJob(jobId)
+            : env?.DB ? await new D1DevJobRepository(env.DB).get(jobId) : null;
+          observed = job ? clean(job.status, 80).toUpperCase() || 'REPAIR_STATUS_UNKNOWN' : 'REPAIR_JOB_NOT_FOUND';
+        } catch { observed = 'REPAIR_LOOKUP_UNAVAILABLE'; }
+        checkedJobs.set(jobId, observed);
+      }
+      status = checkedJobs.get(jobId);
+    }
+    if (!terminalStatuses.has(status)) deferredRepairs.push({ code: row.code, job_id: jobId || null, status });
+  }
+  const deferredCodes = new Set(deferredRepairs.map(row => row.code));
+  outcomeLoop.persisting = outcomeLoop.persisting.filter(row => !deferredCodes.has(row.code));
+  const developmentFindings = findingsForRepair(currentFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
   const reopenTag = outcomeLoop.persisting.length
     ? ':reopen-' + outcomeLoop.persisting.map(row => row.code + '#' + row.attempts).sort().join(',')
     : '';
@@ -958,6 +982,7 @@ async function runSelfAuditCycle(env = {}, {
     outcome_loop: {
       resolved: outcomeLoop.resolved,
       reopened: outcomeLoop.persisting,
+      deferred: deferredRepairs,
       escalated: outcomeLoop.escalated,
     },
     council,

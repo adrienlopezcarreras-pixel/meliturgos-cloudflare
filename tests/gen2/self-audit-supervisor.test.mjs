@@ -888,3 +888,55 @@ test('outcome repair retains its job identity and cannot resolve on an incomplet
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING, undefined);
   assert.equal(third.report.outcome_loop.resolved.find(row => row.code === 'TEST_DOMAIN_FINDING').job_id, 'repair-job');
 });
+
+test('expired outcome grace cannot re-admit an active or missing canonical repair', async () => {
+  const store = new MemoryStateStore();
+  const now = Date.UTC(2026, 9, 15, 12);
+  store.state.outcome_repairs = {
+    TEST_DOMAIN_FINDING: { repaired_at: now - 7 * 86400000, attempts: 1, job_id: 'original-job' },
+  };
+  let status = 'WAITING_DEPENDENCY', admissions = 0;
+  const options = {
+    bus: fakeBus(), stateStore: store, forceLevel: 'WEEKLY', maxLevel: 'WEEKLY',
+    deps: baseDeps({
+      getAutonomyControl: async () => ({ max_autonomy: true, paused: false }),
+      queueErrorRepairs: async () => ({ ok: true, status: 'ERROR_REPAIRS_QUEUED' }),
+      listDevJobs: async () => [],
+      probeCodeModels: async () => [],
+      runD1Retention: async () => ({ ok: true }),
+      runDomainAudit: async () => ({ ok: false, status: 'DOMAIN_AUDIT_FAILED',
+        findings: [{ code: 'TEST_DOMAIN_FINDING', detail: 'test anomaly' }] }),
+      getDevJob: async id => {
+        assert.equal(id, 'original-job');
+        if (status === 'UNAVAILABLE') throw Error('DB_UNAVAILABLE');
+        return status === 'MISSING' ? null : { id, status };
+      },
+      enqueueDevelopment: async ({ goal }) => {
+        if (goal.includes('TEST_DOMAIN_FINDING')) {
+          admissions++;
+          return { job_id: 'replacement-job' };
+        }
+        // Unrelated daily checks can fail in this deliberately DB-free fixture.
+        return { job_id: 'unrelated-repair' };
+      },
+    }),
+  };
+  for (const [index, pair] of [
+    ['WAITING_DEPENDENCY', 'WAITING_DEPENDENCY'],
+    ['MISSING', 'REPAIR_JOB_NOT_FOUND'],
+    ['UNAVAILABLE', 'REPAIR_LOOKUP_UNAVAILABLE'],
+  ].entries()) {
+    status = pair[0];
+    const result = await runMelSelfAuditSupervisor({}, { ...options, now: now + index * 1000 });
+    assert.equal(result.report.outcome_loop.deferred[0].status, pair[1]);
+    assert.deepEqual(result.report.outcome_loop.reopened, []);
+    assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.attempts, 1);
+    assert.equal(admissions, 0);
+  }
+  status = 'FAILED';
+  const result = await runMelSelfAuditSupervisor({}, { ...options, now: now + 4000 });
+  assert.equal(result.report.outcome_loop.reopened[0].code, 'TEST_DOMAIN_FINDING');
+  assert.equal(admissions, 1);
+  assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id, 'replacement-job');
+  assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.attempts, 2);
+});
