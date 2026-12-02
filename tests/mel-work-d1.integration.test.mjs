@@ -261,3 +261,32 @@ test('D1 owner STOP prevents late MEL WORK finalization without changing the sav
     } finally {db.close();}
   }
 });
+
+test('MEL WORK binds the original grant and rejects a replacement on the existing lease', async () => {
+  const db = sqliteD1();
+  try {
+    const permissionEnv = { DB: db, MELITURGOS_USER: 'adrien', MELITURGOS_PASSWORD: 'test-primary-secret' };
+    const repository = new D1DevJobRepository(db,{permissionEnv});
+    const job=await repository.create({id:'mel-work-grant-generation',requested_by:'via-test',goal:'grant generation'});
+    const now=Date.now();
+    const oldGrant='11111111-1111-4111-8111-111111111111', newGrant='22222222-2222-4222-8222-222222222222';
+    const permission={owner:'adrien',deviceId:'VIA-PC-01'};
+    const args={agentId:'via-win-01',idempotencyKey:'claim:grant-generation:1',now,leaseMs:60000,permission};
+    assert.equal(await repository.claimMelWork(job.id,args),null);
+    const insert=async(id,at)=>db.prepare("INSERT INTO permission_grants(grant_id,owner_id,scope,resource,device_id,status,issued_by,created_at,expires_at,revoked_at,idempotency_key,request_hash) VALUES(?,?,?,?,?,'ACTIVE',?,?,?,NULL,?,?)").bind(id,'adrien','mel:execute','VIA-PC-01','VIA-PC-01','adrien',at,now+300000,id,'hash').run();
+    await insert(oldGrant,now);
+    const lease=await repository.claimMelWork(job.id,args);
+    assert.equal(lease.grant_id,oldGrant);
+    await db.prepare("UPDATE permission_grants SET status='REVOKED',revoked_at=? WHERE grant_id=?").bind(Date.now(),oldGrant).run();
+    await insert(newGrant,now+1);
+    const restarted=new D1DevJobRepository(db,{permissionEnv});
+    const replacement={...args,now:now+2,permission:{...permission,grantId:newGrant}};
+    assert.equal(await restarted.claimMelWork(job.id,replacement),null);
+    assert.equal(await restarted.heartbeatMelWork(job.id,replacement),null);
+    assert.equal(await restarted.checkpointMelWork(job.id,{...replacement,checkpoint:{sequence:1,phase:'resume',progress:10,source_sha:'e'.repeat(40)}}),null);
+    assert.equal(await restarted.finalizeMelWork(job.id,{...replacement,outcome:'COMPLETED'}),null);
+    assert.equal((await restarted.get(job.id)).result_json.mel_work.lease.grant_id,oldGrant);
+    const next=await restarted.claimMelWork(job.id,{...replacement,idempotencyKey:'claim:grant-generation:2',now:lease.expires_at+1});
+    assert.equal(next.grant_id,newGrant);
+  } finally {db.close();}
+});

@@ -183,16 +183,31 @@ export class D1DevJobRepository {
     this.evolutionLedger = evolutionLedger || (db ? new D1EvolutionLedger(db) : null);
   }
 
-  async assertMelWorkExecutionPermission(permission) {
-    if (!this.permissionEnv) return true;
+  async resolveMelWorkExecutionPermission(permission) {
+    if (!this.permissionEnv) return { ok: true, grantId: null };
+    // The grant fence must execute on the same D1 binding as the job write.
+    if (!this.db || this.permissionEnv.DB !== this.db) return { ok: false };
     const owner = typeof permission?.owner === 'string' ? permission.owner : '';
     const deviceId = typeof permission?.deviceId === 'string' ? permission.deviceId : '';
     const grantId = permission?.grantId ?? null;
-    if (!owner || !deviceId) return false;
+    if (!owner || !deviceId) return { ok: false };
     const result = await assertPermissionGrant(this.permissionEnv, {
       owner, scope: 'mel:execute', resource: deviceId, deviceId, grantId,
     });
-    return result.ok === true;
+    return result.ok === true && typeof result.grant_id === 'string' && result.grant_id
+      ? { ok: true, grantId: result.grant_id } : { ok: false };
+  }
+
+  async assertMelWorkExecutionPermission(permission) {
+    return (await this.resolveMelWorkExecutionPermission(permission)).ok;
+  }
+
+  melWorkGrantFence(permission, grantId) {
+    if (!this.permissionEnv) return { sql: '', bindings: [] };
+    return {
+      sql: " AND EXISTS (SELECT 1 FROM permission_grants WHERE grant_id=? AND owner_id=? AND scope='mel:execute' AND resource=? AND device_id=? AND status='ACTIVE' AND expires_at>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))",
+      bindings: [grantId, permission.owner, permission.deviceId, permission.deviceId],
+    };
   }
 
   async recordEvolution(job, stage, evidence = {}) {
@@ -686,11 +701,14 @@ export class D1DevJobRepository {
   // mel.work.v1 task leases live on the canonical dev_jobs row. They do not
   // create a parallel queue or change the existing Bridge lifecycle status.
   async claimMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000, permission = null } = {}) {
-    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null);
-    if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
+    const authorization = await this.resolveMelWorkExecutionPermission(permission);
+    if (!authorization.ok) return null;
+    const grantId = authorization.grantId;
+    const grantFence = this.melWorkGrantFence(permission, grantId);
+    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null) && (lease?.grant_id ?? null) === grantId;
     await this.init();
     const { createMelWorkLease } = await import('../evolution/mel-work-contract.js');
-    const requested = { ...createMelWorkLease({ agentId, idempotencyKey, now, leaseMs }), owner_id: permission?.owner ?? null, device_id: permission?.deviceId ?? null };
+    const requested = { ...createMelWorkLease({ agentId, idempotencyKey, now, leaseMs }), owner_id: permission?.owner ?? null, device_id: permission?.deviceId ?? null, ...(grantId ? { grant_id: grantId } : {}) };
     const job = await this.get(id);
     if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
     const current = job.result_json?.mel_work?.lease;
@@ -722,8 +740,8 @@ export class D1DevJobRepository {
       "AND (json_extract(result_json,'$.mel_work.lease.expires_at') IS NULL OR json_extract(result_json,'$.mel_work.lease.expires_at')<=?) " +
       "AND json_extract(result_json,'$.mel_work.lease.idempotency_key') IS NOT ? AND NOT EXISTS (SELECT 1 FROM json_each(result_json,'$.mel_work.used_keys') WHERE value=?) AND COALESCE(json_array_length(result_json,'$.mel_work.used_keys'),0)=? " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
-      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
-    ).bind(JSON.stringify(requested), JSON.stringify(melWork.used_keys), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, now, requested.idempotency_key, requested.idempotency_key, (job.result_json?.mel_work?.used_keys || []).length, MAINTENANCE_FENCE_ID).run();
+      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + grantFence.sql
+    ).bind(JSON.stringify(requested), JSON.stringify(melWork.used_keys), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, now, requested.idempotency_key, requested.idempotency_key, (job.result_json?.mel_work?.used_keys || []).length, MAINTENANCE_FENCE_ID, ...grantFence.bindings).run();
     if (Number(write?.meta?.changes) !== 1) {
       const raced = await this.get(id);
       const existing = raced?.result_json?.mel_work?.lease;
@@ -736,8 +754,11 @@ export class D1DevJobRepository {
   }
 
   async heartbeatMelWork(id, { agentId, idempotencyKey, now = Date.now(), leaseMs = 60_000, permission = null } = {}) {
-    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null);
-    if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
+    const authorization = await this.resolveMelWorkExecutionPermission(permission);
+    if (!authorization.ok) return null;
+    const grantId = authorization.grantId;
+    const grantFence = this.melWorkGrantFence(permission, grantId);
+    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null) && (lease?.grant_id ?? null) === grantId;
     await this.init();
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, normalizeMelWorkLeaseMs } = await import('../evolution/mel-work-contract.js');
     const agent_id = normalizeMelWorkAgentId(agentId);
@@ -759,19 +780,22 @@ export class D1DevJobRepository {
     const write = await this.db.prepare(
       "UPDATE dev_jobs SET result_json=json_set(result_json,'$.mel_work.lease.expires_at',MAX(json_extract(result_json,'$.mel_work.lease.expires_at'),?)),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
-      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.grant_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
       "AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
-      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
-    ).bind(renewed.expires_at, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now, MAINTENANCE_FENCE_ID).run();
+      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + grantFence.sql
+    ).bind(renewed.expires_at, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, grantId, idempotency_key, now, MAINTENANCE_FENCE_ID, ...grantFence.bindings).run();
     if (Number(write?.meta?.changes) !== 1) return null;
     const persisted = (await this.get(id))?.result_json?.mel_work?.lease;
     return persisted && matchesIdentity(persisted) && persisted.agent_id === agent_id && persisted.idempotency_key === idempotency_key && Number(persisted.expires_at) > now ? persisted : null;
   }
 
   async finalizeMelWork(id, { agentId, idempotencyKey, outcome, evidence = {}, now = Date.now(), permission = null } = {}) {
-    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null);
-    if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
+    const authorization = await this.resolveMelWorkExecutionPermission(permission);
+    if (!authorization.ok) return null;
+    const grantId = authorization.grantId;
+    const grantFence = this.melWorkGrantFence(permission, grantId);
+    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null) && (lease?.grant_id ?? null) === grantId;
     await this.init();
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey } = await import('../evolution/mel-work-contract.js');
     const agent_id = normalizeMelWorkAgentId(agentId);
@@ -798,10 +822,10 @@ export class D1DevJobRepository {
     const write = await this.db.prepare(
       "UPDATE dev_jobs SET status=?,result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.outcome',json(?),'$.mel_work.lease.expires_at',?),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
-      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
+      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.grant_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
-      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
-    ).bind(outcome, JSON.stringify(final), now, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now, MAINTENANCE_FENCE_ID).run();
+      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + grantFence.sql
+    ).bind(outcome, JSON.stringify(final), now, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, grantId, idempotency_key, now, MAINTENANCE_FENCE_ID, ...grantFence.bindings).run();
     if (Number(write?.meta?.changes) !== 1) return null;
     const updated = await this.get(id);
     await this.recordEvolution(updated, 'JOB_UPDATED', { mel_work: outcome, agent_id });
@@ -809,8 +833,11 @@ export class D1DevJobRepository {
   }
 
   async checkpointMelWork(id, { agentId, idempotencyKey, checkpoint, now = Date.now(), permission = null } = {}) {
-    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null);
-    if (!(await this.assertMelWorkExecutionPermission(permission))) return null;
+    const authorization = await this.resolveMelWorkExecutionPermission(permission);
+    if (!authorization.ok) return null;
+    const grantId = authorization.grantId;
+    const grantFence = this.melWorkGrantFence(permission, grantId);
+    const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null) && (lease?.grant_id ?? null) === grantId;
     await this.init();
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, assertMelWorkCheckpointAdvances } = await import('../evolution/mel-work-contract.js');
     const agent_id = normalizeMelWorkAgentId(agentId);
@@ -833,12 +860,12 @@ export class D1DevJobRepository {
     const write = await this.db.prepare(
       "UPDATE dev_jobs SET result_json=json_set(result_json,'$.mel_work.checkpoint',json(?)),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
-      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
+      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.grant_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? " +
       "AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
       "AND COALESCE(json_extract(result_json,'$.mel_work.checkpoint.sequence'),0)=? " +
       "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
-      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
-    ).bind(JSON.stringify(next), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now, Number(previous?.sequence || 0), MAINTENANCE_FENCE_ID).run();
+      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + grantFence.sql
+    ).bind(JSON.stringify(next), Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, grantId, idempotency_key, now, Number(previous?.sequence || 0), MAINTENANCE_FENCE_ID, ...grantFence.bindings).run();
     return Number(write?.meta?.changes) === 1 ? next : null;
   }
 
