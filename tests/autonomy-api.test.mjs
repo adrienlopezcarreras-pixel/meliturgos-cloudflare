@@ -248,3 +248,43 @@ test('release binder cannot override a persisted owner STOP or restore MAX', asy
     db.close();
   }
 });
+
+test('owner STOP during MAX or resume preparation wins and no runtime dispatch is scheduled', async () => {
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const {getAutonomyControl,setOwnerMaxAutonomy}=await import('../src/evolution/autonomy-control.js');
+  for(const path of ['max','resume']) for(const existing of [false,true]) {
+    const DB=sqliteD1();
+    try {
+      const f=fixture(),env={...f.env,DB};
+      if(existing) await setOwnerMaxAutonomy(DB,{enabled:false,paused:true,source:'owner-ui',reason:'previous-stop'});
+      let detached=0,stopped=null;
+      const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/'+path,{method:'POST',headers:{authorization:authHeader(),'content-type':'application/json'},body:JSON.stringify({enabled:true})}),env,{
+        repository:new D1DevJobRepository(DB),roadmap:TEST_ROADMAP,waitUntil:()=>{detached++},
+        prepareLaunch:async()=>{
+          stopped=await setOwnerMaxAutonomy(DB,{enabled:false,paused:true,source:'owner-ui',reason:'owner-stop'});
+          return {ok:true,readiness:{launch_ready:true,candidate_sha:'a'.repeat(40),evaluated_at:new Date().toISOString(),gate_digest:'b'.repeat(64)}};
+        }
+      });
+      assert.equal(response.status,409);
+      assert.equal((await response.json()).code,'AUTONOMY_CONTROL_CHANGED');
+      const current=await getAutonomyControl(DB);
+      assert.equal(current.updated_at,stopped.updated_at);
+      assert.equal(current.paused,true);
+      assert.equal(current.max_autonomy,false);
+      assert.equal(detached,0);
+    } finally {DB.close();}
+  }
+});
+
+test('first explicit owner launch may atomically create an absent control row', async () => {
+  const {sqliteD1}=await import('./helpers/sqlite-d1.mjs');
+  const {getAutonomyControl,setOwnerMaxAutonomy}=await import('../src/evolution/autonomy-control.js');
+  const DB=sqliteD1();
+  try {
+    assert.equal((await getAutonomyControl(DB)).updated_at,null);
+    const started=await setOwnerMaxAutonomy(DB,{enabled:true,paused:false,source:'owner-ui-launch-gate',expected_updated_at:null});
+    assert.equal(started.max_autonomy,true);
+    assert.equal((await getAutonomyControl(DB)).updated_at,started.updated_at);
+    await assert.rejects(setOwnerMaxAutonomy(DB,{enabled:true,paused:false,source:'owner-ui-launch-gate',expected_updated_at:null}),e=>e?.code==='AUTONOMY_CONTROL_CHANGED');
+  } finally {DB.close();}
+});

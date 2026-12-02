@@ -24,10 +24,28 @@ try {
   if ($form -isnot [System.Windows.Forms.Form]) { throw 'BROKER_FORM_CONSTRUCTION_FAILED' }
   Write-Host 'PASS construction'
   $controls = @(Get-AllControls $form)
-  if (@($controls | Where-Object { $_ -is [System.Windows.Forms.ListBox] }).Count -ne 2) { throw 'BROKER_GRANT_OR_AUDIT_LIST_MISSING' }
+  $lists = @($controls | Where-Object { $_ -is [System.Windows.Forms.ListBox] })
+  if ($lists.Count -ne 3) { throw 'BROKER_GRANT_AUDIT_OR_DEVICE_LIST_MISSING' }
+  $seen = @()
+  foreach ($name in @('grants','audit','devices')) {
+    $field = $type.GetField($name,$instanceFlags)
+    if ($null -eq $field) { throw "BROKER_LIST_FIELD_MISSING:$name" }
+    $list = $field.GetValue($form)
+    if ($list -isnot [System.Windows.Forms.ListBox] -or $lists -notcontains $list -or $seen -contains $list) { throw "BROKER_LIST_NOT_DISTINCT_OR_ATTACHED:$name" }
+    $seen += ,$list
+    if ($list.Items.Count -ne 0) { throw "BROKER_INITIAL_LIST_NOT_EMPTY:$name" }
+  }
   if (@($controls | Where-Object { $_ -is [System.Windows.Forms.SplitContainer] }).Count -ne 1) { throw 'BROKER_SPLIT_PANEL_MISSING' }
-  Write-Host 'PASS grant and audit controls'
-  if (@($controls | Where-Object { $_ -is [System.Windows.Forms.Button] }).Count -lt 3) { throw 'BROKER_ACTION_BUTTONS_MISSING' }
+  $tabs = @($controls | Where-Object { $_ -is [System.Windows.Forms.TabControl] })
+  if ($tabs.Count -ne 1 -or $tabs[0].TabPages.Count -ne 2) { throw 'BROKER_GRANT_DEVICE_TABS_MISSING' }
+  Write-Host 'PASS grant, audit and device controls'
+  if (@($controls | Where-Object { $_ -is [System.Windows.Forms.Button] }).Count -lt 5) { throw 'BROKER_ACTION_BUTTONS_MISSING' }
+  foreach ($name in @('create','revoke','bindDevice','unbindDevice')) {
+    $field = $type.GetField($name,$instanceFlags)
+    if ($null -eq $field) { throw "BROKER_ACTION_FIELD_MISSING:$name" }
+    $button = $field.GetValue($form)
+    if ($button -isnot [System.Windows.Forms.Button] -or $controls -notcontains $button -or $button.Enabled) { throw "BROKER_ACTION_NOT_ATTACHED_OR_ENABLED_BEFORE_AUTH:$name" }
+  }
   Write-Host 'PASS action controls'
   foreach ($name in @('ownerUser','ownerPassword')) {
     $field = $type.GetField($name,$instanceFlags)
@@ -39,7 +57,7 @@ try {
   $api = $type.GetMethod('Api',$instanceFlags)
   if ($null -eq $api) { throw 'BROKER_API_METHOD_MISSING' }
   $denied = $false
-  try { [void]$api.Invoke($form,@('/grants','GET',$null)) }
+  try { [void]$api.Invoke($form,[object[]]@('/grants','GET',$null,$null,$null)) }
   catch {
     $cause = $_.Exception
     while ($null -ne $cause.InnerException) { $cause = $cause.InnerException }

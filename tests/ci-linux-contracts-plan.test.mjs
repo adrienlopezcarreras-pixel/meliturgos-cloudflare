@@ -216,3 +216,13 @@ test('Professor audits use one merged Linux installation and regression with ori
  assert.ok(entry.includes('name: mel-interface-browser-proof'));
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
 });
+
+test('MEL WORK Broker and device-binding changes retain the focused integration suite',()=>{
+ const required=["tests/mel-work-api.test.mjs","tests/mel-work-contract.test.mjs","tests/mel-work-d1.integration.test.mjs","tests/security/permission-broker.test.mjs","tests/permission-device-binding.integration.test.mjs"];
+ for(const path of ["src/work/mel-work-api.js","src/security/permission-broker.js","src/security/permission-device-binding.js","tests/permission-device-binding.integration.test.mjs","tests/helpers/sqlite-d1.mjs","tests/security/permission-broker.test.mjs","src/core/security.js","src/dev/d1-dev-job-repository.js","src/index.js"]) {
+  const p=select([path]);
+  assert.ok(p.families.includes('mel-work-free-validation'),path);
+  for(const name of required) assert.ok(p.tests.includes(name),name);
+  assert.equal(p.tests.length,new Set(p.tests).size);
+ }
+});

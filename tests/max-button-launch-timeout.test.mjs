@@ -8,5 +8,18 @@ test('the MAX button waits for the launch preparation instead of aborting at 45 
   const requestTimeoutMs = new Function(fn + '\nreturn requestTimeoutMs;')();
   assert.equal(requestTimeoutMs('/api/gen2/autonomy/max', 'POST'), 240000);
   assert.equal(requestTimeoutMs('/api/gen2/autonomy/pause', 'POST'), 45000);
+  assert.equal(requestTimeoutMs('/api/gen2/autonomy/resume', 'POST'), 240000);
+  assert.equal(requestTimeoutMs('/api/gen2/autonomy/launch-prepare', 'POST'), 240000);
   assert.match(page, /préparation du lancement \(sauvegarde et synchronisation, jusqu’à 4 min\)/);
+});
+
+test('MAX refusal explains actual bounded launch blockers without displaying arbitrary messages', async () => {
+  const page=await readFile(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
+  const fn=page.slice(page.indexOf('function apiErrorMessage'),page.indexOf('function rawFetch'));
+  const apiErrorMessage=new Function(fn+'\nreturn apiErrorMessage;')();
+  const message=apiErrorMessage({code:'AUTONOMY_LAUNCH_GATE_BLOCKED',preparation_status:'LAUNCH_BACKUP_PREP_FAILED',readiness:{blockers:['SYSTEM_BACKUP_DEPLOYED_SHA_MISMATCH','private arbitrary message']}},409);
+  assert.match(message,/SYSTEM_BACKUP_DEPLOYED_SHA_MISMATCH/);
+  assert.match(message,/LAUNCH_BACKUP_PREP_FAILED/);
+  assert.doesNotMatch(message,/private arbitrary message/);
+  assert.equal(apiErrorMessage({code:'AUTONOMY_LAUNCH_GATE_BLOCKED'},409),'Activation refusée');
 });

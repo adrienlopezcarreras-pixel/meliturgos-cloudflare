@@ -19,6 +19,7 @@ test('real EXE startup harness preserves pre-existing Startup folder entries', (
   assert.match(script, /\[Reflection\.Assembly\]::LoadFrom/);
   assert.match(script, /function Get-MelField\(\[string\]\$name\)/);
   assert.match(script, /\$melType\.GetField\(\$name, \$flags\)/);
+  assert.match(script, /\$field\.GetValue\(\$null\)/);
   assert.match(script, /Get-MelField 'StartupCmd'/);
   assert.match(script, /Get-MelField 'LegacyStartupCmd'/);
   assert.match(script, /Get-MelField 'InstalledExe'/);
@@ -33,4 +34,36 @@ test('startup integration verifies --background entry without launching an appli
   assert.match(script, /STARTUP_DISABLE_LEFT_LEGACY_ENTRY/);
   assert.match(script, /REAL_EXE_STARTUP_ENTRY_NO_PROCESS_LAUNCHED_PASS/);
   assert.doesNotMatch(script, /Start-Process|Process\.Start|schtasks\.exe/);
+});
+
+
+test('native Permission Center binds mutations to verified identity and exact durable receipts',()=>{
+ const form=source.slice(source.indexOf('class BrokerPermissionsForm : Form'),source.indexOf('class MainForm : Form'));
+ assert.match(form,/req\.AllowAutoRedirect=false/);
+ assert.match(form,/x-mel-expected-permission-owner/);
+ assert.match(form,/void ClearView\(\)[^\n]*viewedOwner=null[^\n]*create.Enabled=false[^\n]*revoke.Enabled=false/);
+ assert.match(form,/FileMode\.CreateNew[\s\S]*file\.Flush\(true\)/);
+ assert.match(form,/new Mutex\(false,[\s\S]*gate\.WaitOne\(0\)/);
+ assert.match(form,/var query="\?grant_id="\+Uri\.EscapeDataString\(id\)/);
+ assert.match(form,/VerifyGrant\(grant,owner,false\);\s*File\.Delete\(path\)/);
+ assert.match(form,/VerifyGrant\(grant,owner,true\);\s*if\(LoadGrants\(\)\)/);
+ assert.match(form,/GRANT_CREATED/);assert.match(form,/GRANT_REVOKED/);
+});
+
+
+test('native Permission Center is directly reachable from the Companion tray and web fallback stays separate',()=>{
+ assert.match(source,/centralPermissions\.Click \+= delegate \{ using\(var form=new BrokerPermissionsForm\(\)\) form\.ShowDialog\(\); \}/);
+ assert.match(source,/webPermissions\.Click \+= delegate \{ OpenPermissionCenter\(\); \}/);
+ assert.match(source,/central\.Click\+=delegate \{ using\(var dlg=new BrokerPermissionsForm\(\)\) dlg\.ShowDialog\(this\); \}/);
+});
+
+
+test('native Permission Center loads device inventory under the verified owner and checks binding receipts',()=>{
+ const form=source.slice(source.indexOf('class BrokerPermissionsForm : Form'),source.indexOf('class MainForm : Form'));
+ assert.match(form,/Api\("\/devices","GET",null,owner\)/);
+ assert.match(form,/bindDevice.Enabled=\(bool\)canEnroll/);
+ assert.match(form,/\{"confirm",true\}/);
+ assert.match(form,/Api\("\/devices\/"\+Uri.EscapeDataString\(device\)\+"\/revoke","POST","\{\}",owner\)/);
+ assert.match(form,/inventory.Count\(d=>V\(d,"device_id"\)==device/);
+ assert.match(form,/RequireOwner\(owner\);\s*if\(LoadGrants\(\)\)status.Text=remove/);
 });

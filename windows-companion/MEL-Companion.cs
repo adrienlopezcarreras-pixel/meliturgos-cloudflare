@@ -1228,6 +1228,23 @@ static class MelApp
 
     public static void OpenMel() { try { Process.Start(Server); } catch { } }
 
+    public static void OpenPermissionCenter()
+    {
+        Uri serverUri;
+        if (!Uri.TryCreate(Server, UriKind.Absolute, out serverUri) || serverUri.Scheme != Uri.UriSchemeHttps || !String.IsNullOrEmpty(serverUri.UserInfo))
+        {
+            MessageBox.Show("Adresse HTTPS du serveur requise.", "Permission Center");
+            return;
+        }
+        try {
+            var url = new Uri(serverUri, "/permission-center");
+            Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
+        } catch (Exception ex) {
+            MessageBox.Show("Impossible d'ouvrir le Permission Center : " + ex.Message, "Permission Center");
+        }
+    }
+
+
     public static Icon MakeIcon()
     {
         using (var bmp = new Bitmap(32, 32))
@@ -1353,9 +1370,13 @@ static class MelApp
         var menu = new ContextMenuStrip(); menu.BackColor = Panel; menu.ForeColor = Text; menu.Font = new Font("Segoe UI", 10);
         var open = menu.Items.Add("Ouvrir MEL"); var show = menu.Items.Add("Afficher le compagnon");
         var permissions = menu.Items.Add("Autorisations");
+        var centralPermissions = menu.Items.Add("Permission Center — droits centraux");
+        var webPermissions = menu.Items.Add("Permission Center — interface web");
         menu.Items.Add("-"); var quit = menu.Items.Add("Quitter MEL Companion");
         open.Click += delegate { OpenMel(); }; show.Click += delegate { ShowMain(); };
         permissions.Click += delegate { using (var form = new PermissionsForm()) form.ShowDialog(); };
+        centralPermissions.Click += delegate { using(var form=new BrokerPermissionsForm()) form.ShowDialog(); };
+        webPermissions.Click += delegate { OpenPermissionCenter(); };
         quit.Click += delegate { Exit(); };
         Tray.ContextMenuStrip = menu;
         Tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowMain(); };
@@ -1835,28 +1856,104 @@ class PermissionsForm : Form
 class BrokerPermissionsForm : Form
 {
     readonly ListBox grants=new ListBox(); readonly ListBox audit=new ListBox(); readonly Label status=new Label();
-    string ownerUser; string ownerPassword;
+    readonly Button create=new Button{Text="Autoriser PowerShell (1 h)",Width=190,Height=36,Enabled=false};
+    readonly Button revoke=new Button{Text="Révoquer le droit sélectionné",Width=205,Height=36,Enabled=false};
+    readonly ListBox devices=new ListBox();
+    readonly Button bindDevice=new Button{Text="Associer ce PC",Width=145,Height=36,Enabled=false};
+    readonly Button unbindDevice=new Button{Text="Révoquer association",Width=175,Height=36,Enabled=false};
+    readonly List<Dictionary<string,object>> deviceRows=new List<Dictionary<string,object>>();
+    string ownerUser; string ownerPassword; string viewedOwner; Uri brokerOrigin;
     readonly List<Dictionary<string,object>> rows=new List<Dictionary<string,object>>();
-    Dictionary<string,string> Headers(){return new Dictionary<string,string>{{"Authorization","Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(ownerUser+":"+ownerPassword))}};}
-    Dictionary<string,object> Api(string path,string method,string body){
+    Dictionary<string,object> Api(string path,string method,string body,string expectedOwner=null,string requestKey=null){
         Uri endpoint;
-        if(!Uri.TryCreate(MelApp.Server,UriKind.Absolute,out endpoint)||endpoint.Scheme!=Uri.UriSchemeHttps)
+        if(!Uri.TryCreate(MelApp.Server,UriKind.Absolute,out endpoint)||endpoint.Scheme!=Uri.UriSchemeHttps||!String.IsNullOrEmpty(endpoint.UserInfo))
             throw new InvalidOperationException("Le Permission Broker exige une URL HTTPS.");
-        return MelApp.Json.Deserialize<Dictionary<string,object>>(MelApp.Http(endpoint.AbsoluteUri.TrimEnd('/')+"/api/permissions/v1"+path,method,body,Headers()));
+        var origin=new Uri(endpoint.GetLeftPart(UriPartial.Authority));
+        if(brokerOrigin==null)brokerOrigin=origin;
+        if(!brokerOrigin.Equals(origin))throw new InvalidOperationException("Adresse du Broker modifiée. Reconnectez-vous.");
+        var req=(HttpWebRequest)WebRequest.Create(new Uri(brokerOrigin,"/api/permissions/v1"+path));
+        req.Method=method;req.Timeout=15000;req.ReadWriteTimeout=15000;req.AllowAutoRedirect=false;
+        ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+        req.Accept="application/json";req.Headers["Authorization"]="Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(ownerUser+":"+ownerPassword));
+        if(expectedOwner!=null)req.Headers["x-mel-expected-permission-owner"]=Uri.EscapeDataString(expectedOwner);
+        if(requestKey!=null)req.Headers["idempotency-key"]=requestKey;
+        if(body!=null){var bytes=Encoding.UTF8.GetBytes(body);req.ContentType="application/json";req.ContentLength=bytes.Length;using(var stream=req.GetRequestStream())stream.Write(bytes,0,bytes.Length);}
+        using(var response=(HttpWebResponse)req.GetResponse()){
+            if((int)response.StatusCode<200||(int)response.StatusCode>=300)throw new InvalidOperationException("Réponse Broker non confirmée.");
+            using(var reader=new StreamReader(response.GetResponseStream()))return MelApp.Json.Deserialize<Dictionary<string,object>>(reader.ReadToEnd());
+        }
     }
-    string V(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)&&v!=null?Convert.ToString(v):"";}
+    string V(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)&&v!=null?Convert.ToString(v,System.Globalization.CultureInfo.InvariantCulture):"";}
+    Dictionary<string,object> Obj(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)?v as Dictionary<string,object>:null;}
+    bool Ok(Dictionary<string,object> row){object v;return row!=null&&row.TryGetValue("ok",out v)&&v is bool&&(bool)v;}
+    List<Dictionary<string,object>> Items(Dictionary<string,object> row,string key){
+        object value;if(!Ok(row)||!row.TryGetValue(key,out value)||value==null||value is string||!(value is System.Collections.IEnumerable))throw new InvalidOperationException("Inventaire Broker non confirmé.");
+        var result=new List<Dictionary<string,object>>();
+        foreach(var item in (System.Collections.IEnumerable)value){var entry=item as Dictionary<string,object>;if(entry==null)throw new InvalidOperationException("Entrée Broker invalide.");result.Add(entry);}
+        return result;
+    }
+    string Identity(){var identity=Api("/health","GET",null);var owner=V(identity,"owner");if(!Ok(identity)||V(identity,"schema")!="mel.permission-broker/v1"||V(identity,"storage")!="D1"||String.IsNullOrEmpty(owner))throw new InvalidOperationException("Identité Broker non vérifiée.");return owner;}
+    void RequireOwner(string owner){if(String.IsNullOrEmpty(owner)||Identity()!=owner)throw new InvalidOperationException("Propriétaire modifié. Actualisez le centre.");}
+    void ClearView(){viewedOwner=null;rows.Clear();grants.Items.Clear();audit.Items.Clear();create.Enabled=false;revoke.Enabled=false;deviceRows.Clear();devices.Items.Clear();bindDevice.Enabled=false;unbindDevice.Enabled=false;}
+    bool LoadGrants(){
+        ClearView();
+        try{
+            var owner=Identity();var inventory=Api("/grants","GET",null,owner);var entries=Items(inventory,"grants");var events=Items(Api("/audit","GET",null,owner),"events");
+            if(V(inventory,"schema")!="mel.permission-broker.grants/v1"||entries.Any(g=>V(g,"owner")!=owner))throw new InvalidOperationException("Inventaire du propriétaire non confirmé.");
+            var deviceInventory=Api("/devices","GET",null,owner);var associated=Items(deviceInventory,"devices");
+            object canEnroll;if(!deviceInventory.TryGetValue("can_enroll",out canEnroll)||!(canEnroll is bool)||associated.Any(d=>String.IsNullOrEmpty(V(d,"device_id"))||!new string[]{"ACTIVE","REVOKED","MISSING","ROTATED","HALTED"}.Contains(V(d,"status"))))throw new InvalidOperationException("Inventaire appareils non confirmé.");
+            RequireOwner(owner);
+            foreach(var row in associated){deviceRows.Add(row);devices.Items.Add(V(row,"device_id")+" · "+V(row,"status"));}
+            foreach(var row in entries){rows.Add(row);grants.Items.Add(V(row,"scope")+" · "+V(row,"resource")+" · "+V(row,"effective_status")+" · expire "+V(row,"expires_at"));}
+            foreach(var row in events)audit.Items.Add(V(row,"action")+" · "+V(row,"actor")+" · "+V(row,"grant_id")+" · "+V(row,"at"));
+            viewedOwner=owner;create.Enabled=true;revoke.Enabled=true;bindDevice.Enabled=(bool)canEnroll&&!String.IsNullOrEmpty(MelApp.ComputerId);unbindDevice.Enabled=deviceRows.Any(d=>V(d,"status")!="REVOKED");status.Text="Propriétaire : "+owner+" · "+rows.Count+" droit(s)";return true;
+        }catch(Exception ex){ClearView();status.Text="Broker indisponible : "+ex.Message;return false;}
+    }
+    string JournalFingerprint(string owner,string device){
+        using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(MelApp.Json.Serialize(new string[]{brokerOrigin.AbsoluteUri,owner,device,"companion:powershell","3600"})))).Replace("-","").ToLowerInvariant();
+    }
+    string PendingKey(string path,out bool retry){
+        retry=File.Exists(path);
+        if(!retry){
+            var key="native-"+Guid.NewGuid().ToString("N");var bytes=Encoding.UTF8.GetBytes(key);
+            using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){file.Write(bytes,0,bytes.Length);file.Flush(true);}
+        }
+        var pending=File.ReadAllText(path,Encoding.UTF8);
+        if(!System.Text.RegularExpressions.Regex.IsMatch(pending,@"^native-[0-9a-f]{32}$"))throw new InvalidOperationException("Journal local des demandes invalide.");
+        return pending;
+    }
+    void VerifyGrant(Dictionary<string,object> grant,string owner,bool revoked){
+        var id=V(grant,"id");Guid parsed;if(!Guid.TryParseExact(id,"D",out parsed)||V(grant,"owner")!=owner)throw new InvalidOperationException("Reçu Broker invalide.");
+        var query="?grant_id="+Uri.EscapeDataString(id);
+        var inventory=Api("/grants"+query,"GET",null,owner);var entries=Items(inventory,"grants");var events=Items(Api("/audit"+query,"GET",null,owner),"events");
+        if(V(inventory,"schema")!="mel.permission-broker.grants/v1"||entries.Count!=1||V(entries[0],"owner")!=owner||V(entries[0],"id")!=id)throw new InvalidOperationException("Reçu absent de l'inventaire exact.");
+        var found=entries[0];
+        foreach(var field in new string[]{"scope","resource","device_id","status","created_at","expires_at","revoked_at"})if(V(found,field)!=V(grant,field))throw new InvalidOperationException("Reçu divergent de l'inventaire.");
+        if(revoked){
+            if(V(grant,"status")!="REVOKED"||String.IsNullOrEmpty(V(grant,"revoked_at"))||events.Count(e=>V(e,"grant_id")==id&&V(e,"action")=="GRANT_REVOKED"&&V(e,"at")==V(grant,"revoked_at"))!=1)throw new InvalidOperationException("Révocation non journalisée.");
+        }else{
+            if(events.Count(e=>V(e,"grant_id")==id&&V(e,"action")=="GRANT_CREATED"&&V(e,"actor")==V(grant,"issued_by")&&V(e,"at")==V(grant,"created_at")&&V(Obj(e,"details"),"scope")==V(grant,"scope")&&V(Obj(e,"details"),"resource")==V(grant,"resource")&&V(Obj(e,"details"),"device_id")==V(grant,"device_id")&&V(Obj(e,"details"),"expires_at")==V(grant,"expires_at"))!=1)throw new InvalidOperationException("Attribution non journalisée.");
+            if(V(grant,"status")=="REVOKED"&&events.Count(e=>V(e,"grant_id")==id&&V(e,"action")=="GRANT_REVOKED"&&V(e,"at")==V(grant,"revoked_at"))!=1)throw new InvalidOperationException("Ancienne révocation non journalisée.");
+        }
+        RequireOwner(owner);
+    }
     public BrokerPermissionsForm(){
         Text="MEL Companion — Permission Center";StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(720,480);MinimumSize=new Size(600,380);BackColor=MelApp.Bg;ForeColor=MelApp.Text;Font=new Font("Segoe UI",10f);
         Controls.Add(new Label{Text="Droits centralisés du propriétaire",Dock=DockStyle.Top,Height=48,Font=new Font("Segoe UI",13f,FontStyle.Bold),ForeColor=MelApp.Text,Padding=new Padding(12,8,0,0)});
-        var split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Horizontal,SplitterDistance=230,BackColor=MelApp.Bg};
-        grants.Dock=DockStyle.Fill;grants.BackColor=MelApp.Panel;grants.ForeColor=MelApp.Text;grants.Font=new Font("Segoe UI",9f);split.Panel1.Controls.Add(grants);
+        var split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Horizontal,SplitterDistance=190,BackColor=MelApp.Bg};
+        var tabs=new TabControl{Dock=DockStyle.Fill};var grantsTab=new TabPage("Droits");var devicesTab=new TabPage("Appareils associés");
+        grants.Dock=DockStyle.Fill;grants.BackColor=MelApp.Panel;grants.ForeColor=MelApp.Text;grants.Font=new Font("Segoe UI",9f);grantsTab.Controls.Add(grants);
+        devices.Dock=DockStyle.Fill;devices.BackColor=MelApp.Panel;devices.ForeColor=MelApp.Text;
+        devicesTab.Controls.Add(devices);tabs.TabPages.Add(grantsTab);tabs.TabPages.Add(devicesTab);split.Panel1.Controls.Add(tabs);
         var auditTitle=new Label{Text="Journal d’audit (200 derniers événements)",Dock=DockStyle.Top,Height=26,ForeColor=MelApp.Text};audit.Dock=DockStyle.Fill;audit.BackColor=MelApp.Panel;audit.ForeColor=MelApp.Text;audit.Font=new Font("Segoe UI",8.5f);split.Panel2.Controls.Add(audit);split.Panel2.Controls.Add(auditTitle);Controls.Add(split);
         var footer=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=92,Padding=new Padding(10),FlowDirection=FlowDirection.LeftToRight,WrapContents=true,BackColor=MelApp.Bg};
         var refresh=new Button{Text="Actualiser",Width=110,Height=36};refresh.Click+=delegate{LoadGrants();};footer.Controls.Add(refresh);
-        var create=new Button{Text="Autoriser PowerShell (1 h)",Width=190,Height=36};create.Click+=delegate{CreateGrant();};footer.Controls.Add(create);
-        var revoke=new Button{Text="Révoquer le droit sélectionné",Width=205,Height=36};revoke.Click+=delegate{RevokeSelected();};footer.Controls.Add(revoke);
+        create.Click+=delegate{CreateGrant();};footer.Controls.Add(create);
+        revoke.Click+=delegate{RevokeSelected();};footer.Controls.Add(revoke);
+        bindDevice.Click+=delegate{ChangeBinding(false);};footer.Controls.Add(bindDevice);
+        unbindDevice.Click+=delegate{ChangeBinding(true);};footer.Controls.Add(unbindDevice);
         status.Dock=DockStyle.Bottom;status.Height=28;status.ForeColor=MelApp.Muted;Controls.Add(status);Controls.Add(footer);footer.BringToFront();status.BringToFront();Shown+=delegate{if(PromptOwnerCredentials())LoadGrants();else Close();};
-        FormClosed+=delegate{ownerPassword=null;ownerUser=null;};
+        FormClosed+=delegate{ownerPassword=null;ownerUser=null;viewedOwner=null;brokerOrigin=null;};
     }
 
     bool PromptOwnerCredentials(){
@@ -1868,10 +1965,63 @@ class BrokerPermissionsForm : Form
             if(dialog.ShowDialog(this)!=DialogResult.OK)return false;ownerUser=user.Text;ownerPassword=pass.Text;return !String.IsNullOrWhiteSpace(ownerUser)&&!String.IsNullOrEmpty(ownerPassword);
         }
     }
-    void LoadGrants(){try{var identity=Api("/health","GET",null);var result=Api("/grants","GET",null);rows.Clear();grants.Items.Clear();var items=result.ContainsKey("grants")?result["grants"] as System.Collections.IEnumerable:null;if(items!=null)foreach(var item in items){var row=item as Dictionary<string,object>;if(row==null)continue;rows.Add(row);grants.Items.Add(V(row,"scope")+" · "+V(row,"resource")+" · "+V(row,"status")+" · expire "+V(row,"expires_at"));}status.Text="Propriétaire : "+V(identity,"owner")+" · "+rows.Count+" droit(s)";LoadAudit();}catch(Exception ex){status.Text="Broker indisponible : "+ex.Message;}}
-    void LoadAudit(){try{var result=Api("/audit","GET",null);audit.Items.Clear();var events=result.ContainsKey("events")?result["events"] as System.Collections.IEnumerable:null;if(events!=null)foreach(var item in events){var row=item as Dictionary<string,object>;if(row==null)continue;audit.Items.Add(V(row,"action")+" · "+V(row,"actor")+" · "+V(row,"grant_id")+" · "+V(row,"at"));}}catch(Exception ex){audit.Items.Clear();audit.Items.Add("Journal indisponible : "+ex.Message);}}
-    void CreateGrant(){if(String.IsNullOrWhiteSpace(MelApp.ComputerId)){status.Text="Identifiant de cet appareil indisponible.";return;}if(MessageBox.Show("Attribuer à cet appareil un droit PowerShell valable une heure ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;try{var payload=new Dictionary<string,object>{{"scope","companion:powershell"},{"resource",MelApp.ComputerId},{"device_id",MelApp.ComputerId},{"ttl_seconds",3600}};var h=Headers();h["idempotency-key"]="native-"+Guid.NewGuid().ToString("N");var raw=MelApp.Http(MelApp.Server+"/api/permissions/v1/grants","POST",MelApp.Json.Serialize(payload),h);var result=MelApp.Json.Deserialize<Dictionary<string,object>>(raw);status.Text=result.ContainsKey("ok")&&Convert.ToBoolean(result["ok"])?"Droit attribué.":"Attribution non confirmée.";LoadGrants();}catch(Exception ex){status.Text="Attribution refusée : "+ex.Message;}}
-    void RevokeSelected(){int i=grants.SelectedIndex;if(i<0||i>=rows.Count){status.Text="Sélectionne un droit.";return;}var id=V(rows[i],"id");if(id.Length==0){status.Text="Identifiant absent.";return;}if(MessageBox.Show("Révoquer immédiatement ce droit ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;try{Api("/grants/"+Uri.EscapeDataString(id)+"/revoke","POST","{}");status.Text="Révocation demandée.";LoadGrants();}catch(Exception ex){status.Text="Révocation refusée : "+ex.Message;}}
+    void ChangeBinding(bool remove){
+        if(viewedOwner==null||(remove?!unbindDevice.Enabled:!bindDevice.Enabled))return;
+        var owner=viewedOwner;var device=MelApp.ComputerId;
+        if(remove){int i=devices.SelectedIndex;if(i<0||i>=deviceRows.Count||V(deviceRows[i],"status")=="REVOKED")return;device=V(deviceRows[i],"device_id");}
+        if(String.IsNullOrEmpty(device))return;
+        if(MessageBox.Show((remove?"Révoquer l'association et ses droits MEL : ":"Associer explicitement cet appareil : ")+device+" ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        bindDevice.Enabled=false;unbindDevice.Enabled=false;create.Enabled=false;revoke.Enabled=false;
+        try{
+            RequireOwner(owner);
+            var receipt=remove?Api("/devices/"+Uri.EscapeDataString(device)+"/revoke","POST","{}",owner):Api("/devices","POST",MelApp.Json.Serialize(new Dictionary<string,object>{{"device_id",device},{"confirm",true}}),owner);
+            object revoked;
+            if(!Ok(receipt)||V(receipt,"device_id")!=device||(remove&&(!receipt.TryGetValue("revoked",out revoked)||!(revoked is bool)||!(bool)revoked)))throw new InvalidOperationException("Reçu d'association non confirmé.");
+            var inventory=Items(Api("/devices","GET",null,owner),"devices");
+            if(inventory.Count(d=>V(d,"device_id")==device&&V(d,"status")== (remove?"REVOKED":"ACTIVE")&&(remove?!String.IsNullOrEmpty(V(d,"revoked_at")):String.IsNullOrEmpty(V(d,"revoked_at"))))!=1)throw new InvalidOperationException("Association non confirmée dans l'inventaire.");
+            RequireOwner(owner);
+            if(LoadGrants())status.Text=remove?"Association révoquée.":"Association enregistrée.";
+        }catch(Exception ex){ClearView();status.Text="Association non confirmée : "+ex.Message;}
+    }
+    void CreateGrant(){
+        if(viewedOwner==null||String.IsNullOrWhiteSpace(MelApp.ComputerId))return;
+        if(MessageBox.Show("Attribuer à cet appareil un droit PowerShell valable une heure ? Une demande non confirmée sera reprise avec le même identifiant.","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        var owner=viewedOwner;var device=MelApp.ComputerId;create.Enabled=false;revoke.Enabled=false;
+        try{
+            RequireOwner(owner);
+            var fingerprint=JournalFingerprint(owner,device);var dir=Path.Combine(MelApp.MelDir,"permission-pending");Directory.CreateDirectory(dir);
+            var path=Path.Combine(dir,fingerprint+".key");
+            using(var gate=new Mutex(false,@"Local\MEL-Permission-"+fingerprint)){
+                bool acquired=false;
+                try{
+                    try{acquired=gate.WaitOne(0);}catch(AbandonedMutexException){acquired=true;}
+                    if(!acquired)throw new InvalidOperationException("Demande déjà en cours.");
+                    bool retry;var key=PendingKey(path,out retry);RequireOwner(owner);
+                    var payload=new Dictionary<string,object>{{"scope","companion:powershell"},{"resource",device},{"device_id",device},{"ttl_seconds",3600}};
+                    var receipt=Api("/grants","POST",MelApp.Json.Serialize(payload),owner,key);var grant=Obj(receipt,"grant");object replayed;
+                    long created,expires;
+                    if(!Ok(receipt)||!receipt.TryGetValue("replayed",out replayed)||!(replayed is bool)||((bool)replayed&&!retry)||V(grant,"scope")!="companion:powershell"||V(grant,"resource")!=device||V(grant,"device_id")!=device||!Int64.TryParse(V(grant,"created_at"),out created)||!Int64.TryParse(V(grant,"expires_at"),out expires)||expires-created!=3600000||!(V(grant,"status")=="ACTIVE"||V(grant,"status")=="REVOKED"))throw new InvalidOperationException("Attribution non confirmée.");
+                    VerifyGrant(grant,owner,false);
+                    File.Delete(path);
+                    var active=V(grant,"status")=="ACTIVE"&&expires>(DateTime.UtcNow.Ticks-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).Ticks)/TimeSpan.TicksPerMillisecond;
+                    if(LoadGrants())status.Text=active?"Droit attribué et journalisé.":"Ancienne demande clôturée : droit expiré ou révoqué.";
+                }finally{if(acquired)gate.ReleaseMutex();}
+            }
+        }catch(Exception ex){ClearView();status.Text="Attribution non confirmée : "+ex.Message;}
+    }
+    void RevokeSelected(){
+        int i=grants.SelectedIndex;if(viewedOwner==null||i<0||i>=rows.Count)return;
+        var selected=rows[i];var owner=viewedOwner;var id=V(selected,"id");Guid parsed;
+        if(V(selected,"owner")!=owner||!Guid.TryParseExact(id,"D",out parsed)){ClearView();status.Text="Droit non vérifié.";return;}
+        if(MessageBox.Show("Révoquer immédiatement ce droit ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        create.Enabled=false;revoke.Enabled=false;
+        try{
+            RequireOwner(owner);var receipt=Api("/grants/"+Uri.EscapeDataString(id)+"/revoke","POST","{}",owner);var grant=Obj(receipt,"grant");
+            if(!Ok(receipt)||V(grant,"id")!=id)throw new InvalidOperationException("Révocation non confirmée.");
+            VerifyGrant(grant,owner,true);
+            if(LoadGrants())status.Text="Droit révoqué et journalisé.";
+        }catch(Exception ex){ClearView();status.Text="Révocation non confirmée : "+ex.Message;}
+    }
 }
 
 class MainForm : Form
