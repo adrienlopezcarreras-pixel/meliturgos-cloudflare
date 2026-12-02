@@ -8,6 +8,7 @@ on:
       - '.github/workflows/companion-late-ollama-result-ci.yml'
       - '.github/workflows/companion-native-resource-telemetry-ci.yml'
       - '.github/workflows/companion-ollama-consent-gate-ci.yml'
+      - '.github/workflows/companion-ollama-cooperative-cancel-ci.yml'
       - '.github/workflows/companion-ollama-gpu-proof-ci.yml'
       - '.github/workflows/companion-ollama-result-proof-ci.yml'
       - '.github/workflows/companion-owner-compute-status-ci.yml'
@@ -31,6 +32,8 @@ on:
       - 'tests/gen2/companion-ollama-result-route.integration.test.mjs'
       - 'tests/gen2/companion-owner-compute-status.test.mjs'
       - 'tests/gen2/companion-prebootstrap-deadline.test.mjs'
+      - 'tests/windows/companion-ollama-http-cancel-smoke.ps1'
+      - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
       - 'windows-companion/MEL-Companion.cs'
   workflow_dispatch:
 
