@@ -562,7 +562,7 @@ test('completion gate uses the workflow file identity, not a mutable run title',
 });
 
 test('runtime reconciliation cannot bypass branch protection, release batching or exact-SHA deduplication', async () => {
-  const yaml = await readFile(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url), 'utf8');
+  const yaml = readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url), 'utf8');
   for (const key of ['MEL_REQUIRE_PROTECTED_REFS','MEL_SKIP_ALREADY_ATTEMPTED_SHA','MEL_RELEASE_BATCH_WINDOW_MS']) {
     assert.ok(yaml.split('\n').find(line => line.includes(key + ':'))?.includes('inputs.reconcile_only == true'), key);
   }
