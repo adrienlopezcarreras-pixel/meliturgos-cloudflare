@@ -242,6 +242,15 @@ jobs:
             echo "AUTONOMY_CHAIN_IDLE advanced=$ADVANCED paused=$PAUSED bridge_ready=$READY work_remaining=$WORK_REMAINING depth=$CHAIN_DEPTH"
             exit 0
           fi
+          # An infrastructure-wide outage is not progress. With no active job
+          # and an approved mission still awaiting implementation, stop only
+          # this recursive chain; the persistent supervisor and hourly tick
+          # retain their recovery policy and can resume when providers return.
+          NO_ACTIVE_JOBS="$(node -p "JSON.parse(require('fs').readFileSync('gen2-42-runtime-tick-proof.json','utf8')).progress?.active_jobs===0?'true':'false'")"
+          if [ "$MAX" = "true" ] && [ "$ADVANCED" != "true" ] && [ "$BLOCK" = "ALL_PROVIDERS_FAILED" ] && [ "$ACTIVE_JOB_STATUS" = "TEACHER_APPROVED" ] && [ -n "$ACTIVE_JOB_ID" ] && [ "$NO_ACTIVE_JOBS" = "true" ]; then
+            echo "AUTONOMY_CHAIN_DEFERRED_PROVIDER_OUTAGE"
+            exit 0
+          fi
           if [ "$MAX" = "true" ] && [ "$WAITING_EXTERNAL" = "true" ] && [ "$BLOCK" = "DEFERRED_PROVIDER_RETRY_PENDING" ] && [ "$CHAIN_DEPTH" -lt 2 ]; then
             # A five-minute model cooldown is not a cloud proof. Wait it out once
             # and continue; do not hold the runner for the hour-long killed park.
