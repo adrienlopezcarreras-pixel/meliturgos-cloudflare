@@ -1,0 +1,211 @@
+name: Device Triad Validation CI
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-apk-build.yml'
+      - '.github/workflows/android-companion-maintenance-ci.yml'
+      - '.github/workflows/android-release-build.yml'
+      - '.github/workflows/device-triad-validation-ci.yml'
+      - '.github/workflows/mini-android-windows-triad-audit.yml'
+      - '.github/workflows/mini-partition-preflight-ci.yml'
+      - '.github/workflows/windows-native-triad-phase-contract.yml'
+      - '.github/workflows/windows-triad-readonly-contract.yml'
+      - 'android-companion/**'
+      - 'assets/MEL-Computer-*.ps1'
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'contracts/mel-link-v2.json'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'docs/MINI-ANDROID-WINDOWS-TRIAD-AUDIT-2026-10-10.md'
+      - 'firmware/waveshare-terminal/**'
+      - 'scripts/ci/device-triad-plan.mjs'
+      - 'scripts/cloudflare-api-relay-runner.mjs'
+      - 'scripts/mini-triad-audit.mjs'
+      - 'src/devices/android-apk-stage-companion.js'
+      - 'src/devices/android-maintenance-companion.js'
+      - 'src/devices/computer-companion-api.js'
+      - 'src/devices/mini-firmware-stage-companion.js'
+      - 'src/devices/mini-maintenance-companion.js'
+      - 'src/devices/mini-readonly-companion.js'
+      - 'src/devices/triad-activity-readonly.js'
+      - 'tests/android-companion-maintenance.test.mjs'
+      - 'tests/ci-device-triad-plan.test.mjs'
+      - 'tests/companion-engine-version.test.mjs'
+      - 'tests/companion-exec-pipe-drain.test.mjs'
+      - 'tests/companion-heartbeat-loopback.test.mjs'
+      - 'tests/companion-heartbeat-recovery.test.mjs'
+      - 'tests/companion-powershell-engine-contract.test.mjs'
+      - 'tests/companion-startup-entry.test.mjs'
+      - 'tests/companion-triad-activity-readonly.test.mjs'
+      - 'tests/computer-companion-api.test.mjs'
+      - 'tests/mini-companion-async-backup.test.mjs'
+      - 'tests/mini-companion-maintenance-assess.test.mjs'
+      - 'tests/mini-companion-owner-readonly.test.mjs'
+      - 'tests/mini-firmware-image-preflight.test.mjs'
+      - 'tests/mini-firmware-stage-*.mjs'
+      - 'tests/mini-firmware-stage-companion.test.mjs'
+      - 'tests/mini-local-readonly-preflight.test.mjs'
+      - 'tests/mini-ota-backup-preflight.test.mjs'
+      - 'tests/mini-ota-select-preflight.test.mjs'
+      - 'tests/mini-ota-upgrade-plan.test.mjs'
+      - 'tests/mini-partition-python-fixtures.test.mjs'
+      - 'tests/mini-triad-protocol-contract.test.mjs'
+      - 'tests/mini-triad-protocol-stress.cpp'
+      - 'tests/windows-native-triad-phase-label.test.mjs'
+      - 'tests/windows/companion-*.ps1'
+      - 'tests/write-android-maintenance-scripts.mjs'
+      - 'tools/android-companion/MEL-Android-WiFi-Pairing.ps1'
+      - 'tools/mini-updater/inspect_image.py'
+      - 'tools/mini-updater/inspect_ota_backup.py'
+      - 'tools/mini-updater/inspect_ota_state.py'
+      - 'tools/mini-updater/inspect_partitions.py'
+      - 'tools/mini-updater/local_readonly_preflight.py'
+      - 'tools/mini-updater/ota_backup_worker.py'
+      - 'tools/mini-updater/plan_ota_upgrade.py'
+      - 'windows-companion/**'
+      - 'windows-companion/MEL-Companion.cs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/android-apk-build.yml'
+      - '.github/workflows/android-companion-maintenance-ci.yml'
+      - '.github/workflows/android-release-build.yml'
+      - '.github/workflows/device-triad-validation-ci.yml'
+      - '.github/workflows/mini-android-windows-triad-audit.yml'
+      - '.github/workflows/mini-partition-preflight-ci.yml'
+      - 'android-companion/**'
+      - 'assets/MEL-Computer-*.ps1'
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'contracts/mel-link-v2.json'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'docs/MINI-ANDROID-WINDOWS-TRIAD-AUDIT-2026-10-10.md'
+      - 'firmware/waveshare-terminal/**'
+      - 'scripts/ci/device-triad-plan.mjs'
+      - 'scripts/cloudflare-api-relay-runner.mjs'
+      - 'scripts/mini-triad-audit.mjs'
+      - 'src/devices/android-apk-stage-companion.js'
+      - 'src/devices/android-maintenance-companion.js'
+      - 'src/devices/computer-companion-api.js'
+      - 'src/devices/mini-firmware-stage-companion.js'
+      - 'src/devices/mini-maintenance-companion.js'
+      - 'src/devices/mini-readonly-companion.js'
+      - 'tests/android-companion-maintenance.test.mjs'
+      - 'tests/ci-device-triad-plan.test.mjs'
+      - 'tests/companion-engine-version.test.mjs'
+      - 'tests/companion-exec-pipe-drain.test.mjs'
+      - 'tests/companion-heartbeat-loopback.test.mjs'
+      - 'tests/companion-heartbeat-recovery.test.mjs'
+      - 'tests/companion-powershell-engine-contract.test.mjs'
+      - 'tests/companion-startup-entry.test.mjs'
+      - 'tests/computer-companion-api.test.mjs'
+      - 'tests/mini-companion-async-backup.test.mjs'
+      - 'tests/mini-companion-maintenance-assess.test.mjs'
+      - 'tests/mini-companion-owner-readonly.test.mjs'
+      - 'tests/mini-firmware-image-preflight.test.mjs'
+      - 'tests/mini-firmware-stage-*.mjs'
+      - 'tests/mini-firmware-stage-companion.test.mjs'
+      - 'tests/mini-local-readonly-preflight.test.mjs'
+      - 'tests/mini-ota-backup-preflight.test.mjs'
+      - 'tests/mini-ota-select-preflight.test.mjs'
+      - 'tests/mini-ota-upgrade-plan.test.mjs'
+      - 'tests/mini-partition-python-fixtures.test.mjs'
+      - 'tests/mini-triad-protocol-contract.test.mjs'
+      - 'tests/mini-triad-protocol-stress.cpp'
+      - 'tests/windows/companion-*.ps1'
+      - 'tests/write-android-maintenance-scripts.mjs'
+      - 'tools/android-companion/MEL-Android-WiFi-Pairing.ps1'
+      - 'tools/mini-updater/inspect_image.py'
+      - 'tools/mini-updater/inspect_ota_backup.py'
+      - 'tools/mini-updater/inspect_ota_state.py'
+      - 'tools/mini-updater/inspect_partitions.py'
+      - 'tools/mini-updater/local_readonly_preflight.py'
+      - 'tools/mini-updater/ota_backup_worker.py'
+      - 'tools/mini-updater/plan_ota_upgrade.py'
+      - 'windows-companion/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: device-triad-validation-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      triad: ${{ steps.route.outputs.triad }}
+      android: ${{ steps.route.outputs.android }}
+      partition: ${{ steps.route.outputs.partition }}
+      native: ${{ steps.route.outputs.native }}
+      readonly: ${{ steps.route.outputs.readonly }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - run: node --test tests/ci-device-triad-plan.test.mjs
+      - name: Route exact PR or push change set
+        id: route
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {selectPlan} from './scripts/ci/device-triad-plan.mjs';
+          const event=process.env.CI_EVENT;
+          let changed=[];
+          if(event!=='workflow_dispatch'){
+            const base=process.env.CI_BASE, head=process.env.CI_HEAD;
+            if(!/^[a-f0-9]{40}$/.test(head||''))throw Error('missing head SHA');
+            if(/^[a-f0-9]{40}$/.test(base||'')&&!/^0+$/.test(base)){
+              try {
+                changed=execFileSync('git',['diff','--name-only','--no-renames','-z',base+(event==='pull_request'?'...':'..')+head],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+              } catch(e) {
+                if(event==='pull_request')throw e;
+                console.log('Push base unavailable; conservatively select every push suite');
+              }
+            } else if(event==='pull_request')throw Error('missing PR base SHA');
+          }
+          const selected=selectPlan(changed,{event});
+          console.log(JSON.stringify({event,selected},null,2));
+          const mapping={"triad":"mini-android-windows-triad-audit","android":"android-companion-maintenance-ci","partition":"mini-partition-preflight-ci","native":"windows-native-triad-phase-contract","readonly":"windows-triad-readonly-contract"};
+          for(const [id,name] of Object.entries(mapping))appendFileSync(process.env.GITHUB_OUTPUT,id+'='+selected.includes(name)+'\n');
+          JS
+  triad:
+    needs: plan
+    if: needs.plan.outputs.triad == 'true'
+    uses: ./.github/workflows/mini-android-windows-triad-audit.yml
+  android:
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
+    uses: ./.github/workflows/android-companion-maintenance-ci.yml
+  partition:
+    needs: plan
+    if: needs.plan.outputs.partition == 'true'
+    uses: ./.github/workflows/mini-partition-preflight-ci.yml
+  readonly-labels:
+    needs: plan
+    if: needs.plan.outputs.native == 'true' || needs.plan.outputs.readonly == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - name: Read-only activity and native label contracts without duplicate invocations
+        env:
+          NATIVE: ${{ needs.plan.outputs.native }}
+        run: |
+          if [ "$NATIVE" = true ]; then
+            node --test tests/windows-native-triad-phase-label.test.mjs tests/companion-triad-activity-readonly.test.mjs
+          else
+            node --test tests/companion-triad-activity-readonly.test.mjs
+          fi
