@@ -35,7 +35,10 @@ export async function recordError(db, { source, code, detail = '', now = Date.no
   const fingerprint = errorFingerprint(source, code);
   await db.prepare(`INSERT INTO mel_error_ledger (fingerprint, source, code, detail, count, first_seen, last_seen, status)
     VALUES (?, ?, ?, ?, 1, ?, ?, ?)
-    ON CONFLICT(fingerprint) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen, detail = excluded.detail`)
+    ON CONFLICT(fingerprint) DO UPDATE SET count = count + 1,
+      first_seen = MIN(first_seen, excluded.first_seen),
+      detail = CASE WHEN excluded.last_seen > last_seen THEN excluded.detail ELSE detail END,
+      last_seen = MAX(last_seen, excluded.last_seen)`)
     .bind(fingerprint, clean(source, 160), clean(code, 120), clean(detail, 300), now, now, covered ? 'COVERED' : 'OPEN').run();
   return fingerprint;
 }
