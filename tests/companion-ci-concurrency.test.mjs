@@ -20,7 +20,7 @@ test('OAuth bootstrap runs on pull requests that change dependency or deploy pre
   const text = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
   const push = text.slice(text.indexOf('  push:'), text.indexOf('  pull_request:'));
   const pull = text.slice(text.indexOf('  pull_request:'), text.indexOf('  workflow_dispatch:'));
-  for (const path of ['scripts/check-companion-auth-deploy.mjs', 'package.json', 'package-lock.json']) {
+  for (const path of ['scripts/check-companion-auth-deploy.mjs', 'scripts/check-companion-powershell-discovery.mjs', 'package.json', 'package-lock.json']) {
     assert.ok(push.includes("'" + path + "'"), 'push path missing: ' + path);
     assert.ok(pull.includes("'" + path + "'"), 'pull_request path missing: ' + path);
   }
@@ -38,4 +38,17 @@ test('OAuth automatic qualification runs once per feature PR and retains main pu
   assert.match(text, /node-version: '24'/);
   assert.match(text, /npx wrangler deploy --dry-run/);
   assert.match(text, /Run OAuth bootstrap and token boundary tests/);
+});
+
+test('live OAuth discovery uses the existing read-only job without claiming deployment readiness', () => {
+  const text = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
+  const start = text.indexOf('      - name: Observe live PowerShell OAuth discovery (read-only evidence)');
+  const end = text.indexOf('      - name:', start + 1);
+  assert.ok(start >= 0 && end > start);
+  const step = text.slice(start, end);
+  assert.match(step, /node scripts\/check-companion-powershell-discovery\.mjs disabled/);
+  assert.match(step, /GITHUB_STEP_SUMMARY/);
+  assert.match(step, /deployment readiness remains unproven/);
+  assert.doesNotMatch(step, /secrets\.|wrangler|curl|Authorization:/);
+  assert.match(text, /permissions:\s*\n\s+contents: read/);
 });

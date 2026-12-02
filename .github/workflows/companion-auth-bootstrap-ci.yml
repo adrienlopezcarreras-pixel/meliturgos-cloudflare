@@ -12,6 +12,7 @@ on:
       - 'wrangler.companion-auth.jsonc'
       - 'wrangler.jsonc'
       - 'scripts/check-companion-auth-deploy.mjs'
+      - 'scripts/check-companion-powershell-discovery.mjs'
       - 'package.json'
       - 'package-lock.json'
       - 'tests/companion-auth-bootstrap.test.mjs'
@@ -37,6 +38,7 @@ on:
       - 'package-lock.json'
       - 'package.json'
       - 'scripts/check-companion-auth-deploy.mjs'
+      - 'scripts/check-companion-powershell-discovery.mjs'
       - 'tests/companion-auth-bootstrap.test.mjs'
       - 'tests/companion-auth-consent-page.test.mjs'
       - 'tests/companion-auth-consent-scopes.test.mjs'
@@ -74,6 +76,15 @@ jobs:
             echo 'Static deployment prerequisites satisfied; runtime credentials and end-to-end security review remain mandatory'
           else
             echo 'Static deployment prerequisites are incomplete; no deployment will be attempted'
+          fi
+      - name: Observe live PowerShell OAuth discovery (read-only evidence)
+        run: |
+          echo '### Production OAuth discovery (expected disabled)' >> "$GITHUB_STEP_SUMMARY"
+          if node scripts/check-companion-powershell-discovery.mjs disabled; then
+            echo 'Both public metadata endpoints match the disabled PowerShell mode.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Live discovery did not verify the disabled mode; deployment readiness remains unproven.' >> "$GITHUB_STEP_SUMMARY"
+            echo '::warning::Live PowerShell OAuth discovery not verified; no deployment attempted.'
           fi
       - name: Syntax-check authorization Worker and consent renderer
         run: node --check src/companion-auth/index.js && node --check src/companion-auth/consent-page.js
