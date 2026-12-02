@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {families} from '../scripts/ci/linux-contracts-plan.mjs';
 
 const read = name => readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
 const names = [
@@ -37,7 +38,17 @@ test('canonical release and sensitive validation still require full regression',
  assert.match(autonomy,/gen2-17-full-suite:[\s\S]*?if:.*github\.event_name == 'pull_request'/);
  assert.match(autonomy,/run: npm test/);
  const backup=read('mel-res-05-encrypted-backup-ci');
- assert.match(backup,/name: Full regression suite[\s\S]*?if: github\.event_name == 'pull_request'\n\s+run: npm test/);
+ const entry=read('linux-contracts-ci');
+ const backupFamily=families.find(f=>f.name==='mel-res-05-encrypted-backup-ci');
+ assert.ok(backupFamily?.full && backupFamily?.security && backupFamily?.check && backupFamily?.install);
+ assert.doesNotMatch(backup,/^  pull_request:/m);
+ assert.match(entry,/^  pull_request:/m);
+ for(const path of backupFamily.paths)assert.ok(entry.includes("      - '"+path+"'"),path);
+ for(const path of backupFamily.tests)assert.ok(backup.includes(path),path);
+ assert.ok(entry.includes("if(plan.full)") && entry.includes("run('npm',['test'])"));
+ assert.ok(entry.includes("if(plan.security)") && entry.includes("scripts/runtime-security-gate.mjs"));
+ assert.match(backup,/^  schedule:/m);
+ assert.match(backup,/^  workflow_dispatch:/m);
  assert.match(backup,/isolated-snapshot-restore:[\s\S]*?group: mel-isolated-snapshot-restore\n\s+cancel-in-progress: false/);
 });
 

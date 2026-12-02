@@ -357,7 +357,7 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
     const engineHeartbeatAt=Date.now()+60000;
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,
-      body:JSON.stringify({engine_version:'1.3.0',engine_heartbeat_at:engineHeartbeatAt,active_window:'MEL_TEST',local_compute_enabled:false,dev_executor:{status:'RUNNING',heartbeat_at:Date.now()}})
+      body:JSON.stringify({engine_version:'1.3.0',engine_heartbeat_at:engineHeartbeatAt,command_queue_state:'journal_delivery_failed',active_window:'MEL_TEST',local_compute_enabled:false,dev_executor:{status:'RUNNING',heartbeat_at:Date.now()}})
     }),env);
     payload=await response.json();
     assert.equal(payload.engine_online,true);
@@ -372,18 +372,22 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
       'PowerShell heartbeat must be recorded independently from native supervisor');
     assert.equal(Number(direct.last_seen_at),Number(seenBefore.last_seen_at));
     assert.equal(JSON.parse(direct.metadata).dev_executor_status,'RUNNING');
+    assert.equal(JSON.parse(direct.metadata).command_queue_diag.state,'journal_delivery_failed');
+    assert.equal(JSON.parse(direct.metadata).command_queue_diag.received_at,directSeen);
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
-      method:'POST',headers,body:JSON.stringify({version:'2.3.17'})
+      method:'POST',headers,body:JSON.stringify({version:'2.3.17',command_queue_state:'idle'})
     }),env);
     assert.equal(response.status,200);
     const afterUi=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-engine-heartbeat').first();
     assert.equal(JSON.parse(afterUi.metadata).dev_executor_status,'RUNNING','native heartbeat cannot erase independent executor evidence');
+    assert.deepEqual(JSON.parse(afterUi.metadata).command_queue_diag,JSON.parse(direct.metadata).command_queue_diag);
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
-      method:'POST',headers,body:JSON.stringify({engine_version:'1.5.2',dev_executor:{status:'RUNNING',heartbeat_at:Date.now()-120000}})
+      method:'POST',headers,body:JSON.stringify({engine_version:'1.5.2',command_queue_state:'PRIVATE_PATH_OR_COMMAND',dev_executor:{status:'RUNNING',heartbeat_at:Date.now()-120000}})
     }),env);
     assert.equal(response.status,200);
     const expired=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-engine-heartbeat').first();
     assert.equal(JSON.parse(expired.metadata).dev_executor_status,'UNAVAILABLE','process alive is not a confirmed cloud heartbeat');
+    assert.equal(JSON.parse(expired.metadata).command_queue_diag,null);
   }finally{DB.close();}
 });
 
@@ -395,7 +399,7 @@ test('Windows Companion 2.3.21 preserves interactive desktop geometry and engine
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.32"/);
+  assert.match(companion,/\$Version = "1\.5\.33"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -1068,4 +1072,16 @@ test('expired read-only observation receipt releases the journal without revivin
   }
   assert.equal((await post('unknown')).status,409);
  }finally{DB.close();}
+});
+
+test('queue diagnosis preserves the durable result before a claim and never contains the journal payload',async()=>{
+ const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
+ const flush=companion.slice(companion.indexOf('function Flush-CommandResult {'),companion.indexOf('function Submit-CommandResult'));
+ for(const phase of ['journal_read_failed','journal_delivery_failed','journal_cleanup_failed'])assert.ok(flush.includes(phase));
+ assert.ok(flush.indexOf('COMPUTER_RESULT_ACK_INVALID')<flush.indexOf('[System.IO.File]::Delete($script:ResultJournal)'));
+ const loop=companion.slice(companion.lastIndexOf('while (-not $script:MelExitRequested)'));
+ assert.ok(loop.indexOf('Flush-CommandResult')<loop.indexOf('/api/computer/v1/commands'));
+ assert.match(loop,/if \(-not \(Flush-CommandResult\)\) \{ Start-Sleep -Seconds 2; continue \}/);
+ assert.match(companion,/\$body\.command_queue_state = \$script:CommandQueueState/);
+ assert.match(loop,/COMPUTER_CLAIM_ACK_INVALID/);
 });

@@ -15,6 +15,7 @@ on:
   # soon as the candidate full CI finishes green.
   workflow_run:
     workflows: [full-candidate-ci]
+    branches: [candidate/mel-clean-autonomy]
     types: [completed]
 
 permissions:

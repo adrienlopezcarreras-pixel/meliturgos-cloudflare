@@ -156,7 +156,7 @@ test('owner and safety pauses before or during readiness dominate every automati
 
 test('cancelled outcome is explicitly recoverable, never a grant to start MAX',()=>{
  const repo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
- const comment=releaseOutcomeComment({action:'completed',workflow_run:{name:'deploy-cloudflare-release',id:123,head_sha:SHA,
+ const comment=releaseOutcomeComment({action:'completed',workflow_run:{name:'deploy-cloudflare-release',path:'.github/workflows/deploy-cloudflare-release.yml',id:123,head_sha:SHA,
   conclusion:'cancelled',event:'workflow_dispatch',head_branch:'main',repository:{full_name:repo},head_repository:{full_name:repo}}});
  assert.match(comment,/RECOVERY_REQUIRED/);assert.match(comment,/Conserver la pause/);assert.match(comment,/nouvelle release officielle entièrement vérifiée/);
 });

@@ -25,7 +25,7 @@ permissions:
 jobs:
   evolution:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -50,17 +50,6 @@ jobs:
           node --check src/security/runtime-permissions.js
       - name: Run evolution contract tests
         run: node --test tests/roadmap/evolution-casefold-ids.test.mjs tests/roadmap/evolution-healthcheck.test.mjs tests/roadmap/evolution-review.test.mjs tests/roadmap/evolution-gap-capture.test.mjs tests/roadmap/evolution-autonomy-queue.test.mjs tests/roadmap/evolution-inbox.test.mjs tests/roadmap/evolution-storage.test.mjs tests/roadmap/evolution-capabilities.test.mjs tests/roadmap-live-refresh.test.mjs tests/gen2/runtime-permissions.test.mjs
-  full-validation:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
-        with:
-          node-version: '22'
-          cache: npm
       - name: Install exact lockfile
         run: npm ci
       - name: Full syntax validation

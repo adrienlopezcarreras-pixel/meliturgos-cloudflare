@@ -32,19 +32,21 @@ test('manual, shared or unknown paths fail conservatively',()=>{
 test('all old paths, test files, syntax and full gates survive consolidation',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const router=read('.github/workflows/mel-autonomy-contracts-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ assert.doesNotMatch(router,/^  pull_request:/m);
  for(const s of suites){
   const legacy=read('.github/workflows/'+s.name+'.yml');
   assert.doesNotMatch(legacy,/^  pull_request:/m);
   assert.match(legacy,/^  workflow_dispatch:/m);
   if(s.name==='max-cloud-readiness-ci')assert.match(legacy,/^  push:/m);
-  for(const p of [...s.paths,...s.tests,...s.syntax])assert.ok(router.includes("      - '"+p+"'"),p);
+  for(const p of [...s.paths,...s.tests,...s.syntax])assert.ok(entry.includes("      - '"+p+"'"),p);
   const old=[...new Set([...legacy.matchAll(/node --test(?:\s+tests\/[\w./-]+\.test\.mjs)+/g)].flatMap(x=>[...x[0].matchAll(/tests\/[\w./-]+\.test\.mjs/g)].map(y=>y[0])))];
   assert.deepEqual(old,s.tests);
   const syntax=[...new Set([...legacy.matchAll(/node --check ([\w./-]+\.mjs|[\w./-]+\.js)/g)].map(x=>x[1]))];
   assert.deepEqual(syntax,s.syntax);
   assert.equal(s.full,/^\s*(?:-\s*)?run: npm test\s*$/m.test(legacy),s.name+' full gate');
  }
- for(const p of sharedPaths)assert.ok(router.includes("      - '"+p+"'"),p);
+ for(const p of sharedPaths)assert.ok(entry.includes("      - '"+p+"'"),p);
  assert.match(router,/if\(plan\.full\)/);
  assert.match(router,/permissions:\n  contents: read/);
  assert.match(router,/Independent live gates remain mandatory/);
