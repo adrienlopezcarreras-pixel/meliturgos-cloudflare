@@ -129,6 +129,13 @@ function requiresPowerShellPermission(plan){
 async function checkPowerShellGrant(env,deviceId,plan){
  const owner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
  if(!owner)return {ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED",unavailable:true};
+ // V1 execution is primary-owner only. Never reinterpret an old command
+ // under another namespace, including when the configured owner changes.
+ // Legacy unbound PowerShell plans must be explicitly reissued.
+ if(typeof plan?.permission_owner_id!=="string"||!plan.permission_owner_id)
+  return {ok:false,code:"PERMISSION_PLAN_OWNER_MISSING"};
+ if(plan.permission_owner_id!==owner)
+  return {ok:false,code:"PERMISSION_PLAN_OWNER_CHANGED"};
  const grantId=String(plan?.permission_grant_id||"");
  if(!grantId)return {ok:false,code:"PERMISSION_GRANT_ID_MISSING"};
  try{
@@ -237,7 +244,7 @@ async function ownerCommand(request,env){
  const id=safe(b.computer_id);const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();const device=normalizeDevice(row);
  if(!device)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404); if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
  const session=safe(b.session_id)||crypto.randomUUID();const steps=(Array.isArray(b.steps)?b.steps:[]).map((x,i)=>({...x,id:String(x?.id||`step-${i+1}`)}));
- let permissionGrantId=null;
+ let permissionGrantId=null,permissionOwnerId=null;
  if(steps.some(step=>String(step?.action||"")==="system.exec")){
   if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
   if(!device.allowed_apps.includes("powershell"))return json({ok:false,code:"POWERSHELL_LOCAL_OPT_IN_REQUIRED"},403);
@@ -250,6 +257,7 @@ async function ownerCommand(request,env){
   const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
   if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
   permissionGrantId=grant.grant_id;
+  permissionOwnerId=permissionOwner;
  }
  // Desktop control is live only when the Windows command engine, not merely
  // the Companion shell, has a recent heartbeat. Fail before queuing commands
@@ -278,7 +286,7 @@ async function ownerCommand(request,env){
  // mission completion from a single remote observation or a reused session ID.
  if(b.cleanup_on_completion===true && b.approve_sensitive!==true)
   return json({ok:false,code:"CLEANUP_EXPLICIT_APPROVAL_REQUIRED"},403);
- const commandPlan={...plan.request,...(b.cleanup_on_completion===true?{cleanup_on_completion:true}:{}),...(permissionGrantId?{permission_grant_id:permissionGrantId}:{}),...(commandSteps.length?{steps:commandSteps}:{})};
+ const commandPlan={...plan.request,...(b.cleanup_on_completion===true?{cleanup_on_completion:true}:{}),...(permissionGrantId?{permission_grant_id:permissionGrantId,permission_owner_id:permissionOwnerId}:{}),...(commandSteps.length?{steps:commandSteps}:{})};
  await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)").bind(cid,device.id,session,JSON.stringify(commandPlan),"PENDING",Date.now()).run();
  return json({ok:true,command_id:cid,status:"PENDING",decisions:plan.decisions},202);
 }
@@ -583,7 +591,7 @@ async function ownerPcControl(request,env,{requireIdempotency=false}={}){
   // No strict exit: a failed flash must still return its esptool log; success = flash_verified.
   effectivePayload=miniFlashCommand({downloadUrl:new URL(request.url).origin+COMPUTER_ROUTES.deviceFile+"?ticket="+ticket,sha256:firmware.sha256});
  }
- let permissionGrantId=null;
+ let permissionGrantId=null,permissionOwnerId=null;
  if(effectiveAction==="system.exec"){
   if(a.kind!=="owner")return json({ok:false,code:"POWERSHELL_OWNER_AUTH_REQUIRED"},403);
   if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
@@ -598,10 +606,11 @@ async function ownerPcControl(request,env,{requireIdempotency=false}={}){
   const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
   if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
   permissionGrantId=grant.grant_id;
+  permissionOwnerId=permissionOwner;
  }
  const session=safe(b.session_id)||crypto.randomUUID();
  const cid=crypto.randomUUID();
- const plan={schema:"mel.devices.pc-control.v1",owner_authorized:true,...(permissionGrantId?{permission_grant_id:permissionGrantId}:{}),steps:[{id:"pc-control-1",action:effectiveAction,payload:effectivePayload}]};
+ const plan={schema:"mel.devices.pc-control.v1",owner_authorized:true,...(permissionGrantId?{permission_grant_id:permissionGrantId,permission_owner_id:permissionOwnerId}:{}),steps:[{id:"pc-control-1",action:effectiveAction,payload:effectivePayload}]};
  const requestKey=request.headers.get("idempotency-key");
  if(action==="system.exec"&&requestKey!==null){
   if(!/^[A-Za-z0-9._:-]{8,128}$/.test(requestKey))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_KEY_INVALID"},400);
@@ -1085,7 +1094,7 @@ async function claim(env,a){
   : "";
  const claimBindings=["RUNNING",Date.now(),r.id,a.device.id,"PENDING",a.device.id];
  if(needsPowerShell){
-  claimBindings.push(plan.permission_grant_id,String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim(),a.device.id,a.device.id,Date.now());
+  claimBindings.push(plan.permission_grant_id,plan.permission_owner_id,a.device.id,a.device.id,Date.now());
  }
  const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence)
   .bind(...claimBindings).run();

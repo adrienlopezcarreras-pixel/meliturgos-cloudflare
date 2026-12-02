@@ -493,7 +493,7 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
     };
     const queueSystemExec=async()=>{
       const response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
-        computer_id:computerId,action:'mini.maintenance.assess'
+        computer_id:computerId,action:'mini.maintenance.assess',permission_owner_id:'untrusted-owner'
       }),env);
       assert.equal(response.status,202);
       return (await response.json()).command_id;
@@ -519,6 +519,7 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
     const firstCommand=await queueSystemExec();
     const firstRow=await storedCommand(firstCommand);
     assert.equal(JSON.parse(firstRow.plan_json).permission_grant_id,firstGrant);
+    assert.equal(JSON.parse(firstRow.plan_json).permission_owner_id,'adrien');
     await revokeGrant(firstGrant);
 
     const blocked=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
@@ -575,6 +576,34 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
     const stopped=await storedCommand(thirdCommand);
     assert.equal(stopped.status,'FAILED');
     assert.equal(stopped.error_code,'PERMISSION_GRANT_REVOKED');
+
+    // Changing the configured owner cannot reinterpret a queued plan even
+    // if its old grant still exists. Do not select a replacement grant.
+    await createGrant();
+    const fourthCommand=await queueSystemExec();
+    const fourthPlan=JSON.parse((await storedCommand(fourthCommand)).plan_json);
+    assert.equal(fourthPlan.permission_owner_id,'adrien');
+    const changedOwner={...env,MEL_PERMISSION_OWNER_ID:'new-owner'};
+    const changed=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),changedOwner);
+    assert.equal(changed.status,200);
+    const changedPayload=await changed.json();
+    assert.equal(changedPayload.command,null);
+    assert.equal(changedPayload.blocked_command.id,fourthCommand);
+    assert.equal(changedPayload.blocked_command.code,'PERMISSION_PLAN_OWNER_CHANGED');
+    assert.equal((await storedCommand(fourthCommand)).status,'FAILED');
+
+    // An older persisted plan without a trusted owner binding fails closed.
+    const fifthCommand=await queueSystemExec();
+    const legacy=JSON.parse((await storedCommand(fifthCommand)).plan_json);
+    delete legacy.permission_owner_id;
+    await DB.prepare('UPDATE computer_commands SET plan_json=? WHERE id=? AND device_id=?')
+      .bind(JSON.stringify(legacy),fifthCommand,computerId).run();
+    const old=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(old.status,200);
+    const oldPayload=await old.json();
+    assert.equal(oldPayload.command,null);
+    assert.equal(oldPayload.blocked_command.code,'PERMISSION_PLAN_OWNER_MISSING');
+    assert.equal((await storedCommand(fifthCommand)).status,'FAILED');
   }finally{DB.close();}
 });
 
