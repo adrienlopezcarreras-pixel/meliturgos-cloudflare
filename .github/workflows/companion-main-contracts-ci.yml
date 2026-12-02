@@ -1,0 +1,72 @@
+name: Companion main contracts CI
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/companion-main-contracts-ci.yml'
+      - '.github/workflows/companion-mcp-readonly.yml'
+      - '.github/workflows/companion-proposal-contract.yml'
+      - 'scripts/ci/companion-main-plan.mjs'
+      - 'src/devices/companion-mcp-*.js'
+      - 'src/devices/computer-companion-api.js'
+      - 'src/index.js'
+      - 'tests/ci-companion-device-plan.test.mjs'
+      - 'tests/companion-mcp-*.test.mjs'
+      - 'tests/companion-proposal-capabilities.test.mjs'
+      - 'tests/computer-companion-api.test.mjs'
+      - 'tests/fixtures/mel-mcp-*.mjs'
+      - 'tests/helpers/sqlite-d1.mjs'
+      - 'tests/mel-companion-mcp.test.mjs'
+      - 'tools/mel-companion-mcp.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: companion-main-contracts-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - name: Validate exact push and run union of required contracts once
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE: ${{ github.event.before }}
+          CI_HEAD: ${{ github.sha }}
+        run: |
+          node --test tests/ci-companion-device-plan.test.mjs
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {selectMainPlan} from './scripts/ci/companion-main-plan.mjs';
+          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit'});
+          const git=args=>execFileSync('git',args,{maxBuffer:32*1024*1024}).toString();
+          if(git(['rev-parse','HEAD']).trim()!==process.env.CI_HEAD)throw Error('checkout SHA mismatch');
+          let changed=[];
+          if(process.env.CI_EVENT==='push'&&/^[a-f0-9]{40}$/.test(process.env.CI_BASE||'')&&!/^0+$/.test(process.env.CI_BASE)){
+            try{changed=git(['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'..'+process.env.CI_HEAD]).split('\0').filter(Boolean);}
+            catch{console.log('Push base unavailable: run both families');}
+          }
+          const plan=selectMainPlan(changed,{manual:process.env.CI_EVENT==='workflow_dispatch'});
+          console.log(JSON.stringify(plan,null,2));
+          const tracked=git(['ls-files','-z']).split('\0').filter(Boolean);
+          const tests=new Set();
+          for(const p of plan.tests){
+            if(p==='tests/companion-mcp-*.test.mjs'){
+              const matches=tracked.filter(f=>/^tests\/companion-mcp-[^/]*\.test\.mjs$/.test(f));
+              if(!matches.length)throw Error('no MCP test matches');
+              for(const f of matches)tests.add(f);
+            }else tests.add(p);
+          }
+          for(const p of plan.syntax)run(process.execPath,['--check',p]);
+          if(!tests.size)throw Error('no selected tests');
+          run(process.execPath,['--test',...tests]);
+          if(plan.directPowerShellOnly)run(process.execPath,['--test','--test-name-pattern=direct PowerShell execution','tests/computer-companion-api.test.mjs']);
+          JS

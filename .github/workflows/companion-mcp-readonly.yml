@@ -1,18 +1,6 @@
 name: Companion MCP owner-consented CI
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'src/devices/companion-mcp-*.js'
-      - 'src/devices/computer-companion-api.js'
-      - 'src/index.js'
-      - 'tests/companion-mcp-*.test.mjs'
-      - 'tools/mel-companion-mcp.mjs'
-      - 'tests/mel-companion-mcp.test.mjs'
-      - 'tests/computer-companion-api.test.mjs'
-      - 'tests/helpers/sqlite-d1.mjs'
-      - 'tests/fixtures/mel-mcp-*.mjs'
-      - '.github/workflows/companion-mcp-readonly.yml'
+  # Main push validation is consolidated in companion-main-contracts-ci.yml.
   # PR coverage is routed by companion-device-contracts-ci.yml.
   workflow_dispatch:
 concurrency:

@@ -38,6 +38,11 @@ export const PC_DEVELOPMENTS_PER_TICK = 4;
 export const PC_PARALLEL_DEVELOPMENTS = 2;
 
 export async function advanceMoreOnPc({ env, ready = localPcModelReady, run, seed, alreadyRan = 1, limit = PC_DEVELOPMENTS_PER_TICK, selectJobs = null, width = PC_PARALLEL_DEVELOPMENTS, resumeSameJob = false } = {}) {
+  // A named mission waiting on an external dependency has no runnable local
+  // continuation. Do not query or wake the PC for such a heartbeat.
+  if (resumeSameJob && (seed?.progress?.work_remaining !== true || seed?.progress?.waiting_external === true)) {
+    return { result: seed, ran: alreadyRan, job_ids: [] };
+  }
   const local = await ready(env).catch(() => null);
   if (!local?.ok || typeof run !== 'function') return { result: seed, ran: alreadyRan, job_ids: [] };
   const room = Math.max(0, limit - alreadyRan);
@@ -77,7 +82,9 @@ export async function advanceMoreOnPc({ env, ready = localPcModelReady, run, see
     if (pinnedJobId && jobId && jobId !== pinnedJobId) break;
     if (jobId) skip.add(jobId);
     result = next;
-    if (next?.progress?.advanced !== true && next?.advanced !== true && !jobId) break;
+    // Merely returning the same job ID is not progress. Stop the pinned PC
+    // batch after a stalled continuation instead of repeating it until the cap.
+    if (next?.progress?.advanced !== true && next?.advanced !== true && (resumeSameJob || !jobId)) break;
   }
   return { result, ran, job_ids, device_id: local.device_id || null };
 }
