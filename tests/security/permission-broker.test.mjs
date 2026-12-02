@@ -704,3 +704,41 @@ test('full Worker admits secondary credentials only to exact Broker routes', asy
     {...secondary,origin:'https://other.test','idempotency-key':'worker-secondary-csrf-0001'}),e,{})).status,403);
   assert.equal(e.DB.grants.length,1);
 });
+
+
+test('a configured secondary device is reserved against primary grants and existing execution',async()=>{
+  const e=env();
+  const payload={scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600};
+  const key='primary-before-device-reservation-01';
+  const create=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',payload,{'idempotency-key':key}),e);
+  assert.equal(create.status,201);
+  const grant=(await create.json()).grant;
+  const reserved={...e,MEL_PERMISSION_SECONDARY_USER:'second-owner',
+    MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',
+    MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef',
+    MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02'};
+  const primaryContext={owner:'adrien',scope:payload.scope,resource:'pc-02',deviceId:'pc-02',grantId:grant.id};
+  assert.equal((await assertPermissionGrant(e,primaryContext)).ok,true);
+  assert.equal((await assertPermissionGrant(reserved,primaryContext)).ok,false);
+  for(const [route,body] of [['/grants',payload],['/authorize',payload]]){
+    const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1'+route,'POST',body,{'idempotency-key':'primary-after-reservation-01'}),reserved);
+    assert.equal(denied.status,403);
+    assert.equal((await denied.json()).code,'PERMISSION_DEVICE_NOT_ALLOWED');
+  }
+  assert.equal(e.DB.grants.length,1);
+  const {permissionBrokerDeviceAllowed}=await import('../../src/core/security.js');
+  const primary={actor:'adrien',owner:'adrien'};
+  const secondary={actor:'second-owner',owner:'owner-two'};
+  assert.equal(permissionBrokerDeviceAllowed(reserved,primary,'pc-01'),true);
+  assert.equal(permissionBrokerDeviceAllowed(reserved,secondary,'pc-02'),true);
+  assert.equal(permissionBrokerDeviceAllowed(reserved,secondary,'pc-01'),false);
+  assert.equal(permissionBrokerDeviceAllowed({...reserved,MEL_PERMISSION_SECONDARY_PASSWORD:''},primary,'pc-02'),false);
+  for(const bad of ['*','pc-02,','pc-02, pc-03']){
+    assert.equal(permissionBrokerDeviceAllowed({...reserved,MEL_PERMISSION_SECONDARY_DEVICE_IDS:bad},primary,'pc-01'),false);
+    assert.equal(permissionBrokerDeviceAllowed({...reserved,MEL_PERMISSION_SECONDARY_DEVICE_IDS:bad},secondary,'pc-02'),false);
+  }
+  // Existing owners retain the ability to revoke their own historical grants.
+  const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),reserved);
+  assert.equal(revoked.status,200);
+  assert.equal((await revoked.json()).grant.status,'REVOKED');
+});
