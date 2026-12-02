@@ -177,6 +177,8 @@ on:
       - 'src/diagnostics/health-dashboard.js'
       - 'src/diagnostics/runtime-observability.js'
       - 'src/diagnostics/self-audit-supervisor.js'
+      - 'src/diagnostics/error-ledger.js'
+      - 'tests/error-ledger.test.mjs'
       - 'src/diagnostics/system-readiness.js'
       - 'src/evaluation/capability-watch-runtime.js'
       - 'src/evaluation/ecosystem-discovery-planner.js'

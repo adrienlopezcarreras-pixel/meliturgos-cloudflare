@@ -61,3 +61,60 @@ test('failed admission leaves the error OPEN for a later retry', async () => {
   const accepted = await queueErrorRepairs(db, { enqueue: async () => ({ job_id: 'repair-1' }), now: T + 2000 });
   assert.equal(accepted.queued, 1);
 });
+
+test('lost admission acknowledgement replays the same durable request after new observations', async () => {
+  const db = sqliteD1();
+  try {
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', detail: 'first', now: T });
+    const admitted = new Map(), requests = [];
+    const enqueue = async options => {
+      requests.push(structuredClone(options));
+      const key = options.requestKey + '\\n' + options.goal;
+      if (!admitted.has(key)) {
+        admitted.set(key, 'job-' + (admitted.size + 1));
+        throw Error('ACK_LOST_AFTER_COMMIT');
+      }
+      return { job_id: admitted.get(key) };
+    };
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: T })).queued, 0);
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', detail: 'changed', now: T + 1000 });
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: T + 1000 })).queued, 1);
+    assert.deepEqual(requests[0], requests[1]);
+    assert.equal(admitted.size, 1);
+    const row = await db.prepare('SELECT * FROM mel_error_ledger').first();
+    assert.equal(row.count, 2);
+    assert.equal(row.repairs, 1);
+    assert.equal(row.job_id, 'job-1');
+    assert.equal(row.status, 'QUEUED');
+  } finally { db.close(); }
+});
+
+test('overlapping acknowledgement commits advance a repair generation only once', async () => {
+  const db = sqliteD1();
+  try {
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T });
+    let enter, release;
+    const entered = new Promise(resolve => { enter = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    let firstRequest;
+    const first = queueErrorRepairs(db, { now: T, enqueue: async options => {
+      firstRequest = options;
+      enter();
+      await gate;
+      return { job_id: 'same-job' };
+    } });
+    await entered;
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T + 1000 });
+    const second = await queueErrorRepairs(db, { now: T + 1000, enqueue: async options => {
+      assert.deepEqual(options, firstRequest);
+      return { job_id: 'same-job' };
+    } });
+    release();
+    assert.equal(second.queued, 1);
+    assert.equal((await first).queued, 0);
+    const row = await db.prepare('SELECT * FROM mel_error_ledger').first();
+    assert.equal(row.repairs, 1);
+    assert.equal(row.job_id, 'same-job');
+    assert.equal(row.queued_at, T + 1000);
+  } finally { db.close(); }
+});

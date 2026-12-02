@@ -35,7 +35,7 @@ jobs:
       - name: Syntax gate
         run: npm run check
       - name: Self-audit supervisor tests
-        run: node --test tests/gen2/self-audit-supervisor.test.mjs
+        run: node --test tests/gen2/self-audit-supervisor.test.mjs tests/error-ledger.test.mjs
       - name: Related resilience contracts
         run: |
           node --test             tests/gen2/persistent-capability-stress.test.mjs             tests/lora-training-heartbeat.test.mjs             tests/gen2/sovereignty-candidate-validator.test.mjs             tests/resilience-survival.test.mjs
