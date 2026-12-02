@@ -70,8 +70,15 @@ const RESERVED_COUNCIL_PURPOSES = new Set([
   'state-of-play-before-development',
   'mel-council-synthesis',
 ]);
+// The approved implementation planner also requires distinct model attempts.
+// Do not turn two cloud-labelled requests into one slow local model.
+const RESERVED_PLANNER_PURPOSES = new Set([
+  'MEL_APPROVED_IMPLEMENTATION_PLAN',
+  'MEL_APPROVED_IMPLEMENTATION_PLAN_REPAIR',
+]);
 const NON_REASONING_PURPOSES = new Set([
   ...RESERVED_COUNCIL_PURPOSES,
+  ...RESERVED_PLANNER_PURPOSES,
   'mel-autonomous-development',
   'mel-autonomous-development-structured-repair',
   'fides-public-chat',
@@ -82,7 +89,8 @@ function inferenceOptions(context = {}, modelId = '') {
     ? context.inference_settings
     : null;
   const out = {};
-  if (RESERVED_COUNCIL_PURPOSES.has(String(context?.purpose || '').trim())) out.neuron_reserve = true;
+  const purpose = String(context?.purpose || '').trim();
+  if (RESERVED_COUNCIL_PURPOSES.has(purpose) || RESERVED_PLANNER_PURPOSES.has(purpose)) out.neuron_reserve = true;
   if (settings) {
     const temperature = boundedNumber(settings.temperature, 0, 5);
     const topP = boundedNumber(settings.top_p, 0.001, 1);
@@ -139,7 +147,9 @@ export function createWorkersAIAdapter({
       const options = inferenceOptions(context, modelId);
       const result = await env.AI.run(modelId, { messages, ...options });
       if (options.neuron_reserve === true && (result?.local === true || result?.provider === 'local-pc' || String(result?.model || '').startsWith('pc:'))) {
-        throw Object.assign(new Error('COUNCIL_LOCAL_SUBSTITUTE_REFUSED'), {code:'COUNCIL_LOCAL_SUBSTITUTE_REFUSED'});
+        const code = RESERVED_PLANNER_PURPOSES.has(String(context?.purpose || '').trim())
+          ? 'PLANNER_LOCAL_SUBSTITUTE_REFUSED' : 'COUNCIL_LOCAL_SUBSTITUTE_REFUSED';
+        throw Object.assign(new Error(code), { code });
       }
       const text = extractText(result);
       if (!text || !String(text).trim()) {
