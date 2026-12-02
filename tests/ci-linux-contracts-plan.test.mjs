@@ -254,3 +254,28 @@ test('MEL WORK Broker and device-binding changes retain the focused integration 
   assert.equal(p.tests.length,new Set(p.tests).size);
  }
 });
+
+test('GEN2-42 PR contracts use shared Linux without transferring production credentials or diagnostics',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const legacy=read('gen2-42-live-proof'),entry=read('linux-contracts-ci');
+ const f=families.find(x=>x.name==='gen2-42-live-proof');
+ assert.ok(f);
+ assert.deepEqual(f.tests,legacy.match(/^        run: node --test (.+)$/m)[1].split(' '));
+ assert.equal(f.paths.length,15);
+ assert.equal(f.tests.length,8);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/^  push:\n    branches:\n      - candidate\/mel-clean-autonomy/m);
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const plan=select([path]);
+  assert.ok(plan.families.includes(f.name),path);
+  assert.ok(plan.install);
+  for(const name of f.tests)assert.ok(plan.tests.includes(name),name);
+  assert.ok(!select([path],{baseRef:'other'}).families.includes(f.name),path);
+ }
+ for(const step of legacy.slice(legacy.indexOf('jobs:')).split(/^      - /m).slice(5))assert.ok(step.includes("github.event_name != 'pull_request'"),step.split('\n')[0]);
+ assert.doesNotMatch(entry,/secrets\.|id-token:\s*write|wrangler d1 execute/);
+ const combined=select(['src/evolution/release-launch-bootstrap.js','src/dev/d1-bridge-repository.js']);
+ assert.equal(combined.tests.length,new Set(combined.tests).size);
+});
