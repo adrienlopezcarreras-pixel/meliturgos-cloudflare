@@ -382,14 +382,21 @@
             "tests": "added, menu inventory expectations updated; not executed"
           },
           "issuance": "companion:powershell only until MEL qualification",
-          "last_scope_alignment": "22acf81156100cbf147501acd3b9deb000706c1a"
+          "last_scope_alignment": "22acf81156100cbf147501acd3b9deb000706c1a",
+          "qualification_job": {
+            "id": 18558277216,
+            "sha": "22acf81156100cbf147501acd3b9deb000706c1a",
+            "status": "pending",
+            "runner": "via-windows-local",
+            "scope": "offline mocked native menu, HTTP, owner confirmation and permission contracts; not physical desktop acceptance"
+          }
         }
       },
       "budget_extra_eur": 0,
-      "next_action": "Qualify shared PR #3369 exact HEAD and VIA MR !75 native Permission Center. Keep MEL issuance disabled pending device ownership integration. No production deployment until qualification; no local grant changes or extra cost.",
+      "next_action": "Qualify shared PR #3369 exact HEAD and local Windows handoff job 18558277216. Verify existing grant fencing on device reassignment, retain MEL issuance lock and local consent. No deployment until qualified.",
       "broker": {
         "pr": 3369,
-        "candidate_head": "cc32b0ca71b7af0dee445d85a58081331325c665",
+        "candidate_head": "e84e5bd9074b3ff4e44e4220cd5cfc71e556019f",
         "mergeable": false,
         "returned_ci_counts": {},
         "ci_scope": "no PR-triggered workflow runs returned for new exact head at observation",
@@ -425,7 +432,12 @@
           "tests": "added, not yet executed"
         },
         "issuance": "companion:powershell only; mel:execute disabled until ownership integration is qualified",
-        "production": false
+        "production": false,
+        "latest_device_fix": {
+          "commit": "e84e5bd9074b3ff4e44e4220cd5cfc71e556019f",
+          "scope": "explicit secondary device reservations exclude primary issuance and execution; invalid mapping denies both owners; owner revocation remains available",
+          "tests": "added, not executed"
+        }
       }
     }
   },
