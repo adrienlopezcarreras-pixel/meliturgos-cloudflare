@@ -44,3 +44,25 @@ test('an attempt that finishes clears its marker, even with an unchanged diagnos
   const again = await markBridgePreparationAttempt(r, 'j', { now: 5 + 10 * BRIDGE_ATTEMPT_KILLED_AFTER_MS });
   assert.equal(again.killed, 0);
 });
+
+test('late bridge diagnostics cannot clear a successor claim or change its retry history', async () => {
+  const r = repo({ id: 'j', status: 'TEACHER_APPROVED', requested_by: 'mel-autonomy', result_json: {} });
+  const a = await markBridgePreparationAttempt(r, 'j', { now: 1_000_000 });
+  const b = await markBridgePreparationAttempt(r, 'j', { now: 1_000_001 + BRIDGE_ATTEMPT_KILLED_AFTER_MS });
+  const oldId = a.job.result_json.bridge_preparation_attempt.attempt_id;
+  const newId = b.job.result_json.bridge_preparation_attempt.attempt_id;
+  assert.notEqual(oldId, newId);
+  const before = structuredClone(r.row);
+  for (const diagnostic of [
+    { status: 'READY' },
+    { status: 'NOT_READY', code: 'MENTOR_NO_VALID_CODE_PROPOSAL', failures: [{ stage: 'mentor', error: 'MENTOR_UNINSPECTED_EDIT' }] },
+  ]) {
+    await persistBridgePreparationDiagnostic(r, 'j', diagnostic, { attemptId: oldId });
+    assert.deepEqual(r.row, before);
+  }
+  await persistBridgePreparationDiagnostic(r, 'j', { status: 'READY' }, { attemptId: newId });
+  assert.equal(r.row.result_json.bridge_preparation_attempt, undefined);
+  const completed = structuredClone(r.row);
+  await persistBridgePreparationDiagnostic(r, 'j', { status: 'NOT_READY', code: 'MENTOR_NO_VALID_CODE_PROPOSAL' }, { attemptId: newId });
+  assert.deepEqual(r.row, completed);
+});

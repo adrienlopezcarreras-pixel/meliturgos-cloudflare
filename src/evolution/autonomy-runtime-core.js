@@ -302,9 +302,10 @@ export async function persistImplementationDiagnostic(repository, jobId, diagnos
   return persistDiagnosticResult(repository, latest, result, 'implementation_planning_diagnostic');
 }
 
-async function requeueStaleTeacherApproval(repository, jobId, diagnosticCode, staleError = null) {
+async function requeueStaleTeacherApproval(repository, jobId, diagnosticCode, staleError = null, { attemptId } = {}) {
   const latest = await repository.get(jobId);
   if (!latest) return null;
+  if (attemptId !== undefined && latest.result_json?.bridge_preparation_attempt?.attempt_id !== attemptId) return latest;
   const bridge = latest?.result_json?.teacher_bridge;
   if (String(latest.status || '').toUpperCase() !== 'TEACHER_APPROVED' || bridge?.status !== 'ANSWERED') {
     return latest;
@@ -328,6 +329,8 @@ async function requeueStaleTeacherApproval(repository, jobId, diagnosticCode, st
   result.teacher_bridge = null;
   delete result.implementation_proposal;
   delete result.bridge_package;
+  delete result.bridge_preparation_attempt;
+  delete result.mentor_proposal_checkpoint;
   // READY describes the old pin, not the package being replanned. Preserve
   // that diagnostic as history rather than advertising two current states.
   if (result.bridge_preparation_diagnostic) {
@@ -425,9 +428,13 @@ export async function markBridgePreparationAttempt(repository, jobId, { now = Da
   return { job, killed, exhausted: false, claimed };
 }
 
-export async function persistBridgePreparationDiagnostic(repository, jobId, diagnostic) {
+export async function persistBridgePreparationDiagnostic(repository, jobId, diagnostic, { attemptId } = {}) {
   const latest = await repository.get(jobId);
   if (latest?.status !== 'TEACHER_APPROVED') return latest;
+  // A late Mentor result must not release a newer claim, alter its failure
+  // budget, or invalidate the newly approved context. CAS alone is insufficient
+  // when this routine first reads the row after another worker has taken over.
+  if (attemptId !== undefined && latest.result_json?.bridge_preparation_attempt?.attempt_id !== attemptId) return latest;
   const result = latest.result_json && typeof latest.result_json === 'object' ? { ...latest.result_json } : {};
   const failures = Array.isArray(diagnostic?.failures)
     ? diagnostic.failures.slice(0, 8).map((row) => ({
@@ -1282,6 +1289,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     } else if (implementation?.status === 'READY' && job && String(job.status || '').toUpperCase() === 'TEACHER_APPROVED' && hold) {
       bridgePreparation = { status: 'NOT_READY', code: hold.code, failures: [] };
     } else if (implementation?.status === 'READY' && job && String(job.status || '').toUpperCase() === 'TEACHER_APPROVED' && attempt?.claimed) {
+      const attemptId = attempt.job.result_json.bridge_preparation_attempt.attempt_id;
       try {
         globalThis.__melTickStage = 'bridge-package';
         bridgePreparation = await prepareApprovedBridgePackage({
@@ -1290,7 +1298,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
           job,
           fetchImpl,
         });
-        await persistBridgePreparationDiagnostic(jobRepository, job.id, { status: 'READY' });
+        await persistBridgePreparationDiagnostic(jobRepository, job.id, { status: 'READY' }, { attemptId });
         job = await jobRepository.get(job.id);
       } catch (error) {
         bridgePreparation = {
@@ -1301,9 +1309,9 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         // [GPT6] A stale approved SHA must restart Teacher review even when
         // detected by Bridge preparation rather than implementation planning.
         if (STALE_TEACHER_APPROVAL_CODES.has(bridgePreparation.code)) {
-          job = await requeueStaleTeacherApproval(jobRepository, job.id, bridgePreparation.code, error);
+          job = await requeueStaleTeacherApproval(jobRepository, job.id, bridgePreparation.code, error, { attemptId });
         } else {
-          await persistBridgePreparationDiagnostic(jobRepository, job.id, bridgePreparation);
+          await persistBridgePreparationDiagnostic(jobRepository, job.id, bridgePreparation, { attemptId });
           job = await jobRepository.get(job.id);
         }
       }
