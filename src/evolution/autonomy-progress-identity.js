@@ -21,3 +21,32 @@ export function providerWaitProgressIdentity(job, externalProgress) {
       ? { provider_wait_max_attempts: maxAttempts } : {}),
   };
 }
+
+// Only bounded, typed wait metadata may cross the authenticated bootstrap
+// boundary. A transport diagnostic must not expose arbitrary provider text
+// or turn an absent retry into an executable instruction.
+const SAFE_PROVIDER_WAIT_REASONS = new Set([
+  'PROVIDER_EXHAUSTED_CONTEXT_REQUIRED', 'PROVIDER_RETRY_COOLDOWN',
+  'WORKERS_AI_BINDING_UNAVAILABLE', 'NO_ZERO_COST_PROVIDER_AVAILABLE',
+  'MENTOR_NO_ZERO_COST_CODE_PROVIDER', 'NO_ELIGIBLE_PROVIDER', 'MODEL_UNAVAILABLE',
+  'ALL_PROVIDERS_FAILED', 'MENTOR_PROVIDER_TIMEOUT', 'MENTOR_NO_VALID_CODE_PROPOSAL',
+  'MENTOR_JSON_INVALID', 'MENTOR_JSON_REQUIRED', 'CODE_INSPECTION_TIMEOUT',
+  'COUNCIL_UNAVAILABLE', 'COUNCIL_INSUFFICIENT_RESPONSES',
+  'COUNCIL_PROVIDER_COOLDOWN_PENDING', 'COUNCIL_REVIEW_DEADLINE',
+  'COUNCIL_NOT_ENOUGH_ZERO_COST_PROVIDERS', 'COUNCIL_NOT_ENOUGH_MEMBERS',
+  'COUNCIL_REQUIRED_ROLE_RESPONSES_MISSING', 'COUNCIL_MEL_SYNTHESIS_REQUIRED',
+  'COUNCIL_PROVIDER_NOT_FOUND',
+]);
+
+export function providerWaitProofFields(progress) {
+  if (progress?.waiting_external !== true) return {};
+  const reason = progress.provider_wait_reason;
+  const { job_id: ignored, ...fields } = providerWaitProgressIdentity(null, {
+    reason: SAFE_PROVIDER_WAIT_REASONS.has(reason) ? reason : null,
+    retry_after: Number.isSafeInteger(progress.provider_retry_after) ? progress.provider_retry_after : null,
+    phase: progress.provider_wait_phase,
+    attempts: progress.provider_wait_attempts,
+    max_attempts: progress.provider_wait_max_attempts,
+  });
+  return fields;
+}
