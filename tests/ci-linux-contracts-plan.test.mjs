@@ -178,3 +178,27 @@ test('backup and relay offline PR tests share the Linux runner without exposing 
  const p=select(['src/dev/d1-dev-job-repository.js','src/devices/computer-companion-api.js']);
  assert.ok(p.full&&p.install&&p.security);assert.equal(p.tests.length,new Set(p.tests).size);
 });
+
+test('routing defects fail before installing dependencies or starting the full suite',()=>{
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const install=entry.indexOf('Install exact lockfile once if needed');
+ const route=entry.indexOf('if(plan.routingTests.length)');
+ assert.ok(route>0&&route<install);
+ assert.equal((entry.match(/if\(plan\.routingTests\.length\)/g)||[]).length,1);
+ assert.ok(entry.indexOf('node --test tests/ci-linux-contracts-plan.test.mjs tests/gen2-17-ci-concurrency.test.mjs')<install);
+ assert.ok(entry.indexOf("run('npm',['test'])")>install);
+});
+test('Evolution uses one machine without dropping the exact-head, syntax, security or regression gates',()=>{
+ const legacy=readFileSync(new URL('../.github/workflows/evolution-inbox-ci.yml',import.meta.url),'utf8');
+ assert.equal((legacy.match(/runs-on:/g)||[]).length,1);
+ assert.equal((legacy.match(/uses: actions\/checkout@/g)||[]).length,1);
+ assert.equal((legacy.match(/run: npm ci/g)||[]).length,1);
+ assert.equal((legacy.match(/run: npm test/g)||[]).length,1);
+ assert.match(legacy,/ref: \$\{\{ github.event.pull_request.head.sha \|\| github.sha \}\}/);
+ assert.equal((legacy.match(/test "\$\(git rev-parse HEAD\)"/g)||[]).length,2);
+ assert.match(legacy,/git checkout -B candidate\/evolution-pr-ci HEAD/);
+ assert.match(legacy,/run: npm run check/);
+ assert.match(legacy,/run: node scripts\/runtime-security-gate.mjs/);
+ assert.equal((legacy.match(/node --check /g)||[]).length,13);
+ assert.equal(legacy.match(/run: node --test (.+)/)[1].split(' ').length,10);
+});

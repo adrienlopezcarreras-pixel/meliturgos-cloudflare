@@ -394,7 +394,7 @@ jobs:
           CI_BASE_REF: ${{ github.event.pull_request.base.ref }}
           CI_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          node --test tests/ci-linux-contracts-plan.test.mjs
+          node --test tests/ci-linux-contracts-plan.test.mjs tests/gen2-17-ci-concurrency.test.mjs
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync,writeFileSync} from 'node:fs';
@@ -412,6 +412,8 @@ jobs:
           writeFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json',JSON.stringify(plan));
           appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\nignore_scripts='+plan.ignoreScripts+'\n');
           console.log(JSON.stringify(plan,null,2));
+          // Routing assertions only import Node built-ins and repository-local planners.
+          if(plan.routingTests.length)execFileSync(process.execPath,['--test',...plan.routingTests],{stdio:'inherit'});
           JS
       - name: Install exact lockfile once if needed
         if: steps.plan.outputs.install == 'true'
@@ -421,14 +423,13 @@ jobs:
           args=(ci)
           if [ "$IGNORE_SCRIPTS" = true ]; then args+=(--ignore-scripts); fi
           npm "${args[@]}"
-      - name: Run selected routing, security, syntax, business tests and at most one full regression
+      - name: Run selected security, syntax, business tests and at most one full regression
         run: |
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {readFileSync} from 'node:fs';
           const plan=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json','utf8'));
           const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit'});
-          if(plan.routingTests.length)run(process.execPath,['--test',...plan.routingTests]);
           if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
           if(plan.npmAudit)run('npm',['audit','--omit=dev','--audit-level=high']);
           for(const file of plan.syntax)run(process.execPath,['--check',file]);
