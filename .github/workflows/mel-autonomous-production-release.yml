@@ -55,6 +55,15 @@ on:
       - '.github/workflows/mel-self-audit-supervisor-ci.yml'
       - '.github/workflows/companion-mcp-readonly.yml'
       - '.github/workflows/companion-proposal-contract.yml'
+      - '.github/workflows/evolution-inbox-ci.yml'
+      - '.github/workflows/professor-ui-audit-ci.yml'
+      - '.github/workflows/device-triad-validation-ci.yml'
+      - '.github/workflows/mini-android-windows-triad-audit.yml'
+      - '.github/workflows/android-companion-maintenance-ci.yml'
+      - '.github/workflows/mini-partition-preflight-ci.yml'
+      - '.github/workflows/windows-native-triad-phase-contract.yml'
+      - '.github/workflows/windows-triad-readonly-contract.yml'
+      - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
   # Merges delivered as main pushes request one release, not two.
   # MEL candidate promotion dispatches explicitly after a GITHUB_TOKEN write;
   # hourly reconciliation catches integrations without a delivered push.

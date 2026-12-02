@@ -55,7 +55,11 @@ jobs:
       - name: Isolated candidate branch context for full suite
         if: github.event_name == 'pull_request'
         run: git checkout -b "candidate/mini-triad-pr-${{ github.event.pull_request.number }}"
+      # Main's full candidate and release gates are mandatory; do not duplicate
+      # that repository-wide regression in the informational Triad push check.
+      # PR and explicit manual audits retain their original full regression.
       - name: Repository full regression suite (informational; unrelated product regressions do not block device triad)
+        if: github.event_name != 'push'
         continue-on-error: true
         run: npm test
 

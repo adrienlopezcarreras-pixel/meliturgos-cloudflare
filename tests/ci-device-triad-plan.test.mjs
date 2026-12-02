@@ -57,3 +57,16 @@ test('firmware host stress and architecture audit share a runner without droppin
  assert.match(w,/^  android-build-and-unit-tests:/m);
  assert.match(w,/^  windows-companion-package-stress:/m);
 });
+
+test('main Triad keeps every device contract but does not duplicate the informational global regression',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const triad=read('mini-android-windows-triad-audit');
+ const full=read('full-candidate-ci');
+ const release=read('deploy-cloudflare-release');
+ assert.match(triad,/Repository full regression suite[^\n]*\n        if: github\.event_name != 'push'\n        continue-on-error: true\n        run: npm test/);
+ assert.match(triad,/MINI stale-backup reconciliation read-only safety contract\n        run: node --test/);
+ assert.match(triad,/Backend, Companion, Android and MINI contracts\n        run: node --test/);
+ assert.match(triad,/Mandatory Companion native engine, bounded pipes, version and heartbeat contracts\n        run: node --test/);
+ assert.match(full,/name: Full test suite[\s\S]*?npm test/);
+ assert.match(release,/name: Full test suite[\s\S]*?npm test/);
+});
