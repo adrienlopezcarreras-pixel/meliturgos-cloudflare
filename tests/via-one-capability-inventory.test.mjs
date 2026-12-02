@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { validateInventory, searchInventory, summarizeInventory } from '../src/via-one/capability-inventory.js';
+const catalog=JSON.parse(readFileSync(new URL('../docs/via-one/capabilities.json',import.meta.url),'utf8'));
+test('valid inventory and consistent counts',()=>{assert.equal(validateInventory(catalog),true);const s=summarizeInventory(catalog);assert.equal(s.total,s.identified+s.pending);assert.equal(s.modules.reduce((n,m)=>n+m.total,0),s.total);assert.equal(s.launchable,0);assert.equal(s.complete,false);});
+test('all entries discoverable but never executable',()=>{const r=searchInventory(catalog);assert.equal(r.length,catalog.entries.length);assert.ok(r.every(x=>x.launchable===false&&x.reason==='VIA_RUNTIME_NOT_QUALIFIED'));});
+test('accent and case insensitive',()=>{assert.deepEqual(searchInventory(catalog,'ÉDITEUR'),searchInventory(catalog,'editeur'));assert.ok(searchInventory(catalog,'editeur').length>0);});
+test('filters and empty results',()=>{assert.ok(searchInventory(catalog,'',{module:'VIA'}).every(e=>e.module==='VIA'));assert.equal(searchInventory(catalog,'',{status:'inventory_pending'}).length,summarizeInventory(catalog).pending);assert.deepEqual(searchInventory(catalog,'zzzzzzzzzzzz'),[]);});
+test('duplicate IDs rejected',()=>assert.throws(()=>validateInventory({...catalog,entries:[catalog.entries[0],catalog.entries[0]]})));
+test('invented launch and qualification rejected',()=>{assert.throws(()=>validateInventory({...catalog,complete:true}));assert.throws(()=>validateInventory({...catalog,entries:[{...catalog.entries[0],launch:'test'}]}));assert.throws(()=>validateInventory({...catalog,entries:[{...catalog.entries[0],qualification:{passed:true}}]}));});
