@@ -178,3 +178,26 @@ test('recurring error never reopens a repair still running or waiting for a depe
     assert.equal(calls, 2);
   } finally { db.close(); }
 });
+
+test('missing repairs are reported after a day without duplicate admission and disappear after reconciliation', async () => {
+  const db = sqliteD1();
+  try {
+    let calls = 0;
+    const enqueue = async () => ({ job_id: 'repair-' + (++calls) });
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T });
+    await queueErrorRepairs(db, { enqueue, now: T });
+    const early = await queueErrorRepairs(db, { enqueue, now: T + 1000 });
+    assert.equal(early.reconciliation.status, 'NO_MISSING_REPAIRS');
+    const later = T + 86_400_000;
+    const missing = await queueErrorRepairs(db, { enqueue, now: later });
+    assert.deepEqual(missing.reconciliation, {
+      status: 'RECONCILIATION_REQUIRED', truncated: false,
+      missing_jobs: [{ job_id: 'repair-1', generation: 1, snapshot_present: true }],
+    });
+    assert.equal(calls, 1);
+    await repairJob(db, 'repair-1', 'WAITING_DEPENDENCY');
+    const restored = await queueErrorRepairs(db, { enqueue, now: later });
+    assert.equal(restored.reconciliation.status, 'NO_MISSING_REPAIRS');
+    assert.equal(calls, 1);
+  } finally { db.close(); }
+});
