@@ -414,8 +414,11 @@ export class AutonomySupervisor {
     const recertificationIds = new Set(this.roadmap.filter(row => row.recertification_only === true || row.mode === 'VERIFY_RUNTIME').map(row => row.id));
     const softwareVerifiedIds = new Set();
     const roadmapById = firstRoadmapById(this.roadmap);
-    for (const job of jobs) if (isAcceptedRoadmapCodeJob(job)
-      && roadmapById.get(roadmapIdFromJob(job))?.status !== 'REGRESSED') {
+    // Evaluate the full receipt once per freshly read state snapshot. Object
+    // identity keeps the decision tied to the exact row, not just its ID.
+    const acceptedCodeJobs = jobs.filter(isAcceptedRoadmapCodeJob);
+    const acceptedCodeJobSet = new Set(acceptedCodeJobs);
+    for (const job of acceptedCodeJobs) if (roadmapById.get(roadmapIdFromJob(job))?.status !== 'REGRESSED') {
       softwareVerifiedIds.add(roadmapIdFromJob(job));
       if (!recertificationIds.has(roadmapIdFromJob(job))) verifiedRoadmapIds.add(roadmapIdFromJob(job));
     }
@@ -428,11 +431,11 @@ export class AutonomySupervisor {
     for (const item of evolutionItems || []) if (item.status === 'REGRESSED') reopenedIds.add('EVOLUTION-' + item.id);
     const completedIds = [...new Set([
       ...supervisedJobs
-        .filter(job => recertificationIds.has(roadmapIdFromJob(job)) ? isAcceptedRuntimeRecertificationJob(job) : contractRevisions[roadmapIdFromJob(job)] ? isAcceptedRoadmapCodeJob(job) : ['COMPLETED'].includes(String(job.status).toUpperCase()) || isClosedRoadmapStatus(job.status))
+        .filter(job => recertificationIds.has(roadmapIdFromJob(job)) ? isAcceptedRuntimeRecertificationJob(job) : contractRevisions[roadmapIdFromJob(job)] ? acceptedCodeJobSet.has(job) : ['COMPLETED'].includes(String(job.status).toUpperCase()) || isClosedRoadmapStatus(job.status))
         .map(roadmapIdFromJob),
       // Resetting the activity view cannot erase independently verified code.
       // The unchanged contract/SHA/CI checks still run; REGRESSED wins below.
-      ...jobs.filter(job => isAcceptedRoadmapCodeJob(job) && !recertificationIds.has(roadmapIdFromJob(job))).map(roadmapIdFromJob),
+      ...acceptedCodeJobs.filter(job => !recertificationIds.has(roadmapIdFromJob(job))).map(roadmapIdFromJob),
     ].filter(id => id && !reopenedIds.has(id)))];
     const completedSet = new Set(completedIds);
     // Terminal code delivery is not an acceptance verdict. Only exact roadmap
