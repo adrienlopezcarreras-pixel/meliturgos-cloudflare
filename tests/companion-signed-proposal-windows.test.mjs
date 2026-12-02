@@ -102,7 +102,7 @@ test('signed receipt uses the server receipt v1 canonical field order', () => {
 });
 
 test('signed proposal polling runs inside the existing Companion supervision loop', () => {
-  assert.match(asset, /Update-CompanionSupervision\s+\$proposalWait[\s\S]*?Poll-SignedProposalOnce \$proposalWait/);
+  assert.match(asset, /Update-CompanionSupervision\s+\$failureState = "proposal_poll_failed"\s+\$proposalWait[\s\S]*?Poll-SignedProposalOnce \$proposalWait/);
 });
 
 test('signed Windows input requires an STA PowerShell thread and C# launches it with -STA', async () => {
