@@ -3,7 +3,12 @@ import { isLocalSovereigntyAction } from './local-sovereignty-actions.js';
 import {evaluateMeasuredOptionalCompute} from '../devices/companion-compute-admission.js';
 
 function clean(v,max=300){return String(v||'').trim().slice(0,max);}
-const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+const sleep=(ms,signal)=>new Promise(resolve=>{
+  if(signal?.aborted)return resolve();
+  const finish=()=>{clearTimeout(timer);signal?.removeEventListener('abort',finish);resolve();};
+  const timer=setTimeout(finish,ms);
+  signal?.addEventListener('abort',finish,{once:true});
+});
 const MIN_LOCAL_AI_ENGINE_VERSION='1.3.2';
 
 function versionAtLeast(actual,required){
@@ -175,7 +180,8 @@ export function createCompanionSovereigntyExecutor(env,{
   if(dispatchReserved!==null&&(typeof dispatchReserved!=='function'||typeof persistReceipt!=='function'||authorizeDispatch!==null))
     throw new TypeError('COMPANION_ATOMIC_DISPATCH_INVALID');
 
-  return async function execute({capability,action,repository=null,namespace=null,database=null,service=null,payload={}}={}){
+  return async function execute({capability,action,repository=null,namespace=null,database=null,service=null,payload={},signal}={}){
+    signal?.throwIfAborted();
     const capabilityId=String(capability||'').trim();
     if(!capabilityId.startsWith('sovereignty.')){
       return{ok:false,code:'SOVEREIGNTY_CAPABILITY_REQUIRED'};
@@ -190,6 +196,7 @@ export function createCompanionSovereigntyExecutor(env,{
     }
 
     await ensureCompanionSovereigntyTables(env.DB);
+    signal?.throwIfAborted();
     const now=Date.now();
     // Only opt-in AI inference needs a machine with a fresh compute budget.
     // Keep the established choice policy for all other sovereignty actions.
@@ -197,6 +204,7 @@ export function createCompanionSovereigntyExecutor(env,{
     const device=await chooseDevice(env.DB,{
       deviceId,now,onlineWithinMs,requireReadyLocalAi:needsReadyLocalAi
     });
+    signal?.throwIfAborted();
     if(!device)return{ok:false,code:'COMPUTER_OFFLINE'};
     if(Number(device.halted)===1)return{ok:false,code:'OWNER_HALT_ACTIVE'};
     if(String(device.platform||'').toLowerCase()!=='windows')return{ok:false,code:'SOVEREIGNTY_WINDOWS_REQUIRED'};
@@ -269,6 +277,7 @@ export function createCompanionSovereigntyExecutor(env,{
         return{ok:false,code:'COMPANION_RECEIPT_PERSISTENCE_UNVERIFIED',
           command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED'};
       }
+      signal?.throwIfAborted();
       if(Date.now()>=receipt.deadline_at)return{ok:false,code:'COMPANION_RECEIPT_PREPARATION_EXPIRED',
         command_id:commandId,device_id:device.id,execution_outcome:'NOT_SUBMITTED'};
       if(authorizeDispatch!==null){
@@ -284,6 +293,8 @@ export function createCompanionSovereigntyExecutor(env,{
       }
     }
 
+    // Once submitted, cancellation must reconcile this exact command, not replay it.
+    signal?.throwIfAborted();
     let enqueueUnverified=false;
     try{
       if(dispatchReserved!==null){
@@ -307,7 +318,7 @@ export function createCompanionSovereigntyExecutor(env,{
     const deadline=now+boundedWaitMs;
     const pollDelay=Math.max(100,Math.min(1000,Number(pollIntervalMs)||300));
     let pollFailures=0;
-    while(Date.now()<deadline){
+    while(!signal?.aborted&&Date.now()<deadline){
       let row;
       try{
         row=await env.DB.prepare(`SELECT status,result_json,error_code${atomicDispatch?',session_id,plan_json':''}
@@ -318,10 +329,11 @@ export function createCompanionSovereigntyExecutor(env,{
         // remote command. Resume polling the same device and command ID.
         pollFailures++;
         const remaining=deadline-Date.now();
-        if(remaining>0)await sleep(Math.min(pollDelay,remaining));
+        if(remaining>0)await sleep(Math.min(pollDelay,remaining),signal);
         continue;
       }
 
+      if(signal?.aborted)break;
       // A lost batch acknowledgement can coexist with an unrelated row using
       // the same command identity. Match the durable session and exact plan
       // before accepting any status or result, even in the live polling path.
@@ -358,19 +370,20 @@ export function createCompanionSovereigntyExecutor(env,{
         };
       }
       const remaining=deadline-Date.now();
-      if(remaining>0)await sleep(Math.min(pollDelay,remaining));
+      if(remaining>0)await sleep(Math.min(pollDelay,remaining),signal);
     }
 
     // Revoke a still-pending command when the caller gives up. Otherwise a
     // sleeping Companion might execute a stale request long after fallback.
     // Already-claimed work is NOT labelled cancelled: we cannot attest a
     // running local model has stopped without an explicit local stop proof.
+    const stopCode=signal?.aborted?'COMPANION_SOVEREIGNTY_CANCELLED':'COMPANION_SOVEREIGNTY_TIMEOUT';
     let pendingCancelled=false;
     let finalStatus='UNKNOWN';
     let receiptDiagnosis=null;
     try{
       const cancelled=await env.DB.prepare(`UPDATE computer_commands
-        SET status='FAILED',finished_at=?,error_code='COMPANION_SOVEREIGNTY_TIMEOUT'
+        SET status='FAILED',finished_at=?,error_code='${stopCode}'
         WHERE id=? AND device_id=? AND status='PENDING'
           ${atomicDispatch?'AND session_id=? AND plan_json=? AND claimed_at IS NULL AND finished_at IS NULL':''}`)
         .bind(Date.now(),commandId,device.id,...(atomicDispatch?[sessionId,planJson]:[])).run();
@@ -386,7 +399,7 @@ export function createCompanionSovereigntyExecutor(env,{
     return{
       ok:false,
       code:enqueueUnverified&&!pendingCancelled&&finalStatus==='UNKNOWN'
-        ?'COMPANION_SOVEREIGNTY_ENQUEUE_UNVERIFIED':'COMPANION_SOVEREIGNTY_TIMEOUT',
+        ?'COMPANION_SOVEREIGNTY_ENQUEUE_UNVERIFIED':stopCode,
       enqueue_unverified:enqueueUnverified,
       command_id:commandId,
       device_id:device.id,

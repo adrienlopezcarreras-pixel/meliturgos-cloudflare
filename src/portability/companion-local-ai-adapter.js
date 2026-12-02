@@ -46,12 +46,14 @@ export function createCompanionLocalAiAdapter({execute,model=null,clock=Date.now
       source:'existing-owner-windows-hardware',
       authorization:Object.freeze({approved:true,policy:'ZERO_EURO',authority:'owner'}),
     }),
-    async invoke({input,context={}}={}){
+    async invoke({input,context={},signal}={}){
+      signal?.throwIfAborted();
       const settings=context?.inference_settings||{};
       const startedAt=typeof clock==='function'?clock():Date.now();
       const result=await execute({
         capability:'sovereignty.ai',
         action:'invoke',
+        ...(signal ? {signal} : {}),
         payload:{
           messages:messagesFor(input,context),
           ...(selectedModel?{model:selectedModel}:{}),
@@ -59,6 +61,7 @@ export function createCompanionLocalAiAdapter({execute,model=null,clock=Date.now
           max_tokens:Number.isFinite(Number(settings.max_tokens))?Math.max(1,Math.min(512,Math.trunc(Number(settings.max_tokens)))):180,
         },
       });
+      signal?.throwIfAborted();
       const completedAt=typeof clock==='function'?clock():Date.now();
       const elapsed=Number.isFinite(startedAt)&&Number.isFinite(completedAt)&&completedAt>=startedAt
         ?Math.min(120000,Math.round(completedAt-startedAt)):null;

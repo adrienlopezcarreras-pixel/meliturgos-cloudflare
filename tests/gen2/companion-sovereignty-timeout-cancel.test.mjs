@@ -258,3 +258,37 @@ test('durable receipt failure or expiry prevents all queue writes',async()=>{
  assert.equal(fixture.inserts,0);
  assert.equal(fixture.updates.length,0);
 });
+
+test('cancelled owner signal never enqueues a new Companion command',async()=>{
+ const fixture=fakeDb(),controller=new AbortController();
+ controller.abort(new Error('COUNCIL_CYCLE_EXPIRED'));
+ const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{timeoutMs:1000,pollIntervalMs:100});
+ await assert.rejects(execute({capability:'sovereignty.source_control',action:'health',signal:controller.signal}),/COUNCIL_CYCLE_EXPIRED/);
+ assert.equal(fixture.inserts,0);
+ assert.equal(fixture.updates.length,0);
+});
+
+for(const claimed of [false,true])test('owner cancellation cleans pending commands without inventing running stop proof: '+claimed,async()=>{
+ const fixture=fakeDb({claimed}),controller=new AbortController();
+ const original=fixture.db.prepare.bind(fixture.db);
+ fixture.db.prepare=sql=>{
+   const statement=original(sql);
+   if(!sql.includes('INSERT INTO computer_commands'))return statement;
+   const bind=statement.bind.bind(statement);
+   statement.bind=(...args)=>{
+     const bound=bind(...args),run=bound.run.bind(bound);
+     bound.run=async()=>{const result=await run();controller.abort();return result;};
+     return bound;
+   };
+   return statement;
+ };
+ const execute=createCompanionSovereigntyExecutor({DB:fixture.db},{timeoutMs:60000,pollIntervalMs:100});
+ const result=await execute({capability:'sovereignty.source_control',action:'health',signal:controller.signal});
+ assert.equal(result.code,'COMPANION_SOVEREIGNTY_CANCELLED');
+ assert.equal(result.pending_cancelled,!claimed);
+ assert.equal(result.work_may_still_run,claimed);
+ assert.equal(fixture.inserts,1);
+ assert.equal(fixture.polls.length,0);
+ assert.equal(fixture.updates.length,1);
+ assert.match(fixture.updates[0].sql,/status='PENDING'/);
+});
