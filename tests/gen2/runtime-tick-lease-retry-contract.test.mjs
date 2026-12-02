@@ -256,3 +256,53 @@ test('MAX transport does not reinstall dependencies after contract validation, a
     }
   }
 });
+
+// The actual Bash continuation must hand off a cooldown without sleeping,
+// dispatching, or retaining the production lock. The dependent job owns only
+// the timer and ordinary workflow request, not the authenticated runtime.
+test('MAX provider cooldown releases the production lock before waiting', async () => {
+  const source = await readFile(new URL('../../.github/workflows/gen2-42-runtime-tick.yml', import.meta.url), 'utf8');
+  const start = source.indexOf('      - name: Continue event-driven autonomy while work is advancing\n');
+  const end = source.indexOf('      - name: Upload sanitized tick proof\n', start);
+  const retryStart = source.indexOf('\n  provider-retry:');
+  assert.ok(start >= 0 && end > start && retryStart > end);
+  const section = source.slice(start,end);
+  const script = section.slice(section.indexOf('        run: |\n')+'        run: |\n'.length)
+    .split('\n').map(line=>line.startsWith('          ')?line.slice(10):line).join('\n');
+  const retry = source.slice(retryStart);
+  assert.match(source.slice(0,retryStart), /provider_retry_at: \$\{\{ steps\.continuation\.outputs\.provider_retry_at \}\}/);
+  assert.doesNotMatch(section,/^\s*sleep\s/m);
+  assert.match(retry,/needs: tick/);
+  assert.doesNotMatch(retry,/mel-launch-bootstrap-token|id-token:\s*write|api\/internal\/release-launch-bootstrap/);
+  assert.match(retry,/\[\[ "\$NEXT_DEPTH" =~ \^\[12\]\$ \]\]/);
+  assert.match(retry,/if \[ "\$REMAINING" -gt 360000 \]/);
+  assert.match(retry,/sleep "\$WAIT"/);
+  assert.match(retry,/test "\$CODE" = "204"/);
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mel-unlocked-cooldown-'));
+  try {
+    const output=path.join(dir,'output');
+    const deadline=Date.now()+180000;
+    const proof={advanced:false,paused:false,max_autonomy:true,bridge_preparation_ready:false,
+      progress:{work_remaining:true,waiting_external:true,block_reason:'DEFERRED_PROVIDER_RETRY_PENDING',
+        provider_retry_after:deadline,active_jobs:1},watchdog:{tripped:false}};
+    for(const [label,p,depth,expected] of [
+      ['valid',proof,'0',true],
+      ['last bounded pass',proof,'2',false],
+      ['too long',{...proof,progress:{...proof.progress,provider_retry_after:Date.now()+3601000}},'0',false],
+      ['paused',{...proof,paused:true},'0',false],
+      ['max off',{...proof,max_autonomy:false,progress:{...proof.progress,work_remaining:false}},'0',false],
+      ['expired',{...proof,progress:{...proof.progress,provider_retry_after:Date.now()-1000}},'0',false],
+    ]){
+      fs.writeFileSync(output,'');
+      fs.writeFileSync(path.join(dir,'gen2-42-runtime-tick-proof.json'),JSON.stringify(p));
+      const result=spawnSync('bash',['-c',script],{cwd:dir,encoding:'utf8',timeout:5000,
+        env:{...process.env,GITHUB_OUTPUT:output,ONLY_JOB_ID:'',CHAIN_DEPTH:depth,GH_TOKEN:'unused'}});
+      assert.equal(result.status,0,label+': '+(result.stderr||result.error||''));
+      const written=fs.readFileSync(output,'utf8');
+      if(expected) assert.equal(written,'provider_retry_at='+deadline+'\nprovider_retry_depth=1\n');
+      else assert.equal(written,'',label);
+      assert.equal(fs.existsSync(path.join(dir,'autonomy-next-dispatch.json')),false,label);
+    }
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
