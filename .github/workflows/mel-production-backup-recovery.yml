@@ -15,6 +15,7 @@ permissions:
 concurrency:
   group: mel-production-release-pipeline
   cancel-in-progress: false
+  queue: max
 
 jobs:
   backup:
@@ -59,7 +60,6 @@ jobs:
             +'PREVIOUS_CLOUDFLARE_VERSION_ID='+p.cloudflare_version_id+'\n');
           console.log(JSON.stringify(p));
           NODE
-          test "${CURRENT_PRODUCTION_SHA:-$EXPECTED_PRODUCTION_SHA}" = "$EXPECTED_PRODUCTION_SHA"
           node -e 'if(require("./predeploy-production-provenance.json").deployed_sha!==process.env.EXPECTED_PRODUCTION_SHA) process.exit(1)'
           git merge-base --is-ancestor "$EXPECTED_PRODUCTION_SHA" "refs/remotes/origin/$RELEASE_BRANCH"
 
