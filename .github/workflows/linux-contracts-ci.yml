@@ -283,6 +283,18 @@ on:
       - 'tests/gen2/audit-sensitive-correlation.test.mjs'
       - 'tests/gen2/contracts.test.mjs'
       - '.github/workflows/gen2-45-audit-ci.yml'
+      - 'src/core/dev-bridge-auth.js'
+      - 'src/capabilities/github-code-capabilities.js'
+      - 'tests/github-code-head-fallback.test.mjs'
+      - '.github/workflows/gen2-42-apply-ready-bridge.yml'
+      - '.github/workflows/full-candidate-ci.yml'
+      - '.github/workflows/mel-candidate-promotion.yml'
+      - 'tests/gen2/max-promotion-contract.test.mjs'
+      - 'tests/dev-bridge-auth-gate.test.mjs'
+      - 'tests/gen2/cloud-bridge-fallback-contract.test.mjs'
+      - 'tests/cloud-bridge-output-contract.test.mjs'
+      - 'tests/test-runner-bounded-output.test.mjs'
+      - '.github/workflows/cloud-bridge-auth-ci.yml'
   workflow_dispatch:
 permissions:
   contents: read

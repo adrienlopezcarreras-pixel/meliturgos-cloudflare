@@ -116,6 +116,27 @@ test('context, observability and audit share full regression without removing se
  assert.match(readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8'),/if\(plan\.npmAudit\)run\('npm',\['audit','--omit=dev','--audit-level=high'\]\)/);
 });
 
+test('cloud bridge main PR checks share the Linux installation and retain post-merge and manual validation',()=>{
+ const f=families.find(x=>x.name==='cloud-bridge-auth-ci');assert.ok(f);
+ const legacy=readFileSync(new URL('../.github/workflows/cloud-bridge-auth-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const original=legacy.match(/^        run: node --test (.+)$/m)[1].split(/\s+/);
+ assert.deepEqual(f.tests,original);
+ assert.match(legacy,/^  push:\n    branches:\n      - main/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const p=select([path]);assert.ok(p.families.includes(f.name),path);
+  assert.ok(p.install&&p.check);
+  for(const t of original)assert.ok(p.tests.includes(t),t);
+ }
+ const p=select(['tests/mel-autonomous-release-dispatch.test.mjs','src/evolution/example.js']);
+ assert.ok(p.full&&p.install);
+ assert.equal(p.tests.length,new Set(p.tests).size);
+ assert.ok(!select(['tests/cloud-bridge-output-contract.test.mjs'],{baseRef:'other'}).families.includes(f.name));
+});
+
 
 test('MEL WORK Broker and device-binding changes retain the focused integration suite',()=>{
  const required=["tests/mel-work-api.test.mjs","tests/mel-work-contract.test.mjs","tests/mel-work-d1.integration.test.mjs","tests/security/permission-broker.test.mjs","tests/permission-device-binding.integration.test.mjs"];
