@@ -43,7 +43,7 @@ export function createPasskeyAuthentication({rpID,origin,webAuthn,challenges,cre
    check(await credentials.advance(c,k.id,k.revision,info.newCounter)===true,'VIA_PASSKEY_CREDENTIAL_CHANGED');
    const verified_at=clock();
    check(verified_at<row.expires_at&&same(c,await resolveContext(request)),'VIA_PASSKEY_CONTEXT_CHANGED');
-   return {tenant_id:c.tenant_id,workspace_id:c.workspace_id,owner_id:c.owner_id,device_id:c.device_id,edition:c.edition,temporary:c.temporary,method:'passkey',authentication_id:challenge_id,verified_at};
+   return {tenant_id:c.tenant_id,workspace_id:c.workspace_id,owner_id:c.owner_id,device_id:c.device_id,edition:c.edition,temporary:c.temporary,method:'passkey',credential_id:k.id,credential_rp_id:rpID,authentication_id:challenge_id,verified_at};
   }
  });
 }
