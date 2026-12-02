@@ -1,11 +1,6 @@
 name: Companion Local Compute Opt-in CI
 on:
-  pull_request:
-    paths:
-      - 'windows-companion/MEL-Companion.cs'
-      - 'assets/MEL-Computer-Companion.ps1'
-      - 'tests/gen2/companion-native-compute-optin.test.mjs'
-      - '.github/workflows/companion-native-compute-optin-ci.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

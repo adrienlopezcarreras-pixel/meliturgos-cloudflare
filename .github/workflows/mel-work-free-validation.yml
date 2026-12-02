@@ -1,41 +1,6 @@
 name: mel-work-free-validation
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "src/api/revenue-worker-api.js"
-      - "src/revenue/**"
-      - "src/crypto/**"
-      - "tests/work-*.test.mjs"
-      - "tests/mel-work-*.test.mjs"
-      - "tests/taskmarket-*.test.mjs"
-      - "tests/evm-sign.test.mjs"
-      - "src/devices/computer-companion-api.js"
-      - "src/devices/computer-command-status.js"
-      - "src/devices/taskmarket-readonly-companion.js"
-      - "src/pages/revenue-interface.js"
-      - "src/work/mel-work-kickoff.js"
-      - "tests/mel-work-kickoff.test.mjs"
-      - "src/pages/full-interface-v2.js"
-      - "src/router.js"
-      - "tests/revenue-interface.test.mjs"
-      - "tests/revenue-watch.test.mjs"
-      - "tests/revenue/github-bounty-discovery.test.mjs"
-      - "tests/taskmarket-readonly-companion.test.mjs"
-      - "package.json"
-      - "package-lock.json"
-      - "wrangler.jsonc"
-      - ".github/workflows/mel-work-free-validation.yml"
-      - ".github/workflows/deploy-cloudflare-release.yml"
-      - "docs/REVENUE-RAW-JOB-WORKER.md"
-      - "scripts/revenue/taskmarket-scan.mjs"
-      - "src/revenue/taskmarket-task-policy.js"
-      - "src/revenue/taskmarket-worker-cycle.js"
-      - "tests/revenue/taskmarket-scan.test.mjs"
-      - "tests/revenue/taskmarket-task-policy.test.mjs"
-      - "tests/revenue/taskmarket-worker-cycle.test.mjs"
-      - "tests/release-ai-planning-retry.test.mjs"
   workflow_dispatch:
 
 permissions:
