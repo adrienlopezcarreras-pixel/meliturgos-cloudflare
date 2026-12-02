@@ -3,6 +3,7 @@ import { COUNCIL_CRITIQUE_MAX_TOKENS, COUNCIL_SYNTHESIS_MAX_TOKENS } from './cou
 import { createDefaultAugmentioPool } from '../augmentio/default-pool.js';
 import { ZeroEuroGovernor } from '../augmentio/zero-euro-governor.js';
 import { runStateOfPlayCouncil } from './model-council.js';
+import { boundedCouncilCall } from './council-cancellation.js';
 
 export const COUNCIL_ROLES = Object.freeze([
   Object.freeze({
@@ -182,6 +183,7 @@ async function invokeMeasured(provider, args, { deadline, callTimeoutMs, attempt
   try {
     // Revalidate the exact cost authorization immediately before calling a model.
     // Authorization failures must be measured and quarantined just like network failures.
+    args.signal?.throwIfAborted();
     governor.assertAllowed(provider);
     const response = await invokeBounded(provider, args, deadline, callTimeoutMs);
     // An empty or non-text response is not a valid independent Council opinion.
@@ -193,6 +195,7 @@ async function invokeMeasured(provider, args, { deadline, callTimeoutMs, attempt
     });
     return { ...((response && typeof response === 'object') ? response : {}), text };
   } catch (error) {
+    args.signal?.throwIfAborted();
     const code = councilErrorCode(error);
     attempts.push({
       provider_id: provider.id, model_id: provider.modelId, role,
@@ -207,28 +210,26 @@ async function invokeMeasured(provider, args, { deadline, callTimeoutMs, attempt
 }
 
 function invokeBounded(provider, args, deadline, callTimeoutMs = PROVIDER_CALL_TIMEOUT_MS) {
+  args.signal?.throwIfAborted();
   const remaining = deadline - Date.now();
   if (remaining <= 0) return Promise.reject(Object.assign(new Error('COUNCIL_REVIEW_DEADLINE'), { code: 'COUNCIL_REVIEW_DEADLINE' }));
-  let timer;
-  return Promise.race([
-    provider.invoke(args),
-    new Promise((_, reject) => {
-      const code = remaining <= callTimeoutMs ? 'COUNCIL_REVIEW_DEADLINE' : 'COUNCIL_PROVIDER_TIMEOUT';
-      timer = setTimeout(() => reject(Object.assign(new Error(code), { code })), Math.min(callTimeoutMs, remaining));
-    }),
-  ]).finally(() => clearTimeout(timer));
+  const code = remaining <= callTimeoutMs ? 'COUNCIL_REVIEW_DEADLINE' : 'COUNCIL_PROVIDER_TIMEOUT';
+  return boundedCouncilCall(signal => provider.invoke({ ...args, signal }), {
+    signal: args.signal, timeoutMs: Math.min(callTimeoutMs, remaining), timeoutCode: code,
+  });
 }
 
-async function invokeRoleWithFallback({ assignment, eligible, input, governor, deadline, callTimeoutMs, attempts, excluded }) {
+async function invokeRoleWithFallback({ assignment, eligible, input, governor, deadline, callTimeoutMs, attempts, excluded, signal }) {
   const attempted = [];
   let lastError = null;
   for (const provider of fallbackOrder(assignment.provider, eligible)) {
+    signal?.throwIfAborted();
     if (Date.now() >= deadline) break;
     if (excluded.has(provider.id)) continue;
     attempted.push(provider.id);
     try {
       const result = await invokeMeasured(provider, {
-        input,
+        input, signal,
         context: { purpose: 'state-of-play-before-development', council_role: assignment.role.id, inference_settings: { max_tokens: COUNCIL_CRITIQUE_MAX_TOKENS } }
       }, { deadline, callTimeoutMs, attempts, excluded, role: assignment.role.id, governor });
       return {
@@ -244,6 +245,7 @@ async function invokeRoleWithFallback({ assignment, eligible, input, governor, d
         estimated_cost: provider.estimatedCost
       };
     } catch (error) {
+      signal?.throwIfAborted();
       lastError = error;
       if (error?.code === 'COUNCIL_REVIEW_DEADLINE') break;
     }
@@ -286,17 +288,18 @@ function synthesisPrompt({ goal, context, report }) {
   };
 }
 
-async function synthesizeWithFallback({ eligible, goal, context, report, governor, deadline, callTimeoutMs, attempts, excluded }) {
+async function synthesizeWithFallback({ eligible, goal, context, report, governor, deadline, callTimeoutMs, attempts, excluded, signal }) {
   const attempted = [];
   const prompt = synthesisPrompt({ goal, context, report });
   const input = prompt.text;
   for (const provider of eligible) {
+    signal?.throwIfAborted();
     if (Date.now() >= deadline) break;
     if (excluded.has(provider.id)) continue;
     attempted.push(provider.id);
     try {
       const result = await invokeMeasured(provider, {
-        input,
+        input, signal,
         context: { purpose: 'mel-council-synthesis', coordinator: 'MEL', inference_settings: { max_tokens: COUNCIL_SYNTHESIS_MAX_TOKENS } }
       }, { deadline, callTimeoutMs, attempts, excluded, role: 'MEL_SYNTHESIS', governor });
       const text = boundedText(result?.text ?? result?.response ?? result, 12000);
@@ -312,6 +315,7 @@ async function synthesizeWithFallback({ eligible, goal, context, report, governo
       };
     } catch (error) {
       if (error?.code === 'COUNCIL_REVIEW_DEADLINE') break;
+      signal?.throwIfAborted();
       // Try the next provider only if it still passes the same zero-euro gate.
     }
   }
@@ -326,7 +330,8 @@ async function synthesizeWithFallback({ eligible, goal, context, report, governo
   };
 }
 
-export async function runAugmentioStateOfPlay({ env, goal, context = {}, minResponses = 2, capability = 'GENERAL', pool } = {}) {
+export async function runAugmentioStateOfPlay({ env, goal, context = {}, minResponses = 2, capability = 'GENERAL', pool, signal } = {}) {
+  signal?.throwIfAborted();
   // One shared deadline includes fallback attempts and MEL synthesis. A timeout
   // stops scheduling new calls; it does not claim to cancel provider compute.
   const configuredBudget = Number(env?.MEL_COUNCIL_REVIEW_BUDGET_MS ?? COUNCIL_REVIEW_MAX_MS);
@@ -346,6 +351,7 @@ export async function runAugmentioStateOfPlay({ env, goal, context = {}, minResp
   };
   const providerPool = pool || createDefaultAugmentioPool(env);
   await providerPool.refreshHealth();
+  signal?.throwIfAborted();
   const governor = new ZeroEuroGovernor();
   // Only MEL's top models deliberate (two distinct ones), never the weak free
   // models that cost neurons and add no signal. When the top models cool down,
@@ -424,10 +430,11 @@ export async function runAugmentioStateOfPlay({ env, goal, context = {}, minResp
         deadline,
         callTimeoutMs,
         attempts,
-        excluded,
+        excluded, signal,
       });
     }
-  }).catch(error => { throw attachDiagnostics(error); });
+  }).catch(error => { signal?.throwIfAborted(); throw attachDiagnostics(error); });
+  signal?.throwIfAborted();
 
   const succeededProviders = new Set((report.responses || []).map(row => row.answer?.provider_id).filter(Boolean));
   // Four role replies by one model do not establish two independent models.
@@ -450,8 +457,9 @@ export async function runAugmentioStateOfPlay({ env, goal, context = {}, minResp
   const critique_provenance = critiqueEvidence(report);
   const synthesis = await synthesizeWithFallback({
     eligible, goal, context: councilContext, report, governor, deadline,
-    callTimeoutMs, attempts, excluded,
+    callTimeoutMs, attempts, excluded, signal,
   });
+  signal?.throwIfAborted();
   if (synthesis.status !== 'COMPLETE' || !boundedText(synthesis.text, 12000)) {
     const error = new Error('COUNCIL_MEL_SYNTHESIS_REQUIRED');
     error.code = 'COUNCIL_MEL_SYNTHESIS_REQUIRED';

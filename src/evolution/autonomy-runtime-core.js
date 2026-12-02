@@ -678,9 +678,11 @@ async function inspectCandidateCodeUnbounded(env, job, { fetchImpl = fetch, mini
   };
 }
 
-export async function prepareAutonomyTeacherRequest({ env, repository, job, fetchImpl = fetch, minimalInspection = false } = {}) {
+export async function prepareAutonomyTeacherRequest({ env, repository, job, fetchImpl = fetch, minimalInspection = false, signal } = {}) {
+  signal?.throwIfAborted();
   if (!repository || !job) throw Object.assign(new Error('AUTONOMY_RUNTIME_INPUT_REQUIRED'), { code: 'AUTONOMY_RUNTIME_INPUT_REQUIRED' });
   let current = await repository.get(job.id);
+  signal?.throwIfAborted();
   if (!current) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
   if (current.result_json?.teacher_bridge?.status === 'WAITING_TEACHER') {
     // The review is already waiting. A later write must not leave the job
@@ -716,15 +718,18 @@ export async function prepareAutonomyTeacherRequest({ env, repository, job, fetc
           feedback: priorReview.feedback || '',
         } : null,
       },
-      minResponses: 2,
+      minResponses: 2, signal,
     });
+    signal?.throwIfAborted();
     const plan = current.plan_json && typeof current.plan_json === 'object' ? { ...current.plan_json } : {};
     plan.preflight = preflight;
     current = await repository.update(current.id, { plan_json: plan, status: 'COUNCIL_COMPLETE' }, { expected: current });
   }
 
+  signal?.throwIfAborted();
   globalThis.__melTickStage = 'code-inspection';
   const inspection = await inspectCandidateCode(env, current, { fetchImpl, minimal: minimalInspection });
+  signal?.throwIfAborted();
   const { repository: repoName, branch } = codeConfig(env);
   const request = createTeacherReviewRequest({
     goal: current.goal,
@@ -768,6 +773,7 @@ export async function prepareAutonomyTeacherRequest({ env, repository, job, fetc
     },
   });
 
+  signal?.throwIfAborted();
   globalThis.__melTickStage = 'teacher-request';
   return queueRuntimeTeacherRequest(repository, current.id, request, {
     runtime_generated: true,
@@ -803,7 +809,7 @@ export function autonomyQueueReadBlocker(state) {
     : null;
 }
 
-export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null } = {}) {
+export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null, runtimeDeadline = null } = {}) {
   runtimeSignal?.throwIfAborted();
   const jobRepository = repository || new D1DevJobRepository(env.DB);
   const activityEpoch = epochMs ?? await readActivityListEpoch(env?.DB, { strict: true });
@@ -1118,7 +1124,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   if (job && ['PLANNING', 'CLAIMED', 'COUNCIL_COMPLETE', 'READY_FOR_REVIEW'].includes(String(job.status || '').toUpperCase())) {
     try {
       globalThis.__melTickStage = 'council-teacher';
-      teacher = await prepareAutonomyTeacherRequest({ env, repository: jobRepository, job, fetchImpl });
+      teacher = await prepareAutonomyTeacherRequest({ env, repository: jobRepository, job, fetchImpl, signal: runtimeSignal });
       runtimeSignal?.throwIfAborted();
       job = await jobRepository.get(job.id);
     } catch (error) {
@@ -1287,7 +1293,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         : null;
       runtimeSignal?.throwIfAborted();
       const council = gate.ok && job ? await reviewVerificationEvidence(env, {
-        job, implementation, ciRunId, liveChecks, missionTestProof: founderProof,
+        job, implementation, ciRunId, liveChecks, missionTestProof: founderProof, signal: runtimeSignal, repository: jobRepository, deadline: runtimeDeadline,
       }).catch(() => null) : null;
       runtimeSignal?.throwIfAborted();
       const proofFailureCode = council?.decision === 'MISSION_TEST_EVIDENCE_REQUIRED' && founderProof?.ok === false && /^MISSION_TEST_[A-Z0-9_]+$/.test(String(founderProof.code || ''))

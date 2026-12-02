@@ -1293,12 +1293,13 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     // 27/10: 50 s cut every Council plan review (438 timeouts at council-teacher).
     const tickBudgetMs = Number(options.tickBudgetMs ?? env?.MEL_AUTONOMY_TICK_BUDGET_MS ?? 240_000);
     invocation.signal.throwIfAborted();
+    const runtimeDeadline = Date.now() + Math.max(0, Number.isFinite(tickBudgetMs) ? tickBudgetMs : 0);
     let timer;
     const raw = await Promise.race([
       leaseLost,
       (globalThis.__melTickStage = 'pre-ensure', runAutonomyRuntimeTickUnlocked)(env, {
         ...options, epochMs, repository: repository || options.repository,
-        runtimeSignal: invocation.signal, fetchImpl: runtimeScopedFetch(options.fetchImpl || fetch, invocation.signal),
+        runtimeSignal: invocation.signal, runtimeDeadline, fetchImpl: runtimeScopedFetch(options.fetchImpl || fetch, invocation.signal),
       }, control),
       new Promise(resolve => { timer = setTimeout(() => {
         // Settle the public timeout first, then cancel its transport and

@@ -10,8 +10,11 @@ function learnedEnvironment(env) {
     AI: {
       ...base,
       async run(model, input = {}, ...rest) {
+        const signal = rest[0]?.signal;
+        signal?.throwIfAborted();
         let profile = null;
         try { profile = await loadLearnedRuntimeProfile(env); } catch {}
+        signal?.throwIfAborted();
         const prepared = applyLearnedRuntimeProfile({ model, input, profile, fallbackMaxTokens });
         return base.run.call(base, prepared.model, prepared.payload, ...rest);
       },

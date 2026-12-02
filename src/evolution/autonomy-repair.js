@@ -18,7 +18,7 @@ export async function beginAutomaticRepair(db,job,control,{memoryState=null}={})
 }
 export function scopeRepairRepository(repository,id) {
  const listKeys=new Set(['list','listActiveAutonomyJobs']);
- const writeKeys=new Set(['update','resume','checkpoint','claimPrepared','resumeWaitingDependency','resumeSecondPassQueued','reconcileVerifiedAutonomyJob','claimQueuedRepair']);
+ const writeKeys=new Set(['update','resume','checkpoint','claimPrepared','resumeWaitingDependency','resumeSecondPassQueued','reconcileVerifiedAutonomyJob','claimQueuedRepair','persistVerificationCouncilVerdict']);
  // The repair lane is not an independent mel.work agent. Do not expose
  // raw write preparation or agent lease mutations through this view.
  const forbiddenKeys=new Set(['claimMelWork','heartbeatMelWork','finalizeMelWork','checkpointMelWork','prepareRuntimeMutation','scopeAutonomyRuntimeWrites','recordEvolution']);

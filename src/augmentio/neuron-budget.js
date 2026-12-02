@@ -143,6 +143,8 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
   const dayCap = Number(env.MEL_AI_DAILY_NEURON_CAP) > 0 ? Number(env.MEL_AI_DAILY_NEURON_CAP) : DEFAULT_DAILY_NEURON_CAP;
   const cap = background ? Math.floor(dayCap * BACKGROUND_NEURON_SHARE) : dayCap;
   const run = async (model, inputs, options) => {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     // neuron_reserve is MEL-internal: realtime voice requests must not start
     // 210-second PC inference jobs. Strip this marker before calling Cloudflare.
     const requestInputs = inputs?.neuron_reserve === true
@@ -150,16 +152,20 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
       : inputs;
     if (pcCanHandle(model, inputs)) {
       const local = await localRun(env, inputs).catch(() => null);
+      signal?.throwIfAborted();
       if (local?.response) return local;
     }
     let budget;
     try { budget = await readNeuronBudget(db, { now: now(), cap }); }
     catch { throw budgetError('WORKERS_AI_NEURON_BUDGET_UNAVAILABLE'); }
+    signal?.throwIfAborted();
     const bonus = budget.neurons >= cap ? await readNeuronBonus(db, { now: now() }) : null;
+    signal?.throwIfAborted();
     if (budget.neurons >= cap && !bonus) {
       await db.prepare('UPDATE mel_ai_neuron_budget SET refused = refused + 1 WHERE day = ?').bind(budget.day).run().catch(() => null);
       throw budgetError('WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED', `${Math.round(budget.neurons)}/${cap}`);
     }
+    signal?.throwIfAborted();
     let output;
     try { output = await ai.run(model, requestInputs, options); }
     finally {
