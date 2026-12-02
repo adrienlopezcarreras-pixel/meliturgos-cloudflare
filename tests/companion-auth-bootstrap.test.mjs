@@ -400,3 +400,92 @@ test('issuer staging refuses promotion when public resource discovery drifts dur
   }),/AUTH_STAGE_DISCOVERY_CHANGED/);
   assert.deepEqual(calls,['discovery','upload','discovery']);
 });
+
+
+test('resource staging preflight requires exact owner, service binding and disabled resource without exposing raw settings',async()=>{
+  const {verifyResourceStageBaseline}=await import('../scripts/check-companion-resource-stage.mjs');
+  const binding=(name,text)=>({name,type:'plain_text',text});
+  const settings={success:true,result:{bindings:[
+    binding('MCP_RESOURCE_URL',melConfig.vars.MCP_RESOURCE_URL),binding('MCP_OAUTH_ISSUER',melConfig.vars.MCP_OAUTH_ISSUER),
+    binding('MCP_OAUTH_OWNER_SUB',melConfig.vars.MCP_OAUTH_OWNER_SUB),binding('MCP_OAUTH_VALIDATION_MODE','service-binding'),
+    binding('MELITURGOS_USER','fixture-actor'),binding('MEL_PERMISSION_OWNER_ID','fixture-owner'),
+    binding('COMPANION_MCP_HTTP_ENABLED','true'),binding('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'},
+    {name:'SOME_SECRET',type:'secret_text',text:'do-not-expose-this'}
+  ]}};
+  const opts={expectedActor:'fixture-actor',expectedBrokerOwner:'fixture-owner'};
+  assert.deepEqual(verifyResourceStageBaseline(settings,opts),{owner_mapping_verified:true,service_binding_verified:true,desktop_preserved:true,powershell_disabled:true});
+  assert.throws(()=>verifyResourceStageBaseline(settings,{}),/RESOURCE_EXPECTED_OWNER_MISSING/);
+  const variants=[
+    ['MCP_RESOURCE_URL','https://unrelated.example/mcp','RESOURCE_OAUTH_CONFIGURATION_MISMATCH'],
+    ['MCP_OAUTH_OWNER_SUB','wrong-subject','RESOURCE_OAUTH_CONFIGURATION_MISMATCH'],
+    ['MCP_OAUTH_VALIDATION_MODE','introspection','RESOURCE_OAUTH_CONFIGURATION_MISMATCH'],
+    ['MEL_PERMISSION_OWNER_ID','wrong-owner','RESOURCE_BROKER_OWNER_MISMATCH'],
+    ['COMPANION_MCP_DESKTOP_ENABLED','false','RESOURCE_EXISTING_ACCESS_MISMATCH'],
+    ['COMPANION_MCP_POWERSHELL_ENABLED','true','RESOURCE_POWERSHELL_NOT_DISABLED'],
+    ['MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID','wrong-owner','RESOURCE_EXISTING_MAPPING_CONFLICT']
+  ];
+  for(const [name,value,error] of variants){
+    const changed=structuredClone(settings);
+    changed.result.bindings=changed.result.bindings.filter(b=>b.name!==name).concat(binding(name,value));
+    assert.throws(()=>verifyResourceStageBaseline(changed,opts),new RegExp(error));
+  }
+  for(const override of [{service:'other'},{environment:'preview'},{entrypoint:'Other'},{type:'plain_text'}]){
+    const changed=structuredClone(settings);
+    Object.assign(changed.result.bindings.find(b=>b.name==='AUTH_SERVER'),override);
+    assert.throws(()=>verifyResourceStageBaseline(changed,opts),/RESOURCE_AUTH_BINDING_MISMATCH/);
+  }
+  const fallback=structuredClone(settings);
+  fallback.result.bindings=fallback.result.bindings.filter(b=>b.name!=='MEL_PERMISSION_OWNER_ID');
+  assert.throws(()=>verifyResourceStageBaseline(fallback,opts),/RESOURCE_BROKER_OWNER_MISMATCH/);
+  assert.equal(verifyResourceStageBaseline(fallback,{...opts,expectedBrokerOwner:opts.expectedActor}).owner_mapping_verified,true);
+});
+
+test('resource stage inspection makes bounded read-only requests, checks issuer-only discovery and detects version drift',async()=>{
+  const {inspectResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
+  const accountId='1'.repeat(32), apiToken='fixture-secret';
+  const issuer=melConfig.vars.MCP_OAUTH_ISSUER, resource=melConfig.vars.MCP_RESOURCE_URL;
+  const version='11111111-1111-1111-1111-111111111111',other='22222222-2222-2222-2222-222222222222';
+  const binding=(name,text)=>({name,type:'plain_text',text});
+  const settings={success:true,result:{bindings:[
+    binding('MCP_RESOURCE_URL',resource),binding('MCP_OAUTH_ISSUER',issuer),
+    binding('MCP_OAUTH_OWNER_SUB',melConfig.vars.MCP_OAUTH_OWNER_SUB),binding('MCP_OAUTH_VALIDATION_MODE','service-binding'),
+    binding('MELITURGOS_USER','fixture'),binding('COMPANION_MCP_HTTP_ENABLED','true'),binding('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth'}
+  ]}};
+  for(const mode of ['ok','drift','disabled','premature-resource']){
+    const calls=[];let versionCalls=0;
+    const fetchImpl=async(url,options)=>{
+      calls.push(url);
+      assert.equal(options.redirect,'error');
+      assert.ok(options.signal instanceof AbortSignal);
+      let body;
+      if(url.startsWith('https://api.cloudflare.com/')){
+        assert.equal(options.method,'GET');
+        assert.equal(new Headers(options.headers).get('authorization'),'Bearer '+apiToken);
+        if(url.endsWith('/deployments')){
+          versionCalls++;
+          body={success:true,result:{deployments:[{versions:[{version_id:mode==='drift'&&versionCalls===2?other:version,percentage:100}]}]}};
+        }else{assert.ok(url.endsWith('/settings'));body=settings;}
+      }else{
+        assert.equal(new Headers(options.headers).has('authorization'),false);
+        assert.equal(options.method,undefined);
+        const scopes=['companion:status','companion:control'];
+        if(url.startsWith(issuer+'/')) body={issuer,scopes_supported:mode==='disabled'?scopes:[...scopes,'companion:powershell']};
+        else body={resource,authorization_servers:[issuer],scopes_supported:mode==='premature-resource'?[...scopes,'companion:powershell']:scopes};
+      }
+      return Response.json(body);
+    };
+    const operation=inspectResourceStage({accountId,apiToken,expectedActor:'fixture',expectedBrokerOwner:'fixture',fetchImpl});
+    if(mode==='ok'){
+      const result=await operation;
+      assert.equal(result.active_version,version);
+      assert.equal(result.activation_approved,false);
+      assert.equal(result.issuer_only_discovery_verified,true);
+      assert.equal(calls.length,5);
+      assert.doesNotMatch(JSON.stringify(result),/fixture-secret/);
+    }else{
+      await assert.rejects(operation,mode==='drift'?/RESOURCE_DEPLOYMENT_CHANGED/:/RESOURCE_ISSUER_STAGE_NOT_VERIFIED/);
+    }
+  }
+});
