@@ -72,3 +72,36 @@ test('single-flight continuation ignores a multi-job PC batch and pins the curre
   assert.ok(seen.length > 0 && seen.every(id => id === 'current'));
   assert.notEqual(result.parallel, true);
 });
+
+test('a pinned PC batch stops after one stalled continuation even when the job ID is present', async () => {
+  let calls = 0;
+  const stalled = { advanced: false, progress: { advanced: false, work_remaining: true, job_id: 'current' } };
+  const result = await advanceMoreOnPc({
+    env: {}, ready, resumeSameJob: true,
+    seed: { progress: { advanced: true, work_remaining: true, job_id: 'current' } },
+    run: async ({ onlyJobId }) => { assert.equal(onlyJobId, 'current'); calls++; return stalled; },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.ran, 2);
+  assert.equal(result.result, stalled);
+  assert.deepEqual(result.job_ids, ['current']);
+});
+
+test('a pinned batch does not wake the PC or select jobs when the current tick is waiting or complete', async () => {
+  for (const progress of [
+    { work_remaining: true, waiting_external: true, job_id: 'current' },
+    { work_remaining: false, advanced: true, job_id: 'current' },
+  ]) {
+    const seed = { progress };
+    const unexpected = async () => { throw Error('unnecessary continuation'); };
+    let readyCalls = 0, selectCalls = 0, runCalls = 0;
+    const result = await advanceMoreOnPc({ env: {}, seed, resumeSameJob: true,
+      ready: async () => { readyCalls++; return ready(); },
+      selectJobs: async () => { selectCalls++; return unexpected(); },
+      run: async () => { runCalls++; return unexpected(); },
+    });
+    assert.equal(result.result, seed);
+    assert.deepEqual([readyCalls, selectCalls, runCalls], [0,0,0]);
+    assert.equal(result.ran, 1);
+  }
+});
