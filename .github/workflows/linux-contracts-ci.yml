@@ -353,6 +353,20 @@ on:
       - 'tests/mentor-engine.test.mjs'
       - 'tests/work-augmentio-goal-context.test.mjs'
       - 'tests/work-dag-resume.test.mjs'
+      - '.github/workflows/mel-production-backup-recovery.yml'
+      - 'tests/production-backup-recovery-workflow.test.mjs'
+      - 'src/resilience/**'
+      - 'tests/encrypted-backup-storage.test.mjs'
+      - 'tests/backup-system-runtime.test.mjs'
+      - 'tests/backup-verified-snapshot.test.mjs'
+      - 'tests/restore-service.test.mjs'
+      - '.github/workflows/mel-res-05-encrypted-backup-ci.yml'
+      - 'scripts/cloudflare-api-relay-runner.mjs'
+      - 'src/devices/companion-ble-diagnostics.js'
+      - 'tests/gen2/companion-ble-channel.test.mjs'
+      - 'src/api/cloudflare-api-relay.js'
+      - 'tests/gen2/cloudflare-api-relay.test.mjs'
+      - '.github/workflows/cloudflare-api-relay.yml'
   workflow_dispatch:
 permissions:
   contents: read

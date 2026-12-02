@@ -153,3 +153,28 @@ test('MEL autonomy preserves exact per-suite selection and shares the complete r
  assert.ok(combined.routingTests.includes('tests/ci-mel-autonomy-plan.test.mjs'));
  assert.equal(combined.tests.length,new Set(combined.tests).size);
 });
+
+test('backup and relay offline PR tests share the Linux runner without exposing production credentials',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const entry=read('linux-contracts-ci');
+ const backup=families.find(f=>f.name==='mel-res-05-encrypted-backup-ci');
+ const relay=families.find(f=>f.name==='cloudflare-api-relay');
+ assert.ok(backup.full&&backup.security&&backup.check&&backup.install);
+ for(const f of [backup,relay])for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const p=select([path]);assert.ok(p.families.includes(f.name),path);
+  for(const t of f.tests)assert.ok(p.tests.includes(t),t);
+ }
+ assert.deepEqual(relay.tests,['tests/gen2/cloudflare-api-relay.test.mjs','tests/gen2/companion-ble-channel.test.mjs']);
+ assert.equal(backup.tests.length,8);
+ assert.match(read(backup.name),/schedule:\n    - cron: '23 3 \* \* \*'/);
+ assert.match(read(backup.name),/isolated-snapshot-restore:/);
+ assert.match(read(relay.name),/id-token: write/);
+ assert.match(read(relay.name),/schedule:\n    - cron: '\*\/5 \* \* \* \*'/);
+ assert.match(read(relay.name),/workflow_run:/);
+ assert.doesNotMatch(entry,/secrets\.|id-token:\s*write/);
+ assert.ok(select(['tests/gen2/cloudflare-api-relay.test.mjs'],{baseRef:'integration/mini-android-companion-adb-20261013'}).families.includes(relay.name));
+ assert.ok(!select(['tests/gen2/cloudflare-api-relay.test.mjs'],{baseRef:'other'}).families.includes(relay.name));
+ const p=select(['src/dev/d1-dev-job-repository.js','src/devices/computer-companion-api.js']);
+ assert.ok(p.full&&p.install&&p.security);assert.equal(p.tests.length,new Set(p.tests).size);
+});

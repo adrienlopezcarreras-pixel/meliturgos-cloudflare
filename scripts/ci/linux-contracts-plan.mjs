@@ -744,6 +744,66 @@ export const families = [
     "tests/work-dag-resume.test.mjs"
   ]
 }
+,
+{
+  "name": "mel-res-05-encrypted-backup-ci",
+  "paths": [
+    "src/backup/**",
+    ".github/workflows/deploy-cloudflare-release.yml",
+    ".github/workflows/mel-production-backup-recovery.yml",
+    "tests/production-backup-recovery-workflow.test.mjs",
+    "src/dev/d1-dev-job-repository.js",
+    "tests/maintenance/**",
+    "release-tools/predeploy-backup-refresh/**",
+    "tests/maintenance/system-restore-proof.test.mjs",
+    "tests/maintenance/r2-snapshot-discovery.test.mjs",
+    "src/resilience/**",
+    "tests/encrypted-backup-storage.test.mjs",
+    "tests/backup-system-runtime.test.mjs",
+    "tests/backup-verified-snapshot.test.mjs",
+    "tests/restore-service.test.mjs",
+    ".github/workflows/mel-res-05-encrypted-backup-ci.yml"
+  ],
+  "tests": [
+    "tests/production-backup-recovery-workflow.test.mjs",
+    "tests/encrypted-backup-storage.test.mjs",
+    "tests/backup-system-runtime.test.mjs",
+    "tests/backup-verified-snapshot.test.mjs",
+    "tests/restore-service.test.mjs",
+    "tests/gen2/recovery-drill.test.mjs",
+    "tests/maintenance/system-restore-proof.test.mjs",
+    "tests/maintenance/r2-snapshot-discovery.test.mjs"
+  ],
+  "install": true,
+  "full": true,
+  "check": true,
+  "security": true
+},
+{
+  "name": "cloudflare-api-relay",
+  "paths": [
+    "scripts/cloudflare-api-relay-runner.mjs",
+    "src/devices/companion-ble-diagnostics.js",
+    "src/devices/computer-companion-api.js",
+    "tests/gen2/companion-ble-channel.test.mjs",
+    "src/api/cloudflare-api-relay.js",
+    "src/security/http-auth-policy.js",
+    "tests/gen2/cloudflare-api-relay.test.mjs",
+    ".github/workflows/cloudflare-api-relay.yml"
+  ],
+  "tests": [
+    "tests/gen2/cloudflare-api-relay.test.mjs",
+    "tests/gen2/companion-ble-channel.test.mjs"
+  ],
+  "install": true,
+  "branches": [
+    "main",
+    "integration/mini-android-companion-adb-20261013"
+  ],
+  "syntax": [
+    "scripts/cloudflare-api-relay-runner.mjs"
+  ]
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",

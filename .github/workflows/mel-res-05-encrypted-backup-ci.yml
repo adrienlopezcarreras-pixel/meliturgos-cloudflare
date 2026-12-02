@@ -5,23 +5,7 @@ on:
   # decrypts and restores into isolated temporary storage, never production.
   schedule:
     - cron: '23 3 * * *'
-  pull_request:
-    paths:
-      - "src/backup/**"
-      - ".github/workflows/deploy-cloudflare-release.yml"
-      - ".github/workflows/mel-production-backup-recovery.yml"
-      - "tests/production-backup-recovery-workflow.test.mjs"
-      - "src/dev/d1-dev-job-repository.js"
-      - "tests/maintenance/**"
-      - "release-tools/predeploy-backup-refresh/**"
-      - "tests/maintenance/system-restore-proof.test.mjs"
-      - "tests/maintenance/r2-snapshot-discovery.test.mjs"
-      - "src/resilience/**"
-      - "tests/encrypted-backup-storage.test.mjs"
-      - "tests/backup-system-runtime.test.mjs"
-      - "tests/backup-verified-snapshot.test.mjs"
-      - "tests/restore-service.test.mjs"
-      - ".github/workflows/mel-res-05-encrypted-backup-ci.yml"
+  # PR-only regression is executed by linux-contracts-ci.yml.
   workflow_dispatch:
     inputs:
       snapshot_key:
@@ -57,11 +41,6 @@ jobs:
         run: node --test tests/production-backup-recovery-workflow.test.mjs tests/encrypted-backup-storage.test.mjs tests/backup-system-runtime.test.mjs tests/backup-verified-snapshot.test.mjs tests/restore-service.test.mjs tests/gen2/recovery-drill.test.mjs tests/maintenance/system-restore-proof.test.mjs tests/maintenance/r2-snapshot-discovery.test.mjs
       - name: Normalize branch for candidate-only integration tests
         run: git checkout -B candidate/mel-res-05-encrypted-backup-ci "$(git rev-parse HEAD)"
-      - name: Full regression suite
-        # Both scheduled and manually initiated isolated drills run bounded
-        # targeted tests and the security gate. PR validation stays exhaustive.
-        if: github.event_name == 'pull_request'
-        run: npm test
       - name: Runtime dependency security gate
         run: node scripts/runtime-security-gate.mjs
 
