@@ -189,9 +189,8 @@ on:
         required: true
         type: string
       version:
-        description: Windows companion release version
-        required: true
-        default: '2.3.21'
+        description: Optional version assertion (must match native source)
+        required: false
         type: string
       signed_release:
         description: Build a signed Authenticode release
@@ -215,6 +214,7 @@ jobs:
       ui: ${{ steps.route.outputs.ui }}
       triad: ${{ steps.route.outputs.triad }}
       shared_windows: ${{ steps.route.outputs.shared_windows }}
+      release_version: ${{ steps.version.outputs.release_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -224,6 +224,17 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Read canonical Windows version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync,appendFileSync} from 'node:fs';
+          const version=readFileSync('windows-companion/MEL-Companion.cs','utf8').match(/public const string Version = "([0-9]+\.[0-9]+\.[0-9]+)";/)?.[1];
+          if(!version || (process.env.REQUESTED_VERSION && process.env.REQUESTED_VERSION!==version))throw Error('WINDOWS_NATIVE_RELEASE_VERSION_MISMATCH');
+          appendFileSync(process.env.GITHUB_OUTPUT,'release_version='+version+'\n');
+          JS
       - name: Route package and native UI checks on the exact PR change set
         id: route
         env:
@@ -305,7 +316,7 @@ jobs:
     needs: contract
     if: needs.contract.outputs.package == 'true' || needs.contract.outputs.ui == 'true'
     env:
-      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.21' }}
+      RELEASE_VERSION: ${{ needs.contract.outputs.release_version }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
       SIGNED_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.signed_release || false }}
     steps:
@@ -530,7 +541,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = 'artifacts/windows/MEL-Windows-2.3.21.zip'
+          $zip = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.zip"
           if (!(Test-Path $zip)) { throw 'COMPANION_PACKAGE_MISSING' }
           $dir = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke'
           Expand-Archive -Path $zip -DestinationPath $dir -Force
@@ -543,7 +554,7 @@ jobs:
           if (!(Test-Path $reportPath)) { throw 'COMPANION_SELF_TEST_REPORT_MISSING' }
           $report = Get-Content -Path $reportPath -Raw | ConvertFrom-Json
           if ($report.schema -ne 'mel.windows-companion-self-test.v1') { throw 'COMPANION_SELF_TEST_SCHEMA_INVALID' }
-          if ($report.version -ne '2.3.21') { throw 'COMPANION_SELF_TEST_VERSION_INVALID' }
+          if ($report.version -ne $env:RELEASE_VERSION) { throw 'COMPANION_SELF_TEST_VERSION_INVALID' }
           if ($report.remote_access_enabled -ne $false) { throw 'COMPANION_REMOTE_ACCESS_UNEXPECTEDLY_ENABLED' }
           if ($report.config_loaded -ne $false) { throw 'COMPANION_RUNNER_HAS_UNEXPECTED_PAIRING' }
           Write-Host "COMPANION_REAL_EXE_SELF_TEST_PASS version=$($report.version) remote_access=false"
@@ -807,20 +818,20 @@ jobs:
 
   publish-signed-release:
     name: Publish owner-approved signed Windows release
-    needs: package
+    needs: [package, contract]
     if: github.event_name == 'workflow_dispatch' && inputs.signed_release == true && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      RELEASE_VERSION: ${{ inputs.version }}
+      RELEASE_VERSION: ${{ needs.contract.outputs.release_version }}
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Download exact validated Windows artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: MEL-Windows-workflow_dispatch-${{ inputs.version }}-${{ inputs.expected_sha }}
+          name: MEL-Windows-workflow_dispatch-${{ needs.contract.outputs.release_version }}-${{ inputs.expected_sha }}
           path: signed-windows
       - name: Verify approved release target and publish signed package
         shell: bash
@@ -829,19 +840,22 @@ jobs:
           [[ "$EXPECTED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "WINDOWS_RELEASE_SHA_INVALID"; exit 1; }
           [[ "${EXPECTED_SHA,,}" == "${GITHUB_SHA,,}" ]] || { echo "WINDOWS_RELEASE_NOT_CURRENT_MAIN_SHA"; exit 1; }
           [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "WINDOWS_RELEASE_VERSION_INVALID"; exit 1; }
-          test -f "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json"
-          test -f "signed-windows/MEL-Windows-$RELEASE_VERSION.zip"
-          manifest_sha="$(jq -er '.source_sha' "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json")"
+          package_base="MEL-Windows-$RELEASE_VERSION"
+          test -f "signed-windows/$package_base.release.json"
+          test -f "signed-windows/$package_base.zip"
+          manifest_sha="$(jq -er '.source_sha' "signed-windows/$package_base.release.json")"
           [[ "${manifest_sha,,}" == "${EXPECTED_SHA,,}" ]] || { echo "WINDOWS_RELEASE_MANIFEST_SHA_MISMATCH"; exit 1; }
-          signed="$(jq -er '.signed' "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json")"
+          declared_package="$(jq -er '.package' "signed-windows/$package_base.release.json")"
+          [[ "$declared_package" == "$package_base.zip" ]] || { echo "WINDOWS_RELEASE_PACKAGE_NAME_MISMATCH"; exit 1; }
+          signed="$(jq -er '.signed' "signed-windows/$package_base.release.json")"
           [[ "$signed" == "true" ]] || { echo "WINDOWS_RELEASE_NOT_SIGNED"; exit 1; }
-          declared_hash="$(jq -er '.package_sha256' "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json")"
+          declared_hash="$(jq -er '.package_sha256' "signed-windows/$package_base.release.json")"
           [[ "$declared_hash" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "WINDOWS_RELEASE_CHECKSUM_INVALID"; exit 1; }
-          actual_hash="$(sha256sum "signed-windows/MEL-Windows-$RELEASE_VERSION.zip" | cut -d' ' -f1)"
+          actual_hash="$(sha256sum "signed-windows/$package_base.zip" | cut -d' ' -f1)"
           [[ "${declared_hash,,}" == "${actual_hash,,}" ]] || { echo "WINDOWS_RELEASE_CHECKSUM_MISMATCH"; exit 1; }
-          expected_manifest_hash="$(jq -er '.manifest_sha256' "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json")"
+          expected_manifest_hash="$(jq -er '.manifest_sha256' "signed-windows/$package_base.release.json")"
           [[ "$expected_manifest_hash" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "WINDOWS_RELEASE_INTERNAL_MANIFEST_HASH_INVALID"; exit 1; }
-          unzip -p "signed-windows/MEL-Windows-$RELEASE_VERSION.zip" release-manifest.json > "$RUNNER_TEMP/mel-release-manifest.json"
+          unzip -p "signed-windows/$package_base.zip" release-manifest.json > "$RUNNER_TEMP/mel-release-manifest.json"
           internal_manifest_hash="$(sha256sum "$RUNNER_TEMP/mel-release-manifest.json" | cut -d' ' -f1)"
           [[ "${expected_manifest_hash,,}" == "${internal_manifest_hash,,}" ]] || { echo "WINDOWS_RELEASE_INTERNAL_MANIFEST_HASH_MISMATCH"; exit 1; }
           tag="mel-companion-windows-v${RELEASE_VERSION}-${EXPECTED_SHA:0:12}"

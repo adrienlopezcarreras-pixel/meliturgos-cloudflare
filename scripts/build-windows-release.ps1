@@ -112,6 +112,8 @@ if (-not (Test-Path -LiteralPath $portraitSource -PathType Leaf)) { throw "WINDO
 Copy-Item -LiteralPath $portraitSource -Destination (Join-Path $stage "MEL-portrait.png")
 $companionSource = Join-Path $assetDir "MEL-Computer-Companion.ps1"
 $desktopText = [IO.File]::ReadAllText($desktopSource,[Text.Encoding]::UTF8)
+$versionMatch = [regex]::Match($desktopText, 'public const string Version = "([0-9]+\.[0-9]+\.[0-9]+)";')
+if (!$versionMatch.Success -or $versionMatch.Groups[1].Value -cne $Version) { throw "WINDOWS_NATIVE_RELEASE_VERSION_MISMATCH" }
 if ($desktopText -notmatch "__COMPANION_B64__") { throw "WINDOWS_DESKTOP_EMBED_PLACEHOLDER_MISSING" }
 $companionB64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($companionSource))
 $adbWifiSource = Join-Path $repoRoot "windows-companion\MEL-ADB-WiFi.ps1"
@@ -186,7 +188,8 @@ Set-Content -LiteralPath $manifestPath -Value $manifestJson -Encoding UTF8
 
 $manifestHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $manifestPath).Hash.ToLowerInvariant()
 
-$zipPath = Join-Path $packageDir "MEL-Windows-$Version.zip"
+$packageBase = "MEL-Windows-$Version"
+$zipPath = Join-Path $packageDir "$packageBase.zip"
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 
 Add-Type -AssemblyName System.IO.Compression
@@ -218,7 +221,7 @@ $releaseMeta = [ordered]@{
   package_sha256 = $zipHash
   signed = [bool]$Sign
 }
-$releaseMetaPath = Join-Path $packageDir "MEL-Windows-$Version.release.json"
+$releaseMetaPath = Join-Path $packageDir "$packageBase.release.json"
 $releaseMeta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $releaseMetaPath -Encoding UTF8
 
 Write-Output ($releaseMeta | ConvertTo-Json -Compress)

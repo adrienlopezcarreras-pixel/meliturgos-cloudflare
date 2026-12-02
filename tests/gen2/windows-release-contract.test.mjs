@@ -90,7 +90,7 @@ test('native Windows Companion refreshes only its authenticated MEL engine with 
   assert.match(source, /engine_refresh_status/);
   assert.match(source, /engine_update_required/);
   assert.match(source, /MaybeRefreshCompanionEngine\(true\)/);
-  assert.match(source, /public const string Version = "2\.3\.21"/);
+  assert.match(source, /public const string Version = "\d+\.\d+\.\d+"/);
   assert.match(source, /StartBackgroundSupervisor/);
   assert.match(source, /System\.Threading\.Timer/);
 });
@@ -263,4 +263,32 @@ test('Windows archive verifier requires the PowerShell runtime and validates com
   }
   assert.match(verify, /WINDOWS_PACKAGE_UNEXPECTED_DIRECTORY/);
   assert.match(verify, /Get-ChildItem -LiteralPath \$temp -Force/);
+});
+
+
+test('Windows delivery names use the canonical native version and preserve exact source provenance', async () => {
+  const build=await read('scripts/build-windows-release.ps1');
+  const verify=await read('scripts/verify-windows-release.ps1');
+  const workflow=await read('.github/workflows/windows-release-build.yml');
+  const triad=await read('.github/workflows/mini-android-windows-triad-audit.yml');
+  const native=await read('windows-companion/MEL-Companion.cs');
+  assert.match(native,/public const string Version = "\d+\.\d+\.\d+";/);
+  for (const script of [build,verify]) {
+    assert.ok(script.includes('$packageBase = "MEL-Windows-$Version"'));
+    assert.ok(script.includes('"$packageBase.zip"'));
+    assert.ok(script.includes('"$packageBase.release.json"'));
+    assert.ok(script.includes('MEL-Companion.exe'));
+    assert.ok(script.includes('source_sha'));
+  }
+  assert.ok(build.includes('WINDOWS_NATIVE_RELEASE_VERSION_MISMATCH'));
+  assert.ok(verify.includes('WINDOWS_RELEASE_PACKAGE_NAME_MISMATCH'));
+  assert.ok(workflow.includes('needs.contract.outputs.release_version'));
+  assert.ok(workflow.includes('MEL-Windows-$env:RELEASE_VERSION.zip'));
+  assert.ok(workflow.includes('MEL-Windows-$env:RELEASE_VERSION.release.json'));
+  assert.ok(workflow.includes('package_base="MEL-Windows-$RELEASE_VERSION"'));
+  assert.ok(workflow.includes('WINDOWS_RELEASE_PACKAGE_NAME_MISMATCH'));
+  assert.ok(workflow.includes('env.EXPECTED_SHA'));
+  assert.ok(triad.includes('MEL-Windows-$env:RELEASE_VERSION.zip'));
+  assert.ok(triad.includes('RELEASE_VERSION=$('));
+  for (const source of [workflow,triad]) assert.ok(!source.includes('MEL-Windows-2.3.21.zip'));
 });
