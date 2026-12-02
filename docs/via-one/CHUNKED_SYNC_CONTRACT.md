@@ -1,0 +1,15 @@
+# VIA ONE — Transferts volumineux et reprise v1
+Développé par Adrien Lopez. Statut : service et adaptateur de reçus D1 implémentés sur la branche dédiée; aucun endpoint ni service payant activé.
+
+## Parcours S11
+Le client construit un manifeste ordonné des blocs de 4 Mio (dernier bloc plus court), taille totale, format et SHA-256 de chaque bloc. Limite provisoire : 256 blocs, soit 1 Gio. Le serveur normalise le manifeste et calcule le SHA-256 de sa représentation canonique. Chaque bloc reçu est vérifié, écrit sans écrasement dans le stockage existant, relu et vérifié avant émission d'un reçu durable. Les reçus sont isolés par tenant/espace/propriétaire/projet/empreinte du manifeste/index. Après coupure, le client peut demander les indices présents et absents par pages de 32, puis retransmettre les blocs manquants.
+
+La publication exige tous les reçus du manifeste exact, vérifie le stockage du manifeste et utilise le compare-and-append du Project Hub. Le checkpoint référence le manifeste, non le digest du fichier concaténé : sa taille est celle du manifeste et le format via-chunk-manifest-v1 est réservé. Le chemin de sauvegarde simple refuse ce format. Pour restaurer, récupérer le manifeste et les blocs par index, avec épinglage de la révision et de l'empreinte racine, vérification de chaque bloc et contrôles de droits. Le client devra assembler dans un fichier temporaire, vérifier la complétude, puis publier atomiquement; cette partie n'est pas encore implémentée.
+
+## Frontières et limites
+Les ports autorisation et admission restent obligatoires et doivent être raccordés au vrai Broker et au contrôle des coûts. Admission des lectures, écritures, requêtes de reçus, tentatives et capacité à mesurer côté hôte. Aucun reçu ne peut être émis directement par un client. La publication repose sur les reçus d'objets immuables: disparition ultérieure d'un objet provoque un échec de restauration; pas de garantie contre la perte du fournisseur. Prévoir rétention, nettoyage prudent des objets orphelins et sauvegardes indépendantes. Les recontrôles ne constituent pas une atomicité interservices avec la révocation. Pas de chemin arbitraire, d'URL publique, de téléchargement automatique ni de lancement de moteur.
+ 
+## Qualification et travaux suivants
+Six scénarios de tests exécutés sur le JavaScript relu depuis GitHub, avec digest déterministe de test et ports de stockage/révisions/reçus simulés. Tous réussis. Les tests Node utilisant SHA-256 réel, SQLite et un double de stockage sont écrits, non exécutés dans cette étape. Pas de qualification D1/R2 déployée ni de reprise réseau réelle. Il reste à développer le client de transfert, le journal local, l'assemblage atomique, l'intégration de transport et les tests bout en bout avec fichiers volumineux.
+ 
+Budget additionnel de développement : 0 EUR. Les plafonds actuels sont provisoires. Préparer l'augmentation future de capacité via fournisseurs et quotas configurables, selon coûts et revenus validés; aucun basculement payant implicite.
