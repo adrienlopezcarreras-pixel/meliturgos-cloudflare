@@ -98,6 +98,7 @@ jobs:
       actions: write
     steps:
       - name: Verify tested SHA remains current candidate HEAD
+        id: promotion_guard
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED_SHA: ${{ github.sha }}
@@ -109,7 +110,19 @@ jobs:
             echo "::error::CANDIDATE_CI_SHA_SUPERSEDED expected=$EXPECTED_SHA observed=$remote_sha"
             exit 1
           fi
+          main_sha="$(git ls-remote "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" refs/heads/main | cut -f1)"
+          if ! [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::MAIN_SHA_UNAVAILABLE"
+            exit 1
+          fi
+          if [ "$main_sha" = "$EXPECTED_SHA" ]; then
+            echo "CANDIDATE_ALREADY_ON_MAIN $EXPECTED_SHA"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Dispatch candidate promotion
+        if: steps.promotion_guard.outputs.needed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
