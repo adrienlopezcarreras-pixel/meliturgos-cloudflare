@@ -274,7 +274,11 @@ async function ownerCommand(request,env){
   String(step?.action||"")==="system.exec"
    ?{...step,payload:{...(step.payload&&typeof step.payload==="object"?step.payload:{}),require_local_powershell_permission:true}}
    :step):[];
- const commandPlan={...plan.request,...(permissionGrantId?{permission_grant_id:permissionGrantId}:{}),...(commandSteps.length?{steps:commandSteps}:{})};
+ // Cleanup is an explicit, owner-authorized command boundary. Never infer
+ // mission completion from a single remote observation or a reused session ID.
+ if(b.cleanup_on_completion===true && b.approve_sensitive!==true)
+  return json({ok:false,code:"CLEANUP_EXPLICIT_APPROVAL_REQUIRED"},403);
+ const commandPlan={...plan.request,...(b.cleanup_on_completion===true?{cleanup_on_completion:true}:{}),...(permissionGrantId?{permission_grant_id:permissionGrantId}:{}),...(commandSteps.length?{steps:commandSteps}:{})};
  await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)").bind(cid,device.id,session,JSON.stringify(commandPlan),"PENDING",Date.now()).run();
  return json({ok:true,command_id:cid,status:"PENDING",decisions:plan.decisions},202);
 }

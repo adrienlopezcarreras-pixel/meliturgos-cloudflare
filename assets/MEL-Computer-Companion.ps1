@@ -5310,7 +5310,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     }
     "app.open" {
       $exe = Resolve-App ([string]$step.app)
-      Start-Process $exe
+      Start-CommandOwnedApp ([string]$step.app) $exe
       return @{ action=$action; app=[string]$step.app }
     }
     "app.close" {
@@ -5392,9 +5392,90 @@ function Submit-CommandResult($body) {
   return Flush-CommandResult
 }
 
+# A command can span multiple steps. Cleanup is opt-in at the explicit
+# command boundary, never inferred from an arbitrary desktop observation.
+function Start-CommandOwnedApp([string]$app,[string]$exe) {
+  $scope = $script:CommandAppCleanup
+  if ($null -eq $scope) { Start-Process $exe -ErrorAction Stop; return }
+  $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+  # Shell/browsers and modern single-instance apps may reuse an existing
+  # process or tab. In that case do not infer ownership of a window.
+  if ($app -ine "powershell") {
+    Start-Process $exe -ErrorAction Stop
+    $scope.skipped.Add(@{ app=$app; status="untracked_shared_app" })
+    return
+  }
+  $before = @(Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $launchAt = [DateTime]::UtcNow
+  $p = Start-Process $exe -PassThru -ErrorAction Stop
+  if ($null -eq $p) {
+    $scope.skipped.Add(@{ app=$app; status="untracked_launch" })
+    return
+  }
+  try {
+    $started = $p.StartTime.ToUniversalTime()
+    if ($p.Id -eq $PID -or $before -contains $p.Id -or $started -lt $launchAt -or $p.ProcessName -ine $name) {
+      $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
+      return
+    }
+    $scope.owned.Add(@{ app=$app; pid=$p.Id; started_ticks=$started.Ticks })
+  } catch {
+    $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
+  } finally { $p.Dispose() }
+}
+
+function Complete-CommandAppCleanup([string]$commandId) {
+  $scope = $script:CommandAppCleanup
+  if ($null -eq $scope) { return }
+  # Detach first: receipt retries and error paths must not close twice.
+  $script:CommandAppCleanup = $null
+  $results = @($scope.skipped.ToArray())
+  foreach ($entry in $scope.owned) {
+    $row = @{ app=$entry.app; pid=$entry.pid; status="pending" }
+    $p = $null
+    try {
+      $p = Get-Process -Id $entry.pid -ErrorAction SilentlyContinue
+      if ($null -eq $p) { $row.status="already_exited" }
+      elseif ($p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks) { $row.status="identity_changed" }
+      else {
+        $p.Refresh()
+        $hwnd = $p.MainWindowHandle
+        if ($hwnd -eq [IntPtr]::Zero) { $row.status="no_dedicated_window" }
+        else {
+          Assert-ActiveRemoteCommand $commandId
+          [void](Resolve-App $entry.app)
+          $p.Refresh()
+          if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks -or $p.MainWindowHandle -ne $hwnd) {
+            $row.status="identity_changed"
+          } else {
+            [void](Close-AppGracefully $entry.app ($hwnd.ToInt64().ToString()) $commandId)
+            if ($p.WaitForExit(750)) { $row.status="closed" }
+            else {
+              [uint32]$remainingPid = 0
+              $remainingThread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$remainingPid)
+              if ($remainingThread -eq 0) { $row.status="window_closed" }
+              else { $row.status="close_requested_unconfirmed" }
+            }
+          }
+        }
+      }
+    } catch { $row.status="cleanup_blocked"; $row.reason=[string]$_.Exception.Message }
+    finally { if ($p) { $p.Dispose() } }
+    $results += ,$row
+  }
+  return @{ resources=$results; complete=(@($results | Where-Object { $_.status -notin @("closed","window_closed","already_exited") }).Count -eq 0) }
+}
+
+$script:CommandAppCleanup = $null
+
 function Process-Command($command) {
   $outputs = @()
   $resultSubmissionStarted = $false
+  $cleanupReceipt = $null
+  $script:CommandAppCleanup = $null
+  if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
+    $script:CommandAppCleanup = @{ owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
+  }
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
     if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
@@ -5427,7 +5508,9 @@ function Process-Command($command) {
       $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
     }
     if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
+    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
     $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
+    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
     $resultSubmissionStarted = $true
     [void](Submit-CommandResult $body)
   } catch {
@@ -5437,9 +5520,11 @@ function Process-Command($command) {
     # completed operation into a synthetic execution failure in that case.
     if ($resultSubmissionStarted -or [System.IO.File]::Exists($script:ResultJournal)) { throw }
     $code = [string]$_.Exception.Message
+    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
     $body = @{ command_id=$command.id; ok=$false; error_code=$code; result=@{ outputs=$outputs } }
+    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
     [void](Submit-CommandResult $body)
-  }
+  } finally { $script:CommandAppCleanup = $null }
 }
 
 $trayResources = $null
