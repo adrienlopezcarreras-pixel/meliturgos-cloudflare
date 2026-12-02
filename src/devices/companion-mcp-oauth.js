@@ -1,3 +1,5 @@
+import { POWERSHELL_SCOPE, powerShellOAuthPrincipal } from '../companion-auth/powershell-scope.js';
+
 /**
  * Verify a Cloudflare Workers OAuth Provider 1.x token through a private
  * authorization-Worker Service Binding. Never accept token claims from the
@@ -35,7 +37,9 @@ export async function verifyCompanionCloudflareOAuthOwner(request, env) {
         !Array.isArray(data.scope) || !data.scope.every(s => typeof s === 'string') ||
         !data.scope.includes('companion:status')) return deny;
     const scopes = data.scope.filter(s => s === 'companion:status' || s === 'companion:control');
-    return { authenticated: true, owner: true, scopes };
+    const principal = powerShellOAuthPrincipal(env, data.userId, data.scope);
+    if (principal) scopes.push(POWERSHELL_SCOPE);
+    return { authenticated: true, owner: true, scopes, ...(principal ? { powerShellPrincipal: principal } : {}) };
   } catch { return deny; }
 }
 

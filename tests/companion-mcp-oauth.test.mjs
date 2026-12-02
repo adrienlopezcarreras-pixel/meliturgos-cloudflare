@@ -204,3 +204,20 @@ test('Cloudflare Service Binding rejects missing binding, malformed bearer and n
   assert.deepEqual(await verifyCompanionCloudflareOAuthOwner(bindingRequest(),{...bindingEnv(data),MCP_RESOURCE_URL:'http://mel.test/mcp'}),
     {authenticated:false,owner:false,scopes:[]});
 });
+
+test('PowerShell OAuth requires an independent scope, production resource and explicit primary owner mapping', async()=>{
+  const token={audience:cloudflareResource,userId:cloudflareSubject,expiresAt:Math.floor(Date.now()/1000)+120,scope:['companion:status','companion:powershell']};
+  const config={COMPANION_MCP_POWERSHELL_ENABLED:'true',MELITURGOS_USER:'primary',MEL_PERMISSION_OWNER_ID:'owner-one',MCP_OAUTH_POWERSHELL_OWNER_SUB:cloudflareSubject,MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'owner-one'};
+  const yes=await verifyCompanionCloudflareOAuthOwner(bindingRequest(),{...bindingEnv(token),...config});
+  assert.deepEqual(yes.powerShellPrincipal,{actor:'primary',owner:'owner-one'});
+  assert.deepEqual(yes.scopes,['companion:status','companion:powershell']);
+  for(const override of [{COMPANION_MCP_POWERSHELL_ENABLED:undefined},{COMPANION_MCP_POWERSHELL_ENABLED:'false'},{COMPANION_MCP_POWERSHELL_ENABLED:true},{MCP_OAUTH_POWERSHELL_OWNER_SUB:'other'},{MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'owner-two'},{MEL_PERMISSION_OWNER_ID:'owner-two'},{MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:undefined},{MELITURGOS_USER:''}]){
+    const no=await verifyCompanionCloudflareOAuthOwner(bindingRequest(),{...bindingEnv(token),...config,...override});
+    assert.deepEqual(no,{authenticated:true,owner:true,scopes:['companion:status']});
+  }
+  const ordinary=await verifyCompanionCloudflareOAuthOwner(bindingRequest(),{...bindingEnv({...token,scope:['companion:status','companion:control']}),...config});
+  assert.deepEqual(ordinary,{authenticated:true,owner:true,scopes:['companion:status','companion:control']});
+  const preview='https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp';
+  const no=await verifyCompanionCloudflareOAuthOwner(new Request(preview,{headers:{authorization:'Bearer cf-valid-token'}}),{...bindingEnv(token),...config,MCP_RESOURCE_URL:preview,AUTH_SERVER:{validateToken:async()=>({...token,audience:preview})}});
+  assert.deepEqual(no,{authenticated:true,owner:true,scopes:['companion:status']});
+});
