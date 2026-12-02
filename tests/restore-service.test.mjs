@@ -74,6 +74,7 @@ test('restore execution requires owner permission, exact snapshot approval and c
   const service = createRestoreService({
     storage,
     target: {
+      isolated: true,
       async verifyCriticalCode() { calls.push('code'); return { ok: true, source: 'shardvault-7x' }; },
       async restoreDatabase(database) { calls.push(['db', database.tableCount]); },
       async activate() { calls.push('activate'); return { ok: true }; },
@@ -407,4 +408,23 @@ test('isolated permission restore fingerprints and detects missing Broker tables
   assert.equal(missing.tables.permission_grants.fingerprint_match,false);
   assert.equal(missing.fingerprints.permission_grants.after,null);
   assert.equal(missing.production_written,false);
+});
+
+
+test('generic restore refuses unqualified production targets even for legacy snapshots', async () => {
+  const { storage, snapshot } = await verifiedFixture();
+  const calls = [];
+  const input = { id: snapshot.id, approval: { approved: true, action: 'RESTORE_SYSTEM', snapshot_id: snapshot.id } };
+  const context = { owner: true, permissions: ['backup:restore'] };
+  for (const flags of [{}, { isolated: false }, { isolated: true, production: true }, { production: true }]) {
+    const service = createRestoreService({ storage, target: {
+      ...flags,
+      async verifyCriticalCode() { calls.push('code'); return { ok: true }; },
+      async restoreDatabase() { calls.push('db'); },
+      async activate() { calls.push('activate'); return { ok: true }; },
+    } });
+    await assert.rejects(() => service.restore(input, context),
+      error => error?.message === 'RESTORE_PERMISSION_RECONCILIATION_REQUIRED');
+  }
+  assert.deepEqual(calls, [], 'refusal precedes all adapter operations');
 });

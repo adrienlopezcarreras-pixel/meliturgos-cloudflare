@@ -291,6 +291,13 @@ export function createRestoreService(options = {}) {
       requireValue(typeof target.verifyCriticalCode === 'function', 'RESTORE_CRITICAL_CODE_VERIFIER_REQUIRED', 503);
       requireValue(typeof target.activate === 'function', 'RESTORE_TARGET_ACTIVATE_REQUIRED', 503);
 
+      // The generic adapter cannot atomically reconcile a restored Broker with
+      // revocations recorded after the snapshot. Even a legacy snapshot without
+      // permission tables may overwrite a live Broker. Until a production
+      // reconciliation adapter exists, this path is restricted to isolated targets.
+      requireValue(target.isolated === true && target.production !== true,
+        'RESTORE_PERMISSION_RECONCILIATION_REQUIRED', 409);
+
       // The system snapshot intentionally stores an R2 inventory, not every R2
       // object byte. Critical executable code must therefore be proven from the
       // independent ShardVault/R2 code archive before any activation.
