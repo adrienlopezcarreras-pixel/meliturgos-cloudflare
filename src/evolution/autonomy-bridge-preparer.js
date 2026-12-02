@@ -206,6 +206,12 @@ export async function prepareApprovedBridgePackage({
   if (!repository || !job) throw Object.assign(new Error('BRIDGE_PREPARATION_INPUT_REQUIRED'), { code: 'BRIDGE_PREPARATION_INPUT_REQUIRED' });
   let current = await repository.get(job.id);
   if (!current) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND' });
+  // The runtime passes the persisted claim snapshot. Never spend another
+  // Mentor round under a successor claim if our invocation started late.
+  const expectedAttemptId = job.result_json?.bridge_preparation_attempt?.attempt_id;
+  if (expectedAttemptId != null && current.result_json?.bridge_preparation_attempt?.attempt_id !== expectedAttemptId) {
+    throw Object.assign(new Error('BRIDGE_PREPARATION_ATTEMPT_SUPERSEDED'), { code: 'BRIDGE_PREPARATION_ATTEMPT_SUPERSEDED' });
+  }
   const teacher = requireTeacherApproved(current);
   const implementation = requireImplementationProposal(current, teacher);
   const code = await inspectSources(env, implementation, { fetchImpl });

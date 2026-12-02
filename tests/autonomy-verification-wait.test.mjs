@@ -95,7 +95,7 @@ for (const decision of ['COUNCIL_UNAVAILABLE', 'INSUFFICIENT_REVIEWERS']) test(`
 test('retryable Mentor provider failures receive a persistent bounded deferral', async () => {
   const { providerDeferral } = await import('../src/evolution/autonomy-runtime-core.js');
   const now = 1792749000000;
-  for (const code of ['MENTOR_PROVIDER_TIMEOUT','MENTOR_NO_VALID_CODE_PROPOSAL','MENTOR_JSON_INVALID','MENTOR_JSON_REQUIRED','COUNCIL_INSUFFICIENT_RESPONSES','COUNCIL_REVIEW_DEADLINE']) {
+  for (const code of ['ALL_PROVIDERS_FAILED','MENTOR_PROVIDER_TIMEOUT','MENTOR_NO_VALID_CODE_PROPOSAL','MENTOR_JSON_INVALID','MENTOR_JSON_REQUIRED','COUNCIL_INSUFFICIENT_RESPONSES','COUNCIL_REVIEW_DEADLINE']) {
     const result = providerDeferral(code, now);
     assert.equal(result.code, code);
     assert.equal(result.retry_after, now + 300000);
@@ -262,4 +262,23 @@ test('GitHub lookup stage is persisted safely and does not expose arbitrary valu
   });
   job=await repository.get(id);
   assert.equal(job.result_json.verify_existing.lookup_stage,null);
+});
+
+for (const phase of ['implementation','bridge']) test(`ALL_PROVIDERS_FAILED yields the slot without dropping approved work: ${phase}`, async t => {
+  const {persistImplementationDiagnostic,persistBridgePreparationDiagnostic}=await import('../src/evolution/autonomy-runtime-core.js');
+  const persist=phase==='implementation'?persistImplementationDiagnostic:persistBridgePreparationDiagnostic;
+  const {repository,id}=await fixture(t);
+  const original=await repository.get(id);
+  await persist(repository,id,{status:'NOT_READY',code:'ALL_PROVIDERS_FAILED'});
+  const stored=await repository.get(id);
+  assert.equal(stored.status,'TEACHER_APPROVED');
+  assert.deepEqual(stored.result_json.implementation_proposal,original.result_json.implementation_proposal);
+  assert.equal(stored.result_json.autonomy_deferral.phase,phase);
+  assert.equal(stored.result_json.autonomy_deferral.attempts,1);
+  assert.equal(stored.result_json.autonomy_deferral.exhausted,true);
+  const roadmap=[{id:'MEL-FOUNDER-01',title:'A',status:'IN_PROGRESS',priority:'P0'},{id:'MEL-FOUNDER-02',title:'B',status:'PLANNED',priority:'P0'}];
+  const next=await new AutonomySupervisor({repository,roadmap}).ensureNextJob();
+  assert.equal(next.created,true);
+  assert.equal(next.job.optional_context.roadmap_id,'MEL-FOUNDER-02');
+  assert.equal((await repository.get(id)).result_json.autonomy_completion,undefined);
 });
