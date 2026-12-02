@@ -309,8 +309,9 @@ export async function pendingOwnerCouncilApprovals(env) {
 // VERIFY_EXISTING: no diff exists, so the Council reviews MEL's no-code
 // evidence for the exact approved candidate SHA whose full-candidate-ci is green.
 // APPROVED is then completed by github-completion-reconciler; REJECTED fails the job.
-export async function reviewVerificationEvidence(env, { job, implementation, ciRunId, liveChecks = [], missionTestProof = null, now = Date.now(), review = runCouncilReview, signal, repository = null } = {}) {
+export async function reviewVerificationEvidence(env, { job, implementation, ciRunId, liveChecks = [], missionTestProof = null, now = Date.now(), review = runCouncilReview, signal, repository = null, deadline = null } = {}) {
   signal?.throwIfAborted();
+  if (deadline !== null && Date.now() >= deadline) throw Object.assign(new Error('AUTONOMY_TICK_TIMEOUT'), {code:'AUTONOMY_TICK_TIMEOUT'});
   if (signal && typeof repository?.persistVerificationCouncilVerdict !== 'function') throw Object.assign(new Error('COUNCIL_SCOPED_REPOSITORY_REQUIRED'), {code:'COUNCIL_SCOPED_REPOSITORY_REQUIRED'});
   const head = String(implementation?.candidate_sha || '').toLowerCase();
   if (!env?.DB?.prepare || !job?.id || !/^[a-f0-9]{40}$/.test(head) || !Number(ciRunId)) return { decision: 'REVIEW_INPUT_INVALID' };
@@ -369,7 +370,7 @@ export async function reviewVerificationEvidence(env, { job, implementation, ciR
     // All autonomous writes, including the review journal, are owned by the
     // scoped repository. A stale cycle cannot persist an approval or a veto.
     return repository.persistVerificationCouncilVerdict(job.id, {
-      expected: job, priorMetadata: cached?.metadata_json ?? null, record, verificationEvidence, signal,
+      expected: job, priorMetadata: cached?.metadata_json ?? null, record, verificationEvidence, signal, deadline,
     });
   }
   // Compatibility for explicitly unscoped review consumers. The heartbeat
