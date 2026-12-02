@@ -170,3 +170,45 @@ test('PowerShell OAuth is separately enabled, production-bound and requires fres
   assert.equal(config.vars.COMPANION_MCP_POWERSHELL_ENABLED, undefined);
   assert.equal(melConfig.vars.COMPANION_MCP_POWERSHELL_ENABLED, undefined);
 });
+
+
+test('PowerShell discovery gate distinguishes disabled, staged and enabled deployments', async () => {
+  const {checkPowerShellDiscovery} = await import('../scripts/check-companion-powershell-discovery.mjs');
+  const issuer = melConfig.vars.MCP_OAUTH_ISSUER;
+  const resource = melConfig.vars.MCP_RESOURCE_URL;
+  const auth = {issuer,scopes_supported:['companion:status','companion:control','offline_access']};
+  const metadata = {resource,authorization_servers:[issuer],scopes_supported:['companion:status','companion:control']};
+  const enabled = d => ({...d,scopes_supported:[...d.scopes_supported,'companion:powershell']});
+  assert.equal(checkPowerShellDiscovery(auth,metadata,'disabled').ok,true);
+  assert.equal(checkPowerShellDiscovery(enabled(auth),metadata,'auth-only').ok,true);
+  assert.equal(checkPowerShellDiscovery(enabled(auth),enabled(metadata),'enabled').ok,true);
+  assert.equal(checkPowerShellDiscovery(auth,enabled(metadata),'enabled').ok,false);
+  assert.equal(checkPowerShellDiscovery(enabled(auth),metadata,'enabled').ok,false);
+  assert.equal(checkPowerShellDiscovery(enabled(auth),enabled(metadata),'disabled').ok,false);
+  assert.equal(checkPowerShellDiscovery(auth,metadata,'enabled').ok,false);
+  assert.equal(checkPowerShellDiscovery({...auth,issuer:'https://wrong.test'},metadata).ok,false);
+  assert.equal(checkPowerShellDiscovery(auth,{...metadata,resource:'https://wrong.test/mcp'}).ok,false);
+  assert.equal(checkPowerShellDiscovery(auth,{...metadata,authorization_servers:[issuer,'https://wrong.test']}).ok,false);
+  assert.equal(checkPowerShellDiscovery(auth,{...metadata,scopes_supported:['companion:control']}).ok,false);
+  assert.throws(()=>checkPowerShellDiscovery(auth,metadata,'unknown'),/INVALID_EXPECTED_MODE/);
+});
+
+test('PowerShell discovery gate performs only bounded unauthenticated metadata GETs and fails on HTTP errors', async () => {
+  const {inspectPowerShellDiscovery} = await import('../scripts/check-companion-powershell-discovery.mjs');
+  const issuer = melConfig.vars.MCP_OAUTH_ISSUER;
+  const resource = melConfig.vars.MCP_RESOURCE_URL;
+  const calls = [];
+  const fetcher = async (url,options) => {
+    calls.push(url);
+    assert.equal(options.redirect,'error');
+    assert.equal(options.method,undefined);
+    assert.deepEqual(options.headers,{accept:'application/json'});
+    assert.ok(options.signal instanceof AbortSignal);
+    return {ok:true,json:async()=>url.startsWith(issuer)
+      ? {issuer,scopes_supported:['companion:status']}
+      : {resource,authorization_servers:[issuer],scopes_supported:['companion:status']}};
+  };
+  assert.equal((await inspectPowerShellDiscovery('disabled',fetcher)).ok,true);
+  assert.deepEqual(calls.sort(),[issuer+'/.well-known/oauth-authorization-server',new URL(resource).origin+'/.well-known/oauth-protected-resource/mcp'].sort());
+  await assert.rejects(inspectPowerShellDiscovery('disabled',async()=>({ok:false})),/DISCOVERY_HTTP_ERROR/);
+});
