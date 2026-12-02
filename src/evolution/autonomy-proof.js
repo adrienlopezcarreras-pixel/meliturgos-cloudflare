@@ -219,3 +219,45 @@ export async function reserveRuntimeWorkProof(repository, targetJobId, { now = D
   }
   return { run: true, retry_after: marker.retry_after };
 }
+
+
+// A diagnostic is subordinate to its owning heartbeat. Its local budget
+// never extends that heartbeat and a parent cancellation must not be
+// converted to a normal diagnostic failure followed by more model calls.
+export async function runBoundedRuntimeWorkProof(env = {}, {
+  repository = null, targetJobId = null, signal = null,
+  runProof = runRuntimeWorkDagResumeProof,
+} = {}) {
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const requested = Number(env?.MEL_WORK_DAG_PROOF_BUDGET_MS ?? 15_000);
+  const budget = Number.isFinite(requested) && requested > 0 ? Math.min(15_000, requested) : 15_000;
+  let timer;
+  let onAbort;
+  try {
+    const stopped = new Promise((resolve, reject) => {
+      onAbort = () => {
+        reject(signal.reason);
+        controller.abort(signal.reason);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) { onAbort(); return; }
+      timer = setTimeout(() => {
+        resolve({ status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_TIMEOUT' });
+        controller.abort();
+      }, budget);
+    });
+    const result = await Promise.race([
+      stopped,
+      Promise.resolve().then(() => {
+        controller.signal.throwIfAborted();
+        return runProof(env, { repository, targetJobId, signal: controller.signal });
+      }),
+    ]);
+    signal?.throwIfAborted();
+    return result;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
+}

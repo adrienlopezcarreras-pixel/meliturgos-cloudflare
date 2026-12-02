@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
-import { runRuntimeWorkDagResumeProof, findVerifiedRuntimeWorkProof, reserveRuntimeWorkProof } from '../src/evolution/autonomy-proof.js';
+import { runRuntimeWorkDagResumeProof, findVerifiedRuntimeWorkProof, reserveRuntimeWorkProof, runBoundedRuntimeWorkProof } from '../src/evolution/autonomy-proof.js';
 
 test('runtime proof recovers an interrupted idempotent Work DAG node through live .augmentio plumbing and persists evidence', async () => {
   const aiCalls = [];
@@ -125,4 +125,59 @@ test('a concurrent proof reservation cannot spend a second diagnostic window', a
   ]);
   assert.equal(contenders.filter(x => x.run).length, 1);
   assert.equal(await findVerifiedRuntimeWorkProof(repository, { targetJobId: job.id }), null);
+});
+
+
+test('global runtime cancellation aborts the Work DAG proof immediately and discards a late result', async () => {
+  const parent = new AbortController();
+  let enter, release, child;
+  const started = new Promise(resolve => { enter = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const running = runBoundedRuntimeWorkProof({}, {
+    signal: parent.signal,
+    runProof: async (_env, options) => {
+      child = options.signal;
+      enter();
+      await held;
+      return { status: 'VERIFIED' };
+    },
+  });
+  const rejected = assert.rejects(running, /PARENT_TICK_EXPIRED/);
+  try {
+    await started;
+    parent.abort(new Error('PARENT_TICK_EXPIRED'));
+    await rejected;
+    assert.equal(child.aborted, true);
+    assert.equal(child.reason, parent.signal.reason);
+  } finally { release(); }
+});
+
+test('local proof timeout keeps the parent live and cannot certify a delayed diagnostic', async () => {
+  const parent = new AbortController();
+  let release, child;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    const result = await runBoundedRuntimeWorkProof({ MEL_WORK_DAG_PROOF_BUDGET_MS: 10 }, {
+      signal: parent.signal,
+      runProof: async (_env, options) => {
+        child = options.signal;
+        await held;
+        return { status: 'VERIFIED' };
+      },
+    });
+    assert.deepEqual(result, { status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_TIMEOUT' });
+    assert.equal(parent.signal.aborted, false);
+    assert.equal(child.aborted, true);
+    assert.deepEqual(await runBoundedRuntimeWorkProof({}, { signal: parent.signal,
+      runProof: async () => ({ status: 'VERIFIED' }) }), { status: 'VERIFIED' });
+  } finally { release(); }
+});
+
+test('already-expired parent starts no Work DAG proof', async () => {
+  const parent = new AbortController();
+  parent.abort(new Error('ALREADY_EXPIRED'));
+  let calls = 0;
+  await assert.rejects(() => runBoundedRuntimeWorkProof({}, { signal: parent.signal,
+    runProof: async () => { calls++; } }), /ALREADY_EXPIRED/);
+  assert.equal(calls, 0);
 });

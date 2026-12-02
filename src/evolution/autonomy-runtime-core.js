@@ -24,7 +24,7 @@ import { reconcileRuntimeTeacherReplies } from '../teachers/github-reply-reconci
 import { reconcileRuntimeCompletions, findGreenFullCandidateRun, reconcileFailedCandidateRuns } from '../teachers/github-completion-reconciler.js';
 import { reviewVerificationEvidence } from './council-review.js';
 import { requiredLiveChecks, runLiveChecks, liveProofGate } from './verify-existing-live-checks.js';
-import { runRuntimeWorkDagResumeProof, reserveRuntimeWorkProof } from './autonomy-proof.js';
+import { runBoundedRuntimeWorkProof, reserveRuntimeWorkProof } from './autonomy-proof.js';
 import { prepareApprovedImplementationProposal } from './autonomy-implementation-planner.js';
 import { prepareApprovedBridgePackage } from './autonomy-bridge-preparer.js';
 import { droppedTeacherApproval } from '../teachers/owner-max-approval.js';
@@ -948,26 +948,19 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       }
       // Production 26/10: this proof hung every tick past 50 s and the job
       // never left QUEUED. It is evidence, not the work: bounded, then skipped.
+      runtimeSignal?.throwIfAborted();
       const reservation = await reserveRuntimeWorkProof(jobRepository, job.id);
+      runtimeSignal?.throwIfAborted();
       if (!reservation.run) {
         runtimeProof = reservation;
       } else {
-        let proofTimer;
-        const proofAbort = new AbortController();
-        const requestedBudget = Number(env?.MEL_WORK_DAG_PROOF_BUDGET_MS ?? 15_000);
-        const proofBudget = Number.isFinite(requestedBudget) && requestedBudget > 0
-          ? Math.min(15_000, requestedBudget) : 15_000;
-        runtimeProof = await Promise.race([
-          runRuntimeWorkDagResumeProof(env, { repository: jobRepository, targetJobId: job.id, signal: proofAbort.signal }),
-          new Promise(resolve => {
-            proofTimer = setTimeout(() => {
-              resolve({ status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_TIMEOUT' });
-              proofAbort.abort();
-            }, proofBudget);
-          }),
-        ]).finally(() => clearTimeout(proofTimer));
+        runtimeSignal?.throwIfAborted();
+        runtimeProof = await runBoundedRuntimeWorkProof(env, {
+          repository: jobRepository, targetJobId: job.id, signal: runtimeSignal,
+        });
       }
     } catch (error) {
+      runtimeSignal?.throwIfAborted();
       runtimeProof = {
         status: 'NOT_VERIFIED',
         code: error?.code || error?.message || 'RUNTIME_WORK_DAG_PROOF_FAILED',
@@ -982,6 +975,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   // implementation/test failure from an executor failure that happened before
   // tests ran: the latter should retry the exact approved package instead of
   // regenerating code unnecessarily.
+  runtimeSignal?.throwIfAborted();
   const jobStatus = String(job?.status || '').toUpperCase();
   const repairRequested = job && (
     jobStatus === 'REPAIR_REQUIRED'
@@ -1271,8 +1265,10 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         ciLookupFailure = 'FULL_CANDIDATE_CI_LOOKUP_FAILED'
           + (Number.isInteger(status) && status >= 300 && status <= 599 ? '_HTTP_' + status : cause);
       }
+      runtimeSignal?.throwIfAborted();
       const required = requiredLiveChecks(job?.goal, implementation?.selected?.text);
       const liveChecks = ciRunId ? await runLiveChecks(env, required).catch(() => []) : [];
+      runtimeSignal?.throwIfAborted();
       const gate = ciLookupFailure ? { ok: false, code: ciLookupFailure }
         : ciRunId ? liveProofGate(required, liveChecks, { goal: job?.goal, candidateSha: implementation.candidate_sha }) : { ok: false, code: 'FULL_CANDIDATE_CI_REQUIRED' };
       const needsMissionProof = isFounderVerificationGoal(job?.goal) || Boolean(objectiveVerificationProfile(job?.goal));
@@ -1284,6 +1280,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
           token: env.MEL_GITHUB_TOKEN, fetchImpl,
         }).catch(() => ({ ok:false, code:'MISSION_TEST_GITHUB_LOOKUP_FAILED' }))
         : null;
+      runtimeSignal?.throwIfAborted();
       const council = gate.ok && job ? await reviewVerificationEvidence(env, {
         job, implementation, ciRunId, liveChecks, missionTestProof: founderProof,
       }).catch(() => null) : null;
