@@ -11,19 +11,31 @@ export function powerShellAuthorizationAllowed(env, request) {
     request.scope.includes('companion:status');
 }
 
-// Use only after the private service binding has verified token audience,
-// expiry and subject. The explicit mapping is not inferred from a username.
-export function powerShellOAuthPrincipal(env, verifiedSubject, scopes) {
+// Static configuration only: this is not authentication or a grant.
+// Share the exact same predicate between resource discovery and token verification.
+export function configuredPowerShellPrincipal(env) {
   if (env?.MCP_OAUTH_VALIDATION_MODE !== 'service-binding' ||
-      !powerShellAuthorizationAllowed(env, { resource: env?.MCP_RESOURCE_URL, scope: scopes }) ||
-      !Array.isArray(scopes) || !scopes.includes(POWERSHELL_SCOPE)) return null;
+      !powerShellAuthorizationAllowed(env, { resource: env?.MCP_RESOURCE_URL, scope: ['companion:status', POWERSHELL_SCOPE] }) ||
+      typeof env?.AUTH_SERVER?.validateToken !== 'function') return null;
   const actor = env.MELITURGOS_USER;
   const owner = env.MEL_PERMISSION_OWNER_ID || actor;
+  const subject = env.MCP_OAUTH_OWNER_SUB;
   const valid = value => typeof value === 'string' && value.length > 0 &&
     value.length <= 80 && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
-  if (!valid(actor) || !valid(owner) || typeof verifiedSubject !== 'string' || !verifiedSubject ||
-      verifiedSubject !== env.MCP_OAUTH_OWNER_SUB ||
-      verifiedSubject !== env.MCP_OAUTH_POWERSHELL_OWNER_SUB ||
+  if (!valid(actor) || !valid(owner) || typeof subject !== 'string' || !subject ||
+      subject !== subject.trim() || /[\x00-\x1f\x7f]/.test(subject) ||
+      subject !== env.MCP_OAUTH_POWERSHELL_OWNER_SUB ||
       owner !== env.MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID) return null;
   return { actor, owner };
+}
+
+// Use only after the private service binding has verified token audience,
+// expiry and subject. Static readiness cannot replace verified consent.
+export function powerShellOAuthPrincipal(env, verifiedSubject, scopes) {
+  const principal = configuredPowerShellPrincipal(env);
+  if (!principal || typeof verifiedSubject !== 'string' ||
+      verifiedSubject !== env.MCP_OAUTH_OWNER_SUB ||
+      !Array.isArray(scopes) || !scopes.every(scope => typeof scope === 'string') ||
+      !scopes.includes(POWERSHELL_SCOPE) || !scopes.includes('companion:status')) return null;
+  return principal;
 }
