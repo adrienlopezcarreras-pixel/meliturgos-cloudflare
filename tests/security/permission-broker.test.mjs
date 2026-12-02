@@ -654,6 +654,7 @@ test('web form reuses the same key after a lost grant response and rotates it af
     }
     if(path.endsWith('/health'))return Response.json({ok:true,owner:'adrien'});
     if(path.endsWith('/grants'))return Response.json({ok:true,grants:[]});
+    if(path.endsWith('/devices'))return Response.json({ok:true,can_enroll:true,devices:[]});
     if(path.endsWith('/audit'))return Response.json({ok:true,events:[]});
     throw new Error('Unexpected request '+path);
   };
