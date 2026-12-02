@@ -798,8 +798,10 @@ export class D1DevJobRepository {
     const write = await this.db.prepare(
       "UPDATE dev_jobs SET status=?,result_json=json_set(CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END,'$.mel_work.outcome',json(?),'$.mel_work.lease.expires_at',?),updated_at=? " +
       "WHERE id=? AND status IN ('QUEUED','CLAIMED') AND json_extract(result_json,'$.mel_work.lease.agent_id')=? " +
-      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? AND json_extract(result_json,'$.mel_work.lease.expires_at')>?"
-    ).bind(outcome, JSON.stringify(final), now, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now).run();
+      "AND json_extract(result_json,'$.mel_work.lease.owner_id') IS ? AND json_extract(result_json,'$.mel_work.lease.device_id') IS ? AND json_extract(result_json,'$.mel_work.lease.idempotency_key')=? AND json_extract(result_json,'$.mel_work.lease.expires_at')>? " +
+      "AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED') " +
+      "AND " + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL
+    ).bind(outcome, JSON.stringify(final), now, Math.max(Date.now(), Number(job.updated_at || 0) + 1), id, agent_id, permission?.owner ?? null, permission?.deviceId ?? null, idempotency_key, now, MAINTENANCE_FENCE_ID).run();
     if (Number(write?.meta?.changes) !== 1) return null;
     const updated = await this.get(id);
     await this.recordEvolution(updated, 'JOB_UPDATED', { mel_work: outcome, agent_id });

@@ -239,3 +239,25 @@ test('D1 mel.work.v1 owner STOP fence prevents a new lease claim', async () => {
     db.close();
   }
 });
+
+test('D1 owner STOP prevents late MEL WORK finalization without changing the saved lease', async () => {
+  for (const outcome of ['COMPLETED','FAILED']) {
+    const db = sqliteD1();
+    try {
+      const repository = new D1DevJobRepository(db);
+      const job = await repository.create({ id: 'mel-work-final-stop-'+outcome, requested_by:'via-test', goal:'STOP during execution' });
+      const args = {agentId:'via-win-01',idempotencyKey:'claim:final-stop:1',now:50_000_000,leaseMs:60_000};
+      const lease = await repository.claimMelWork(job.id,args);
+      assert.ok(lease);
+      await repository.checkpointMelWork(job.id,{...args,checkpoint:{sequence:1,phase:'compile',progress:40,source_sha:'d'.repeat(40)}});
+      const before = await repository.get(job.id);
+      await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,status,metadata_json,last_seen)
+        VALUES('mel-autonomy-control','PAUSED','{"paused":true,"source":"owner-ui","reason":"owner-stop"}',?)`).bind(args.now+1).run();
+      const restarted = new D1DevJobRepository(db);
+      assert.equal(await restarted.finalizeMelWork(job.id,{...args,now:args.now+2,outcome}),null);
+      const after = await restarted.get(job.id);
+      assert.equal(after.status,before.status);
+      assert.deepEqual(after.result_json,before.result_json);
+    } finally {db.close();}
+  }
+});
