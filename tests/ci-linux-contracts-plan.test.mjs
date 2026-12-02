@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns} from '../scripts/ci/linux-contracts-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files,...opts});
 test('benchmark-only and compute-only changes avoid npm installation and unrelated gates',()=>{
@@ -215,4 +215,29 @@ test('Professor audits use one merged Linux installation and regression with ori
  assert.ok(entry.includes('MEL_TEST_BROWSER_PATH:'));
  assert.ok(entry.includes('name: mel-interface-browser-proof'));
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
+});
+
+test('Evolution and Linux share one automatic campaign but retain separate exact commits',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const legacy=read('evolution-inbox-ci'),entry=read('linux-contracts-ci');
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...families.flatMap(f=>f.paths),...evolutionPaths])].sort());
+ assert.equal(triggered.length,new Set(triggered).size);
+ assert.equal(evolutionPaths.length,17);
+ assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
+ assert.deepEqual(selectCampaigns(['src/evolution/autonomy-runtime-core.js']),{linux:true,evolution:true});
+ assert.deepEqual(selectCampaigns(['tests/gen2/companion-benchmark-ui.test.mjs']),{linux:true,evolution:false});
+ assert.deepEqual(selectCampaigns([], {manual:true}),{linux:true,evolution:false});
+ assert.deepEqual(selectCampaigns(['unexpected']),{linux:true,evolution:true});
+ for(const path of evolutionPaths)assert.ok(selectCampaigns([path]).evolution,path);
+ const phase=entry.slice(entry.indexOf('      - name: Qualify Evolution inbox on exact source SHA'));
+ assert.match(phase,/git worktree add --detach/);
+ assert.match(phase,/CI_HEAD: \$\{\{ github.event.pull_request.head.sha \}\}/);
+ assert.equal((phase.match(/test "\$\(git rev-parse HEAD\)" = "\$CI_HEAD"/g)||[]).length,2);
+ for(const line of legacy.split('\n').map(l=>l.trim()).filter(l=>l.startsWith('node --check ')||l.startsWith('run: node --test ')||['run: npm ci','run: npm run check','run: npm test','run: node scripts/runtime-security-gate.mjs','git checkout -B candidate/evolution-pr-ci HEAD'].includes(l)))assert.ok(phase.includes(line.replace(/^run: /,'')),line);
+ assert.equal((entry.match(/runs-on:/g)||[]).length,1);
+ assert.ok(phase.includes("!cancelled() && steps.plan.outputs.evolution == 'true'"));
+ assert.ok(entry.includes("if: steps.plan.outputs.linux == 'true'"));
 });

@@ -396,6 +396,17 @@ on:
       - '.github/workflows/mel-evidence-contracts-ci.yml'
       - 'scripts/ci/mel-evidence-plan.mjs'
       - 'tests/ci-mel-evidence-plan.test.mjs'
+      - 'src/roadmap/evolution-*.js'
+      - 'src/capabilities/evolution-capabilities.js'
+      - 'src/roadmap/evolution-gap-capture.js'
+      - 'migrations/0018_evolution_development.sql'
+      - 'migrations/0019_evolution_owner_id_nocase.sql'
+      - 'src/core/config.js'
+      - 'tests/roadmap/evolution-*.test.mjs'
+      - 'src/pages/roadmap-live-refresh-enhancer.js'
+      - 'tests/roadmap-live-refresh.test.mjs'
+      - 'tests/gen2/runtime-permissions.test.mjs'
+      - '.github/workflows/evolution-inbox-ci.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -405,7 +416,7 @@ concurrency:
 jobs:
   contracts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -427,7 +438,7 @@ jobs:
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync,writeFileSync} from 'node:fs';
-          import {selectPlan} from './scripts/ci/linux-contracts-plan.mjs';
+          import {selectPlan,selectCampaigns} from './scripts/ci/linux-contracts-plan.mjs';
           const manual=process.env.CI_EVENT==='workflow_dispatch';
           let changed=[];
           if(!manual){
@@ -436,6 +447,9 @@ jobs:
             }
             changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'...'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
           }
+          const campaigns=selectCampaigns(changed,{manual});
+          appendFileSync(process.env.GITHUB_OUTPUT,'linux='+campaigns.linux+'\nevolution='+campaigns.evolution+'\n');
+          if(campaigns.linux){
           const files=execFileSync('git',['ls-files','-z'],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
           const plan=selectPlan(changed,{manual,files,baseRef:process.env.CI_BASE_REF||'main'});
           writeFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json',JSON.stringify(plan));
@@ -443,6 +457,7 @@ jobs:
           console.log(JSON.stringify(plan,null,2));
           // Routing assertions only import Node built-ins and repository-local planners.
           if(plan.routingTests.length)execFileSync(process.execPath,['--test',...plan.routingTests],{stdio:'inherit'});
+          }
           JS
       - name: Install exact lockfile once if needed
         if: steps.plan.outputs.install == 'true'
@@ -453,6 +468,8 @@ jobs:
           if [ "$IGNORE_SCRIPTS" = true ]; then args+=(--ignore-scripts); fi
           npm "${args[@]}"
       - name: Run selected security, syntax, business tests and at most one full regression
+        if: steps.plan.outputs.linux == 'true'
+        timeout-minutes: 65
         run: |
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
@@ -485,3 +502,36 @@ jobs:
           path: ${{ runner.temp }}/mel-interface-browser-proof/
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Qualify Evolution inbox on exact source SHA (isolated worktree)
+        if: ${{ !cancelled() && steps.plan.outputs.evolution == 'true' }}
+        timeout-minutes: 35
+        env:
+          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CI_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          git worktree add --detach "$RUNNER_TEMP/evolution-source" "$CI_HEAD"
+          cd "$RUNNER_TEMP/evolution-source"
+          test "$(git rev-parse HEAD)" = "$CI_HEAD"
+          node --check src/roadmap/evolution-inbox.js
+          node --check src/roadmap/evolution-storage.js
+          node --check src/roadmap/evolution-autonomy-queue.js
+          node --check src/roadmap/evolution-gap-capture.js
+          node --check src/evolution/autonomy-supervisor.js
+          node --check src/evolution/autonomy-runtime-core.js
+          node --check src/capabilities/evolution-capabilities.js
+          node --check src/capabilities/default-bus.js
+          node --check src/persistence/migrations.js
+          node --check src/core/config.js
+          node --check src/diagnostics/data-integrity.js
+          node --check src/pages/roadmap-live-refresh-enhancer.js
+          node --check src/security/runtime-permissions.js
+          node --test tests/roadmap/evolution-casefold-ids.test.mjs tests/roadmap/evolution-healthcheck.test.mjs tests/roadmap/evolution-review.test.mjs tests/roadmap/evolution-gap-capture.test.mjs tests/roadmap/evolution-autonomy-queue.test.mjs tests/roadmap/evolution-inbox.test.mjs tests/roadmap/evolution-storage.test.mjs tests/roadmap/evolution-capabilities.test.mjs tests/roadmap-live-refresh.test.mjs tests/gen2/runtime-permissions.test.mjs
+          npm ci
+          npm run check
+          git checkout -B candidate/evolution-pr-ci HEAD
+          test "$(git rev-parse HEAD)" = "$CI_HEAD"
+          npm test
+          node scripts/runtime-security-gate.mjs
