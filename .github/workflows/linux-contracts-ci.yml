@@ -263,6 +263,21 @@ on:
       - 'scripts/contingency-source-rescue.mjs'
       - 'tests/external-health-monitor.test.mjs'
       - '.github/workflows/contingency-external-monitor.yml'
+      - 'src/core/orchestrator/context-builder.js'
+      - 'tests/context-builder-budget.test.mjs'
+      - 'tests/context-priority.test.mjs'
+      - 'tests/tool-context-grounding.test.mjs'
+      - '.github/workflows/mel-context-02-long-context-ci.yml'
+      - 'src/capabilities/capability-bus.js'
+      - 'src/core/orchestrator/gen2-runtime.js'
+      - 'src/diagnostics/health-dashboard.js'
+      - 'src/diagnostics/runtime-observability.js'
+      - 'src/diagnostics/system-readiness.js'
+      - '.github/workflows/gen2-44-observability-ci.yml'
+      - 'src/audit/**'
+      - 'tests/gen2/audit-sensitive-correlation.test.mjs'
+      - 'tests/gen2/contracts.test.mjs'
+      - '.github/workflows/gen2-45-audit-ci.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -326,6 +341,7 @@ jobs:
           const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit'});
           if(plan.routingTests.length)run(process.execPath,['--test',...plan.routingTests]);
           if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
+          if(plan.npmAudit)run('npm',['audit','--omit=dev','--audit-level=high']);
           for(const file of plan.syntax)run(process.execPath,['--check',file]);
           if(plan.proof)run(process.execPath,['scripts/check-release-proof-shell.mjs']);
           if(plan.check)run('npm',['run','check']);

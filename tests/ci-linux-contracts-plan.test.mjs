@@ -103,3 +103,15 @@ test('multi-cycle and contingency preserve legacy tests, isolated mock environme
  assert.match(read('linux-contracts-ci'),/env:\{\.\.\.process\.env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'\}/);
  for(const f of [gen,contingency])for(const t of [...f.tests,...(f.zeroCostTests||[])])assert.ok(read(f.name).includes(t),t);
 });
+
+test('context, observability and audit share full regression without removing security gates',()=>{
+ for(const name of ["mel-context-02-long-context-ci","gen2-44-observability-ci","gen2-45-audit-ci"]){
+  const f=families.find(x=>x.name===name);assert.ok(f);
+  for(const path of f.paths){const p=select([path]);assert.ok(p.families.includes(name),path);for(const t of f.tests)assert.ok(p.tests.includes(t),t);for(const s of f.syntax)assert.ok(p.syntax.includes(s),s);assert.ok(p.full&&p.install&&p.check);if(f.security)assert.ok(p.security);if(f.npmAudit)assert.ok(p.npmAudit);}
+  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+  for(const t of [...f.tests,...f.syntax])assert.ok(legacy.includes(t),t);
+  assert.match(legacy,/run: npm test/);assert.match(legacy,/^  push:/m);
+ }
+ const p=select(['src/roadmap/master-roadmap.js']);assert.ok(p.full&&p.npmAudit&&p.security);assert.equal(p.tests.length,new Set(p.tests).size);
+ assert.match(readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8'),/if\(plan\.npmAudit\)run\('npm',\['audit','--omit=dev','--audit-level=high'\]\)/);
+});

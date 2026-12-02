@@ -540,6 +540,90 @@ export const families = [
   ],
   "install": true
 }
+,
+{
+  "name": "mel-context-02-long-context-ci",
+  "paths": [
+    "src/core/orchestrator/context-builder.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/context-builder-budget.test.mjs",
+    "tests/context-priority.test.mjs",
+    "tests/tool-context-grounding.test.mjs",
+    ".github/workflows/mel-context-02-long-context-ci.yml"
+  ],
+  "tests": [
+    "tests/context-builder-budget.test.mjs",
+    "tests/context-priority.test.mjs",
+    "tests/tool-context-grounding.test.mjs",
+    "tests/conversation-latest-window.test.mjs"
+  ],
+  "syntax": [
+    "src/core/orchestrator/context-builder.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "security": true
+},
+{
+  "name": "gen2-44-observability-ci",
+  "paths": [
+    "src/capabilities/capability-bus.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "src/diagnostics/health-dashboard.js",
+    "src/diagnostics/runtime-observability.js",
+    "src/diagnostics/system-readiness.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/gen2/runtime-observability.test.mjs",
+    "tests/system-readiness.test.mjs",
+    ".github/workflows/gen2-44-observability-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/runtime-observability.test.mjs",
+    "tests/gen2/health-dashboard.test.mjs",
+    "tests/system-readiness.test.mjs",
+    "tests/capability-permissions-enforcement.test.mjs",
+    "tests/runtime-diagnostics-capabilities.test.mjs"
+  ],
+  "syntax": [
+    "src/capabilities/capability-bus.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "src/diagnostics/health-dashboard.js",
+    "src/diagnostics/runtime-observability.js",
+    "src/diagnostics/system-readiness.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "npmAudit": true
+},
+{
+  "name": "gen2-45-audit-ci",
+  "paths": [
+    "src/capabilities/capability-bus.js",
+    "src/audit/**",
+    "src/core/orchestrator/gen2-runtime.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/gen2/audit-sensitive-correlation.test.mjs",
+    "tests/gen2/contracts.test.mjs",
+    ".github/workflows/gen2-45-audit-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/audit-sensitive-correlation.test.mjs",
+    "tests/capability-permissions-enforcement.test.mjs",
+    "tests/approval-gates.test.mjs",
+    "tests/gen2/runtime-observability.test.mjs"
+  ],
+  "syntax": [
+    "src/capabilities/capability-bus.js",
+    "src/audit/audit-service.js",
+    "src/core/orchestrator/gen2-runtime.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "security": true
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",
@@ -590,7 +674,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  const active=matched.length?matched:eligible;
  const force=all||!matched.length;
  const tests=new Set(),zeroCostTests=new Set(),syntax=new Set(),routingTests=new Set();
- let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false;
+ let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false,npmAudit=false;
  for(const f of active) {
   if(f.name==='companion-compute-contracts-ci') {
    for(const t of computeTests)tests.add(t);
@@ -621,12 +705,12 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
    }
    for(const t of f.zeroCostTests||[])zeroCostTests.add(t);
    for(const t of f.syntax||[])syntax.add(t);
-   full ||= !!f.full;
+   full ||= !!f.full; npmAudit ||= !!f.npmAudit;
    install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
    check ||= !!f.check;security ||= !!f.security;
   } else throw Error('unhandled family '+f.name);
  }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full};
+ return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit};
 }
