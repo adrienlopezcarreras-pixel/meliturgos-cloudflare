@@ -854,6 +854,18 @@ async function computerCompanions(env){
  if(androidDevices[0]) visibleDevices.push(androidDevices[0]);
  return json({ok:true,devices:visibleDevices});
 }
+// Apply only the fields published by this heartbeat to the live SQLite row.
+ // JSON null must remain null and nested diagnostic objects must be replaced,
+ // not recursively merged. A heartbeat can never write the archive marker.
+export function heartbeatMetadataUpdate(patch){
+ const base="CASE WHEN json_valid(metadata) THEN CASE WHEN json_type(metadata)='object' THEN metadata ELSE '{}' END ELSE '{}' END";
+ const entries=Object.entries(patch).filter(([key,value])=>value!==undefined);
+ if(entries.length>45||entries.some(([key])=>!(/^[a-z_][a-z0-9_]*$/.test(key))||key==="association_archived_at"))
+  throw new Error("COMPUTER_HEARTBEAT_PATCH_INVALID");
+ const bindings=entries.flatMap(([key,value])=>["$."+key,JSON.stringify(value)]);
+ return {sql:entries.length?"json_set("+base+","+entries.map(()=> "?,json(?)").join(",")+")":base,bindings};
+}
+
 async function heartbeat(request,env,a){
  const b=await request.json().catch(()=>({}));
  const row=await env.DB.prepare("SELECT metadata FROM computer_devices WHERE id=? LIMIT 1").bind(a.device.id).first();
@@ -984,23 +996,19 @@ async function heartbeat(request,env,a){
  if(b.screen&&typeof b.screen==="object")patch.screen=b.screen;
  if(b.active_window!==undefined)patch.active_window=b.active_window||null;
  metadata={...metadata,...patch};
- const heartbeatMetadata=JSON.stringify(metadata);
- const metadataWithArchive=`CASE
-  WHEN json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.association_archived_at') IS NULL
-  THEN json_remove(?,'$.association_archived_at')
-  ELSE json_set(?,'$.association_archived_at',json_extract(metadata,'$.association_archived_at')) END`;
+ const update=heartbeatMetadataUpdate(patch);
  if(supervisorBeat){
-  await env.DB.prepare(`UPDATE computer_devices SET last_seen_at=?,metadata=${metadataWithArchive} WHERE id=?`)
-   .bind(now,heartbeatMetadata,heartbeatMetadata,a.device.id).run();
+  await env.DB.prepare(`UPDATE computer_devices SET last_seen_at=?,metadata=${update.sql} WHERE id=?`)
+   .bind(now,...update.bindings,a.device.id).run();
  }else if(engineBeat&&heartbeatApps!==null){
   // The authenticated Engine is the source of the owner's current application
   // allowlist. PowerShell is accepted only when explicitly present in this
   // complete local snapshot; it is never part of DEFAULT_APPS.
-  await env.DB.prepare(`UPDATE computer_devices SET allowed_apps=?,metadata=${metadataWithArchive} WHERE id=?`)
-   .bind(JSON.stringify(heartbeatApps),heartbeatMetadata,heartbeatMetadata,a.device.id).run();
+  await env.DB.prepare(`UPDATE computer_devices SET allowed_apps=?,metadata=${update.sql} WHERE id=?`)
+   .bind(JSON.stringify(heartbeatApps),...update.bindings,a.device.id).run();
  }else{
-  await env.DB.prepare(`UPDATE computer_devices SET metadata=${metadataWithArchive} WHERE id=?`)
-   .bind(heartbeatMetadata,heartbeatMetadata,a.device.id).run();
+  await env.DB.prepare(`UPDATE computer_devices SET metadata=${update.sql} WHERE id=?`)
+   .bind(...update.bindings,a.device.id).run();
  }
  if(b.remote_access_enabled===false){
   if(!await revokeOpenCompanionProposals(env,a.device.id))
