@@ -1,0 +1,1220 @@
+{
+  "schema": "via.one.capability-inventory.v1",
+  "revision": 1,
+  "complete": false,
+  "observed": "2026-12-02",
+  "entries": [
+    {
+      "id": "via.project.create",
+      "title": "project.create",
+      "module": "VIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "via.project.open",
+      "title": "project.open",
+      "module": "VIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "via.project.save",
+      "title": "project.save",
+      "module": "VIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "studio.bat.validate",
+      "title": "bat.validate",
+      "module": "ÉDITEUR",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "studio.magazine.create",
+      "title": "magazine.create",
+      "module": "ÉDITEUR",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "studio.magazine.edit",
+      "title": "magazine.edit",
+      "module": "ÉDITEUR",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "studio.magazine.export",
+      "title": "magazine.export",
+      "module": "ÉDITEUR",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "studio.page.preview",
+      "title": "page.preview",
+      "module": "ÉDITEUR",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "video.media.import",
+      "title": "media.import",
+      "module": "MÉDIA vidéo",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "video.quality.review",
+      "title": "quality.review",
+      "module": "MÉDIA vidéo",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "video.render.start",
+      "title": "render.start",
+      "module": "MÉDIA vidéo",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "video.scene.edit",
+      "title": "scene.edit",
+      "module": "MÉDIA vidéo",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "video.scene.preview",
+      "title": "scene.preview",
+      "module": "MÉDIA vidéo",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "audio.assembly.export",
+      "title": "assembly.export",
+      "module": "MÉDIA audio",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "audio.take.approve",
+      "title": "take.approve",
+      "module": "MÉDIA audio",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "audio.timeline.edit",
+      "title": "timeline.edit",
+      "module": "MÉDIA audio",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "audio.voice.record",
+      "title": "voice.record",
+      "module": "MÉDIA audio",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "audio.voice.replay",
+      "title": "voice.replay",
+      "module": "MÉDIA audio",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "companion.control.request",
+      "title": "control.request",
+      "module": "Companion",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "companion.message.send",
+      "title": "message.send",
+      "module": "Companion",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "companion.session.inspect",
+      "title": "session.inspect",
+      "module": "Companion",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "social.group.join",
+      "title": "group.join",
+      "module": "PROMOTION",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "social.group.rules",
+      "title": "group.rules",
+      "module": "PROMOTION",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "social.group.search",
+      "title": "group.search",
+      "module": "PROMOTION",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "social.group.select",
+      "title": "group.select",
+      "module": "PROMOTION",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "social.post.publish",
+      "title": "post.publish",
+      "module": "PROMOTION",
+      "status": "source_identified",
+      "source": {
+        "path": "src/workshop/workshop-skills.js",
+        "blob_sha": "210ea6a255b40cf4be2e3059b9324895aecfb6fb",
+        "symbol": "CAPABILITIES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Projection passive; un adaptateur et une preuve sont nécessaires."
+    },
+    {
+      "id": "media.image.analyze",
+      "title": "Analyse visuelle",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.image.process",
+      "title": "Traitement visuel",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.image.generate",
+      "title": "Génération visuelle",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.audio.transcribe",
+      "title": "Transcription audio",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.audio.synthesize",
+      "title": "Synthèse vocale",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.audio.analyze",
+      "title": "Analyse audio",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.audio.generate",
+      "title": "Génération audio",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.music.analyze",
+      "title": "Analyse musicale",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.music.generate",
+      "title": "Création musicale",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.video.analyze",
+      "title": "Analyse vidéo",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.video.process",
+      "title": "Traitement vidéo",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "media.video.generate",
+      "title": "Génération vidéo",
+      "module": "MEL MÉDIA",
+      "status": "source_identified",
+      "source": {
+        "path": "src/capabilities/creative-media-capabilities.js",
+        "blob_sha": "d63fba1fb01c422596f260cc70e200d99f56749f",
+        "symbol": "DEFINITIONS"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Configuration et exécution réelle à qualifier."
+    },
+    {
+      "id": "computer.pairCode",
+      "title": "pairCode",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/pair-code); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.pair",
+      "title": "pair",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/pair); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.proposalCapabilities",
+      "title": "proposalCapabilities",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/proposals/capabilities); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.proposalKey",
+      "title": "proposalKey",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/proposals/key); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.proposalNext",
+      "title": "proposalNext",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/proposals/next); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.proposalControlState",
+      "title": "proposalControlState",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/proposals/control-state); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.proposalReceipt",
+      "title": "proposalReceipt",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/proposals/receipt); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.proposalSubmit",
+      "title": "proposalSubmit",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/proposals/submit); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.revoke",
+      "title": "revoke",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/revoke); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.archiveDevice",
+      "title": "archiveDevice",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/archive-device); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.status",
+      "title": "status",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/status); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.controlState",
+      "title": "controlState",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/control-state); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.commands",
+      "title": "commands",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/commands); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.desktopViewRequest",
+      "title": "desktopViewRequest",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/desktop-view-request); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.halt",
+      "title": "halt",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/halt); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.resume",
+      "title": "resume",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/resume); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.installer",
+      "title": "installer",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/installer); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.companion",
+      "title": "companion",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/companion); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.companions",
+      "title": "companions",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/companions); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.triadActivity",
+      "title": "triadActivity",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/triad-activity); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.screenshot",
+      "title": "screenshot",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/screenshot); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.power",
+      "title": "power",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/power); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.sovereigntyArchive",
+      "title": "sovereigntyArchive",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/sovereignty-code-archive); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.sovereigntyCommand",
+      "title": "sovereigntyCommand",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/sovereignty-command); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.pcControl",
+      "title": "pcControl",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/pc-control); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "computer.deviceFile",
+      "title": "deviceFile",
+      "module": "Companion API",
+      "status": "source_identified",
+      "source": {
+        "path": "src/devices/computer-companion-api.js",
+        "blob_sha": "9c70d1a234f8a9e6fc1d948dfd76849ffffc2acd",
+        "symbol": "COMPUTER_ROUTES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Route interne identifiée (/api/computer/v1/device-file); accès et méthode à qualifier, pas un lien exécutable."
+    },
+    {
+      "id": "permission.companion-status",
+      "title": "Permission companion:status",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "permission.companion-control",
+      "title": "Permission companion:control",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "permission.companion-powershell",
+      "title": "Permission companion:powershell",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "permission.browser-control",
+      "title": "Permission browser:control",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "permission.mel-execute",
+      "title": "Permission mel:execute",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "permission.via-execute",
+      "title": "Permission via:execute",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "permission.media-read",
+      "title": "Permission media:read",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "permission.files-read",
+      "title": "Permission files:read",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "permission.files-write",
+      "title": "Permission files:write",
+      "module": "Permission Broker",
+      "status": "source_identified",
+      "source": {
+        "path": "src/security/permission-broker.js",
+        "blob_sha": "e4d931dffc50068fe6eaa009d32848664bf4229a",
+        "symbol": "SCOPES"
+      },
+      "launch": null,
+      "qualification": null,
+      "notes": "Scope déclaré, pas une preuve d'enforcement ni une autorisation de lancement."
+    },
+    {
+      "id": "mel.autonomy",
+      "title": "Autonomie et reprise durable",
+      "module": "MEL",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "mel.memory",
+      "title": "Mémoire et connaissances",
+      "module": "MEL",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "mel.agents",
+      "title": "Agents et orchestration",
+      "module": "MEL",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "max.missions",
+      "title": "Missions MAX et supervision",
+      "module": "MAX",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "companion.lab",
+      "title": "Laboratoire et moteurs expérimentaux",
+      "module": "Companion LAB",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "permission.center",
+      "title": "Centre natif et web des permissions",
+      "module": "Permission Center",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "control.browser",
+      "title": "Supervision navigateur",
+      "module": "CONTROL",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "editor.novels",
+      "title": "Romans et manuscrits",
+      "module": "ÉDITEUR",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "editor.epub",
+      "title": "Export EPUB",
+      "module": "ÉDITEUR",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "editor.pdf",
+      "title": "Export PDF",
+      "module": "ÉDITEUR",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "media.blender",
+      "title": "Moteur Blender",
+      "module": "MÉDIA",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "media.godot",
+      "title": "Moteur Godot",
+      "module": "MÉDIA",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "game.tarnen",
+      "title": "Projet TARNEN",
+      "module": "Jeux vidéo",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "publication.verite-interdite",
+      "title": "Site et catalogue Vérité Interdite",
+      "module": "Publication",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "music.catalog",
+      "title": "Catalogue musical et distribution",
+      "module": "Musique",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "dev.source-control",
+      "title": "GitHub et GitLab",
+      "module": "Développement",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "dev.release",
+      "title": "Déploiements et releases",
+      "module": "Développement",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "project.archive",
+      "title": "Archives et anciens travaux",
+      "module": "Project Hub",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    },
+    {
+      "id": "project.sync",
+      "title": "Synchronisation et reprise multi-PC",
+      "module": "Project Hub",
+      "status": "inventory_pending",
+      "source": null,
+      "launch": null,
+      "qualification": null,
+      "notes": "Inventaire historique initial; source et couverture à réconcilier."
+    }
+  ]
+}
