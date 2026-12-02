@@ -75,7 +75,22 @@ jobs:
           }
 
           BEFORE_CODE="$(call_proof "$BASE_URL/api/internal/release-launch-bootstrap" sov-before.json)"
-          if [ "$BEFORE_CODE" != "200" ]; then
+          # HTTP 409 is the expected authenticated diagnostic for incomplete
+          # sovereignty; it must lead to the scoped AI repair, not end the run.
+          valid_incomplete_proof() {
+            BEFORE_CODE="$BEFORE_CODE" node - <<'NODE'
+          const d=require('./sov-before.json');
+          process.exit(process.env.BEFORE_CODE==='409'
+            && d?.ok===true
+            && d?.status==='MEL_SOV_01_INCOMPLETE'
+            && d?.phase==='sovereignty-proof'
+            && d?.done_verified_eligible===false
+            && /^[a-f0-9]{40}$/i.test(String(d?.deployed_sha||''))
+            && d?.secret_values_exposed===false
+            && d?.autonomy_started===false ? 0 : 1);
+          NODE
+          }
+          if [ "$BEFORE_CODE" != "200" ] && ! valid_incomplete_proof; then
             BEFORE_REASON="$(reason_from sov-before.json)"
             if release_transition_active; then
               echo "MEL_SOV_AI_SUPERSEDED_BY_ACTIVE_RELEASE"
