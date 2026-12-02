@@ -2264,7 +2264,7 @@ function Resolve-AllowedPath([string]$path) {
   return $full
 }
 
-function Close-AppGracefully([string]$app,[string]$windowHandle,[string]$commandId) {
+function Close-AppGracefully([string]$app,[string]$windowHandle,[string]$commandId,[uint32]$ownedPid=0,[long]$ownedStartedTicks=0) {
   # Never enumerate and close every process by application name. A shared
   # browser or editor may contain unrelated owner work.
   $exe = Resolve-App $app
@@ -2276,9 +2276,12 @@ function Close-AppGracefully([string]$app,[string]$windowHandle,[string]$command
   [uint32]$targetPid = 0
   $thread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$targetPid)
   if ($thread -eq 0 -or $targetPid -eq 0 -or $targetPid -eq $PID) { throw "APP_CLOSE_TARGET_INVALID" }
+  if (($ownedPid -eq 0) -ne ($ownedStartedTicks -eq 0) -or $ownedStartedTicks -lt 0) { throw "APP_CLOSE_OWNERSHIP_INVALID" }
+  if ($ownedPid -ne 0 -and $targetPid -ne $ownedPid) { throw "APP_CLOSE_OWNERSHIP_CHANGED" }
   $p = Get-Process -Id $targetPid -ErrorAction Stop
   try {
     $started = $p.StartTime.ToUniversalTime().Ticks
+    if ($ownedPid -ne 0 -and $started -ne $ownedStartedTicks) { throw "APP_CLOSE_OWNERSHIP_CHANGED" }
     if ($p.ProcessName -ine $name -or $p.MainWindowHandle -ne $hwnd) { throw "APP_CLOSE_TARGET_MISMATCH" }
     Assert-ActiveRemoteCommand $commandId
     [void](Resolve-App $app)
@@ -5407,7 +5410,9 @@ function Get-AppCleanupJournalRoot {
 function Restore-CommandAppCleanup($scope) {
   $root = Get-AppCleanupJournalRoot
   if (-not [IO.Directory]::Exists($root)) { return }
-  foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter "*.intent" -File -ErrorAction Stop | Select-Object -First 256)) {
+  $intents = @(Get-ChildItem -LiteralPath $root -Filter "*.intent" -File -ErrorAction Stop | Select-Object -First 257)
+  if ($intents.Count -gt 256) { $scope.skipped.Add(@{ status="cleanup_journal_scan_incomplete" }) }
+  foreach ($file in @($intents | Select-Object -First 256)) {
     $base = $file.FullName.Substring(0,$file.FullName.Length - 7)
     try {
       $intent = Read-AppCleanupJournal $file.FullName
@@ -5447,7 +5452,10 @@ function Restore-CommandAppCleanup($scope) {
 function Remove-CompletedAppCleanupJournal([string]$base) {
   if ([string]::IsNullOrWhiteSpace($base)) { return }
   # Remove intent first so a crash here cannot replay a completed close.
-  foreach ($suffix in @(".intent",".owned",".attempt")) {
+  try { [IO.File]::Delete($base + ".intent") } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED"; return }
+  # Retain the ownership and attempt fences if intent deletion was not verified.
+  if ([IO.File]::Exists($base + ".intent")) { Write-Warning "CLEANUP_JOURNAL_DELETE_UNCONFIRMED"; return }
+  foreach ($suffix in @(".owned",".attempt")) {
     try { [IO.File]::Delete($base + $suffix) } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED" }
   }
 }
@@ -5512,7 +5520,7 @@ function Complete-CommandAppCleanup([string]$commandId) {
           } else {
             # Atomic create-new fence, also across companion engine restarts.
             Save-CommandResult @{ pid=$entry.pid; started_ticks=$entry.started_ticks; window_handle=$hwnd.ToInt64().ToString() } ($entry.journal + ".attempt")
-            [void](Close-AppGracefully $entry.app ($hwnd.ToInt64().ToString()) $commandId)
+            [void](Close-AppGracefully $entry.app ($hwnd.ToInt64().ToString()) $commandId ([uint32]$entry.pid) ([long]$entry.started_ticks))
             if ($p.WaitForExit(750)) { $row.status="closed" }
             else {
               [uint32]$remainingPid = 0

@@ -18,3 +18,19 @@ test('launch intent and close attempt are durable before effects',()=>{
   assert.match(ps,/CLEANUP_SESSION_MISMATCH/);
   assert.match(ps,/Restore-CommandAppCleanup \$script:CommandAppCleanup/);
 });
+
+test('automatic close carries durable ownership through the final HWND resolution',()=>{
+  const close=ps.slice(ps.indexOf('function Close-AppGracefully'),ps.indexOf('function Close-ForegroundFile'));
+  assert.match(close,/\$targetPid -ne \$ownedPid/);
+  assert.match(close,/\$started -ne \$ownedStartedTicks/);
+  assert.ok(close.indexOf('APP_CLOSE_OWNERSHIP_CHANGED') < close.indexOf('PostMessage('));
+  const complete=ps.slice(ps.indexOf('function Complete-CommandAppCleanup'),ps.indexOf('function Process-Command'));
+  assert.match(complete,/Close-AppGracefully[^\n]*\(\[uint32\]\$entry\.pid\) \(\[long\]\$entry\.started_ticks\)/);
+});
+test('bounded scan is not a complete receipt and failed intent removal retains replay fence',()=>{
+  const restore=ps.slice(ps.indexOf('function Restore-CommandAppCleanup'),ps.indexOf('function Remove-CompletedAppCleanupJournal'));
+  assert.match(restore,/cleanup_journal_scan_incomplete/);
+  const remove=ps.slice(ps.indexOf('function Remove-CompletedAppCleanupJournal'),ps.indexOf('function Start-CommandOwnedApp'));
+  assert.match(remove,/Delete\(\$base \+ "\.intent"\) \} catch \{[^\n]*return/);
+  assert.ok(remove.indexOf('CLEANUP_JOURNAL_DELETE_UNCONFIRMED') < remove.indexOf('@(".owned",".attempt")'));
+});
