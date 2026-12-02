@@ -35,6 +35,13 @@ async function ensureTables(db) {
     created_at INTEGER NOT NULL,
     revoked_at INTEGER
   )`).run();
+  // Assignment is provisioned only by a trusted registration path, never by
+  // an execution request. No implicit ownership of historical jobs.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS permission_job_bindings (
+    job_id TEXT PRIMARY KEY,
+    job_created_at INTEGER NOT NULL,
+    owner_id TEXT NOT NULL
+  )`).run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS permission_grants (
     grant_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -390,6 +397,37 @@ export async function maybeHandlePermissionBroker(request, env) {
     }
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
+    // Dedicated, explicit mission assignment. Do not turn the general MAX
+    // queue into an externally claimable work queue. The primary owner can
+    // register an eligible new MEL WORK job to their own namespace only.
+    const jobAssign = url.pathname.match(/^\/api\/permissions\/v1\/jobs\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/assign$/);
+    if (jobAssign && request.method === 'POST') {
+      if (!canEnroll) return fail('PERMISSION_JOB_ASSIGNMENT_PRIMARY_ONLY',403);
+      if (env.MEL_WORK_JOB_ASSIGNMENT_ENABLED !== 'true') return fail('PERMISSION_JOB_ASSIGNMENT_DISABLED',501);
+      let body;
+      try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+      const jobId=jobAssign[1], generation=body?.job_created_at;
+      if (body?.confirm !== true || !Number.isSafeInteger(generation) || generation<=0 ||
+          Object.hasOwn(body,'owner') || Object.hasOwn(body,'owner_id'))
+        return fail('PERMISSION_JOB_ASSIGNMENT_CONFIRMATION_REQUIRED',400);
+      const now=Date.now();
+      const [write]=await env.DB.batch([
+        env.DB.prepare(`INSERT INTO permission_job_bindings(job_id,job_created_at,owner_id)
+          SELECT id,created_at,? FROM dev_jobs
+          WHERE id=? AND created_at=? AND requested_by='mel-work'
+            AND status='QUEUED' AND result_json IS NULL
+          ON CONFLICT(job_id) DO NOTHING`).bind(owner,jobId,generation),
+        env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+          SELECT ?,?,?,NULL,'JOB_BOUND',?,? WHERE changes()=1`)
+          .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({job_id:jobId,job_created_at:generation}))
+      ]);
+      const row=await env.DB.prepare(`SELECT b.job_id,b.job_created_at,b.owner_id
+        FROM permission_job_bindings b JOIN dev_jobs j ON j.id=b.job_id AND j.created_at=b.job_created_at
+        WHERE b.job_id=? AND b.job_created_at=? AND b.owner_id=? AND j.requested_by='mel-work'`).bind(jobId,generation,owner).first();
+      if (!row) return fail('PERMISSION_JOB_ASSIGNMENT_CONFLICT_OR_UNAVAILABLE',409);
+      const created=Number(write.meta?.changes || 0)===1;
+      return json({ok:true,job_id:row.job_id,job_created_at:row.job_created_at,owner:row.owner_id,replayed:!created},created?201:200);
+    }
     // Only the primary owner can enroll existing legacy computers: their
     // pairing records do not establish secondary ownership.
     if (url.pathname === API + '/devices' && request.method === 'POST') {

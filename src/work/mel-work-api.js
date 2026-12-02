@@ -48,7 +48,7 @@ export async function maybeHandleMelWorkApi(request, env, { repository = null, n
   if (!deviceId || (deviceMode ? deviceId !== bound.deviceId : !permissionBrokerDeviceAllowed(env, principal, deviceId))) return response({ ok: false, code: 'PERMISSION_DEVICE_NOT_ALLOWED' }, 403);
   // Only the server may request this constraint. The caller cannot disable
   // it in JSON. Owner credentials alone do not prove a live device identity.
-  const permission = { owner: principal.owner, deviceId, grantId: body.grant_id ?? null, requireBoundDevice: true,
+  const permission = { owner: principal.owner, deviceId, grantId: body.grant_id ?? null, requireBoundDevice: true, requireJobOwner: true,
     ...(deviceMode ? { deviceCredentialHash:bound.credentialHash } : {}) };
   const idempotencyKey = request.headers.get('idempotency-key') || body.idempotency_key || '';
   const repo = repository || new D1DevJobRepository(env.DB, { permissionEnv: env });

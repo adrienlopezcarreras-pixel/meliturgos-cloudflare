@@ -44,7 +44,8 @@ export function classifyHttpAuthSurface(request) {
       ['/api/permissions/v1/health', '/api/permissions/v1/grants', '/api/permissions/v1/audit', '/api/permissions/v1/devices'].includes(path))) ||
       (method === 'POST' && (['/api/permissions/v1/grants', '/api/permissions/v1/authorize', '/api/permissions/v1/devices'].includes(path) ||
         /^\/api\/permissions\/v1\/grants\/[a-zA-Z0-9-]{36}\/revoke$/.test(path) ||
-        /^\/api\/permissions\/v1\/devices\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/revoke$/.test(path)))) {
+        /^\/api\/permissions\/v1\/devices\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/revoke$/.test(path) ||
+        /^\/api\/permissions\/v1\/jobs\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/assign$/.test(path)))) {
     return Object.freeze({ kind: 'BROKER_OWNER_AUTH', path, method });
   }
 

@@ -222,14 +222,24 @@ export class D1DevJobRepository {
     return (await this.resolveMelWorkExecutionPermission(permission)).ok;
   }
 
+  async isMelWorkJobOwned(id, permission) {
+    if (permission?.requireJobOwner !== true) return true;
+    if (!this.db || !this.permissionEnv || this.permissionEnv.DB !== this.db) return false;
+    try {
+      const row = await this.db.prepare("SELECT 1 AS allowed FROM dev_jobs WHERE id=? AND EXISTS (SELECT 1 FROM permission_job_bindings b WHERE b.job_id=dev_jobs.id AND b.job_created_at=dev_jobs.created_at AND b.owner_id=?)").bind(id, permission.owner).first();
+      return row?.allowed === 1;
+    } catch { return false; }
+  }
+
   melWorkGrantFence(permission, grantId) {
     if (!this.permissionEnv) return { sql: '', bindings: [] };
     const binding = permission.requireBoundDevice === true ? melWorkBoundDeviceFence(permission) : null;
     return {
       sql: " AND EXISTS (SELECT 1 FROM permission_grants WHERE grant_id=? AND owner_id=? AND scope='mel:execute' AND resource=? AND device_id=? AND status='ACTIVE' AND expires_at>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))" +
-        (binding ? " AND " + binding.sql : ""),
+        (binding ? " AND " + binding.sql : "") +
+        (permission.requireJobOwner === true ? " AND EXISTS (SELECT 1 FROM permission_job_bindings b WHERE b.job_id=dev_jobs.id AND b.job_created_at=dev_jobs.created_at AND b.owner_id=?)" : ""),
       bindings: [grantId, permission.owner, permission.deviceId, permission.deviceId,
-        ...(binding ? binding.bindings : [])],
+        ...(binding ? binding.bindings : []), ...(permission.requireJobOwner === true ? [permission.owner] : [])],
     };
   }
 
@@ -730,6 +740,7 @@ export class D1DevJobRepository {
     const grantFence = this.melWorkGrantFence(permission, grantId);
     const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null) && (lease?.grant_id ?? null) === grantId;
     await this.init();
+    if (!await this.isMelWorkJobOwned(id, permission)) return null;
     const { createMelWorkLease } = await import('../evolution/mel-work-contract.js');
     const requested = { ...createMelWorkLease({ agentId, idempotencyKey, now, leaseMs }), owner_id: permission?.owner ?? null, device_id: permission?.deviceId ?? null, ...(grantId ? { grant_id: grantId } : {}) };
     // A replay must satisfy the same live STOP, maintenance and grant fences
@@ -801,6 +812,7 @@ export class D1DevJobRepository {
     const grantFence = this.melWorkGrantFence(permission, grantId);
     const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null) && (lease?.grant_id ?? null) === grantId;
     await this.init();
+    if (!await this.isMelWorkJobOwned(id, permission)) return null;
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, normalizeMelWorkLeaseMs } = await import('../evolution/mel-work-contract.js');
     const agent_id = normalizeMelWorkAgentId(agentId);
     const idempotency_key = normalizeMelWorkIdempotencyKey(idempotencyKey);
@@ -838,6 +850,7 @@ export class D1DevJobRepository {
     const grantFence = this.melWorkGrantFence(permission, grantId);
     const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null) && (lease?.grant_id ?? null) === grantId;
     await this.init();
+    if (!await this.isMelWorkJobOwned(id, permission)) return null;
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey } = await import('../evolution/mel-work-contract.js');
     const agent_id = normalizeMelWorkAgentId(agentId);
     const idempotency_key = normalizeMelWorkIdempotencyKey(idempotencyKey);
@@ -880,6 +893,7 @@ export class D1DevJobRepository {
     const grantFence = this.melWorkGrantFence(permission, grantId);
     const matchesIdentity = (lease) => (lease?.owner_id ?? null) === (permission?.owner ?? null) && (lease?.device_id ?? null) === (permission?.deviceId ?? null) && (lease?.grant_id ?? null) === grantId;
     await this.init();
+    if (!await this.isMelWorkJobOwned(id, permission)) return null;
     const { normalizeMelWorkAgentId, normalizeMelWorkIdempotencyKey, assertMelWorkCheckpointAdvances } = await import('../evolution/mel-work-contract.js');
     const agent_id = normalizeMelWorkAgentId(agentId);
     const idempotency_key = normalizeMelWorkIdempotencyKey(idempotencyKey);
