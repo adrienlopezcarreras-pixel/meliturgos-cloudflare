@@ -911,7 +911,14 @@ test('expired outcome grace cannot re-admit an active or missing canonical repai
         if (status === 'UNAVAILABLE') throw Error('DB_UNAVAILABLE');
         return status === 'MISSING' ? null : { id, status };
       },
-      enqueueDevelopment: async () => { admissions++; return { job_id: 'replacement-job' }; },
+      enqueueDevelopment: async ({ goal }) => {
+        if (goal.includes('TEST_DOMAIN_FINDING')) {
+          admissions++;
+          return { job_id: 'replacement-job' };
+        }
+        // Unrelated daily checks can fail in this deliberately DB-free fixture.
+        return { job_id: 'unrelated-repair' };
+      },
     }),
   };
   for (const [index, pair] of [
