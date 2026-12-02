@@ -804,6 +804,80 @@ export const families = [
     "scripts/cloudflare-api-relay-runner.mjs"
   ]
 }
+,
+{
+  "name": "professor-ui-audit-ci",
+  "paths": [
+    "src/pages/full-interface-v2.js",
+    "src/pages/revenue-interface.js",
+    "scripts/verify-interface-browser.mjs",
+    "tests/roadmap-proof-backlog.test.mjs",
+    "scripts/roadmap-proof-backlog.mjs",
+    "tests/ui-audit-controls.test.mjs",
+    "src/evolution/autonomy-activity.js",
+    "src/evolution/autonomy-runtime-core.js",
+    "src/teachers/github-completion-reconciler.js",
+    "tests/full-candidate-ci-lookup.test.mjs",
+    "tests/autonomy-activity-detail.test.mjs",
+    "src/pages/mvp-interface-v3.js",
+    "src/pages/mvp-runtime.js",
+    "src/pages/chat-rich-renderer.js",
+    "src/pages/full-mode-control-enhancer.js",
+    "src/api/response-quality.js",
+    "src/api/chat-stream.js",
+    "src/api/native-chat.js",
+    "tests/chat-stream.test.mjs",
+    "tests/chat-readonly-explanation.test.mjs",
+    "src/api/response-grounding.js",
+    "src/identity/mel-operating-manual.js",
+    "src/capabilities/**",
+    "src/router.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/ui-control-contract-exhaustive.test.mjs",
+    "tests/ui-performance-ergonomics.test.mjs",
+    "tests/chat-rich-renderer.test.mjs",
+    "tests/professor-file-upload-runtime.test.mjs",
+    "tests/response-quality.test.mjs",
+    "tests/response-grounding.test.mjs",
+    "tests/mel-operating-manual.test.mjs",
+    "tests/capability-protected-health.test.mjs",
+    "tests/gen2/platform-read-capabilities.test.mjs",
+    ".github/workflows/professor-ui-audit-ci.yml",
+    ".github/workflows/mel-evidence-contracts-ci.yml",
+    "scripts/ci/mel-evidence-plan.mjs",
+    "tests/ci-mel-evidence-plan.test.mjs"
+  ],
+  "tests": [
+    "tests/chat-stream.test.mjs",
+    "tests/professor-file-upload-runtime.test.mjs",
+    "tests/ui-control-contract-exhaustive.test.mjs",
+    "tests/ui-performance-ergonomics.test.mjs",
+    "tests/professor-floating-objective.test.mjs",
+    "tests/gen2/chat-objective.test.mjs",
+    "tests/capability-protected-health.test.mjs",
+    "tests/gen2/platform-read-capabilities.test.mjs",
+    "tests/response-grounding.test.mjs",
+    "tests/chat-readonly-explanation.test.mjs",
+    "tests/autonomy-activity-detail.test.mjs",
+    "tests/autonomy-claimed-bridge.test.mjs",
+    "tests/autonomy-runtime-epoch.test.mjs",
+    "tests/dev-job-cancelled-not-revived.test.mjs",
+    "tests/full-candidate-ci-lookup.test.mjs",
+    "tests/autonomy-runtime.test.mjs",
+    "tests/autonomy-verification-wait.test.mjs",
+    "tests/autonomy-completion-gates.test.mjs",
+    "tests/autonomy-completion-mentor-learning.test.mjs",
+    "tests/ui-audit-controls.test.mjs",
+    "tests/chat-roadmap-audit.test.mjs",
+    "tests/roadmap-consolidation.test.mjs",
+    "tests/roadmap-truth.test.mjs",
+    "tests/verify-interface-browser-startup.test.mjs"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "professorBrowser": true
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",
@@ -854,7 +928,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  const active=matched.length?matched:eligible;
  const force=all||!matched.length;
  const tests=new Set(),zeroCostTests=new Set(),syntax=new Set(),routingTests=new Set();
- let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false,npmAudit=false;
+ let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false,npmAudit=false,professorBrowser=false;
  for(const f of active) {
   if(f.name==='companion-compute-contracts-ci') {
    for(const t of computeTests)tests.add(t);
@@ -892,11 +966,13 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
    for(const t of f.zeroCostTests||[])zeroCostTests.add(t);
    for(const t of f.syntax||[])syntax.add(t);
    full ||= !!f.full; npmAudit ||= !!f.npmAudit;
+   professorBrowser ||= !!f.professorBrowser;
+   if(f.professorBrowser)routingTests.add('tests/ci-mel-evidence-plan.test.mjs');
    install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
    check ||= !!f.check;security ||= !!f.security;
   } else throw Error('unhandled family '+f.name);
  }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit};
+ return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser};
 }
