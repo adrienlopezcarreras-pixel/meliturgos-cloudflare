@@ -1,0 +1,413 @@
+{
+  "schema": "via.one.modules.v1",
+  "revision": 1,
+  "complete": false,
+  "modules": [
+    {
+      "id": "broker",
+      "title": "Permission Broker",
+      "families": [
+        "Permission Broker"
+      ],
+      "dependencies": [],
+      "modes": [
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "permission.companion-status",
+        "permission.companion-control",
+        "permission.companion-powershell",
+        "permission.browser-control",
+        "permission.mel-execute",
+        "permission.via-execute",
+        "permission.media-read",
+        "permission.files-read",
+        "permission.files-write"
+      ],
+      "release": null
+    },
+    {
+      "id": "permission-center",
+      "title": "Permission Center",
+      "families": [
+        "Permission Center"
+      ],
+      "dependencies": [
+        "broker"
+      ],
+      "modes": [
+        "local",
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "permission.center"
+      ],
+      "release": null
+    },
+    {
+      "id": "mel",
+      "title": "MEL",
+      "families": [
+        "MEL"
+      ],
+      "dependencies": [
+        "broker"
+      ],
+      "modes": [
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "mel.autonomy",
+        "mel.memory",
+        "mel.agents"
+      ],
+      "release": null
+    },
+    {
+      "id": "max",
+      "title": "MAX",
+      "families": [
+        "MAX"
+      ],
+      "dependencies": [
+        "mel"
+      ],
+      "modes": [
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "max.missions"
+      ],
+      "release": null
+    },
+    {
+      "id": "companion",
+      "title": "Companion",
+      "families": [
+        "Companion",
+        "Companion API"
+      ],
+      "dependencies": [
+        "broker"
+      ],
+      "modes": [
+        "local",
+        "paired"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "companion.control.request",
+        "companion.message.send",
+        "companion.session.inspect",
+        "computer.pairCode",
+        "computer.pair",
+        "computer.proposalCapabilities",
+        "computer.proposalKey",
+        "computer.proposalNext",
+        "computer.proposalControlState",
+        "computer.proposalReceipt",
+        "computer.proposalSubmit",
+        "computer.revoke",
+        "computer.archiveDevice",
+        "computer.status",
+        "computer.controlState",
+        "computer.commands",
+        "computer.desktopViewRequest",
+        "computer.halt",
+        "computer.resume",
+        "computer.installer",
+        "computer.companion",
+        "computer.companions",
+        "computer.triadActivity",
+        "computer.screenshot",
+        "computer.power",
+        "computer.sovereigntyArchive",
+        "computer.sovereigntyCommand",
+        "computer.pcControl",
+        "computer.deviceFile"
+      ],
+      "release": null
+    },
+    {
+      "id": "lab",
+      "title": "Companion LAB",
+      "families": [
+        "Companion LAB"
+      ],
+      "dependencies": [
+        "broker",
+        "companion"
+      ],
+      "modes": [
+        "local"
+      ],
+      "channel": "lab",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "companion.lab"
+      ],
+      "release": null
+    },
+    {
+      "id": "workbench",
+      "title": "VIA Workbench",
+      "families": [
+        "VIA"
+      ],
+      "dependencies": [
+        "broker"
+      ],
+      "modes": [
+        "local"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "via.project.create",
+        "via.project.open",
+        "via.project.save"
+      ],
+      "release": null
+    },
+    {
+      "id": "editor",
+      "title": "ÉDITEUR",
+      "families": [
+        "ÉDITEUR"
+      ],
+      "dependencies": [
+        "workbench"
+      ],
+      "modes": [
+        "local"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "studio.bat.validate",
+        "studio.magazine.create",
+        "studio.magazine.edit",
+        "studio.magazine.export",
+        "studio.page.preview",
+        "editor.novels",
+        "editor.epub",
+        "editor.pdf"
+      ],
+      "release": null
+    },
+    {
+      "id": "media",
+      "title": "MÉDIA",
+      "families": [
+        "MÉDIA",
+        "MÉDIA vidéo",
+        "MÉDIA audio"
+      ],
+      "dependencies": [
+        "workbench"
+      ],
+      "modes": [
+        "local"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "video.media.import",
+        "video.quality.review",
+        "video.render.start",
+        "video.scene.edit",
+        "video.scene.preview",
+        "audio.assembly.export",
+        "audio.take.approve",
+        "audio.timeline.edit",
+        "audio.voice.record",
+        "audio.voice.replay",
+        "media.blender",
+        "media.godot"
+      ],
+      "release": null
+    },
+    {
+      "id": "mel-media",
+      "title": "MEL Média",
+      "families": [
+        "MEL MÉDIA"
+      ],
+      "dependencies": [
+        "mel"
+      ],
+      "modes": [
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "media.image.analyze",
+        "media.image.process",
+        "media.image.generate",
+        "media.audio.transcribe",
+        "media.audio.synthesize",
+        "media.audio.analyze",
+        "media.audio.generate",
+        "media.music.analyze",
+        "media.music.generate",
+        "media.video.analyze",
+        "media.video.process",
+        "media.video.generate"
+      ],
+      "release": null
+    },
+    {
+      "id": "promotion",
+      "title": "PROMOTION",
+      "families": [
+        "PROMOTION"
+      ],
+      "dependencies": [
+        "workbench"
+      ],
+      "modes": [
+        "local",
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "social.group.join",
+        "social.group.rules",
+        "social.group.search",
+        "social.group.select",
+        "social.post.publish"
+      ],
+      "release": null
+    },
+    {
+      "id": "control",
+      "title": "CONTROL",
+      "families": [
+        "CONTROL"
+      ],
+      "dependencies": [
+        "companion"
+      ],
+      "modes": [
+        "local"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "control.browser"
+      ],
+      "release": null
+    },
+    {
+      "id": "games",
+      "title": "Jeux vidéo",
+      "families": [
+        "Jeux vidéo"
+      ],
+      "dependencies": [
+        "workbench"
+      ],
+      "modes": [
+        "local"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "game.tarnen"
+      ],
+      "release": null
+    },
+    {
+      "id": "publication",
+      "title": "Publication",
+      "families": [
+        "Publication"
+      ],
+      "dependencies": [
+        "broker"
+      ],
+      "modes": [
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "publication.verite-interdite"
+      ],
+      "release": null
+    },
+    {
+      "id": "music",
+      "title": "Musique",
+      "families": [
+        "Musique"
+      ],
+      "dependencies": [
+        "media"
+      ],
+      "modes": [
+        "local",
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "music.catalog"
+      ],
+      "release": null
+    },
+    {
+      "id": "development",
+      "title": "Développement",
+      "families": [
+        "Développement"
+      ],
+      "dependencies": [
+        "broker"
+      ],
+      "modes": [
+        "local",
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "dev.source-control",
+        "dev.release"
+      ],
+      "release": null
+    },
+    {
+      "id": "projects",
+      "title": "Project Hub",
+      "families": [
+        "Project Hub"
+      ],
+      "dependencies": [
+        "broker"
+      ],
+      "modes": [
+        "local",
+        "remote"
+      ],
+      "channel": "stable",
+      "contract": "via.module.v1",
+      "capabilities": [
+        "project.archive",
+        "project.sync"
+      ],
+      "release": null
+    }
+  ]
+}
