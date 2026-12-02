@@ -640,10 +640,27 @@ async function runSelfAuditCycle(env = {}, {
   };
   // Fail outside the task error catcher: loss of ownership is not a failed
   // capability and must stop this audit before the next task starts.
+  // Only checkpoint explicitly selected tasks whose full return value is not
+  // consumed downstream. Forced/smoke runs must never reuse scheduled evidence.
+  const checkpointSha = clean(env.MEL_DEPLOYED_GIT_SHA, 80);
+  const checkpointKey = !forceLevel && repairEnabled !== false && checkpointSha
+    ? JSON.stringify([checkpointSha, due, due.map(level => state.last_runs[level] || 0), candidateLimit])
+    : null;
+  const checkpoint = state.task_checkpoint?.key === checkpointKey && checkpointKey
+    ? { ...state.task_checkpoint.tasks } : {};
+  const checkpointable = new Set(['sovereignty-ai-prevalidation', 'monthly-system-backup-drill']);
   const capture = async (name, fn) => {
     await assertLease();
+    const eligible = checkpointKey && checkpointable.has(name);
+    if (eligible && checkpoint[name]?.ok === true && checkpoint[name]?.skipped !== true) {
+      return { name, ok: true, value: null, compact: checkpoint[name], error: null };
+    }
     const result = await captureTask(name, fn);
     await assertLease();
+    if (eligible && result.ok === true && result.value?.ok === true && result.compact?.skipped !== true) {
+      checkpoint[name] = result.compact;
+      await store.save({ ...state, task_checkpoint: { key: checkpointKey, tasks: checkpoint } }, { leaseOwner });
+    }
     return result;
   };
   const previousStress = deps.readLatestStress
@@ -942,6 +959,7 @@ async function runSelfAuditCycle(env = {}, {
 
   await store.save({
     ...state,
+    task_checkpoint: null,
     last_runs: lastRuns,
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
