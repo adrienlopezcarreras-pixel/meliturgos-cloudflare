@@ -136,3 +136,69 @@ test('cloud bridge main PR checks share the Linux installation and retain post-m
  assert.equal(p.tests.length,new Set(p.tests).size);
  assert.ok(!select(['tests/cloud-bridge-output-contract.test.mjs'],{baseRef:'other'}).families.includes(f.name));
 });
+
+test('MEL autonomy preserves exact per-suite selection and shares the complete regression',()=>{
+ const f=families.find(x=>x.name==='mel-autonomy-contracts-ci');assert.ok(f);
+ const legacy=readFileSync(new URL('../.github/workflows/mel-autonomy-contracts-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ for(const path of f.paths){assert.ok(entry.includes("      - '"+path+"'"),path);const p=select([path]);assert.ok(p.families.includes(f.name),path);assert.ok(p.install);}
+ const targeted=select(['tests/fixtures/mentor/cases/example.json']);
+ assert.ok(targeted.tests.includes('tests/mentor-engine.test.mjs'));assert.equal(targeted.full,false);
+ const combined=select(['src/dev/d1-dev-job-repository.js','src/work/work-dag.js']);
+ assert.ok(combined.full&&combined.security&&combined.check&&combined.install);
+ assert.ok(combined.tests.includes('tests/gen2/evolution-ledger.test.mjs'));
+ assert.ok(combined.tests.includes('tests/work-dag-resume.test.mjs'));
+ assert.ok(combined.routingTests.includes('tests/ci-mel-autonomy-plan.test.mjs'));
+ assert.equal(combined.tests.length,new Set(combined.tests).size);
+});
+
+test('backup and relay offline PR tests share the Linux runner without exposing production credentials',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const entry=read('linux-contracts-ci');
+ const backup=families.find(f=>f.name==='mel-res-05-encrypted-backup-ci');
+ const relay=families.find(f=>f.name==='cloudflare-api-relay');
+ assert.ok(backup.full&&backup.security&&backup.check&&backup.install);
+ for(const f of [backup,relay])for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const p=select([path]);assert.ok(p.families.includes(f.name),path);
+  for(const t of f.tests)assert.ok(p.tests.includes(t),t);
+ }
+ assert.deepEqual(relay.tests,['tests/gen2/cloudflare-api-relay.test.mjs','tests/gen2/companion-ble-channel.test.mjs']);
+ assert.equal(backup.tests.length,8);
+ assert.match(read(backup.name),/schedule:\n    - cron: '23 3 \* \* \*'/);
+ assert.match(read(backup.name),/isolated-snapshot-restore:/);
+ assert.match(read(relay.name),/id-token: write/);
+ assert.match(read(relay.name),/schedule:\n    - cron: '\*\/5 \* \* \* \*'/);
+ assert.match(read(relay.name),/workflow_run:/);
+ assert.doesNotMatch(entry,/secrets\.|id-token:\s*write/);
+ assert.ok(select(['tests/gen2/cloudflare-api-relay.test.mjs'],{baseRef:'integration/mini-android-companion-adb-20261013'}).families.includes(relay.name));
+ assert.ok(!select(['tests/gen2/cloudflare-api-relay.test.mjs'],{baseRef:'other'}).families.includes(relay.name));
+ const p=select(['src/dev/d1-dev-job-repository.js','src/devices/computer-companion-api.js']);
+ assert.ok(p.full&&p.install&&p.security);assert.equal(p.tests.length,new Set(p.tests).size);
+});
+
+test('routing defects fail before installing dependencies or starting the full suite',()=>{
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const install=entry.indexOf('Install exact lockfile once if needed');
+ const route=entry.indexOf('if(plan.routingTests.length)');
+ assert.ok(route>0&&route<install);
+ assert.equal((entry.match(/if\(plan\.routingTests\.length\)/g)||[]).length,1);
+ assert.ok(entry.indexOf('node --test tests/ci-linux-contracts-plan.test.mjs tests/gen2-17-ci-concurrency.test.mjs')<install);
+ assert.ok(entry.indexOf("run('npm',['test'])")>install);
+});
+test('Evolution uses one machine without dropping the exact-head, syntax, security or regression gates',()=>{
+ const legacy=readFileSync(new URL('../.github/workflows/evolution-inbox-ci.yml',import.meta.url),'utf8');
+ assert.equal((legacy.match(/runs-on:/g)||[]).length,1);
+ assert.equal((legacy.match(/uses: actions\/checkout@/g)||[]).length,1);
+ assert.equal((legacy.match(/run: npm ci/g)||[]).length,1);
+ assert.equal((legacy.match(/run: npm test/g)||[]).length,1);
+ assert.match(legacy,/ref: \$\{\{ github.event.pull_request.head.sha \|\| github.sha \}\}/);
+ assert.equal((legacy.match(/test "\$\(git rev-parse HEAD\)"/g)||[]).length,2);
+ assert.match(legacy,/git checkout -B candidate\/evolution-pr-ci HEAD/);
+ assert.match(legacy,/run: npm run check/);
+ assert.match(legacy,/run: node scripts\/runtime-security-gate.mjs/);
+ assert.equal((legacy.match(/node --check /g)||[]).length,13);
+ assert.equal(legacy.match(/run: node --test (.+)/)[1].split(' ').length,10);
+});

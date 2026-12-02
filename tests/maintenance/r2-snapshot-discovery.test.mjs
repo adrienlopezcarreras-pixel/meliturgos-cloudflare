@@ -122,7 +122,15 @@ test('unbounded response body and invalid credentials never yield a candidate',a
 test('manual main-branch restore stays read-only and runs targeted checks without full-suite delay', async()=>{
   const {readFile}=await import('node:fs/promises');
   const workflow=await readFile(new URL('../../.github/workflows/mel-res-05-encrypted-backup-ci.yml',import.meta.url),'utf8');
-  assert.match(workflow,/if: github\.event_name == 'pull_request'\n\s+run: npm test/);
+  const router=await readFile(new URL('../../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+  const {families}=await import('../../scripts/ci/linux-contracts-plan.mjs');
+  assert.doesNotMatch(workflow,/^  pull_request:/m);
+  assert.doesNotMatch(workflow,/run: npm test/);
+  const family=families.find(f=>f.name==='mel-res-05-encrypted-backup-ci');
+  assert.ok(family?.full&&family?.security&&family?.check&&family?.install);
+  assert.ok(family.tests.includes('tests/maintenance/r2-snapshot-discovery.test.mjs'));
+  assert.match(router,/if\(plan\.full\)/);
+  assert.match(router,/run\('npm',\['test'\]\)/);
   assert.match(workflow,/schedule:\n\s+- cron: '23 3 \* \* \*'/);
   assert.match(workflow,/group: mel-res-05-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}/);
   assert.match(workflow,/cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
