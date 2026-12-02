@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {awaitStableMain,QUIET_MS,MAX_WAIT_MS,POLL_MS} from '../scripts/ci/candidate-sync-coalescence.mjs';
+import {awaitStableMain,QUIET_MS,MAX_WAIT_MS,POLL_MS,FINISH_GRACE_MS,hasAdvancedQualification} from '../scripts/ci/candidate-sync-coalescence.mjs';
 const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40);
 async function simulate(readRefs,opts={}){
  let time=0;const sleeps=[];
@@ -42,4 +42,29 @@ test('only automatic main synchronization waits and every real candidate change 
  assert.match(full,/npm test 2>&1/);
  assert.match(full,/name: founder-mission-test-evidence/);
  assert.match(full,/name: Runtime dependency security gate/);
+});
+
+test('only an advanced active run on the exact candidate SHA receives bounded finish grace',async()=>{
+ const row={head_branch:'candidate/mel-clean-autonomy',head_sha:a,status:'in_progress',run_started_at:new Date(-120_000).toISOString()};
+ assert.equal(hasAdvancedQualification([row],a,180_000),true);
+ assert.equal(hasAdvancedQualification([{...row,status:'queued'}],a,180_000),false);
+ assert.equal(hasAdvancedQualification([{...row,head_sha:b}],a,180_000),false);
+ assert.equal(hasAdvancedQualification([{...row,run_started_at:new Date(100_000).toISOString()}],a,180_000),false);
+ assert.equal(hasAdvancedQualification([{...row,run_started_at:'invalid'}],a,180_000),false);
+ let polls=0;
+ const completed=await simulate(()=>({main:b,candidate:a}),{readActiveRuns:async()=>++polls<=2?[row]:[]});
+ assert.equal(completed.reason,'qualification-finished');
+ assert.equal(completed.elapsed,QUIET_MS+2*POLL_MS);
+ const stuck=await simulate(()=>({main:b,candidate:a}),{readActiveRuns:async()=>[row]});
+ assert.equal(stuck.reason,'qualification-grace-ended');
+ assert.equal(stuck.elapsed,QUIET_MS+FINISH_GRACE_MS);
+ const storm=await simulate(time=>({main:Math.floor(time/POLL_MS)%2?b:c,candidate:a}),{readActiveRuns:async()=>[row]});
+ assert.equal(storm.elapsed,MAX_WAIT_MS+FINISH_GRACE_MS);
+ const unavailable=await simulate(()=>({main:b,candidate:a}),{readActiveRuns:async()=>{throw Error('API unavailable');}});
+ assert.equal(unavailable.elapsed,QUIET_MS);
+ const moved=await simulate(time=>({main:b,candidate:time<=QUIET_MS?a:c}),{readActiveRuns:async()=>[row]});
+ assert.equal(moved.elapsed,QUIET_MS+POLL_MS);
+ const synchronized=await simulate(time=>({main:b,candidate:time<=QUIET_MS?a:b}),{readActiveRuns:async()=>[row]});
+ assert.equal(synchronized.reason,'already-synchronized');
+ assert.equal(synchronized.elapsed,QUIET_MS+POLL_MS);
 });
