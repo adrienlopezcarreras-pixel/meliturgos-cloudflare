@@ -14,7 +14,10 @@ globalThis.fetch=async(input,init={})=>{
  if(authorization!=='Bearer '+expectedOwnerToken)
   return json({ok:false,code:'AUTH_REQUIRED'},401);
 
- if(url.pathname==='/api/computer/v1/pc-control'&&method==='POST'){
+ if(url.pathname==='/api/computer/v1/pc-control'&&method==='POST')throw new Error('FIXTURE_LEGACY_ROUTE_FORBIDDEN');
+ if(url.pathname==='/api/computer/v1/pc-control/idempotent'&&method==='POST'){
+  if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(headers['idempotency-key']||''))return json({ok:false,code:'FIXTURE_IDEMPOTENCY_KEY_REQUIRED'},400);
+  if(process.env.MEL_MCP_TEST_IDEMPOTENT_ROUTE_MISSING==='1')return json({ok:false,code:'COMPUTER_ROUTE_NOT_FOUND'},404);
   let body;
   try{body=JSON.parse(String(init.body||''));}catch{return json({ok:false,code:'INVALID_JSON'},400);}
   if(body.action!=='system.exec'||body.computer_id!=='win-test'||
@@ -36,7 +39,7 @@ globalThis.fetch=async(input,init={})=>{
   }
   if(process.env.MEL_MCP_TEST_POWERSHELL_DENY==='1')
    return json({ok:false,code:'POWERSHELL_LOCAL_OPT_IN_REQUIRED'},403);
-  return json({ok:true,command_id:commandId,status:'PENDING',action:process.env.MEL_MCP_TEST_WRONG_ACTION==='1'?'window.activate':'system.exec',device_id:process.env.MEL_MCP_TEST_WRONG_SUBMIT_DEVICE==='1'?'other-fixture':'win-test'},202);
+  return json({ok:true,command_id:commandId,status:'PENDING',replayed:false,action:process.env.MEL_MCP_TEST_WRONG_ACTION==='1'?'window.activate':'system.exec',device_id:process.env.MEL_MCP_TEST_WRONG_SUBMIT_DEVICE==='1'?'other-fixture':'win-test'},202);
  }
 
  if(url.pathname==='/api/computer/v1/status'&&method==='GET'){
