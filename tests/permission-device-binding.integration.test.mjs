@@ -42,7 +42,8 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     await db.prepare('INSERT INTO computer_devices VALUES(?,?,0)').bind('PC-01',hash).run();
     const secondaryPassword='s'.repeat(40);
     Object.assign(env,{MEL_PERMISSION_SECONDARY_USER:'other',MEL_PERMISSION_SECONDARY_OWNER_ID:'other-owner',MEL_PERMISSION_SECONDARY_PASSWORD:secondaryPassword,MEL_PERMISSION_SECONDARY_DEVICE_IDS:'PC-01'});
-    const secondary=(path,method='GET',body)=>maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1'+path,{method,headers:{authorization:'Basic '+btoa('other:'+secondaryPassword),'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),env);
+    const {default:app}=await import('../src/index.js');
+    const secondary=(path,method='GET',body)=>app.fetch(new Request('https://mel.test/api/permissions/v1'+path,{method,headers:{authorization:'Basic '+btoa('other:'+secondaryPassword),'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})}),env,{});
     const secondaryResponse=await secondary('/devices');
     assert.equal(secondaryResponse.status,200);
     const secondaryList=await secondaryResponse.json();

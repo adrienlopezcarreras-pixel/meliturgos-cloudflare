@@ -41,9 +41,10 @@ export function classifyHttpAuthSurface(request) {
   // Broker authentication is isolated from operator authentication. Match only
   // implemented paths and methods; never delegate a general prefix.
   if ((method === 'GET' && (path === '/permission-center' ||
-      ['/api/permissions/v1/health', '/api/permissions/v1/grants', '/api/permissions/v1/audit'].includes(path))) ||
-      (method === 'POST' && (['/api/permissions/v1/grants', '/api/permissions/v1/authorize'].includes(path) ||
-        /^\/api\/permissions\/v1\/grants\/[a-zA-Z0-9-]{36}\/revoke$/.test(path)))) {
+      ['/api/permissions/v1/health', '/api/permissions/v1/grants', '/api/permissions/v1/audit', '/api/permissions/v1/devices'].includes(path))) ||
+      (method === 'POST' && (['/api/permissions/v1/grants', '/api/permissions/v1/authorize', '/api/permissions/v1/devices'].includes(path) ||
+        /^\/api\/permissions\/v1\/grants\/[a-zA-Z0-9-]{36}\/revoke$/.test(path) ||
+        /^\/api\/permissions\/v1\/devices\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/revoke$/.test(path)))) {
     return Object.freeze({ kind: 'BROKER_OWNER_AUTH', path, method });
   }
 
