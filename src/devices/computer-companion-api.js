@@ -131,6 +131,8 @@ function authenticatedPrimaryPowerShellOwner(request,env){
  return principal&&principal.owner===configuredOwner&&principal.actor===String(env.MELITURGOS_USER||"")
   ?principal.owner:null;
 }
+// Claim and successful result must use the same atomic grant fence.
+const POWER_SHELL_GRANT_FENCE=" AND EXISTS (SELECT 1 FROM permission_grants pg WHERE pg.grant_id=? AND pg.owner_id=? AND pg.scope='companion:powershell' AND pg.resource=? AND pg.device_id=? AND pg.status='ACTIVE' AND pg.expires_at>?)";
 function requiresPowerShellPermission(plan){
  return Array.isArray(plan?.steps)&&plan.steps.some(step=>String(step?.action||"")==="system.exec");
 }
@@ -1096,9 +1098,7 @@ async function claim(env,a){
  }
  // The authenticated device snapshot is not a lock: owner STOP may race
  // between the initial SELECT and the final claim.
- const grantFence=needsPowerShell
-  ? " AND EXISTS (SELECT 1 FROM permission_grants pg WHERE pg.grant_id=? AND pg.owner_id=? AND pg.scope='companion:powershell' AND pg.resource=? AND pg.device_id=? AND pg.status='ACTIVE' AND pg.expires_at>?)"
-  : "";
+ const grantFence=needsPowerShell?POWER_SHELL_GRANT_FENCE:"";
  const claimBindings=["RUNNING",Date.now(),r.id,a.device.id,"PENDING",a.device.id];
  if(needsPowerShell){
   claimBindings.push(plan.permission_grant_id,plan.permission_owner_id,a.device.id,a.device.id,Date.now());
@@ -1128,6 +1128,7 @@ async function result(request,env,a){
     saved.result_json===JSON.stringify(b.result??null)&&
     (saved.error_code||null)===(b.error_code?safe(b.error_code):null))
    return json({ok:true,already_recorded:true});
+ let resultPermissionPlan=null;
  if(b.ok===true){
   const current=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
   if(!current||current.status!=="RUNNING")return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
@@ -1142,6 +1143,7 @@ async function result(request,env,a){
     }catch{return json({ok:false,code:"PERMISSION_BROKER_UNAVAILABLE"},503);}
     return json({ok:false,code},409);
    }
+   resultPermissionPlan=plan;
   }
   // A late Ollama result is evidence of a finished local call, NOT a timely
   // MEL response. Mark it failed instead of creating a false SUCCEEDED proof.
@@ -1209,10 +1211,26 @@ async function result(request,env,a){
     return json({ok:false,code:"SCREENSHOT_RESULT_IMAGE_MISSING"},409);
   }
  }
- const update=await env.DB.prepare("UPDATE computer_commands SET status=?,finished_at=?,result_json=?,error_code=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
-  .bind(b.ok===true?COMPUTER_COMMAND_STATUS.SUCCEEDED:COMPUTER_COMMAND_STATUS.FAILED,Date.now(),JSON.stringify(b.result??null),b.error_code?safe(b.error_code):null,id,a.device.id,"RUNNING",a.device.id).run();
- if(!update||update.success===false||Number(update.meta?.changes)!==1)
+ const finishedAt=Date.now();
+ const resultBindings=[b.ok===true?COMPUTER_COMMAND_STATUS.SUCCEEDED:COMPUTER_COMMAND_STATUS.FAILED,finishedAt,JSON.stringify(b.result??null),b.error_code?safe(b.error_code):null,id,a.device.id,"RUNNING",a.device.id];
+ if(resultPermissionPlan)
+  resultBindings.push(resultPermissionPlan.permission_grant_id,resultPermissionPlan.permission_owner_id,a.device.id,a.device.id,finishedAt);
+ const update=await env.DB.prepare("UPDATE computer_commands SET status=?,finished_at=?,result_json=?,error_code=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+(resultPermissionPlan?POWER_SHELL_GRANT_FENCE:""))
+  .bind(...resultBindings).run();
+ if(!update||update.success===false||Number(update.meta?.changes)!==1){
+  if(resultPermissionPlan){
+   const latest=await checkPowerShellGrant(env,a.device.id,resultPermissionPlan);
+   if(latest.unavailable)return json({ok:false,code:latest.code||"PERMISSION_BROKER_UNAVAILABLE"},503);
+   if(!latest.ok){
+    const code=latest.code||"PERMISSION_GRANT_REVOKED";
+    try{
+     if(await failComputerCommand(env,id,a.device.id,COMPUTER_COMMAND_STATUS.RUNNING,code))
+      return json({ok:false,code},409);
+    }catch{return json({ok:false,code:"PERMISSION_BROKER_UNAVAILABLE"},503);}
+   }
+  }
   return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
+ }
  return json({ok:true});
 }
 // A device token never authorizes arbitrary screenshot uploads. The queued, running

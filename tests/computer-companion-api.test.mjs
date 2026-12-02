@@ -622,6 +622,37 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
     assert.equal(oldPayload.command,null);
     assert.equal(oldPayload.blocked_command.code,'PERMISSION_PLAN_OWNER_MISSING');
     assert.equal((await storedCommand(fifthCommand)).status,'FAILED');
+
+    // Force revocation after the asynchronous grant read but immediately
+    // before the final SQL write. A successful result must not win this race.
+    const raceGrant=await createGrant();
+    const raceCommand=await queueSystemExec();
+    const raceClaim=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal((await raceClaim.json()).command.id,raceCommand);
+    const originalPrepare=DB.prepare.bind(DB);
+    let injected=false;
+    DB.prepare=(sql)=>{
+      const stmt=originalPrepare(sql);
+      if(sql.startsWith('UPDATE computer_commands SET status=?,finished_at=?,result_json=?,error_code=?')){
+        const run=stmt.run.bind(stmt);
+        stmt.run=async()=>{
+          if(!injected){injected=true;await revokeGrant(raceGrant)}
+          return run();
+        };
+      }
+      return stmt;
+    };
+    try{
+      const raced=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+        command_id:raceCommand,ok:true,result:{outputs:[]}
+      }),env);
+      assert.equal(injected,true);
+      assert.equal(raced.status,409);
+      assert.equal((await raced.json()).code,'PERMISSION_GRANT_REVOKED');
+      const finalRow=await storedCommand(raceCommand);
+      assert.equal(finalRow.status,'FAILED');
+      assert.equal(finalRow.error_code,'PERMISSION_GRANT_REVOKED');
+    }finally{DB.prepare=originalPrepare}
   }finally{DB.close();}
 });
 
