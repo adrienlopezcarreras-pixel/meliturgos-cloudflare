@@ -36,6 +36,7 @@ export function createTrustedDeviceEnrollmentWithConsent({db,origin,rpID,resolve
   return {approved:true,method:'passkey',action:'enroll_trusted_device',message:d.message,approval_id:proof.authentication_id,session_id:s.session_id,approver_device:s.device_id,verified_at:proof.verified_at};
  }});
  return Object.freeze({
+  async reserveProfile(request){try{return await enrollment.reserveProfile({request},await resolveSession(request));}catch{return null;}},
   begin:(request,target,raw)=>enrollment.begin({request},target,raw),
   async beginApproval(request,message){try{descriptor(message);if(await reserveAttempt(request)!==true)return null;return await passkeys.begin({request,message});}catch{return null;}},
   finish:(request,deviceProof,consent)=>enrollment.finish({request,consent},deviceProof)
