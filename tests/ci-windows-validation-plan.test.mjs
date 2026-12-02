@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {packagePaths,uiPaths,sharedPaths,selectPlan} from '../scripts/ci/windows-validation-plan.mjs';
+import {packagePaths,uiPaths,sharedPaths,selectPlan,selectUnifiedPlan,windowsPushPaths,triadPrPaths,triadPushPaths} from '../scripts/ci/windows-validation-plan.mjs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('Windows package and UI share a machine only when selected, preserving manual and push behavior',()=>{
  assert.deepEqual(selectPlan(['src/devices/computer-agent-worker.js']),{package:false,ui:true});
@@ -29,4 +29,33 @@ test('Every original Windows UI step remains on the shared runner and manual UI 
  assert.match(pkg,/WINDOWS_RELEASE_EXACT_SHA_MISMATCH/);
  assert.match(w,/if: github\.event_name == 'workflow_dispatch' && inputs\.signed_release == true && github\.ref == 'refs\/heads\/main'/);
  assert.ok(w.includes("cancel-in-progress: "+"$"+"{{ github.event_name == 'pull_request' }}"));
+});
+
+test('unified router preserves independent device and Windows events and shares the exact package when possible',()=>{
+ const w=read('.github/workflows/windows-release-build.yml');
+ const triad=read('.github/workflows/device-triad-validation-ci.yml');
+ const legacy=read('.github/workflows/mini-android-windows-triad-audit.yml');
+ const trigger=w.slice(w.indexOf('  pull_request:'),w.indexOf('  push:'));
+ const push=w.slice(w.indexOf('  push:'),w.indexOf('  workflow_dispatch:')).split('    paths:')[1];
+ const patterns=s=>[...s.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ assert.deepEqual([...new Set(patterns(trigger))].sort(),[...new Set([...packagePaths,...uiPaths,...sharedPaths,...triadPrPaths])].sort());
+ assert.deepEqual(patterns(push).sort(),[...new Set([...windowsPushPaths,...triadPushPaths])].sort());
+ assert.deepEqual(selectUnifiedPlan(['android-companion/app/src/Main.kt']),{package:false,ui:false,triad:true,shared_windows:false});
+ assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs']),{package:true,ui:true,triad:true,shared_windows:true});
+ assert.deepEqual(selectUnifiedPlan(['src/security/permission-broker.js']),{package:true,ui:false,triad:false,shared_windows:false});
+ assert.deepEqual(selectUnifiedPlan(['src/devices/computer-agent-worker.js']),{package:false,ui:true,triad:false,shared_windows:false});
+ assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs'],{event:'push'}),{package:true,ui:false,triad:true,shared_windows:true});
+ assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs'],{event:'push',baseRef:'roadmap/gen2-59-windows-release-test'}),{package:true,ui:false,triad:false,shared_windows:false});
+ assert.deepEqual(selectUnifiedPlan([],{event:'workflow_dispatch'}),{package:true,ui:false,triad:false,shared_windows:false});
+ assert.ok(selectUnifiedPlan([],{event:'push'}).shared_windows);
+ assert.doesNotMatch(triad,/^  (pull_request|push):/m);
+ assert.match(triad,/^  workflow_call:/m);
+ assert.match(triad,/^  workflow_dispatch:/m);
+ assert.ok(w.includes('uses: ./.github/workflows/device-triad-validation-ci.yml'));
+ assert.ok(legacy.includes('if: ${{ inputs.skip_windows != true }}'));
+ assert.ok(w.includes("skip_windows: ${{ needs.contract.outputs.shared_windows == 'true' }}"));
+ for(const name of ['Exercise system.exec bounded pipes and Windows Job Object','Qualify Companion supervision, revocation and durable result recovery','Execute real Windows Companion self-test without pairing','Verify installed PowerShell engine ACL is per-user','Exercise real PowerShell MINI firmware stage with valid and tampered images'])assert.ok(w.includes(name),name);
+ assert.ok(w.includes('TRIAD_WINDOWS_ARCHIVE_EXE_MISMATCH'));
+ assert.ok(w.includes('mini-triad-windows-evidence-'));
+ assert.equal((w.match(/- name: Build unsigned package/g)||[]).length,1);
 });

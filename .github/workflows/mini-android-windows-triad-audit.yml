@@ -3,6 +3,11 @@ name: mini-android-windows-triad-audit
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      skip_windows:
+        description: Caller performs the same Windows checks on the identical package SHA
+        type: boolean
+        default: false
 
 # Automatic PR and main push validation is routed by device-triad-validation-ci.yml.
 
@@ -97,6 +102,7 @@ jobs:
           retention-days: 14
 
   windows-companion-package-stress:
+    if: ${{ inputs.skip_windows != true }}
     runs-on: windows-latest
     timeout-minutes: 25
     steps:

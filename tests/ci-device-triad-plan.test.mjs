@@ -26,6 +26,7 @@ test('main push preserves old push suites; manual and unknown input are conserva
 test('original paths and complete reusable jobs stay wired',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const router=read('.github/workflows/device-triad-validation-ci.yml');
+ const entry=read('.github/workflows/windows-release-build.yml');
  for(const s of suites) {
   const legacy=read('.github/workflows/'+s.name+'.yml');
   assert.match(legacy,/^  workflow_dispatch:/m);
@@ -34,9 +35,11 @@ test('original paths and complete reusable jobs stay wired',()=>{
    assert.match(legacy,/^  workflow_call:/m);
    assert.ok(router.includes('uses: ./.github/workflows/'+s.name+'.yml'));
   }
-  for(const p of [...s.pr,...s.push])assert.ok(router.includes("      - '"+p+"'"),p);
+  for(const p of [...s.pr,...s.push])assert.ok(entry.includes("      - '"+p+"'"),p);
  }
- assert.match(router,/^  push:\n    branches: \[main\]/m);
+ assert.doesNotMatch(router,/^  (pull_request|push):/m);
+ assert.match(router,/^  workflow_call:/m);
+ assert.match(entry,/^  push:\n    branches:\n      - main/m);
  assert.match(router,/node --test tests\/windows-native-triad-phase-label.test.mjs tests\/companion-triad-activity-readonly.test.mjs/);
  assert.match(router,/permissions:\n  contents: read/);
 });

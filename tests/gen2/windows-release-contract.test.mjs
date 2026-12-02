@@ -67,7 +67,8 @@ test('GEN2-59 workflow packages on windows-latest and requires exact SHA for man
   // Windows release may bundle an interactive Android Wi-Fi pairing helper,
   // but must never silently build, ship or install Android APK binaries.
   assert.match(workflow, /tools\/android-companion\/MEL-Android-WiFi-Pairing\.ps1/);
-  assert.doesNotMatch(workflow, /gradle|android-apk-build|adb install|\.apk\b/i);
+  const packageJob=workflow.slice(workflow.indexOf('  package:\n'),workflow.indexOf('  triad:\n'));
+  assert.doesNotMatch(packageJob, /gradle|android-apk-build|adb install|\.apk\b/i);
 });
 
 
