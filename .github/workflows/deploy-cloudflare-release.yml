@@ -1737,7 +1737,7 @@ jobs:
           test "$EXPECTED_SHA" = "$GITHUB_SHA"
           test -z "$OWNER_PLAN"
           for flag in "$AUTONOMOUS" "$DESKTOP" "$STATUS_ONLY" "$FULL_BACKUP" "$MAX_RESTORE" "$OWNER_START"; do test "$flag" != "true"; done
-      - uses: actions/checkout@3d3c42e5aac5ba805da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
