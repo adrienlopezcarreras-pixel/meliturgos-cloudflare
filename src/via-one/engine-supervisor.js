@@ -36,7 +36,8 @@ export function createEngineSupervisor({engines,port,authorize,now=()=>Date.now(
    const h=await port.start(r.spec);
    check(h!==null&&typeof h==='object','VIA_ENGINE_HANDLE_INVALID');
    r.handle=h;
-  }catch{r.state='uncertain';r.desired=false;r.reason='start_unconfirmed';}
+  }catch{r.state='uncertain';r.desired=false;r.reason='start_unconfirmed';return;}
+  if(!await permitted(r,'continue')){r.desired=false;await stop(r,false,'requested_stop');}
  }
  async function stop(r,retry,reason){
   if(!r.handle){
@@ -57,7 +58,7 @@ export function createEngineSupervisor({engines,port,authorize,now=()=>Date.now(
    if(time()>=r.retryAt)await start(r,true);
    return;
   }
-  if(!r.handle||!['starting','running','uncertain'].includes(r.state))return;
+  if(!r.handle||!['starting','running'].includes(r.state))return;
   if(!r.desired||closing||!await permitted(r,'continue')){r.desired=false;await stop(r,false,'requested_stop');return;}
   let x;
   try{x=await port.observe(r.handle);}catch{x=null;}
