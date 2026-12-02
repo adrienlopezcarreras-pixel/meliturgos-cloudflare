@@ -139,13 +139,17 @@ function testedLocalPackage(job) {
       && test.executed !== false && typeof test.command === 'string');
 }
 
+export function isDedicatedMelWorkJob(job) {
+  return String(job?.requested_by || '').trim().toLowerCase() === 'mel-work';
+}
+
 export function isPreparedDevBridgeJob(job) {
-  return String(job?.status || '').toUpperCase() === 'TEACHER_APPROVED' && preparedPackage(job);
+  return !isDedicatedMelWorkJob(job) && String(job?.status || '').toUpperCase() === 'TEACHER_APPROVED' && preparedPackage(job);
 }
 
 /** A READY package that never reached the candidate branch. CI cannot exist yet. */
 export function isUnappliedReadyReviewJob(job) {
-  return String(job?.status || '').toUpperCase() === 'READY_FOR_REVIEW'
+  return !isDedicatedMelWorkJob(job) && String(job?.status || '').toUpperCase() === 'READY_FOR_REVIEW'
     && preparedPackage(job) && !alreadyPublished(job)
     && (job?.result_json?.dev_bridge?.changed !== true || testedLocalPackage(job));
 }
@@ -156,7 +160,7 @@ export function isTeacherGatedDevJob(job) {
 }
 
 export function isLegacyQueuedDevBridgeJob(job) {
-  return String(job?.status || '').toUpperCase() === 'QUEUED' && !isTeacherGatedDevJob(job);
+  return String(job?.status || '').toUpperCase() === 'QUEUED' && !isTeacherGatedDevJob(job) && !isDedicatedMelWorkJob(job);
 }
 
 function bridgeClaimPriority(job) {
@@ -964,7 +968,7 @@ export class D1DevJobRepository {
 
     if (!this.db) {
       const current = this.memory.get(id);
-      if (String(current?.status || '').toUpperCase() !== expected) return null;
+      if (String(current?.status || '').toUpperCase() !== expected || isDedicatedMelWorkJob(current)) return null;
       if (current.requested_by === 'mel-autonomy' && singleFlightAutonomyMission([...this.memory.values()])?.id !== id) return null;
       const claimed = { ...current, status: 'CLAIMED', updated_at: Date.now() };
       this.memory.set(id, claimed);
@@ -974,6 +978,7 @@ export class D1DevJobRepository {
 
     const r = await this.db.prepare(
       'UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')'
+        + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'"
         + " AND (requested_by <> 'mel-autonomy' OR (" + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + " AND ("+THIS_REPAIR_LANE_SQL+" OR ("+NO_REPAIR_LANE_SQL+" AND id=(" + SINGLE_FLIGHT_AUTONOMY_JOB_SQL + ')))))'
     ).bind('CLAIMED', Date.now(), id, expected, MAINTENANCE_FENCE_ID).run();
     return r.meta?.changes === 1 ? this.get(id) : null;
@@ -1001,12 +1006,12 @@ export class D1DevJobRepository {
 
     const rows = ((await this.db.prepare(`
       SELECT * FROM dev_jobs
-      WHERE (status='TEACHER_APPROVED' AND (requested_by <> 'mel-autonomy' OR id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})))
+      WHERE COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work' AND ((status='TEACHER_APPROVED' AND (requested_by <> 'mel-autonomy' OR id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL})))
          OR (
            status='QUEUED'
            AND COALESCE(LOWER(requested_by), '') <> 'mel-autonomy'
            AND COALESCE(LOWER(requested_by), '') NOT LIKE 'owner-chat%'
-         )
+         ))
       ORDER BY CASE status WHEN 'TEACHER_APPROVED' THEN 0 ELSE 1 END, created_at ASC
       LIMIT 100
     `).all()).results || []).map((row) => this._row(row));
@@ -1014,7 +1019,7 @@ export class D1DevJobRepository {
     if (!candidate) return null;
     if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id);
     const expectedStatus = String(candidate.status || '').toUpperCase();
-    const r = await this.db.prepare('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')')
+    const r = await this.db.prepare('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'")
       .bind('CLAIMED', Date.now(), candidate.id, expectedStatus, MAINTENANCE_FENCE_ID)
       .run();
     return r.meta?.changes === 1 ? this.get(candidate.id) : null;

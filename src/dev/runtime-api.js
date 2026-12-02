@@ -3,7 +3,7 @@ import { requireValue } from '../core/contracts.js';
 import { authorizeDevBridge, isOidcBridgeCall } from '../core/dev-bridge-auth.js';
 import { authorizeGitHubActionsOidcRequest } from '../security/github-actions-oidc.js';
 import { DevAgent } from './dev-agent.js';
-import { D1DevJobRepository } from './d1-dev-job-repository.js';
+import { D1DevJobRepository, isDedicatedMelWorkJob } from './d1-dev-job-repository.js';
 import { D1BridgeRepository } from './d1-bridge-repository.js';
 import { AutonomySupervisor } from '../evolution/autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from '../evolution/autonomy-runtime.js';
@@ -197,10 +197,12 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       requireValue(job, 'JOB_NOT_FOUND', 404);
       if (request.method === 'GET') return Response.json(job);
       if (match[2] === 'approve' && request.method === 'POST') {
+        requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
         requireValue(job.status === 'READY_FOR_REVIEW', 'JOB_NOT_READY', 409);
         return Response.json(await repo.update(job.id, { status: 'APPROVED', approval_status: 'APPROVED' }));
       }
       if (match[2] === 'cancel' && request.method === 'POST') {
+        requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
         return Response.json(await repo.update(job.id, { status: 'CANCELLED' }));
       }
     }
@@ -245,6 +247,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     if (path === '/api/dev-bridge/council' && request.method === 'POST') {
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
+      requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
       const preflight = await prepareDevelopmentRequest({
         env,
         goal: job.goal,
@@ -264,6 +267,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     if (path === '/api/dev-bridge/teacher/request' && request.method === 'POST') {
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
+      requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
       const preflight = job.plan_json?.preflight;
       requireValue(preflight?.stage === 'AI_STATE_OF_PLAY_COMPLETE' && preflight?.council, 'AI_PREFLIGHT_REQUIRED', 409);
       const inspection = boundedInspection(body.inspection);
@@ -311,7 +315,9 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     }
 
     if (path === '/api/dev-bridge/teacher/reply' && request.method === 'POST') {
-      const applied = await applyRuntimeTeacherReply(repo, body.review || body);
+      const applied = await applyRuntimeTeacherReply(repo, body.review || body, {
+        allowJob: (job) => !isDedicatedMelWorkJob(job),
+      });
       return Response.json({
         ok: true,
         job_id: applied.job.id,
@@ -350,6 +356,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       }
       if (requestedJobId) {
         const candidateJob = await repo.get(requestedJobId);
+        if (isDedicatedMelWorkJob(candidateJob)) return Response.json({ job: null, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
         if (await isCouncilRejectedPackage(candidateJob, candidateJob?.files_json))
           return Response.json({job:null,code:'COUNCIL_REJECTED_PACKAGE_REPLAY'},{status:409});
       }
@@ -392,6 +399,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const jobId = String(body?.job_id || '').trim();
       if (!jobId) return Response.json({ ok: false, code: 'PRECOMMIT_JOB_ID_REQUIRED' }, { status: 422 });
       const job = await repo.get(jobId);
+      if (isDedicatedMelWorkJob(job)) return Response.json({ ok: false, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
       if (!job || job.status !== 'CLAIMED' || job?.result_json?.bridge_preparation?.status !== 'READY')
         return Response.json({ ok: false, code: 'PRECOMMIT_JOB_NOT_CLAIMED_READY' }, { status: 409 });
       if (job.requested_by === 'mel-autonomy') {
@@ -413,6 +421,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     if (path === '/api/dev-bridge/result' && request.method === 'POST') {
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
+      requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
       let submitted = body.result_json || body.result || null;
       if (body.status === 'READY_FOR_REVIEW' && !submitted) {
         submitted = (body.tests || body.tests_json || body.diff_summary)
@@ -516,6 +525,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
 
     if (path === '/api/dev-bridge/commit' && request.method === 'POST') {
       const job = await repo.get(body.job_id);
+      requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
       requireValue(job && job.status === 'APPROVED', 'APPROVAL_REQUIRED', 409);
       return Response.json(await repo.update(job.id, { status: 'COMMITTED', result_json: { ...objectOrEmpty(job.result_json), commit: body.commit || null } }));
     }
