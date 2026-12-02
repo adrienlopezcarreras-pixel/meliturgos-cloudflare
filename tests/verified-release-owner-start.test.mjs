@@ -139,7 +139,12 @@ test('canonical release owner-start opt-in defaults off and keeps the final call
  const source=await readFile(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  assert.match(source,/owner_start_after_verified_release:\n[\s\S]*?default: false\n\s+type: boolean/);
  assert.match(source,/expected_owner_control_version:\n[\s\S]*?type: string/);
- const callback=source.slice(source.indexOf('\n  resume-verified-repair:'));
+ const start=source.indexOf('\n  resume-verified-repair:');
+ assert.ok(start>=0);
+ const followingJob=source.slice(start+1).search(/\n  [a-z][a-z0-9-]*:\n/);
+ const callback=source.slice(start,followingJob<0?undefined:start+1+followingJob);
+ assert.match(callback,/^\n  resume-verified-repair:/);
+ assert.match(source.slice(start+1+followingJob),/\n  backup-recovery:/);
  assert.match(callback,/needs: \[deploy, post-release-health\]/);
  assert.match(callback,/actions: read/);assert.doesNotMatch(callback,/actions: write/);
  assert.match(callback,/test "\$START_EVENT" = "workflow_dispatch"/);

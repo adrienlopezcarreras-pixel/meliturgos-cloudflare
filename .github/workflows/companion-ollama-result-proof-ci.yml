@@ -9,6 +9,11 @@ on:
       - '.github/workflows/companion-ollama-result-proof-ci.yml'
 permissions:
   contents: read
+# Only supersede obsolete validation of the same PR; never cancel a manual or push run.
+concurrency:
+  group: companion-ollama-result-proof-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   proof:
     runs-on: ubuntu-latest
