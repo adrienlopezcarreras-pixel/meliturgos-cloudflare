@@ -11,6 +11,38 @@ function component(id, label, status, detail, evidence = {}) {
   return { id, label, status, detail, evidence };
 }
 
+// Read only projected fields from the existing supervisor state; no schema
+// initialization, audit execution, AI call or return of mission payloads.
+export async function readSupervisionHealth(db, { now = Date.now(), env = {} } = {}) {
+  const unknown = reason => ({ observed: false, reason });
+  if (!db?.prepare) return unknown('DB_UNAVAILABLE');
+  try {
+    const row = await db.prepare(`SELECT
+      json_extract(state_json,'$.last_runs.HEARTBEAT') AS heartbeat_at,
+      json_extract(state_json,'$.last_runs.WEEKLY') AS weekly_at,
+      json_type(state_json,'$.outcome_repairs') AS repair_type,
+      (SELECT count(*) FROM json_each(state_json,'$.outcome_repairs')) AS tracked_repairs,
+      json_extract(state_json,'$.last_report.task_failure_count') AS last_pass_failures,
+      json_extract(state_json,'$.last_report.generated_at') AS last_pass_at
+      FROM mel_self_audit_state WHERE id=?`).bind('mel-self-audit-supervisor').first();
+    if (!row) return unknown('NO_PERSISTED_STATE');
+    const timestamp = value => Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= now ? Number(value) : null;
+    const cadence = (value, fallback, min, max) => Number.isFinite(Number(value))
+      ? Math.max(min, Math.min(max, Number(value))) : fallback;
+    const hour = 3600000;
+    const heartbeat = timestamp(row.heartbeat_at);
+    const weekly = timestamp(row.weekly_at);
+    const heartbeatDue = !heartbeat || now - heartbeat > 2 * cadence(env.MEL_SELF_AUDIT_HEARTBEAT_MS,hour,hour/4,6*hour);
+    const weeklyDue = !weekly || now - weekly > 2 * cadence(env.MEL_SELF_AUDIT_WEEKLY_MS,7*24*hour,3*24*hour,14*24*hour);
+    const count = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+    const repairs = row.repair_type === 'object' ? count(row.tracked_repairs) : null;
+    const lastPass = typeof row.last_pass_at === 'string' ? timestamp(Date.parse(row.last_pass_at)) : null;
+    return { observed: true, heartbeat_at: heartbeat, weekly_at: weekly,
+      heartbeat_overdue: heartbeatDue, weekly_overdue: weeklyDue, tracked_repairs: repairs,
+      last_pass_at: lastPass, last_pass_failures: lastPass && row.last_pass_failures != null ? count(row.last_pass_failures) : null };
+  } catch { return unknown('STATE_READ_UNAVAILABLE'); }
+}
+
 /**
  * Build a non-secret, deterministic health dashboard from the readiness
  * snapshot. This function is pure: it performs no network calls or writes.
@@ -24,6 +56,7 @@ export function buildHealthDashboard({
   models = {},
   blockers = [],
   observability = null,
+  supervision = null,
   now = new Date(),
 } = {}) {
   const criticalFailures = Object.entries(critical)
@@ -159,7 +192,29 @@ export function buildHealthDashboard({
     )] : []),
   ];
 
+  if (supervision) {
+    const observed = supervision.observed === true;
+    const pending = Number.isSafeInteger(supervision.tracked_repairs) ? supervision.tracked_repairs : null;
+    const failures = Number.isSafeInteger(supervision.last_pass_failures) ? supervision.last_pass_failures : null;
+    const overdue = supervision.heartbeat_overdue === true || supervision.weekly_overdue === true;
+    const status = !observed ? 'UNKNOWN' : overdue || pending === null || pending > 0 || failures === null || failures > 0 ? 'WARN' : 'OK';
+    components.push(component('self_audit_supervision', 'Supervision autonome', status,
+      !observed ? 'État persistant non disponible' :
+        overdue ? 'Un passage de supervision est en retard ou non prouvé' :
+        pending === null ? 'Registre des réparations non mesuré' :
+        `${pending} réparation(s) suivie(s); ${failures === null ? 'dernier passage non mesuré' : failures + ' échec(s) au dernier passage'}`,
+      { observed, heartbeat_at: supervision.heartbeat_at ?? null, weekly_at: supervision.weekly_at ?? null,
+        heartbeat_overdue: observed ? supervision.heartbeat_overdue === true : null,
+        weekly_overdue: observed ? supervision.weekly_overdue === true : null,
+        tracked_repairs: pending, last_pass_failures: failures, last_pass_at: supervision.last_pass_at ?? null }));
+  }
   const alerts = [];
+  if (supervision && supervision.observed !== true) alerts.push({severity:'WARN',code:'SELF_AUDIT_STATE_UNAVAILABLE'});
+  if (supervision?.observed === true) {
+    if (supervision.heartbeat_overdue || supervision.weekly_overdue) alerts.push({severity:'WARN',code:'SELF_AUDIT_CADENCE_OVERDUE'});
+    if (supervision.tracked_repairs > 0) alerts.push({severity:'WARN',code:'SELF_AUDIT_REPAIRS_TRACKED',count:supervision.tracked_repairs});
+    if (supervision.last_pass_failures > 0) alerts.push({severity:'WARN',code:'SELF_AUDIT_PASS_FAILURES',count:supervision.last_pass_failures});
+  }
   if (criticalFailures.length) alerts.push({ severity: 'ERROR', code: 'CRITICAL_NOT_READY', items: criticalFailures });
   if (failedCapabilities) alerts.push({ severity: 'ERROR', code: 'CAPABILITY_FAILURES', count: failedCapabilities });
   if (missingBindings.length) alerts.push({ severity: 'WARN', code: 'MISSING_BINDINGS', items: missingBindings });
