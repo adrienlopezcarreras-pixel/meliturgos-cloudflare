@@ -5,7 +5,7 @@ const REPO='adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const ISSUE=1516;
 const API='https://api.github.com/repos/'+REPO;
 const approvedRun=run=>run?.status==='completed'
- && run?.name==='deploy-cloudflare-release'
+ && run?.path==='.github/workflows/deploy-cloudflare-release.yml'
  && run?.repository?.full_name===REPO
  && run?.head_repository?.full_name===REPO
  && ((run.event==='push' && run.head_branch==='release/mel-hardware-v0.1.0')

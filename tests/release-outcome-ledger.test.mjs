@@ -8,6 +8,7 @@ const base = () => ({
  action:'completed',
  workflow_run:{
   name:'deploy-cloudflare-release',
+  path:'.github/workflows/deploy-cloudflare-release.yml',
   id:38712345678,
   head_sha:'a'.repeat(40),
   head_branch:'release/mel-hardware-v0.1.0',
@@ -54,7 +55,8 @@ test('untrusted repositories, branches, events and spoofed SHAs fail closed',()=
   x=>{x.workflow_run.event='pull_request';},
   x=>{x.workflow_run.head_branch='main';x.workflow_run.event='push';},
   x=>{x.workflow_run.head_branch='feature/untrusted';x.workflow_run.event='workflow_dispatch';},
-  x=>{x.workflow_run.name='test';},
+  x=>{x.workflow_run.path='.github/workflows/untrusted.yml';},
+  x=>{delete x.workflow_run.path;},
   x=>{x.workflow_run.repository.full_name='other/repo';},
   x=>{x.workflow_run.head_repository.full_name='other/repo';},
   x=>{x.workflow_run.id='38712345678';},
@@ -75,4 +77,12 @@ test('workflow is triggered only by canonical release completions and uses no mu
  assert.match(source,/issues: write/);
  assert.match(source,/gh api --method POST/);
  assert.doesNotMatch(source,/CLOUDFLARE_API_TOKEN|wrangler deploy|force: true|secret put/);
+});
+
+test('a renamed canonical release is recorded while a copied workflow title is not trusted',()=>{
+ const x=base();x.workflow_run.name='Companion — latest approved fix (#3403)';
+ assert.match(releaseOutcomeComment(x),/WORKFLOW_SUCCESS/);
+ x.workflow_run.name='deploy-cloudflare-release';
+ x.workflow_run.path='.github/workflows/untrusted.yml';
+ assert.throws(()=>releaseOutcomeComment(x),/RELEASE_LEDGER_WORKFLOW_UNTRUSTED/);
 });

@@ -525,14 +525,14 @@ test('scheduled production catch-up is not blocked by scheduler actor identity',
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url),'utf8');
  assert.ok(yaml.includes("github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository)"));
  assert.ok(yaml.includes("github.actor == 'adrienlopezcarreras-pixel'"));
- assert.ok(yaml.includes("github.event.workflow_run.name == 'deploy-cloudflare-release'"));
+ assert.ok(yaml.includes("github.event.workflow_run.path == '.github/workflows/deploy-cloudflare-release.yml'"));
  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS:"));
  assert.ok(yaml.includes("github.event_name == 'schedule' && github.ref == 'refs/heads/main'"));
 });
 
 test('production completion catch-up supports dispatched and release-branch push deployments', () => {
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- assert.ok(yaml.includes("github.event.workflow_run.name == 'deploy-cloudflare-release'"));
+ assert.ok(yaml.includes("github.event.workflow_run.path == '.github/workflows/deploy-cloudflare-release.yml'"));
  assert.ok(yaml.includes("github.event.workflow_run.status == 'completed'"));
  assert.ok(!yaml.includes("github.event.workflow_run.event == 'workflow_dispatch'"));
  assert.ok(yaml.includes("MEL_CATCHUP_COMPLETED_SHA:"));
@@ -549,4 +549,14 @@ test('CI-only pushes avoid redundant immediate release requests without disablin
  for(const path of ['src/**','package.json','wrangler.jsonc','.github/workflows/**','.github/workflows/deploy-cloudflare-release.yml','.github/workflows/mel-autonomous-production-release.yml','.github/workflows/candidate-fast-forward.yml','.github/workflows/contingency-external-monitor.yml','scripts/**','tests/**'])assert.ok(!patterns(push).includes(path),path);
  assert.match(events,/^  schedule:\n    - cron: '7 \* \* \* \*'/m);
  assert.match(events,/^  workflow_dispatch:/m);assert.match(events,/^  workflow_run:/m);
+});
+
+test('completion gate uses the workflow file identity, not a mutable run title', () => {
+ const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url),'utf8');
+ const gate=yaml.split('\n').find(line=>line.startsWith('    if:'));
+ assert.ok(gate.includes("github.event.workflow_run.path == '.github/workflows/deploy-cloudflare-release.yml'"));
+ assert.ok(gate.includes("github.event.workflow_run.repository.full_name == github.repository"));
+ assert.ok(gate.includes("github.event.workflow_run.head_repository.full_name == github.repository"));
+ assert.ok(gate.includes("github.event.workflow_run.status == 'completed'"));
+ assert.ok(!gate.includes('github.event.workflow_run.name'));
 });
