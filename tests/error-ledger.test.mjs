@@ -5,9 +5,9 @@ import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { errorFingerprint, queueErrorRepairs, recordError } from '../src/diagnostics/error-ledger.js';
 
 const T = Date.parse('2026-10-26T07:20:00Z');
-async function repairJob(db, id, status) {
-  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL)').run();
-  await db.prepare('INSERT INTO dev_jobs(id,status) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status').bind(id,status).run();
+async function repairJob(db, id, status, updatedAt = T) {
+  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL)').run();
+  await db.prepare('INSERT INTO dev_jobs(id,status,updated_at) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at').bind(id,status,updatedAt).run();
 }
 
 
@@ -199,5 +199,25 @@ test('missing repairs are reported after a day without duplicate admission and d
     const restored = await queueErrorRepairs(db, { enqueue, now: later });
     assert.equal(restored.reconciliation.status, 'NO_MISSING_REPAIRS');
     assert.equal(calls, 1);
+  } finally { db.close(); }
+});
+
+test('successful long repair is not repeated based on observations before its completion', async () => {
+  const db = sqliteD1();
+  try {
+    let calls = 0;
+    const enqueue = async () => ({ job_id: 'repair-' + (++calls) });
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T });
+    await queueErrorRepairs(db, { enqueue, now: T });
+    const completedAt = T + 3 * 86_400_000;
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: completedAt - 1000 });
+    await repairJob(db, 'repair-1', 'DONE_VERIFIED', completedAt);
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: completedAt + 1000 })).queued, 0);
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: completedAt });
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: completedAt + 1000 })).queued, 0);
+    assert.equal(calls, 1);
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: completedAt + 1000 });
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: completedAt + 1000 })).queued, 1);
+    assert.equal(calls, 2);
   } finally { db.close(); }
 });
