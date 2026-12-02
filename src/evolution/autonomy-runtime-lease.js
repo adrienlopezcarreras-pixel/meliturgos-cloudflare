@@ -118,13 +118,44 @@ export async function renewAutonomyRuntimeLease({ db = null, leaseKey = LEASE_KE
 
 // A hung tick must not hold the lease forever (26/10: one tick renewed it for
 // over an hour and MAX stayed LEASE_BUSY): renewal stops after maxHoldMs.
-export function keepAutonomyRuntimeLeaseAlive(args, { everyMs = 30_000, maxHoldMs = MAX_LEASE_MS, now = Date.now } = {}) {
+export function keepAutonomyRuntimeLeaseAlive(args, { everyMs = 30_000, maxHoldMs = MAX_LEASE_MS, now = Date.now,
+  expiresAt = null, onLost = null } = {}) {
   const until = now() + maxHoldMs;
-  const timer = setInterval(() => {
-    if (now() > until) { clearInterval(timer); return; }
-    renewAutonomyRuntimeLease({ ...args, now: now() }).catch(() => false);
+  let confirmedExpiry = Number(expiresAt) || null;
+  let stopped = false;
+  let renewing = false;
+  let timer;
+  const stop = () => { stopped = true; clearInterval(timer); };
+  const lost = reason => {
+    if (stopped) return;
+    stop();
+    onLost?.(reason);
+  };
+  timer = setInterval(async () => {
+    if (stopped) return;
+    const at = now();
+    if (at >= until) { lost('LEASE_HOLD_LIMIT'); return; }
+    // A hung renewal must not suppress the last confirmed expiry check.
+    if (onLost && confirmedExpiry !== null && at >= confirmedExpiry) {
+      lost('LEASE_CONFIRMATION_EXPIRED'); return;
+    }
+    if (renewing) return;
+    renewing = true;
+    try {
+      const ok = await renewAutonomyRuntimeLease({ ...args, now: at });
+      if (stopped) return;
+      if (!ok) { lost('LEASE_RENEWAL_REFUSED'); return; }
+      if (onLost && confirmedExpiry !== null && now() >= confirmedExpiry) {
+        lost('LEASE_CONFIRMATION_EXPIRED'); return;
+      }
+      confirmedExpiry = Math.max(confirmedExpiry || 0, at + normalizedLeaseMs(args.leaseMs));
+    } catch {
+      // Opt-in owners fail closed on uncertainty. Historical callers retain
+      // their existing retry-on-error behavior, without overlapping renewals.
+      if (onLost) lost('LEASE_RENEWAL_UNCONFIRMED');
+    } finally { renewing = false; }
   }, everyMs);
-  return () => clearInterval(timer);
+  return stop;
 }
 
 // MEL-MANIFEST-02: resume recipe. Each step of a mission records a durable

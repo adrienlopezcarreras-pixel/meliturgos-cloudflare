@@ -1200,7 +1200,20 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   }
 
   const invocation = new AbortController();
-  const stopRenewal = keepAutonomyRuntimeLeaseAlive({ db: leaseArgs.db, owner: leaseArgs.owner, leaseMs: leaseArgs.leaseMs, memoryStore: leaseArgs.memoryStore });
+  let resolveLeaseLost;
+  const leaseLost = new Promise(resolve => { resolveLeaseLost = resolve; });
+  const stopRenewal = keepAutonomyRuntimeLeaseAlive(leaseArgs, {
+    expiresAt: lease.expires_at,
+    onLost: reason => {
+      if (invocation.signal.aborted) return;
+      const error = Object.assign(new Error('AUTONOMY_RUNTIME_LEASE_LOST'), {
+        code: 'AUTONOMY_RUNTIME_LEASE_LOST', reason,
+      });
+      // Wake the outer race even if an adapter ignores cancellation.
+      resolveLeaseLost({ status: 'AUTONOMY_RUNTIME_LEASE_LOST' });
+      invocation.abort(error);
+    },
+  });
   try {
     // All mission mutations, including repair recovery/claims, must enter
     // under the same runtime lease. Re-read persisted control after waiting.
@@ -1215,6 +1228,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       }
       control = current;
     }
+    invocation.signal.throwIfAborted();
     const leasedRepository = env?.DB
       ? (() => {
         if (unscopedRepository?.db !== env.DB || typeof unscopedRepository.scopeAutonomyRuntimeWrites !== 'function') {
@@ -1231,6 +1245,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     let repair = repairLane(control);
     if (repair && repository) {
       const yielded = await repository.get(repair.job_id);
+      invocation.signal.throwIfAborted();
       const released = await releaseExhaustedRepairFocus(env?.DB, control, yielded, options.autonomyControlState || null);
       if (released !== control) {
         control = released;
@@ -1246,12 +1261,14 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     if (!repair && control.max_autonomy===true && repository) {
       const held = (await listAutonomySchedulerJobs(repository)).find(job=>job.requested_by==='mel-autonomy'
         && jobActivityTimestamp(job)>=epochMs && job.status==='REPAIR_REQUIRED');
+      invocation.signal.throwIfAborted();
       if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
     }
     if (repair) {
       // Restrict newly reserved repairs before any recovery or claim.
       repository = scopeRepairRepository(leasedRepository, repair.job_id);
       let held = await repository.get(repair.job_id);
+      invocation.signal.throwIfAborted();
       if (held?.status === 'FAILED' && jobActivityTimestamp(held) >= epochMs) {
         const recovered = await recoverVerificationEvidence({ env, repository, job: held, control, deployedSha: deployedCandidateSha(env),
           readControl: () => getAutonomyControl(env.DB, { memoryState: options.autonomyControlState || null }) });
@@ -1262,6 +1279,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
         return {status:waiting,paused:false,advanced:false,repairing:true,control,
           progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:repair.job_id,job_status:held?.status||null,block_reason:waiting}};
       }
+      invocation.signal.throwIfAborted();
       if (held.status==='QUEUED') {
         const claimed=await repository.claimQueuedRepair(held.id,{expected:held});
         if (!claimed) return {status:'REPAIR_CLAIM_NOT_AUTHORIZED',paused:false,advanced:false,repairing:true,control,
@@ -1274,8 +1292,10 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     // minutes, the job stayed QUEUED): give up after the budget and free the lease.
     // 27/10: 50 s cut every Council plan review (438 timeouts at council-teacher).
     const tickBudgetMs = Number(options.tickBudgetMs ?? env?.MEL_AUTONOMY_TICK_BUDGET_MS ?? 240_000);
+    invocation.signal.throwIfAborted();
     let timer;
     const raw = await Promise.race([
+      leaseLost,
       (globalThis.__melTickStage = 'pre-ensure', runAutonomyRuntimeTickUnlocked)(env, {
         ...options, epochMs, repository: repository || options.repository,
         runtimeSignal: invocation.signal, fetchImpl: runtimeScopedFetch(options.fetchImpl || fetch, invocation.signal),
@@ -1287,6 +1307,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
         invocation.abort(Object.assign(new Error('AUTONOMY_TICK_TIMEOUT'), { code: 'AUTONOMY_TICK_TIMEOUT' }));
       }, tickBudgetMs); }),
     ]).finally(() => clearTimeout(timer));
+    if (invocation.signal.reason?.code === 'AUTONOMY_RUNTIME_LEASE_LOST') invocation.signal.throwIfAborted();
     if (raw?.status === 'TICK_TIMEOUT') {
       const snapshot = repository ? await autonomyProgressSnapshot(repository, options.roadmap || null, epochMs) : {};
       raw.progress = { ...raw.progress, ...snapshot };
@@ -1302,11 +1323,13 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
         .then(({ recordError }) => recordError(env?.DB, { source: 'max/autonomy-tick', code: 'AUTONOMY_TICK_TIMEOUT', detail: `tick > ${tickBudgetMs} ms, étape : ${globalThis.__melTickStage || 'avant-core'}` }))
         .catch(() => null);
     }
+    if (invocation.signal.reason?.code === 'AUTONOMY_RUNTIME_LEASE_LOST') invocation.signal.throwIfAborted();
     const tick = augmentTickProgress(raw);
     const watchdog = await recordAutonomyProgressWatchdog(env?.DB || null, tick, {
       maxAutonomy: control.max_autonomy === true,
     }).catch(() => null);
     const countermeasures = invocation.signal.aborted || repair || tick.repairing ? [] : await applyObservedCountermeasures(env, repository, control, watchdog, tick).catch(() => []);
+    if (invocation.signal.reason?.code === 'AUTONOMY_RUNTIME_LEASE_LOST') invocation.signal.throwIfAborted();
     if (watchdog?.tripped === true) {
       return {
         ...tick,
@@ -1321,6 +1344,14 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       };
     }
     return { ...tick, watchdog, countermeasures, ...(repair?{repairing:true,repair_job_id:repair.job_id}: {}) };
+  } catch (error) {
+    const lost = invocation.signal.reason;
+    if (lost?.code !== 'AUTONOMY_RUNTIME_LEASE_LOST') throw error;
+    const current = await getAutonomyControl(env?.DB, { memoryState: options.autonomyControlState || null })
+      .catch(() => ({ paused: true, max_autonomy: false, reason: 'LEASE_LOSS_CONTROL_UNAVAILABLE' }));
+    return { ok: false, status: lost.code, advanced: false, paused: current.paused === true,
+      control: current, reason: lost.reason,
+      progress: { advanced: false, events: [], work_remaining: null, waiting_external: true, block_reason: lost.code } };
   } finally {
     invocation.abort();
     stopRenewal();
