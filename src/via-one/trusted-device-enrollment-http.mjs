@@ -1,4 +1,4 @@
-// VIA ONE — browser-only transport for pre-provisioned device enrollment. Developed by Adrien Lopez.
+// VIA ONE — browser-only transport for reserved or pre-provisioned device enrollment. Developed by Adrien Lopez.
 import {createTrustedDeviceEnrollmentWithConsent} from './trusted-device-enrollment-consent.mjs';
 const prefix='/api/via-one/identity/v1/devices/enrollment/';
 const id=x=>typeof x==='string'&&x.length>=1&&x.length<=128&&/^[A-Za-z0-9]/.test(x)&&!/[^A-Za-z0-9._:-]/.test(x);
@@ -16,7 +16,7 @@ export function createTrustedDeviceEnrollmentHttp({origin,resolveSession,reserve
  const service=createTrustedDeviceEnrollmentWithConsent({...ports,origin,resolveSession,reserveAttempt});
  return async request=>{
   const url=new URL(request.url);if(!url.pathname.startsWith(prefix))return null;
-  const phase=url.pathname.slice(prefix.length);if(!['begin','consent','finish'].includes(phase))return reply(404,{ok:false,error:'NOT_FOUND'});
+  const phase=url.pathname.slice(prefix.length);if(!['reserve','begin','consent','finish'].includes(phase))return reply(404,{ok:false,error:'NOT_FOUND'});
   if(request.method!=='POST')return reply(405,{ok:false,error:'METHOD_DENIED'});
   if(url.origin!==origin||url.search||request.headers.get('origin')!==origin||request.headers.get('sec-fetch-site')==='cross-site'||request.headers.has('authorization'))return denied();
   try{
@@ -24,6 +24,11 @@ export function createTrustedDeviceEnrollmentHttp({origin,resolveSession,reserve
    if(!s||s.method!=='passkey'||s.temporary!==false||!['founder','commercial'].includes(s.edition)||!['tenant_id','workspace_id','owner_id','device_id'].every(k=>id(s[k])))return denied();
    let b;try{b=await read(request,phase==='finish'?65536:2048);}catch{return reply(400,{ok:false,error:'INVALID_REQUEST'});}
    const invalid=()=>reply(400,{ok:false,error:'INVALID_REQUEST'});
+   if(phase==='reserve'){
+    if(!exact(b,[]))return invalid();
+    const result=await service.reserveProfile(request);
+    return result?reply(200,{ok:true,...result}):denied();
+   }
    if(phase==='begin'){
     if(!exact(b,['target_device_id','public_key'])||!id(b.target_device_id)||!hex(b.public_key,130)||!b.public_key.startsWith('04'))return invalid();
     if(b.target_device_id===s.device_id)return denied();
