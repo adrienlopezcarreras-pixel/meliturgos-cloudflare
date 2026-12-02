@@ -21,6 +21,11 @@ on:
 permissions:
   contents: read
 
+# Only supersede obsolete validation of the same PR; never cancel a manual or push run.
+concurrency:
+  group: hardware-lab-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   node-validation:
     runs-on: ubuntu-latest
@@ -40,9 +45,13 @@ jobs:
       - name: Professor UI ownership regression
         run: node --test tests/site-hardening-cleanup.test.mjs
       - name: Isolated candidate branch context for full suite
-        if: github.event_name == 'pull_request'
-        run: git checkout -b "candidate/pr-${{ github.event.pull_request.number }}"
+        if: github.event_name == 'workflow_dispatch'
+        run: git switch -c candidate/hardware-lab-ci
       - name: Full test suite
+        # The canonical release and sensitive autonomy/backup gates retain full regression.
+        if: github.event_name == 'workflow_dispatch'
         run: npm test
+      - name: CI orchestration regression
+        run: node --test tests/ci-validation-policy.test.mjs
       - name: Runtime dependency security gate
         run: node scripts/runtime-security-gate.mjs
