@@ -538,3 +538,66 @@ test('FOUNDER-01 never probes Gmail Calendar or Drive for a failed or mismatched
   assert.equal(result.rejected[0].code, 'COMPLETION_CI_EVIDENCE_INVALID');
   assert.equal((await repository.get(JOB)).status, 'TEACHER_APPROVED');
 });
+
+test('MAX reconciles duplicate completion evidence only once after persistence', async () => {
+  for (const hidden of [false,true]) {
+    const repository = await approvedRepository();
+    if (hidden) repository.list = async () => [];
+    const update = repository.update.bind(repository);
+    let writes = 0, verifications = 0;
+    repository.update = async (...args) => { writes++; return update(...args); };
+    const fetchImpl = fetchImplFor([completionLine(), completionLine()].join('\n'));
+    const result = await reconcileRuntimeCompletions({
+      repository, env: { MEL_GITHUB_REPOSITORY:'owner/repo', MEL_TEACHER_BRANCH:BRANCH },
+      fetchImpl: async url => {
+        if (String(url).includes('/actions/runs/')) verifications++;
+        return fetchImpl(url);
+      },
+    });
+    assert.equal(result.records, 2);
+    assert.equal(result.completed.length, 1);
+    assert.equal(result.rejected.length, 0);
+    assert.equal(verifications, 1);
+    assert.equal(writes, 1);
+    assert.equal((await repository.get(JOB)).status, 'COMPLETED');
+  }
+});
+
+test('MAX does not suppress valid completion evidence after an earlier failed write', async () => {
+  const repository = await approvedRepository();
+  const update = repository.update.bind(repository);
+  let attempts = 0;
+  repository.update = async (...args) => {
+    if (++attempts === 1) throw Object.assign(Error('simulated write failure'), {code:'SIMULATED_WRITE_FAILURE'});
+    return update(...args);
+  };
+  const result = await reconcileRuntimeCompletions({
+    repository, env: { MEL_GITHUB_REPOSITORY:'owner/repo', MEL_TEACHER_BRANCH:BRANCH },
+    fetchImpl: fetchImplFor([completionLine(),completionLine()].join('\n')),
+  });
+  assert.equal(attempts, 2);
+  assert.equal(result.completed.length, 1);
+  assert.equal(result.rejected[0].code, 'SIMULATED_WRITE_FAILURE');
+  assert.equal((await repository.get(JOB)).status, 'COMPLETED');
+});
+
+test('MAX deduplicates Teacher and Council completion of the same persisted SHA', async () => {
+  const repository = await approvedRepository();
+  const DB = await councilDb('APPROVED');
+  try {
+    let verifications = 0;
+    const result = await reconcileRuntimeCompletions({
+      repository, env:{MEL_GITHUB_REPOSITORY:'owner/repo',MEL_TEACHER_BRANCH:BRANCH,DB},
+      fetchImpl: async url => {
+        const target = String(url);
+        if (target.includes('/actions/workflows/')) return councilFetch()(url);
+        if (target.includes('/actions/runs/')) verifications++;
+        return fetchImplFor()(url);
+      },
+    });
+    assert.equal(result.records, 2);
+    assert.equal(result.completed.length, 1);
+    assert.equal(result.rejected.length, 0);
+    assert.equal(verifications, 1);
+  } finally { DB.close(); }
+});
