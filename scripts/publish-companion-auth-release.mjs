@@ -1,0 +1,91 @@
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { inspectAuthRefresh } from './prepare-companion-auth-release.mjs';
+import { inspectPowerShellDiscovery } from './check-companion-powershell-discovery.mjs';
+
+const versionPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const fail=code=>Object.assign(new Error(code),{code});
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+
+export function uploadedAuthVersion(output) {
+  const records=output.trim().split(/\r?\n/).map(line=>JSON.parse(line)).filter(x=>x.type==='version-upload');
+  if(records.length!==1 || records[0].worker_name!=='mel-companion-auth' ||
+      !versionPattern.test(records[0].version_id || '')) throw fail('AUTH_UPLOAD_RECEIPT_INVALID');
+  return records[0].version_id;
+}
+
+export async function publishAuthRefresh({inspect,discovery,upload,activate,active,verify,restore}) {
+  const original=await inspect();
+  if(!versionPattern.test(original.previousVersion || '') || original.config?.vars?.COMPANION_MCP_POWERSHELL_ENABLED!=='false')
+    throw fail('AUTH_REFRESH_BASELINE_INVALID');
+  if(!(await discovery()).ok) throw fail('AUTH_DISCOVERY_BASELINE_FAILED');
+  const candidate=await upload(original.config);
+  if(!versionPattern.test(candidate || '') || candidate===original.previousVersion) throw fail('AUTH_CANDIDATE_INVALID');
+  // Never promote a candidate if the serving version or binding configuration changed.
+  const before=await inspect();
+  if(before.previousVersion!==original.previousVersion || !same(before.config,original.config))
+    throw fail('AUTH_REFRESH_BASELINE_CHANGED');
+  try {
+    await activate(candidate);
+    await verify(candidate,original.config);
+    return {previousVersion:original.previousVersion,candidate,rolledBack:false};
+  } catch {
+    // Roll back only our own promoted version; never overwrite a third-party deployment.
+    const current=await active();
+    if(current===original.previousVersion) throw fail('AUTH_PROMOTION_NOT_APPLIED');
+    if(current!==candidate) throw fail('AUTH_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW');
+    await restore(original.previousVersion);
+    await verify(original.previousVersion,original.config);
+    throw fail('AUTH_PROMOTION_FAILED_ROLLBACK_VERIFIED');
+  }
+}
+
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  let scratch;
+  try {
+    // Independent workflow checks also validate actor, exact main SHA and approval.
+    if(process.env.AUTH_PUBLISH_APPROVAL!=='AUTH_REFRESH_APPROVED' ||
+        !/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA || '') ||
+        process.env.EXPECTED_SHA!==process.env.GITHUB_SHA) throw fail('AUTH_PUBLICATION_NOT_APPROVED');
+    const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
+    const creds={accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN};
+    const inspect=()=>inspectAuthRefresh(template,creds);
+    const discovery=()=>inspectPowerShellDiscovery('disabled');
+    scratch=mkdtempSync(join(tmpdir(),'companion-auth-version-'));
+    const configPath='.companion-auth-publish.json';
+    const run=(args,env=process.env)=>execFileSync('node_modules/.bin/wrangler',args,{env,stdio:'ignore',timeout:120000});
+    const result=await publishAuthRefresh({
+      inspect,discovery,
+      upload:config=>{
+        writeFileSync(configPath,JSON.stringify(config),{flag:'wx',mode:0o600});
+        const receipt=join(scratch,'upload.jsonl');
+        run(['versions','upload','--config',configPath,'--keep-vars','--strict','--tag',process.env.GITHUB_SHA],
+          {...process.env,WRANGLER_OUTPUT_FILE_PATH:receipt});
+        return uploadedAuthVersion(readFileSync(receipt,'utf8'));
+      },
+      activate:id=>run(['versions','deploy',id+'@100%','--config',configPath,'--yes']),
+      active:async()=>(await inspect()).previousVersion,
+      verify:async(id,config)=>{
+        for(let attempt=0;attempt<5;attempt++){
+          try{
+            const live=await inspect();
+            if(live.previousVersion===id && same(live.config,config) && (await discovery()).ok) return;
+          }catch{}
+          if(attempt<4) await new Promise(resolve=>setTimeout(resolve,2000));
+        }
+        throw fail('AUTH_POSTDEPLOY_PROOF_FAILED');
+      },
+      restore:id=>run(['rollback',id,'--config',configPath,'--yes','--message','Restore previous auth Worker after failed verification'])
+    });
+    console.log(JSON.stringify({ok:true,previous_version:result.previousVersion,active_version:result.candidate,powershell_enabled:false}));
+  }catch(error){
+    console.error(error?.code && /^[A-Z0-9_]+$/.test(error.code)?error.code:'AUTH_PUBLICATION_FAILED');
+    process.exitCode=1;
+  }finally{
+    if(scratch)rmSync(scratch,{recursive:true,force:true});
+    rmSync('.companion-auth-publish.json',{force:true});
+  }
+}
