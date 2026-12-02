@@ -527,13 +527,24 @@ async function reconcileBudgetPausedWork(env, repository, options, control) {
     && ACTIVE_RUNTIME_STATES.has(String(job.status || '').toUpperCase())
     && (!options.onlyJobId || job.id === options.onlyJobId)).map(job => job.id));
   signal?.throwIfAborted();
+  // Pin each observed job snapshot across remote verification. A concurrent
+  // checkpoint or cancellation must not be overwritten by a late proof.
+  const observed = new Map();
+  const remember = job => {
+    if (job) observed.set(job.id, job);
+    return job;
+  };
+  const conflict = () => Object.assign(new Error('JOB_UPDATE_CONFLICT'), {code:'JOB_UPDATE_CONFLICT'});
   const scoped = new Proxy(current, { get(target, key) {
-    if (key === 'list') return async () => (await target.list()).filter(job => selected.has(job.id));
-    if (key === 'get') return async id => selected.has(id) ? target.get(id) : null;
-    if (key === 'update') return async (id, ...args) => {
+    if (key === 'list') return async () => (await target.list()).filter(job => selected.has(job.id)).map(remember);
+    if (key === 'get') return async id => selected.has(id) ? remember(await target.get(id)) : null;
+    if (key === 'update') return async (id, patch, writeOptions = {}) => {
       signal?.throwIfAborted();
-      if (!selected.has(id)) throw Object.assign(new Error('JOB_UPDATE_CONFLICT'), {code:'JOB_UPDATE_CONFLICT'});
-      return target.update(id, ...args);
+      const expected = writeOptions.expected || observed.get(id);
+      if (!selected.has(id) || !expected) throw conflict();
+      const updated = await target.update(id, patch, {...writeOptions, expected});
+      if (updated?.status === 'CANCELLED' && patch.status !== 'CANCELLED') throw conflict();
+      return remember(updated);
     };
     return Reflect.get(target, key);
   }});
@@ -544,11 +555,18 @@ async function reconcileBudgetPausedWork(env, repository, options, control) {
   let completions = { ok: true, completed: [], rejected: [] };
   if (selected.size) {
     globalThis.__melTickStage = 'budget-teacher-replies';
-    reconciliation = await reconcileRuntimeTeacherReplies({repository: scoped, env: passiveEnv, fetchImpl: options.fetchImpl});
+    reconciliation = await reconcileRuntimeTeacherReplies({repository: scoped, env: passiveEnv, fetchImpl: options.fetchImpl})
+      .catch(error => {
+        signal?.throwIfAborted();
+        return {ok:false, applied:[], error:String(error?.code || error?.message || 'TEACHER_RECONCILE_FAILED').slice(0,180)};
+      });
     signal?.throwIfAborted();
     globalThis.__melTickStage = 'budget-completions';
     completions = await reconcileRuntimeCompletions({repository: scoped, env: passiveEnv,
-      fetchImpl: options.fetchImpl, benchmarkEvaluator: null});
+      fetchImpl: options.fetchImpl, benchmarkEvaluator: null}).catch(error => {
+        signal?.throwIfAborted();
+        return {ok:false, completed:[], rejected:[], error:String(error?.code || error?.message || 'COMPLETION_RECONCILE_FAILED').slice(0,180)};
+      });
     signal?.throwIfAborted();
   }
   const events = [];
