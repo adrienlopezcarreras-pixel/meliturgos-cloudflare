@@ -1,6 +1,6 @@
 {
   "schema": "via.one.product-scenarios.v1",
-  "revision": 1,
+  "revision": 2,
   "product": "VIA ONE",
   "developer_credit": "Développé par Adrien Lopez",
   "declared_founder": "Adrien Lopez",
@@ -346,6 +346,80 @@
         "inventory",
         "governance",
         "modules"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S25",
+      "title": "Assistance intégrée",
+      "actor": "Client",
+      "journey": "Ouvrir un ticket depuis VIA ONE ou MEL Web, choisir la catégorie, joindre un diagnostic prévisualisé et consenti, suivre les réponses, résoudre ou rouvrir.",
+      "acceptance": "Création réelle, historique durable et notifications autorisées, accès limité au compte, refus des diagnostics non consentis, export et délais de traitement visibles.",
+      "components": [
+        "support",
+        "identity",
+        "ux",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S26",
+      "title": "Console de support",
+      "actor": "Agent habilité",
+      "journey": "Consulter une file de tickets assignés, prendre en charge, répondre, escalader au développement et clôturer selon les droits.",
+      "acceptance": "Attribution traçable, séparation des clients, actions auditées, aucune lecture de données ou prise de contrôle implicite.",
+      "components": [
+        "support",
+        "identity",
+        "broker",
+        "commercial"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S27",
+      "title": "Incident et correctif",
+      "actor": "Responsable de maintenance",
+      "journey": "Identifier un incident de version, publier une information d'état, associer tickets et correctif, déployer progressivement et restaurer si nécessaire.",
+      "acceptance": "Version exacte, incidents sans données clients publiques, tests et signature, suivi de diffusion, retour arrière réel et communication.",
+      "components": [
+        "updates",
+        "support",
+        "governance",
+        "bootstrap"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S28",
+      "title": "Aide et autonomie du client",
+      "actor": "Nouveau client",
+      "journey": "Consulter la documentation, guides interactifs, FAQ et diagnostic local, demander une assistance humaine si nécessaire.",
+      "acceptance": "Documentation par version, recherche, accessibilité, diagnostic sans secrets, réponses vérifiées; aucune fausse résolution IA.",
+      "components": [
+        "support",
+        "ux",
+        "mel"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S29",
+      "title": "Facturation et cycle de vie",
+      "actor": "Client et gestionnaire",
+      "journey": "Consulter consommation, factures et statut, signaler un litige, modifier offre ou résilier, récupérer données.",
+      "acceptance": "Droits commerciaux distincts des permissions, facture/avoir réel après qualification, consentement et traçabilité, aucune activation payante implicite.",
+      "components": [
+        "commercial",
+        "commerce",
+        "support",
+        "identity"
       ],
       "state": "not_qualified",
       "evidence": []
