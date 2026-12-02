@@ -13,7 +13,7 @@ export function createTrustedDeviceConfirmation({db,origin,reserveAttempt,crypto
  const message=r=>JSON.stringify(['via.device.confirmation.v1',origin,...fields.map(f=>r[f]),r.key_id,r.challenge_id,r.expires_at]);
  return Object.freeze({
   async begin(request,key_id){try{
-   if(!valid(key_id,64)||await reserveAttempt(request)!==true)return null;await init();const t=clock(),challenge_id=hex(cryptoProvider.getRandomValues(new Uint8Array(32))),expires_at=t+120000;
+   if(!valid(key_id,64)||await reserveAttempt(request)!==true)return null;await init();const t=clock();await db.prepare('DELETE FROM via_device_confirmation_challenges WHERE challenge_id IN (SELECT challenge_id FROM via_device_confirmation_challenges WHERE expires_at<=? ORDER BY expires_at,challenge_id LIMIT 32)').bind(t).run();const challenge_id=hex(cryptoProvider.getRandomValues(new Uint8Array(32))),expires_at=t+120000;
    const k=await db.prepare(`SELECT k.* FROM via_trusted_device_keys k WHERE k.key_id=? AND k.revoked_at IS NULL AND k.registered_at<=? AND ${member}`).bind(key_id,t,t).first();if(!scope(k))return null;
    const r=await db.prepare(`INSERT INTO via_device_confirmation_challenges SELECT ?,k.key_id,?,?,? FROM via_trusted_device_keys k WHERE k.key_id=? AND k.revoked_at IS NULL AND k.registered_at<=? AND ${member} AND k.tenant_id=? AND k.workspace_id=? AND k.owner_id=? AND k.device_id=? AND k.edition=? ON CONFLICT DO NOTHING`).bind(challenge_id,origin,t,expires_at,key_id,t,t,...fields.map(f=>k[f])).run();
    return r.meta?.changes===1?{challenge_id,expires_at,session_issued:false,execution_authorized:false}:null;
