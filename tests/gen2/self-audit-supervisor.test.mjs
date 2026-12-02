@@ -634,3 +634,56 @@ test('owner STOP during Council blocks repair admission and retains the retry fi
   assert.equal(queued, 0);
   assert.deepEqual(store.state.repair_fingerprints, []);
 });
+
+test('hourly error repairs respect release smoke and the owner STOP before admission', async () => {
+  for (const [repairEnabled, control, expected] of [
+    [false, { max_autonomy: true, paused: false }, 'REPAIR_DISABLED'],
+    [true, { max_autonomy: true, paused: true }, 'REPAIR_NOT_AUTHORIZED'],
+    [true, { max_autonomy: false, paused: false }, 'REPAIR_NOT_AUTHORIZED'],
+  ]) {
+    let calls = 0;
+    const result = await runMelSelfAuditSupervisor({}, {
+      bus: fakeBus(), stateStore: new MemoryStateStore(), forceLevel: 'HEARTBEAT',
+      maxLevel: 'HEARTBEAT', repairEnabled,
+      deps: baseDeps({
+        getAutonomyControl: async () => control,
+        queueErrorRepairs: async () => { calls++; throw Error('unauthorized ledger admission'); },
+      }),
+    });
+    assert.equal(result.report.tasks['error-ledger'].status, expected);
+    assert.equal(result.report.tasks['error-ledger'].skipped, true);
+    assert.equal(calls, 0);
+  }
+});
+
+test('hourly error admission rechecks STOP after reading the ledger and allows later retry', async () => {
+  const { sqliteD1 } = await import('../helpers/sqlite-d1.mjs');
+  const { queueErrorRepairs, recordError } = await import('../../src/diagnostics/error-ledger.js');
+  const db = sqliteD1();
+  try {
+    await recordError(db, { source: 'MAX', code: 'RETRY', now: 1000 });
+    let paused = false, stopDuringLedger = true, admitted = 0;
+    const store = new MemoryStateStore();
+    const deps = baseDeps({
+      getAutonomyControl: async () => ({ max_autonomy: !paused, paused }),
+      readCapabilityUsageEvidence: async () => ({}),
+      queueErrorRepairs: async (database, options) => queueErrorRepairs(database, {
+        ...options,
+        enqueue: async request => {
+          if (stopDuringLedger) paused = true;
+          return options.enqueue(request);
+        },
+      }),
+      enqueueDevelopment: async () => { admitted++; return { job_id: 'repair' }; },
+    });
+    const options = { bus: fakeBus(), stateStore: store, forceLevel: 'HEARTBEAT', maxLevel: 'HEARTBEAT', deps };
+    await runMelSelfAuditSupervisor({ DB: db }, options);
+    assert.equal(admitted, 0);
+    assert.equal((await db.prepare('SELECT status FROM mel_error_ledger').first()).status, 'OPEN');
+    paused = false;
+    stopDuringLedger = false;
+    await runMelSelfAuditSupervisor({ DB: db }, options);
+    assert.equal(admitted, 1);
+    assert.equal((await db.prepare('SELECT status FROM mel_error_ledger').first()).status, 'QUEUED');
+  } finally { db.close(); }
+});

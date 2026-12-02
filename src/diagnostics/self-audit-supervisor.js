@@ -665,10 +665,27 @@ async function runSelfAuditCycle(env = {}, {
 
   if (due.includes('HEARTBEAT')) {
     // Golden rule: every recorded error becomes a MAX repair task.
-    results.push(await capture('error-ledger', async () => (deps.queueErrorRepairs || queueErrorRepairs)(env.DB, {
-      enqueue: options => (deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest)({ env, ...options }),
-      now: current,
-    })));
+    results.push(await capture('error-ledger', async () => {
+      // Read-only release smoke and owner STOP must not admit repairs through
+      // the hourly ledger, including when control changes during an audit.
+      if (repairEnabled === false) return { ok: true, skipped: true, status: 'REPAIR_DISABLED' };
+      const admission = await readControl();
+      if (admission?.paused === true || admission?.max_autonomy !== true) {
+        return { ok: true, skipped: true, status: 'REPAIR_NOT_AUTHORIZED' };
+      }
+      await assertLease();
+      return (deps.queueErrorRepairs || queueErrorRepairs)(env.DB, {
+        enqueue: async options => {
+          await assertLease();
+          const latest = await readControl();
+          if (latest?.paused === true || latest?.max_autonomy !== true) {
+            return { error: 'REPAIR_NOT_AUTHORIZED' };
+          }
+          return (deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest)({ env, ...options });
+        },
+        now: current,
+      });
+    }));
   }
 
   if (due.includes('DAILY')) {
