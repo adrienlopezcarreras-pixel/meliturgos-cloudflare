@@ -643,26 +643,35 @@ async function runSelfAuditCycle(env = {}, {
   // Only checkpoint explicitly selected tasks whose full return value is not
   // consumed downstream. Forced/smoke runs must never reuse scheduled evidence.
   const checkpointSha = clean(env.MEL_DEPLOYED_GIT_SHA, 80);
-  // A retry can acquire additional due levels (for example WEEKLY) while
-  // the interrupted DAILY/MONTHLY work still belongs to the same cycle.
-  // Bind to the checkpointable tiers, not the changing set of due levels.
-  const checkpointKey = !forceLevel && repairEnabled !== false && checkpointSha
-    ? JSON.stringify([checkpointSha, state.last_runs.DAILY || 0, state.last_runs.MONTHLY || 0, candidateLimit])
-    : null;
-  const checkpoint = state.task_checkpoint?.key === checkpointKey && checkpointKey
-    ? { ...state.task_checkpoint.tasks } : {};
-  const checkpointable = new Set(['sovereignty-ai-prevalidation', 'monthly-system-backup-drill']);
+  const checkpointEnabled = !forceLevel && repairEnabled !== false && Boolean(checkpointSha);
+  const checkpointable = new Map([
+    ['sovereignty-ai-prevalidation', 'DAILY'],
+    ['monthly-system-backup-drill', 'MONTHLY'],
+  ]);
+  const checkpointKeyFor = name => JSON.stringify([
+    checkpointSha, name, state.last_runs[checkpointable.get(name)] || 0,
+    ...(name === 'sovereignty-ai-prevalidation' ? [candidateLimit] : []),
+  ]);
+  const checkpoint = {};
+  if (checkpointEnabled && state.task_checkpoint?.version === 2) {
+    for (const name of checkpointable.keys()) {
+      const entry = state.task_checkpoint.tasks?.[name];
+      if (entry?.key === checkpointKeyFor(name) && entry.result?.ok === true && entry.result?.skipped !== true) {
+        checkpoint[name] = entry;
+      }
+    }
+  }
   const capture = async (name, fn) => {
     await assertLease();
-    const eligible = checkpointKey && checkpointable.has(name);
-    if (eligible && checkpoint[name]?.ok === true && checkpoint[name]?.skipped !== true) {
-      return { name, ok: true, value: null, compact: checkpoint[name], error: null };
+    const eligible = checkpointEnabled && checkpointable.has(name);
+    if (eligible && checkpoint[name]) {
+      return { name, ok: true, value: null, compact: checkpoint[name].result, error: null };
     }
     const result = await captureTask(name, fn);
     await assertLease();
     if (eligible && result.ok === true && result.value?.ok === true && result.compact?.skipped !== true) {
-      checkpoint[name] = result.compact;
-      await store.save({ ...state, task_checkpoint: { key: checkpointKey, tasks: checkpoint } }, { leaseOwner });
+      checkpoint[name] = { key: checkpointKeyFor(name), result: result.compact };
+      await store.save({ ...state, task_checkpoint: { version: 2, tasks: checkpoint } }, { leaseOwner });
     }
     return result;
   };
@@ -960,9 +969,13 @@ async function runSelfAuditCycle(env = {}, {
     },
   };
 
+  // Consume only checkpoints belonging to tiers actually completed. Forced
+  // and smoke runs invalidate completed tiers but cannot create checkpoints.
+  const remainingCheckpoints = Object.fromEntries(Object.entries(checkpointEnabled ? checkpoint : (state.task_checkpoint?.version === 2 ? state.task_checkpoint.tasks || {} : {}))
+    .filter(([name]) => checkpointable.has(name) && !due.includes(checkpointable.get(name))));
   await store.save({
     ...state,
-    task_checkpoint: null,
+    task_checkpoint: Object.keys(remainingCheckpoints).length ? { version: 2, tasks: remainingCheckpoints } : null,
     last_runs: lastRuns,
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
