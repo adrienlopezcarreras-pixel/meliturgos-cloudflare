@@ -156,3 +156,24 @@ test('scheduler batch preserves intentionally overridden view contracts',async()
   assert.equal(batches,1);
  }finally{f.DB.close();}
 });
+
+test('MAX checks each immutable acceptance receipt once per state and rechecks on the next state',async()=>{
+ const f=await fixture();try{
+  const job=(await listAutonomySchedulerJobs(f.repo)).find(j=>j.id==='old-accepted-parent');
+  const proof=job.result_json.roadmap_code_acceptance;
+  let paths=proof.code_paths,reads=0;
+  Object.defineProperty(proof,'code_paths',{enumerable:true,get(){reads++;return paths;}});
+  const repository={list:async()=>[job]};
+  const supervisor=new AutonomySupervisor({repository,roadmap:[f.parent,f.child]});
+  const first=await supervisor.state();
+  assert.ok(first.completedIds.includes(f.parent.id));
+  assert.ok(first.verifiedDependencyIds.includes(f.parent.id));
+  assert.equal(first.next.id,f.child.id);
+  assert.equal(reads,1);
+  paths=['src/unapproved-path.js'];
+  const second=await supervisor.state();
+  assert.equal(reads,2,'no acceptance result survives into a later state');
+  assert.ok(!second.completedIds.includes(f.parent.id));
+  assert.ok(!second.verifiedDependencyIds.includes(f.parent.id));
+ }finally{f.DB.close();}
+});
