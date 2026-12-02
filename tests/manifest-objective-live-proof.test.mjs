@@ -133,3 +133,59 @@ test('expired runtime construction cannot start a live proof read later', async 
     assert.equal(calls, 0);
   } finally { release(); }
 });
+
+
+test('parent tick cancellation immediately aborts live checks and refuses subsequent reads', { timeout: 1000 }, async () => {
+  const parent = new AbortController();
+  const ids = ['gmail.messages.search', 'drive.files.list'];
+  const calls = [];
+  let entered, release, observed;
+  const started = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const running = runLiveChecks({}, ids, {
+    signal: parent.signal,
+    createRuntime: async () => ({ bus: { execute: async (id, _input, context) => {
+      calls.push(id);
+      observed = context.signal;
+      entered();
+      await gate;
+      return { messages: [] };
+    } } }),
+  });
+  const rejected = assert.rejects(running, /PARENT_TICK_EXPIRED/);
+  try {
+    await started;
+    parent.abort(new Error('PARENT_TICK_EXPIRED'));
+    await rejected;
+    assert.equal(observed.aborted, true);
+    assert.equal(observed.reason, parent.signal.reason);
+    release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, ids.slice(0, 1));
+  } finally { release(); }
+});
+
+test('already cancelled parent prevents even runtime construction', async () => {
+  const parent = new AbortController();
+  parent.abort(new Error('ALREADY_EXPIRED'));
+  let calls = 0;
+  await assert.rejects(() => runLiveChecks({}, ['drive.files.list'], {
+    signal: parent.signal,
+    createRuntime: async () => { calls++; },
+  }), /ALREADY_EXPIRED/);
+  assert.equal(calls, 0);
+});
+
+test('local live proof timeout leaves its owning cycle active', async () => {
+  const parent = new AbortController();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  try {
+    const results = await runLiveChecks({}, ['drive.files.list'], {
+      signal: parent.signal, budgetMs: 10,
+      createRuntime: async () => ({ bus: { execute: async () => { await gate; return { files: [] }; } } }),
+    });
+    assert.equal(results[0].code, 'LIVE_PROOF_TIMEOUT');
+    assert.equal(parent.signal.aborted, false);
+  } finally { release(); }
+});

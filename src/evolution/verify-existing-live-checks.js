@@ -182,14 +182,17 @@ export function manifestFunctionalEvidence(env, output) {
 }
 
 // Bound the entire read-only proof sequence, not each provider separately.
-export async function runLiveChecks(env, ids, { now = Date.now(), createRuntime = null, budgetMs = 45_000 } = {}) {
+export async function runLiveChecks(env, ids, { now = Date.now(), createRuntime = null, budgetMs = 45_000, signal = null } = {}) {
+  signal?.throwIfAborted();
   if (!Array.isArray(ids) || !ids.length) return [];
   const configured = Number(budgetMs);
   const budget = Number.isFinite(configured) && configured > 0 ? Math.min(configured, 45_000) : 45_000;
   const controller = new AbortController();
   const results = [];
   let timer;
+  let onAbort;
   const run = async () => {
+    controller.signal.throwIfAborted();
     const runtime = createRuntime
       ? await createRuntime(env)
       : (await import('../core/orchestrator/gen2-runtime.js')).createGen2Runtime({ env });
@@ -228,20 +231,30 @@ export async function runLiveChecks(env, ids, { now = Date.now(), createRuntime 
     return results;
   };
   try {
-    return await Promise.race([
-      run(),
-      new Promise(resolve => {
-        timer = setTimeout(() => {
-          // A timeout is never a successful read or an authentication proof.
-          // Preserve completed rows, mark every unfinished read as failed,
-          // and prevent the losing callback from starting the next read.
-          const snapshot = [...results, ...ids.slice(results.length).map(capability => ({
-            capability, ok: false, outcome: 'FAILED', items: null, code: 'LIVE_PROOF_TIMEOUT',
-          }))];
-          controller.abort(Object.assign(new Error('LIVE_PROOF_TIMEOUT'), { code: 'LIVE_PROOF_TIMEOUT' }));
-          resolve(snapshot);
-        }, budget);
-      }),
-    ]);
-  } finally { clearTimeout(timer); }
+    const stopped = new Promise((resolve, reject) => {
+      onAbort = () => {
+        // Cancellation of the owning tick is not a functional result.
+        reject(signal.reason);
+        controller.abort(signal.reason);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (signal?.aborted) { onAbort(); return; }
+      timer = setTimeout(() => {
+        // A timeout is never a successful read or an authentication proof.
+        // Preserve completed rows, mark every unfinished read as failed,
+        // and prevent the losing callback from starting the next read.
+        const snapshot = [...results, ...ids.slice(results.length).map(capability => ({
+          capability, ok: false, outcome: 'FAILED', items: null, code: 'LIVE_PROOF_TIMEOUT',
+        }))];
+        resolve(snapshot);
+        controller.abort(Object.assign(new Error('LIVE_PROOF_TIMEOUT'), { code: 'LIVE_PROOF_TIMEOUT' }));
+      }, budget);
+    });
+    const result = await Promise.race([stopped, run()]);
+    signal?.throwIfAborted();
+    return result;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
 }

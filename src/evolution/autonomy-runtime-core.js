@@ -1269,7 +1269,10 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       }
       runtimeSignal?.throwIfAborted();
       const required = requiredLiveChecks(job?.goal, implementation?.selected?.text);
-      const liveChecks = ciRunId ? await runLiveChecks(env, required).catch(() => []) : [];
+      const liveChecks = ciRunId ? await runLiveChecks(env, required, { signal: runtimeSignal }).catch(error => {
+        runtimeSignal?.throwIfAborted();
+        return [];
+      }) : [];
       runtimeSignal?.throwIfAborted();
       const gate = ciLookupFailure ? { ok: false, code: ciLookupFailure }
         : ciRunId ? liveProofGate(required, liveChecks, { goal: job?.goal, candidateSha: implementation.candidate_sha }) : { ok: false, code: 'FULL_CANDIDATE_CI_REQUIRED' };
