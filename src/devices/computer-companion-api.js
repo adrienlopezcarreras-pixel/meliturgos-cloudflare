@@ -103,7 +103,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.32";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.33";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -856,6 +856,9 @@ async function heartbeat(request,env,a){
    // heartbeat, and this callback must not refresh the supervisor's presence.
    patch.engine_heartbeat_at=now;
    patch.engine_direct_heartbeat_at=now;
+   // Separate from the native supervisor heartbeat; never retain an old engine diagnosis.
+   patch.command_queue_diag=["starting","supervision_failed","proposal_poll_failed","journal_read_failed","journal_delivery_failed","journal_cleanup_failed","claim_failed","halted","executing","processing_failed","completed","idle"].includes(b.command_queue_state)
+    ?{state:b.command_queue_state,received_at:now}:null;
    const sessionId=Number(b.windows_session_id);
    patch.windows_session_id=Number.isSafeInteger(sessionId)&&sessionId>=0?sessionId:null;
    patch.windows_interactive=b.windows_interactive===true;

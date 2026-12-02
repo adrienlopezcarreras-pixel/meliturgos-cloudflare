@@ -34,6 +34,10 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.heartbeat_diag.receipt_failure') END AS receipt_failure
       , CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.command_queue_diag.state') END AS command_queue_state
+      , CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.command_queue_diag.received_at') END AS command_queue_seen
+      , CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN CASE json_type(metadata, '$.remote_access_enabled') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END END AS remote_access_flag
       , CASE WHEN platform = 'windows' AND json_valid(allowed_apps)
         THEN CASE WHEN json_type(allowed_apps) = 'array'
@@ -82,6 +86,11 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         observation_heartbeat_fresh: observationAge !== null && observationAge <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS,
         powershell_local_readiness: localPowerShellReadiness } : {}),
       last_seen_at: validTime ? lastSeen : 0,
+      ...(row?.platform === "windows" && online && freshEngine &&
+        Number.isSafeInteger(row?.command_queue_seen) && row.command_queue_seen > 0 && row.command_queue_seen <= now &&
+        now - row.command_queue_seen <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS &&
+        ["starting","supervision_failed","proposal_poll_failed","journal_read_failed","journal_delivery_failed","journal_cleanup_failed","claim_failed","halted","executing","processing_failed","completed","idle"].includes(row.command_queue_state)
+        ? { command_queue_state: row.command_queue_state, command_queue_observed_at: row.command_queue_seen } : {}),
       ...(online && freshEngine && ["acknowledged", "retry_pending", "expired_or_device_changed", "quarantined"].includes(row?.receipt_delivery)
         ? { receipt_delivery: row.receipt_delivery,
           ...(row.receipt_delivery === "retry_pending" &&
