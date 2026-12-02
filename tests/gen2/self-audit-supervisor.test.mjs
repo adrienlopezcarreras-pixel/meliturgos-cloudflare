@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  D1SelfAuditStateStore,
   MEL_SELF_AUDIT_CADENCE_MS,
   buildCapabilityHealthLedger,
   capabilityLedgerSummary,
@@ -570,4 +571,66 @@ test('supervisor preserves newer execution evidence across partial audit windows
   const missing = buildCapabilityHealthLedger({ alpha: recovered }, caps, null).alpha;
   assert.equal(missing.last_execution_at, 4000);
   assert.equal(missing.last_execution_failure_at, 3000);
+});
+
+test('durable self-audit lease prevents overlapping cron/manual audits without blocking MAX', async () => {
+  const { sqliteD1 } = await import('../helpers/sqlite-d1.mjs');
+  const { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease, SELF_AUDIT_RUNTIME_LEASE_KEY } =
+    await import('../../src/evolution/autonomy-runtime-lease.js');
+  const db = sqliteD1();
+  try {
+    await db.prepare('CREATE TABLE IF NOT EXISTS dev_bridge_state (bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)').run();
+    const audit = { db, owner: 'held-audit', leaseKey: SELF_AUDIT_RUNTIME_LEASE_KEY };
+    assert.equal((await tryAcquireAutonomyRuntimeLease(audit)).acquired, true);
+    assert.equal((await tryAcquireAutonomyRuntimeLease({ db, owner: 'max' })).acquired, true);
+    const blocked = await runMelSelfAuditSupervisor({ DB: db }, {
+      bus: { list() { throw Error('overlapping audit must not start'); }, execute() {} },
+    });
+    assert.equal(blocked.status, 'SELF_AUDIT_LEASE_BUSY');
+    assert.equal(await releaseAutonomyRuntimeLease(audit), true);
+    assert.equal(await releaseAutonomyRuntimeLease({ db, owner: 'max' }), true);
+  } finally { db.close(); }
+});
+
+test('stale self-audit owner cannot overwrite the durable state after takeover', async () => {
+  const { sqliteD1 } = await import('../helpers/sqlite-d1.mjs');
+  const { tryAcquireAutonomyRuntimeLease, SELF_AUDIT_RUNTIME_LEASE_KEY } =
+    await import('../../src/evolution/autonomy-runtime-lease.js');
+  const db = sqliteD1();
+  try {
+    await db.prepare('CREATE TABLE IF NOT EXISTS dev_bridge_state (bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)').run();
+    const store = new D1SelfAuditStateStore(db);
+    const args = { db, leaseKey: SELF_AUDIT_RUNTIME_LEASE_KEY };
+    assert.equal((await tryAcquireAutonomyRuntimeLease({ ...args, owner: 'expired', now: 1 })).acquired, true);
+    assert.equal((await tryAcquireAutonomyRuntimeLease({ ...args, owner: 'current' })).acquired, true);
+    await store.save({ last_report: { proof: 'current' } }, { leaseOwner: 'current' });
+    await assert.rejects(store.save({ last_report: { proof: 'stale' } }, { leaseOwner: 'expired' }), /SELF_AUDIT_LEASE_LOST/);
+    assert.equal((await store.load()).last_report.proof, 'current');
+  } finally { db.close(); }
+});
+
+test('owner STOP during Council blocks repair admission and retains the retry fingerprint', async () => {
+  const store = new MemoryStateStore({
+    last_runs: {}, failure_streaks: { 'lora-heartbeat': 1 }, repair_fingerprints: [],
+  });
+  let paused = false, queued = 0;
+  const bus = fakeBus();
+  const execute = bus.execute;
+  bus.execute = async (id, input) => {
+    const result = await execute(id, input);
+    if (id === 'model.council') paused = true;
+    return result;
+  };
+  const result = await runMelSelfAuditSupervisor({}, {
+    bus, stateStore: store, forceLevel: 'DAILY', maxLevel: 'DAILY',
+    deps: baseDeps({
+      getAutonomyControl: async () => ({ max_autonomy: !paused, paused }),
+      runLoraTrainingHeartbeat: async () => ({ ok: false, status: 'HEARTBEAT_ERROR' }),
+      enqueueDevelopment: async () => { queued++; return { job_id: 'forbidden' }; },
+    }),
+  });
+  assert.equal(result.report.council.ok, true);
+  assert.equal(result.report.repair.reason, 'AUTONOMY_PAUSED');
+  assert.equal(queued, 0);
+  assert.deepEqual(store.state.repair_fingerprints, []);
 });
