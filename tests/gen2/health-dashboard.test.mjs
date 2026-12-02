@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildHealthDashboard } from '../../src/diagnostics/health-dashboard.js';
+import { buildHealthDashboard, readSupervisionHealth } from '../../src/diagnostics/health-dashboard.js';
 
 const NOW = '2026-09-16T10:15:00.000Z';
 
@@ -93,4 +93,39 @@ test('dashboard output exposes health facts but never echoes arbitrary environme
   const serialized = JSON.stringify(buildHealthDashboard(input));
   assert.equal(serialized.includes('secret-value'), false);
   assert.equal(serialized.includes('API_TOKEN'), true); // only the missing/presence key can appear if false; never the value
+});
+
+test('dashboard exposes only aggregate persistent supervision evidence, without writes', async () => {
+  const { sqliteD1 } = await import('../helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  try {
+    const now = Date.parse(NOW);
+    await db.prepare('CREATE TABLE mel_self_audit_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL,updated_at INTEGER NOT NULL)').run();
+    const state = {last_runs:{HEARTBEAT:now-1000,WEEKLY:now-1000},
+      outcome_repairs:{FINDING:{job_id:'private-job-payload'}},
+      last_report:{generated_at:NOW,task_failure_count:1,repair:{goal:'private-goal'}}};
+    await db.prepare('INSERT INTO mel_self_audit_state VALUES(?,?,?)').bind('mel-self-audit-supervisor',JSON.stringify(state),now).run();
+    const supervision = await readSupervisionHealth(db,{now});
+    assert.equal(supervision.tracked_repairs,1);
+    assert.equal(supervision.heartbeat_overdue,false);
+    const dashboard = buildHealthDashboard(healthyInput({supervision}));
+    assert.equal(dashboard.state,'WARN');
+    assert.ok(dashboard.alerts.some(row=>row.code==='SELF_AUDIT_REPAIRS_TRACKED'));
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-job-payload|private-goal/);
+    const later = await readSupervisionHealth(db,{now:now+15*86400000});
+    assert.equal(later.heartbeat_overdue,true);
+    assert.equal(later.weekly_overdue,true);
+    const saved = await db.prepare('SELECT state_json FROM mel_self_audit_state').first();
+    assert.equal(saved.state_json,JSON.stringify(state));
+  } finally { db.close(); }
+});
+
+test('missing or malformed supervision evidence is never healthy', async () => {
+  const missing = await readSupervisionHealth(null);
+  const dashboard = buildHealthDashboard(healthyInput({supervision:missing}));
+  assert.equal(dashboard.state,'WARN');
+  assert.equal(dashboard.components.find(row=>row.id==='self_audit_supervision').status,'UNKNOWN');
+  const malformed = await readSupervisionHealth({prepare(){throw Error('private-error');}});
+  assert.equal(malformed.observed,false);
+  assert.doesNotMatch(JSON.stringify(malformed),/private-error/);
 });
