@@ -384,6 +384,17 @@ function compactTaskResult(value) {
     blocked: Number.isFinite(Number(value.blocked)) ? Number(value.blocked) : undefined,
     candidate_count: Number.isFinite(Number(value.candidate_count)) ? Number(value.candidate_count) : undefined,
     source_sha: clean(value.source_sha || '', 80) || undefined,
+    ...(value.reconciliation?.status === 'RECONCILIATION_REQUIRED' ? {
+      reconciliation: {
+        status: 'RECONCILIATION_REQUIRED',
+        truncated: value.reconciliation.truncated === true,
+        missing_jobs: (Array.isArray(value.reconciliation.missing_jobs) ? value.reconciliation.missing_jobs : []).slice(0,20).map(row => ({
+          job_id: clean(row?.job_id, 200) || null,
+          generation: nonNegativeNumberOrNull(row?.generation),
+          snapshot_present: row?.snapshot_present === true,
+        })),
+      },
+    } : {}),
     ...(value.proof === 'SET_ASIDE' ? { proof: 'SET_ASIDE', passed: false, required: false } : {}),
   };
 }
