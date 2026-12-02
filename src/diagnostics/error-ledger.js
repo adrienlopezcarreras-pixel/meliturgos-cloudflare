@@ -48,10 +48,37 @@ export async function errorCodeOf(response) {
   } catch { return 'HTTP_' + response.status; }
 }
 
+// The queue derives its durable job ID from both requestKey and goal. Freeze
+// the complete request before admission so changing occurrence counters cannot
+// generate another job after an interrupted acknowledgement. One snapshot per
+// fingerprint; subsequent repair generations atomically replace older ones.
+async function ensureRepairSnapshots(db) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS mel_error_repair_snapshot (
+    fingerprint TEXT PRIMARY KEY, generation INTEGER NOT NULL,
+    request_json TEXT NOT NULL)`).run();
+}
+
+async function repairSnapshot(db, row, options) {
+  const generation = Number(row.repairs) + 1;
+  await db.prepare(`INSERT INTO mel_error_repair_snapshot(fingerprint,generation,request_json)
+    SELECT ?,?,? WHERE EXISTS (
+      SELECT 1 FROM mel_error_ledger WHERE fingerprint=? AND status='OPEN' AND repairs=?
+    )
+    ON CONFLICT(fingerprint) DO UPDATE SET generation=excluded.generation,request_json=excluded.request_json
+    WHERE mel_error_repair_snapshot.generation < excluded.generation`)
+    .bind(row.fingerprint, generation, JSON.stringify(options), row.fingerprint, Number(row.repairs)).run();
+  const saved = await db.prepare(`SELECT s.request_json FROM mel_error_repair_snapshot s
+    JOIN mel_error_ledger e ON e.fingerprint=s.fingerprint
+    WHERE s.fingerprint=? AND s.generation=? AND e.status='OPEN' AND e.repairs=?`)
+    .bind(row.fingerprint, generation, Number(row.repairs)).first();
+  return saved ? JSON.parse(saved.request_json) : null;
+}
+
 /** Hourly: hand new errors, and errors back after a repair, to MAX. */
 export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit = MAX_REPAIRS_PER_RUN } = {}) {
   if (!db?.prepare) return { ok: true, status: 'SKIPPED_NO_DB', queued: 0 };
   await ensureSchema(db);
+  await ensureRepairSnapshots(db);
   // A queued error seen again a day after its repair started is reopened.
   await db.prepare("UPDATE mel_error_ledger SET status = 'OPEN' WHERE status = 'QUEUED' AND last_seen > queued_at + ?").bind(DAY_MS).run();
   // A caller cannot expand automatic repair admission beyond one item per pass.
@@ -61,20 +88,25 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
   const queued = [];
   for (const row of rows) {
     const again = Number(row.repairs) > 0 ? ` Déjà réparée ${row.repairs} fois sans effet : la correction précédente n’a pas suffi.` : '';
-    const result = await enqueue({
+    const request = await repairSnapshot(db, row, {
       goal: `Corriger l’erreur ${row.code} sur ${row.source} (${row.count} occurrence(s), dernière : ${new Date(Number(row.last_seen)).toISOString()}). Détail : ${row.detail || '—'}.${again} Trouver la cause, corriger, ajouter un test qui reproduit l’erreur, prouver qu’elle ne revient pas.`,
       requestKey: 'error-ledger:' + row.fingerprint + ':' + (Number(row.repairs) + 1),
       requestedBy: 'mel-autonomy',
       source: 'error-ledger',
       priority: 'P0',
       evidence: { fingerprint: row.fingerprint, count: row.count, first_seen: row.first_seen, last_seen: row.last_seen },
-    }).catch(error => ({ error: clean(error?.code || error?.message, 120) }));
+    });
+    if (!request) continue;
+    const result = await enqueue(request).catch(error => ({ error: clean(error?.code || error?.message, 120) }));
     // Never mark an error queued unless the supervised queue confirms a durable job.
     // A failed or capacity-rejected enqueue must leave the fingerprint OPEN for retry.
     if (result?.error || !result?.job_id) continue;
-    await db.prepare("UPDATE mel_error_ledger SET status = 'QUEUED', job_id = ?, queued_at = ?, repairs = repairs + 1 WHERE fingerprint = ?")
-      .bind(result?.job_id || null, now, row.fingerprint).run();
-    queued.push({ fingerprint: row.fingerprint, job_id: result?.job_id || null });
+    // A replay or a stale caller must never increment the generation twice.
+    const committed = await db.prepare("UPDATE mel_error_ledger SET status = 'QUEUED', job_id = ?, queued_at = ?, repairs = repairs + 1 WHERE fingerprint = ? AND status = 'OPEN' AND repairs = ?")
+      .bind(result.job_id, now, row.fingerprint, Number(row.repairs)).run();
+    if (Number(committed?.meta?.changes ?? committed?.changes ?? 0) === 1) {
+      queued.push({ fingerprint: row.fingerprint, job_id: result.job_id });
+    }
   }
   return { ok: true, status: 'ERROR_REPAIRS_QUEUED', queued: queued.length, repairs: queued };
 }
