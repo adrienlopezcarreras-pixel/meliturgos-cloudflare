@@ -990,3 +990,31 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  for(const t of routingTests)tests.delete(t);
  return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser};
 }
+
+export const evolutionPaths = [
+  "src/roadmap/evolution-*.js",
+  "src/evolution/autonomy-supervisor.js",
+  "src/evolution/autonomy-runtime-core.js",
+  "src/capabilities/evolution-capabilities.js",
+  "src/roadmap/evolution-gap-capture.js",
+  "src/capabilities/default-bus.js",
+  "src/persistence/migrations.js",
+  "migrations/0018_evolution_development.sql",
+  "migrations/0019_evolution_owner_id_nocase.sql",
+  "src/core/config.js",
+  "src/diagnostics/data-integrity.js",
+  "tests/roadmap/evolution-*.test.mjs",
+  "src/pages/roadmap-live-refresh-enhancer.js",
+  "tests/roadmap-live-refresh.test.mjs",
+  "src/security/runtime-permissions.js",
+  "tests/gen2/runtime-permissions.test.mjs",
+  ".github/workflows/evolution-inbox-ci.yml"
+];
+export function selectCampaigns(changed,{manual=false}={}) {
+ if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
+ if(manual)return {linux:true,evolution:false};
+ const linux=changed.some(p=>sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
+ const evolution=changed.some(p=>evolutionPaths.some(g=>pathMatches(g,p)));
+ // Unexpected or empty change sets fail closed rather than silently dropping a gate.
+ return linux||evolution?{linux,evolution}:{linux:true,evolution:true};
+}
