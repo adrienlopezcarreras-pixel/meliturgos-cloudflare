@@ -27,8 +27,10 @@ async function seedGrant(db, now = Date.now()) {
     ).run();
 }
 async function seedBinding(db, now = Date.now()) {
-  await db.prepare('CREATE TABLE IF NOT EXISTS computer_devices(id TEXT PRIMARY KEY,token_hash TEXT NOT NULL,halted INTEGER NOT NULL)').run();
-  await db.prepare('INSERT INTO computer_devices(id,token_hash,halted) VALUES(?,?,0)').bind('VIA-PC-01','fixture-token-generation-a').run();
+  // The canonical job repository has already run the D1 migrations.
+  // Populate the real computer_devices schema, not a shadow fixture table.
+  await db.prepare("INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,0,?,?,'{}')")
+    .bind('VIA-PC-01','fixture-token-generation-a','MEL WORK fixture','windows','[]','[]',now,now).run();
   await db.prepare('INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at) VALUES(?,?,?,?,NULL)').bind('VIA-PC-01','adrien','fixture-token-generation-a',now).run();
 }
 
