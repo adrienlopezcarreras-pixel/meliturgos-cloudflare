@@ -51,6 +51,11 @@ on:
         required: false
         default: false
         type: boolean
+      companion_auth_scope_stage:
+        description: Stage PowerShell scope on OAuth issuer only; requires AUTH_POWERSHELL_SCOPE_APPROVED
+        required: false
+        default: false
+        type: boolean
       full_r2_backup:
         description: Copy and verify R2 bytes for a maintenance restore point (256 MiB maximum)
         required: false
@@ -99,7 +104,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.workflow == 'deploy-cloudflare-release' && startsWith(github.workflow_ref, format('{0}/.github/workflows/deploy-cloudflare-release.yml@', github.repository)) && !(github.event_name == 'workflow_dispatch' && inputs.companion_auth_refresh) && !(github.event_name == 'workflow_dispatch' && inputs.companion_auth_publish)
+    if: github.workflow == 'deploy-cloudflare-release' && startsWith(github.workflow_ref, format('{0}/.github/workflows/deploy-cloudflare-release.yml@', github.repository)) && !(github.event_name == 'workflow_dispatch' && inputs.companion_auth_refresh) && !(github.event_name == 'workflow_dispatch' && inputs.companion_auth_publish) && !(github.event_name == 'workflow_dispatch' && inputs.companion_auth_scope_stage)
     # Cross-workflow secret/identity lane, distinct from whole-release ordering.
     # Child probes must be able to acquire this lane after deployment.
     concurrency:
@@ -1710,7 +1715,7 @@ jobs:
 
   companion-auth-refresh-preflight:
     name: Prepare or publish owner-approved OAuth Worker refresh
-    if: github.workflow == 'deploy-cloudflare-release' && github.event_name == 'workflow_dispatch' && (inputs.companion_auth_refresh || inputs.companion_auth_publish)
+    if: github.workflow == 'deploy-cloudflare-release' && github.event_name == 'workflow_dispatch' && (inputs.companion_auth_refresh || inputs.companion_auth_publish || inputs.companion_auth_scope_stage)
     runs-on: ubuntu-latest
     timeout-minutes: 8
     permissions:
@@ -1721,6 +1726,7 @@ jobs:
           APPROVAL: ${{ inputs.approval }}
           AUTH_PUBLISH: ${{ inputs.companion_auth_publish }}
           AUTH_PREPARE: ${{ inputs.companion_auth_refresh }}
+          AUTH_SCOPE_STAGE: ${{ inputs.companion_auth_scope_stage }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           RELEASE_BRANCH: ${{ inputs.release_branch }}
           OWNER_PLAN: ${{ inputs.owner_release_plan_id }}
@@ -1735,7 +1741,11 @@ jobs:
           WORKFLOW_REF: ${{ github.workflow_ref }}
         run: |
           set -euo pipefail
-          if [ "$AUTH_PUBLISH" = "true" ]; then
+          if [ "$AUTH_SCOPE_STAGE" = "true" ]; then
+            test "$AUTH_PREPARE" = "false"
+            test "$AUTH_PUBLISH" = "false"
+            test "$APPROVAL" = "AUTH_POWERSHELL_SCOPE_APPROVED"
+          elif [ "$AUTH_PUBLISH" = "true" ]; then
             test "$AUTH_PREPARE" = "false"
             test "$APPROVAL" = "AUTH_REFRESH_APPROVED"
           else
@@ -1777,10 +1787,11 @@ jobs:
           set -euo pipefail
           npx wrangler deploy --dry-run --config .companion-auth-release.json --outdir /tmp/companion-auth-release-dry-run >/dev/null
           echo 'OAuth refresh preparation verified; no deployment or activation was performed.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Publish exact OAuth code with PowerShell disabled and guarded rollback
-        if: inputs.companion_auth_publish
+      - name: Publish exact OAuth code or stage issuer scope with guarded rollback
+        if: inputs.companion_auth_publish || inputs.companion_auth_scope_stage
         env:
           AUTH_PUBLISH_APPROVAL: ${{ inputs.approval }}
+          AUTH_SCOPE_STAGE: ${{ inputs.companion_auth_scope_stage }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
