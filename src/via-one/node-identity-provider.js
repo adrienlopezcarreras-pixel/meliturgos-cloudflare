@@ -13,6 +13,7 @@ import {createNodeAccountAuthentication} from './node-account-authentication.js'
 import {createPasswordTotpAuthentication} from './totp-authentication.js';
 import {createPasskeyAuthentication} from './passkey-authentication.js';
 import {createIdentityBrowserRuntime} from './identity-http.js';
+import {createIdentitySessions} from './identity-sessions.js';
 function binding(request){const cookies=(request.headers.get('cookie')||'').split(';').map(s=>s.trim()).filter(s=>s.startsWith('__Host-via_binding='));return cookies.length===1&&/^__Host-via_binding=[a-f0-9]{64}$/.test(cookies[0])?cookies[0].slice('__Host-via_binding='.length):null;}
 export function createNodeIdentityProvider({db,origin,rpID,webAuthn,activeKeyId,resolveKey,resolveSource,cryptoProvider=globalThis.crypto,now=()=>Date.now()}={}){
  if(typeof resolveSource!=='function')throw Error('VIA_PROVIDER_SOURCE_REQUIRED');
@@ -28,6 +29,8 @@ export function createNodeIdentityProvider({db,origin,rpID,webAuthn,activeKeyId,
  const totp=createPasswordTotpAuthentication({reserveAttempt,verifyPassword:accountAuth.verifyPassword,loadFactor,consumeStep:replay.consume,cryptoProvider,now});
  const passwordTotp={async verify(request,evidence){const before=await resolveContext(request);if(!before)throw Error('VIA_PROVIDER_CONTEXT_DENIED');const proof=await totp.verify(request,evidence);const after=await resolveContext(request);if(JSON.stringify(before)!==JSON.stringify(after))throw Error('VIA_PROVIDER_CONTEXT_DENIED');return {...proof,temporary:true};}};
  const passkeys=createPasskeyAuthentication({rpID,origin,webAuthn,challenges:createD1PasskeyChallenges(db),credentials:createD1PasskeyCredentials(db,{rpID}),resolveContext,cryptoProvider,now});
- const fetch=createIdentityBrowserRuntime({origin,store:createD1IdentityStore(db),passkeys,passwordTotp,checkMembership:contexts.checkMembership,reservePasskeyAttempt:reserveAttempt,cryptoProvider,now});
- return Object.freeze({fetch,contexts});
+ const store=createD1IdentityStore(db);
+ const reader=createIdentitySessions({store,checkMembership:contexts.checkMembership,cryptoProvider,now,verifyAuthentication:async()=>{throw Error('VIA_PROVIDER_READ_ONLY');}});
+ const fetch=createIdentityBrowserRuntime({origin,store,passkeys,passwordTotp,checkMembership:contexts.checkMembership,reservePasskeyAttempt:reserveAttempt,cryptoProvider,now});
+ return Object.freeze({fetch,contexts,resolveSession:reader.resolve});
 }
