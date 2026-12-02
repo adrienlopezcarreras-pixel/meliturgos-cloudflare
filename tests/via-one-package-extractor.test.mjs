@@ -35,7 +35,7 @@ async function fixture(t){
  return {root,source,parent,extractor,input,denyCompletion:()=>allowed=false};
 }
 test('Windows traversal, ADS, reserved names and unsafe separators are rejected',()=>{
- for(const path of ['../evil','C:/evil','/evil','dir\\evil','a:stream','CON.exe','dir/NUL','a.','a ','dir//a','a/../b','COM1.txt','LPT9']){
+ for(const path of ['../evil','C:/evil','/evil','dir\\evil','a:stream','CON.exe','dir/NUL','a.','a ','dir//a','a/../b','COM1.txt','LPT9','file\n','dir/file\r','name\t']){
   assert.throws(()=>normalizePackageHeader(header([file(path)])),{code:'VIA_PACKAGE_PATH_INVALID'});
  }
 });
