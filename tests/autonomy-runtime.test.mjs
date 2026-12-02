@@ -621,6 +621,12 @@ test('insufficient Council responses defer the same mission without consuming ru
   assert.equal(pending.result_json.runtime_retry, undefined);
   assert.equal(pending.result_json.autonomy_deferral.code, 'COUNCIL_INSUFFICIENT_RESPONSES');
   assert.ok(pending.result_json.autonomy_deferral.retry_after > Date.now());
+  assert.equal(tick.progress.job_id, pending.id);
+  assert.equal(tick.progress.provider_wait_reason, 'COUNCIL_INSUFFICIENT_RESPONSES');
+  assert.equal(tick.progress.provider_wait_phase, 'council');
+  assert.equal(tick.progress.provider_retry_after, pending.result_json.autonomy_deferral.retry_after);
+  assert.equal(tick.progress.provider_wait_attempts, 1);
+  assert.equal(tick.progress.provider_wait_max_attempts, 3);
 });
 
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { providerWaitProgressIdentity, providerWaitProofFields } from '../src/evolution/autonomy-progress-identity.js';
+import { providerWaitProgressIdentity, providerWaitProofFields, providerWaitBlockReason } from '../src/evolution/autonomy-progress-identity.js';
 
 test('deferred provider wait keeps the persisted mission ID without inventing an executable job', () => {
   const result = providerWaitProgressIdentity(null, {
@@ -66,4 +66,21 @@ test('bootstrap proof rejects arbitrary provider text and invalid retry instruct
   assert.deepEqual(providerWaitProofFields({
     waiting_external: true, provider_wait_reason: 'PROVIDER_EXHAUSTED_CONTEXT_REQUIRED',
   }), { provider_wait_reason: 'PROVIDER_EXHAUSTED_CONTEXT_REQUIRED' });
+});
+
+test('fresh non-exhausted Council failure is a bounded transport retry with the original reason preserved', () => {
+  const progress = { waiting_external: true, job_id: 'existing-mission',
+    block_reason: 'COUNCIL_INSUFFICIENT_RESPONSES', provider_wait_reason: 'COUNCIL_INSUFFICIENT_RESPONSES',
+    provider_wait_phase: 'council', provider_retry_after: 1796212000000,
+    provider_wait_attempts: 1, provider_wait_max_attempts: 3 };
+  assert.equal(providerWaitBlockReason(progress), 'DEFERRED_PROVIDER_RETRY_PENDING');
+  assert.equal(providerWaitProofFields(progress).provider_wait_reason, progress.block_reason);
+  for (const patch of [{waiting_external:false}, {job_id:null}, {provider_wait_phase:'bridge'},
+    {provider_retry_after:null}, {provider_wait_attempts:3}, {provider_wait_attempts:0},
+    {provider_wait_reason:'COUNCIL_REVIEW_DEADLINE'}, {provider_wait_max_attempts:null},
+    {block_reason:'OWNER_STOP'}]) {
+    const changed = {...progress,...patch};
+    assert.equal(providerWaitBlockReason(changed), changed.block_reason);
+  }
+  assert.equal(providerWaitBlockReason({ ...progress, block_reason: 'DEFERRED_PROVIDER_RETRY_PENDING' }), 'DEFERRED_PROVIDER_RETRY_PENDING');
 });

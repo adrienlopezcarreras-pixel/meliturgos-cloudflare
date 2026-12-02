@@ -50,3 +50,21 @@ export function providerWaitProofFields(progress) {
   });
   return fields;
 }
+
+// The Actions transport recognizes one canonical retry state. Keep the
+// original Council failure in provider_wait_reason for diagnosis, while the
+// core/UI retains its original block_reason. This does not grant attempts.
+export function providerWaitBlockReason(progress) {
+  const block = progress?.block_reason || null;
+  const proof = providerWaitProofFields(progress);
+  if (progress?.waiting_external === true && proof.provider_wait_phase === 'council'
+    && typeof progress?.job_id === 'string' && progress.job_id.trim()
+    && proof.provider_wait_reason === block
+    && Number.isSafeInteger(proof.provider_retry_after)
+    && Number.isSafeInteger(proof.provider_wait_attempts) && proof.provider_wait_attempts > 0
+    && Number.isSafeInteger(proof.provider_wait_max_attempts)
+    && proof.provider_wait_attempts < proof.provider_wait_max_attempts) {
+    return 'DEFERRED_PROVIDER_RETRY_PENDING';
+  }
+  return block;
+}

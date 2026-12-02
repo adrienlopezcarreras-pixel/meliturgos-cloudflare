@@ -925,6 +925,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     if (recovered) job = recovered;
   }
   let teacher = null;
+  let councilProviderProgress = null;
   let teacherMirror = null;
   let runtimeProof = null;
   let implementation = null;
@@ -1157,7 +1158,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
           ? Math.max(now + 1_000, Math.min(now + 30 * 60_000, requestedRetry))
           : deferred.retry_after;
         const councilDeferral = boundedCouncilDeferral({ job: latest, deferred, retryAt, freshAttempts, now });
-        await jobRepository.update(job.id, {
+        const persistedCouncilJob = await jobRepository.update(job.id, {
           // A claimed PLANNING mission must release the lane after three
           // review windows, preserving its proof and lower-priority requeue.
           ...(councilDeferral.exhausted ? { status: 'QUEUED' } : {}),
@@ -1176,6 +1177,24 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
             } } : { council_provider_cooldown: null }),
           },
         }, { expected: latest });
+        // Carry only the newly persisted, non-exhausted Council window.
+        // A cancelled or rotated mission cannot authorize a fresh retry.
+        const persistedDelay = persistedCouncilJob?.result_json?.autonomy_deferral;
+        if (persistedCouncilJob?.id === latest.id
+          && ['PLANNING', 'CLAIMED', 'COUNCIL_COMPLETE', 'READY_FOR_REVIEW'].includes(String(persistedCouncilJob.status || '').toUpperCase())
+          && persistedDelay?.phase === 'council'
+          && persistedDelay.code === code
+          && persistedDelay.exhausted !== true
+          && persistedDelay.context === providerRetryContext(persistedCouncilJob)
+          && !staleCouncilDeferral(persistedCouncilJob)
+          && Number.isSafeInteger(persistedDelay.retry_after)
+          && persistedDelay.retry_after > Date.now()) {
+          councilProviderProgress = {
+            job_id: persistedCouncilJob.id, reason: code, phase: 'council',
+            retry_after: persistedDelay.retry_after,
+            attempts: persistedDelay.attempts, max_attempts: persistedDelay.max_attempts,
+          };
+        }
       }
       teacher = { status: 'NOT_READY', code };
       job = null;
@@ -1376,7 +1395,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     job_id: job.id, reason: directDeferral.code, phase: directDeferral.phase,
     retry_after: directDeferral.retry_after, attempts: directDeferral.attempts,
     max_attempts: directDeferral.max_attempts,
-  } : ensured?.external_progress;
+  } : councilProviderProgress || ensured?.external_progress;
   const waitingExternal = directProviderWait
     || (teacher?.status === 'NOT_READY' && Boolean(providerDeferral(teacher.code)))
     || finalJobStatus === 'WAITING_TEACHER'

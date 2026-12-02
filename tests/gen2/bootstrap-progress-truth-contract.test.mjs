@@ -8,7 +8,7 @@ test('bootstrap top-level advancement includes measured progress evidence',async
   assert.match(section,/advanced: tick\?\.advanced === true \|\| tick\?\.progress\?\.advanced === true/);
   assert.match(section,/advanced: tick\.progress\.advanced === true/);
   assert.match(section,/waiting_external: tick\.progress\.waiting_external === true/);
-  assert.match(section,/block_reason: tick\.progress\.block_reason \|\| null/);
+  assert.match(section,/block_reason: providerWaitBlockReason\(tick\.progress\)/);
   assert.match(section,/\.\.\.providerWaitProofFields\(tick\.progress\)/);
 });
 
@@ -18,6 +18,6 @@ test('OWNER_MAX response reflects measured runtime progress without assuming wor
   assert.match(section,/advanced: tick\?\.advanced === true \|\| tick\?\.progress\?\.advanced === true/);
   assert.match(section,/advanced: tick\.progress\.advanced === true/);
   assert.match(section,/waiting_external: tick\.progress\.waiting_external === true/);
-  assert.match(section,/block_reason: tick\.progress\.block_reason \|\| null/);
+  assert.match(section,/block_reason: providerWaitBlockReason\(tick\.progress\)/);
   assert.match(section,/\.\.\.providerWaitProofFields\(tick\.progress\)/);
 });
