@@ -1,9 +1,6 @@
 name: Companion Ollama Result Route Integration CI
 on:
-  pull_request:
-    paths:
-      - 'tests/gen2/companion-ollama-result-route.integration.test.mjs'
-      - '.github/workflows/companion-ollama-result-route-ci.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

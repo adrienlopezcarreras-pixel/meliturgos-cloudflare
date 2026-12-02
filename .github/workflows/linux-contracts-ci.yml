@@ -159,6 +159,51 @@ on:
       - 'tools/mel-companion-mcp.mjs'
       - 'tools/mini-updater/verify-previous-release.mjs'
       - 'windows-companion/MEL-Companion.cs'
+      - 'tests/companion-legacy-screenshot-consent.test.mjs'
+      - 'tests/gen2/companion-native-compute-optin.test.mjs'
+      - 'tests/gen2/companion-independent-gpu-consent.test.mjs'
+      - '.github/workflows/companion-independent-gpu-consent-ci.yml'
+      - '.github/workflows/companion-native-compute-optin-ci.yml'
+      - 'tests/gen2/companion-local-ai-latency.test.mjs'
+      - '.github/workflows/companion-local-ai-latency-ci.yml'
+      - '.github/workflows/companion-ollama-result-route-ci.yml'
+      - 'src/api/native-companion-fallback.js'
+      - 'tests/native-chat-companion-fallback.test.mjs'
+      - 'tests/native-chat-augmentio.test.mjs'
+      - 'tests/native-chat-lean-core.test.mjs'
+      - '.github/workflows/native-chat-companion-fallback-ci.yml'
+      - 'src/api/revenue-worker-api.js'
+      - 'src/revenue/**'
+      - 'src/crypto/**'
+      - 'tests/work-*.test.mjs'
+      - 'tests/mel-work-*.test.mjs'
+      - 'tests/taskmarket-*.test.mjs'
+      - 'tests/evm-sign.test.mjs'
+      - 'src/devices/computer-command-status.js'
+      - 'src/devices/taskmarket-readonly-companion.js'
+      - 'src/pages/revenue-interface.js'
+      - 'src/work/mel-work-kickoff.js'
+      - 'src/dev/d1-dev-job-repository.js'
+      - 'tests/security/permission-broker.test.mjs'
+      - 'tests/permission-device-binding.integration.test.mjs'
+      - 'src/security/permission-device-binding.js'
+      - 'src/security/permission-broker.js'
+      - 'src/work/mel-work-api.js'
+      - 'tests/mel-work-kickoff.test.mjs'
+      - 'tests/revenue-interface.test.mjs'
+      - 'tests/revenue-watch.test.mjs'
+      - 'tests/revenue/github-bounty-discovery.test.mjs'
+      - 'tests/taskmarket-readonly-companion.test.mjs'
+      - 'wrangler.jsonc'
+      - '.github/workflows/mel-work-free-validation.yml'
+      - 'docs/REVENUE-RAW-JOB-WORKER.md'
+      - 'scripts/revenue/taskmarket-scan.mjs'
+      - 'src/revenue/taskmarket-task-policy.js'
+      - 'src/revenue/taskmarket-worker-cycle.js'
+      - 'tests/revenue/taskmarket-scan.test.mjs'
+      - 'tests/revenue/taskmarket-task-policy.test.mjs'
+      - 'tests/revenue/taskmarket-worker-cycle.test.mjs'
+      - 'tests/release-ai-planning-retry.test.mjs'
   workflow_dispatch:
 permissions:
   contents: read
@@ -183,6 +228,7 @@ jobs:
         env:
           CI_EVENT: ${{ github.event_name }}
           CI_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_BASE_REF: ${{ github.event.pull_request.base.ref }}
           CI_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           node --test tests/ci-linux-contracts-plan.test.mjs
@@ -199,14 +245,19 @@ jobs:
             changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'...'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
           }
           const files=execFileSync('git',['ls-files','-z'],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
-          const plan=selectPlan(changed,{manual,files});
+          const plan=selectPlan(changed,{manual,files,baseRef:process.env.CI_BASE_REF||'main'});
           writeFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json',JSON.stringify(plan));
-          appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\n');
+          appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\nignore_scripts='+plan.ignoreScripts+'\n');
           console.log(JSON.stringify(plan,null,2));
           JS
       - name: Install exact lockfile once if needed
         if: steps.plan.outputs.install == 'true'
-        run: npm ci
+        env:
+          IGNORE_SCRIPTS: ${{ steps.plan.outputs.ignore_scripts }}
+        run: |
+          args=(ci)
+          if [ "$IGNORE_SCRIPTS" = true ]; then args+=(--ignore-scripts); fi
+          npm "${args[@]}"
       - name: Run selected routing, security, syntax, business tests and at most one full regression
         run: |
           node --input-type=module <<'JS'
