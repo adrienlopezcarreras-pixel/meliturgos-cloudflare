@@ -57,6 +57,7 @@ export function buildHealthDashboard({
   blockers = [],
   observability = null,
   supervision = null,
+  companion = null,
   now = new Date(),
 } = {}) {
   const criticalFailures = Object.entries(critical)
@@ -208,7 +209,39 @@ export function buildHealthDashboard({
         weekly_overdue: observed ? supervision.weekly_overdue === true : null,
         tracked_repairs: pending, last_pass_failures: failures, last_pass_at: supervision.last_pass_at ?? null }));
   }
+  if (companion) {
+    // Device presence is optional infrastructure, not an authorization or
+    // proof that VIA is running. Preserve the explicit voluntary halt.
+    const known = ['ONLINE','OFFLINE','HALTED','DEGRADED','PARTIAL','UNVERIFIED','UNKNOWN'];
+    const state = companion.observed === true && known.includes(companion.state) ? companion.state : 'UNKNOWN';
+    const countKeys = ['windows','engine_online','supervisor_only','engine_unconfirmed','offline','halted','archived','other'];
+    const counts = Object.fromEntries(countKeys.map(key => [key,
+      companion.observed === true && Number.isSafeInteger(companion.counts?.[key]) && companion.counts[key] >= 0
+        ? companion.counts[key] : null]));
+    const detail = {
+      ONLINE: 'Moteur Companion Windows observé récemment',
+      OFFLINE: 'Companion hors ligne; fonctionnement cloud indépendant',
+      HALTED: 'Arrêt volontaire de Companion; ne pas relancer',
+      DEGRADED: 'Présence partielle du moteur ou du superviseur',
+      PARTIAL: 'Échantillon tronqué; présence globale non établie',
+      UNVERIFIED: 'Aucun moteur Windows associé observé',
+      UNKNOWN: 'Données Companion indisponibles',
+    }[state];
+    components.push(component('companion_supervision','Companion',
+      state === 'ONLINE' ? 'OK' : ['UNKNOWN','UNVERIFIED'].includes(state) ? 'UNKNOWN' : 'WARN',
+      detail,{ state, observed: companion.observed === true, truncated: companion.truncated === true, counts, authorization_verified:false }));
+    components.push(component('via_supervision','VIA','UNKNOWN',
+      'Aucune preuve applicative VIA indépendante disponible',
+      { state:'UNVERIFIED', application_heartbeat_verified:false }));
+  }
   const alerts = [];
+  if (companion) {
+    if (companion.observed !== true || companion.state === 'UNKNOWN' || companion.state === 'UNVERIFIED')
+      alerts.push({severity:'WARN',code:'COMPANION_PRESENCE_UNVERIFIED'});
+    else if (companion.state === 'HALTED') alerts.push({severity:'INFO',code:'COMPANION_OWNER_HALTED'});
+    else if (companion.state !== 'ONLINE') alerts.push({severity:'WARN',code:'COMPANION_PRESENCE_PARTIAL'});
+    alerts.push({severity:'INFO',code:'VIA_APPLICATION_PROOF_UNAVAILABLE'});
+  }
   if (supervision && supervision.observed !== true) alerts.push({severity:'WARN',code:'SELF_AUDIT_STATE_UNAVAILABLE'});
   if (supervision?.observed === true) {
     if (supervision.heartbeat_overdue || supervision.weekly_overdue) alerts.push({severity:'WARN',code:'SELF_AUDIT_CADENCE_OVERDUE'});

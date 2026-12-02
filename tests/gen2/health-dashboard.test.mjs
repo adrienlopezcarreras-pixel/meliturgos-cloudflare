@@ -129,3 +129,28 @@ test('missing or malformed supervision evidence is never healthy', async () => {
   assert.equal(malformed.observed,false);
   assert.doesNotMatch(JSON.stringify(malformed),/private-error/);
 });
+
+test('shared dashboard distinguishes Companion presence from independent VIA proof', () => {
+  const result = buildHealthDashboard(healthyInput({companion:{
+    observed:true,state:'ONLINE',counts:{windows:1,engine_online:1},
+    via:{state:'ONLINE'},device_id:'private-device',name:'private-name',
+  }}));
+  const pc = result.components.find(row=>row.id==='companion_supervision');
+  const via = result.components.find(row=>row.id==='via_supervision');
+  assert.equal(pc.status,'OK');
+  assert.equal(pc.evidence.authorization_verified,false);
+  assert.equal(via.status,'UNKNOWN');
+  assert.equal(via.evidence.state,'UNVERIFIED');
+  assert.equal(result.state,'WARN');
+  assert.doesNotMatch(JSON.stringify(result),/private-device|private-name/);
+});
+test('shared dashboard respects a voluntary Companion halt without declaring a cloud failure', () => {
+  for (const state of ['HALTED','OFFLINE','PARTIAL','UNKNOWN','UNVERIFIED']) {
+    const result = buildHealthDashboard(healthyInput({companion:{observed:state!=='UNKNOWN',state}}));
+    assert.equal(result.ok,true);
+    assert.equal(result.state,'WARN');
+    assert.notEqual(result.components.find(row=>row.id==='companion_supervision').status,'OK');
+    assert.equal(result.components.find(row=>row.id==='via_supervision').status,'UNKNOWN');
+    if(state==='HALTED') assert.ok(result.alerts.some(row=>row.code==='COMPANION_OWNER_HALTED'&&row.severity==='INFO'));
+  }
+});
