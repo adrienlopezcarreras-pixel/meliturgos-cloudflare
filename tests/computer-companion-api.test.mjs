@@ -866,6 +866,20 @@ test('direct PowerShell execution requires owner authentication, fresh engine an
     count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
     assert.equal(Number(count.count),1);
 
+    // The keyed path must enforce the same halt and local permission gates,
+    // even for a request identity already recorded in the ledger.
+    await DB.prepare('UPDATE computer_devices SET halted=1 WHERE id=?').bind('pc-direct-powershell').run();
+    const haltedReplay=await maybeHandleComputerApi(keyed(),env);
+    assert.equal(haltedReplay.status,409);
+    assert.equal((await haltedReplay.json()).code,'OWNER_HALT_ACTIVE');
+    await DB.prepare('UPDATE computer_devices SET halted=0,metadata=? WHERE id=?')
+      .bind(JSON.stringify({...metadata,remote_access_enabled:false}),'pc-direct-powershell').run();
+    const localDenial=await maybeHandleComputerApi(keyed(),env);
+    assert.equal(localDenial.status,403);
+    assert.equal((await localDenial.json()).code,'REMOTE_ACCESS_DISABLED_LOCALLY');
+    await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+      .bind(JSON.stringify({...metadata,engine_heartbeat_at:Date.now()}),'pc-direct-powershell').run();
+
     // Owner-authenticated access still enforces the command and timeout bounds.
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
       ...requestBody,payload:{command:'x'.repeat(8193)}
@@ -882,6 +896,16 @@ test('direct PowerShell execution requires owner authentication, fresh engine an
       method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(requestBody)
     }),env);
     assert.equal(unauthenticated.status,401);
+    const grantId=(await grantResponse.json()).grant.id;
+    const revoked=await maybeHandlePermissionBroker(ownerRequest('/api/permissions/v1/grants/'+grantId+'/revoke','POST',{}),env);
+    assert.equal(revoked.status,200);
+    for(const key of ['direct-powershell-replay-0001','direct-powershell-new-after-revocation']){
+      const denied=await maybeHandleComputerApi(keyed(requestBody,key),env);
+      assert.equal(denied.status,403);
+      assert.equal((await denied.json()).code,'PERMISSION_GRANT_REQUIRED');
+    }
+    const afterRevocation=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+    assert.equal(Number(afterRevocation.count),1);
   }finally{DB.close();}
 });
 
