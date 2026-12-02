@@ -5390,13 +5390,25 @@ function Flush-CommandResult {
     $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
     if ($null -eq $ack -or $ack.ok -isnot [bool] -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
     $failureState = "journal_cleanup_failed"
-    if ($ack.disposition) {
+    # A missing disposition is the legacy success acknowledgment. An explicit
+    # null, empty or contradictory disposition is not an acknowledgment.
+    if ($ack -is [System.Collections.IDictionary]) {
+      $hasDisposition = $ack.Contains("disposition")
+      $hasExecuted = $ack.Contains("executed")
+    } else {
+      $hasDisposition = $null -ne $ack.PSObject.Properties["disposition"]
+      $hasExecuted = $null -ne $ack.PSObject.Properties["executed"]
+    }
+    if ($hasDisposition) {
       # A terminal refusal is not an execution receipt. Keep the original
       # encrypted evidence in a unique sibling file; never replay the action.
-      if ($ack.disposition -cnotin @("quarantine_terminal_receipt","discarded_expired_observation") -or
+      if ($ack.disposition -isnot [string] -or
+          $ack.disposition -cnotin @("quarantine_terminal_receipt","discarded_expired_observation") -or
           [string]$ack.command_id -cne [string]$body.command_id -or
+          -not $hasExecuted -or $null -ne $ack.executed -or
           ($ack.disposition -ceq "quarantine_terminal_receipt" -and
-           [string]$ack.computer_id -cne [string]$ComputerId)) {
+           ([string]$ack.computer_id -cne [string]$ComputerId -or
+            $ack.verified -isnot [bool] -or $ack.verified -ne $false))) {
         throw "COMPUTER_RESULT_RECOVERY_ACK_MISMATCH"
       }
       $archive = $script:ResultJournal + ".quarantine-" + [Guid]::NewGuid().ToString("N")

@@ -220,6 +220,25 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   $script:RecoveryAck.disposition='unknown-disposition'
   if (Flush-CommandResult) { throw 'UNKNOWN_DISPOSITION_ACCEPTED' }
   $script:RecoveryAck.disposition='quarantine_terminal_receipt'
+  foreach ($invalidVerified in @($null,$true,'false',0)) {
+    $script:RecoveryAck.verified=$invalidVerified
+    if (Flush-CommandResult) { throw 'CONTRADICTORY_VERIFICATION_ACCEPTED' }
+  }
+  $script:RecoveryAck.verified=$false
+  $script:RecoveryAck.executed=$true
+  if (Flush-CommandResult) { throw 'CONTRADICTORY_EXECUTION_ACCEPTED' }
+  $script:RecoveryAck.Remove('executed')
+  if (Flush-CommandResult) { throw 'MISSING_EXECUTION_DISPOSITION_ACCEPTED' }
+  $script:RecoveryAck.executed=$null
+  foreach ($invalidDisposition in @($null,'',$false,1)) {
+    $script:RecoveryAck.disposition=$invalidDisposition
+    if (Flush-CommandResult) { throw 'MALFORMED_DISPOSITION_ACCEPTED' }
+  }
+  if (-not [IO.File]::Exists($script:ResultJournal)) { throw 'MALFORMED_ACK_REMOVED_JOURNAL' }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($script:ResultJournal)) -cne $cipherBefore) { throw 'MALFORMED_ACK_CHANGED_CIPHERTEXT' }
+  $script:RecoveryAck.disposition='quarantine_terminal_receipt'
+  # Exercise the actual JSON response shape, not only a Hashtable test double.
+  $script:RecoveryAck = $script:RecoveryAck | ConvertTo-Json -Compress | ConvertFrom-Json
   if (-not (Flush-CommandResult)) { throw 'TERMINAL_RECOVERY_FAILED' }
   if ([IO.File]::Exists($script:ResultJournal)) { throw 'ACTIVE_JOURNAL_NOT_RELEASED' }
   $archived = @(Get-ChildItem -LiteralPath $root -Filter 'terminal-fixture.bin.quarantine-*' -File)
