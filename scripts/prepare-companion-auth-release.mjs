@@ -66,7 +66,11 @@ export function authVersionSettings(body,versionId){
   if(!versionPattern.test(versionId||'')||body?.success!==true||version?.id!==versionId||
     !Array.isArray(resources?.bindings)||!runtime||typeof runtime.compatibility_date!=='string')
     fail('AUTH_VERSION_SETTINGS_INVALID');
-  return {success:true,result:{bindings:resources.bindings,compatibility_date:runtime.compatibility_date,
+  // Cloudflare documents midnight UTC timestamps in version responses,
+  // while Wrangler's compatibility_date is a calendar date.
+  const date = /^(\d{4}-\d{2}-\d{2})(?:T00:00:00(?:\.0{1,3})?Z)?$/.exec(runtime.compatibility_date)?.[1];
+  if (!date) fail('AUTH_VERSION_SETTINGS_INVALID');
+  return {success:true,result:{bindings:resources.bindings,compatibility_date:date,
     compatibility_flags:runtime.compatibility_flags??[]}};
 }
 
