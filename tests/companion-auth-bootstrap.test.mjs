@@ -320,3 +320,67 @@ test('OAuth publication mode is opt-in, mutually exclusive, separately approved 
   assert.match(job,/run: node scripts\/publish-companion-auth-release\.mjs/);
   assert.match(job,/test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
 });
+
+
+test('issuer-only PowerShell staging preserves baseline bindings and restores disabled mode on proof failure', async () => {
+  const {publishAuthRefresh}=await import('../scripts/publish-companion-auth-release.mjs');
+  const previous='11111111-1111-1111-1111-111111111111',candidate='22222222-2222-2222-2222-222222222222';
+  const original={vars:{GITHUB_OAUTH_ENABLED:'true',COMPANION_MCP_POWERSHELL_ENABLED:'false'},kv_namespaces:[{binding:'OAUTH_KV',id:'existing'}]};
+  const enabled={...original,vars:{...original.vars,COMPANION_MCP_POWERSHELL_ENABLED:'true'}};
+  for(const shouldFail of [false,true]){
+    let live=previous;const actions=[];
+    const result=publishAuthRefresh({
+      stagePowerShell:true,inspect:async()=>({previousVersion:live,config:original}),
+      discovery:async()=>({ok:true}),
+      upload:async conf=>{assert.deepEqual(conf,enabled);assert.equal(original.vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');return candidate;},
+      activate:async id=>{live=id;},
+      active:async()=>live,
+      verify:async(id,conf)=>{
+        actions.push([id,conf.vars.COMPANION_MCP_POWERSHELL_ENABLED]);
+        assert.equal(live,id);assert.deepEqual(conf,id===candidate?enabled:original);
+        if(id===candidate&&shouldFail)throw Error('scope proof failed');
+      },
+      restore:async id=>{live=id;}
+    });
+    if(shouldFail){await assert.rejects(result,/AUTH_PROMOTION_FAILED_ROLLBACK_VERIFIED/);assert.deepEqual(actions,[[candidate,'true'],[previous,'false']]);assert.equal(live,previous);}
+    else{assert.equal((await result).candidate,candidate);assert.deepEqual(actions,[[candidate,'true']]);}
+  }
+});
+test('enabled issuer settings require an explicit exact flag and keep the same existing bindings',async()=>{
+  const {prepareAuthRefreshConfig}=await import('../scripts/prepare-companion-auth-release.mjs');
+  const binding=(name,text)=>({name,type:'plain_text',text});
+  const settings={success:true,result:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags,bindings:[
+    binding('GITHUB_OAUTH_ENABLED','true'),binding('GITHUB_OWNER_USER_ID',config.vars.GITHUB_OWNER_USER_ID),
+    binding('GITHUB_OAUTH_REDIRECT_URI',config.vars.GITHUB_OAUTH_REDIRECT_URI),binding('GITHUB_OAUTH_CLIENT_ID','fixture-client-id'),
+    {name:'OAUTH_KV',type:'kv_namespace',namespace_id:'1234567890abcdef1234567890abcdef'},
+    {name:'GITHUB_OAUTH_CLIENT_SECRET',type:'secret_text'},binding('COMPANION_MCP_POWERSHELL_ENABLED','true')
+  ]}};
+  assert.throws(()=>prepareAuthRefreshConfig(config,settings),/AUTH_POWERSHELL_ALREADY_ENABLED/);
+  const out=prepareAuthRefreshConfig(config,settings,{expectedPowerShell:true});
+  assert.equal(out.vars.COMPANION_MCP_POWERSHELL_ENABLED,'true');
+  assert.equal(out.kv_namespaces[0].id,'1234567890abcdef1234567890abcdef');
+  for(const value of ['false','TRUE','',undefined]){
+    const modified=structuredClone(settings);
+    modified.result.bindings.at(-1).text=value;
+    assert.throws(()=>prepareAuthRefreshConfig(config,modified,{expectedPowerShell:true}),/AUTH_POWERSHELL_NOT_ENABLED|AUTH_REQUIRED_VARIABLE_MISSING/);
+  }
+});
+test('issuer staging discovery rejects disappearing desktop scope or early resource exposure',async()=>{
+  const {checkPowerShellDiscovery}=await import('../scripts/check-companion-powershell-discovery.mjs');
+  const issuer=melConfig.vars.MCP_OAUTH_ISSUER, resource=melConfig.vars.MCP_RESOURCE_URL;
+  const auth={issuer,scopes_supported:['companion:status','companion:control','companion:powershell']};
+  const rp={resource,authorization_servers:[issuer],scopes_supported:['companion:status','companion:control']};
+  const opts={requireDesktop:true};
+  assert.equal(checkPowerShellDiscovery(auth,rp,'auth-only',opts).ok,true);
+  assert.ok(checkPowerShellDiscovery(auth,{...rp,scopes_supported:['companion:status']},'auth-only',opts).errors.includes('RESOURCE_DESKTOP_SCOPE_MISSING'));
+  assert.ok(checkPowerShellDiscovery(auth,{...rp,scopes_supported:[...rp.scopes_supported,'companion:powershell']},'auth-only',opts).errors.includes('RESOURCE_POWERSHELL_SCOPE_MISMATCH'));
+});
+test('issuer-only stage uses a distinct approval, exact SHA and no generic resource release',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+  const job=workflow.split('\n  companion-auth-refresh-preflight:\n')[1].split('\n  backup-recovery:')[0];
+  assert.match(workflow,/companion_auth_scope_stage:\n[^\n]+\n\s+required: false\n\s+default: false/);
+  assert.match(workflow,/&& !\(github\.event_name == 'workflow_dispatch' && inputs\.companion_auth_scope_stage\)/);
+  assert.match(job,/if \[ "\$AUTH_SCOPE_STAGE" = "true" \]; then\n\s+test "\$AUTH_PREPARE" = "false"\n\s+test "\$AUTH_PUBLISH" = "false"\n\s+test "\$APPROVAL" = "AUTH_POWERSHELL_SCOPE_APPROVED"/);
+  assert.match(job,/test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
+  assert.match(job,/AUTH_SCOPE_STAGE: \$\{\{ inputs\.companion_auth_scope_stage \}\}/);
+});
