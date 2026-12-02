@@ -891,6 +891,40 @@ export const families = [
   "check": true,
   "full": true,
   "professorBrowser": true
+},
+{
+  "name": "gen2-42-live-proof",
+  "paths": [
+    "scripts/mel-dev-bridge.mjs",
+    "tests/companion-dev-executor-controls.test.mjs",
+    "src/dev/d1-bridge-repository.js",
+    "src/evolution/release-launch-bootstrap.js",
+    "tests/release-launch-bootstrap.test.mjs",
+    "tests/d1-bridge-status-freshness.test.mjs",
+    "src/evaluation/capability-watch-runtime.js",
+    "src/evaluation/ecosystem-discovery-planner.js",
+    "tests/gen2/capability-watch-production-proof.test.mjs",
+    "tests/gen2/capability-watch.test.mjs",
+    "tests/gen2/ecosystem-watch.test.mjs",
+    "tests/gen2/preview-watch-http-sanitizer.test.mjs",
+    "scripts/sanitize-preview-watch-http.mjs",
+    ".github/workflows/deploy-candidate-preview.yml",
+    ".github/workflows/gen2-42-live-proof.yml"
+  ],
+  "branches": [
+    "main"
+  ],
+  "tests": [
+    "tests/companion-dev-executor-controls.test.mjs",
+    "tests/release-launch-bootstrap.test.mjs",
+    "tests/d1-bridge-status-freshness.test.mjs",
+    "tests/gen2/capability-watch-production-proof.test.mjs",
+    "tests/gen2/capability-watch.test.mjs",
+    "tests/gen2/ecosystem-watch.test.mjs",
+    "tests/gen2/preview-watch-http-sanitizer.test.mjs",
+    "tests/gen2/autonomy-runtime-observation-safety.test.mjs"
+  ],
+  "install": true
 }
 ];
 export const sharedPaths = [
