@@ -193,7 +193,7 @@ test('GEN2-47 scheduled control replaces missing or invalid backup with a verifi
   const result=await runScheduledSystemBackup({}, {now:()=> '2026-09-16T12:30:00.000Z', service});
   assert.equal(result.status,'CREATED_VERIFIED');
   assert.match(result.id,/^system-/);
-  assert.equal(verifyCalls,2);
+  assert.equal(verifyCalls,1, 'expired snapshot is not downloaded before renewal');
 });
 
 test('GEN2-47 scheduled backups stay disabled in isolated preview', async () => {
@@ -288,4 +288,39 @@ test('GEN2-47 R2 byte-copy source is opt-in and never silently enabled', () => {
     MEL_SYSTEM_BACKUP_COPY_R2_BYTES: 'true',
   });
   assert.equal(typeof enabled.r2_objects, 'function');
+});
+
+test('daily backup skips obsolete payload reads and renews a fresh wrong-SHA snapshot', async () => {
+  const sha='a'.repeat(40);
+  const oldSha='b'.repeat(40);
+  const integrity='c'.repeat(64);
+  const now=()=> '2026-12-02T03:00:00.000Z';
+  for (const [createdAt, restoreDeployedGitSha] of [
+    ['2026-11-28T03:00:00.000Z',sha],
+    ['2026-12-02T02:00:00.000Z',oldSha],
+    ['2026-12-02T04:00:00.000Z',sha],
+  ]) {
+    const verified=[];
+    const service={
+      async list(){return [{id:'old',createdAt,restoreDeployedGitSha,verified:true,restoreVerified:true,integritySha256:integrity,restoreIntegritySha256:integrity}];},
+      async verify({id}){verified.push(id);if(id==='old')throw Error('obsolete R2 read must not happen');return {ok:true,integritySha256:integrity};},
+      async create({id}){return {id,integritySha256:integrity,sourceCount:3};},
+    };
+    const result=await runScheduledSystemBackup({MEL_DEPLOYED_GIT_SHA:sha},{now,service});
+    assert.equal(result.status,'CREATED_VERIFIED');
+    assert.deepEqual(verified,[result.id]);
+  }
+});
+
+test('daily backup still fully verifies a fresh exact-SHA backup before reuse', async () => {
+  const sha='a'.repeat(40),integrity='b'.repeat(64);
+  const verified=[];
+  const service={
+    async list(){return [{id:'current',createdAt:'2026-12-02T02:00:00.000Z',restoreDeployedGitSha:sha,verified:true,restoreVerified:true,integritySha256:integrity,restoreIntegritySha256:integrity}];},
+    async verify({id}){verified.push(id);return {ok:true,integritySha256:integrity};},
+    async create(){throw Error('fresh exact-SHA backup should be reused');},
+  };
+  const result=await runScheduledSystemBackup({MEL_DEPLOYED_GIT_SHA:sha},{now:()=> '2026-12-02T03:00:00.000Z',service});
+  assert.equal(result.status,'VERIFIED_CURRENT');
+  assert.deepEqual(verified,['current']);
 });

@@ -473,10 +473,16 @@ export async function runScheduledSystemBackup(env, {
   const interval = resolvedInterval(env, intervalMs);
   const latest = (await service.list({ limit: 1 }))[0] || null;
 
-  if (latest?.id && force !== true) {
+  const latestMs = Date.parse(latest?.createdAt || '');
+  const expectedSha = deployedGitSha(env);
+  // Never download/decrypt a large obsolete backup just to discover that it
+  // cannot be reused. A fresh snapshot of a different release is also due.
+  const currentByAge = Number.isFinite(latestMs) && latestMs <= currentMs && currentMs - latestMs < interval;
+  const currentBySha = !expectedSha || (verifiedRestoreMetadata(latest)
+    && String(latest.restoreDeployedGitSha).toLowerCase() === expectedSha);
+  if (latest?.id && force !== true && currentByAge && currentBySha) {
     const verification = await service.verify({ id: latest.id });
-    const latestMs = Date.parse(latest.createdAt || '');
-    if (verification?.ok && Number.isFinite(latestMs) && currentMs - latestMs < interval) {
+    if (verification?.ok) {
       return {
         ok: true,
         status: 'VERIFIED_CURRENT',
