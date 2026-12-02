@@ -129,7 +129,7 @@ export function buildRuntimeTeacherMirror(job, state) {
  * Owner-chat work is never mirrored. If no GitHub token is configured, the
  * runtime continues via the existing public read-only Teacher endpoints.
  */
-export async function mirrorRuntimeTeacherRequestToGitHub({ env = {}, job, state, fetchImpl = fetch } = {}) {
+export async function mirrorRuntimeTeacherRequestToGitHub({ env = {}, job, state, fetchImpl = fetch, signal = null } = {}) {
   const payload = buildRuntimeTeacherMirror(job, state);
   if (!payload) return { status: 'SKIPPED_NOT_INTERNAL_AUTONOMY' };
 
@@ -147,7 +147,18 @@ export async function mirrorRuntimeTeacherRequestToGitHub({ env = {}, job, state
     'x-github-api-version': '2022-11-28',
   };
 
-  const existing = await fetchImpl(`${apiPath}?ref=${encodeURIComponent(branch)}`, { headers });
+  // One deadline for the entire mirror transaction, including collision reads.
+  // Do not start a PUT if a caller or the transaction deadline has cancelled.
+  // An ambiguous PUT is never retried here; the next invocation reads first.
+  const deadline = AbortSignal.timeout(20_000);
+  const transportSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const request = async (url, init) => {
+    transportSignal.throwIfAborted();
+    const response = await fetchImpl(url, { ...init, signal: transportSignal });
+    transportSignal.throwIfAborted();
+    return response;
+  };
+  const existing = await request(`${apiPath}?ref=${encodeURIComponent(branch)}`, { headers });
   if (existing.status === 200) {
     return { status: 'ALREADY_PRESENT', request_id: payload.request_id, repository, branch, path };
   }
@@ -163,7 +174,7 @@ export async function mirrorRuntimeTeacherRequestToGitHub({ env = {}, job, state
     };
   }
 
-  const response = await fetchImpl(apiPath, {
+  const response = await request(apiPath, {
     method: 'PUT',
     headers,
     body: JSON.stringify({
@@ -178,7 +189,7 @@ export async function mirrorRuntimeTeacherRequestToGitHub({ env = {}, job, state
   }
 
   if (response.status === 422) {
-    const raced = await fetchImpl(`${apiPath}?ref=${encodeURIComponent(branch)}`, { headers });
+    const raced = await request(`${apiPath}?ref=${encodeURIComponent(branch)}`, { headers });
     if (raced.status === 200) {
       return { status: 'ALREADY_PRESENT', request_id: payload.request_id, repository, branch, path };
     }
