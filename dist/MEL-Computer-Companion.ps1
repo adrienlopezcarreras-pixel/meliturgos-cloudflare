@@ -2264,16 +2264,35 @@ function Resolve-AllowedPath([string]$path) {
   return $full
 }
 
-function Close-AppGracefully([string]$app) {
+function Close-AppGracefully([string]$app,[string]$windowHandle,[string]$commandId) {
+  # Never enumerate and close every process by application name. A shared
+  # browser or editor may contain unrelated owner work.
   $exe = Resolve-App $app
   $name = [IO.Path]::GetFileNameWithoutExtension($exe)
-  $closed = 0
-  foreach ($p in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
-    try {
-      if ($p.MainWindowHandle -ne 0 -and $p.CloseMainWindow()) { $closed++ }
-    } catch {}
-  }
-  return $closed
+  [long]$handleValue = 0
+  if ($windowHandle -notmatch '^[1-9][0-9]{0,18}$' -or
+      -not [long]::TryParse($windowHandle,[ref]$handleValue)) { throw "APP_CLOSE_WINDOW_REQUIRED" }
+  $hwnd = [IntPtr]$handleValue
+  [uint32]$targetPid = 0
+  $thread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$targetPid)
+  if ($thread -eq 0 -or $targetPid -eq 0 -or $targetPid -eq $PID) { throw "APP_CLOSE_TARGET_INVALID" }
+  $p = Get-Process -Id $targetPid -ErrorAction Stop
+  try {
+    $started = $p.StartTime.ToUniversalTime().Ticks
+    if ($p.ProcessName -ine $name -or $p.MainWindowHandle -ne $hwnd) { throw "APP_CLOSE_TARGET_MISMATCH" }
+    Assert-ActiveRemoteCommand $commandId
+    [void](Resolve-App $app)
+    $p.Refresh()
+    [uint32]$currentPid = 0
+    $currentThread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$currentPid)
+    if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks -ne $started -or
+        $currentPid -ne $targetPid -or $currentThread -ne $thread -or $p.MainWindowHandle -ne $hwnd) {
+      throw "APP_CLOSE_TARGET_CHANGED"
+    }
+    # Graceful WM_CLOSE only. Never force kill, answer save dialogs, or retry.
+    if (-not [MelNative]::PostMessage($hwnd,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) { throw "APP_CLOSE_REQUEST_FAILED" }
+    return @{ windows_requested_close=1; window_handle=$windowHandle; pid=$targetPid; verification="unconfirmed" }
+  } finally { $p.Dispose() }
 }
 
 function Close-ForegroundFile([string]$path) {
@@ -5295,8 +5314,8 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       return @{ action=$action; app=[string]$step.app }
     }
     "app.close" {
-      $count = Close-AppGracefully ([string]$step.app)
-      return @{ action=$action; app=[string]$step.app; windows_requested_close=$count }
+      $receipt = Close-AppGracefully ([string]$step.app) ([string]$step.window_handle) $commandId
+      return @{ action=$action; app=[string]$step.app; windows_requested_close=$receipt.windows_requested_close; window_handle=$receipt.window_handle; pid=$receipt.pid; verification=$receipt.verification }
     }
     "file.open" {
       $path = Resolve-AllowedPath ([string]$step.path)
