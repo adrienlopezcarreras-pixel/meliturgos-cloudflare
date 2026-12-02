@@ -128,3 +128,51 @@ test('refresh token scope is not advertised as a resource permission', async () 
   assert.deepEqual(metadata.scopes_supported, ['companion:status', 'companion:control']);
   assert.equal(metadata.scopes_supported.includes('offline_access'), false);
 });
+
+
+test('PowerShell discovery and token admission share strict configuration, without treating discovery as consent', async () => {
+  const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+  const subject = 'github%3A325292704';
+  const scope = 'companion:powershell';
+  const request = new Request(resource, {headers:{authorization:'Bearer sample-token'}});
+  const token = {audience:resource,userId:subject,expiresAt:Math.floor(Date.now()/1000)+300,scope:['companion:status',scope]};
+  let calls = 0;
+  const env = {
+    MCP_RESOURCE_URL:resource, MCP_OAUTH_ISSUER:'https://mel-companion-auth.adrien-lopezcarreras.workers.dev',
+    MCP_OAUTH_VALIDATION_MODE:'service-binding', COMPANION_MCP_POWERSHELL_ENABLED:'true',
+    MCP_OAUTH_OWNER_SUB:subject,MCP_OAUTH_POWERSHELL_OWNER_SUB:subject,
+    MELITURGOS_USER:'primary', MEL_PERMISSION_OWNER_ID:'owner-one',
+    MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'owner-one',
+    AUTH_SERVER:{validateToken:async()=>{calls++;return token;}}
+  };
+  const discover = async config => (await companionMcpProtectedResourceMetadata(config).json()).scopes_supported;
+  assert.ok((await discover(env)).includes(scope));
+  assert.equal(calls,0,'public discovery must not call token validation');
+  assert.deepEqual((await verifyConfiguredCompanionOAuthOwner(request,env)).powerShellPrincipal,{actor:'primary',owner:'owner-one'});
+  assert.equal(calls,1);
+  for(const override of [
+    {AUTH_SERVER:undefined},{AUTH_SERVER:{}},
+    {MCP_OAUTH_VALIDATION_MODE:'introspection'},
+    {COMPANION_MCP_POWERSHELL_ENABLED:true},
+    {COMPANION_MCP_POWERSHELL_ENABLED:'false'},
+    {MELITURGOS_USER:' primary'},
+    {MELITURGOS_USER:'x'.repeat(81)},
+    {MEL_PERMISSION_OWNER_ID:'owner\none',MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'owner\none'},
+    {MEL_PERMISSION_OWNER_ID:42,MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:42},
+    {MCP_OAUTH_OWNER_SUB:' ',MCP_OAUTH_POWERSHELL_OWNER_SUB:' '},
+    {MCP_OAUTH_POWERSHELL_OWNER_SUB:'different'},
+    {MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'different'},
+    {MCP_RESOURCE_URL:'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/mcp'}
+  ]){
+    const changed={...env,...override};
+    assert.deepEqual(await discover(changed),['companion:status','companion:control']);
+    const identity=await verifyConfiguredCompanionOAuthOwner(request,changed);
+    assert.ok(!identity.scopes?.includes(scope));
+    assert.equal(identity.powerShellPrincipal,undefined);
+  }
+  const ordinary={...env,AUTH_SERVER:{validateToken:async()=>({...token,scope:['companion:status','companion:control']})}};
+  assert.ok((await discover(ordinary)).includes(scope));
+  assert.deepEqual(await verifyConfiguredCompanionOAuthOwner(request,ordinary),{authenticated:true,owner:true,scopes:['companion:status','companion:control']});
+  const expired={...env,AUTH_SERVER:{validateToken:async()=>({...token,expiresAt:0})}};
+  assert.equal((await verifyConfiguredCompanionOAuthOwner(request,expired)).authenticated,false);
+});
