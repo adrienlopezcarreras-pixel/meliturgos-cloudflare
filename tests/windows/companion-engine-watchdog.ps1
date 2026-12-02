@@ -57,11 +57,17 @@ Write-Host 'PASS: native Companion stale-engine watchdog predicate (9 cases).'
 $encode=$appType.GetMethod('EncodeCompanionEngineScript',$flags)
 $validate=$appType.GetMethod('ValidatePowerShellFile',$flags)
 if($null -eq $encode -or $null -eq $validate){throw 'ENGINE_REFRESH_VALIDATOR_MISSING'}
+# Reflection does not perform PowerShell's automatic PSObject unwrapping.
+function Invoke-NativeStringMethod([Reflection.MethodInfo]$method,[string]$value) {
+  $arguments=New-Object 'System.Object[]' 1
+  $arguments[0]=$value.PSObject.BaseObject
+  return ,($method.Invoke($null,$arguments))
+}
 $asset=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\assets\MEL-Computer-Companion.ps1')).Path
 $original=[System.IO.File]::ReadAllBytes($asset)
 $decoded=[System.IO.File]::ReadAllText($asset)
-[byte[]]$encoded=$encode.Invoke($null,@($decoded))
-[byte[]]$encodedWithBom=$encode.Invoke($null,@(([string][char]0xFEFF)+$decoded))
+[byte[]]$encoded=(Invoke-NativeStringMethod $encode $decoded)
+[byte[]]$encodedWithBom=(Invoke-NativeStringMethod $encode (([string][char]0xFEFF)+$decoded))
 if($encoded.Length -lt 3 -or $encoded[0] -ne 0xEF -or $encoded[1] -ne 0xBB -or $encoded[2] -ne 0xBF){
   throw 'ENGINE_REFRESH_UTF8_BOM_MISSING'
 }
@@ -74,10 +80,10 @@ try{
   [void][System.IO.Directory]::CreateDirectory($fixtureRoot)
   $valid=Join-Path $fixtureRoot "engine's candidate.ps1"
   [System.IO.File]::WriteAllBytes($valid,$encoded)
-  if(-not [bool]$validate.Invoke($null,@($valid))){throw 'ENGINE_REFRESH_VALID_SCRIPT_REJECTED'}
+  if(-not [bool](Invoke-NativeStringMethod $validate $valid)){throw 'ENGINE_REFRESH_VALID_SCRIPT_REJECTED'}
   $invalid=Join-Path $fixtureRoot 'invalid.ps1'
-  [System.IO.File]::WriteAllBytes($invalid,[byte[]]$encode.Invoke($null,@('function Broken {')))
-  if([bool]$validate.Invoke($null,@($invalid))){throw 'ENGINE_REFRESH_INVALID_SCRIPT_ACCEPTED'}
+  [System.IO.File]::WriteAllBytes($invalid,[byte[]](Invoke-NativeStringMethod $encode 'function Broken {'))
+  if([bool](Invoke-NativeStringMethod $validate $invalid)){throw 'ENGINE_REFRESH_INVALID_SCRIPT_ACCEPTED'}
   Write-Host 'PASS: native refresh restores the exact UTF-8 BOM script and rejects invalid PowerShell syntax.'
 }finally{
   Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
