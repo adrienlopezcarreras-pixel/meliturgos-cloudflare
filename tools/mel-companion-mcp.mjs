@@ -135,7 +135,7 @@ async function submitPowerShell(args){
  }catch{
   // Once fetch has started, any uncorrelated or unreadable acknowledgement
   // may conceal an accepted command. Never encourage a fresh submission.
-  throw definitiveRejection||new Error('MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  throw definitiveRejection||new Error(JSON.stringify({code:'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY',computer_id:body.computer_id,request_key:requestKey,executed:null,verified:false}));
  }finally{clearTimeout(timeout);}
 }
 async function readPowerShellCommand(computerId,commandId,timeoutMs=12000){
