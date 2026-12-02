@@ -276,12 +276,19 @@ export function permissionBrokerPrincipal(request, env) {
 }
 
 /** Explicit server-side device binding for secondary Broker principals.
- * No wildcard or caller-selected ownership. Primary behavior stays compatible.
+ * No wildcard or caller-selected ownership. Configured secondary devices are exclusive.
  */
 export function permissionBrokerDeviceAllowed(env, principal, deviceId) {
   if (!principal || typeof deviceId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(deviceId)) return false;
   const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
-  if (principal.owner === primaryOwner && principal.actor === String(env.MELITURGOS_USER || '')) return true;
+  const configured = String(env.MEL_PERMISSION_SECONDARY_DEVICE_IDS || '');
+  const ids = configured ? configured.split(',') : [];
+  const validDeviceMap = ids.length <= 64 && ids.every(id => /^[A-Za-z0-9._:-]{1,128}$/.test(id));
+  // An ambiguous reservation must not silently transfer control to either owner.
+  if (!validDeviceMap) return false;
+  if (principal.owner === primaryOwner && principal.actor === String(env.MELITURGOS_USER || '')) {
+    return !ids.includes(deviceId);
+  }
   if (principal.owner !== String(env.MEL_PERMISSION_SECONDARY_OWNER_ID || '') ||
       principal.actor !== String(env.MEL_PERMISSION_SECONDARY_USER || '') || !principal.owner || !principal.actor) return false;
   const primaryPassword = withoutTerminalNewline(env.MELITURGOS_PASSWORD || '');
@@ -292,8 +299,5 @@ export function permissionBrokerDeviceAllowed(env, principal, deviceId) {
       !validIdentity(principal.actor) || !validIdentity(principal.owner) ||
       principal.actor === primaryUser || principal.owner === primaryOwner ||
       secondaryPassword.length < 32 || safeEqual(secondaryPassword, primaryPassword)) return false;
-  const configured = String(env.MEL_PERMISSION_SECONDARY_DEVICE_IDS || '');
-  const ids = configured.split(',');
-  if (!configured || ids.length > 64 || ids.some(id => !/^[A-Za-z0-9._:-]{1,128}$/.test(id))) return false;
   return ids.includes(deviceId);
 }

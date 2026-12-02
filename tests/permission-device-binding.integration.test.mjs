@@ -47,6 +47,14 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     assert.deepEqual(secondaryList.devices,[]);
     assert.equal((await secondary('/devices/PC-01/revoke','POST')).status,404);
     assert.equal((await secondary('/devices','POST',{device_id:'PC-01',confirm:true})).status,403);
+    // The existing primary binding must not override a secondary reservation.
+    assert.equal(await resolveBoundComputerPrincipal(env,device),null);
+    assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,403);
+    // Invalid reservation configuration fails closed for both identities.
+    env.MEL_PERMISSION_SECONDARY_DEVICE_IDS='*';
+    assert.equal(await resolveBoundComputerPrincipal(env,device),null);
+    assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,403);
+    env.MEL_PERMISSION_SECONDARY_DEVICE_IDS='PC-01';
     await db.prepare('UPDATE computer_devices SET token_hash=? WHERE id=?').bind('different-hash','PC-01').run();
     assert.equal(await status(),'ROTATED');
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
@@ -64,10 +72,13 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     const audit=await (await call('/audit')).json();
     assert.deepEqual(audit.events.map(x=>x.action).sort(),['DEVICE_BOUND','DEVICE_UNBOUND','GRANT_REVOKED']);
     assert.equal((await db.prepare('SELECT status FROM permission_grants WHERE grant_id=?').bind(grantId).first()).status,'REVOKED');
-    assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,409);
+    assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,403);
     const newToken='b'.repeat(43);
     const newHash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(newToken)))].map(x=>x.toString(16).padStart(2,'0')).join('');
     await db.prepare('UPDATE computer_devices SET token_hash=? WHERE id=?').bind(newHash,'PC-01').run();
+    assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,403);
+    // Explicit removal of the fixture reservation permits a new credential generation.
+    env.MEL_PERMISSION_SECONDARY_DEVICE_IDS='';
     assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,201);
     assert.equal(await resolveBoundComputerPrincipal(env,device),null);
     const newDevice=new Request('https://mel.test/',{headers:{authorization:'Bearer '+newToken,'x-mel-computer-id':'PC-01'}});

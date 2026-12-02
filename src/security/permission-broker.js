@@ -287,6 +287,7 @@ export async function maybeHandlePermissionBroker(request, env) {
       const deviceId = body?.device_id;
       if (typeof deviceId !== 'string' || !safeId(deviceId) || body?.confirm !== true)
         return fail('PERMISSION_DEVICE_ENROLLMENT_CONFIRMATION_REQUIRED', 400);
+      if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
       const now = Date.now();
       const [result] = await env.DB.batch([
         env.DB.prepare(`INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at)
