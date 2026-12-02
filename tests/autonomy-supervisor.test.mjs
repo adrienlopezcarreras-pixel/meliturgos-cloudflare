@@ -842,3 +842,36 @@ test('failed autonomy attempts remain quarantined beyond the last 100 UI rows', 
   const next = await supervisor.ensureNextJob();
   assert.equal(next.job?.optional_context?.roadmap_id, 'GEN2-17');
 });
+
+test('indexed prerequisite checks preserve legacy decisions including duplicate, external and missing parents', async () => {
+  const { createSoftwarePrerequisiteChecker, unmetSoftwarePrerequisites } = await import('../src/evolution/own-roadmap-advance.js');
+  const rows = [
+    {id:'CLOSED',status:'DONE_VERIFIED'}, {id:'EXTERNAL',status:'BLOCKED_HUMAN'},
+    {id:'EXTERNAL',status:'PLANNED'}, {id:'REVIEW',status:'REGRESSED'},
+    {id:'OTHER',external_acceptance:{status:'BLOCKED_EXTERNAL'}},
+    {id:'DUP',status:'DONE'}, {id:'DUP',status:'PLANNED'},
+  ];
+  const deps = ['CLOSED','EXTERNAL','REVIEW','OTHER','DUP','MISSING'];
+  const check = createSoftwarePrerequisiteChecker(rows,['REVIEW']);
+  assert.deepEqual(check({depends_on:deps}),['EXTERNAL','MISSING']);
+  assert.deepEqual(check({}),[]);
+  for(let n=0;n<64;n++) {
+    const item={depends_on:deps.filter((_,i)=>n&(1<<i))};
+    const expected=item.depends_on.filter(id=>!['CLOSED','REVIEW','OTHER','DUP'].includes(id));
+    assert.deepEqual(check(item),expected);
+    assert.deepEqual(unmetSoftwarePrerequisites(item,rows,['REVIEW']),expected);
+  }
+  rows[2]={id:'EXTERNAL',status:'BLOCKED_EXTERNAL'};
+  assert.deepEqual(createSoftwarePrerequisiteChecker(rows,['REVIEW'])({depends_on:deps}),['MISSING']);
+});
+
+test('MAX selection builds one dependency index per roadmap snapshot, not one per open objective', () => {
+  let reads=0;
+  const many=Array.from({length:400},(_,i)=>({id:'SCALE-'+i,
+    get status(){reads++;return i===0?'DONE_VERIFIED':'PLANNED';},
+    priority:'P1',depends_on:i===0?[]:['SCALE-0']}));
+  const next=selectNextAutonomyItem({roadmap:many,activeIds:many.slice(2).map(x=>x.id)});
+  assert.equal(next.id,'SCALE-1');
+  // Count reads, not wall-clock milliseconds: deterministic under CI load.
+  assert.ok(reads<4000, 'roadmap is scanned a bounded number of times: '+reads);
+});
