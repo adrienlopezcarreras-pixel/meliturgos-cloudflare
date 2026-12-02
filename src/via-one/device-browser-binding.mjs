@@ -1,6 +1,6 @@
 // VIA ONE — one-use native-to-browser binding exchange. Developed by Adrien Lopez.
 // This transfers device context only, never a user session or execution grant.
-const ref=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const ref=x=>typeof x==='string'&&x.length===64&&!/[^a-f0-9]/.test(x);
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 export function createDeviceBrowserBinding({db,origin,cryptoProvider=globalThis.crypto,now=()=>Date.now(),reserveAttempt}={}){
  const u=new URL(origin);if(u.protocol!=='https:'||u.origin!==origin||typeof db?.prepare!=='function'||typeof reserveAttempt!=='function'||typeof now!=='function'||!cryptoProvider?.subtle||typeof cryptoProvider.getRandomValues!=='function')throw Error('VIA_BINDING_CONFIG_INVALID');
@@ -14,7 +14,7 @@ export function createDeviceBrowserBinding({db,origin,cryptoProvider=globalThis.
  })().catch(e=>{ready=null;throw e;});return ready;}
  const digest=async token=>hex(new Uint8Array(await cryptoProvider.subtle.digest('SHA-256',new TextEncoder().encode(token))));
  return Object.freeze({async exchange(request,token){try{
-  if(!ref(token)||await reserveAttempt(request)!==true)return null;
+  if(!ref(token)||await reserveAttempt(request,token)!==true)return null;
   const source=await digest(token),browser=hex(cryptoProvider.getRandomValues(new Uint8Array(32))),target=await digest(browser);if(source===target)return null;
   await init();const t=now();if(!Number.isSafeInteger(t)||t<0||t>Number.MAX_SAFE_INTEGER-300000)return null;
   // Only original native proof bindings qualify, not host-issued temporary or previously exchanged browser bindings.
