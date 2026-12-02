@@ -303,3 +303,25 @@ test('Evidence and Linux share one PR planner while preserving exact proof jobs 
  assert.match(read('gen2-47-r2-byte-backup-ci'),/run: npm test/);
  assert.match(read('roadmap-proof-backlog-ci'),/name: roadmap-complete-evidence-ledger/);
 });
+
+test('GitHub relay PR checks cannot queue behind the live production watcher',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const legacy=read('github-action-relay'),entry=read('linux-contracts-ci');
+ const f=families.find(x=>x.name==='github-action-relay');assert.ok(f);
+ assert.equal(f.paths.length,13);
+ assert.deepEqual(f.tests,['tests/gen2/github-actions-oidc.test.mjs','tests/gen2/github-action-relay.test.mjs','tests/gen2/github-action-relay-watch.test.mjs','tests/gen2/platform-control-capabilities.test.mjs']);
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const plan=select([path]);assert.ok(plan.families.includes(f.name),path);
+  assert.ok(plan.install&&plan.check);for(const file of f.tests)assert.ok(plan.tests.includes(file),file);
+ }
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/cron: '\*\/5 \* \* \* \*'/);
+ assert.match(legacy,/group: github-action-relay\n  cancel-in-progress: false/);
+ assert.match(legacy,/MEL_RELAY_WATCH_SECONDS:/);
+ assert.match(legacy,/id-token: write/);
+ assert.match(legacy,/node scripts\/github-action-relay-runner\.mjs/);
+ assert.doesNotMatch(entry,/id-token:\s*write|actions:\s*write/);
+ assert.ok(!select([f.paths[0]],{baseRef:'other'}).families.includes(f.name));
+});
