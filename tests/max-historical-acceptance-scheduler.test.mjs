@@ -163,7 +163,7 @@ test('MAX checks each immutable acceptance receipt once per state and rechecks o
   const proof=job.result_json.roadmap_code_acceptance;
   let paths=proof.code_paths,reads=0;
   Object.defineProperty(proof,'code_paths',{enumerable:true,get(){reads++;return paths;}});
-  const repository={list:async()=>[job]};
+  const repository={list:async()=>[job],create:async()=>{throw new Error('read-only state must not create jobs');}};
   const supervisor=new AutonomySupervisor({repository,roadmap:[f.parent,f.child]});
   const first=await supervisor.state();
   assert.ok(first.completedIds.includes(f.parent.id));
