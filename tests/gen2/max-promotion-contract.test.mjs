@@ -288,3 +288,18 @@ test('already synchronized full candidate skips the extra promotion runner, but 
  assert.ok(full.indexOf('Runtime dependency security gate')<full.indexOf('id: promotion_preflight'));
  assert.match(s,/permissions:\n  contents: read/);
 });
+
+test('candidate sync recovers missing dispatch on equal refs without repeated failed automatic qualifications',async()=>{
+ const s=await read('.github/workflows/candidate-fast-forward.yml');
+ assert.match(s,/if \[ "\$main_sha" = "\$current_candidate_sha" \]; then\n            candidate_sha="\$main_sha"\n            already_equal=true/);
+ assert.match(s,/jq -e '\.workflow_runs \| type == "array"'/);
+ assert.match(s,/if \[ "\$already_equal" = true \] && \[ "\$GITHUB_EVENT_NAME" != workflow_dispatch \] && \[ "\$attempted" -gt 0 \]; then/);
+ assert.ok(s.indexOf('CANDIDATE_FULL_CI_ALREADY_ACTIVE')<s.indexOf('CANDIDATE_FULL_CI_PREVIOUSLY_ATTEMPTED'));
+ assert.ok(s.indexOf('CANDIDATE_FULL_CI_ALREADY_VERIFIED')<s.indexOf('CANDIDATE_FULL_CI_PREVIOUSLY_ATTEMPTED'));
+ assert.ok(s.indexOf('CANDIDATE_FULL_CI_PREVIOUSLY_ATTEMPTED')<s.indexOf('full-candidate-ci.yml/dispatches'));
+ assert.equal((s.match(/git push origin origin\/main:refs\/heads\/candidate\/mel-clean-autonomy/g)||[]).length,1);
+ assert.equal((s.match(/full-candidate-ci\.yml\/dispatches/g)||[]).length,1);
+ assert.equal((s.match(/git ls-remote origin refs\/heads\/candidate\/mel-clean-autonomy/g)||[]).length,2);
+ assert.ok(s.lastIndexOf('CANDIDATE_CI_SUPERSEDED')<s.indexOf('full-candidate-ci.yml/dispatches'));
+ assert.match(s,/Candidate already contains main and has its own commits\."\n            exit 0/);
+});
