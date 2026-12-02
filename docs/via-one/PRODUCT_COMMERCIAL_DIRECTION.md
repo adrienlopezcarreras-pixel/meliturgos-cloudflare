@@ -1,6 +1,9 @@
 # VIA ONE — orientation produit et préparation commerciale
 Décision propriétaire : 2 décembre 2026. La direction commerciale est retenue; aucune mise en vente, dépense, modification d'autorisation ou promesse de résultat n'est autorisée par ce document.
  
+## Attribution et propriété
+Créateur, fondateur et propriétaire déclaré du produit : Adrien Lopez. Mention officielle : **Développé par Adrien Lopez**. Appliquer le contrat [PRODUCT_OWNERSHIP.md](PRODUCT_OWNERSHIP.md) et préserver les droits des tiers.
+
 ## Positionnement
 VIA ONE : Tout votre travail. Une seule interface. Partout.
 Atelier numérique intelligent, portable et modulaire, orienté continuité de projet et production. MEL Web et VIA ONE partagent une identité et des contrats; les moteurs restent isolés. Le produit doit fonctionner pour une personne sans lien avec le compte fondateur, sans connaissance de GitHub, du terminal ou des infrastructures.
