@@ -221,3 +221,34 @@ test('successful long repair is not repeated based on observations before its co
     assert.equal(calls, 2);
   } finally { db.close(); }
 });
+
+test('orphan pointer is reconciled only to an existing exact canonical repair without replay', async () => {
+  const { deriveDevelopmentJobId } = await import('../src/evolution/development-request-identity.js');
+  const { createHash } = await import('node:crypto');
+  const db = sqliteD1();
+  try {
+    let calls = 0, request;
+    const enqueue = async options => { calls++; request = options; return { job_id: 'lost-pointer' }; };
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T });
+    await queueErrorRepairs(db, { enqueue, now: T });
+    const id = await deriveDevelopmentJobId(request);
+    const seed = 'error-ledger\n' + request.requestKey.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0,200) + '\n' + request.goal.toLowerCase();
+    assert.equal(id, 'error-ledger-' + createHash('sha256').update(seed).digest('hex').slice(0,32));
+    await repairJob(db, id, 'WAITING_DEPENDENCY');
+    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN goal TEXT').run();
+    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN requested_by TEXT').run();
+    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN optional_context TEXT').run();
+    const later = T + 86400000;
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: later })).reconciliation.status, 'RECONCILIATION_REQUIRED');
+    await db.prepare('UPDATE dev_jobs SET goal=?,requested_by=?,optional_context=? WHERE id=?')
+      .bind(request.goal,'mel-autonomy',JSON.stringify({source:'error-ledger'}),id).run();
+    const restored = await queueErrorRepairs(db, { enqueue, now: later });
+    assert.equal(restored.reconciliation.status, 'NO_MISSING_REPAIRS');
+    assert.equal(restored.queued, 0);
+    const row = await db.prepare('SELECT * FROM mel_error_ledger').first();
+    assert.equal(row.job_id,id);
+    assert.equal(row.repairs,1);
+    assert.equal(row.queued_at,T);
+    assert.equal(calls,1);
+  } finally { db.close(); }
+});
