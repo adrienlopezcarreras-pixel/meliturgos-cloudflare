@@ -38,3 +38,36 @@ test('registry mutation requires the exact verified consent and a live V3 sessio
  const {approval_id,ttl_seconds,...rest}=spec,rev={...rest,action:'revoke_broker_mapping_from_session',mapping_id:created.mapping_id},rr=request(),c=await f.service.begin(request(),rev);
  assert.equal(await f.service.verify(rr,rev,evidence(c)),true);await sessions.revoke('digest',200);assert.equal(await store.revokeFromSession(rr,session,target,created.mapping_id),false);assert.equal((await store.resolve(session,target)).mapping_id,created.mapping_id);
 });
+test('two-phase mounted HTTP consent commits exact create and revoke once',async t=>{
+ const {createMappingConsentHttp}=await import('../src/via-one/mapping-consent-http.js');
+ const {maybeHandleViaIdentity}=await import('../src/via-one/identity-mount.js');
+ const {createD1BrokerMappings}=await import('../src/via-one/d1-broker-mappings.js');
+ const {createD1LoginContext}=await import('../src/via-one/d1-login-context.js');
+ const {createD1IdentityStore}=await import('../src/via-one/d1-identity-store.js');
+ const {provisionSessionFixture}=await import('./via-one-session-fixtures.mjs');
+ const f=await fixture(t),db=f.db;
+ const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null},async all(){return {results:stmt.all(...args)}}}}}}};
+ await provisionSessionFixture(adapter,session);const ctx=createD1LoginContext(adapter,{cryptoProvider:webcrypto,now:()=>200});await ctx.grant(session);
+ db.prepare('INSERT INTO via_trusted_device_keys(key_id,tenant_id,workspace_id,owner_id,device_id,edition,public_key,registered_at) VALUES (?,?,?,?,?,?,?,?)').run('device-key',session.tenant_id,session.workspace_id,session.owner_id,session.device_id,session.edition,'fixture',200);
+ const sessions=createD1IdentityStore(adapter);assert.equal(await sessions.issue({...session,authentication_id:'proof',token_hash:'digest',credential_id:'credential',credential_rp_id:rpID}),true);
+ const founder={...session,broker_owner:'legacy'},store=createD1BrokerMappings(adapter,{founder,authorizeChange:f.service.authorizeChange,cryptoProvider:webcrypto,now:()=>200});
+ const config={origin,founder,resolveSession:async()=>session,consent:f.service,mappings:store,cryptoProvider:webcrypto,now:()=>200,enableCreation:true,enableRevocation:true};
+ const h=createMappingConsentHttp(config),env={VIA_IDENTITY_ENABLED:'true',VIA_IDENTITY_ORIGIN:origin,MEL_PUBLIC_ORIGIN:'https://mel.invalid',VIA_IDENTITY_SERVICE:{fetch:h}};
+ const url='/api/via-one/identity/v1/permissions/consent/';const post=(phase,body,headers={})=>maybeHandleViaIdentity(new Request(origin+url+phase,{method:'POST',headers:{origin,'content-type':'application/json',cookie:'__Host-via_session='+'a'.repeat(64),...headers},body:JSON.stringify(body)}),env);
+ const target={target_device_id:'pc',scope:'mel:execute'},create={operation:'create',...target,ttl_seconds:3600};
+ assert.equal((await post('begin',create,{origin:'https://evil.invalid'})).status,403);
+ assert.equal((await post('begin',{...create,approval_id:'client'})).status,400);
+ const br=await post('begin',create);assert.equal(br.status,200);const b=await br.json();assert.match(b.approval_id,/^[a-f0-9]{64}$/);
+ const finish={...create,approval_id:b.approval_id,...evidence(b)};
+ assert.equal((await post('finish',{...finish,ttl_seconds:60})).status,403);
+ assert.equal((await post('finish',finish)).status,200);assert.equal((await post('finish',finish)).status,403);
+ const mapping=await store.resolve(session,target);assert.ok(mapping);
+ const revoke={operation:'revoke',...target,mapping_id:mapping.mapping_id},c=await (await post('begin',revoke)).json();assert.equal(c.approval_id,undefined);
+ assert.equal((await post('finish',{...revoke,...evidence(c)})).status,200);assert.equal(await store.resolve(session,target),null);
+});
+test('consent HTTP fails closed when disabled or session is temporary',async t=>{
+ const {createMappingConsentHttp}=await import('../src/via-one/mapping-consent-http.js');const f=await fixture(t);
+ const config={origin,founder:{...session,broker_owner:'legacy'},resolveSession:async()=>session,consent:f.service,mappings:{createFromSession:async()=>{throw Error('must not commit');}},cryptoProvider:webcrypto,now:()=>200};
+ const r=()=>new Request(origin+'/api/via-one/identity/v1/permissions/consent/begin',{method:'POST',headers:{origin,'content-type':'application/json',cookie:'__Host-via_session='+'a'.repeat(64)},body:JSON.stringify({operation:'create',target_device_id:'pc',scope:'mel:execute',ttl_seconds:3600})});
+ assert.equal((await createMappingConsentHttp(config)(r())).status,503);assert.equal((await createMappingConsentHttp({...config,enableCreation:true,resolveSession:async()=>({...session,temporary:true})})(r())).status,403);
+});
