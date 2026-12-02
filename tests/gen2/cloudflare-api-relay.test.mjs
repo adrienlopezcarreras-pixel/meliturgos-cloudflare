@@ -251,3 +251,19 @@ test('GEN2-53 Cloudflare relay obtains production version/SHA provenance indepen
   assert.match(provenance,/beforeSha !== afterSha \|\| beforeVersion !== afterVersion/);
   assert.doesNotMatch(runner,/production_provenance\s*=\s*\{[^}]*message:/);
 });
+
+test('scheduled physical diagnostics do not pile up behind a blocked or busy Companion queue', () => {
+  const now=1_800_000_000_000;
+  const device=(state)=>({id:state,platform:'windows',online:true,halted:false,last_seen_at:now-100,
+    metadata:{remote_access_enabled:true,engine_heartbeat_at:now-100,
+      command_queue_diag:{state,received_at:now-100}}});
+  const blocked=['starting','supervision_failed','proposal_poll_failed','journal_read_failed',
+    'journal_delivery_failed','journal_cleanup_failed','claim_failed','halted','executing','processing_failed','unknown'];
+  for(const state of blocked){
+    assert.equal(selectAuthorizedWindowsCompanion([device(state)],now).device,null,state);
+  }
+  for(const state of ['idle','completed']){
+    assert.equal(selectAuthorizedWindowsCompanion([device(state)],now).device?.id,state);
+  }
+  assert.equal(selectAuthorizedWindowsCompanion([device('journal_delivery_failed'),device('idle')],now).device?.id,'idle');
+});
