@@ -223,3 +223,18 @@ test('a risky change waits for a fresh exact-SHA backup receipt and a matching i
   assert.equal(code({ restoreProof: { ...proof, identical: false } }), 'RESTORE_COMPARISON_DIVERGENT');
   assert.equal(code({ restoreProof: { ...proof, tables: { ...proof.tables, dev_jobs: { ...table, fingerprint_match: false } } } }), 'RESTORE_COMPARISON_DIVERGENT');
 });
+
+test('risky backup receipt cannot bypass freshness using a future timestamp or invalid clock/window', async()=>{
+  const {riskyChangeBackupGate,DEFAULT_RELEASE_BACKUP_MAX_AGE_MS}=await import('../src/backup/system-backup-runtime.js');
+  const now=Date.parse('2026-12-02T03:00:00Z'),sha='a'.repeat(40);
+  const binding={ok:true,deployed_sha:sha,snapshot_id:'snap',snapshot_created_at:new Date(now-60_000).toISOString()};
+  const restoreProof={ok:true,isolated:true,identical:true,production_written:false,tables:{dev_jobs:{same:true,fingerprint_match:true}}};
+  const check=(overrides={})=>riskyChangeBackupGate({binding,restoreProof,sha,now,...overrides});
+  assert.equal(check().promotion_allowed,true);
+  for(const stamp of [new Date(now+1).toISOString(),'invalid',new Date(now-DEFAULT_RELEASE_BACKUP_MAX_AGE_MS-1).toISOString()]){
+    assert.equal(check({binding:{...binding,snapshot_created_at:stamp}}).code,'BACKUP_RECEIPT_STALE');
+  }
+  for(const maxAgeMs of [NaN,Infinity,-1,0,49*60*60*1000])assert.equal(check({maxAgeMs}).code,'BACKUP_RECEIPT_TIME_POLICY_INVALID');
+  assert.equal(check({now:NaN}).code,'BACKUP_RECEIPT_TIME_POLICY_INVALID');
+  assert.equal(check({binding:{...binding,snapshot_created_at:new Date(now-DEFAULT_RELEASE_BACKUP_MAX_AGE_MS).toISOString()}}).promotion_allowed,true);
+});

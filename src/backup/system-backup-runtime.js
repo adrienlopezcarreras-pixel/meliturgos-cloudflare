@@ -573,7 +573,9 @@ export function riskyChangeBackupGate({ binding = null, restoreProof = null, sha
   if (!binding?.ok || !binding.snapshot_id) return block('BACKUP_RECEIPT_REQUIRED');
   if (sha && binding.deployed_sha !== sha) return block('BACKUP_RECEIPT_SHA_MISMATCH');
   const createdAt = Date.parse(String(binding.snapshot_created_at || ''));
-  if (!Number.isFinite(createdAt) || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');
+  if (!Number.isFinite(now) || !Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0
+      || maxAgeMs > 48 * 60 * 60 * 1000) return block('BACKUP_RECEIPT_TIME_POLICY_INVALID');
+  if (!Number.isFinite(createdAt) || createdAt > now || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');
   if (!restoreProof || restoreProof.ok !== true || restoreProof.isolated !== true) return block('ISOLATED_RESTORE_PROOF_REQUIRED');
   if (restoreProof.production_written !== false) return block('RESTORE_WROTE_PRODUCTION');
   const tables = Object.values(restoreProof.tables || {});
