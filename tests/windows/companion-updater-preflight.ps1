@@ -5,13 +5,15 @@ $root = Join-Path ([IO.Path]::GetTempPath()) ('mel-updater-preflight-' + [Guid]:
 $oldLocal = $env:LOCALAPPDATA
 $source = Join-Path $PSScriptRoot '../../windows-companion/Update-MEL-Computer-Companion.ps1'
 $required = @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')
-$script:approval = $null
-$script:promptCount = 0
-function Read-Host {
-  $script:promptCount++
-  if ($null -eq $script:approval) { throw 'UNEXPECTED_OWNER_PROMPT' }
-  return $script:approval
-}
+# The updater runs in its own script scope; capture a dedicated mutable
+# fixture object rather than resolving $script:approval in the callee.
+$fixturePrompt = @{ approval = $null; count = 0 }
+$mockReadHost = {
+  $fixturePrompt.count++
+  if ($null -eq $fixturePrompt.approval) { throw 'UNEXPECTED_OWNER_PROMPT' }
+  return $fixturePrompt.approval
+}.GetNewClosure()
+Set-Item -Path Function:Read-Host -Value $mockReadHost
 function Start-Process { throw 'UNEXPECTED_PROCESS_START' }
 function Stop-Process { throw 'UNEXPECTED_PROCESS_STOP' }
 function Get-CimInstance { throw 'UNEXPECTED_PROCESS_ENUMERATION' }
@@ -42,8 +44,8 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
   if ($changeSupport) {
     Set-Content -LiteralPath (Join-Path $package $worker) -Value '# updated fixture worker' -Encoding ASCII
   }
-  $script:approval = if ($approval) { $approval } else { $null }
-  $script:promptCount = 0
+  $fixturePrompt.approval = if ($approval) { $approval } else { $null }
+  $fixturePrompt.count = 0
   $before = Snapshot $caseRoot
   if ($changeSupport -and $approval -ceq 'METTRE_A_JOUR') {
     $oldWorker = Join-Path $mel $worker
@@ -58,7 +60,7 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
     if ($failure -ne $expected) { throw "PREFLIGHT_EXPECTED_ERROR:${label}:${failure}" }
   } elseif ($null -ne $failure) { throw "PREFLIGHT_UNEXPECTED_ERROR:${label}:${failure}" }
   $expectedPrompts = if ($approval) { 1 } else { 0 }
-  if ($script:promptCount -ne $expectedPrompts) { throw "PREFLIGHT_PROMPT_COUNT:$label" }
+  if ($fixturePrompt.count -ne $expectedPrompts) { throw "PREFLIGHT_PROMPT_COUNT:$label" }
   if ((Snapshot $caseRoot) -cne $before) { throw "PREFLIGHT_CHANGED_FILES:$label" }
   Write-Host "PASS $label"
 }
