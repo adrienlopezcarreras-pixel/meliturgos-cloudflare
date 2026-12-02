@@ -351,7 +351,7 @@
         "project": "mel-group6705044/MEL-project",
         "mr": 75,
         "branch": "integration/via-mel-companion-audit-20261120",
-        "candidate_head": "aa41e4518cae5dbcf58ff0578fd570bb221b41f5",
+        "candidate_head": "7d3033ad178afd8e5d08cad4315f7bebb0dace82",
         "pipeline": 3140139357,
         "qualification": "created; exact two-file Python unit suite passed locally",
         "latest_change": "Retain owned audio process receipt on failed startup cleanup, expose cleanup_pending and permit targeted stop retry.",
@@ -367,19 +367,24 @@
           "scope": "authenticated health and grants GET, owner binding, read-only local dashboard, no secrets exposed, no local authorization change",
           "tests": "added, not executed",
           "ci": "running",
-          "pipeline": 3141647805,
+          "pipeline": 3141660861,
           "physical_windows": false,
-          "remaining": "native attended grant creation and full acceptance; qualify native revocation and web panel",
+          "remaining": "qualify all native operations and full real Windows acceptance",
           "native_existing_features": "WinForms owner login, inventory, audit and explicitly confirmed revocation",
           "native_fix": {
             "commit": "aa41e4518cae5dbcf58ff0578fd570bb221b41f5",
             "scope": "validate effective_status transition in native revocation receipt; refuse expired selection and inconsistent receipt",
             "tests": "added, not executed"
+          },
+          "native_create": {
+            "commit": "2520a36ad7ccbb3ed4c0dace277f43e7e4eb4f9c",
+            "scope": "explicit native owner confirmation, exact device, bounded TTL, idempotency key, independent audit and grant readback, no automatic retry",
+            "tests": "added, menu inventory expectations updated; not executed"
           }
         }
       },
       "budget_extra_eur": 0,
-      "next_action": "Qualify Broker #3368 exact candidate; finish native owner-confirmed grant creation; verify existing native audit and revocation against new effective_status. No LAB restart, extra spend or local permission changes.",
+      "next_action": "Qualify Broker #3368 exact candidate and native Permission Center including creation, revocation and audit; reconcile current main without discarding changes, merge/deploy only after qualification. No local grants changed, LAB remains suspended, no extra spend.",
       "broker": {
         "pr": 3368,
         "candidate_head": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
