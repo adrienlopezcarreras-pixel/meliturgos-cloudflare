@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isSubstantialMelTask, requiresOperationalMelWork, findMelWorkReference, buildSubstantialMelNodes, launchSubstantialMelTask } from '../src/work/mel-general-kickoff.js';
-import { createWorkDag, WorkDagRunner } from '../src/work/work-dag.js';
+import { createWorkDag, WorkDagRunner, DevJobWorkDagStore, verifyWorkDag } from '../src/work/work-dag.js';
 import { OpenLoopService } from '../src/conversations/open-loop-service.js';
 
 const GOAL = 'Rédige une étude complète et détaillée sur la comparaison de trois méthodes documentaires. Décompose les preuves, vérifie les limites, conserve les notes en étapes et produis un véritable livrable en plusieurs parties, avec une vérification finale.';
@@ -70,7 +70,7 @@ test('large goal kickoff stores a real job and schedules a single background nod
 });
 
 test('Work DAG yields at every bounded successful checkpoint and resumes', async () => {
-  let stored = createWorkDag({
+  const initial = createWorkDag({
     id:'example-work',jobId:'example-work',goal:GOAL,nodes:[
       {id:'a',kind:'TASK',idempotent:true,payload:{}},
       {id:'b',kind:'TASK',depends_on:['a'],idempotent:true,payload:{}},
@@ -78,7 +78,13 @@ test('Work DAG yields at every bounded successful checkpoint and resumes', async
     ],
   });
   const sequence = [];
-  const store = { load: async () => structuredClone(stored), save: async dag => {stored=structuredClone(dag);return structuredClone(stored);} };
+  let job = {id:initial.job_id,result_json:{}};
+  let writes = 0;
+  const store = new DevJobWorkDagStore({
+    get: async () => structuredClone(job),
+    update: async (id, patch) => {assert.equal(id,job.id);writes++;job={...job,...structuredClone(patch)};},
+  },initial.job_id);
+  await store.save(initial);
   const runner = new WorkDagRunner({store,executors:{TASK:async node => {sequence.push(node.id);return {artifacts:[{kind:'step',text:node.id}]};}}});
   const first = await runner.run(null,{maxSteps:1});
   assert.equal(first.status,'RUNNING');
@@ -88,10 +94,16 @@ test('Work DAG yields at every bounded successful checkpoint and resumes', async
   assert.deepEqual(sequence,['a','b']);
   assert.equal(second.status,'RUNNING');
   const third = await runner.run(null,{maxSteps:1});
-  // The third step has completed but the completion marker is committed on the next tick.
+  // The last bounded step persists the terminal completion marker.
   assert.deepEqual(sequence,['a','b','c']);
   assert.ok(third.nodes.every(node=>node.status==='COMPLETED'));
+  assert.equal(third.status,'COMPLETED');
+  assert.equal(await verifyWorkDag(third),true);
+  const completedWrites = writes;
   const final = await runner.run(null,{maxSteps:1});
+  assert.equal(writes,completedWrites);
+  assert.deepEqual(final,third);
+  assert.equal(final.audit.filter(row=>row.event==='WORK_DAG_COMPLETED').length,1);
   assert.equal(final.status,'COMPLETED');
   assert.deepEqual(sequence,['a','b','c']);
 });

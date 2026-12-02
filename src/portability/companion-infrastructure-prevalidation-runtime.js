@@ -1,5 +1,5 @@
 import { companionTaskIntervalOpen } from '../evolution/companion-proof-policy.js';
-import { createCompanionSovereigntyExecutor } from './companion-sovereignty-executor.js';
+import { createPeriodicCompanionReceiptStore } from './periodic-companion-receipt-store.js';
 import { createCompanionRuntimeProviderAdapter } from './companion-runtime-provider-adapter.js';
 import { createCompanionObjectStorageAdapter } from './companion-object-storage-adapter.js';
 import { createCompanionDatabaseAdapter } from './companion-database-adapter.js';
@@ -103,6 +103,11 @@ export async function runCompanionInfrastructurePrevalidationRuntime(env,{
     });
   }
 
+  // Targeted or forced validations cannot bypass an outstanding receipt.
+  const receiptStore=createPeriodicCompanionReceiptStore(env.DB,'infrastructure');
+  const recovered=await receiptStore.recoverOutstanding();
+  if(recovered)return recovered;
+
   const prior=await loadState(env.DB);
   const last=Number(prior.last_run_at||0);
   // Parked only while the companion is absent. The next call retries at once
@@ -159,8 +164,8 @@ export async function runCompanionInfrastructurePrevalidationRuntime(env,{
 
   const registryStore=new D1AlternativeRegistryStore(env.DB);
 
-  const execute=createCompanionSovereigntyExecutor(env,{
-    deviceId:device.id,
+  const execute=receiptStore.createExecutor(env,{
+    sourceSha,deviceId:device.id,
     timeoutMs:Number(env?.MEL_LOCAL_SOVEREIGNTY_COMMAND_TIMEOUT_MS)||90000,
   });
 

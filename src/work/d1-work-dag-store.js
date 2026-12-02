@@ -78,7 +78,14 @@ export class D1WorkDagStore {
         updated_at INTEGER NOT NULL
       )`).run();
     }
-    await this.ready;
+    const pending = this.ready;
+    try {
+      await pending;
+    } catch (error) {
+      // A transient D1 failure must not permanently poison this store.
+      if (this.ready === pending) this.ready = null;
+      throw error;
+    }
   }
 
   async load() {

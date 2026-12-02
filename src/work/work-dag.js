@@ -207,7 +207,7 @@ export class WorkDagRunner {
     return this.store.save(dag);
   }
 
-  async run(initialDag = null, { maxSteps = Infinity } = {}) {
+  async run(initialDag = null, { maxSteps = Infinity, assertActive = () => {} } = {}) {
     // A bounded number of nodes per invocation lets cron resume long jobs
     // without keeping a single HTTP request or Worker alive for the whole job.
     const budget = maxSteps === Infinity ? Infinity : Math.max(1, Math.min(16, Number(maxSteps) || 1));
@@ -215,15 +215,37 @@ export class WorkDagRunner {
     let dag = initialDag || await this.store.load();
     if (!dag) throw Object.assign(new Error('WORK_DAG_NOT_FOUND'), { code: 'WORK_DAG_NOT_FOUND' });
     this.assertBinding(dag);
+    assertActive();
 
-    for (const node of dag.nodes) {
-      if (node.status !== WORK_NODE_STATUS.RUNNING) continue;
-      if (!node.idempotent) {
-        node.status = WORK_NODE_STATUS.BLOCKED;
-        node.error = 'INTERRUPTED_NON_IDEMPOTENT_NODE';
-        dag.status = WORK_DAG_STATUS.BLOCKED;
-        return this.persist(dag, 'WORK_DAG_FAIL_CLOSED_ON_INTERRUPTED_NODE', { node_id: node.id });
-      }
+    // A verified terminal checkpoint is a read, not another completion.
+    if (dag.status === WORK_DAG_STATUS.COMPLETED &&
+        dag.nodes.every(node => node.status === WORK_NODE_STATUS.COMPLETED)) {
+      await verifyWorkDag(dag);
+      return dag;
+    }
+
+    // A durably blocked mission must not be rewritten or prepare other nodes
+    // for replay on each supervisor tick. Only an explicit resolution that
+    // changes the blocking node state may make the mission runnable again.
+    if (dag.status === WORK_DAG_STATUS.BLOCKED &&
+        dag.nodes.some(node => [WORK_NODE_STATUS.BLOCKED, WORK_NODE_STATUS.FAILED].includes(node.status))) {
+      await verifyWorkDag(dag);
+      return dag;
+    }
+
+    // Persist may return a new object; never retain node references across
+    // checkpoint writes. Refuse ambiguous side effects before any retry.
+    const unsafe = dag.nodes.find(node => node.status === WORK_NODE_STATUS.RUNNING && !node.idempotent);
+    if (unsafe) {
+      unsafe.status = WORK_NODE_STATUS.BLOCKED;
+      unsafe.error = 'INTERRUPTED_NON_IDEMPOTENT_NODE';
+      dag.status = WORK_DAG_STATUS.BLOCKED;
+      return this.persist(dag, 'WORK_DAG_FAIL_CLOSED_ON_INTERRUPTED_NODE', { node_id: unsafe.id });
+    }
+    const interruptedIds = dag.nodes.filter(node => node.status === WORK_NODE_STATUS.RUNNING).map(node => node.id);
+    for (const id of interruptedIds) {
+      assertActive();
+      const node = dag.nodes.find(candidate => candidate.id === id);
       node.status = WORK_NODE_STATUS.PENDING;
       node.result = null;
       node.artifacts = [];
@@ -233,6 +255,7 @@ export class WorkDagRunner {
     }
 
     while (true) {
+      assertActive();
       if (dag.nodes.every((node) => node.status === WORK_NODE_STATUS.COMPLETED)) {
         dag.status = WORK_DAG_STATUS.COMPLETED;
         return this.persist(dag, 'WORK_DAG_COMPLETED');
@@ -260,6 +283,7 @@ export class WorkDagRunner {
       const node = dag.nodes.find((candidate) => candidate.id === ready.id);
 
       try {
+        assertActive();
         if (node.kind === 'TEACHER') {
           const request = node.payload?.request;
           if (!request || request.type !== 'MEL_TEACHER_REVIEW_REQUEST' || !request.request_id) {
@@ -274,6 +298,7 @@ export class WorkDagRunner {
         const executor = this.executors[node.kind] || this.executors[node.kind.toLowerCase()];
         if (!executor) throw Object.assign(new Error(`WORK_EXECUTOR_REQUIRED:${node.kind}`), { code: 'WORK_EXECUTOR_REQUIRED' });
         const result = clean(await executor(node, dag));
+        assertActive();
         const artifacts = Array.isArray(result?.artifacts) ? clean(result.artifacts) : [];
         node.result = result;
         node.artifacts = artifacts;
@@ -289,6 +314,10 @@ export class WorkDagRunner {
           return this.persist(dag, 'WORK_DAG_YIELDED_FOR_RESUME', { completed_now: completedNow, budget });
         }
       } catch (error) {
+        // Lost ownership is not a task failure; preserve the last durable
+        // RUNNING checkpoint for the next legitimate owner.
+        assertActive();
+        if (error?.code === 'WORK_DAG_LEASE_LOST') throw error;
         node.status = WORK_NODE_STATUS.FAILED;
         node.error = String(error?.code || error?.message || error).slice(0, 1000);
         dag.status = WORK_DAG_STATUS.BLOCKED;

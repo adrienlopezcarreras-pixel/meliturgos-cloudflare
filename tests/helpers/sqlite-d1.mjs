@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 // Real SQL, disposable in-memory database. Never opens project D1 files.
-export function sqliteD1({ maintenanceFence = false } = {}) {
+export function sqliteD1({ maintenanceFence = false, transactionalBatch = true } = {}) {
   const sqlite = new DatabaseSync(':memory:');
   if (maintenanceFence) sqlite.exec('CREATE TABLE dev_bridge_state (bridge_id TEXT PRIMARY KEY, last_seen INTEGER, status TEXT, metadata_json TEXT)');
   const db = {
@@ -15,7 +15,8 @@ export function sqliteD1({ maintenanceFence = false } = {}) {
       };
     },
     async batch(statements) {
-      sqlite.exec('BEGIN');
+      if (!transactionalBatch) { const results=[]; for (const statement of statements) results.push(await statement.run()); return results; }
+      sqlite.exec('BEGIN IMMEDIATE');
       try {
         const results=statements.map(statement=>statement.runSync());
         sqlite.exec('COMMIT');

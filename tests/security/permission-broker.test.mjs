@@ -535,6 +535,7 @@ test('MEL execution grants require an exact authorized device and are revoked im
   assert.equal((await assertPermissionGrant(e,{...context,deviceId:'pc-02'})).ok,false);
   const wildcard=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{...payload,resource:'*'},{'idempotency-key':'mel-execute-wildcard-denied-0001'}),e);
   assert.equal(wildcard.status,501);
+  assert.equal((await wildcard.json()).code,'PERMISSION_SCOPE_NOT_IMPLEMENTED');
   const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
   assert.equal(revoked.status,200);
   assert.equal((await assertPermissionGrant(e,context)).ok,false);

@@ -6,6 +6,7 @@ on:
       - 'src/api/native-chat.js'
       - 'src/work/mel-general-kickoff.js'
       - 'src/work/work-dag.js'
+      - 'tests/work-dag-resume.test.mjs'
       - 'src/work/d1-work-run-lease.js'
       - 'src/capabilities/work-capabilities.js'
       - 'tests/work-augmentio-goal-context.test.mjs'
@@ -15,6 +16,10 @@ on:
       - 'tests/conversations/open-loop-service.test.mjs'
       - 'tests/conversations/work-open-loop-integration.test.mjs'
       - 'src/index.js'
+      - 'src/portability/periodic-companion-receipt-store.js'
+      - 'src/portability/atomic-dispatch.mjs'
+      - 'src/portability/companion-sovereignty-executor.js'
+      - 'tests/gen2/periodic-atomic-dispatch*.test.mjs'
       - 'src/pages/full-interface-v2.js'
       - 'tests/mel-general-durable-work.test.mjs'
       - 'tests/d1-work-run-lease.test.mjs'
@@ -39,6 +44,8 @@ jobs:
       - run: npm ci
       - name: Verify syntax and imports
         run: npm run check
+      - name: Verify atomic remote receipt recovery on local D1
+        run: node --test tests/gen2/periodic-atomic-dispatch-d1.test.mjs tests/gen2/periodic-atomic-dispatch.test.mjs
       - name: Verify open-loop truthful progress and deferred runs
         run: node --test tests/conversations/open-loop-capabilities.test.mjs
       - name: Prove claim-owner compare-and-swap and expired resume recovery
@@ -55,6 +62,8 @@ jobs:
         run: node --test tests/d1-work-run-lease.test.mjs
       - name: Validate existing Work DAG contracts
         run: node --test tests/mel-work-kickoff.test.mjs
+      - name: Validate interrupted Work DAG recovery and durable checkpoints
+        run: node --test tests/work-dag-resume.test.mjs
       - name: Preserve candidate-branch precondition for isolated Dev Bridge tests
         run: git switch -c candidate/mel-core-durable-ci
       - name: Full regression suite

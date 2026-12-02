@@ -1,5 +1,5 @@
 import { companionTaskIntervalOpen } from '../evolution/companion-proof-policy.js';
-import { createCompanionSovereigntyExecutor } from './companion-sovereignty-executor.js';
+import { createPeriodicCompanionReceiptStore } from './periodic-companion-receipt-store.js';
 import { createCompanionSourceControlAdapter } from './companion-source-control-adapter.js';
 import { SovereigntyCandidateStore, scopeSovereigntyCandidateStore } from './sovereignty-candidate-store.js';
 import { D1AlternativeRegistryStore } from './d1-alternative-registry-store.js';
@@ -55,6 +55,11 @@ export async function runCompanionSourceControlPrevalidationRuntime(env,{
   sourceSha=String(env?.MEL_DEPLOYED_GIT_SHA||env?.MEL_SOURCE_SHA||'').trim().toLowerCase(),
 }={}){
   if(!env?.DB)return{ok:true,skipped:true,reason:'DB_NOT_CONFIGURED'};
+  // Run reconciliation even while Windows is offline or the deployed SHA is
+  // temporarily unavailable. This tick is read-only with respect to commands.
+  const receiptStore=createPeriodicCompanionReceiptStore(env.DB,'source_control');
+  const recovered=await receiptStore.recoverOutstanding();
+  if(recovered)return recovered;
   if(!/^[0-9a-f]{40}$/.test(sourceSha)){
     return{ok:true,skipped:true,reason:'SOURCE_SHA_UNAVAILABLE'};
   }
@@ -106,8 +111,8 @@ export async function runCompanionSourceControlPrevalidationRuntime(env,{
 
   const registryStore=new D1AlternativeRegistryStore(env.DB);
 
-  const execute=createCompanionSovereigntyExecutor(env,{
-    deviceId:device.id,
+  const execute=receiptStore.createExecutor(env,{
+    sourceSha,deviceId:device.id,
     timeoutMs:Number(env?.MEL_LOCAL_SOVEREIGNTY_COMMAND_TIMEOUT_MS)||90000,
   });
 

@@ -61,3 +61,51 @@ test('leased Work DAG persistence fails closed on expired lease or missing owner
     assert.throws(()=>bound.bindRunLease({dagId:'another-job',token:'x'}),{code:'WORK_DAG_LEASE_ID_MISMATCH'});
   } finally { db.close(); }
 });
+
+test('transient D1 initialization failure recovers on the same store', async () => {
+  const sqlite=sqliteD1({maintenanceFence:true});
+  let attempts=0;
+  const db={prepare(sql){
+    if(!sql.startsWith('CREATE TABLE IF NOT EXISTS work_dags'))return sqlite.prepare(sql);
+    return {async run(){
+      if(++attempts===1)throw Error('temporary initialization outage');
+      return sqlite.prepare(sql).run();
+    }};
+  }};
+  try {
+    const store=new D1WorkDagStore(db,'initialization-recovery-proof');
+    await assert.rejects(store.init(),/temporary initialization outage/);
+    await store.init();
+    await store.init();
+    assert.equal(attempts,2);
+    const dag=createWorkDag({
+      id:'initialization-recovery-proof',jobId:'initialization-recovery-proof',
+      goal:'recover initialization',nodes:[{id:'one',kind:'TASK',idempotent:true}],
+    });
+    await store.createNew(dag);
+    assert.equal((await store.load()).goal,'recover initialization');
+    assert.equal(attempts,2);
+  } finally { sqlite.close(); }
+});
+
+test('concurrent initialization callers share failed attempt and single retry', async () => {
+  let attempts=0, rejectFirst, resolveSecond;
+  const db={prepare(){return{run(){
+    attempts++;
+    return new Promise((resolve,reject)=>{
+      if(attempts===1)rejectFirst=reject;
+      else resolveSecond=resolve;
+    });
+  }};}};
+  const store=new D1WorkDagStore(db,'concurrent-initialization-proof');
+  const initial=Promise.allSettled([store.init(),store.init(),store.init()]);
+  assert.equal(attempts,1);
+  rejectFirst(Error('temporary initialization outage'));
+  assert.ok((await initial).every(result=>result.status==='rejected'));
+  const retry=Promise.all([store.init(),store.init(),store.init()]);
+  assert.equal(attempts,2);
+  resolveSecond();
+  await retry;
+  await store.init();
+  assert.equal(attempts,2);
+});
