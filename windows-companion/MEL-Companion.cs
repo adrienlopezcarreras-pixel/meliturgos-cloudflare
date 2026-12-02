@@ -55,6 +55,8 @@ static class MelApp
     public static Process AdbWifiProcess;
     public static System.Threading.Timer SupervisorTimer;
     static int SupervisorBusy;
+    static int EngineRestartFailures;
+    static DateTime NextEngineRestartUtc = DateTime.MinValue;
     static int EngineRefreshBusy;
     static bool EngineRefreshRestartPending;
     public static DateTime LastEngineRefreshUtc = DateTime.MinValue;
@@ -65,6 +67,7 @@ static class MelApp
     public static string LastHeartbeatError;
     public static long LastHeartbeatHttpMs;
     public static int LastHeartbeatFailures;
+    public static DateTime NextHeartbeatAttemptUtc = DateTime.MinValue;
     public static NotifyIcon Tray;
     public static HotKeyWindow HotKey;
     public const string HotKeyLabel = "Ctrl+Alt+M";
@@ -627,6 +630,21 @@ static class MelApp
     {
         Directory.CreateDirectory(MelDir);
         InstallEmbeddedEngine();
+        // Install the PowerShell diagnostic engine only as a complete bundle.
+        // It is never executed during installation or startup.
+        var packagedEngineDirectory = Path.GetDirectoryName(Application.ExecutablePath);
+        var powerShellEngineFiles = new string[] { "MEL-PowerShell-Engine.psm1", "MEL-PowerShell-Worker.ps1", "Test-MEL-PowerShell-Engine.ps1" };
+        bool powerShellEngineBundleComplete = true;
+        foreach (var name in powerShellEngineFiles)
+            if (!File.Exists(Path.Combine(packagedEngineDirectory, name))) powerShellEngineBundleComplete = false;
+        if (powerShellEngineBundleComplete)
+            foreach (var name in powerShellEngineFiles)
+            {
+                var from = Path.Combine(packagedEngineDirectory, name);
+                var to = Path.Combine(MelDir, name);
+                if (!string.Equals(Path.GetFullPath(from), Path.GetFullPath(to), StringComparison.OrdinalIgnoreCase))
+                    File.Copy(from, to, true);
+            }
         File.WriteAllBytes(AdbWifiPath, Convert.FromBase64String(AdbWifiB64));
         var packagedAndroidPairing = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "MEL-Android-WiFi-Pairing.ps1");
         if (File.Exists(packagedAndroidPairing) && !string.Equals(Path.GetFullPath(packagedAndroidPairing), Path.GetFullPath(AndroidWifiPairingPath), StringComparison.OrdinalIgnoreCase)) File.Copy(packagedAndroidPairing, AndroidWifiPairingPath, true);
@@ -738,11 +756,53 @@ static class MelApp
         catch { return false; }
     }
 
+    static void ScheduleEngineRestartBackoff()
+    {
+        EngineRestartFailures = Math.Min(EngineRestartFailures + 1, 7);
+        var delaySeconds = Math.Min(300, 5 * (1 << (EngineRestartFailures - 1)));
+        NextEngineRestartUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
+        LastEngineStartError = "ENGINE_RESTART_BACKOFF_" + delaySeconds + "S";
+        try
+        {
+            Directory.CreateDirectory(MelDir);
+            File.AppendAllText(Path.Combine(MelDir, "companion-startup.log"),
+                DateTime.UtcNow.ToString("o") + " [engine-supervisor] restart_backoff_seconds=" + delaySeconds + Environment.NewLine);
+        }
+        catch { }
+    }
+
     public static void EnsureCompanion()
     {
-        if (CompanionRunning()) return;
-        CompanionProcess = null;
+        if (CompanionRunning())
+        {
+            EngineRestartFailures = 0;
+            NextEngineRestartUtc = DateTime.MinValue;
+            return;
+        }
+        if (DateTime.UtcNow < NextEngineRestartUtc) return;
+        if (CompanionProcess != null)
+        {
+            try { CompanionProcess.Dispose(); } catch { }
+            CompanionProcess = null;
+            ScheduleEngineRestartBackoff();
+            return;
+        }
         StartCompanion();
+        if (CompanionRunning())
+        {
+            EngineRestartFailures = 0;
+            NextEngineRestartUtc = DateTime.MinValue;
+            return;
+        }
+        // A child that exits immediately must not remain referenced until the next
+        // supervisor tick: dispose it now so the backoff deadline leads to one retry,
+        // not an additional second backoff interval.
+        if (CompanionProcess != null)
+        {
+            try { CompanionProcess.Dispose(); } catch { }
+            CompanionProcess = null;
+        }
+        ScheduleEngineRestartBackoff();
     }
 
     static DateTime NextAdbMonitorStartUtc = DateTime.MinValue;
@@ -917,8 +977,19 @@ static class MelApp
         return h;
     }
 
+    static void ScheduleHeartbeatRetry(string errorCode)
+    {
+        LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000);
+        var retryLevel = Math.Min(LastHeartbeatFailures, 7);
+        var delaySeconds = Math.Min(300, 5 * (1 << (retryLevel - 1)));
+        NextHeartbeatAttemptUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
+        LastHeartbeatError = errorCode ?? "HEARTBEAT_FAILED";
+        LastHeartbeatServerOk = false;
+    }
+
     public static bool Heartbeat()
     {
+        if (DateTime.UtcNow < NextHeartbeatAttemptUtc) return false;
         try
         {
             var bounds = SystemInformation.VirtualScreen;
@@ -957,8 +1028,13 @@ static class MelApp
             object ok;
             var serverOk = o.TryGetValue("ok", out ok) && Convert.ToBoolean(ok);
             LastHeartbeatServerOk = serverOk;
-            if (serverOk) { LastHeartbeatError = null; LastHeartbeatFailures = 0; }
-            else { LastHeartbeatError = "HEARTBEAT_REJECTED"; LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000); }
+            if (serverOk)
+            {
+                LastHeartbeatError = null;
+                LastHeartbeatFailures = 0;
+                NextHeartbeatAttemptUtc = DateTime.MinValue;
+            }
+            else ScheduleHeartbeatRetry("HEARTBEAT_REJECTED");
             object updateRequired;
             if (o.TryGetValue("engine_update_required", out updateRequired) && updateRequired != null && Convert.ToBoolean(updateRequired))
                 MaybeRefreshCompanionEngine(true);
@@ -967,7 +1043,7 @@ static class MelApp
                 return serverOk && Convert.ToBoolean(engineOnline);
             return serverOk && CompanionRunning();
         }
-        catch (Exception ex) { LastHeartbeatError = ex.GetType().Name; LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000); LastHeartbeatServerOk = false; return false; }
+        catch (Exception ex) { ScheduleHeartbeatRetry(ex.GetType().Name); return false; }
     }
 
     // Authenticated, passive cross-device activity view. This is NOT an
@@ -1687,6 +1763,7 @@ class MainForm : Form
     System.Windows.Forms.Timer triadPoll;
     int triadRefreshing;
     int adbRefreshBusy;
+    int powerShellTestBusy;
     bool refreshing;
     readonly Color text=MelApp.Text;
     readonly Color gray=MelApp.Muted;
@@ -1874,9 +1951,10 @@ class MainForm : Form
         devExecutorDetails=CellLabel(executorLayout,"État : Démarrage · vérification du moteur…",9f,false,gray);
         var executorActions = new FlowLayoutPanel { Dock=DockStyle.Fill, WrapContents=false, Margin=new Padding(0) };
         executorLayout.Controls.Add(executorActions);
-        executorActions.Controls.Add(ActionButton("Démarrer l'exécuteur",195,delegate{ControlDevExecutor("Start");},true));
-        executorActions.Controls.Add(ActionButton("Arrêter l'exécuteur",185,delegate{ControlDevExecutor("Stop");}));
-        executorActions.Controls.Add(ActionButton("Redémarrer l'exécuteur",215,delegate{ControlDevExecutor("Restart");}));
+        executorActions.Controls.Add(ActionButton("Démarrer l'exécuteur",170,delegate{ControlDevExecutor("Start");},true));
+        executorActions.Controls.Add(ActionButton("Arrêter l'exécuteur",160,delegate{ControlDevExecutor("Stop");}));
+        executorActions.Controls.Add(ActionButton("Redémarrer l'exécuteur",185,delegate{ControlDevExecutor("Restart");}));
+        executorActions.Controls.Add(ActionButton("Tester PowerShell",140,delegate{TestPowerShellEngine();}));
 
         var section=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,
             BackColor=Color.Transparent,Margin=new Padding(0)};
@@ -1948,6 +2026,113 @@ class MainForm : Form
         Shown+=delegate{BeginInvoke((MethodInvoker)delegate{
             RefreshAll();RefreshTriadActivity();
         });};
+    }
+    void TestPowerShellEngine()
+    {
+        if (Interlocked.Exchange(ref powerShellTestBusy, 1) != 0) return;
+        ThreadPool.QueueUserWorkItem(delegate(object unused) {
+            string message = "Moteur PowerShell indisponible.";
+            bool ok = false;
+            try
+            {
+                string melDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
+                string script = Path.Combine(melDir, "Test-MEL-PowerShell-Engine.ps1");
+                string executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+                if (!File.Exists(script) || !File.Exists(Path.Combine(melDir, "MEL-PowerShell-Engine.psm1")) ||
+                    !File.Exists(Path.Combine(melDir, "MEL-PowerShell-Worker.ps1")))
+                    message = "Moteur PowerShell absent ou incomplet. Réinstalle le package Companion.";
+                else if (!File.Exists(executable))
+                    message = "Windows PowerShell 5.1 est introuvable.";
+                else
+                {
+                    var psi = new ProcessStartInfo(executable);
+                    psi.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File " + (char)34 + script + (char)34;
+                    psi.WorkingDirectory = melDir;
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    psi.RedirectStandardOutput = true;
+                    psi.RedirectStandardError = true;
+                    using (var process = Process.Start(psi))
+                    {
+                        if (process == null) message = "Impossible de démarrer le diagnostic PowerShell.";
+                        else
+                        {
+                            var stdoutBuffer = new StringBuilder();
+                            var stderrBuffer = new StringBuilder();
+                            var outputLock = new object();
+                            var stdoutTruncated = new bool[] { false };
+                            var stderrTruncated = new bool[] { false };
+                            Thread stdoutDrain = new Thread(delegate() {
+                                char[] buffer = new char[4096];
+                                int count;
+                                while ((count = process.StandardOutput.Read(buffer, 0, buffer.Length)) > 0)
+                                {
+                                    lock (outputLock)
+                                    {
+                                        int remaining = 65536 - stdoutBuffer.Length;
+                                        if (remaining > 0) stdoutBuffer.Append(buffer, 0, Math.Min(remaining, count));
+                                        if (count > remaining) stdoutTruncated[0] = true;
+                                    }
+                                }
+                            });
+                            Thread stderrDrain = new Thread(delegate() {
+                                char[] buffer = new char[4096];
+                                int count;
+                                while ((count = process.StandardError.Read(buffer, 0, buffer.Length)) > 0)
+                                {
+                                    lock (outputLock)
+                                    {
+                                        int remaining = 32768 - stderrBuffer.Length;
+                                        if (remaining > 0) stderrBuffer.Append(buffer, 0, Math.Min(remaining, count));
+                                        if (count > remaining) stderrTruncated[0] = true;
+                                    }
+                                }
+                            });
+                            stdoutDrain.IsBackground = true;
+                            stderrDrain.IsBackground = true;
+                            stdoutDrain.Start();
+                            stderrDrain.Start();
+                            bool timedOut = !process.WaitForExit(15000);
+                            if (timedOut)
+                            {
+                                try { process.Kill(); } catch { }
+                                process.WaitForExit(5000);
+                            }
+                            bool stdoutDrained = stdoutDrain.Join(5000);
+                            bool stderrDrained = stderrDrain.Join(5000);
+                            string stdout;
+                            string stderr;
+                            lock (outputLock) { stdout = stdoutBuffer.ToString(); stderr = stderrBuffer.ToString(); }
+                            if (timedOut)
+                                message = "Le diagnostic PowerShell a dépassé 15 secondes.";
+                            else if (!stdoutDrained || !stderrDrained)
+                                message = "Le diagnostic PowerShell n'a pas fermé ses flux de sortie.";
+                            else if (stdoutTruncated[0] || stderrTruncated[0])
+                                message = "Échec du diagnostic PowerShell : sortie supérieure aux limites autorisées.";
+                            else
+                            {
+                                ok = process.ExitCode == 0 && stdout.IndexOf("MEL_POWERSHELL_ENGINE_OK", StringComparison.Ordinal) >= 0;
+                                message = ok ? stdout.Trim() : "Échec du diagnostic PowerShell. " + (string.IsNullOrWhiteSpace(stderr) ? "Code " + process.ExitCode : stderr.Trim());
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { message = "Erreur du diagnostic PowerShell : " + ex.GetType().Name; }
+            finally
+            {
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try { BeginInvoke((MethodInvoker)delegate {
+                        MessageBox.Show(this, message, "MEL — moteur PowerShell",
+                            MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                        Interlocked.Exchange(ref powerShellTestBusy, 0);
+                    }); }
+                    catch { Interlocked.Exchange(ref powerShellTestBusy, 0); }
+                }
+                else Interlocked.Exchange(ref powerShellTestBusy, 0);
+            }
+        });
     }
     void ControlDevExecutor(string action)
     {
@@ -2580,11 +2765,11 @@ class Program
             return;
         }
 
-        bool created; mutex=new Mutex(true,"MEL.Companion.Desktop.v2",out created);
+        bool created; mutex=new Mutex(true,@"Global\MEL.Companion.Desktop.v2",out created);
         if (!created)
         {
             if (args == null || !Array.Exists(args, a => a == "--background"))
-                MessageBox.Show("MEL Companion est deja lance dans cette session. Verifiez la zone de notification Windows.", "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("MEL Companion est deja lance dans une autre session Windows. Verifiez la zone de notification.", "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
