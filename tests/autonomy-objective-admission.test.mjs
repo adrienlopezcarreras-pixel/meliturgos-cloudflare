@@ -77,3 +77,26 @@ for (const persistent of [false, true]) test(`concurrent MAX roadmap and error r
     assert.equal((await repo.list()).filter(job => job.status === 'PLANNING').length, 1);
   } finally { db?.close(); }
 });
+
+for (const persistent of [false, true]) test(`self-audit admission cannot borrow an unrelated MAX mission (${persistent ? 'D1' : 'memory'})`, async () => {
+  const db = persistent ? sqliteD1() : null;
+  try {
+    const repo = new D1DevJobRepository(db);
+    const original = { id: 'existing-max', requested_by: 'mel-autonomy', goal: 'unrelated objective',
+      optional_context: { source: 'autonomy-supervisor', roadmap_id: 'MEL-MANIFEST-01' } };
+    const repair = { id: 'canonical-self-audit', requested_by: 'mel-autonomy', goal: 'repair audit finding',
+      optional_context: { source: 'self-audit-supervisor', roadmap_id: 'MEL-AUDIT-01' } };
+    await repo.create(original);
+    await repo.update(original.id, { status: 'WAITING_TEACHER' });
+    await assert.rejects(repo.createIfAbsent(repair), { code: 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE' });
+    assert.equal(await repo.get(repair.id), null);
+    assert.equal((await repo.get(original.id)).status, 'WAITING_TEACHER');
+    await repo.update(original.id, { status: 'CANCELLED' });
+    const admitted = await repo.createIfAbsent(repair);
+    assert.equal(admitted.created, true);
+    assert.equal(admitted.job.id, repair.id);
+    const replay = await repo.createIfAbsent(repair);
+    assert.equal(replay.created, false);
+    assert.equal(replay.job.id, repair.id);
+  } finally { db?.close(); }
+});

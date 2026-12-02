@@ -506,6 +506,8 @@ export class D1DevJobRepository {
 
   async createIfAbsent(input) {
     if (!input?.id) throw Object.assign(new Error('ID_REQUIRED'), { code: 'ID_REQUIRED' });
+    // Both supervision ledgers need their own canonical admission receipt.
+    const exactRepair = ['error-ledger', 'self-audit-supervisor'].includes(input?.optional_context?.source);
     await this.init();
     if (!this.db) {
       const existing = this.memory.get(input.id);
@@ -514,7 +516,7 @@ export class D1DevJobRepository {
       try { memoryAdmission(this.memory, job); } catch (error) {
         // Never alias a repair request to a different active mission: that
         // would falsely mark the error fixed/queued and advance its Council.
-        if (error.code === 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE' && input?.optional_context?.source !== 'error-ledger')
+        if (error.code === 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE' && !exactRepair)
           return {created:false,job:this.memory.get(error.job_id)};
         throw error;
       }
@@ -527,7 +529,7 @@ export class D1DevJobRepository {
     } catch (error) {
       // For a different active autonomy job, error repairs must stay OPEN in
       // the ledger; returning that unrelated job would fabricate admission.
-      if (input?.requested_by === 'mel-autonomy' && input?.optional_context?.source === 'error-ledger'
+      if (input?.requested_by === 'mel-autonomy' && exactRepair
           && error?.code === 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE' && error.job_id !== input.id) throw error;
       const existing = await this.get(error?.code === 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE' ? error.job_id : input.id);
       if (existing) return { created: false, job: existing };
