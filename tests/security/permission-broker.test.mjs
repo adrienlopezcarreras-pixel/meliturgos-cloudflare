@@ -503,9 +503,11 @@ test('permission center displays authenticated owner and guards duplicate submis
   assert.ok(html.includes('id="identity"'));
   assert.ok(html.includes('id="submitGrant" disabled'));
   assert.ok(html.includes("await call('/health')"));
-  assert.ok(html.includes("textContent='Propriétaire connecté : '+identity.owner"));
-  assert.ok(html.includes('if(button.disabled)return;button.disabled=true'));
-  assert.ok(html.includes('finally{button.disabled=false}'));
+  assert.ok(html.includes("textContent='Propriétaire connecté : '+owner"));
+  assert.ok(html.includes('if(button.disabled||submitting||!viewedOwner)return;submitting=true;button.disabled=true'));
+  assert.ok(html.includes('finally{submitting=false;button.disabled=false}'));
+  assert.ok(html.includes('await requireOwner(owner)'));
+  assert.ok(html.includes('await completeRequest(slot,key)'));
   const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
   assert.doesNotThrow(()=>new Function(script));
 });
@@ -646,7 +648,11 @@ test('browser reuses lost request, verifies D1 readback and separates owner chan
   }};
   const keys=[];
   let counter=0,lose=true,ownerChanged=false;
-  const uuid={randomUUID:()=>('fixture-request-key-'+String(++counter))};
+  const uuid={randomUUID:()=>('fixture-request-key-'+String(++counter)),subtle:globalThis.crypto.subtle};
+  const data=new Map();
+  const storage={get length(){return data.size},key(i){return [...data.keys()][i]??null},getItem(k){return data.get(k)??null},setItem(k,v){data.set(k,v)},removeItem(k){data.delete(k)}};
+  let tail=Promise.resolve();
+  const nav={locks:{request(_name,_opts,fn){const work=tail.then(fn);tail=work.catch(()=>{});return work}}};
   const fetch=async(path,opts)=>{
     const method=opts.method||'GET';
     if(ownerChanged&&path.endsWith('/health'))return Response.json({ok:true,schema:'mel.permission-broker/v1',storage:'D1',owner:'other'});
@@ -657,10 +663,15 @@ test('browser reuses lost request, verifies D1 readback and separates owner chan
     }
     return result;
   };
-  const page=new Function('document','fetch','crypto',script+'\nreturn {refresh};')(document,fetch,uuid);
+  const openPage=()=>new Function('document','fetch','crypto','localStorage','navigator',script+'\nreturn {refresh};')(document,fetch,uuid,storage,nav);
+  let page=openPage();
   await page.refresh();
   const submit=()=>document.getElementById('grant').handlers.submit({preventDefault(){}});
   await submit();assert.equal(e.DB.grants.length,1);
+  assert.equal(data.size,1);
+  assert.ok([...data.keys()].every(k=>/^mel\.permission\.pending\.v1\.[a-f0-9]{64}$/.test(k)));
+  assert.ok([...data.keys()].every(k=>!k.includes('adrien')&&!k.includes('pc-01')));
+  page=openPage();await page.refresh();
   ownerChanged=true;await submit();assert.equal(keys.length,1);
   ownerChanged=false;await submit();
   assert.equal(e.DB.grants.length,1);
@@ -668,6 +679,9 @@ test('browser reuses lost request, verifies D1 readback and separates owner chan
   await submit();
   assert.deepEqual(keys,['fixture-request-key-1','fixture-request-key-1','fixture-request-key-2']);
   assert.equal(e.DB.grants.length,2);
+  assert.equal(data.size,0);
+  storage.setItem=()=>{throw Error('storage unavailable')};
+  await submit();assert.equal(keys.length,3);assert.equal(e.DB.grants.length,2);
   assert.equal(document.getElementById('submitGrant').disabled,false);
 });
 
