@@ -159,6 +159,15 @@ jobs:
           console.log(JSON.stringify(safe,null,2));
           NODE
 
+      # Reuse an existing authenticated MAX tick when GitHub drops scheduled
+      # or workflow-completion events. No new runner or release during cooldown.
+      - name: Reconcile due production release without restarting CI
+        if: github.ref == 'refs/heads/main' && !inputs.only_job_id
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/mel-release-reconcile-needed.mjs
+
       - name: Dispatch approved package to primary cloud executor
         id: cloud_bridge
         shell: bash
