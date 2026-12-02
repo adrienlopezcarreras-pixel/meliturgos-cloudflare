@@ -523,3 +523,51 @@ test('weekly MEL-AUDIT-02 actually persists its findings through the supervisor'
     assert.equal((await db.prepare('SELECT COUNT(*) AS c FROM dev_jobs').first().catch(() => ({ c: 0 }))).c, 0);
   } finally { db.close(); }
 });
+
+test('audit rows with equal timestamps conservatively retain failure evidence in either order', () => {
+  const success = { timestamp: 3000, details_json: JSON.stringify({ capability: 'alpha', status: 'SUCCEEDED', duration_ms: 10 }) };
+  const failure = { timestamp: 3000, details_json: JSON.stringify({ capability: 'alpha', status: 'FAILED', duration_ms: 12, error_code: 'TIMEOUT' }) };
+  for (const rows of [[success, failure], [failure, success]]) {
+    const row = capabilityUsageEvidenceFromAuditRows(rows).alpha;
+    assert.equal(row.last_execution_status, 'FAILED');
+    assert.equal(row.last_execution_error, 'TIMEOUT');
+    assert.equal(row.last_execution_duration_ms, 12);
+    assert.equal(row.last_execution_success_at, 3000);
+    assert.equal(row.last_execution_failure_at, 3000);
+  }
+});
+
+test('supervisor preserves newer execution evidence across partial audit windows and recovery', () => {
+  const caps = [{ id: 'alpha', health: 'HEALTHY' }];
+  const previous = { alpha: {
+    last_execution_at: 3000, last_execution_status: 'FAILED',
+    last_execution_duration_ms: 12, last_execution_error: 'TIMEOUT',
+    last_execution_success_at: 1000, last_execution_failure_at: 3000,
+  } };
+  const old = { alpha: {
+    last_execution_at: 2000, last_execution_status: 'SUCCEEDED',
+    last_execution_duration_ms: 10, last_execution_success_at: 2000,
+  } };
+  const first = buildCapabilityHealthLedger(previous, caps, null, { usageEvidence: old }).alpha;
+  assert.equal(first.last_execution_at, 3000);
+  assert.equal(first.last_execution_status, 'FAILED');
+  assert.equal(first.last_execution_error, 'TIMEOUT');
+  assert.equal(first.last_execution_duration_ms, 12);
+  assert.equal(first.last_execution_success_at, 2000);
+  assert.equal(first.last_execution_failure_at, 3000);
+  const tie = buildCapabilityHealthLedger({ alpha: first }, caps, null, { usageEvidence: {
+    alpha: { last_execution_at: 3000, last_execution_status: 'SUCCEEDED', last_execution_success_at: 3000 },
+  } }).alpha;
+  assert.equal(tie.last_execution_status, 'FAILED');
+  assert.equal(tie.last_execution_error, 'TIMEOUT');
+  const recovered = buildCapabilityHealthLedger({ alpha: tie }, caps, null, { usageEvidence: {
+    alpha: { last_execution_at: 4000, last_execution_status: 'SUCCEEDED', last_execution_success_at: 4000, last_execution_duration_ms: 8 },
+  } }).alpha;
+  assert.equal(recovered.last_execution_status, 'SUCCEEDED');
+  assert.equal(recovered.last_execution_error, null);
+  assert.equal(recovered.last_execution_failure_at, 3000);
+  assert.equal(recovered.last_execution_success_at, 4000);
+  const missing = buildCapabilityHealthLedger({ alpha: recovered }, caps, null).alpha;
+  assert.equal(missing.last_execution_at, 4000);
+  assert.equal(missing.last_execution_failure_at, 3000);
+});

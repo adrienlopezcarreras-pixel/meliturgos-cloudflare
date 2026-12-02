@@ -215,12 +215,15 @@ export function capabilityUsageEvidenceFromAuditRows(rows = []) {
       last_execution_error: null,
     };
     const duration = Number(details.duration_ms);
-    if (at > Number(current.last_execution_at || 0)) {
+    // At millisecond precision a success and failure can share a timestamp.
+    // Prefer the failure conservatively, independently of SQL row order.
+    if (at > Number(current.last_execution_at || 0)
+      || (at === Number(current.last_execution_at || 0) && status === 'FAILED' && current.last_execution_status !== 'FAILED')) {
       current.last_execution_at = at;
       current.last_execution_status = status;
       current.last_execution_duration_ms = Number.isFinite(duration) && duration >= 0 ? duration : null;
       current.last_execution_error = status === 'FAILED'
-        ? (clean(details.error_code || '', 180) || null)
+        ? (clean(details.error_code || '', 180) || 'CAPABILITY_FAILED')
         : null;
     }
     if (status === 'SUCCEEDED' && at > Number(current.last_execution_success_at || 0)) {
@@ -228,9 +231,6 @@ export function capabilityUsageEvidenceFromAuditRows(rows = []) {
     }
     if (status === 'FAILED' && at > Number(current.last_execution_failure_at || 0)) {
       current.last_execution_failure_at = at;
-      if (at >= Number(current.last_execution_at || 0)) {
-        current.last_execution_error = clean(details.error_code || '', 180) || 'CAPABILITY_FAILED';
-      }
     }
     evidence[id] = current;
   }
@@ -292,7 +292,12 @@ export function buildCapabilityHealthLedger(previous = {}, capabilities = [], st
     const usage = usageEvidence?.[id] && typeof usageEvidence[id] === 'object'
       ? usageEvidence[id]
       : {};
-    const hasUsage = Number(usage.last_execution_at || 0) > 0;
+    // The audit query is bounded and may return an older partial window.
+    // Merge monotonic evidence rather than replacing the persisted history.
+    const usageAt = Number(usage.last_execution_at || 0);
+    const priorAt = Number(prior.last_execution_at || 0);
+    const hasUsage = usageAt > 0 && (usageAt > priorAt
+      || (usageAt === priorAt && (usage.last_execution_status === 'FAILED' || prior.last_execution_status !== 'FAILED')));
 
     next[id] = {
       id,
@@ -325,8 +330,8 @@ export function buildCapabilityHealthLedger(previous = {}, capabilities = [], st
       last_execution_duration_ms: hasUsage
         ? nonNegativeNumberOrNull(usage.last_execution_duration_ms)
         : nonNegativeNumberOrNull(prior.last_execution_duration_ms),
-      last_execution_success_at: Number((hasUsage ? usage.last_execution_success_at : prior.last_execution_success_at) || 0) || null,
-      last_execution_failure_at: Number((hasUsage ? usage.last_execution_failure_at : prior.last_execution_failure_at) || 0) || null,
+      last_execution_success_at: Math.max(Number(usage.last_execution_success_at || 0), Number(prior.last_execution_success_at || 0)) || null,
+      last_execution_failure_at: Math.max(Number(usage.last_execution_failure_at || 0), Number(prior.last_execution_failure_at || 0)) || null,
       last_execution_error: clean(hasUsage ? usage.last_execution_error : prior.last_execution_error, 180) || null,
       stale_test: !lastTestedAt || current - lastTestedAt > Math.max(60_000, Number(weeklyMs) || MEL_SELF_AUDIT_CADENCE_MS.WEEKLY),
     };
