@@ -1,7 +1,7 @@
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
-import { requireAuth } from "../core/security.js";
+import { requireAuth, permissionBrokerPrincipal } from "../core/security.js";
 import { authorizeGitHubActionsOidcRequest } from "../security/github-actions-oidc.js";
 import { evaluateComputerUsePlan } from "./computer-use.js";
 import { getVerifiedShardVaultCodeArchive } from "../continuity/shardvault-runtime.js";
@@ -123,6 +123,14 @@ function bearer(r){const h=r.headers.get("authorization")||"";return /^Bearer\s+
 async function sha(v){const b=new TextEncoder().encode(String(v||""));const d=new Uint8Array(await crypto.subtle.digest("SHA-256",b));return [...d].map(x=>x.toString(16).padStart(2,"0")).join("")}
 async function shaBytes(v){const d=new Uint8Array(await crypto.subtle.digest("SHA-256",v));return [...d].map(x=>x.toString(16).padStart(2,"0")).join("")}
 function parse(v,f){try{return JSON.parse(v)}catch{return f}}
+// The generic owner gate is not proof of a Broker identity. Keep execution
+// primary-only until all secondary-owner command and device routes are qualified.
+function authenticatedPrimaryPowerShellOwner(request,env){
+ const principal=permissionBrokerPrincipal(request,env);
+ const configuredOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"");
+ return principal&&principal.owner===configuredOwner&&principal.actor===String(env.MELITURGOS_USER||"")
+  ?principal.owner:null;
+}
 function requiresPowerShellPermission(plan){
  return Array.isArray(plan?.steps)&&plan.steps.some(step=>String(step?.action||"")==="system.exec");
 }
@@ -252,8 +260,8 @@ async function ownerCommand(request,env){
   const now=Date.now();
   if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
    return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
-  const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
-  if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
+  const permissionOwner=authenticatedPrimaryPowerShellOwner(request,env);
+  if(!permissionOwner)return json({ok:false,code:"POWERSHELL_BROKER_OWNER_AUTH_REQUIRED"},403);
   const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
   if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
   permissionGrantId=grant.grant_id;
@@ -601,8 +609,8 @@ async function ownerPcControl(request,env,{requireIdempotency=false}={}){
   if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
    return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
   effectivePayload={...(effectivePayload&&typeof effectivePayload==="object"?effectivePayload:{}),require_local_powershell_permission:true};
-  const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
-  if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
+  const permissionOwner=authenticatedPrimaryPowerShellOwner(request,env);
+  if(!permissionOwner)return json({ok:false,code:"POWERSHELL_BROKER_OWNER_AUTH_REQUIRED"},403);
   const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
   if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
   permissionGrantId=grant.grant_id;
@@ -614,8 +622,7 @@ async function ownerPcControl(request,env,{requireIdempotency=false}={}){
  const requestKey=request.headers.get("idempotency-key");
  if(action==="system.exec"&&requestKey!==null){
   if(!/^[A-Za-z0-9._:-]{8,128}$/.test(requestKey))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_KEY_INVALID"},400);
-  const owner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
-  return enqueueIdempotentPowerShell(env,{owner,key:requestKey,deviceId:device.id,session,requestedSession:safe(b.session_id),plan,cid});
+  return enqueueIdempotentPowerShell(env,{owner:permissionOwnerId,key:requestKey,deviceId:device.id,session,requestedSession:safe(b.session_id),plan,cid});
  }
  await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)")
   .bind(cid,device.id,session,JSON.stringify(plan),"PENDING",Date.now()).run();

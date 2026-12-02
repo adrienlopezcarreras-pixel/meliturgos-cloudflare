@@ -516,6 +516,24 @@ test('PowerShell commands remain bound to the exact grant through queue, claim, 
       () => DB.prepare("DELETE FROM permission_audit WHERE event_id=?").bind(auditRow.event_id).run(),
       /PERMISSION_AUDIT_APPEND_ONLY/
     );
+    // Generic owner authentication must not substitute for a valid Broker
+    // principal, and a secondary Broker credential must not enable execution.
+    const malformedOwner=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
+      computer_id:computerId,action:'mini.maintenance.assess'
+    }),{...env,MEL_PERMISSION_OWNER_ID:' adrien '});
+    assert.equal(malformedOwner.status,403);
+    assert.equal((await malformedOwner.json()).code,'POWERSHELL_BROKER_OWNER_AUTH_REQUIRED');
+    const secondaryPassword='secondary-test-password-'.repeat(2);
+    const secondaryEnv={...env,MEL_PERMISSION_SECONDARY_USER:'secondary',MEL_PERMISSION_SECONDARY_OWNER_ID:'second-owner',
+      MEL_PERMISSION_SECONDARY_PASSWORD:secondaryPassword,MEL_PERMISSION_SECONDARY_DEVICE_IDS:computerId};
+    const secondaryAuth='Basic '+Buffer.from('secondary:'+secondaryPassword).toString('base64');
+    const secondary=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pc-control',{
+      method:'POST',headers:{authorization:secondaryAuth,'content-type':'application/json'},
+      body:JSON.stringify({computer_id:computerId,action:'mini.maintenance.assess',permission_owner_id:'adrien'})
+    }),secondaryEnv);
+    assert.equal(secondary.status,401);
+    assert.equal(Number((await DB.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n),0);
+
     const firstCommand=await queueSystemExec();
     const firstRow=await storedCommand(firstCommand);
     assert.equal(JSON.parse(firstRow.plan_json).permission_grant_id,firstGrant);
