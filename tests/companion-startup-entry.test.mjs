@@ -56,3 +56,14 @@ test('native Permission Center is directly reachable from the Companion tray and
  assert.match(source,/webPermissions\.Click \+= delegate \{ OpenPermissionCenter\(\); \}/);
  assert.match(source,/central\.Click\+=delegate \{ using\(var dlg=new BrokerPermissionsForm\(\)\) dlg\.ShowDialog\(this\); \}/);
 });
+
+
+test('native Permission Center loads device inventory under the verified owner and checks binding receipts',()=>{
+ const form=source.slice(source.indexOf('class BrokerPermissionsForm : Form'),source.indexOf('class MainForm : Form'));
+ assert.match(form,/Api\("\/devices","GET",null,owner\)/);
+ assert.match(form,/bindDevice.Enabled=\(bool\)canEnroll/);
+ assert.match(form,/\{"confirm",true\}/);
+ assert.match(form,/Api\("\/devices\/"\+Uri.EscapeDataString\(device\)\+"\/revoke","POST","\{\}",owner\)/);
+ assert.match(form,/inventory.Count\(d=>V\(d,"device_id"\)==device/);
+ assert.match(form,/RequireOwner\(owner\);\s*if\(LoadGrants\(\)\)status.Text=remove/);
+});
