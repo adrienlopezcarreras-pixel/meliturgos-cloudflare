@@ -3,8 +3,10 @@
 import {createPermissionCenterPage} from './permission-center-page.js';
 import {createNativeHandoffPage} from './native-handoff-page.js';
 import {createIdentityPage} from './identity-page.js';
+import {createDeviceEnrollmentPage} from './device-enrollment-page.mjs';
 const prefix='/api/via-one/identity/v1/';
-const assets=new Set(['/via-one/login','/via-one/login.css','/via-one/login.js','/via-one/permissions','/via-one/permissions.css','/via-one/permissions.js','/via-one/handoff','/via-one/handoff.css','/via-one/handoff.js']);
+const deviceAssets=new Set(['/via-one/devices','/via-one/devices.css','/via-one/devices.js']);
+const assets=new Set([...deviceAssets,'/via-one/login','/via-one/login.css','/via-one/login.js','/via-one/permissions','/via-one/permissions.css','/via-one/permissions.js','/via-one/handoff','/via-one/handoff.css','/via-one/handoff.js']);
 const routes=new Map([['session','GET'],['devices/enrollment/begin','POST'],['devices/enrollment/consent','POST'],['devices/enrollment/finish','POST'],['handoff/begin','POST'],['handoff/finish','POST'],['permissions','GET'],['permissions/revoke','POST'],['permissions/create','POST'],['permissions/consent/begin','POST'],['permissions/consent/finish','POST'],['passkey/begin','POST'],['passkey/finish','POST'],['password-totp','POST'],['logout','POST']]);
 const safeHeaders={'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY','strict-transport-security':'max-age=31536000','content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"};
 function httpsOrigin(value){try{const u=new URL(value);return u.protocol==='https:'&&u.origin===value?value:null;}catch{return null;}}
@@ -46,6 +48,7 @@ export async function maybeHandleViaIdentity(request,env={}){
   }catch{return reply(503,'NATIVE_UNAVAILABLE');}
  }
  if((u.pathname.startsWith(prefix+'handoff/')||['/via-one/handoff','/via-one/handoff.css','/via-one/handoff.js'].includes(u.pathname))&&(env.VIA_NATIVE_ENABLED!=='true'||typeof env.VIA_NATIVE_SERVICE?.fetch!=='function'))return reply(503,'NATIVE_UNAVAILABLE');
+ if(deviceAssets.has(u.pathname))return env.VIA_DEVICE_ENROLLMENT_ENABLED==='true'?secure(createDeviceEnrollmentPage({origin})(request)):reply(503,'DEVICE_ENROLLMENT_UNAVAILABLE');
  if(assets.has(u.pathname))return secure(createIdentityPage({origin})(request)??createPermissionCenterPage({origin})(request)??createNativeHandoffPage({origin})(request));
  const method=routes.get(u.pathname.slice(prefix.length));
  if(!u.pathname.startsWith(prefix)||!method)return reply(404,'NOT_FOUND');
