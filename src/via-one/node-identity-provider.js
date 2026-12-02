@@ -26,7 +26,7 @@ export function createNodeIdentityProvider({db,origin,rpID,webAuthn,activeKeyId,
   return r?.n===1?await vault.load(c,r.factor_id):null;
  };
  const totp=createPasswordTotpAuthentication({reserveAttempt,verifyPassword:accountAuth.verifyPassword,loadFactor,consumeStep:replay.consume,cryptoProvider,now});
- const passwordTotp={async verify(request,evidence){const before=await resolveContext(request);if(!before)throw Error('VIA_PROVIDER_CONTEXT_DENIED');const proof=await totp.verify(request,evidence);const after=await resolveContext(request);if(JSON.stringify(before)!==JSON.stringify(after))throw Error('VIA_PROVIDER_CONTEXT_DENIED');return proof;}};
+ const passwordTotp={async verify(request,evidence){const before=await resolveContext(request);if(!before)throw Error('VIA_PROVIDER_CONTEXT_DENIED');const proof=await totp.verify(request,evidence);const after=await resolveContext(request);if(JSON.stringify(before)!==JSON.stringify(after))throw Error('VIA_PROVIDER_CONTEXT_DENIED');return {...proof,temporary:true};}};
  const passkeys=createPasskeyAuthentication({rpID,origin,webAuthn,challenges:createD1PasskeyChallenges(db),credentials:createD1PasskeyCredentials(db,{rpID}),resolveContext,cryptoProvider,now});
  const fetch=createIdentityBrowserRuntime({origin,store:createD1IdentityStore(db),passkeys,passwordTotp,checkMembership:contexts.checkMembership,reservePasskeyAttempt:reserveAttempt,cryptoProvider,now});
  return Object.freeze({fetch,contexts});
