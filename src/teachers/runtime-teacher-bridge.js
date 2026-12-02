@@ -1,4 +1,5 @@
 import { applyTeacherReview } from './teacher-request.js';
+import { isDedicatedMelWorkJob } from '../dev/d1-dev-job-repository.js';
 import { createTeacherHandoffPacket, applyTeacherHandoffReview } from './teacher-handoff-packet.js';
 
 const SECRET_KEY = /(secret|token|password|authorization|cookie|api[_-]?key|otp|private[_-]?key|credential)/i;
@@ -20,6 +21,10 @@ function clean(value, depth = 0) {
   return String(value).slice(0, 12000);
 }
 
+function assertLegacyTeacherJob(job) {
+  if (isDedicatedMelWorkJob(job)) throw Object.assign(new Error('MEL_WORK_DEDICATED_ROUTE_REQUIRED'), { code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', status: 409 });
+}
+
 function bridgeState(job) {
   return job?.result_json?.teacher_bridge || null;
 }
@@ -27,6 +32,7 @@ function bridgeState(job) {
 export async function queueRuntimeTeacherRequest(repository, jobId, request, evidence = {}) {
   const job = await repository.get(jobId);
   if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND', status: 404 });
+  assertLegacyTeacherJob(job);
   if (!request || request.type !== 'MEL_TEACHER_REVIEW_REQUEST' || !request.request_id || !request.target_sha) {
     throw Object.assign(new Error('TEACHER_REQUEST_REQUIRED'), { code: 'TEACHER_REQUEST_REQUIRED', status: 422 });
   }
@@ -55,6 +61,7 @@ export async function listPendingRuntimeTeacherRequests(repository, { limit = 20
   const jobs = await repository.list();
   const pending = [];
   for (const job of jobs) {
+    if (isDedicatedMelWorkJob(job)) continue;
     const state = bridgeState(job);
     if (state?.status !== 'WAITING_TEACHER' || !state?.request?.request_id) continue;
     const request = state.request;
@@ -78,14 +85,14 @@ export async function listPendingRuntimeTeacherRequests(repository, { limit = 20
   return pending;
 }
 
-export async function applyRuntimeTeacherReply(repository, reply, { allowJob = () => true } = {}) {
+export async function applyRuntimeTeacherReply(repository, reply) {
   const requestId = String(reply?.request_id || '');
   if (!requestId) throw Object.assign(new Error('TEACHER_REPLY_ID_REQUIRED'), { code: 'TEACHER_REPLY_ID_REQUIRED', status: 422 });
 
   const jobs = await repository.list();
   const job = jobs.find((candidate) => bridgeState(candidate)?.request?.request_id === requestId);
   if (!job) throw Object.assign(new Error('TEACHER_REQUEST_NOT_FOUND'), { code: 'TEACHER_REQUEST_NOT_FOUND', status: 404 });
-  if (!allowJob(job)) throw Object.assign(new Error('MEL_WORK_DEDICATED_ROUTE_REQUIRED'), { code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', status: 409 });
+  assertLegacyTeacherJob(job);
   const state = bridgeState(job);
   if (state.status === 'ANSWERED' && state.review?.request_id === requestId) return { job, state, duplicate: true };
   if (state.status !== 'WAITING_TEACHER') {
@@ -180,6 +187,7 @@ export function teacherBridgePublicView(pending) {
 export async function queueRuntimeTeacherHandoff(repository, jobId, request, evidence = {}) {
   const job = await repository.get(jobId);
   if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND', status: 404 });
+  assertLegacyTeacherJob(job);
 
   const packet = await createTeacherHandoffPacket({
     request,
@@ -226,6 +234,7 @@ export async function applyRuntimeTeacherHandoffReply(repository, reply) {
     });
   }
 
+  assertLegacyTeacherJob(job);
   const packet = job.result_json.teacher_handoff;
   const verified = await applyTeacherHandoffReview(packet, reply);
   const applied = await applyRuntimeTeacherReply(repository, reply);

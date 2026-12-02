@@ -315,9 +315,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     }
 
     if (path === '/api/dev-bridge/teacher/reply' && request.method === 'POST') {
-      const applied = await applyRuntimeTeacherReply(repo, body.review || body, {
-        allowJob: (job) => !isDedicatedMelWorkJob(job),
-      });
+      const applied = await applyRuntimeTeacherReply(repo, body.review || body);
       return Response.json({
         ok: true,
         job_id: applied.job.id,
