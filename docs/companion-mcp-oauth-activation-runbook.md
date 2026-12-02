@@ -79,3 +79,14 @@ node scripts/check-companion-powershell-discovery.mjs enabled
 These modes correspond respectively to neither Worker advertising the scope, only the authorization Worker advertising it, and both Workers advertising it. Run only the mode matching the intended stage. The probe checks exact resource, issuer and scope consistency, refuses redirects, bounds each request, and emits no credentials. It does not configure or deploy either Worker. A successful enabled discovery is **not** authenticated tool availability or command execution proof.
 
 After enabled discovery, renew explicit OAuth consent for the distinct PowerShell scope. Verify authenticated MCP inventory 0.4.0, exact device grant, local opt-in, a harmless diagnostic command and its correlated result. Verify denial after grant revocation and no duplicate execution. For rollback, disable the resource PowerShell flag first, then the authorization Worker PowerShell flag; rerun the disabled probe, preserving existing desktop and status access. Do not edit the owner mapping, secrets or local permissions to force a successful probe.
+
+
+## Code-only authorization Worker release (PowerShell still disabled)
+
+Production preflight #1507 (46912765866) proved the existing settings, KV binding, secret presence, disabled discovery and dry-run compilation. This is not a publication receipt.
+
+After the publication change itself passes CI, the repository owner may manually dispatch the canonical deploy-cloudflare-release workflow on main, with release_branch=main, expected_sha equal to the exact selected main commit, approval=AUTH_REFRESH_APPROVED, companion_auth_publish=true, and all other boolean inputs false (including companion_auth_refresh). Leave the owner release plan ID empty. Never reuse an earlier SHA or a generic MEL release approval.
+
+This mode repeats the live preflight, uses Wrangler version upload with the existing KV and retained variables, validates the structured version-upload receipt for mel-companion-auth, checks the serving baseline again, then promotes only that exact version. It verifies active version, compatible bindings and disabled PowerShell discovery. If verification fails, it attempts rollback only when the serving version is the candidate just promoted; an unknown or concurrent version must be reviewed manually. Cancellation, runner termination or an unavailable Cloudflare API can prevent automatic recovery: inspect the deployment before retrying. No token, secret value or temporary configuration is published as an artifact.
+
+A successful publication is not proof of an authenticated MCP session. Recheck existing status/control via Companion; keep the two independent PowerShell flags disabled until a separately reviewed activation and explicit consent. No generic MEL deployment is performed by this mode.
