@@ -1360,7 +1360,25 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   const awaitingCandidateReview = finalJobStatus === 'READY_FOR_REVIEW'
     && String(job?.result_json?.dev_bridge?.status || '').toUpperCase() === 'READY_FOR_REVIEW'
     && job?.result_json?.dev_bridge?.needs_repair !== true;
-  const waitingExternal = (teacher?.status === 'NOT_READY' && Boolean(providerDeferral(teacher.code)))
+  // A freshly persisted, context-bound provider deferral is an external wait,
+  // even when the approved job has yielded its execution slot. Do not count
+  // it as stalled work or immediately chain another Actions run.
+  const directDeferral = job?.result_json?.autonomy_deferral;
+  const directFailure = directDeferral?.phase === 'implementation' ? implementation
+    : directDeferral?.phase === 'bridge' ? bridgePreparation : null;
+  const directProviderWait = directFailure?.status === 'NOT_READY'
+    && directFailure.code === directDeferral?.code
+    && Boolean(providerDeferral(directDeferral.code))
+    && directDeferral.context === providerRetryContext(job)
+    && Number.isFinite(directDeferral.retry_after)
+    && directDeferral.retry_after > Date.now();
+  const providerProgress = directProviderWait ? {
+    job_id: job.id, reason: directDeferral.code, phase: directDeferral.phase,
+    retry_after: directDeferral.retry_after, attempts: directDeferral.attempts,
+    max_attempts: directDeferral.max_attempts,
+  } : ensured?.external_progress;
+  const waitingExternal = directProviderWait
+    || (teacher?.status === 'NOT_READY' && Boolean(providerDeferral(teacher.code)))
     || finalJobStatus === 'WAITING_TEACHER'
     || awaitingCandidateReview
     || bridgePreparation?.status === 'AWAITING_LIVE_EVIDENCE'
@@ -1393,7 +1411,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       completed_roadmap_items: Array.isArray(state?.completedIds) ? state.completedIds.filter(id => !id.startsWith('ROADMAP-PROOF-')).length : 0,
       next_roadmap_id: state?.next?.id || null,
       evolution_queue: state?.evolution || null,
-      ...providerWaitProgressIdentity(job, ensured?.external_progress),
+      ...providerWaitProgressIdentity(job, providerProgress),
       job_status: finalJobStatus,
     },
     reconciliation,

@@ -312,6 +312,12 @@ test('planner failure persists only a sanitized diagnostic code for later runtim
   const stored = await fixture.repository.get(first.job.id);
   assert.equal(stored.result_json.implementation_planning_diagnostic.status, 'NOT_READY');
   assert.equal(stored.result_json.implementation_planning_diagnostic.code, 'ALL_PROVIDERS_FAILED');
+  assert.equal(resumed.progress.waiting_external, true, 'persisted provider failure must not hot-chain');
+  assert.equal(resumed.progress.block_reason, 'ALL_PROVIDERS_FAILED');
+  assert.equal(resumed.progress.provider_wait_phase, 'implementation');
+  assert.equal(resumed.progress.provider_wait_reason, 'ALL_PROVIDERS_FAILED');
+  assert.equal(resumed.progress.provider_retry_after, stored.result_json.autonomy_deferral.retry_after);
+  assert.equal(resumed.progress.provider_wait_attempts, 1);
   assert.equal(JSON.stringify(stored.result_json).includes('private-token-must-never-be-persisted'), false);
 });
 
