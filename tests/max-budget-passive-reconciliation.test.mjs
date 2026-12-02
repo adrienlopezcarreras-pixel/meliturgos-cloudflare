@@ -68,3 +68,21 @@ for(const mode of ['stop','stale-launch','lease-busy','focused'])test('budget re
  assert.deepEqual(await f.repository.get(JOB),f.job);
  assert.equal(f.inference,0);assert.equal(f.benchmark,0);assert.equal(f.calls.length,0);
 });
+
+test('passive reconciliation never overwrites a checkpoint committed while CI evidence is being read',async t=>{
+ const f=await fixture(t);const original=f.options.fetchImpl;
+ let changed=false;
+ const tick=await runAutonomyRuntimeTick(f.env,{...f.options,fetchImpl:async(url,init)=>{
+   if(!changed&&String(url).includes('/actions/runs/4242')){
+     changed=true;
+     await f.repository.update(JOB,{result_json:{...f.job.result_json,checkpoint:'newer-proof'}},{expected:f.job});
+   }
+   return original(url,init);
+ }});
+ assert.equal(changed,true);
+ assert.equal(tick.advanced,false);
+ assert.equal((await f.repository.get(JOB)).result_json.checkpoint,'newer-proof');
+ assert.equal((await f.repository.get(JOB)).status,'TEACHER_APPROVED');
+ assert.equal(tick.completions.rejected[0]?.code,'JOB_UPDATE_CONFLICT');
+ assert.equal(f.inference,0);
+});
