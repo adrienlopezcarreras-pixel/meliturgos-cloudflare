@@ -107,6 +107,7 @@ async function submitPowerShell(args){
  const body=validatePowerShellArgs(args);
  assertPowerShellOwnerConfiguration();
  const requestKey=randomUUID();
+ let definitiveRejection=null;
  const controller=new AbortController();
  const timeout=setTimeout(()=>controller.abort(),12000);
  try{
@@ -121,12 +122,20 @@ async function submitPowerShell(args){
   const data=await readBoundedJson(res,16384,'MEL_POWERSHELL_SUBMIT');
   if(!res.ok){
    const code=typeof data?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(data.code)?data.code:'UNKNOWN';
-   throw new Error('MEL_POWERSHELL_HTTP_'+res.status+':'+code);
+   // A valid explicit refusal on these pre-queue HTTP statuses is distinct
+   // from a lost or malformed acknowledgement and a server-side failure.
+   if([400,401,403,404,409,422].includes(res.status)&&data?.ok===false&&code!=='UNKNOWN')
+    definitiveRejection=new Error('MEL_POWERSHELL_HTTP_'+res.status+':'+code);
+   throw definitiveRejection||new Error('MEL_POWERSHELL_SUBMIT_UNCONFIRMED');
   }
   if(data?.ok!==true||typeof data.command_id!=='string'||
      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.command_id)||data.status!=='PENDING'||data.replayed!==false||data.device_id!==body.computer_id||data.action!=='system.exec')
    throw new Error('MEL_POWERSHELL_SUBMIT_INVALID_RESPONSE');
   return {command_id:data.command_id,computer_id:body.computer_id,status:'PENDING',queued:true,executed:false,verified:false};
+ }catch{
+  // Once fetch has started, any uncorrelated or unreadable acknowledgement
+  // may conceal an accepted command. Never encourage a fresh submission.
+  throw definitiveRejection||new Error('MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
  }finally{clearTimeout(timeout);}
 }
 async function readPowerShellCommand(computerId,commandId,timeoutMs=12000){
