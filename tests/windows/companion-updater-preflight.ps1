@@ -22,7 +22,7 @@ function Snapshot([string]$path) {
     $_.FullName + '|' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
   }) -join "`n")
 }
-function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false) {
+function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false,[bool]$missingInstalled = $false) {
   $caseRoot = Join-Path $root $label
   $env:LOCALAPPDATA = Join-Path $caseRoot 'local'
   $mel = Join-Path $env:LOCALAPPDATA 'MEL'
@@ -44,15 +44,20 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
   if ($changeSupport) {
     Set-Content -LiteralPath (Join-Path $package $worker) -Value '# updated fixture worker' -Encoding ASCII
   }
+  if ($missingInstalled) { Remove-Item -LiteralPath (Join-Path $mel $worker) }
   $fixturePrompt.approval = if ($approval) { $approval } else { $null }
   $fixturePrompt.count = 0
   $before = Snapshot $caseRoot
   if ($changeSupport -and $approval -ceq 'METTRE_A_JOUR') {
     $oldWorker = Join-Path $mel $worker
-    $oldHash = (Get-FileHash -LiteralPath $oldWorker -Algorithm SHA256).Hash
     $newHash = (Get-FileHash -LiteralPath (Join-Path $package $worker) -Algorithm SHA256).Hash
-    if ($oldHash -eq $newHash) { throw 'PREFLIGHT_FIXTURE_WORKER_NOT_CHANGED' }
-    $before = $before.Replace(($oldWorker + '|' + $oldHash),($oldWorker + '|' + $newHash))
+    if ($missingInstalled) {
+      $before = ((@($before -split "`n") + @($oldWorker + '|' + $newHash)) | Sort-Object) -join "`n"
+    } else {
+      $oldHash = (Get-FileHash -LiteralPath $oldWorker -Algorithm SHA256).Hash
+      if ($oldHash -eq $newHash) { throw 'PREFLIGHT_FIXTURE_WORKER_NOT_CHANGED' }
+      $before = $before.Replace(($oldWorker + '|' + $oldHash),($oldWorker + '|' + $newHash))
+    }
   }
   $failure = $null
   try { & $updater } catch { $failure = $_.Exception.Message }
@@ -62,6 +67,14 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
   $expectedPrompts = if ($approval) { 1 } else { 0 }
   if ($fixturePrompt.count -ne $expectedPrompts) { throw "PREFLIGHT_PROMPT_COUNT:$label" }
   if ((Snapshot $caseRoot) -cne $before) { throw "PREFLIGHT_CHANGED_FILES:$label" }
+  if ($changeSupport -and $approval -ceq 'METTRE_A_JOUR' -and !$expected) {
+    # Re-run the same approved package: no additional prompt, file writes or restart.
+    $fixturePrompt.approval = $null
+    $fixturePrompt.count = 0
+    & $updater
+    if ($fixturePrompt.count -ne 0 -or (Snapshot $caseRoot) -cne $before) { throw "PREFLIGHT_REPLAY_CHANGED_STATE:$label" }
+    Write-Host "PASS idempotent-$label"
+  }
   Write-Host "PASS $label"
 }
 try {
@@ -72,7 +85,8 @@ try {
   Run-Case 'identical-complete-bundle' '' $false ''
   Run-Case 'owner-declines-support-update' '' $false 'COMPANION_UPDATE_NOT_APPROVED' 'REFUSER' $true
   Run-Case 'owner-approves-support-only-update' '' $false '' 'METTRE_A_JOUR' $true
-  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=7/7'
+  Run-Case 'owner-restores-missing-installed-worker' '' $false '' 'METTRE_A_JOUR' $true $true
+  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=8/8'
 } finally {
   $env:LOCALAPPDATA = $oldLocal
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
