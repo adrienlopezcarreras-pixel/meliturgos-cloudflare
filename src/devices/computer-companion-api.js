@@ -30,6 +30,7 @@ import { androidStagePcCommand } from "./android-apk-stage-companion.js";
 import { readAndroidTriadActivityForCompanion } from "./triad-activity-readonly.js";
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
 import { assertPermissionGrant } from '../security/permission-broker.js';
+import { verifyCompanionCloudflareOAuthOwner } from './companion-mcp-oauth.js';
 
 // [Codex] Cloud relay is independent from Companion/Node presence. Expose no
 // relay metadata, queued work, credentials or inferred execution success.
@@ -471,14 +472,94 @@ async function ownerPowerShellRequestStatus(request,env,url){
  return json({ok:true,computer_id:id,request_key:key,command_id:row.command_id,status:row.status});
 }
 
-async function ownerPcControl(request,env,{requireIdempotency=false}={}){
- const b=await request.json().catch(()=>({}));
+// Internal MCP adapter: no caller-provided identity, no synthetic Basic token,
+// no alternate command producer. Only the exact OAuth resource is accepted.
+async function authenticatedMcpPowerShellPrincipal(request,env){
+ if(env?.COMPANION_MCP_POWERSHELL_ENABLED!=="true"||request.url!==env.MCP_RESOURCE_URL)return null;
+ const identity=await verifyCompanionCloudflareOAuthOwner(request,env);
+ return identity?.authenticated===true&&identity.owner===true&&identity.scopes.includes("companion:powershell")
+  ?identity.powerShellPrincipal||null:null;
+}
+const mcpPowerShellId=value=>typeof value==="string"&&/^[A-Za-z0-9._:-]{1,128}$/.test(value);
+const mcpPowerShellKey=value=>typeof value==="string"&&/^[A-Za-z0-9._:-]{8,128}$/.test(value);
+export function validMcpPowerShellSubmit(args){
+ return !!args&&typeof args==="object"&&!Array.isArray(args)&&
+  Object.keys(args).every(k=>["computer_id","idempotency_key","command","timeout_ms","require_success_exit"].includes(k))&&
+  mcpPowerShellId(args.computer_id)&&mcpPowerShellKey(args.idempotency_key)&&
+  typeof args.command==="string"&&args.command.length<=8192&&!!args.command.trim()&&
+  (args.timeout_ms===undefined||Number.isSafeInteger(args.timeout_ms)&&args.timeout_ms>=500&&args.timeout_ms<=600000)&&
+  (args.require_success_exit===undefined||typeof args.require_success_exit==="boolean");
+}
+export function validMcpPowerShellLookup(args){
+ return !!args&&typeof args==="object"&&!Array.isArray(args)&&
+  Object.keys(args).sort().join(",")==="computer_id,request_key"&&
+  mcpPowerShellId(args.computer_id)&&mcpPowerShellKey(args.request_key);
+}
+export async function submitPowerShellForMcp(request,env,args){
+ if(!validMcpPowerShellSubmit(args))return {ok:false,code:"POWERSHELL_MCP_ARGUMENTS_INVALID"};
+ const uncertain={ok:false,code:"MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY",computer_id:args.computer_id,request_key:args.idempotency_key,executed:null,verified:false};
+ try{
+  const response=await ownerPcControl(request,env,{requireIdempotency:true,mcpPowerShellArgs:args});
+  const data=await response.json();
+  if(!response.ok){
+   if([400,401,403,404,409,410,422].includes(response.status)&&data?.ok===false&&typeof data.code==="string"&&/^[A-Z0-9_]{1,100}$/.test(data.code))
+    return {ok:false,code:data.code,computer_id:args.computer_id,request_key:args.idempotency_key,executed:null,verified:false};
+   return uncertain;
+  }
+  if(data?.ok!==true||data.device_id!==args.computer_id||data.action!=="system.exec"||!["PENDING","RUNNING","SUCCEEDED","FAILED"].includes(data.status)||
+     typeof data.command_id!=="string"||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(data.command_id))||typeof data.replayed!=="boolean")return uncertain;
+  return {ok:true,computer_id:args.computer_id,request_key:args.idempotency_key,command_id:data.command_id,status:data.status,replayed:data.replayed,executed:null,verified:false};
+ }catch{return uncertain;}
+}
+// A one-shot, exact request-key read. The durable ledger binds the owner and
+// device; a missing record never authorizes resubmission. Never return plans.
+export async function lookupPowerShellForMcp(request,env,args){
+ if(!validMcpPowerShellLookup(args))return {ok:false,code:"POWERSHELL_MCP_ARGUMENTS_INVALID"};
+ const principal=await authenticatedMcpPowerShellPrincipal(request,env);
+ if(!principal)return {ok:false,code:"POWERSHELL_OAUTH_SCOPE_REQUIRED"};
+ if(!permissionBrokerDeviceAllowed(env,principal,args.computer_id))return {ok:false,code:"POWERSHELL_OWNER_DEVICE_MISMATCH"};
+ const unavailable={ok:false,code:"POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE_DO_NOT_RETRY"};
+ try{
+  const row=await env.DB.prepare("SELECT p.command_id,c.status,c.plan_json,c.result_json,c.error_code,c.finished_at,d.halted,d.metadata,d.allowed_apps FROM computer_powershell_requests p LEFT JOIN computer_commands c ON c.id=p.command_id AND c.device_id=p.device_id LEFT JOIN computer_devices d ON d.id=p.device_id WHERE p.owner_id=? AND p.request_key=? AND p.device_id=? LIMIT 1").bind(principal.owner,args.request_key,args.computer_id).first();
+  if(!row)return {ok:false,code:"POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY"};
+  if(row.status==null||row.metadata==null)return {ok:false,code:"POWERSHELL_REQUEST_RETIRED"};
+  const plan=parse(row.plan_json,{}),metadata=parse(row.metadata,{});
+  if(plan?.schema!=="mel.devices.pc-control.v1"||plan.permission_owner_id!==principal.owner||
+     !Array.isArray(plan.steps)||plan.steps.length!==1||plan.steps[0]?.action!=="system.exec")return {ok:false,code:"POWERSHELL_OWNER_COMMAND_MISMATCH"};
+  if(!["PENDING","RUNNING","SUCCEEDED","FAILED"].includes(row.status)||typeof row.command_id!=="string"||!(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(row.command_id)))return unavailable;
+  const receipt={ok:true,computer_id:args.computer_id,request_key:args.request_key,command_id:row.command_id,status:row.status,executed:null,verified:false};
+  const terminal=["SUCCEEDED","FAILED"].includes(row.status);
+  if(!terminal)return receipt;
+  // Revocation or STOP must not permit reading previously collected output.
+  if(Number(row.halted)===1||metadata.association_archived_at||metadata.remote_access_enabled!==true||
+     !Array.isArray(parse(row.allowed_apps,null))||!parse(row.allowed_apps,[]).includes("powershell"))return {...receipt,output_withheld:true};
+  const grant=await checkPowerShellGrant(env,args.computer_id,plan);
+  if(!grant.ok)return {...receipt,output_withheld:true};
+  const result=parse(row.result_json,null);
+  const outputs=Array.isArray(result?.outputs)?result.outputs.filter(x=>x?.action==="system.exec"):[];
+  if(outputs.length===0)return {...receipt,device_reported:false};
+  const output=outputs[0];
+  if(outputs.length!==1||!Number.isSafeInteger(output.exit_code)||typeof output.stdout!=="string"||typeof output.stderr!=="string")return unavailable;
+  return {...receipt,executed:true,device_reported:true,exit_code:output.exit_code,stdout:output.stdout.slice(0,65536),stderr:output.stderr.slice(0,32768),finished_at:Number.isSafeInteger(row.finished_at)?row.finished_at:null};
+ }catch{return unavailable;}
+}
+
+async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShellArgs=null}={}){
+ const mcpCall=mcpPowerShellArgs!==null;
+ const principal=mcpCall?await authenticatedMcpPowerShellPrincipal(request,env):null;
+ if(mcpCall&&!principal)return json({ok:false,code:"POWERSHELL_OAUTH_SCOPE_REQUIRED"},403);
+ if(mcpCall&&!validMcpPowerShellSubmit(mcpPowerShellArgs))return json({ok:false,code:"POWERSHELL_MCP_ARGUMENTS_INVALID"},400);
+ const b=mcpCall?{computer_id:mcpPowerShellArgs.computer_id,action:"system.exec",payload:{
+  command:mcpPowerShellArgs.command,timeout_ms:mcpPowerShellArgs.timeout_ms,require_success_exit:mcpPowerShellArgs.require_success_exit
+ }}:await request.json().catch(()=>({}));
  const id=safe(b.computer_id),action=safe(b.action,160);
- const a=await authorizeOwnerOrPcProof(request,env,{action});if(!a.ok)return a.response;await tables(env);
+ if(mcpCall&&!permissionBrokerDeviceAllowed(env,principal,id))return json({ok:false,code:"POWERSHELL_OWNER_DEVICE_MISMATCH"},403);
+ const a=mcpCall?{ok:true,kind:"owner"}:await authorizeOwnerOrPcProof(request,env,{action});if(!a.ok)return a.response;await tables(env);
+ const requestKey=mcpCall?mcpPowerShellArgs.idempotency_key:request.headers.get("idempotency-key");
  const payload=b.payload&&typeof b.payload==="object"?b.payload:{};
  if(!id)return json({ok:false,code:"COMPUTER_ID_REQUIRED"},400);
  if(!PC_CONTROL_ACTIONS.has(action))return json({ok:false,code:"PC_CONTROL_ACTION_NOT_ALLOWED"},403);
- if(requireIdempotency&&(action!=="system.exec"||!(/^[A-Za-z0-9._:-]{8,128}$/.test(request.headers.get("idempotency-key")||""))))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_REQUIRED"},400);
+ if(requireIdempotency&&(action!=="system.exec"||!(/^[A-Za-z0-9._:-]{8,128}$/.test(requestKey||""))))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_REQUIRED"},400);
  if(action.startsWith("mini.readonly.")&&a.kind!=="owner"&&!["mini.readonly.discover","mini.readonly.backup.audit"].includes(action))return json({ok:false,code:"MINI_READONLY_OWNER_ONLY"},403);
  if((action==="mini.readonly.security"||action==="mini.readonly.backup")&&payload.ack_bootloader_reset!==true)return json({ok:false,code:"MINI_BOOTLOADER_RESET_ACK_REQUIRED"},400);
  if(action==="mini.readonly.backup"&&payload.ack_local_backup!==true)return json({ok:false,code:"MINI_BACKUP_ACK_REQUIRED"},400);
@@ -500,6 +581,7 @@ async function ownerPcControl(request,env,{requireIdempotency=false}={}){
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();
  const device=normalizeDevice(row);
  if(!device)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
+ if(mcpCall&&(device.metadata?.association_archived_at||!hasFreshComputerDeviceHeartbeat(device)))return json({ok:false,code:"COMPUTER_OFFLINE"},409);
  if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
  if(String(device.platform||"").toLowerCase()!=="windows")return json({ok:false,code:"PC_CONTROL_WINDOWS_REQUIRED"},409);
  if(!device.online)return json({ok:false,code:"COMPUTER_OFFLINE"},409);
@@ -635,7 +717,7 @@ async function ownerPcControl(request,env,{requireIdempotency=false}={}){
   if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
    return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
   effectivePayload={...(effectivePayload&&typeof effectivePayload==="object"?effectivePayload:{}),require_local_powershell_permission:true};
-  const permissionOwner=authenticatedPrimaryPowerShellOwner(request,env);
+  const permissionOwner=mcpCall?principal.owner:authenticatedPrimaryPowerShellOwner(request,env);
   if(!permissionOwner)return json({ok:false,code:"POWERSHELL_BROKER_OWNER_AUTH_REQUIRED"},403);
   const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
   if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
@@ -645,7 +727,6 @@ async function ownerPcControl(request,env,{requireIdempotency=false}={}){
  const session=safe(b.session_id)||crypto.randomUUID();
  const cid=crypto.randomUUID();
  const plan={schema:"mel.devices.pc-control.v1",owner_authorized:true,...(permissionGrantId?{permission_grant_id:permissionGrantId,permission_owner_id:permissionOwnerId}:{}),steps:[{id:"pc-control-1",action:effectiveAction,payload:effectivePayload}]};
- const requestKey=request.headers.get("idempotency-key");
  if(action==="system.exec"&&requestKey!==null){
   if(!/^[A-Za-z0-9._:-]{8,128}$/.test(requestKey))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_KEY_INVALID"},400);
   return enqueueIdempotentPowerShell(env,{owner:permissionOwnerId,key:requestKey,deviceId:device.id,session,requestedSession:safe(b.session_id),plan,cid});

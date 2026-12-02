@@ -1,7 +1,7 @@
 import { awaitCompanionProposalForMcp } from '../src/devices/companion-mcp-control.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { maybeHandleComputerApi, COMPUTER_API_BASE, heartbeatMetadataUpdate } from '../src/devices/computer-companion-api.js';
+import { maybeHandleComputerApi, COMPUTER_API_BASE, heartbeatMetadataUpdate, submitPowerShellForMcp, lookupPowerShellForMcp } from '../src/devices/computer-companion-api.js';
 import { maybeHandlePermissionBroker } from '../src/security/permission-broker.js';
 import { CompanionProposalWake } from '../src/devices/companion-proposal-wake.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
@@ -1117,5 +1117,51 @@ test('heartbeat metadata patches preserve concurrent engine evidence and archive
   await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind('bad JSON',id).run();
   await apply({command_queue_diag:{state:'idle',received_at:103}});
   assert.deepEqual(await read(),{command_queue_diag:{state:'idle',received_at:103}});
+ }finally{DB.close();}
+});
+
+test('scoped HTTP MCP PowerShell uses the existing exact owner ledger and never elevates desktop scope',async()=>{
+ const DB=sqliteD1();
+ try{
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+  const id='pc-mcp-powershell';
+  const code=(await (await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env)).json()).code;
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:code,computer_id:id,platform:'windows'})}),env);
+  assert.equal(pair.status,200);
+  const now=Date.now(),metadata={remote_access_enabled:true,engine_heartbeat_at:now};
+  await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=?,allowed_apps=? WHERE id=?').bind(now,JSON.stringify(metadata),JSON.stringify(['powershell']),id).run();
+  const resource='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+  const subject='github%3Afixture';
+  const token={audience:resource,userId:subject,expiresAt:Math.floor(now/1000)+120,scope:['companion:status','companion:powershell']};
+  const oauth={...env,COMPANION_MCP_POWERSHELL_ENABLED:'true',MCP_OAUTH_VALIDATION_MODE:'service-binding',MCP_RESOURCE_URL:resource,MCP_OAUTH_ISSUER:'https://issuer.test',MCP_OAUTH_OWNER_SUB:subject,MCP_OAUTH_POWERSHELL_OWNER_SUB:subject,MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'adrien',AUTH_SERVER:{validateToken:async(a,b)=>a===resource&&b==='valid-token'?token:null}};
+  const request=new Request(resource,{method:'POST',headers:{authorization:'Bearer valid-token'}});
+  const args={computer_id:id,idempotency_key:'mcp-powershell-fixture-0001',command:'Write-Output fixture'};
+  const lookup={computer_id:id,request_key:args.idempotency_key};
+  const count=async()=>Number((await DB.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n);
+  for(const e of [{...oauth,COMPANION_MCP_POWERSHELL_ENABLED:'false'},{...oauth,MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID:'wrong'},{...oauth,AUTH_SERVER:{validateToken:async()=>({...token,scope:['companion:status','companion:control']})}}]){
+   assert.equal((await submitPowerShellForMcp(request,e,args)).code,'POWERSHELL_OAUTH_SCOPE_REQUIRED');
+  }
+  assert.equal((await submitPowerShellForMcp(request,oauth,{...args,action:'other'})).code,'POWERSHELL_MCP_ARGUMENTS_INVALID');
+  assert.equal((await submitPowerShellForMcp(request,{...oauth,MEL_PERMISSION_SECONDARY_DEVICE_IDS:id},args)).code,'POWERSHELL_OWNER_DEVICE_MISMATCH');
+  assert.equal((await submitPowerShellForMcp(request,oauth,args)).code,'PERMISSION_GRANT_REQUIRED');
+  assert.equal(await count(),0);
+  const grant=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'mcp-powershell-exact-grant-0001'},body:JSON.stringify({scope:'companion:powershell',resource:id,device_id:id,ttl_seconds:3600})}),env);
+  assert.equal(grant.status,201);
+  const first=await submitPowerShellForMcp(request,oauth,args);
+  assert.equal(first.ok,true);assert.equal(first.replayed,false);
+  const replay=await submitPowerShellForMcp(request,oauth,args);
+  assert.equal(replay.ok,true);assert.equal(replay.command_id,first.command_id);assert.equal(replay.replayed,true);assert.equal(await count(),1);
+  assert.equal((await submitPowerShellForMcp(request,oauth,{...args,command:'Get-Date'})).code,'POWERSHELL_IDEMPOTENCY_CONFLICT');
+  assert.equal((await lookupPowerShellForMcp(request,oauth,lookup)).status,'PENDING');
+  assert.equal((await lookupPowerShellForMcp(request,oauth,{...lookup,computer_id:'other-pc'})).code,'POWERSHELL_REQUEST_UNCONFIRMED_DO_NOT_RETRY');
+  const result={outputs:[{action:'system.exec',exit_code:0,stdout:'fixture',stderr:''}]};
+  await DB.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?").bind(JSON.stringify(result),Date.now(),first.command_id).run();
+  const received=await lookupPowerShellForMcp(request,oauth,lookup);
+  assert.equal(received.stdout,'fixture');assert.equal(received.verified,false);assert.equal(received.device_reported,true);
+  const grantId=(await grant.json()).grant.id;
+  assert.equal((await maybeHandlePermissionBroker(ownerRequest('/api/permissions/v1/grants/'+grantId+'/revoke','POST',{}),env)).status,200);
+  const denied=await lookupPowerShellForMcp(request,oauth,lookup);
+  assert.equal(denied.output_withheld,true);assert.equal(Object.hasOwn(denied,'stdout'),false);
+  assert.equal(await count(),1);
  }finally{DB.close();}
 });
