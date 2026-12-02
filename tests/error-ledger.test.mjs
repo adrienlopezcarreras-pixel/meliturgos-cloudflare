@@ -118,3 +118,35 @@ test('overlapping acknowledgement commits advance a repair generation only once'
     assert.equal(row.queued_at, T + 1000);
   } finally { db.close(); }
 });
+
+test('late observations retain the newest diagnostic and earliest occurrence', async () => {
+  const db = sqliteD1();
+  try {
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', detail: 'newest', now: T + 2000 });
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', detail: 'older', now: T });
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', detail: 'same timestamp', now: T + 2000 });
+    const row = await db.prepare('SELECT * FROM mel_error_ledger').first();
+    assert.equal(row.count, 3);
+    assert.equal(row.first_seen, T);
+    assert.equal(row.last_seen, T + 2000);
+    assert.equal(row.detail, 'newest');
+    await queueErrorRepairs(db, { now: T + 3000, enqueue: async options => {
+      assert.equal(options.evidence.last_seen, T + 2000);
+      assert.match(options.goal, /newest/);
+      return { job_id: 'repair' };
+    } });
+  } finally { db.close(); }
+});
+
+test('late observation cannot hide a recurrence after the reopening threshold', async () => {
+  const db = sqliteD1();
+  try {
+    const enqueue = async () => ({ job_id: 'repair' });
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T });
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: T })).queued, 1);
+    const later = T + 2 * 86_400_000;
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: later });
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T + 1000 });
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: later })).queued, 1);
+  } finally { db.close(); }
+});
