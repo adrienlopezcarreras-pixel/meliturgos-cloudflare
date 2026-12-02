@@ -62,7 +62,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
     const creds={accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN};
     const inspect=()=>inspectAuthRefresh(template,creds);
-    const discovery=()=>inspectPowerShellDiscovery('disabled');
+    const discovery=()=>inspectPowerShellDiscovery('disabled',globalThis.fetch,{requireDesktop:stagePowerShell});
     const active=async()=>{
       const res=await fetch('https://api.cloudflare.com/client/v4/accounts/'+creds.accountId+'/workers/scripts/mel-companion-auth/deployments',{
         headers:{authorization:'Bearer '+creds.apiToken},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
@@ -90,7 +90,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
             const expectedPowerShell=config.vars.COMPANION_MCP_POWERSHELL_ENABLED==='true';
             const live=await inspectAuthRefresh(template,{...creds,expectedPowerShell});
             const mode=expectedPowerShell?'auth-only':'disabled';
-            if(live.previousVersion===id && same(live.config,config) && (await inspectPowerShellDiscovery(mode)).ok) return;
+            if(live.previousVersion===id && same(live.config,config) && (await inspectPowerShellDiscovery(mode,globalThis.fetch,{requireDesktop:stagePowerShell})).ok) return;
           }catch{}
           if(attempt<4) await new Promise(resolve=>setTimeout(resolve,2000));
         }
