@@ -801,3 +801,38 @@ test('scheduled prevalidation survives interruption when weekly tier becomes due
   assert.equal(result.report.tasks['sovereignty-ai-prevalidation'].prevalidated, 1);
   assert.equal(store.state.task_checkpoint, null);
 });
+
+test('monthly backup checkpoint survives a narrower daily pass and candidate limit change', async () => {
+  const now = Date.UTC(2026, 9, 1, 12);
+  const store = new MemoryStateStore();
+  const save = store.save.bind(store);
+  let interrupted = true, backups = 0, validations = 0;
+  store.save = async value => {
+    if (interrupted && value.task_checkpoint === null) throw Error('INTERRUPTED');
+    return save(value);
+  };
+  const env = { MEL_DEPLOYED_GIT_SHA: 'test-release' };
+  const options = { bus: fakeBus(), stateStore: store, now,
+    deps: baseDeps({
+      runConfiguredAiCandidateValidationRuntime: async () => {
+        validations++;
+        return { ok: true, status: 'AI_SOVEREIGNTY_NOOP' };
+      },
+      runScheduledSystemBackup: async () => {
+        backups++;
+        return { ok: true, status: 'CREATED_VERIFIED', id: 'backup-proof' };
+      },
+    }) };
+  await assert.rejects(runMelSelfAuditSupervisor(env, options), /INTERRUPTED/);
+  assert.equal(backups, 1);
+  assert.equal(validations, 1);
+  interrupted = false;
+  await runMelSelfAuditSupervisor(env, { ...options, maxLevel: 'DAILY', candidateLimit: 2, now: now + 1000 });
+  assert.equal(validations, 2);
+  assert.equal(backups, 1);
+  assert.ok(store.state.task_checkpoint.tasks['monthly-system-backup-drill']);
+  const result = await runMelSelfAuditSupervisor(env, { ...options, candidateLimit: 2, now: now + 2000 });
+  assert.equal(backups, 1);
+  assert.equal(result.report.tasks['monthly-system-backup-drill'].job_id, 'backup-proof');
+  assert.equal(store.state.task_checkpoint, null);
+});
