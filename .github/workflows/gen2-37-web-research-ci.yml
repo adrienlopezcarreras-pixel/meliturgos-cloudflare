@@ -5,24 +5,7 @@ on:
     branches:
       - 'roadmap/gen2-37-*'
       - 'candidate/gen2-37-*'
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'src/devices/web-capability.js'
-      - 'src/search/web-source-quality.js'
-      - 'src/services/internet-service.js'
-      - 'src/services/web-tool.js'
-      - 'src/capabilities/web-research-capability.js'
-      - 'src/api/research-api.js'
-      - 'src/core/security.js'
-      - 'tests/release-production-smoke-routes.test.mjs'
-      - '.github/workflows/deploy-cloudflare-release.yml'
-      - 'tests/phase5-web-research.test.mjs'
-      - 'tests/web-research-capability.test.mjs'
-      - 'tests/native-chat-web-research.test.mjs'
-      - 'tests/gen2/web-source-quality.test.mjs'
-      - '.github/workflows/gen2-37-web-research-ci.yml'
+  # PR validation consolidated in mel-runtime-contracts-ci.yml.
   workflow_dispatch:
 
 permissions:
