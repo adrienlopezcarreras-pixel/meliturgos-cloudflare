@@ -85,11 +85,18 @@ async function appendAudit(db, owner, actor, grantId, action, details, now) {
     VALUES (?, ?, ?, ?, ?, ?, ?)`)
     .bind(crypto.randomUUID(), owner, actor, grantId || null, action, now, JSON.stringify(details || {})).run();
 }
-async function listGrants(db, owner) {
-  const result = await db.prepare(`SELECT grant_id, owner_id, scope, resource, device_id, status,
+async function listGrants(db, owner, grantId = null) {
+  const sql = `SELECT grant_id, owner_id, scope, resource, device_id, status,
     issued_by, created_at, expires_at, revoked_at FROM permission_grants
-    WHERE owner_id = ? ORDER BY created_at DESC LIMIT 200`).bind(owner).all();
+    WHERE owner_id = ?` + (grantId === null ? '' : ' AND grant_id = ?') + ' ORDER BY created_at DESC LIMIT 200';
+  const result = await db.prepare(sql).bind(...(grantId === null ? [owner] : [owner, grantId])).all();
   return (result.results || []).map(row => toGrant(row));
+}
+function receiptGrantId(url) {
+  const ids = url.searchParams.getAll('grant_id');
+  if (ids.length === 0) return null;
+  if (ids.length !== 1 || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ids[0])) return false;
+  return ids[0];
 }
 async function handleCreate(request, env, principal, now) {
   let body;
@@ -236,7 +243,8 @@ async function refresh(){
             await requireOwner(g.owner);
             const receipt=await call('/grants/'+encodeURIComponent(g.id)+'/revoke',{method:'POST',headers:mutationHeaders(g.owner),body:'{}'});
             if(receipt.ok!==true||receipt.grant?.id!==g.id||receipt.grant?.owner!==g.owner||receipt.grant?.status!=='REVOKED')throw Error('PERMISSION_REVOCATION_UNCONFIRMED');
-            const inventory=await call('/grants',opts),log=await call('/audit',opts);
+            const query='?grant_id='+encodeURIComponent(g.id);
+            const inventory=await call('/grants'+query,opts),log=await call('/audit'+query,opts);
             if(inventory.ok!==true||!Array.isArray(inventory.grants)||inventory.grants.some(r=>r.owner!==g.owner)||inventory.grants.filter(r=>r.id===g.id&&r.status==='REVOKED'&&r.revoked_at===receipt.grant.revoked_at).length!==1||log.ok!==true||!Array.isArray(log.events)||log.events.filter(r=>r.grant_id===g.id&&r.action==='GRANT_REVOKED'&&r.at===receipt.grant.revoked_at).length!==1)throw Error('PERMISSION_REVOCATION_UNCONFIRMED');
             await requireOwner(g.owner);await refresh();msg.textContent='Droit révoqué.';
           }catch(e){++refreshGeneration;clearView();msg.textContent=e.message}finally{b.disabled=false}
@@ -262,7 +270,8 @@ document.getElementById('grant').addEventListener('submit',async e=>{
     const receipt=await call('/grants',{method:'POST',headers:mutationHeaders(owner,{'idempotency-key':key}),body});
     const g=receipt.grant;
     if(receipt.ok!==true||typeof receipt.replayed!=='boolean'||(receipt.replayed&&!retry)||!g||typeof g.id!=='string'||g.owner!==owner||g.scope!==scope||g.resource!==resource||g.device_id!==device||!Number.isSafeInteger(g.created_at)||!Number.isSafeInteger(g.expires_at)||g.expires_at-g.created_at!==ttl*1000||!['ACTIVE','REVOKED'].includes(g.status))throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
-    const inventory=await call('/grants',{headers:mutationHeaders(owner)}),audit=await call('/audit',{headers:mutationHeaders(owner)});
+    const query='?grant_id='+encodeURIComponent(g.id);
+    const inventory=await call('/grants'+query,{headers:mutationHeaders(owner)}),audit=await call('/audit'+query,{headers:mutationHeaders(owner)});
     const rows=inventory.grants,events=audit.events;
     if(inventory.ok!==true||inventory.schema!=='mel.permission-broker.grants/v1'||!Array.isArray(rows)||rows.some(row=>row.owner!==owner)||rows.filter(row=>row.id===g.id&&row.scope===scope&&row.resource===resource&&row.device_id===device&&row.created_at===g.created_at&&row.expires_at===g.expires_at&&row.status===g.status&&row.revoked_at===g.revoked_at).length!==1||audit.ok!==true||!Array.isArray(events)||events.filter(row=>row.grant_id===g.id&&row.action==='GRANT_CREATED'&&row.actor===g.issued_by&&row.at===g.created_at&&row.details?.scope===scope&&row.details?.resource===resource&&row.details?.device_id===device&&row.details?.expires_at===g.expires_at).length!==1)throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
     if(g.status==='REVOKED'&&events.filter(row=>row.grant_id===g.id&&row.action==='GRANT_REVOKED'&&row.at===g.revoked_at).length!==1)throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
@@ -328,7 +337,9 @@ export async function maybeHandlePermissionBroker(request, env) {
       return json({ ok: true, schema: 'mel.permission-broker/v1', storage: 'D1', owner });
     }
     if (url.pathname === API + '/grants' && request.method === 'GET') {
-      return json({ ok: true, schema: 'mel.permission-broker.grants/v1', grants: await listGrants(env.DB, owner) });
+      const grantId = receiptGrantId(url);
+      if (grantId === false) return fail('PERMISSION_GRANT_ID_INVALID');
+      return json({ ok: true, schema: 'mel.permission-broker.grants/v1', grants: await listGrants(env.DB, owner, grantId) });
     }
     if (url.pathname === API + '/grants' && request.method === 'POST') {
       return await handleCreate(request, env, principal, Date.now());
@@ -339,8 +350,11 @@ export async function maybeHandlePermissionBroker(request, env) {
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
     if (url.pathname === API + '/audit' && request.method === 'GET') {
-      const rows = await env.DB.prepare(`SELECT event_id, actor_id, grant_id, action, event_at, details_json
-        FROM permission_audit WHERE owner_id=? ORDER BY event_at DESC LIMIT 200`).bind(owner).all();
+      const grantId = receiptGrantId(url);
+      if (grantId === false) return fail('PERMISSION_GRANT_ID_INVALID');
+      const sql = `SELECT event_id, actor_id, grant_id, action, event_at, details_json
+        FROM permission_audit WHERE owner_id=?` + (grantId === null ? '' : ' AND grant_id=?') + ' ORDER BY event_at DESC LIMIT 200';
+      const rows = await env.DB.prepare(sql).bind(...(grantId === null ? [owner] : [owner, grantId])).all();
       return json({ ok: true, events: (rows.results || []).map(row => ({
         id: row.event_id, actor: row.actor_id, grant_id: row.grant_id,
         action: row.action, at: Number(row.event_at), details: JSON.parse(row.details_json || '{}'),

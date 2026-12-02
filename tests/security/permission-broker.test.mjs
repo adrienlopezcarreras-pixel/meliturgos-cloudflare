@@ -54,8 +54,8 @@ class Statement {
     return null;
   }
   async all() {
-    if (this.sql.includes('FROM permission_grants')) return { results:this.db.grants.filter(x=>x.owner_id===this.args[0]).sort((a,b)=>b.created_at-a.created_at) };
-    if (this.sql.includes('FROM permission_audit')) return { results:this.db.audit.filter(x=>x.owner_id===this.args[0]) };
+    if (this.sql.includes('FROM permission_grants')) return { results:this.db.grants.filter(x=>x.owner_id===this.args[0]&&(this.args.length===1||x.grant_id===this.args[1])).sort((a,b)=>b.created_at-a.created_at).slice(0,200) };
+    if (this.sql.includes('FROM permission_audit')) return { results:this.db.audit.filter(x=>x.owner_id===this.args[0]&&(this.args.length===1||x.grant_id===this.args[1])).sort((a,b)=>b.event_at-a.event_at).slice(0,200) };
     return { results:[] };
   }
 }
@@ -778,4 +778,36 @@ test('a configured secondary device is reserved against primary grants and exist
   const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),reserved);
   assert.equal(revoked.status,200);
   assert.equal((await revoked.json()).grant.status,'REVOKED');
+});
+
+test('receipt readback survives inventory truncation and never crosses owner boundaries',async()=>{
+  const e=env(),body={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const created=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',body,{'idempotency-key':'old-receipt-filter-test-0001'}),e);
+  assert.equal(created.status,201);
+  const grant=(await created.json()).grant;
+  const revoke=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
+  assert.equal(revoke.status,200);
+  const latest=e.DB.grants[0].created_at+10000;
+  for(let i=0;i<201;i++){
+    const id=crypto.randomUUID();
+    e.DB.grants.push({...e.DB.grants[0],grant_id:id,created_at:latest+i});
+    e.DB.audit.push({...e.DB.audit[0],event_id:crypto.randomUUID(),grant_id:id,event_at:latest+i});
+  }
+  const get=async(path,context=e)=>maybeHandlePermissionBroker(request('/api/permissions/v1/'+path),context);
+  assert.equal((await (await get('grants')).json()).grants.some(g=>g.id===grant.id),false);
+  assert.equal((await (await get('audit')).json()).events.some(g=>g.grant_id===grant.id),false);
+  const query='?grant_id='+grant.id;
+  const filtered=await (await get('grants'+query)).json();
+  assert.equal(filtered.grants.length,1);
+  assert.equal(filtered.grants[0].id,grant.id);
+  assert.equal(filtered.grants[0].status,'REVOKED');
+  const log=await (await get('audit'+query)).json();
+  assert.deepEqual(log.events.map(x=>x.action).sort(),['GRANT_CREATED','GRANT_REVOKED']);
+  const other={...e,MEL_PERMISSION_OWNER_ID:'other'};
+  assert.deepEqual((await (await get('grants'+query,other)).json()).grants,[]);
+  assert.deepEqual((await (await get('audit'+query,other)).json()).events,[]);
+  for(const path of ['grants','audit']){
+    assert.equal((await get(path+'?grant_id=invalid')).status,400);
+    assert.equal((await get(path+query+'&grant_id='+grant.id)).status,400);
+  }
 });
