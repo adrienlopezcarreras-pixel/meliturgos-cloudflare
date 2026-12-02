@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto,createHash} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {createNativeHandoff} from '../src/via-one/native-handoff.js';
+import {createD1IdentityStore} from '../src/via-one/d1-identity-store.js';
+import {createD1LoginContext} from '../src/via-one/d1-login-context.js';
+import {createIdentitySessions} from '../src/via-one/identity-sessions.js';
+import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
+const verifier='a'.repeat(64),challenge=createHash('sha256').update(verifier).digest('hex');
+async function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
+ const c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',edition:'founder',method:'password_totp',temporary:true};let time=3000000,approve=async()=>true,allowed=true;const now=()=>time;
+ const {replay}=await provisionSessionFixture(adapter,c),ctx=createD1LoginContext(adapter,{now,cryptoProvider:webcrypto});await ctx.grant(c);
+ const sessions=createIdentitySessions({store:createD1IdentityStore(adapter),verifyAuthentication:async()=>({...c,authentication_id:'proof',verified_at:now(),password_revision:1,totp_factor_id:'factor'}),checkMembership:ctx.checkMembership,now,cryptoProvider:webcrypto});const web=await sessions.issue({});
+ const service=createNativeHandoff({db:adapter,resolveSession:sessions.resolve,authorizeHandoff:(...a)=>approve(...a),reserveAttempt:async()=>allowed,now,cryptoProvider:webcrypto});
+ return {db,c,ctx,replay,sessions,web,service,advance:n=>time+=n,approve:f=>approve=f,deny:()=>allowed=false,issue:()=>service.issue({},web.token,{challenge}),exchange:code=>service.exchange({},{code,verifier})};
+}
+test('handoff has distinct token, hashed secrets and never grants execution',async t=>{const f=await fixture(t);let spec;f.approve(async(_,s)=>{spec=s;return true;});const i=await f.issue();assert.equal(spec.challenge,challenge);assert.equal(spec.session_id,f.web.session.session_id);assert.notEqual(f.db.prepare('SELECT code_hash FROM via_native_handoffs').get().code_hash,i.code);const n=await f.exchange(i.code);assert.notEqual(n.token,f.web.token);assert.equal(await f.sessions.resolve(n.token),null);assert.equal(await f.service.resolve(f.web.token),null);assert.deepEqual(await f.service.resolve(n.token),{edition:'founder',method:'password_totp',expires_at:3300000,temporary:true,identity_only:true,execution_authorized:false});assert.equal(await f.service.revoke(n.token),true);assert.equal(await f.service.resolve(n.token),null);assert.ok(await f.sessions.resolve(f.web.token));});
+test('wrong verifier and concurrent replay never produce a second receipt',async t=>{const f=await fixture(t),i=await f.issue();assert.equal(await f.service.exchange({},{code:i.code,verifier:'b'.repeat(64)}),null);const r=await Promise.all([f.exchange(i.code),f.exchange(i.code)]);assert.equal(r.filter(Boolean).length,1);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_native_receipts').get().n,1);});
+test('expired code and native identity expire independently',async t=>{const f=await fixture(t),i=await f.issue();f.advance(120000);assert.equal(await f.exchange(i.code),null);const j=await f.issue(),n=await f.exchange(j.code);assert.ok(n);f.advance(300000);assert.equal(await f.service.resolve(n.token),null);assert.ok(await f.sessions.resolve(f.web.token));});
+test('parent session, membership and TOTP revocation invalidate native identity',async t=>{for(const kind of ['session','device','factor']){const f=await fixture(t),i=await f.issue(),n=await f.exchange(i.code),j=await f.issue();if(kind==='session')await f.sessions.revoke(f.web.token);if(kind==='device')await f.ctx.revokeMembership(f.c);if(kind==='factor')await f.replay.revoke(f.c,'factor');assert.equal(await f.service.resolve(n.token),null);assert.equal(await f.exchange(j.code),null);}});
+test('approval and rate admission required, revocation during approval denies issue',async t=>{const f=await fixture(t);f.approve(async()=>false);assert.equal(await f.issue(),null);f.approve(async()=>{await f.sessions.revoke(f.web.token);return true;});assert.equal(await f.issue(),null);f.deny();assert.equal(await f.issue(),null);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_native_handoffs').get().n,0);});
