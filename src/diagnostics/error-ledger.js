@@ -102,20 +102,25 @@ async function reconcileMissingRepairLinks(db, now) {
       || typeof request.goal !== 'string' || !request.goal.trim() || request.goal.length > 4000) continue;
     const id = await deriveDevelopmentJobId(request);
     if (id === row.job_id) continue;
-    const job = await db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(id).first();
+    // Avoid loading historical patches, Teacher transcripts or full proof payloads.
+    const job = await db.prepare('SELECT id,goal,requested_by,optional_context FROM dev_jobs WHERE id=?').bind(id).first();
     if (!job || job.requested_by !== 'mel-autonomy' || job.goal !== request.goal.trim()) continue;
     let context;
     try { context = typeof job.optional_context === 'string' ? JSON.parse(job.optional_context) : job.optional_context; } catch { continue; }
-    if (context?.source !== 'error-ledger') continue;
+    const requestKey = request.requestKey.trim().replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0, 200);
+    if (context?.source !== 'error-ledger' || context?.request_key !== requestKey) continue;
     await db.prepare(`UPDATE mel_error_ledger SET job_id=?
       WHERE fingerprint=? AND status='QUEUED' AND repairs=? AND job_id IS ?
         AND NOT EXISTS (SELECT 1 FROM dev_jobs WHERE id=mel_error_ledger.job_id)
-        AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=?)`)
-      .bind(id,row.fingerprint,Number(row.repairs),row.job_id,id).run();
+        AND EXISTS (SELECT 1 FROM mel_error_repair_snapshot s
+          WHERE s.fingerprint=mel_error_ledger.fingerprint AND s.generation=mel_error_ledger.repairs AND s.request_json=?)
+        AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND goal=? AND requested_by=? AND optional_context=?)`)
+      .bind(id,row.fingerprint,Number(row.repairs),row.job_id,row.request_json,id,job.goal,job.requested_by,job.optional_context).run();
   }
   // Update only after the page was processed. If execution stops, replaying
   // the same page is harmless because each pointer update is conditional.
   const next = candidates.length === 20 ? candidates[candidates.length - 1].fingerprint : '';
+  if (next === after) return;
   await db.prepare(`INSERT INTO mel_error_reconciliation_cursor(id,fingerprint) VALUES(1,?)
     ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint`).bind(next).run();
 }
