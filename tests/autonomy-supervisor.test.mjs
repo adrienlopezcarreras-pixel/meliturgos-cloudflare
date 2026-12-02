@@ -875,3 +875,26 @@ test('MAX selection builds one dependency index per roadmap snapshot, not one pe
   // Count reads, not wall-clock milliseconds: deterministic under CI load.
   assert.ok(reads<4000, 'roadmap is scanned a bounded number of times: '+reads);
 });
+
+test('MAX admission guards index one fresh snapshot even with many legacy active rows', async () => {
+  let reads = 0;
+  const many = Array.from({length:400}, (_,i) => ({
+    id:'GUARD-'+i, title:'Guard '+i, priority:'P1',
+    get status(){ reads++; return i===0 ? 'DONE_VERIFIED' : 'PLANNED'; },
+    depends_on:i===0 ? [] : ['GUARD-0'],
+  }));
+  const active = many.slice(1,201).map((item,i)=>({
+    id:'legacy-'+i, requested_by:'mel-autonomy', status:'QUEUED',
+    created_at:i+1, optional_context:{roadmap_id:item.id}, result_json:{},
+  }));
+  // Model an existing legacy snapshot, not an exemption from D1 admission.
+  const repository = {list:async()=>[],create:async()=>{throw Error('must not create');}};
+  const supervisor = new AutonomySupervisor({repository,roadmap:many});
+  supervisor.state = async()=>({
+    active, next:null, verifiedDependencyIds:['GUARD-0'], completedIds:[],
+  });
+  const result = await supervisor.ensureNextJob();
+  assert.equal(result.created,false);
+  assert.equal(result.job.id,'legacy-0');
+  assert.ok(reads<5000,'guard status reads: '+reads);
+});
