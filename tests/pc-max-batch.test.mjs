@@ -105,3 +105,39 @@ test('a pinned batch does not wake the PC or select jobs when the current tick i
     assert.equal(result.ran, 1);
   }
 });
+
+test('a pinned PC continuation skips the expensive selector but retains the guarded runtime call', async () => {
+  let selected=0, ran=0;
+  const result=await advanceMoreOnPc({env:{}, ready, resumeSameJob:true,
+    seed:{progress:{job_id:'pinned',work_remaining:true,events:['JOB_STATE_ADVANCED']}},
+    selectJobs:async()=>{selected++;return ['different'];},
+    run:async({onlyJobId})=>{assert.equal(onlyJobId,'pinned');ran++;return {progress:{job_id:'pinned',work_remaining:true,waiting_external:true,events:[]}};}
+  });
+  assert.equal(selected,0);
+  assert.equal(ran,1);
+  assert.deepEqual(result.observed_events,['JOB_STATE_ADVANCED']);
+  assert.equal(result.result.progress.waiting_external,true);
+});
+
+test('a capped focused batch makes no PC readiness or scheduler queries', async () => {
+  let calls=0;
+  const forbidden=async()=>{calls++;throw Error('unnecessary query');};
+  const seed={progress:{job_id:'pinned',work_remaining:true}};
+  const result=await advanceMoreOnPc({env:{},ready:forbidden,selectJobs:forbidden,run:forbidden,seed,alreadyRan:2,limit:2,resumeSameJob:true});
+  assert.equal(calls,0);
+  assert.equal(result.result,seed);
+  assert.equal(result.ran,2);
+});
+
+test('batch proof preserves genuine earlier completion without replacing final waiting state', async () => {
+  const {augmentTickProgress}=await import('../src/evolution/autonomy-runtime.js');
+  const seed={progress:{job_id:'same',work_remaining:true,events:['JOB_COMPLETED'],advanced:true}};
+  const result=await advanceMoreOnPc({env:{},ready,seed,resumeSameJob:true,
+    run:async()=>({progress:{job_id:'same',work_remaining:true,waiting_external:true,block_reason:'DEFERRED_PROVIDER_RETRY_PENDING',events:[]}})});
+  const augmented=augmentTickProgress({...result.result,batch_progress_events:result.observed_events});
+  assert.equal(augmented.advanced,true);
+  assert.deepEqual(augmented.progress.events,['JOB_COMPLETED']);
+  assert.equal(augmented.progress.waiting_external,true);
+  assert.equal(augmented.progress.block_reason,'DEFERRED_PROVIDER_RETRY_PENDING');
+  assert.equal(augmented.progress.job_id,'same');
+});

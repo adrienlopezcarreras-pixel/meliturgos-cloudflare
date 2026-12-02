@@ -38,15 +38,22 @@ export const PC_DEVELOPMENTS_PER_TICK = 4;
 export const PC_PARALLEL_DEVELOPMENTS = 2;
 
 export async function advanceMoreOnPc({ env, ready = localPcModelReady, run, seed, alreadyRan = 1, limit = PC_DEVELOPMENTS_PER_TICK, selectJobs = null, width = PC_PARALLEL_DEVELOPMENTS, resumeSameJob = false } = {}) {
-  // A named mission waiting on an external dependency has no runnable local
-  // continuation. Do not query or wake the PC for such a heartbeat.
-  if (resumeSameJob && (seed?.progress?.work_remaining !== true || seed?.progress?.waiting_external === true)) {
-    return { result: seed, ran: alreadyRan, job_ids: [] };
+  const observedEvents = new Set(Array.isArray(seed?.progress?.events) ? seed.progress.events : []);
+  const observe = result => {
+    for (const event of Array.isArray(result?.progress?.events) ? result.progress.events : []) observedEvents.add(event);
+  };
+  const unchanged = () => ({ result: seed, ran: alreadyRan, job_ids: [], observed_events: [...observedEvents] });
+  // A capped or externally waiting batch must not query or wake the PC.
+  const room = Math.max(0, limit - alreadyRan);
+  if (!room || typeof run !== 'function' || (resumeSameJob && (seed?.progress?.work_remaining !== true || seed?.progress?.waiting_external === true))) {
+    return unchanged();
   }
   const local = await ready(env).catch(() => null);
-  if (!local?.ok || typeof run !== 'function') return { result: seed, ran: alreadyRan, job_ids: [] };
-  const room = Math.max(0, limit - alreadyRan);
-  const ids = room > 0 && typeof selectJobs === 'function'
+  if (!local?.ok) return unchanged();
+  // Re-read the pinned job through the existing guarded runtime, but do not
+  // rebuild the entire scheduler snapshot just to rediscover its ID.
+  const existingPin = resumeSameJob ? (seed?.progress?.job_id || seed?.job?.id || null) : null;
+  const ids = !existingPin && typeof selectJobs === 'function'
     ? (await selectJobs(room).catch(() => [])).filter(Boolean).slice(0, room)
     : [];
   if (!resumeSameJob && ids.length > 1) {
@@ -56,7 +63,9 @@ export async function advanceMoreOnPc({ env, ready = localPcModelReady, run, see
       const slice = ids.slice(index, index + lanes);
       results.push(...await Promise.all(slice.map(onlyJobId => run({ onlyJobId }))));
     }
+    for (const row of results) observe(row);
     return {
+      observed_events: [...observedEvents],
       result: results[results.length - 1] || seed,
       ran: alreadyRan + ids.length,
       job_ids: results.map(row => row?.progress?.job_id || row?.job?.id || null),
@@ -68,7 +77,7 @@ export async function advanceMoreOnPc({ env, ready = localPcModelReady, run, see
   let ran = alreadyRan;
   const job_ids = [];
   const pinnedJobId = resumeSameJob
-    ? (seed?.progress?.job_id || seed?.job?.id || ids[0] || null)
+    ? (existingPin || ids[0] || null)
     : null;
   const skip = new Set(ids);
   while (ran < limit) {
@@ -80,13 +89,14 @@ export async function advanceMoreOnPc({ env, ready = localPcModelReady, run, see
     const jobId = next?.progress?.job_id || next?.job?.id || null;
     job_ids.push(jobId);
     if (pinnedJobId && jobId && jobId !== pinnedJobId) break;
+    observe(next);
     if (jobId) skip.add(jobId);
     result = next;
     // Merely returning the same job ID is not progress. Stop the pinned PC
     // batch after a stalled continuation instead of repeating it until the cap.
     if (next?.progress?.advanced !== true && next?.advanced !== true && (resumeSameJob || !jobId)) break;
   }
-  return { result, ran, job_ids, device_id: local.device_id || null };
+  return { result, ran, job_ids, device_id: local.device_id || null, observed_events: [...observedEvents] };
 }
 
 async function selectablePcJobs(repository, epochMs, roadmap, count, singleFlight = true) {
@@ -626,6 +636,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
       owner_chat_teacher_mirror: ownerChatTeacherMirror,
       owner_max_applied: false,
       owner_max_sweep: ownerMaxSweep,
+      batch_progress_events: more.observed_events,
       jobs_this_tick: more.ran,
     };
   }
@@ -655,6 +666,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
     owner_max_sweep: ownerMaxSweep,
     owner_max_bypassed_stage: 'WAITING_TEACHER',
     production_release_allowed: control.max_autonomy === true,
+    batch_progress_events: [...new Set([...(Array.isArray(first?.progress?.events) ? first.progress.events : []), ...more.observed_events])],
     jobs_this_tick: more.ran,
   };
 }
@@ -863,6 +875,9 @@ export function augmentTickProgress(tick = {}) {
     progress.block_reason = 'CLOUD_BRIDGE_DISPATCH_PENDING';
   }
   const events = new Set(Array.isArray(progress.events) ? progress.events : []);
+  // Earlier steps in this same invocation are real progress even if its final
+  // observation is waiting. Preserve final state/block/identity independently.
+  for (const event of Array.isArray(tick.batch_progress_events) ? tick.batch_progress_events : []) events.add(event);
   if (Array.isArray(tick?.owner_max_sweep?.applied) && tick.owner_max_sweep.applied.length > 0) events.add('OWNER_MAX_APPROVAL_APPLIED');
   if (Array.isArray(tick?.internal_teacher_mirror?.mirrored) && tick.internal_teacher_mirror.mirrored.length > 0) events.add('TEACHER_REQUEST_MIRRORED');
   if (Array.isArray(tick?.owner_chat_teacher_mirror?.mirrored) && tick.owner_chat_teacher_mirror.mirrored.length > 0) events.add('OWNER_CHAT_TEACHER_MIRRORED');
