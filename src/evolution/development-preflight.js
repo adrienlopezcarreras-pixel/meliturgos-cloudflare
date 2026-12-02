@@ -64,7 +64,8 @@ function degradedZeroCostCouncil({ objective, context, error }) {
  * and escalated to the external Teacher. Code inspection may continue so the
  * Teacher receives evidence, but generation remains forbidden here.
  */
-export async function prepareDevelopmentRequest({ env, goal, context = {}, minResponses = 2, pool } = {}) {
+export async function prepareDevelopmentRequest({ env, goal, context = {}, minResponses = 2, pool, signal } = {}) {
+  signal?.throwIfAborted();
   const objective = boundedGoal(goal);
   let council;
   try {
@@ -77,9 +78,11 @@ export async function prepareDevelopmentRequest({ env, goal, context = {}, minRe
         rule: 'ASK_MULTIPLE_AIS_BEFORE_CODE_INSPECTION_OR_GENERATION'
       },
       minResponses: Math.max(2, Number(minResponses) || 2),
-      pool
+      pool, signal
     });
+    signal?.throwIfAborted();
   } catch (error) {
+    signal?.throwIfAborted();
     if (String(error?.code || '') !== 'COUNCIL_NOT_ENOUGH_ZERO_COST_PROVIDERS') throw error;
     council = degradedZeroCostCouncil({ objective, context, error });
   }
