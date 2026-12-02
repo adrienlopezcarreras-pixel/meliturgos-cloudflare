@@ -16,10 +16,10 @@
       ],
       "verified_heads": {
         "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8",
-        "3377": "5083474ad4c221f6a0a7a0472b5a7f59052b7368"
+        "3377": "6e4d0b7b07eb06a06622262abccf6ff9b0085717"
       },
       "candidate_heads": {
-        "3377": "6e4d0b7b07eb06a06622262abccf6ff9b0085717"
+        "3377": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
@@ -44,10 +44,9 @@
             "scope": "PR-triggered runs returned by GitHub connector, not production"
           },
           "latest_exact_head": {
-            "sha": "2e6e52b715da85d8dab7f15f891af8058370ae7a",
-            "returned_workflows": 4,
-            "in_progress": 4,
-            "scope": "initial observation; not full qualification"
+            "sha": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770",
+            "returned_workflows": 0,
+            "scope": "No runs returned at initial observation; not qualification"
           }
         }
       },
@@ -70,20 +69,21 @@
         "atomic_timeout_cleanup_fenced",
         "remote_timeout_terminal_timestamp",
         "single_step_receipt_cardinality_and_boolean_validation",
-        "cross_lane_periodic_receipt_recovery"
+        "cross_lane_periodic_receipt_recovery",
+        "scheduled_remote_receipt_reconciliation",
+        "scheduled_multi_authority_receipt_recovery_isolation"
       ],
       "dependencies": [
         2,
         3
       ],
       "blockers": [
-        "Qualification exact latest HEAD pending",
-        "Full periodic remote reconciliation not yet connected",
+        "Qualification of scheduled reconciliation exact HEAD and branch integration pending",
         "Permission Broker integration pending",
         "External executor already in flight cannot be assumed cancelled",
         "MAX production control endpoint unavailable from current web environment; actual stop reason unverified"
       ],
-      "next_action": "Qualify bound cross-lane receipt matrix on exact HEAD, connect periodic reconciliation, integrate Broker and verify production MAX state. No owner-stop override.",
+      "next_action": "Qualify scheduled and multi-authority reconciliation exact HEAD, merge when checks pass, integrate Permission Broker and verify production MAX state. No owner-stop override.",
       "budget_extra_eur": 0,
       "local_sqlite_proof": {
         "assertions_passed": 10,
@@ -164,8 +164,25 @@
         "commit": "6e4d0b7b07eb06a06622262abccf6ff9b0085717",
         "tests_added": 6,
         "scenario_matrix": 48,
-        "scope": "SQLite fixture; exact session and plan binding, overdue pending versus claimed/running, terminal recovery; not yet executed",
-        "ci": "pending",
+        "scope": "SQLite fixture and exact-head returned CI; not production",
+        "ci": "10/10 returned PR workflows succeeded on exact HEAD",
+        "production": false
+      },
+      "latest_scheduled_recovery": {
+        "commit": "7e3c9ae262da954c22b37e17207a8c14be8d7466",
+        "code_commits": [
+          "b7d19a50ff37d15fce3a1625b89e902d26d3c190",
+          "4920f148ff78f1b91deb9fc577ea435e2c7b14ea"
+        ],
+        "tests_added": 3,
+        "scope": "existing quarter-hour and hourly cron; recovery only, no dispatch/replay; Miniflare D1 test code committed, qualification pending",
+        "production": false
+      },
+      "latest_receipt_isolation": {
+        "commit": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770",
+        "code_commit": "e3981690c123e1a5d273f1db7ac974d9e14908f8",
+        "tests_added": 2,
+        "scope": "Fixed authority slots independently reconciled; invalid slot remains fenced; legacy multi-slot and corrupt receipt isolation tests pending exact HEAD CI",
         "production": false
       }
     },
@@ -563,7 +580,7 @@
         "project": "mel-group6705044/MEL-project",
         "mr": 75,
         "branch": "integration/via-mel-companion-audit-20261120",
-        "candidate_head": "c0168143b912515c8cb638234f391576acb67cd4",
+        "candidate_head": "7d3033ad178afd8e5d08cad4315f7bebb0dace82",
         "pipeline": 3140139357,
         "qualification": "created; exact two-file Python unit suite passed locally",
         "latest_change": "Retain owned audio process receipt on failed startup cleanup, expose cleanup_pending and permit targeted stop retry.",
@@ -572,13 +589,34 @@
           "passed": 10,
           "failed": 0,
           "scope": "Exact source and test SHA256 verified; injected test hooks, not physical Windows or actual audio process."
+        },
+        "permission_center": {
+          "status": "read_only_integration_committed",
+          "commit": "2e5b32bbdcedae9b63de2d252e220998333faa95",
+          "scope": "authenticated health and grants GET, owner binding, read-only local dashboard, no secrets exposed, no local authorization change",
+          "tests": "added, not executed",
+          "ci": "running",
+          "pipeline": 3141660861,
+          "physical_windows": false,
+          "remaining": "qualify all native operations and full real Windows acceptance",
+          "native_existing_features": "WinForms owner login, inventory, audit and explicitly confirmed revocation",
+          "native_fix": {
+            "commit": "aa41e4518cae5dbcf58ff0578fd570bb221b41f5",
+            "scope": "validate effective_status transition in native revocation receipt; refuse expired selection and inconsistent receipt",
+            "tests": "added, not executed"
+          },
+          "native_create": {
+            "commit": "2520a36ad7ccbb3ed4c0dace277f43e7e4eb4f9c",
+            "scope": "explicit native owner confirmation, exact device, bounded TTL, idempotency key, independent audit and grant readback, no automatic retry",
+            "tests": "added, menu inventory expectations updated; not executed"
+          }
         }
       },
       "budget_extra_eur": 0,
-      "next_action": "Owner priority override 2026-12-02: finish Broker and Permission Center first. Qualify new exact head, reconcile CI and main, implement distinct authenticated owner/device binding and native center, retain local consent and deny unsupported scopes; no LAB changes or production deployment before qualification.",
+      "next_action": "Qualify Broker #3368 exact candidate and native Permission Center including creation, revocation and audit; reconcile current main without discarding changes, merge/deploy only after qualification. No local grants changed, LAB remains suspended, no extra spend.",
       "broker": {
         "pr": 3368,
-        "candidate_head": "e552ff445904fb0a4037df71e019b3efd59a0e45",
+        "candidate_head": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
         "mergeable": false,
         "returned_ci_counts": {},
         "ci_scope": "no PR-triggered workflow runs returned for new exact head at observation",
@@ -592,6 +630,19 @@
           "test_commit": "e552ff445904fb0a4037df71e019b3efd59a0e45",
           "scope": "async storage failure handling, safe error responses, effective expiry status and web display",
           "tests": "added, not executed or qualified"
+        },
+        "reconciliation": {
+          "commit": "35eb161ff5e48cb305b769e1a186abca611fc24f",
+          "preserved": "main owner isolation, MEL scope, Companion enforcement",
+          "status": "merged into feature branch only"
+        },
+        "latest_security_fix": {
+          "code_commit": "631d730afc49b1181f3095381087b1d1bdce71c0",
+          "test_commit": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
+          "tests_added": 3,
+          "scope": "cross-site mutations, exact idempotency key and retry after lost browser receipt",
+          "ci": "pending; 19 returned PR workflows queued or pending",
+          "production": false
         }
       },
       "permission_center": {
@@ -640,15 +691,13 @@
           "priority": "P0",
           "status": "in_progress",
           "prs": [
-            3369,
-            3360,
             3363,
-            3368,
+            3369,
             3375,
             3377,
             3382
           ],
-          "next": "Qualify common HEAD; retire #3368 after ancestor verification; reconcile #3360 and #3363.",
+          "next": "Qualify combined main ancestry and continue historical PR #3363 reconciliation.",
           "evidence": {
             "closed_pr_3352": {
               "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
@@ -696,6 +745,12 @@
               "windows_exact_grant_fences_preserved": true,
               "qualification": "pending",
               "strategy": "preserve integrated tree and record historical branch as second parent"
+            },
+            "owner_merged_3360": {
+              "main_merge": "a17acf9a545174e5b58c60565686a3faa9302e39",
+              "reviewed_integration_head": "182f227ab1249e3eea1c77e015849cc5d58b814a",
+              "files_reviewed": 28,
+              "notes": "Keep newer native opt-in, broker fences, MCP 0.4.0, runtime AST extraction, durable journal and version 2.3.21; native PowerShell module, worker, 54-case test and build script identical."
             }
           }
         },
