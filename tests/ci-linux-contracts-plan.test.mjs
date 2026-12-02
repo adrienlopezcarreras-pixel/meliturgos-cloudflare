@@ -357,3 +357,21 @@ test('runtime tick and Teacher handoff PR tests share Linux without touching aut
  assert.ok(both.families.includes('gen2-42-runtime-tick')&&both.families.includes('mel-council-03-teacher-handoff-ci'));
  assert.equal(both.tests.length,new Set(both.tests).size);
 });
+
+test('candidate synchronization edits have a focused read-only PR gate',()=>{
+ const f=families.find(x=>x.name==='candidate-fast-forward');assert.ok(f);
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  assert.deepEqual(selectCampaigns([path]),{linux:true,evolution:false});
+  const plan=select([path]);
+  assert.deepEqual(plan.families,[f.name],path);
+  assert.deepEqual(plan.tests,[...f.tests].sort(),path);
+  assert.equal(plan.install,false);assert.equal(plan.full,false);
+  assert.deepEqual(plan.syntax,f.syntax);
+ }
+ const legacy=readFileSync(new URL('../.github/workflows/candidate-fast-forward.yml',import.meta.url),'utf8');
+ assert.match(legacy,/^  push:\n    branches: \[main\]/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+});

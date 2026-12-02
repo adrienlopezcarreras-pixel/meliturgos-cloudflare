@@ -987,6 +987,21 @@ export const families = [
     "tests/gen2/teacher-handoff-packet.test.mjs",
     "tests/gen2/runtime-teacher-handoff.test.mjs"
   ]
+},
+{
+  "name": "candidate-fast-forward",
+  "paths": [
+    ".github/workflows/candidate-fast-forward.yml",
+    "scripts/ci/candidate-sync-coalescence.mjs",
+    "tests/ci-candidate-sync-coalescence.test.mjs"
+  ],
+  "tests": [
+    "tests/ci-candidate-sync-coalescence.test.mjs",
+    "tests/gen2/max-promotion-contract.test.mjs"
+  ],
+  "syntax": [
+    "scripts/ci/candidate-sync-coalescence.mjs"
+  ]
 }
 ];
 export const sharedPaths = [
