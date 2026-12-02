@@ -929,9 +929,18 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       // Production 26/10: this proof hung every tick past 50 s and the job
       // never left QUEUED. It is evidence, not the work: bounded, then skipped.
       let proofTimer;
+      const proofAbort = new AbortController();
+      const requestedBudget = Number(env?.MEL_WORK_DAG_PROOF_BUDGET_MS ?? 15_000);
+      const proofBudget = Number.isFinite(requestedBudget) && requestedBudget > 0
+        ? Math.min(15_000, requestedBudget) : 15_000;
       runtimeProof = await Promise.race([
-        runRuntimeWorkDagResumeProof(env, { repository: jobRepository, targetJobId: job.id }),
-        new Promise(resolve => { proofTimer = setTimeout(() => resolve({ status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_TIMEOUT' }), Number(env?.MEL_WORK_DAG_PROOF_BUDGET_MS ?? 15_000)); }),
+        runRuntimeWorkDagResumeProof(env, { repository: jobRepository, targetJobId: job.id, signal: proofAbort.signal }),
+        new Promise(resolve => {
+          proofTimer = setTimeout(() => {
+            resolve({ status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_TIMEOUT' });
+            proofAbort.abort();
+          }, proofBudget);
+        }),
       ]).finally(() => clearTimeout(proofTimer));
       job = await jobRepository.get(job.id);
     } catch (error) {

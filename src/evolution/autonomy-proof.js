@@ -13,6 +13,10 @@ import {
 
 const PROOF_KEY = 'work_dag_resume';
 
+function assertProofActive(signal) {
+  if (signal?.aborted) throw Object.assign(new Error('RUNTIME_WORK_DAG_PROOF_ABORTED'), { code: 'RUNTIME_WORK_DAG_PROOF_ABORTED' });
+}
+
 function proofFromJob(job) {
   return job?.result_json?.autonomy_proofs?.[PROOF_KEY] || null;
 }
@@ -43,15 +47,25 @@ export async function findVerifiedRuntimeWorkProof(repository, { targetJobId = n
   return null;
 }
 
-async function persistProof(repository, targetJobId, proof) {
+async function persistProof(repository, targetJobId, proof, signal) {
+  assertProofActive(signal);
   if (!repository || !targetJobId) return proof;
   const job = await repository.get(targetJobId);
+  assertProofActive(signal);
   if (!job) throw Object.assign(new Error('AUTONOMY_PROOF_TARGET_JOB_NOT_FOUND'), { code: 'AUTONOMY_PROOF_TARGET_JOB_NOT_FOUND' });
   const result = job.result_json && typeof job.result_json === 'object' ? { ...job.result_json } : {};
   const proofs = result.autonomy_proofs && typeof result.autonomy_proofs === 'object' ? { ...result.autonomy_proofs } : {};
   proofs[PROOF_KEY] = proof;
   result.autonomy_proofs = proofs;
-  await repository.update(job.id, { result_json: result });
+  if (['CANCELLED', 'FAILED', 'COMPLETED'].includes(String(job.status || '').toUpperCase())) {
+    throw Object.assign(new Error('AUTONOMY_PROOF_TARGET_TERMINAL'), { code: 'AUTONOMY_PROOF_TARGET_TERMINAL' });
+  }
+  assertProofActive(signal);
+  const updated = await repository.update(job.id, { result_json: result }, { expected: job });
+  assertProofActive(signal);
+  if (!isVerifiedRuntimeWorkProof(proofFromJob(updated), job.id)) {
+    throw Object.assign(new Error('AUTONOMY_PROOF_NOT_PERSISTED'), { code: 'AUTONOMY_PROOF_NOT_PERSISTED' });
+  }
   return proof;
 }
 
@@ -69,13 +83,16 @@ async function persistProof(repository, targetJobId, proof) {
 export async function runRuntimeWorkDagResumeProof(env = {}, {
   repository = null,
   targetJobId = null,
+  signal = undefined,
 } = {}) {
+  assertProofActive(signal);
   if (!env?.AI || typeof env.AI.run !== 'function') {
     throw Object.assign(new Error('AI_BINDING_MISSING'), { code: 'AI_BINDING_MISSING' });
   }
 
   if (repository) {
     const existing = await findVerifiedRuntimeWorkProof(repository, { targetJobId });
+    assertProofActive(signal);
     if (existing) return { ...existing.proof, reused: true, evidence_job_id: existing.job_id };
   }
 
@@ -125,12 +142,13 @@ export async function runRuntimeWorkDagResumeProof(env = {}, {
   const runner = new WorkDagRunner({
     store,
     executors: {
-      AUGMENTIO: createAugmentioWorkExecutor(augmentio),
+      AUGMENTIO: createAugmentioWorkExecutor({ fanOut: options => augmentio.fanOut({ ...options, signal }) }),
       TASK: async () => ({ ok: true, source: 'local-runtime-proof' }),
     },
   });
 
-  const completed = await runner.run();
+  const completed = await runner.run(null, { assertActive: () => assertProofActive(signal) });
+  assertProofActive(signal);
   const multi = completed.nodes.find((node) => node.id === 'multi-ai-state');
   const recovered = completed.audit?.some((entry) => entry.event === 'WORK_NODE_RECOVERED_FOR_RETRY' && entry.node_id === 'multi-ai-state') === true;
   const successfulCandidates = Array.isArray(multi?.result?.candidates) ? multi.result.candidates.length : 0;
@@ -168,5 +186,5 @@ export async function runRuntimeWorkDagResumeProof(env = {}, {
     proof_dag_audit_events: (completed.audit || []).map((entry) => entry.event).slice(-20),
   };
 
-  return persistProof(repository, targetJobId, proof);
+  return persistProof(repository, targetJobId, proof, signal);
 }
