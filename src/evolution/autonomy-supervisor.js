@@ -128,6 +128,21 @@ function providerDeferred(job) {
 }
 
 // Expose the bounded provider wait without changing job admission or retry budgets.
+// Keep the initial attempt and three recovery sweeps available (including
+// the larger Mentor after three rejected rounds), but do not reset forever
+// on every empty-queue heartbeat. The budget is durable and context-bound.
+const MAX_PROVIDER_RECOVERY_SWEEPS = 3;
+function providerRecoverySweeps(job) {
+  const marker = job?.result_json?.provider_recovery_sweep;
+  return marker?.context === providerRetryContext(job)
+    && Number.isSafeInteger(marker.count) && marker.count >= 0 ? marker.count : 0;
+}
+function providerRecoveryDue(job, now) {
+  const at = Number(job?.result_json?.autonomy_deferral?.retry_after);
+  return providerRecoverySweeps(job) < MAX_PROVIDER_RECOVERY_SWEEPS
+    && Number.isFinite(at) && at > 0 && at <= now;
+}
+
 function providerDeferralProgress(job) {
   const delay = job?.result_json?.autonomy_deferral;
   const exhausted = delay?.exhausted === true;
@@ -735,27 +750,37 @@ export class AutonomySupervisor {
           },
         };
       }
-      const exhausted = current.active.filter(isRotatableProviderExhaustion)
+      const parkedProviders = current.active.filter(isRotatableProviderExhaustion)
         .sort((a,b)=>Number(a.result_json?.autonomy_deferral?.priority_penalty||0)-Number(b.result_json?.autonomy_deferral?.priority_penalty||0)
-          || Number(a.result_json?.autonomy_deferral?.retry_after||0)-Number(b.result_json?.autonomy_deferral?.retry_after||0))[0];
-      if (!passiveOwner && exhausted && Number(exhausted.result_json?.autonomy_deferral?.retry_after||0) <= Date.now()) {
-        // Fresh roadmap work always comes first. Only when that queue is empty
-        // may a demoted entry claim the single slot for another bounded round.
-        const previous = exhausted.result_json.autonomy_deferral;
-        const resumed = await this.repository.update(exhausted.id, { result_json: {
-          ...exhausted.result_json,
+          || Number(a.result_json?.autonomy_deferral?.retry_after||0)-Number(b.result_json?.autonomy_deferral?.retry_after||0)
+          || String(a.id).localeCompare(String(b.id)));
+      const now = Date.now();
+      const retry = parkedProviders.find(job => providerRecoveryDue(job, now));
+      if (!passiveOwner && retry) {
+        // Fresh work wins. An eligible parked mission gets a bounded recovery
+        // sweep; exhausted or cooling older entries cannot starve this one.
+        const previous = retry.result_json.autonomy_deferral;
+        const resumed = await this.repository.update(retry.id, { result_json: {
+          ...retry.result_json,
           previous_provider_deferral: previous,
+          provider_recovery_sweep: { context: providerRetryContext(retry),
+            count: providerRecoverySweeps(retry) + 1, resumed_at: now },
           autonomy_deferral: { ...previous, attempts: 0, exhausted: false, retry_after: 0 },
-          council_model_exclusions: [],
-        } }, { expected: exhausted });
+        } }, { expected: retry });
         return { created: false, job: resumed, next: null, complete: false };
       }
-      if (!passiveOwner && exhausted) {
-        // Preserve the original mission in D1 without retrying its identical
-        // provider context or claiming all remaining work complete.
+      if (!passiveOwner && parkedProviders.length) {
+        const cooling = parkedProviders.filter(job => providerRecoverySweeps(job) < MAX_PROVIDER_RECOVERY_SWEEPS
+          && Number.isFinite(Number(job.result_json.autonomy_deferral.retry_after))
+          && Number(job.result_json.autonomy_deferral.retry_after) > now)
+          .sort((a,b)=>Number(a.result_json.autonomy_deferral.retry_after)-Number(b.result_json.autonomy_deferral.retry_after))[0];
+        const blocked = cooling || parkedProviders[0];
         return { created: false, job: null, next: null, complete: false,
-          external_progress: { job_id: exhausted.id, status: 'DEFERRED_PROVIDER_RETRY_PENDING',
-            reason: 'PROVIDER_EXHAUSTED_CONTEXT_REQUIRED' } };
+          external_progress: { job_id: blocked.id, status: 'DEFERRED_PROVIDER_RETRY_PENDING',
+            ...providerDeferralProgress(blocked),
+            reason: cooling ? 'PROVIDER_RETRY_COOLDOWN' : 'PROVIDER_EXHAUSTED_CONTEXT_REQUIRED',
+            retry_after: cooling ? Number(cooling.result_json.autonomy_deferral.retry_after) : null,
+            recovery_sweeps: providerRecoverySweeps(blocked), max_recovery_sweeps: MAX_PROVIDER_RECOVERY_SWEEPS } };
       }
       // No runnable entry does not mean all work is verified. Paused devices,
       // unmet hard dependencies and parked jobs are still open obligations.
