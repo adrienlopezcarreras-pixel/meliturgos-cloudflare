@@ -49,3 +49,20 @@ test('GitHub Actions relay dispatch allows enough time for the separate relay wo
   assert.match(workflow, /RELAY_STATUS.*DISPATCHED/);
   assert.match(workflow, /test "\$\{RELAY_DONE\}" = "1"/);
 });
+
+test('Cloudflare read proofs share one relay dispatch and require both real results', () => {
+  const block = workflow.slice(workflow.indexOf('          # Queue both independent read-only proofs'), workflow.indexOf('          # cloudflare.deployments.create is intentionally'));
+  assert.ok(block.length > 0);
+  const wake = block.indexOf('cloudflare-api-relay.yml/dispatches');
+  assert.equal(block.split('cloudflare-api-relay.yml/dispatches').length - 1, 1);
+  assert.ok(block.indexOf("capability cloudflare.workers.read '{") < wake);
+  assert.ok(block.indexOf("capability cloudflare.deployments.read '{") < wake);
+  assert.ok(block.indexOf('CF_DEPLOYMENTS_RELAY_JOB_ID=') < wake);
+  assert.ok(block.indexOf('CF_WORKERS_RELAY_JOB_ID=') < wake);
+  assert.ok(block.includes('CF_RELAY_DEADLINE=$((SECONDS + 360))'));
+  assert.ok(block.includes('test "$'+'{CF_WORKERS_DONE}" = "1"'));
+  assert.ok(block.includes('test "$'+'{CF_DEPLOYMENTS_DONE}" = "1"'));
+  assert.ok(block.includes('Array.isArray(d?.result?.scripts)'));
+  assert.ok(block.includes('Array.isArray(d?.result?.deployments)'));
+  assert.ok(!block.includes('capability cloudflare.deployments.create'));
+});
