@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { stableProductionVersionId } from './read-production-provenance.mjs';
-import { inspectAuthRefresh } from './prepare-companion-auth-release.mjs';
+import { inspectAuthRefresh, inspectAuthVersion } from './prepare-companion-auth-release.mjs';
 import { inspectPowerShellDiscovery } from './check-companion-powershell-discovery.mjs';
 
 const versionPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -18,8 +18,9 @@ export function uploadedAuthVersion(output) {
   return records[0].version_id;
 }
 
-export async function publishAuthRefresh({inspect,discovery,upload,activate,active,verify,restore,stagePowerShell=false}) {
+export async function publishAuthRefresh({inspect,discovery,upload,inspectCandidate,activate,active,verify,restore,stagePowerShell=false}) {
   if(typeof stagePowerShell!=='boolean') throw fail('AUTH_STAGE_MODE_INVALID');
+  if(typeof inspectCandidate!=='function') throw fail('AUTH_CANDIDATE_INSPECTION_REQUIRED');
   const original=await inspect();
   if(!versionPattern.test(original.previousVersion || '') || original.config?.vars?.COMPANION_MCP_POWERSHELL_ENABLED!=='false')
     throw fail('AUTH_REFRESH_BASELINE_INVALID');
@@ -29,6 +30,8 @@ export async function publishAuthRefresh({inspect,discovery,upload,activate,acti
     : original.config;
   const candidate=await upload(candidateConfig);
   if(!versionPattern.test(candidate || '') || candidate===original.previousVersion) throw fail('AUTH_CANDIDATE_INVALID');
+  const uploadedConfig=await inspectCandidate(candidate,candidateConfig);
+  if(!same(uploadedConfig,candidateConfig))throw fail('AUTH_CANDIDATE_SETTINGS_MISMATCH');
   // Never promote a candidate if the serving version or binding configuration changed.
   const before=await inspect();
   if(before.previousVersion!==original.previousVersion || !same(before.config,original.config))
@@ -85,6 +88,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
           {...process.env,WRANGLER_OUTPUT_FILE_PATH:receipt});
         return uploadedAuthVersion(readFileSync(receipt,'utf8'));
       },
+      inspectCandidate:(id,config)=>inspectAuthVersion(template,{...creds,versionId:id,expectedPowerShell:config.vars.COMPANION_MCP_POWERSHELL_ENABLED==='true'}),
       activate:id=>run(['versions','deploy',id+'@100%','--config',configPath,'--yes']),
       active,
       verify:async(id,config)=>{
