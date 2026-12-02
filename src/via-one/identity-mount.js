@@ -31,7 +31,7 @@ export async function maybeHandleViaIdentity(request,env={}){
  if(env.VIA_IDENTITY_ENABLED!=='true'||typeof env.VIA_IDENTITY_SERVICE?.fetch!=='function')return reply(503,'IDENTITY_UNAVAILABLE');
  if(u.search)return reply(403,'ORIGIN_DENIED');
  if(u.pathname.startsWith('/api/via-one/native/v1/')){
-  const route=u.pathname.slice('/api/via-one/native/v1/'.length),device=['device/begin','device/finish'].includes(route),nativeMethod=route==='status'?'GET':['exchange','revoke'].includes(route)||device?'POST':null;
+  const route=u.pathname.slice('/api/via-one/native/v1/'.length),device=['device/begin','device/finish','device/confirm/begin','device/confirm/finish'].includes(route),nativeMethod=route==='status'?'GET':['exchange','revoke'].includes(route)||device?'POST':null;
   if(!nativeMethod)return reply(404,'NOT_FOUND');
   if(request.method!==nativeMethod)return reply(405,'METHOD_DENIED',{allow:nativeMethod});
   const service=device?env.VIA_DEVICE_SERVICE:env.VIA_NATIVE_SERVICE;
