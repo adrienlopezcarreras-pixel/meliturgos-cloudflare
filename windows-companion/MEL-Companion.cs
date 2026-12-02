@@ -238,6 +238,21 @@ static class MelApp
         }
     }
 
+    // Http's StreamReader consumes a UTF-8 BOM. Restore it before hashing,
+    // parsing and installing: Windows PowerShell 5.1 otherwise falls back
+    // to the system ANSI code page for a script without a BOM.
+    static byte[] EncodeCompanionEngineScript(string script)
+    {
+        if (script.Length > 0 && script[0] == '\uFEFF') script = script.Substring(1);
+        var encoding = new UTF8Encoding(true, true);
+        var preamble = encoding.GetPreamble();
+        var payload = encoding.GetBytes(script);
+        var bytes = new byte[preamble.Length + payload.Length];
+        Buffer.BlockCopy(preamble, 0, bytes, 0, preamble.Length);
+        Buffer.BlockCopy(payload, 0, bytes, preamble.Length, payload.Length);
+        return bytes;
+    }
+
     static bool ValidatePowerShellFile(string path)
     {
         try
@@ -299,7 +314,7 @@ static class MelApp
                 return false;
             }
 
-            var latestBytes = new UTF8Encoding(false).GetBytes(latest);
+            var latestBytes = EncodeCompanionEngineScript(latest);
             var latestHash = Sha256Hex(latestBytes);
             var currentHash = File.Exists(CompanionPath) ? Sha256Hex(File.ReadAllBytes(CompanionPath)) : "";
             if (string.Equals(latestHash, currentHash, StringComparison.OrdinalIgnoreCase))
