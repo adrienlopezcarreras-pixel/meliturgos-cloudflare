@@ -62,3 +62,20 @@ Current blockers before any deployment: replace the KV namespace placeholder, pr
 
 
 The native signed-proposal flag is not the same as the new MCP HTTP route. The synchronized `main` configuration already enables the native proposal capability in production under local consent, fresh heartbeat, STOP/revocation, per-device signing and one-use authorization checks. Do not disable or rewrite that existing policy merely to keep this new OAuth/MCP route closed. The new external entrypoint remains gated by `COMPANION_MCP_HTTP_ENABLED=false` until staging approval.
+
+
+## PowerShell scope 0.4.0 — staged discovery gate
+
+The normal desktop MCP 0.3.0 remains operational independently of the PowerShell scope. The PowerShell code requires an independent consent, verified primary OAuth subject, exact Broker owner, exact PC grant and local PowerShell opt-in. The committed defaults remain disabled for PowerShell; do not infer runtime flags or secrets from checked-in placeholders.
+
+Run the read-only discovery probe against production, before and after each independently approved configuration change:
+
+```sh
+node scripts/check-companion-powershell-discovery.mjs disabled
+node scripts/check-companion-powershell-discovery.mjs auth-only
+node scripts/check-companion-powershell-discovery.mjs enabled
+```
+
+These modes correspond respectively to neither Worker advertising the scope, only the authorization Worker advertising it, and both Workers advertising it. Run only the mode matching the intended stage. The probe checks exact resource, issuer and scope consistency, refuses redirects, bounds each request, and emits no credentials. It does not configure or deploy either Worker. A successful enabled discovery is **not** authenticated tool availability or command execution proof.
+
+After enabled discovery, renew explicit OAuth consent for the distinct PowerShell scope. Verify authenticated MCP inventory 0.4.0, exact device grant, local opt-in, a harmless diagnostic command and its correlated result. Verify denial after grant revocation and no duplicate execution. For rollback, disable the resource PowerShell flag first, then the authorization Worker PowerShell flag; rerun the disabled probe, preserving existing desktop and status access. Do not edit the owner mapping, secrets or local permissions to force a successful probe.
