@@ -47,19 +47,41 @@ export function prepareAuthRefreshConfig(template, settings, { expectedPowerShel
   };
 }
 
-export async function inspectAuthRefresh(template, {accountId, apiToken, fetchImpl=fetch, expectedPowerShell=false} = {}) {
+// Read immutable version resources, never the script-level latest settings.
+// An uploaded but unpromoted candidate can change /settings independently.
+const versionPattern=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function authReader({accountId,apiToken,fetchImpl=fetch}){
   if (!/^[0-9a-f]{32}$/i.test(accountId || '') || !apiToken) fail('AUTH_READ_CREDENTIALS_MISSING');
-  const base = 'https://api.cloudflare.com/client/v4/accounts/' + accountId + '/workers/scripts/' + worker;
-  async function get(path) {
-    const res = await fetchImpl(base + path,{method:'GET',headers:{authorization:'Bearer '+apiToken},
+  const base='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/scripts/'+worker;
+  return async path=>{
+    const res=await fetchImpl(base+path,{method:'GET',headers:{authorization:'Bearer '+apiToken},
       redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
-    if (res.status !== 200) fail('AUTH_API_READ_FAILED');
+    if(res.status!==200)fail('AUTH_API_READ_FAILED');
     return res.json();
-  }
-  const before = stableProductionVersionId(await get('/deployments'));
-  const config = prepareAuthRefreshConfig(template,await get('/settings'),{expectedPowerShell});
-  const after = stableProductionVersionId(await get('/deployments'));
-  if (before !== after) fail('AUTH_DEPLOYMENT_CHANGED');
+  };
+}
+
+export function authVersionSettings(body,versionId){
+  const version=body?.result,resources=version?.resources,runtime=resources?.script_runtime;
+  if(!versionPattern.test(versionId||'')||body?.success!==true||version?.id!==versionId||
+    !Array.isArray(resources?.bindings)||!runtime||typeof runtime.compatibility_date!=='string')
+    fail('AUTH_VERSION_SETTINGS_INVALID');
+  return {success:true,result:{bindings:resources.bindings,compatibility_date:runtime.compatibility_date,
+    compatibility_flags:runtime.compatibility_flags??[]}};
+}
+
+export async function inspectAuthVersion(template,{versionId,expectedPowerShell=false,...credentials}={}){
+  if(!versionPattern.test(versionId||''))fail('AUTH_VERSION_ID_INVALID');
+  const get=authReader(credentials);
+  return prepareAuthRefreshConfig(template,authVersionSettings(await get('/versions/'+versionId),versionId),{expectedPowerShell});
+}
+
+export async function inspectAuthRefresh(template,{expectedPowerShell=false,...credentials}={}){
+  const get=authReader(credentials);
+  const before=stableProductionVersionId(await get('/deployments'));
+  const config=await inspectAuthVersion(template,{...credentials,versionId:before,expectedPowerShell});
+  const after=stableProductionVersionId(await get('/deployments'));
+  if(before!==after)fail('AUTH_DEPLOYMENT_CHANGED');
   return {config,previousVersion:before};
 }
 
