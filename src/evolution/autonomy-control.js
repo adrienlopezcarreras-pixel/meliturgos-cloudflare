@@ -292,6 +292,16 @@ export async function setAutonomyControl(db, {
     return { ...next };
   }
 
+  // A launch from an empty D1 store must claim the absent row atomically.
+  // A concurrent first STOP must win instead of being overwritten by UPSERT.
+  if (expected_updated_at === null && current.updated_at === null) {
+    const result = await db.prepare(`INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
+      VALUES(?,?,?,?) ON CONFLICT(bridge_id) DO NOTHING`)
+      .bind(CONTROL_ID, next.updated_at, next.status, JSON.stringify(next)).run();
+    if (Number(result?.meta?.changes ?? result?.changes ?? 0) !== 1)
+      throw Object.assign(new Error('AUTONOMY_CONTROL_CHANGED'), { code: 'AUTONOMY_CONTROL_CHANGED', status: 409 });
+    return next;
+  }
   if (expected_updated_at !== undefined || (!ownerActor && current.updated_at !== null)) {
     const result = await db.prepare(`UPDATE dev_bridge_state
       SET last_seen=?,status=?,metadata_json=?
@@ -323,6 +333,7 @@ export async function setOwnerMaxAutonomy(db, {
   launch_approved_at,
   launch_gate_digest,
   memoryState = null,
+  expected_updated_at,
 } = {}) {
   return setAutonomyControl(db, {
     paused,
@@ -333,6 +344,7 @@ export async function setOwnerMaxAutonomy(db, {
     launch_approved_at,
     launch_gate_digest,
     memoryState,
+    expected_updated_at,
   });
 }
 
