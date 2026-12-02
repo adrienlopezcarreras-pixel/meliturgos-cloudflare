@@ -16,6 +16,7 @@ import { retireObsoleteQueueJobs } from './queue-hygiene.js';
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from './autonomy-runtime-lease.js';
 import { createZeroCostBenchmarkEvaluator } from '../learning/operator-actions.js';
 import { reconcileRuntimeCompletions } from '../teachers/github-completion-reconciler.js';
+import { reconcileRuntimeTeacherReplies } from '../teachers/github-reply-reconciler.js';
 import { recordAutonomyProgressWatchdog, resetAutonomyProgressWatchdog } from './autonomy-progress-watchdog.js';
 import { readActivityListEpoch } from './autonomy-activity.js';
 import { backgroundNeuronBudgetExhausted, readNeuronBonusTotal } from '../augmentio/neuron-budget.js';
@@ -514,6 +515,53 @@ export async function approveAllWaitingTeachersUnderOwnerMax(repository, { sourc
   return { attempted: waiting.length, applied, failed };
 }
 
+// An exhausted inference allowance is not a reason to discard a Teacher
+// reply or leave a previously verified completion unrecorded. This lane runs
+// only under the normal launch gate and invocation-scoped write authority.
+// It never admits a new job, calls a model, generates code or dispatches work.
+async function reconcileBudgetPausedWork(env, repository, options, control) {
+  const signal = options.runtimeSignal;
+  signal?.throwIfAborted();
+  const current = currentAutonomyRepository(repository, options.epochMs, { singleFlight: true });
+  const selected = new Set((await current.list()).filter(job => supervised(job)
+    && ACTIVE_RUNTIME_STATES.has(String(job.status || '').toUpperCase())
+    && (!options.onlyJobId || job.id === options.onlyJobId)).map(job => job.id));
+  signal?.throwIfAborted();
+  const scoped = new Proxy(current, { get(target, key) {
+    if (key === 'list') return async () => (await target.list()).filter(job => selected.has(job.id));
+    if (key === 'get') return async id => selected.has(id) ? target.get(id) : null;
+    if (key === 'update') return async (id, ...args) => {
+      signal?.throwIfAborted();
+      if (!selected.has(id)) throw Object.assign(new Error('JOB_UPDATE_CONFLICT'), {code:'JOB_UPDATE_CONFLICT'});
+      return target.update(id, ...args);
+    };
+    return Reflect.get(target, key);
+  }});
+  // No inference binding or benchmark evaluator is available in this lane.
+  // Existing deterministic evidence gates remain mandatory.
+  const passiveEnv = { ...env, AI: undefined, MEL_CLOUD_AI: undefined, MEL_INFERENCE: undefined };
+  let reconciliation = { ok: true, applied: [] };
+  let completions = { ok: true, completed: [], rejected: [] };
+  if (selected.size) {
+    globalThis.__melTickStage = 'budget-teacher-replies';
+    reconciliation = await reconcileRuntimeTeacherReplies({repository: scoped, env: passiveEnv, fetchImpl: options.fetchImpl});
+    signal?.throwIfAborted();
+    globalThis.__melTickStage = 'budget-completions';
+    completions = await reconcileRuntimeCompletions({repository: scoped, env: passiveEnv,
+      fetchImpl: options.fetchImpl, benchmarkEvaluator: null});
+    signal?.throwIfAborted();
+  }
+  const events = [];
+  if (reconciliation.applied?.length) events.push('TEACHER_REPLY_RECONCILED');
+  if (completions.completed?.length) events.push('JOB_COMPLETED');
+  const snapshot = await autonomyProgressSnapshot(repository, options.roadmap || null, options.epochMs);
+  signal?.throwIfAborted();
+  return { ...options.budgetWait, ok: true, control, reconciliation, completions,
+    budget_passive_reconciliation: true, advanced: events.length > 0,
+    progress: { ...options.budgetWait.progress, ...snapshot, advanced: events.length > 0, events,
+      waiting_external: true, block_reason: 'AI_DAILY_NEURON_BUDGET_EXHAUSTED' } };
+}
+
 // Every heartbeat persists/selects the next executable roadmap job before slow
 // external work only when MEL is genuinely idle. Existing active work must be
 // reconciled first so Teacher replies/completions keep their exact job ordering.
@@ -536,6 +584,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
 
   const repository = options.repository || new D1DevJobRepository(env.DB);
   const epochMs = options.epochMs ?? await readActivityListEpoch(env?.DB, { strict: true });
+  if (options.budgetWait) return reconcileBudgetPausedWork(env, repository, {...options, epochMs}, control);
   const currentRepository = currentAutonomyRepository(repository, epochMs);
   let preEnsure = {
     created: false,
@@ -1033,6 +1082,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   const local = typeof options.localPcReady === 'function'
     ? await options.localPcReady(env)
     : await localPcModelReady(env).catch(() => ({ ok: false, code: 'LOCAL_CHECK_FAILED' }));
+  let budgetWait = null;
   if (options.ignoreNeuronBudget !== true && !local?.ok && await backgroundNeuronBudgetExhausted(env)) {
     // Respect existing owner-granted neuron reserves; never mint a new grant.
     const bonus = env?.DB ? await readNeuronBonusTotal(env.DB).catch(() => 0) : 0;
@@ -1047,10 +1097,16 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
         candidate_branch: env?.MEL_GITHUB_BRANCH || CANONICAL_CANDIDATE_BRANCH,
         control,
       };
-      const watchdog = await recordAutonomyProgressWatchdog(env?.DB || null, base, {
-        maxAutonomy: control.max_autonomy === true,
-      }).catch(() => null);
-      return { ...base, watchdog };
+      // Only a live, already launch-approved MAX may reconcile existing
+      // evidence while inference is paused. Never bind a new launch or
+      // expand a focused request solely because the budget is exhausted.
+      if (control.max_autonomy !== true || !launchApprovalValid(env, control, options).ok || options.onlyJobId || !repository) {
+        const watchdog = await recordAutonomyProgressWatchdog(env?.DB || null, base, {
+          maxAutonomy: control.max_autonomy === true,
+        }).catch(() => null);
+        return { ...base, watchdog };
+      }
+      budgetWait = base;
     }
   }
   if (local?.ok) bindLocalPcWorkersAi(env, options.runLocalPcModel);
@@ -1243,7 +1299,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       ? scopeRepairRepository(leasedRepository, repairLane(control).job_id)
       : leasedRepository;
     let repair = repairLane(control);
-    if (repair && repository) {
+    if (!budgetWait && repair && repository) {
       const yielded = await repository.get(repair.job_id);
       invocation.signal.throwIfAborted();
       const released = await releaseExhaustedRepairFocus(env?.DB, control, yielded, options.autonomyControlState || null);
@@ -1258,13 +1314,14 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       status:'REPAIR_STATE_UNPROVEN',paused:false,advanced:false,control,
       progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,block_reason:'REPAIR_STATE_UNPROVEN'},
     };
-    if (!repair && control.max_autonomy===true && repository) {
+    if (!budgetWait && !repair && control.max_autonomy===true && repository) {
       const held = (await listAutonomySchedulerJobs(repository)).find(job=>job.requested_by==='mel-autonomy'
         && jobActivityTimestamp(job)>=epochMs && job.status==='REPAIR_REQUIRED');
       invocation.signal.throwIfAborted();
       if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
     }
-    if (repair) {
+    if (budgetWait && repair) options={...options,repository,onlyJobId:repair.job_id,repairOnly:true};
+    if (!budgetWait && repair) {
       // Restrict newly reserved repairs before any recovery or claim.
       repository = scopeRepairRepository(leasedRepository, repair.job_id);
       let held = await repository.get(repair.job_id);
@@ -1298,7 +1355,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     const raw = await Promise.race([
       leaseLost,
       (globalThis.__melTickStage = 'pre-ensure', runAutonomyRuntimeTickUnlocked)(env, {
-        ...options, epochMs, repository: repository || options.repository,
+        ...options, epochMs, budgetWait, repository: repository || options.repository,
         runtimeSignal: invocation.signal, runtimeDeadline, fetchImpl: runtimeScopedFetch(options.fetchImpl || fetch, invocation.signal),
       }, control),
       new Promise(resolve => { timer = setTimeout(() => {
@@ -1329,7 +1386,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     const watchdog = await recordAutonomyProgressWatchdog(env?.DB || null, tick, {
       maxAutonomy: control.max_autonomy === true,
     }).catch(() => null);
-    const countermeasures = invocation.signal.aborted || repair || tick.repairing ? [] : await applyObservedCountermeasures(env, repository, control, watchdog, tick).catch(() => []);
+    const countermeasures = invocation.signal.aborted || budgetWait || repair || tick.repairing ? [] : await applyObservedCountermeasures(env, repository, control, watchdog, tick).catch(() => []);
     if (invocation.signal.reason?.code === 'AUTONOMY_RUNTIME_LEASE_LOST') invocation.signal.throwIfAborted();
     if (watchdog?.tripped === true) {
       return {
