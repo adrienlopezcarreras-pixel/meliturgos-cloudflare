@@ -82,8 +82,16 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
   if (!db?.prepare) return { ok: true, status: 'SKIPPED_NO_DB', queued: 0 };
   await ensureSchema(db);
   await ensureRepairSnapshots(db);
-  // A queued error seen again a day after its repair started is reopened.
-  await db.prepare("UPDATE mel_error_ledger SET status = 'OPEN' WHERE status = 'QUEUED' AND last_seen > queued_at + ?").bind(DAY_MS).run();
+  // A long-running or dependency-blocked repair is still the same repair.
+  // Never start another generation until the canonical job is terminal.
+  // Missing jobs are not proof of completion; keep the ledger visible.
+  const table = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='dev_jobs'").first();
+  if (table) {
+    await db.prepare(`UPDATE mel_error_ledger SET status = 'OPEN'
+      WHERE status = 'QUEUED' AND last_seen > queued_at + ?
+      AND EXISTS (SELECT 1 FROM dev_jobs j WHERE j.id=mel_error_ledger.job_id
+        AND j.status IN ('CANCELLED','FAILED','COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED'))`).bind(DAY_MS).run();
+  }
   // A caller cannot expand automatic repair admission beyond one item per pass.
   // This is not an execution lock: the supervised D1 single-flight fence remains authoritative.
   const admissionLimit = Math.min(MAX_REPAIRS_PER_RUN, Math.max(0, Number(limit) || 0));

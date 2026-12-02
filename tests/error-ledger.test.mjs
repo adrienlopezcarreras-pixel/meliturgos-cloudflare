@@ -5,6 +5,11 @@ import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { errorFingerprint, queueErrorRepairs, recordError } from '../src/diagnostics/error-ledger.js';
 
 const T = Date.parse('2026-10-26T07:20:00Z');
+async function repairJob(db, id, status) {
+  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL)').run();
+  await db.prepare('INSERT INTO dev_jobs(id,status) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status').bind(id,status).run();
+}
+
 
 test('the same error on the same route is one fingerprint, ids aside', () => {
   assert.equal(errorFingerprint('GET /api/jobs/123', 'X'), errorFingerprint('GET /api/jobs/456', 'X'));
@@ -23,6 +28,7 @@ test('every recorded error becomes one MAX task, reopened if it comes back after
   assert.match(tasks[0].goal, /CHAT_INFERENCE_FAILED sur POST \/api\/chat \(3 occurrence/);
   assert.equal((await queueErrorRepairs(db, { enqueue, now: T + 3_600_000 })).queued, 0, 'no duplicate while the repair runs');
   await recordError(db, { source: 'POST /api/chat', code: 'CHAT_INFERENCE_FAILED', now: T + 2 * 86_400_000 });
+  await repairJob(db, 'job-1', 'COMPLETED');
   const again = await queueErrorRepairs(db, { enqueue, now: T + 2 * 86_400_000 });
   assert.equal(again.queued, 1);
   assert.match(tasks[1].goal, /Déjà réparée 1 fois sans effet/);
@@ -147,6 +153,28 @@ test('late observation cannot hide a recurrence after the reopening threshold', 
     const later = T + 2 * 86_400_000;
     await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: later });
     await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T + 1000 });
+    await repairJob(db, 'repair', 'FAILED');
     assert.equal((await queueErrorRepairs(db, { enqueue, now: later })).queued, 1);
+  } finally { db.close(); }
+});
+
+test('recurring error never reopens a repair still running or waiting for a dependency', async () => {
+  const db = sqliteD1();
+  try {
+    let calls = 0;
+    const enqueue = async () => ({ job_id: 'repair-' + (++calls) });
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: T });
+    await queueErrorRepairs(db, { enqueue, now: T });
+    const later = T + 2 * 86_400_000;
+    await recordError(db, { source: 'MAX', code: 'TIMEOUT', now: later });
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: later })).queued, 0);
+    for (const status of ['RUNNING', 'WAITING_DEPENDENCY', 'WAITING_TEACHER']) {
+      await repairJob(db, 'repair-1', status);
+      assert.equal((await queueErrorRepairs(db, { enqueue, now: later })).queued, 0);
+      assert.equal((await db.prepare('SELECT status FROM mel_error_ledger').first()).status, 'QUEUED');
+    }
+    await repairJob(db, 'repair-1', 'FAILED');
+    assert.equal((await queueErrorRepairs(db, { enqueue, now: later })).queued, 1);
+    assert.equal(calls, 2);
   } finally { db.close(); }
 });
