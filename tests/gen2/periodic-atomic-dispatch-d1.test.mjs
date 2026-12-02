@@ -6,7 +6,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { dispatchReservedCommand, settleExpiredReservation, planSha256 } from '../../src/portability/atomic-dispatch.mjs';
 
 import { createCompanionSovereigntyExecutor, ensureCompanionSovereigntyTables } from '../../src/portability/companion-sovereignty-executor.js';
-import { createPeriodicCompanionReceiptStore } from '../../src/portability/periodic-companion-receipt-store.js';
+import { createPeriodicCompanionReceiptStore, runPeriodicCompanionReceiptRecovery } from '../../src/portability/periodic-companion-receipt-store.js';
 
 let mf, db;
 const SLOT = 'companion-source-control-prevalidation:remote-receipt';
@@ -224,4 +224,36 @@ test('timeout records the terminal timestamp only for the exact pending command'
   assert.ok(row.finished_at>=row.created_at);
   assert.equal(row.claimed_at,null);
   assert.equal(submitted,1);
+});
+
+test('scheduled recovery is a no-op without DB or outstanding receipts',async()=>{
+  assert.equal((await runPeriodicCompanionReceiptRecovery({})).reason,'DB_NOT_CONFIGURED');
+  await fixture();
+  await db.prepare('DELETE FROM mel_sovereignty_runtime_state').run();
+  assert.equal((await runPeriodicCompanionReceiptRecovery({DB:db})).reason,'NO_OUTSTANDING_REMOTE_RECEIPT');
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM computer_commands').first()).n,0);
+});
+
+test('scheduled recovery settles expired reservation without device or deployment SHA',async()=>{
+  const f=await fixture({expired:true});
+  const result=await runPeriodicCompanionReceiptRecovery({DB:db});
+  assert.equal(result.receipt_status,'SETTLED');
+  assert.equal((await f.read()).diagnosis.outcome,'NOT_SUBMITTED');
+  assert.deepEqual(await f.commands(),[]);
+  assert.equal((await runPeriodicCompanionReceiptRecovery({DB:db})).reason,'NO_OUTSTANDING_REMOTE_RECEIPT');
+});
+
+test('scheduled recovery never cancels or replays an expired claimed command',async()=>{
+  const f=await fixture();
+  assert.equal((await dispatchReservedCommand(db,f.args)).confirmed,true);
+  const state=await f.read();
+  state.receipt.deadline_at=Date.now()-1;
+  await db.prepare('UPDATE mel_sovereignty_runtime_state SET state_json=? WHERE id=?').bind(JSON.stringify(state),SLOT).run();
+  await db.prepare("UPDATE computer_commands SET status='RUNNING',claimed_at=? WHERE id=?").bind(Date.now(),f.state.receipt.command_id).run();
+  const before=await f.commands();
+  const result=await runPeriodicCompanionReceiptRecovery({DB:db});
+  assert.equal(result.receipt_status,'PENDING');
+  assert.equal(result.remote_status,'RUNNING');
+  assert.deepEqual(await f.commands(),before);
+  assert.equal((await f.read()).status,'PREPARED');
 });
