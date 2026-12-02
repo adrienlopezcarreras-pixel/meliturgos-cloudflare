@@ -252,10 +252,26 @@ jobs:
           NODE
           fi
 
+          # Queue both independent read-only proofs before waking the same relay.
+          # Its bounded drain processes Cloudflare jobs before optional PC diagnostics.
+          PLATFORM_PROOF_STAGE="cloudflare workers read"
           capability cloudflare.workers.read '{"limit":10}' cloudflare-workers.json
           CF_WORKERS_RELAY_JOB_ID="$(node -e 'const d=require("./cloudflare-workers.json");process.stdout.write(String(d?.result?.relay_job_id||""))')"
+          PLATFORM_PROOF_STAGE="cloudflare deployments read"
+          capability cloudflare.deployments.read '{"script":"meliturgos","limit":20}' cloudflare-deployments.json
+          CF_DEPLOYMENTS_RELAY_JOB_ID="$(node -e 'const d=require("./cloudflare-deployments.json");process.stdout.write(String(d?.result?.relay_job_id||""))')"
+          CF_WORKERS_DONE=1
+          CF_DEPLOYMENTS_DONE=1
           if [ -n "${CF_WORKERS_RELAY_JOB_ID}" ]; then
             test "${CF_WORKERS_RELAY_JOB_ID#cf-relay-}" != "${CF_WORKERS_RELAY_JOB_ID}"
+            CF_WORKERS_DONE=0
+          fi
+          if [ -n "${CF_DEPLOYMENTS_RELAY_JOB_ID}" ]; then
+            test "${CF_DEPLOYMENTS_RELAY_JOB_ID#cf-relay-}" != "${CF_DEPLOYMENTS_RELAY_JOB_ID}"
+            CF_DEPLOYMENTS_DONE=0
+          fi
+          if [ "${CF_WORKERS_DONE}" = "0" ] || [ "${CF_DEPLOYMENTS_DONE}" = "0" ]; then
+            PLATFORM_PROOF_STAGE="cloudflare batched relay dispatch"
             printf '%s' '{"ref":"main"}' > cloudflare-relay-dispatch.json
             CF_RELAY_CODE="$(curl --silent --show-error --max-time 30 \
               --request POST \
@@ -268,49 +284,36 @@ jobs:
               --write-out '%{http_code}' \
               "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/cloudflare-api-relay.yml/dispatches")"
             test "${CF_RELAY_CODE}" = "204"
-
-            PLATFORM_PROOF_STAGE="cloudflare workers relay polling"
-            CF_WORKERS_DONE=0
-            for ATTEMPT in $(seq 1 40); do
-              CF_STATUS_INPUT="$(CF_WORKERS_RELAY_JOB_ID="${CF_WORKERS_RELAY_JOB_ID}" node -e 'process.stdout.write(JSON.stringify({relay_job_id:process.env.CF_WORKERS_RELAY_JOB_ID}))')"
-              capability cloudflare.workers.read "${CF_STATUS_INPUT}" cloudflare-workers-status.json
-              CF_PENDING="$(node -e 'const d=require("./cloudflare-workers-status.json");process.stdout.write(d?.result?.pending===true?"1":"0")')"
-              if [ "${CF_PENDING}" = "0" ]; then
-                cp cloudflare-workers-status.json cloudflare-workers.json
-                CF_WORKERS_DONE=1
-                break
+            PLATFORM_PROOF_STAGE="cloudflare batched relay polling"
+            # One wake, one bounded polling loop, no repeated dispatch or proof bypass.
+            CF_RELAY_DEADLINE=$((SECONDS + 360))
+            while [ "${SECONDS}" -lt "${CF_RELAY_DEADLINE}" ]; do
+              if [ "${CF_WORKERS_DONE}" = "0" ]; then
+                CF_STATUS_INPUT="$(CF_WORKERS_RELAY_JOB_ID="${CF_WORKERS_RELAY_JOB_ID}" node -e 'process.stdout.write(JSON.stringify({relay_job_id:process.env.CF_WORKERS_RELAY_JOB_ID}))')"
+                capability cloudflare.workers.read "${CF_STATUS_INPUT}" cloudflare-workers-status.json
+                CF_PENDING="$(node -e 'const d=require("./cloudflare-workers-status.json");process.stdout.write(d?.result?.pending===true?"1":"0")')"
+                if [ "${CF_PENDING}" = "0" ]; then
+                  cp cloudflare-workers-status.json cloudflare-workers.json
+                  CF_WORKERS_DONE=1
+                fi
               fi
-              sleep 2
-            done
-            test "${CF_WORKERS_DONE}" = "1"
-            node -e 'const d=require("./cloudflare-workers.json");if(!Array.isArray(d?.result?.scripts))process.exit(2);console.log("cloudflare.workers.read relay proof: "+JSON.stringify({transport:d?.result?.transport||null,count:d?.result?.count||0}))'
-          fi
-
-          PLATFORM_PROOF_STAGE="cloudflare deployments read"
-          capability cloudflare.deployments.read '{"script":"meliturgos","limit":20}' cloudflare-deployments.json
-          CF_DEPLOYMENTS_RELAY_JOB_ID="$(node -e 'const d=require("./cloudflare-deployments.json");process.stdout.write(String(d?.result?.relay_job_id||""))')"
-          if [ -n "${CF_DEPLOYMENTS_RELAY_JOB_ID}" ]; then
-            printf '%s' '{"ref":"main"}' > cloudflare-relay-dispatch.json
-            CF_RELAY_CODE="$(curl --silent --show-error --max-time 30 --request POST --header "Authorization: Bearer ${GH_TOKEN}" --header "Accept: application/vnd.github+json" --header "X-GitHub-Api-Version: 2022-11-28" --header "Content-Type: application/json" --data-binary @cloudflare-relay-dispatch.json --output cloudflare-relay-dispatch-response.txt --write-out '%{http_code}' "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/cloudflare-api-relay.yml/dispatches")"
-            test "${CF_RELAY_CODE}" = "204"
-            PLATFORM_PROOF_STAGE="cloudflare deployments relay polling"
-            CF_DEPLOYMENTS_DONE=0
-            # Relay dispatch and R2 handoff can exceed the original 80 s window.
-            # Permit bounded eventual consistency without accepting a missing proof.
-            for ATTEMPT in $(seq 1 65); do
-              CF_STATUS_INPUT="$(CF_DEPLOYMENTS_RELAY_JOB_ID="${CF_DEPLOYMENTS_RELAY_JOB_ID}" node -e 'process.stdout.write(JSON.stringify({relay_job_id:process.env.CF_DEPLOYMENTS_RELAY_JOB_ID}))')"
-              capability cloudflare.deployments.read "${CF_STATUS_INPUT}" cloudflare-deployments-status.json
-              CF_PENDING="$(node -e 'const d=require("./cloudflare-deployments-status.json");process.stdout.write(d?.result?.pending===true?"1":"0")')"
-              if [ "${CF_PENDING}" = "0" ]; then
-                cp cloudflare-deployments-status.json cloudflare-deployments.json
-                CF_DEPLOYMENTS_DONE=1
-                break
+              if [ "${CF_DEPLOYMENTS_DONE}" = "0" ]; then
+                CF_STATUS_INPUT="$(CF_DEPLOYMENTS_RELAY_JOB_ID="${CF_DEPLOYMENTS_RELAY_JOB_ID}" node -e 'process.stdout.write(JSON.stringify({relay_job_id:process.env.CF_DEPLOYMENTS_RELAY_JOB_ID}))')"
+                capability cloudflare.deployments.read "${CF_STATUS_INPUT}" cloudflare-deployments-status.json
+                CF_PENDING="$(node -e 'const d=require("./cloudflare-deployments-status.json");process.stdout.write(d?.result?.pending===true?"1":"0")')"
+                if [ "${CF_PENDING}" = "0" ]; then
+                  cp cloudflare-deployments-status.json cloudflare-deployments.json
+                  CF_DEPLOYMENTS_DONE=1
+                fi
               fi
-              sleep 2
+              if [ "${CF_WORKERS_DONE}" = "1" ] && [ "${CF_DEPLOYMENTS_DONE}" = "1" ]; then break; fi
+              sleep 3
             done
-            test "${CF_DEPLOYMENTS_DONE}" = "1"
-            node -e 'const d=require("./cloudflare-deployments.json");if(!Array.isArray(d?.result?.deployments))process.exit(2);console.log("cloudflare.deployments.read relay proof: "+JSON.stringify({transport:d?.result?.transport||null,count:d?.result?.count||0}))'
           fi
+          test "${CF_WORKERS_DONE}" = "1"
+          test "${CF_DEPLOYMENTS_DONE}" = "1"
+          node -e 'const d=require("./cloudflare-workers.json");if(!Array.isArray(d?.result?.scripts))process.exit(2);console.log("cloudflare.workers.read proof: "+JSON.stringify({transport:d?.result?.transport||null,count:d?.result?.count||0}))'
+          node -e 'const d=require("./cloudflare-deployments.json");if(!Array.isArray(d?.result?.deployments))process.exit(2);console.log("cloudflare.deployments.read proof: "+JSON.stringify({transport:d?.result?.transport||null,count:d?.result?.count||0}))'
 
           # cloudflare.deployments.create is intentionally not invoked here:
           # the canonical release workflow is the sole production deployment mutator.

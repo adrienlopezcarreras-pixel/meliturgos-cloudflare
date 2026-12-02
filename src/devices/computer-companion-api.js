@@ -1118,16 +1118,33 @@ async function claim(env,a){
  }
  return json({ok:true,halted:false,command:{id:r.id,session_id:r.session_id,plan}});
 }
+// A timed-out, read-only observation is no longer useful. Acknowledge its
+// disposal, not its execution, to unblock legacy durable receipt journals.
+// Never discard receipts for input, file operations, PowerShell or screenshots.
+export function mayDiscardExpiredObservationReceipt(row){
+ if(row?.status!=="FAILED"||
+    !["COMPUTER_AGENT_TIMEOUT","COMPUTER_COMMAND_CANCELLED"].includes(row.error_code)||
+    row.result_json!==null||!Number.isSafeInteger(row.claimed_at)||row.claimed_at<=0||
+    !Number.isSafeInteger(row.finished_at)||row.finished_at<row.claimed_at)return false;
+ const plan=parse(row.plan_json,{});
+ return plan?.schema==="mel.devices.computer-use.v1"&&Array.isArray(plan.steps)&&
+  plan.steps.length===1&&plan.steps[0]?.action==="ui.snapshot"&&!plan.cleanup_on_completion;
+}
 async function result(request,env,a){
  const b=await request.json().catch(()=>({}));
  const id=safe(b.command_id);
  if(!id)return json({ok:false,code:"COMPUTER_RESULT_ID_REQUIRED"},400);
  // A lost HTTP acknowledgment must not turn an already recorded execution into a failure.
- const saved=await env.DB.prepare("SELECT status,result_json,error_code,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
+ const saved=await env.DB.prepare("SELECT status,result_json,error_code,plan_json,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
  if(saved&&saved.status===(b.ok===true?COMPUTER_COMMAND_STATUS.SUCCEEDED:COMPUTER_COMMAND_STATUS.FAILED)&&
     saved.result_json===JSON.stringify(b.result??null)&&
     (saved.error_code||null)===(b.error_code?safe(b.error_code):null))
    return json({ok:true,already_recorded:true});
+ // The device identity and command ID are already bound by the exact SELECT.
+ // Leave the FAILED row, error code and terminal timestamp unchanged; neither
+ // save the expired snapshot nor treat this acknowledgement as a success.
+ if(typeof b.ok==="boolean"&&mayDiscardExpiredObservationReceipt(saved))
+  return json({ok:true,command_id:id,disposition:"discarded_expired_observation",executed:null});
  let resultPermissionPlan=null;
  if(b.ok===true){
   const current=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();

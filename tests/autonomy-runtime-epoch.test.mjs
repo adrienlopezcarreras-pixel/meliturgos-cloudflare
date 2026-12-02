@@ -217,6 +217,36 @@ test('a write conflict is not a job failure: it never quarantines a healthy job'
   } finally { f.DB.close(); }
 });
 
+test('a concurrent checkpoint survives transient failure recording without counting a retry', async () => {
+  const f = await fixture();
+  try {
+    const current = await f.repository.create({ id: 'retry-cas', requested_by: 'mel-autonomy', goal: 'current work', optional_context: { roadmap_id: ROADMAP[0].id } });
+    assert.equal((await f.repository.claimQueuedAutonomy(current.id, { expected: current }))?.status, 'PLANNING');
+    let reads = 0;
+    let checkpoint = null;
+    const repository = Object.create(f.repository);
+    repository.list = async () => {
+      if (++reads === 3) throw Object.assign(new Error('TRANSIENT_STATE_READ'), { code: 'TRANSIENT_STATE_READ' });
+      return f.repository.list();
+    };
+    repository.update = async (id, patch, options) => {
+      if (id === current.id && patch.result_json?.runtime_retry && !checkpoint) {
+        const latest = await f.repository.get(id);
+        checkpoint = await f.repository.update(id, {
+          result_json: { ...latest.result_json, concurrent_checkpoint: 'preserve-me' },
+        }, { expected: latest });
+      }
+      return f.repository.update(id, patch, options);
+    };
+    const failed = await f.tick({ repository });
+    assert.ok(checkpoint, 'a newer checkpoint was written before failure recording');
+    assert.equal(failed.status, 'CORE_RETRY_PENDING');
+    assert.equal(failed.retry.code, 'JOB_UPDATE_CONFLICT');
+    assert.equal(failed.retry.attempts, 0);
+    assert.deepEqual(await f.repository.get(current.id), checkpoint);
+  } finally { f.DB.close(); }
+});
+
 test('the supervisor creates one job per objective in each epoch without reusing an older primary key', async () => {
   const repository = new D1DevJobRepository(null, { memoryStore: new Map() });
   const original = await new AutonomySupervisor({ repository, roadmap: ROADMAP }).ensureNextJob();
