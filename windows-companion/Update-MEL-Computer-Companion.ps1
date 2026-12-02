@@ -1,3 +1,5 @@
+# File.Replace requires a genuine CLR null backup path on Windows PowerShell 5.1.
+# Explicit backups are already made before replacement; NullString avoids empty-path coercion.
 # Owner-attended native Companion upgrade. The native executable embeds and supervises
 # the PowerShell engine; updating only the .ps1 is not a complete upgrade.
 $ErrorActionPreference = 'Stop'
@@ -27,7 +29,18 @@ $engineCurrent = (Test-Path -LiteralPath $installedEngine -PathType Leaf) -and
 # This list includes the local MCP launcher and optional tools that the native
 # app expects beside its installed executable. Missing optional files are skipped.
 # MEL-portrait.png is required by the WinForms face panel and is installed with this transaction.
-$supportFiles = @(
+# The native diagnostic engine is a mandatory, complete package bundle.
+$requiredEngineFiles = @(
+  'MEL-PowerShell-Engine.psm1',
+  'MEL-PowerShell-Worker.ps1',
+  'Test-MEL-PowerShell-Engine.ps1'
+)
+foreach ($name in $requiredEngineFiles) {
+  if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $name) -PathType Leaf)) {
+    throw "COMPANION_PACKAGE_ENGINE_BUNDLE_INCOMPLETE:$name"
+  }
+}
+$supportFiles = $requiredEngineFiles + @(
   'MEL-Android-WiFi-Pairing.ps1',
   'MEL-Local-AI-Benchmark.ps1',
   'MEL-Waveshare-Flash.ps1',
@@ -51,7 +64,7 @@ foreach ($name in $supportFiles) {
   $from = Join-Path $PSScriptRoot $name
   $to = Join-Path $melDir $name
   if (!(Test-Path -LiteralPath $from -PathType Leaf)) { continue }
-  if ([IO.Path]::GetExtension($name) -eq '.ps1') {
+  if ([IO.Path]::GetExtension($name) -in @('.ps1','.psm1')) {
     $parseErrors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($from,[ref]$null,[ref]$parseErrors)
     if ($parseErrors.Count) { throw "COMPANION_PACKAGE_SCRIPT_INVALID:$name" }
@@ -76,7 +89,7 @@ function Install-SupportUpdates([string[]]$names) {
           (Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash) {
         throw "COMPANION_SUPPORT_STAGING_HASH_MISMATCH:$name"
       }
-      if ($hadOriginal) { [System.IO.File]::Replace($staged,$to,$null) }
+      if ($hadOriginal) { [System.IO.File]::Replace($staged,$to,[NullString]::Value) }
       else { Move-Item -LiteralPath $staged -Destination $to -Force }
       $changed.Add([pscustomobject]@{Path=$to;Backup=$backup;HadOriginal=$hadOriginal})
     }
@@ -162,7 +175,7 @@ try {
   if ((Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash -ne $newHash) {
     throw 'COMPANION_NATIVE_STAGING_HASH_MISMATCH'
   }
-  [System.IO.File]::Replace($stagedExe,$installedExe,$null)
+  [System.IO.File]::Replace($stagedExe,$installedExe,[NullString]::Value)
   $nativeReplaced = $true
   # Install the portrait before process startup: the tray icon and initial forms
   # load it synchronously from the executable directory.
@@ -179,7 +192,7 @@ try {
         (Get-FileHash -LiteralPath $packagePortrait -Algorithm SHA256).Hash) {
       throw 'COMPANION_PORTRAIT_STAGING_HASH_MISMATCH'
     }
-    if ($hadBackupPortrait) { [System.IO.File]::Replace($stagedPortrait,$installedPortrait,$null) }
+    if ($hadBackupPortrait) { [System.IO.File]::Replace($stagedPortrait,$installedPortrait,[NullString]::Value) }
     else { Move-Item -LiteralPath $stagedPortrait -Destination $installedPortrait -Force }
     $portraitReplaced = $true
     $supportUpdates = @($supportUpdates | Where-Object { $_ -ne 'MEL-portrait.png' })

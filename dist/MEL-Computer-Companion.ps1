@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.31"
+$Version = "1.5.32"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -421,111 +421,6 @@ public static class MelNative {
 }
 "@
 Add-Type -TypeDefinition $Native -Language CSharp
-
-# Bounded output readers and process-tree containment for owner-authorized
-# system.exec. Both redirected pipes are drained concurrently, with hard caps.
-$ProcessRuntime = @"
-using System;
-using System.IO;
-using System.Text;
-using System.Threading.Tasks;
-using System.Runtime.InteropServices;
-
-public sealed class MelPcReadResult {
-  public string Text { get; set; }
-  public bool Truncated { get; set; }
-}
-
-public static class MelPcBoundedReader {
-  public static async Task<MelPcReadResult> ReadAsync(TextReader reader, int maximum) {
-    char[] buffer = new char[4096];
-    StringBuilder output = new StringBuilder(Math.Min(maximum, 4096));
-    bool truncated = false;
-    int count;
-    while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0) {
-      int remaining = maximum - output.Length;
-      if (remaining > 0) output.Append(buffer, 0, Math.Min(remaining, count));
-      if (count > remaining) truncated = true;
-    }
-    return new MelPcReadResult { Text = output.ToString(), Truncated = truncated };
-  }
-}
-
-public static class MelPcJobObject {
-  [StructLayout(LayoutKind.Sequential)]
-  private struct BasicLimitInformation {
-    public long PerProcessUserTimeLimit;
-    public long PerJobUserTimeLimit;
-    public uint LimitFlags;
-    public UIntPtr MinimumWorkingSetSize;
-    public UIntPtr MaximumWorkingSetSize;
-    public uint ActiveProcessLimit;
-    public UIntPtr Affinity;
-    public uint PriorityClass;
-    public uint SchedulingClass;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  private struct IoCounters {
-    public ulong ReadOperationCount;
-    public ulong WriteOperationCount;
-    public ulong OtherOperationCount;
-    public ulong ReadTransferCount;
-    public ulong WriteTransferCount;
-    public ulong OtherTransferCount;
-  }
-  [StructLayout(LayoutKind.Sequential)]
-  private struct ExtendedLimitInformation {
-    public BasicLimitInformation BasicLimitInformation;
-    public IoCounters IoInfo;
-    public UIntPtr ProcessMemoryLimit;
-    public UIntPtr JobMemoryLimit;
-    public UIntPtr PeakProcessMemoryUsed;
-    public UIntPtr PeakJobMemoryUsed;
-  }
-  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-  private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
-  [DllImport("kernel32.dll", SetLastError=true)]
-  private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
-  [DllImport("kernel32.dll", SetLastError=true)]
-  private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-  [DllImport("kernel32.dll", SetLastError=true)]
-  private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
-  [DllImport("kernel32.dll", SetLastError=true)]
-  private static extern bool CloseHandle(IntPtr handle);
-
-  public static IntPtr CreateKillOnClose() {
-    IntPtr job = CreateJobObject(IntPtr.Zero, null);
-    if (job == IntPtr.Zero) return IntPtr.Zero;
-    IntPtr memory = IntPtr.Zero;
-    try {
-      ExtendedLimitInformation info = new ExtendedLimitInformation();
-      info.BasicLimitInformation.LimitFlags = 0x00002000;
-      int size = Marshal.SizeOf(typeof(ExtendedLimitInformation));
-      memory = Marshal.AllocHGlobal(size);
-      Marshal.StructureToPtr(info, memory, false);
-      if (!SetInformationJobObject(job, 9, memory, (uint)size)) {
-        CloseHandle(job);
-        return IntPtr.Zero;
-      }
-      return job;
-    } finally {
-      if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
-    }
-  }
-  public static bool Assign(IntPtr job, IntPtr process) {
-    return job != IntPtr.Zero && process != IntPtr.Zero && AssignProcessToJobObject(job, process);
-  }
-  public static bool Terminate(IntPtr job, uint exitCode) {
-    return job != IntPtr.Zero && TerminateJobObject(job, exitCode);
-  }
-  public static void Close(IntPtr job) {
-    if (job != IntPtr.Zero) CloseHandle(job);
-  }
-}
-"@
-if (-not ('MelPcBoundedReader' -as [type])) {
-  Add-Type -TypeDefinition $ProcessRuntime -Language CSharp -ErrorAction Stop
-}
 try {
   $dpiContext = [IntPtr]::new(-4)
   if (-not [MelNative]::SetProcessDpiAwarenessContext($dpiContext)) {
@@ -631,6 +526,105 @@ function Invoke-MelJson {
 $script:SignedProposalKey = $null
 $script:SignedProposalCapabilitiesAt = [DateTime]::MinValue
 
+$ProcessRuntime = @"
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+
+public sealed class MelPcReadResult {
+  public string Text { get; set; }
+  public bool Truncated { get; set; }
+}
+
+public static class MelPcBoundedReader {
+  public static async Task<MelPcReadResult> ReadAsync(TextReader reader, int maximum) {
+    char[] buffer = new char[4096];
+    StringBuilder output = new StringBuilder(Math.Min(maximum, 4096));
+    bool truncated = false;
+    int count;
+    while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0) {
+      int remaining = maximum - output.Length;
+      if (remaining > 0) output.Append(buffer, 0, Math.Min(remaining, count));
+      if (count > remaining) truncated = true;
+    }
+    return new MelPcReadResult { Text = output.ToString(), Truncated = truncated };
+  }
+}
+
+public static class MelPcJobObject {
+  [StructLayout(LayoutKind.Sequential)]
+  private struct BasicLimitInformation {
+    public long PerProcessUserTimeLimit;
+    public long PerJobUserTimeLimit;
+    public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize;
+    public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit;
+    public UIntPtr Affinity;
+    public uint PriorityClass;
+    public uint SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct IoCounters {
+    public ulong ReadOperationCount;
+    public ulong WriteOperationCount;
+    public ulong OtherOperationCount;
+    public ulong ReadTransferCount;
+    public ulong WriteTransferCount;
+    public ulong OtherTransferCount;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  private struct ExtendedLimitInformation {
+    public BasicLimitInformation BasicLimitInformation;
+    public IoCounters IoInfo;
+    public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed;
+    public UIntPtr PeakJobMemoryUsed;
+  }
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool TerminateJobObject(IntPtr job, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  private static extern bool CloseHandle(IntPtr handle);
+
+  public static IntPtr CreateKillOnClose() {
+    IntPtr job = CreateJobObject(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr memory = IntPtr.Zero;
+    try {
+      ExtendedLimitInformation info = new ExtendedLimitInformation();
+      info.BasicLimitInformation.LimitFlags = 0x00002000;
+      int size = Marshal.SizeOf(typeof(ExtendedLimitInformation));
+      memory = Marshal.AllocHGlobal(size);
+      Marshal.StructureToPtr(info, memory, false);
+      if (!SetInformationJobObject(job, 9, memory, (uint)size)) {
+        CloseHandle(job);
+        return IntPtr.Zero;
+      }
+      return job;
+    } finally {
+      if (memory != IntPtr.Zero) Marshal.FreeHGlobal(memory);
+    }
+  }
+  public static bool Assign(IntPtr job, IntPtr process) {
+    return job != IntPtr.Zero && process != IntPtr.Zero && AssignProcessToJobObject(job, process);
+  }
+  public static bool Terminate(IntPtr job, uint exitCode) {
+    return job != IntPtr.Zero && TerminateJobObject(job, exitCode);
+  }
+  public static void Close(IntPtr job) {
+    if (job != IntPtr.Zero) CloseHandle(job);
+  }
+}
+"@
 function ConvertFrom-HexBytes([string]$Hex) {
   if ($Hex -notmatch '^(?:[0-9a-f]{2})+$') { throw "SIGNED_PROPOSAL_HEX_INVALID" }
   $bytes = New-Object byte[] ($Hex.Length / 2)
@@ -982,28 +976,105 @@ function Save-SignedControlGrant {
   }
 }
 
+function Test-SignedPowerShellTerminal([string]$WindowTitle,[uint32]$RootProcessId,$Processes) {
+  if ($WindowTitle -notmatch '(?i)PowerShell' -or $RootProcessId -le 0) { return $false }
+  try {
+    $childrenByParent = @{}
+    foreach ($process in @($Processes)) {
+      if ($null -eq $process) { continue }
+      $parentId = [int]$process.ParentProcessId
+      $processId = [int]$process.ProcessId
+      if ($parentId -le 0 -or $processId -le 0) { continue }
+      if (-not $childrenByParent.ContainsKey($parentId)) { $childrenByParent[$parentId] = @() }
+      $childrenByParent[$parentId] += $process
+    }
+    $frontier = @([int]$RootProcessId)
+    $visited = New-Object 'System.Collections.Generic.HashSet[int]'
+    $shells = @()
+    $otherShells = @()
+    for ($depth = 0; $depth -lt 8 -and $frontier.Count -gt 0; $depth++) {
+      $next = @()
+      foreach ($parentId in $frontier) {
+        if (-not $visited.Add([int]$parentId)) { continue }
+        foreach ($child in @($childrenByParent[[int]$parentId])) {
+          $childId = [int]$child.ProcessId
+          if ($childId -le 0 -or $visited.Contains($childId)) { continue }
+          $name = [IO.Path]::GetFileNameWithoutExtension([string]$child.Name).ToLowerInvariant()
+          if ($name -in @('powershell','pwsh')) { $shells += $childId }
+          elseif ($name -in @('cmd','wsl','bash','ubuntu','debian','kali','fish','zsh')) { $otherShells += $childId }
+          $next += $childId
+        }
+      }
+      $frontier = @($next)
+    }
+    # Be deliberately conservative: one visible PowerShell terminal and no
+    # competing interactive shell must be attributable to this window.
+    return $shells.Count -eq 1 -and $otherShells.Count -eq 0
+  } catch {
+    return $false
+  }
+}
+
 function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason,[switch]$Taskbar,[switch]$WindowTarget,[switch]$AltTab) {
   if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
-  if (-not $session -or $session -cne (Get-SignedControlGrant)) { return $false }
+  if (-not $session -or $session -cne (Get-SignedControlGrant)) {
+    if ($ConsentReason) { $ConsentReason.Value = "persistent_grant_missing_or_invalid" }
+    return $false
+  }
   try {
     $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
-    if ($current.remote_access_enabled -ne $true) { return $false }
+    if ($current.remote_access_enabled -ne $true) {
+      if ($ConsentReason) { $ConsentReason.Value = "remote_access_disabled" }
+      return $false
+    }
     if ($Taskbar -or $WindowTarget -or $AltTab -or $action -eq "windows.input.drag") {
-      if ($session -cne (Get-SignedControlGrant -Extended)) { return $false }
-      if ($Taskbar) { return $current.allowed_apps -contains "explorer" }
+      if ($session -cne (Get-SignedControlGrant -Extended)) {
+        if ($ConsentReason) { $ConsentReason.Value = "desktop_v2_grant_missing" }
+        return $false
+      }
+      if ($Taskbar) {
+        if ($current.allowed_apps -contains "explorer") { return $true }
+        if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+        return $false
+      }
     }
     if ($action -eq "windows.app.open") {
-      return -not $launch['item'] -and $current.allowed_apps -contains $launch.name
+      if ($launch['item']) {
+        if ($ConsentReason) { $ConsentReason.Value = "installed_app_launch_not_allowed" }
+        return $false
+      }
+      if ($current.allowed_apps -contains $launch.name) { return $true }
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+      return $false
     }
     [uint32]$targetPid=0
     [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$targetPid)
     $processName=(Get-Process -Id $targetPid -ErrorAction Stop).ProcessName
-    $app=if($processName -in @("CalculatorApp","calc") -or
+    if($processName -in @("CalculatorApp","calc") -or
       ($processName -eq "ApplicationFrameHost" -and [MelNative]::IsHostedCalculator($foreground, $targetPid))){
-      "calculator"
-    }else{$processName}
-    return $app -in @("notepad","calculator","explorer","msedge","chrome","firefox") -and
-      $current.allowed_apps -contains $app
+      $app="calculator"
+    }elseif($processName -eq "WindowsTerminal"){
+      $terminalTitle=New-Object Text.StringBuilder 512
+      [void][MelNative]::GetWindowText($foreground,$terminalTitle,$terminalTitle.Capacity)
+      $processes=@(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+      if(Test-SignedPowerShellTerminal -WindowTitle $terminalTitle.ToString() -RootProcessId $targetPid -Processes $processes){
+        $app="powershell"
+      }else{
+        if ($ConsentReason) { $ConsentReason.Value = "terminal_not_exclusively_powershell" }
+        return $false
+      }
+    }else{
+      $app=$processName
+    }
+    if ($app -notin @("notepad","calculator","explorer","msedge","chrome","firefox","powershell")) {
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_supported" }
+      return $false
+    }
+    if ($current.allowed_apps -notcontains $app) {
+      if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" }
+      return $false
+    }
+    return $true
   }catch{
     if ($ConsentReason) { $ConsentReason.Value = "target_or_configuration_unreadable" }
     return $false
@@ -1241,7 +1312,13 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       (Test-SignedControlSession $session $grantTarget $action $launch ([ref]$consentReason) -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
-      if(Get-SignedControlGrant -Extended){throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"}
+      if(Get-SignedControlGrant -Extended){
+        if($consentReason -eq "target_app_not_allowlisted"){throw "SIGNED_PROPOSAL_TARGET_APP_NOT_ALLOWLISTED"}
+        if($consentReason -eq "terminal_not_exclusively_powershell"){throw "SIGNED_PROPOSAL_TERMINAL_NOT_EXCLUSIVELY_POWERSHELL"}
+        if($consentReason -eq "target_app_not_supported"){throw "SIGNED_PROPOSAL_TARGET_APP_NOT_SUPPORTED"}
+        if($consentReason -eq "installed_app_launch_not_allowed"){throw "SIGNED_PROPOSAL_INSTALLED_APP_LAUNCH_NOT_ALLOWED"}
+        throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"
+      }
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
       if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath $consentReason)){
         $status="owner_declined";return
@@ -1866,6 +1943,12 @@ function Send-Heartbeat {
     active_window = (Active-Window)
     dev_executor = @{ status = $executorStatus; heartbeat_at = $script:DevExecutorLastHeartbeat }
   }
+  # Publish the complete locally saved application allowlist with the Engine
+  # heartbeat. PowerShell remains opt-in: it is sent only when its dedicated
+  # checkbox is present in the persisted owner configuration.
+  if ($null -ne $localConfig -and $localConfig.PSObject.Properties.Name -contains 'allowed_apps') {
+    $body.allowed_apps = @($localConfig.allowed_apps)
+  }
   if ($remoteEnabled -and $body.windows_interactive -and -not $script:MelExitRequested) {
     if (-not $script:ExpressUiWatch) {
       try { $script:ExpressUiWatch = [MelNative+UiChangeWatch]::new() }
@@ -2097,6 +2180,7 @@ function Resolve-App([string]$app) {
     "msedge" { return "msedge.exe" }
     "chrome" { return "chrome.exe" }
     "firefox" { return "firefox.exe" }
+    "powershell" { return "powershell.exe" }
     default { throw "APP_NOT_MAPPED" }
   }
 }
@@ -2119,8 +2203,9 @@ function Resolve-SignedApp([string]$name) {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
   }
   $name=$name.Trim()
-  # Exact aliases for the six locally authorized applications only.
-  # All aliases still pass through Resolve-App and the same local allowlist.
+  # Exact aliases for locally authorized applications only.
+  # PowerShell remains opt-in: it must be present in allowed_apps like every other app.
+  # All aliases pass through Resolve-App and the same local allowlist.
   if ($name -in @("Bloc-notes","Bloc notes")) { $name="notepad" }
   if ($name -eq "Calculatrice") { $name="calculator" }
   if ($name -in @("Explorateur","Windows Explorer","Explorateur Windows")) { $name="explorer" }
@@ -2128,7 +2213,8 @@ function Resolve-SignedApp([string]$name) {
   if ($name -eq "Google Chrome") { $name="chrome" }
   if ($name -eq "Mozilla Firefox") { $name="firefox" }
   if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
-  if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox")) {
+  if ($name -in @("PowerShell","Windows PowerShell","powershell.exe")) { $name="powershell" }
+  if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox","powershell")) {
     $name=$name.ToLowerInvariant()
     return @{ name=$name; id=(Resolve-App $name) }
   }
@@ -2178,16 +2264,38 @@ function Resolve-AllowedPath([string]$path) {
   return $full
 }
 
-function Close-AppGracefully([string]$app) {
+function Close-AppGracefully([string]$app,[string]$windowHandle,[string]$commandId,[uint32]$ownedPid=0,[long]$ownedStartedTicks=0) {
+  # Never enumerate and close every process by application name. A shared
+  # browser or editor may contain unrelated owner work.
   $exe = Resolve-App $app
   $name = [IO.Path]::GetFileNameWithoutExtension($exe)
-  $closed = 0
-  foreach ($p in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
-    try {
-      if ($p.MainWindowHandle -ne 0 -and $p.CloseMainWindow()) { $closed++ }
-    } catch {}
-  }
-  return $closed
+  [long]$handleValue = 0
+  if ($windowHandle -notmatch '^[1-9][0-9]{0,18}$' -or
+      -not [long]::TryParse($windowHandle,[ref]$handleValue)) { throw "APP_CLOSE_WINDOW_REQUIRED" }
+  $hwnd = [IntPtr]$handleValue
+  [uint32]$targetPid = 0
+  $thread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$targetPid)
+  if ($thread -eq 0 -or $targetPid -eq 0 -or $targetPid -eq $PID) { throw "APP_CLOSE_TARGET_INVALID" }
+  if (($ownedPid -eq 0) -ne ($ownedStartedTicks -eq 0) -or $ownedStartedTicks -lt 0) { throw "APP_CLOSE_OWNERSHIP_INVALID" }
+  if ($ownedPid -ne 0 -and $targetPid -ne $ownedPid) { throw "APP_CLOSE_OWNERSHIP_CHANGED" }
+  $p = Get-Process -Id $targetPid -ErrorAction Stop
+  try {
+    $started = $p.StartTime.ToUniversalTime().Ticks
+    if ($ownedPid -ne 0 -and $started -ne $ownedStartedTicks) { throw "APP_CLOSE_OWNERSHIP_CHANGED" }
+    if ($p.ProcessName -ine $name -or $p.MainWindowHandle -ne $hwnd) { throw "APP_CLOSE_TARGET_MISMATCH" }
+    Assert-ActiveRemoteCommand $commandId
+    [void](Resolve-App $app)
+    $p.Refresh()
+    [uint32]$currentPid = 0
+    $currentThread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$currentPid)
+    if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks -ne $started -or
+        $currentPid -ne $targetPid -or $currentThread -ne $thread -or $p.MainWindowHandle -ne $hwnd) {
+      throw "APP_CLOSE_TARGET_CHANGED"
+    }
+    # Graceful WM_CLOSE only. Never force kill, answer save dialogs, or retry.
+    if (-not [MelNative]::PostMessage($hwnd,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)) { throw "APP_CLOSE_REQUEST_FAILED" }
+    return @{ windows_requested_close=1; window_handle=$windowHandle; pid=$targetPid; verification="unconfirmed" }
+  } finally { $p.Dispose() }
 }
 
 function Close-ForegroundFile([string]$path) {
@@ -4011,12 +4119,158 @@ function PcControl-SystemInfo {
   return @{ action="system.info"; hostname=$env:COMPUTERNAME; user=$env:USERNAME; os=$os.Caption; version=$os.Version; architecture=$os.OSArchitecture; cpu=$cpu.Name; logical_processors=[int]$cs.NumberOfLogicalProcessors; memory_bytes=[long]$cs.TotalPhysicalMemory; powershell=$PSVersionTable.PSVersion.ToString() }
 }
 
-function PcControl-SystemExec($payload) {
-  $command = [string]$payload.command
+function Assert-LocalPowerShellOptIn {
+  # Direct owner-requested system.exec is a separate capability from general
+  # PC access. Re-read the persisted owner allowlist; never trust a startup
+  # snapshot or the server's previously received heartbeat.
+  try {
+    if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw "CONFIG_MISSING" }
+    $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+    $allowed = @($current.allowed_apps | ForEach-Object { ([string]$_).Trim().ToLowerInvariant() })
+    if ($allowed -notcontains "powershell") { throw "OPT_IN_MISSING" }
+  } catch {
+    throw "LOCAL_POWERSHELL_OPT_IN_REQUIRED"
+  }
+}
+
+function Stop-PcControlProcessTree([Diagnostics.Process]$Process) {
+  if ($null -eq $Process) { return }
+  $processId = 0
+  try { $processId = [int]$Process.Id } catch { return }
+  if ($processId -le 0) { return }
+
+  # .NET Framework Process.Kill() terminates only the root process. A
+  # timed-out PowerShell command may have launched descendants that still
+  # hold stdout/stderr handles open. Use taskkill's PID-scoped tree operation
+  # so only this command's process tree is terminated.
+  $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
+  if (-not (Test-Path -LiteralPath $taskkill -PathType Leaf)) {
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
+    throw 'SYSTEM_EXEC_TREE_KILL_UNAVAILABLE'
+  }
+  $killer = $null
+  try {
+    $killer = Start-Process -FilePath $taskkill -ArgumentList @('/PID',[string]$processId,'/T','/F') -PassThru -WindowStyle Hidden -ErrorAction Stop
+    if (-not $killer.WaitForExit(5000)) {
+      try { $killer.Kill() } catch {}
+      throw 'SYSTEM_EXEC_TREE_KILL_TIMEOUT'
+    }
+    # taskkill can return nonzero when the root exits between the timeout
+    # and cleanup. The process tree is still checked below by the caller.
+  } catch {
+    try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
+    throw
+  } finally {
+    if ($killer) { try { $killer.Dispose() } catch {} }
+  }
+  try { [void]$Process.WaitForExit(3000) } catch {}
+}
+
+function Convert-PcControlCreationDateUtc($Value) {
+  if ($null -eq $Value) { throw 'PROCESS_CREATION_DATE_MISSING' }
+  if ($Value -is [DateTime]) { return $Value.ToUniversalTime() }
+  $text = [string]$Value
+  if ($text -match '^\d{14}\.\d{6}[+-]\d{3}$') {
+    try {
+      $parsedDmtf = [Management.ManagementDateTimeConverter]::ToDateTime($text)
+      return $parsedDmtf.ToUniversalTime()
+    } catch {
+      throw 'PROCESS_CREATION_DATE_INVALID_DMTF'
+    }
+  }
+  try {
+    $parsedDate = [DateTime]::Parse($text,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AssumeLocal)
+    return $parsedDate.ToUniversalTime()
+  } catch {
+    throw 'PROCESS_CREATION_DATE_INVALID'
+  }
+}
+
+function Stop-PcControlProcessDescendants([int]$RootProcessId,[DateTime]$RootStartedAt,[DateTime]$RootExitedAt) {
+  if ($RootProcessId -le 0 -or $RootExitedAt -lt $RootStartedAt) {
+    Write-Verbose "ProcessTreeCleanup invalid root window: pid=$RootProcessId start=$RootStartedAt exit=$RootExitedAt"
+    return 0
+  }
+  $rootStartUtc = $RootStartedAt.ToUniversalTime()
+  $rootExitUtc = $RootExitedAt.ToUniversalTime()
+  Write-Verbose ("ProcessTreeCleanup root pid={0} startUtc={1} exitUtc={2}" -f $RootProcessId, $rootStartUtc.ToString('o'), $rootExitUtc.ToString('o'))
+  $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
+  $frontier = @($RootProcessId)
+  $descendants = New-Object System.Collections.ArrayList
+  $seen = New-Object 'System.Collections.Generic.HashSet[int]'
+  for ($depth = 0; $depth -lt 16 -and $frontier.Count -gt 0; $depth++) {
+    $next = @()
+    foreach ($parentId in $frontier) {
+      foreach ($child in @($all | Where-Object { [int]$_.ParentProcessId -eq [int]$parentId })) {
+        $childId = [int]$child.ProcessId
+        if ($childId -le 0 -or $seen.Contains($childId)) { continue }
+        try {
+          $createdUtc = Convert-PcControlCreationDateUtc $child.CreationDate
+        } catch {
+          Write-Verbose "ProcessTreeCleanup skip unreadable CreationDate pid=$childId"
+          continue
+        }
+        Write-Verbose ("ProcessTreeCleanup candidate pid={0} parent={1} createdUtc={2}" -f $childId, $parentId, $createdUtc.ToString('o'))
+        # Parent PID reuse is possible after the command exits. Only include
+        # processes created inside this command's exact lifetime.
+        if ($createdUtc -lt $rootStartUtc -or $createdUtc -gt $rootExitUtc) {
+          Write-Verbose "ProcessTreeCleanup reject pid=$childId outside root lifetime"
+          continue
+        }
+        [void]$seen.Add($childId)
+        [void]$descendants.Add([pscustomobject]@{ Id=$childId; CreatedAtUtc=$createdUtc })
+        $next += $childId
+      }
+    }
+    $frontier = @($next)
+  }
+  # Re-check creation time immediately before killing to avoid terminating a
+  # different process if Windows reused the PID after the initial snapshot.
+  foreach ($entry in @($descendants)) {
+    try {
+      $current = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$([int]$entry.Id)" -ErrorAction Stop
+      if ($null -eq $current) { continue }
+      $currentCreatedUtc = Convert-PcControlCreationDateUtc $current.CreationDate
+      if ($currentCreatedUtc -ne $entry.CreatedAtUtc) {
+        Write-Verbose "ProcessTreeCleanup skip reused pid=$($entry.Id)"
+        continue
+      }
+      Stop-Process -Id ([int]$entry.Id) -Force -ErrorAction SilentlyContinue
+    } catch {}
+  }
+  Write-Verbose "ProcessTreeCleanup stopped candidates=$($descendants.Count)"
+  return $descendants.Count
+}
+
+if (-not ('MelPcBoundedReader' -as [type])) {
+  Add-Type -TypeDefinition $ProcessRuntime -Language CSharp -ErrorAction Stop
+}
+
+function PcControl-SystemExec($payload,[string]$commandId="") {
+  $payloadValues = @{}
+  if ($payload -is [System.Collections.IDictionary]) {
+    foreach ($name in @('command','timeout_ms','require_success_exit','require_local_powershell_permission')) {
+      if ($payload.Contains($name)) { $payloadValues[$name] = $payload[$name] }
+    }
+  } elseif ($null -ne $payload) {
+    foreach ($name in @('command','timeout_ms','require_success_exit','require_local_powershell_permission')) {
+      $property = $payload.PSObject.Properties[$name]
+      if ($null -ne $property) { $payloadValues[$name] = $property.Value }
+    }
+  }
+  $command = [string]$payloadValues['command']
   if ([string]::IsNullOrWhiteSpace($command)) { throw "SYSTEM_COMMAND_REQUIRED" }
   if ($command.Length -gt 8192) { throw "SYSTEM_COMMAND_TOO_LONG" }
+  $requiresLocalPowerShellOptIn = $payloadValues['require_local_powershell_permission'] -eq $true
+  $requireSuccessExit = $payloadValues['require_success_exit'] -eq $true
+  if ($requiresLocalPowerShellOptIn) {
+    if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
+    Assert-LocalPowerShellOptIn
+  }
   $timeoutMs = 20000
-  if ($payload.timeout_ms) { $timeoutMs = [Math]::Max(500,[Math]::Min(600000,[int]$payload.timeout_ms)) }
+  if ($payloadValues['timeout_ms']) {
+    $timeoutMs = [Math]::Max(500,[Math]::Min(600000,[int]$payloadValues['timeout_ms']))
+  }
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
   $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
@@ -4025,20 +4279,28 @@ function PcControl-SystemExec($payload) {
   $psi.CreateNoWindow = $true
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
-  $p = $null
+  if (-not [string]::IsNullOrWhiteSpace($commandId)) { Assert-ActiveRemoteCommand $commandId }
+  if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+
+  # Compile and create the kill-on-close Job Object before Process.Start().
   $job = [IntPtr]::Zero
+  try { $job = [MelPcJobObject]::CreateKillOnClose() }
+  catch { throw "SYSTEM_EXEC_JOB_OBJECT_CREATE_FAILED" }
+  if ($job -eq [IntPtr]::Zero) { throw "SYSTEM_EXEC_JOB_OBJECT_CREATE_FAILED" }
+
+  $p = $null
   $executionClock = [Diagnostics.Stopwatch]::StartNew()
+  $authorizationClock = [Diagnostics.Stopwatch]::StartNew()
   try {
     $p = [Diagnostics.Process]::Start($psi)
     if ($null -eq $p) { throw "SYSTEM_EXEC_START_FAILED" }
-
-    # Fail closed if process-tree containment cannot be established.
-    $job = [MelPcJobObject]::CreateKillOnClose()
-    if ($job -eq [IntPtr]::Zero -or -not [MelPcJobObject]::Assign($job,$p.Handle)) {
-      throw "SYSTEM_EXEC_JOB_OBJECT_UNAVAILABLE"
+    if (-not [MelPcJobObject]::Assign($job,$p.Handle)) {
+      try { $p.Kill(); [void]$p.WaitForExit(3000) } catch {}
+      throw "SYSTEM_EXEC_JOB_OBJECT_ASSIGNMENT_FAILED"
     }
+    if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+    if (-not [string]::IsNullOrWhiteSpace($commandId)) { Assert-ActiveRemoteCommand $commandId }
 
-    # Drain both redirected pipes concurrently into hard-bounded buffers.
     $outTask = [MelPcBoundedReader]::ReadAsync($p.StandardOutput,65536)
     $errTask = [MelPcBoundedReader]::ReadAsync($p.StandardError,32768)
     $timedOut = $false
@@ -4047,21 +4309,31 @@ function PcControl-SystemExec($payload) {
       if ($remainingMs -le 0) { $timedOut = $true; break }
       if ($p.WaitForExit([int][Math]::Min(250,$remainingMs))) { break }
       Update-CompanionSupervision -DuringCommand -SkipNetworkHeartbeat:($remainingMs -lt 6000)
+      if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+      if (-not [string]::IsNullOrWhiteSpace($commandId) -and $authorizationClock.ElapsedMilliseconds -ge 1000) {
+        Assert-ActiveRemoteCommand $commandId
+        $authorizationClock.Restart()
+      }
     }
     if ($timedOut) {
       [void][MelPcJobObject]::Terminate($job,1)
       if (-not $p.WaitForExit(5000)) { try { $p.Kill() } catch {} }
       throw "SYSTEM_EXEC_TIMEOUT"
     }
-
     $p.WaitForExit()
-    # system.exec is synchronous. Any descendants left after the owning
-    # PowerShell process exits are detached work; terminate them so inherited
-    # stdout/stderr handles cannot keep the pipe readers blocked indefinitely.
     [void][MelPcJobObject]::Terminate($job,0)
+    [MelPcJobObject]::Close($job)
+    $job = [IntPtr]::Zero
+    if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($outTask,$errTask),3000)) {
+      throw "SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT"
+    }
     $out = $outTask.GetAwaiter().GetResult()
     $err = $errTask.GetAwaiter().GetResult()
-    if ($payload.require_success_exit -eq $true -and $p.ExitCode -ne 0) {
+    # Revalidate after the process and its descendants stop, before reporting success.
+    if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+    if (-not [string]::IsNullOrWhiteSpace($commandId)) { Assert-ActiveRemoteCommand $commandId }
+    if ($requiresLocalPowerShellOptIn) { Assert-LocalPowerShellOptIn }
+    if ($requireSuccessExit -and $p.ExitCode -ne 0) {
       throw "SYSTEM_EXEC_NONZERO_EXIT_CODE_$($p.ExitCode)"
     }
     return @{
@@ -4076,8 +4348,6 @@ function PcControl-SystemExec($payload) {
     }
   } catch {
     if ($job -ne [IntPtr]::Zero) { [void][MelPcJobObject]::Terminate($job,1) }
-    # If Job Object creation succeeded but assignment failed, the process is
-    # not a member of that job. Always kill the direct child independently.
     if ($p -and -not $p.HasExited) { try { $p.Kill(); [void]$p.WaitForExit(3000) } catch {} }
     throw
   } finally {
@@ -4087,7 +4357,7 @@ function PcControl-SystemExec($payload) {
   }
 }
 
-function Perform-PcControl([string]$action,$payload) {
+function Perform-PcControl([string]$action,$payload,[string]$commandId="") {
   switch ($action) {
     "serial.list" { return PcControl-SerialList }
     "serial.read" { return PcControl-SerialRead $payload }
@@ -4100,7 +4370,7 @@ function Perform-PcControl([string]$action,$payload) {
     "file.read_text" { return PcControl-FileReadText $payload }
     "file.write_text" { return PcControl-FileWriteText $payload }
     "system.info" { return PcControl-SystemInfo }
-    "system.exec" { return PcControl-SystemExec $payload }
+    "system.exec" { return PcControl-SystemExec $payload $commandId }
     default { throw "PC_CONTROL_ACTION_NOT_SUPPORTED" }
   }
 }
@@ -4420,7 +4690,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
   if ($planSchema -eq "mel.devices.pc-control.v1") {
     Assert-LocalRemoteAccess
     if (-not ($step.PSObject.Properties.Name -contains "payload")) { throw "PC_CONTROL_PAYLOAD_REQUIRED" }
-    return Perform-PcControl $action $step.payload
+    return Perform-PcControl $action $step.payload $commandId
   }
   if ($action.StartsWith("sovereignty.")) {
     if ($planSchema -ne "mel.sovereignty.local-command/v1") { throw "SOVEREIGNTY_COMMAND_SCHEMA_REQUIRED" }
@@ -5043,12 +5313,12 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     }
     "app.open" {
       $exe = Resolve-App ([string]$step.app)
-      Start-Process $exe
+      Start-CommandOwnedApp ([string]$step.app) $exe
       return @{ action=$action; app=[string]$step.app }
     }
     "app.close" {
-      $count = Close-AppGracefully ([string]$step.app)
-      return @{ action=$action; app=[string]$step.app; windows_requested_close=$count }
+      $receipt = Close-AppGracefully ([string]$step.app) ([string]$step.window_handle) $commandId
+      return @{ action=$action; app=[string]$step.app; windows_requested_close=$receipt.windows_requested_close; window_handle=$receipt.window_handle; pid=$receipt.pid; verification=$receipt.verification }
     }
     "file.open" {
       $path = Resolve-AllowedPath ([string]$step.path)
@@ -5093,8 +5363,12 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
   $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
   $temp = $Journal + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
-  [System.IO.File]::WriteAllBytes($temp,$encrypted)
   try {
+    $stream = [System.IO.FileStream]::new($temp,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None,4096,[System.IO.FileOptions]::WriteThrough)
+    try {
+      $stream.Write($encrypted,0,$encrypted.Length)
+      $stream.Flush($true)
+    } finally { $stream.Dispose() }
     if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
     [System.IO.File]::Move($temp,$Journal)
   } finally {
@@ -5108,7 +5382,7 @@ function Flush-CommandResult {
     $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
     $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
     $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
-    if ($null -eq $ack -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
+    if ($null -eq $ack -or $ack.ok -isnot [bool] -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
     [System.IO.File]::Delete($script:ResultJournal)
     return $true
   } catch {
@@ -5121,10 +5395,169 @@ function Submit-CommandResult($body) {
   return Flush-CommandResult
 }
 
+# A command can span multiple steps. Cleanup is opt-in at the explicit
+# command boundary, never inferred from an arbitrary desktop observation.
+# Immutable per-launch journal. A pending launch without a trustworthy identity
+# is never guessed from process names. A close attempt is fenced before WM_CLOSE.
+function Read-AppCleanupJournal([string]$path) {
+  $encrypted = [IO.File]::ReadAllBytes($path)
+  $plain = [Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  return ([Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json)
+}
+function Get-AppCleanupJournalRoot {
+  return ($script:ResultJournal + ".cleanup")
+}
+function Restore-CommandAppCleanup($scope) {
+  $root = Get-AppCleanupJournalRoot
+  if (-not [IO.Directory]::Exists($root)) { return }
+  $intents = @(Get-ChildItem -LiteralPath $root -Filter "*.intent" -File -ErrorAction Stop | Select-Object -First 257)
+  if ($intents.Count -gt 256) { $scope.skipped.Add(@{ status="cleanup_journal_scan_incomplete" }) }
+  foreach ($file in @($intents | Select-Object -First 256)) {
+    $base = $file.FullName.Substring(0,$file.FullName.Length - 7)
+    try {
+      $intent = Read-AppCleanupJournal $file.FullName
+      if ([string]$intent.session_id -cne $scope.session_id -or [string]$intent.device_id -cne $ComputerId) { continue }
+      if ([IO.File]::Exists($base + ".attempt")) {
+        # No retry after an ambiguous close: it may have displayed a save dialog.
+        # A passive identity check can retire journals whose process has exited.
+        if ([IO.File]::Exists($base + ".owned")) {
+          $old = Read-AppCleanupJournal ($base + ".owned")
+          if ([string]$old.app -ceq "powershell" -and [int]$old.pid -gt 0 -and [long]$old.started_ticks -gt 0) {
+            $observed = Get-Process -Id ([int]$old.pid) -ErrorAction SilentlyContinue
+            $retired = $false
+            try {
+              $retired = ($null -eq $observed -or $observed.StartTime.ToUniversalTime().Ticks -ne [long]$old.started_ticks)
+            } finally { if ($observed) { $observed.Dispose() } }
+            if ($retired) {
+              Remove-CompletedAppCleanupJournal $base
+              $scope.skipped.Add(@{ app=$intent.app; status="already_exited"; journal_id=$file.BaseName })
+              continue
+            }
+          }
+        }
+        $scope.skipped.Add(@{ app=$intent.app; status="previous_close_unconfirmed"; journal_id=$file.BaseName })
+        continue
+      }
+      if (-not [IO.File]::Exists($base + ".owned")) {
+        $scope.skipped.Add(@{ app=$intent.app; status="interrupted_launch_identity_unknown"; journal_id=$file.BaseName })
+        continue
+      }
+      $owned = Read-AppCleanupJournal ($base + ".owned")
+      if ([string]$intent.app -cne "powershell" -or [string]$owned.app -cne [string]$intent.app -or
+          [int]$owned.pid -le 0 -or [long]$owned.started_ticks -le 0) { throw "CLEANUP_JOURNAL_INVALID" }
+      $scope.owned.Add(@{ app=$owned.app; pid=[int]$owned.pid; started_ticks=[long]$owned.started_ticks; journal=$base })
+    } catch { $scope.skipped.Add(@{ status="cleanup_journal_unreadable"; journal_id=$file.BaseName }) }
+  }
+}
+function Remove-CompletedAppCleanupJournal([string]$base) {
+  if ([string]::IsNullOrWhiteSpace($base)) { return }
+  # Remove intent first so a crash here cannot replay a completed close.
+  try { [IO.File]::Delete($base + ".intent") } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED"; return }
+  # Retain the ownership and attempt fences if intent deletion was not verified.
+  if ([IO.File]::Exists($base + ".intent")) { Write-Warning "CLEANUP_JOURNAL_DELETE_UNCONFIRMED"; return }
+  foreach ($suffix in @(".owned",".attempt")) {
+    try { [IO.File]::Delete($base + $suffix) } catch { Write-Warning "CLEANUP_JOURNAL_DELETE_FAILED" }
+  }
+}
+
+function Start-CommandOwnedApp([string]$app,[string]$exe) {
+  $scope = $script:CommandAppCleanup
+  if ($null -eq $scope) { Start-Process $exe -ErrorAction Stop; return }
+  $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+  # Shell/browsers and modern single-instance apps may reuse an existing
+  # process or tab. In that case do not infer ownership of a window.
+  if ($app -ine "powershell") {
+    Start-Process $exe -ErrorAction Stop
+    $scope.skipped.Add(@{ app=$app; status="untracked_shared_app" })
+    return
+  }
+  $before = @(Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $journal = Join-Path (Get-AppCleanupJournalRoot) ([Guid]::NewGuid().ToString("N"))
+  Save-CommandResult @{ session_id=$scope.session_id; device_id=$ComputerId; app=$app } ($journal + ".intent")
+  $launchAt = [DateTime]::UtcNow
+  $p = Start-Process $exe -PassThru -ErrorAction Stop
+  if ($null -eq $p) {
+    $scope.skipped.Add(@{ app=$app; status="untracked_launch" })
+    return
+  }
+  try {
+    $started = $p.StartTime.ToUniversalTime()
+    if ($p.Id -eq $PID -or $before -contains $p.Id -or $started -lt $launchAt -or $p.ProcessName -ine $name) {
+      $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
+      return
+    }
+    $entry = @{ app=$app; pid=$p.Id; started_ticks=$started.Ticks; journal=$journal }
+    $scope.owned.Add($entry)
+    Save-CommandResult $entry ($journal + ".owned")
+  } catch {
+    $scope.skipped.Add(@{ app=$app; status="untracked_identity" })
+  } finally { $p.Dispose() }
+}
+
+function Complete-CommandAppCleanup([string]$commandId) {
+  $scope = $script:CommandAppCleanup
+  if ($null -eq $scope) { return }
+  # Detach first: receipt retries and error paths must not close twice.
+  $script:CommandAppCleanup = $null
+  $results = @($scope.skipped.ToArray())
+  foreach ($entry in $scope.owned) {
+    $row = @{ app=$entry.app; pid=$entry.pid; status="pending" }
+    $p = $null
+    try {
+      $p = Get-Process -Id $entry.pid -ErrorAction SilentlyContinue
+      if ($null -eq $p) { $row.status="already_exited" }
+      elseif ($p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks) { $row.status="identity_changed" }
+      else {
+        $p.Refresh()
+        $hwnd = $p.MainWindowHandle
+        if ($hwnd -eq [IntPtr]::Zero) { $row.status="no_dedicated_window" }
+        else {
+          Assert-ActiveRemoteCommand $commandId
+          [void](Resolve-App $entry.app)
+          $p.Refresh()
+          if ($p.HasExited -or $p.StartTime.ToUniversalTime().Ticks -ne $entry.started_ticks -or $p.MainWindowHandle -ne $hwnd) {
+            $row.status="identity_changed"
+          } else {
+            # Atomic create-new fence, also across companion engine restarts.
+            Save-CommandResult @{ pid=$entry.pid; started_ticks=$entry.started_ticks; window_handle=$hwnd.ToInt64().ToString() } ($entry.journal + ".attempt")
+            [void](Close-AppGracefully $entry.app ($hwnd.ToInt64().ToString()) $commandId ([uint32]$entry.pid) ([long]$entry.started_ticks))
+            if ($p.WaitForExit(750)) { $row.status="closed" }
+            else {
+              [uint32]$remainingPid = 0
+              $remainingThread = [MelNative]::GetWindowThreadProcessId($hwnd,[ref]$remainingPid)
+              if ($remainingThread -eq 0) { $row.status="window_closed" }
+              else { $row.status="close_requested_unconfirmed" }
+            }
+          }
+        }
+      }
+    } catch { $row.status="cleanup_blocked"; $row.reason=[string]$_.Exception.Message }
+    finally { if ($p) { $p.Dispose() } }
+    if ($row.status -in @("closed","window_closed","already_exited","identity_changed")) {
+      Remove-CompletedAppCleanupJournal $entry.journal
+    }
+    $results += ,$row
+  }
+  return @{ resources=$results; complete=(@($results | Where-Object { $_.status -notin @("closed","window_closed","already_exited") }).Count -eq 0) }
+}
+
+$script:CommandAppCleanup = $null
+
 function Process-Command($command) {
   $outputs = @()
+  $resultSubmissionStarted = $false
+  $cleanupReceipt = $null
+  $script:CommandAppCleanup = $null
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
+    if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
+      if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
+        throw "CLEANUP_SESSION_MISMATCH"
+      }
+      Assert-ActiveRemoteCommand ([string]$command.id)
+      $script:CommandAppCleanup = @{ session_id=[string]$command.session_id; owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
+      Restore-CommandAppCleanup $script:CommandAppCleanup
+    }
     if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
       if ([string]$command.plan.schema -ne 'mel.companion.desktop-view-request/v1' -or
           [string]$command.plan.action -ne 'desktop.view.request' -or
@@ -5146,6 +5579,7 @@ function Process-Command($command) {
       $outputs += ,@{ action='desktop.view.request'; screenshot_key=$shot.key; view_url=$shot.view_url; screen_bounds=$shot.screen_bounds }
       Assert-ActiveRemoteCommand ([string]$command.id)
       $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; capture_count=1 } }
+      $resultSubmissionStarted = $true
       [void](Submit-CommandResult $body)
       return
     }
@@ -5154,16 +5588,23 @@ function Process-Command($command) {
       $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
     }
     if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
+    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
     $body = @{ command_id=$command.id; ok=$true; result=@{ outputs=$outputs; active_window=(Active-Window) } }
+    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
+    $resultSubmissionStarted = $true
     [void](Submit-CommandResult $body)
   } catch {
     # A delivery failure is not an execution failure. Preserve the durable terminal
     # outcome and let the outer polling loop retry its acknowledgement.
-    if ([System.IO.File]::Exists($script:ResultJournal)) { throw }
+    # A failed durable write may leave no file at all; do not turn an already
+    # completed operation into a synthetic execution failure in that case.
+    if ($resultSubmissionStarted -or [System.IO.File]::Exists($script:ResultJournal)) { throw }
     $code = [string]$_.Exception.Message
+    $cleanupReceipt = Complete-CommandAppCleanup ([string]$command.id)
     $body = @{ command_id=$command.id; ok=$false; error_code=$code; result=@{ outputs=$outputs } }
+    if ($null -ne $cleanupReceipt) { $body.result.cleanup=$cleanupReceipt }
     [void](Submit-CommandResult $body)
-  }
+  } finally { $script:CommandAppCleanup = $null }
 }
 
 $trayResources = $null

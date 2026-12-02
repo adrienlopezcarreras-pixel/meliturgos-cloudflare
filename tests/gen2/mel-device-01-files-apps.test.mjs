@@ -83,14 +83,18 @@ test('MEL-DEVICE-01 file close requires a path and explicit approval',()=>{
 });
 
 test('MEL-DEVICE-01 app close requires app allowlist plus approval',()=>{
-  const blockedApp={id:'close-shell',action:COMPUTER_USE_ACTIONS.CLOSE_APP,app:'powershell'};
+  const blockedApp={id:'close-shell',action:COMPUTER_USE_ACTIONS.CLOSE_APP,app:'powershell',window_handle:'12345'};
   const denied=evaluateComputerUsePlan({...base,steps:[blockedApp],approvals:[approval(blockedApp)]});
   assert.equal(denied.allowed,false);
   assert.equal(denied.reason,'APP_OUTSIDE_SANDBOX');
 
-  const step={id:'close-notepad',action:COMPUTER_USE_ACTIONS.CLOSE_APP,app:'notepad'};
+  const missingTarget={id:'close-notepad-missing',action:COMPUTER_USE_ACTIONS.CLOSE_APP,app:'notepad'};
+  assert.equal(evaluateComputerUsePlan({...base,steps:[missingTarget],approvals:[approval(missingTarget)]}).reason,'APP_CLOSE_EXACT_TARGET_REQUIRED');
+  const step={id:'close-notepad',action:COMPUTER_USE_ACTIONS.CLOSE_APP,app:'notepad',window_handle:'12345'};
+  assert.equal(evaluateComputerUsePlan({...base,steps:[step]}).reason,'EXPLICIT_STEP_APPROVAL_REQUIRED');
   const allowed=evaluateComputerUsePlan({...base,steps:[step],approvals:[approval(step)]});
   assert.equal(allowed.allowed,true);
+  assert.equal(allowed.request.steps[0].window_handle,'12345');
 });
 
 test('MEL-DEVICE-01 path normalization keeps only absolute local Windows roots',()=>{
@@ -131,7 +135,11 @@ test('MEL-DEVICE-01 Windows companion revalidates local paths and closes gracefu
   assert.match(asset,/"app\.close"/);
   assert.match(asset,/"file\.open"/);
   assert.match(asset,/"file\.close"/);
-  assert.match(asset,/CloseMainWindow\(\)/);
+  assert.match(asset,/function Close-AppGracefully/);
+  assert.match(asset,/APP_CLOSE_WINDOW_REQUIRED/);
+  assert.match(asset,/APP_CLOSE_TARGET_MISMATCH/);
+  assert.match(asset,/APP_CLOSE_TARGET_CHANGED/);
+  assert.match(asset,/\[MelNative\]::PostMessage\(\$hwnd,0x0010,/);
   assert.match(asset,/Test-Path -LiteralPath \$path -PathType Leaf/);
   assert.match(asset,/FILE_NOT_FOREGROUND/);
   assert.match(asset,/"process\.kill"/);

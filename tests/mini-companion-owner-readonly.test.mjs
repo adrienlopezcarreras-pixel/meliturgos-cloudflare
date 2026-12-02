@@ -8,7 +8,14 @@ const asset=readFileSync('assets/MEL-Computer-Companion.ps1','utf8');
 const relay=readFileSync('scripts/cloudflare-api-relay-runner.mjs','utf8');
 test('existing Companion is unchanged and supports pinned owner-only security via system.exec',()=>{
  assert.equal(companion,asset);
- assert.ok(companion.includes('"system.exec" { return PcControl-SystemExec $payload }'));
+ assert.ok(companion.includes('"system.exec" { return PcControl-SystemExec $payload $commandId }'));
+ const execStart=companion.indexOf('function PcControl-SystemExec(');
+ const execEnd=companion.indexOf('function Perform-PcControl(',execStart);
+ assert.ok(execStart>=0 && execEnd>execStart);
+ const exec=companion.slice(execStart,execEnd);
+ assert.ok(exec.includes('Assert-ActiveRemoteCommand $commandId'));
+ assert.ok(exec.includes('$authorizationClock.ElapsedMilliseconds -ge 1000'));
+
  assert.ok(api.includes('effectiveAction="system.exec"'));
  assert.ok(api.includes('miniReadOnlyPcCommand(action,port)'));
  assert.ok(api.includes('!["mini.readonly.discover","mini.readonly.backup.audit"].includes(action)'));

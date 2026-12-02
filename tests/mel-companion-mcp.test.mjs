@@ -21,8 +21,8 @@ test('stdio server advertises status and consented proposal tools',async()=>{
   {jsonrpc:'2.0',id:2,method:'tools/list'}
  ]);
  assert.equal(results[0].result.serverInfo.name,'mel-companion-consented');
- assert.equal(results[0].result.serverInfo.version,'0.3.0');
- assert.deepEqual(results[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose']);
+ assert.equal(results[0].result.serverInfo.version,'0.4.0');
+ assert.deepEqual(results[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose','mel_companion_powershell_exec','mel_companion_powershell_wait']);
 });
 
 test('missing token returns error and does not claim connected',async()=>{
@@ -86,6 +86,29 @@ test('owner authenticated status response hides internal details',async()=>{
  assert.equal(output.includes('SECRET_HOST'),false);
 });
 
+test('MCP status separates desktop and engine versions and heartbeat freshness',async()=>{
+ for(const mode of ['valid','invalid','absent']){
+  const [reply]=await request([{jsonrpc:'2.0',id:111,method:'tools/call',params:{name:'mel_companion_status',arguments:{computer_id:'win-1'}}}],{
+   MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'local-fixture-secret',
+   NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-fetch-mock.mjs',MEL_MCP_TEST_VERSIONS:mode
+  });
+  assert.equal(reply.result.isError,undefined);
+  const raw=reply.result.content[0].text;
+  const device=JSON.parse(raw).devices[0];
+  assert.equal(device.engine_version,mode==='valid'?'1.5.32':null);
+  assert.equal(device.desktop_version,mode==='valid'?'2.3.21':null);
+  assert.equal(device.engine_heartbeat_fresh,mode==='valid');
+  assert.equal(device.desktop_heartbeat_fresh,false);
+  if(mode==='valid'){
+   assert.ok(device.engine_heartbeat_at>device.desktop_heartbeat_at);
+  }else{
+   assert.equal(device.engine_heartbeat_at,null);
+   if(mode==='absent')assert.equal(device.desktop_heartbeat_at,null);
+  }
+  assert.equal(raw.includes('DO_NOT_EXPOSE'),false);
+ }
+});
+
 test('rejects HTML masquerading as successful status',async()=>{
  const results=await request([{jsonrpc:'2.0',id:12,method:'tools/call',params:{name:'mel_companion_status',arguments:{}}}],{
   MEL_MCP_SERVER_URL:'https://mel.example.test/',MEL_MCP_OWNER_TOKEN:'fixture-token',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-invalid-content-mock.mjs'
@@ -94,13 +117,23 @@ test('rejects HTML masquerading as successful status',async()=>{
  assert.match(results[0].result.content[0].text,/MEL_STATUS_NOT_JSON/);
 });
 
-test('MCP does not advertise unrestricted execution tools',async()=>{
+test('MCP exposes only the separately consented, bounded PowerShell tool rather than generic system.exec',async()=>{
  const results=await request([{jsonrpc:'2.0',id:13,method:'tools/list'}]);
- const names=results[0].result.tools.map(t=>t.name);
- assert.deepEqual(names,['mel_companion_status','mel_companion_propose']);
- for(const forbidden of ['system.exec','mel_companion_run','mel_companion_flash','mel_companion_install']){
-  assert.equal(names.includes(forbidden),false);
- }
+ const tools=results[0].result.tools;
+ const names=tools.map(t=>t.name);
+ assert.equal(names.includes('system.exec'),false);
+ assert.equal(names.includes('mel_companion_run'),false);
+ const exec=tools.find(t=>t.name==='mel_companion_powershell_exec');
+ const wait=tools.find(t=>t.name==='mel_companion_powershell_wait');
+ assert.ok(exec);
+ assert.ok(wait);
+ assert.deepEqual(exec.inputSchema.required,['computer_id','command']);
+ assert.equal(exec.inputSchema.properties.command.maxLength,8192);
+ assert.equal(exec.inputSchema.properties.timeout_ms.minimum,500);
+ assert.equal(exec.inputSchema.properties.timeout_ms.maximum,600000);
+ assert.equal(exec.inputSchema.additionalProperties,false);
+ assert.equal(wait.inputSchema.properties.wait_ms.maximum,30000);
+ assert.equal(wait.inputSchema.additionalProperties,false);
 });
 
 
@@ -141,7 +174,7 @@ test('authenticated MCP handshake and status call work in one session without le
  });
  assert.deepEqual(responses.map(r=>r.id),[21,22,23]);
  assert.equal(responses[0].result.protocolVersion,'2025-03-26');
- assert.deepEqual(responses[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose']);
+ assert.deepEqual(responses[1].result.tools.map(t=>t.name),['mel_companion_status','mel_companion_propose','mel_companion_powershell_exec','mel_companion_powershell_wait']);
  assert.equal(responses[2].result.isError,undefined);
  const data=JSON.parse(responses[2].result.content[0].text);
  assert.equal(data.selected_id,'win-1');
@@ -337,4 +370,281 @@ test('local stdio MCP rejects oversized and control-laden keyboard text before n
   assert.equal(result.result.isError,true);
   assert.match(result.result.content[0].text,/INVALID_TYPED_TEXT/);
  }
+});
+
+
+test('PowerShell MCP command validates bounds before attempting network access',async()=>{
+ const invalid=[
+  {computer_id:'win-test',command:''},
+  {computer_id:'win-test',command:'x'.repeat(8193)},
+  {computer_id:'win-test',command:'bad'+String.fromCharCode(0)+'command'},
+  {computer_id:'win-test',command:'Get-Date',timeout_ms:499},
+  {computer_id:'win-test',command:'Get-Date',timeout_ms:600001},
+  {computer_id:'win test',command:'Get-Date'},
+  {computer_id:'win-test'+String.fromCharCode(0),command:'Get-Date'},
+  {computer_id:'win-test',command:'Get-Date',extra:'not-allowed'}
+ ];
+ const results=await request(invalid.map((arguments_,i)=>({
+  jsonrpc:'2.0',id:200+i,method:'tools/call',
+  params:{name:'mel_companion_powershell_exec',arguments:arguments_}
+ })));
+  results.forEach((result,index)=>{
+   assert.equal(result.result.isError,true);
+   if(index===5||index===6)assert.match(result.result.content[0].text,/INVALID_COMPUTER_ID/);
+   else assert.match(result.result.content[0].text,/INVALID_POWERSHELL_/);
+  });
+});
+
+test('PowerShell MCP queues owner command without claiming it was executed',async()=>{
+ const command="Get-Date | Out-String";
+ const results=await request([{
+  jsonrpc:'2.0',id:210,method:'tools/call',
+  params:{name:'mel_companion_powershell_exec',arguments:{
+   computer_id:'win-test',command,timeout_ms:15000,require_success_exit:true
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+  MEL_MCP_TEST_POWERSHELL_EXPECT_COMMAND:command,
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ assert.deepEqual(JSON.parse(results[0].result.content[0].text),{
+  command_id:'00000000-0000-4000-8000-000000000001',
+  computer_id:'win-test',status:'PENDING',queued:true,executed:false,verified:false
+ });
+});
+
+test('PowerShell MCP wait returns device-reported stdout without claiming visual verification',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:211,method:'tools/call',
+  params:{name:'mel_companion_powershell_wait',arguments:{
+   computer_id:'win-test',
+   command_id:'00000000-0000-4000-8000-000000000001',
+   wait_ms:0
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.equal(data.status,'SUCCEEDED');
+ assert.equal(data.executed,true);
+ assert.equal(data.verified,false);
+ assert.equal(data.device_reported,true);
+ assert.equal(data.exit_code,0);
+ assert.equal(data.stdout,'MEL_POWERSHELL_FIXTURE_OK');
+});
+
+test('PowerShell MCP wait reports pending honestly when the PC has not returned a result',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:212,method:'tools/call',
+  params:{name:'mel_companion_powershell_wait',arguments:{
+   computer_id:'win-test',
+   command_id:'00000000-0000-4000-8000-000000000001',
+   wait_ms:0
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+  MEL_MCP_TEST_POWERSHELL_PENDING:'1',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.equal(data.status,'PENDING');
+ assert.equal(data.executed,false);
+ assert.equal(data.verified,false);
+});
+
+test('PowerShell MCP never reports queued success when the local opt-in is missing',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:213,method:'tools/call',
+  params:{name:'mel_companion_powershell_exec',arguments:{
+   computer_id:'win-test',command:'Get-Date',timeout_ms:5000
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+  MEL_MCP_TEST_POWERSHELL_DENY:'1',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,true);
+ assert.match(results[0].result.content[0].text,/MEL_POWERSHELL_HTTP_403:POWERSHELL_LOCAL_OPT_IN_REQUIRED/);
+ assert.equal(JSON.stringify(results).includes('"queued":true'),false);
+});
+
+test('PowerShell MCP reports uncertain execution when the device fails without an output record',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:214,method:'tools/call',
+  params:{name:'mel_companion_powershell_wait',arguments:{
+   computer_id:'win-test',
+   command_id:'00000000-0000-4000-8000-000000000001',
+   wait_ms:0
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+  MEL_MCP_TEST_POWERSHELL_FAILED:'1',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.equal(data.status,'FAILED');
+ assert.equal(data.executed,null);
+ assert.equal(data.execution_state,'UNKNOWN');
+ assert.equal(data.verified,false);
+ assert.equal(data.device_reported,true);
+ assert.equal(data.error_code,'SYSTEM_EXEC_TIMEOUT');
+});
+
+test('PowerShell MCP rejects malformed owner token before any HTTP request',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:215,method:'tools/call',
+  params:{name:'mel_companion_powershell_exec',arguments:{
+   computer_id:'win-test',command:'Get-Date'
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'bad'+String.fromCharCode(10)+'header'
+ });
+ assert.equal(results[0].result.isError,true);
+ assert.match(results[0].result.content[0].text,/MEL_MCP_OWNER_TOKEN_INVALID/);
+});
+
+test('PowerShell MCP distinguishes server revocation without a device receipt',async()=>{
+ const results=await request([{
+  jsonrpc:'2.0',id:216,method:'tools/call',
+  params:{name:'mel_companion_powershell_wait',arguments:{
+   computer_id:'win-test',
+   command_id:'00000000-0000-4000-8000-000000000001',
+   wait_ms:0
+  }}
+ }],{
+  MEL_MCP_SERVER_URL:'https://mel.example.test/',
+  MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+  MEL_MCP_TEST_POWERSHELL_SERVER_REVOKED:'1',
+  NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.equal(data.status,'FAILED');
+ assert.equal(data.executed,null);
+ assert.equal(data.execution_state,'UNKNOWN');
+ assert.equal(data.verified,false);
+ assert.equal(data.device_reported,false);
+ assert.equal(data.error_code,'PERMISSION_GRANT_REVOKED');
+});
+
+for(const flag of ['MEL_MCP_TEST_WRONG_SELECTED_DEVICE','MEL_MCP_TEST_WRONG_COMMAND','MEL_MCP_TEST_WRONG_RESULT_DEVICE']){
+ test('PowerShell MCP refuses mismatched receipt: '+flag,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:217,method:'tools/call',
+   params:{name:'mel_companion_powershell_wait',arguments:{
+    computer_id:'win-test',command_id:'00000000-0000-4000-8000-000000000001',wait_ms:0
+   }}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_STATUS_CORRELATION_MISMATCH');
+  assert.equal(JSON.stringify(results).includes('MEL_POWERSHELL_FIXTURE_OK'),false);
+ });
+}
+for(const flag of ['MEL_MCP_TEST_WRONG_ACTION','MEL_MCP_TEST_WRONG_SUBMIT_DEVICE']){
+ test('PowerShell MCP rejects unrelated queue acknowledgement: '+flag,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:218,method:'tools/call',
+   params:{name:'mel_companion_powershell_exec',arguments:{computer_id:'win-test',command:'Get-Date'}}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_INVALID_RESPONSE');
+ });
+}
+
+for(const mode of ['missing','exit','stdout','stderr','duplicate']){
+ test('PowerShell MCP refuses malformed terminal execution output: '+mode,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:219,method:'tools/call',
+   params:{name:'mel_companion_powershell_wait',arguments:{
+    computer_id:'win-test',command_id:'00000000-0000-4000-8000-000000000001',wait_ms:0
+   }}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    MEL_MCP_TEST_POWERSHELL_BAD_RECEIPT:mode,
+    NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_RECEIPT_INVALID');
+  assert.equal(JSON.stringify(results).includes('"executed":true'),false);
+ });
+}
+
+
+for(const [flag,expected] of [
+ ['MEL_MCP_TEST_UNKNOWN_STATUS','MEL_POWERSHELL_STATUS_INVALID'],
+ ['MEL_MCP_TEST_PREMATURE_RECEIPT','MEL_POWERSHELL_STATUS_PREMATURE_RECEIPT']
+]){
+ test('PowerShell MCP refuses invalid command lifecycle: '+flag,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:220,method:'tools/call',
+   params:{name:'mel_companion_powershell_wait',arguments:{
+    computer_id:'win-test',command_id:'00000000-0000-4000-8000-000000000001',wait_ms:0
+   }}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    MEL_MCP_TEST_POWERSHELL_PENDING:'1',
+    [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,expected);
+ });
+}
+test('PowerShell MCP returns last pending snapshot when followup exceeds wait budget',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:221,method:'tools/call',
+  params:{name:'mel_companion_powershell_wait',arguments:{
+   computer_id:'win-test',command_id:'00000000-0000-4000-8000-000000000001',wait_ms:1200
+  }}}],{
+   MEL_MCP_SERVER_URL:'https://mel.example.test/',
+   MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+   MEL_MCP_TEST_POWERSHELL_PENDING:'1',MEL_MCP_TEST_STALLED_FOLLOWUP:'1',
+   NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+  });
+ assert.equal(results[0].result.isError,undefined);
+ const data=JSON.parse(results[0].result.content[0].text);
+ assert.equal(data.status,'PENDING');
+ assert.equal(data.executed,false);
+ assert.equal(data.verified,false);
+});
+
+for(const flag of ['MEL_MCP_TEST_LOST_SUBMIT_ACK','MEL_MCP_TEST_ABORTED_SUBMIT']){
+ test('PowerShell MCP reports uncertain submission without automatic replay: '+flag,async()=>{
+  const results=await request([{jsonrpc:'2.0',id:222,method:'tools/call',
+   params:{name:'mel_companion_powershell_exec',arguments:{computer_id:'win-test',command:'Get-Date'}}}],{
+    MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+    [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+   });
+  assert.equal(results.length,1);
+  assert.equal(results[0].result.isError,true);
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  assert.equal(JSON.stringify(results).includes('"queued":true'),false);
+  assert.equal(JSON.stringify(results).includes('"executed":true'),false);
+ });
+}
+
+test('PowerShell MCP fails closed if the idempotent route is not deployed',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:223,method:'tools/call',
+  params:{name:'mel_companion_powershell_exec',arguments:{computer_id:'win-test',command:'Get-Date'}}}],{
+   MEL_MCP_SERVER_URL:'https://mel.example.test/',
+   MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+   MEL_MCP_TEST_IDEMPOTENT_ROUTE_MISSING:'1',
+   NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results.length,1);
+ assert.equal(results[0].result.isError,true);
+ assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_HTTP_404:COMPUTER_ROUTE_NOT_FOUND');
+ assert.equal(JSON.stringify(results).includes('"queued":true'),false);
 });

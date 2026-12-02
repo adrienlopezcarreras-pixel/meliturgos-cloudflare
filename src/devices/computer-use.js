@@ -610,6 +610,10 @@ export function evaluateComputerUsePlan(input = {}) {
       // Fail closed rather than claiming to have executed ignored owner intent.
       allowed = false;
       reason = 'BROWSER_NAVIGATE_UNEXPECTED_FIELD';
+    } else if (step.action === COMPUTER_USE_ACTIONS.CLOSE_APP
+      && (!step.app || !validBrowserWindowHandle(step.window_handle))) {
+      allowed = false;
+      reason = 'APP_CLOSE_EXACT_TARGET_REQUIRED';
     } else if (!appAllowed(step.app, request.sandbox.allowed_apps)) {
       allowed = false;
       reason = 'APP_OUTSIDE_SANDBOX';

@@ -113,7 +113,6 @@ test('normal worker exit closes the kill-on-close job before awaiting inherited 
 
 test('PIPE_DRAIN_TIMEOUT has deterministic Windows coverage and an exact 54-case CI gate', async () => {
   const runtimeSource = await readFile(new URL('../tests/windows/companion-powershell-engine.ps1', import.meta.url), 'utf8');
-  const triadWorkflow = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
   const releaseWorkflow = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
   assert.match(runtimeSource, /Get-MelPowerShellPipeDrainFailure/);
   assert.match(runtimeSource, /PIPE_DRAIN_TIMEOUT/);
@@ -124,8 +123,9 @@ test('PIPE_DRAIN_TIMEOUT has deterministic Windows coverage and an exact 54-case
   assert.match(runtimeSource, /53_NO_POWERSHELL_WORKER_PROCESSES_LEFT/);
   assert.match(runtimeSource, /54_250_RUN_STRESS_DURATION_BOUNDED/);
   assert.match(runtimeSource, /WINDOWS_POWERSHELL_ENGINE_TESTS=' \+ \$passed \+ '\/54'/);
-  assert.match(triadWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=54\/54/);
   assert.match(releaseWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=54\/54/);
+  const triadWorkflow = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
+  assert.match(triadWorkflow, /WINDOWS_POWERSHELL_ENGINE_TESTS=54\/54/);
 });
 
 test('all termination paths close the job and bound both pipe readers before retrieving results', () => {
@@ -151,4 +151,16 @@ test('Job Object support is initialized before the worker starts to avoid a fast
   assert.ok(create > initialize && create < start, 'create the kill-on-close Job Object before starting PowerShell');
   assert.ok(assign > start, 'assign the running worker to the already-created Job Object');
   assert.match(task.slice(start,assign), /Assign immediately after Start/);
+});
+
+test('integrated engine upgrades the previously installed 1.5.31 instead of retaining it', async () => {
+  const assets = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  const dist = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  assert.equal(assets, dist);
+  const match = assets.match(/^\$Version\s*=\s*"(\d+)\.(\d+)\.(\d+)"/m);
+  assert.ok(match, 'engine must advertise a numeric version');
+  const [major, minor, patch] = match.slice(1).map(Number);
+  assert.ok(major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch > 31))),
+    'new native PowerShell engine must be newer than installed 1.5.31');
+  assert.match(installerSource, /installedVersion\.CompareTo\(embeddedVersion\)\s*>=\s*0/);
 });

@@ -24,6 +24,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.supervisor_heartbeat_at') END AS supervisor_seen,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.version') END AS supervisor_version,
+      CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.heartbeat_diag.wake_state') END AS wake_state,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.heartbeat_diag.wake_failure') END AS wake_failure,
@@ -73,6 +75,9 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         ? { wake_state: row.wake_state,
           ...(["socket_closed", "connect_timeout", "transport_failure"].includes(row.wake_failure)
             ? { wake_failure: row.wake_failure } : {}) } : {}),
+      ...(row?.platform === "windows" && online && freshSupervisor &&
+        typeof row?.supervisor_version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(row.supervisor_version)
+        ? { desktop_version: row.supervisor_version, desktop_heartbeat_at: supervisorSeen } : {}),
       ...(freshEngine && typeof version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(version)
         ? { engine_version: version, engine_heartbeat_at: engineSeen } : {})
     };

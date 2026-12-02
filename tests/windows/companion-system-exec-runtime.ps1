@@ -8,10 +8,19 @@ Add-Type -TypeDefinition $match.Groups[1].Value -Language CSharp -ErrorAction St
 function Update-CompanionSupervision {
   param([switch]$DuringCommand,[switch]$SkipNetworkHeartbeat)
 }
-$execStart = $source.IndexOf('function PcControl-SystemExec($payload)')
-$execEnd = $source.IndexOf('function Perform-PcControl',$execStart)
-if ($execStart -lt 0 -or $execEnd -le $execStart) { throw 'SYSTEM_EXEC_PRODUCTION_FUNCTION_NOT_FOUND' }
-. ([scriptblock]::Create($source.Substring($execStart,$execEnd-$execStart)))
+# Extract the exact production function from the PowerShell AST, independent of
+# optional parameters and formatting. Never run the whole paired engine here.
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
+if ($parseErrors.Count -ne 0) { throw 'SYSTEM_EXEC_PRODUCTION_SOURCE_PARSE_FAILED' }
+$execNodes = @($ast.FindAll({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $node.Name -ceq 'PcControl-SystemExec'
+},$true))
+if ($execNodes.Count -ne 1) { throw 'SYSTEM_EXEC_PRODUCTION_FUNCTION_NOT_UNIQUE' }
+. ([scriptblock]::Create($execNodes[0].Extent.Text))
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('mel-system-exec-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($temp)
