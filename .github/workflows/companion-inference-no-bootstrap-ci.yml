@@ -1,12 +1,7 @@
 name: Companion Inference No Bootstrap CI
+# Automatic PR coverage is consolidated in companion-windows-runtime-ci.yml.
 on:
-  pull_request:
-    paths:
-      - 'assets/MEL-Computer-Companion.ps1'
-      - 'dist/MEL-Computer-Companion.ps1'
-      - 'tests/gen2/companion-inference-no-bootstrap.test.mjs'
-      - 'tests/windows/companion-inference-no-bootstrap-smoke.ps1'
-      - '.github/workflows/companion-inference-no-bootstrap-ci.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

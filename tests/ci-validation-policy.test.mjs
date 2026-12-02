@@ -40,3 +40,108 @@ test('canonical release and sensitive validation still require full regression',
  assert.match(backup,/name: Full regression suite[\s\S]*?if: github\.event_name == 'pull_request'\n\s+run: npm test/);
  assert.match(backup,/isolated-snapshot-restore:[\s\S]*?group: mel-isolated-snapshot-restore\n\s+cancel-in-progress: false/);
 });
+
+test('Companion compute validation is consolidated without losing original coverage', () => {
+ const legacy = [
+  "companion-ollama-gpu-proof-ci",
+  "companion-ollama-result-proof-ci",
+  "companion-owner-compute-status-ci",
+  "companion-ollama-consent-gate-ci",
+  "companion-native-resource-telemetry-ci",
+  "companion-prebootstrap-deadline-ci",
+  "companion-late-ollama-result-ci",
+  "companion-compute-claim-ci"
+];
+ const requiredPaths = [
+  ".github/workflows/companion-compute-claim-ci.yml",
+  ".github/workflows/companion-compute-contracts-ci.yml",
+  ".github/workflows/companion-late-ollama-result-ci.yml",
+  ".github/workflows/companion-native-resource-telemetry-ci.yml",
+  ".github/workflows/companion-ollama-consent-gate-ci.yml",
+  ".github/workflows/companion-ollama-gpu-proof-ci.yml",
+  ".github/workflows/companion-ollama-result-proof-ci.yml",
+  ".github/workflows/companion-owner-compute-status-ci.yml",
+  ".github/workflows/companion-prebootstrap-deadline-ci.yml",
+  "assets/MEL-Computer-Companion.ps1",
+  "dist/MEL-Computer-Companion.ps1",
+  "src/devices/companion-compute-admission.js",
+  "src/devices/computer-companion-api.js",
+  "src/portability/companion-local-ai-adapter.js",
+  "src/portability/companion-sovereignty-executor.js",
+  "tests/ci-validation-policy.test.mjs",
+  "tests/gen2/companion-ai-prevalidation-runtime.test.mjs",
+  "tests/gen2/companion-compute-admission.test.mjs",
+  "tests/gen2/companion-compute-claim-safety.test.mjs",
+  "tests/gen2/companion-late-ollama-result.test.mjs",
+  "tests/gen2/companion-native-resource-telemetry.test.mjs",
+  "tests/gen2/companion-ollama-consent-gate.test.mjs",
+  "tests/gen2/companion-ollama-cooperative-cancel.test.mjs",
+  "tests/gen2/companion-ollama-gpu-proof.test.mjs",
+  "tests/gen2/companion-ollama-result-proof.test.mjs",
+  "tests/gen2/companion-ollama-result-route.integration.test.mjs",
+  "tests/gen2/companion-owner-compute-status.test.mjs",
+  "tests/gen2/companion-prebootstrap-deadline.test.mjs",
+  "windows-companion/MEL-Companion.cs"
+];
+ const expected = new Set();
+ for (const name of legacy) {
+  const text = read(name);
+  assert.match(text, /^on:\n  workflow_dispatch:/m, name);
+  assert.doesNotMatch(text, /^  pull_request:/m, name);
+  const command = text.match(/^      - run: node --test (.+)$/m);
+  assert.ok(command,name);
+  for (const file of command[1].split(/\s+/)) expected.add(file);
+ }
+ const router = read('companion-compute-contracts-ci');
+ const actual = [...router.matchAll(/^          (tests\/[\w./-]+\.test\.mjs)$/gm)].map(m=>m[1]);
+ assert.equal(actual.length,new Set(actual).size,'duplicate tests');
+ assert.deepEqual([...actual].sort(),[...expected].sort(),'lost test coverage');
+ for (const path of requiredPaths) assert.ok(router.includes("      - '"+path+"'"),path);
+ assert.match(router,/^  pull_request:/m);
+ assert.match(router,/cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
+ assert.doesNotMatch(router,/id-token:\s*write|actions:\s*write|wrangler deploy|secrets\./);
+});
+
+test('Windows runtime validation retains actual PowerShell and Windows Node coverage', () => {
+ const bootstrap = read('companion-inference-no-bootstrap-ci');
+ const cooperative = read('companion-ollama-cooperative-cancel-ci');
+ const runtime = read('companion-windows-runtime-ci');
+ const compute = read('companion-compute-contracts-ci');
+ for (const old of [bootstrap,cooperative]) {
+  assert.match(old,/^on:\n  workflow_dispatch:/m);
+  assert.doesNotMatch(old,/^  pull_request:/m);
+ }
+ const originalBootstrap = bootstrap.slice(bootstrap.indexOf('      - name: Validate PowerShell AST')).trimEnd();
+ const originalCooperative = cooperative.slice(cooperative.indexOf('      - name: Parse Windows Companion')).trimEnd();
+ assert.ok(originalBootstrap.startsWith('      - name:'));
+ assert.ok(originalCooperative.startsWith('      - name:'));
+ assert.ok(runtime.includes(originalBootstrap),'Windows bootstrap steps lost');
+ assert.ok(runtime.includes(originalCooperative),'Windows cooperative cancellation steps lost');
+ const paths = [
+  ".github/workflows/companion-inference-no-bootstrap-ci.yml",
+  ".github/workflows/companion-ollama-cooperative-cancel-ci.yml",
+  ".github/workflows/companion-windows-runtime-ci.yml",
+  "assets/MEL-Computer-Companion.ps1",
+  "dist/MEL-Computer-Companion.ps1",
+  "src/portability/companion-sovereignty-executor.js",
+  "tests/gen2/companion-inference-no-bootstrap.test.mjs",
+  "tests/gen2/companion-ollama-cooperative-cancel.test.mjs",
+  "tests/windows/companion-inference-no-bootstrap-smoke.ps1",
+  "tests/windows/companion-ollama-http-cancel-smoke.ps1",
+  "tests/windows/companion-system-exec-liveness-smoke.ps1"
+];
+ for (const path of paths) assert.ok(runtime.includes("      - '"+path+"'"),path);
+ const originalLinux = cooperative.match(/^      - run: node --test (.+)$/m)[1].split(/\s+/);
+ for (const file of originalLinux) assert.ok(compute.includes('          '+file+'\n'),file);
+ for (const path of [
+  "assets/MEL-Computer-Companion.ps1",
+  "dist/MEL-Computer-Companion.ps1",
+  "src/portability/companion-sovereignty-executor.js",
+  "tests/gen2/companion-ollama-cooperative-cancel.test.mjs",
+  "tests/windows/companion-ollama-http-cancel-smoke.ps1",
+  "tests/windows/companion-system-exec-liveness-smoke.ps1",
+  ".github/workflows/companion-ollama-cooperative-cancel-ci.yml"
+]) assert.ok(compute.includes("      - '"+path+"'"),path);
+ assert.match(runtime,/runs-on: windows-latest/);
+ assert.match(runtime,/cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
+});

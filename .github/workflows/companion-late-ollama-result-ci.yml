@@ -1,11 +1,7 @@
 name: Companion Late Ollama Result CI
+# Automatic PR coverage is consolidated in companion-compute-contracts-ci.yml.
 on:
-  pull_request:
-    paths:
-      - 'src/devices/computer-companion-api.js'
-      - 'src/devices/companion-compute-admission.js'
-      - 'tests/gen2/companion-late-ollama-result.test.mjs'
-      - '.github/workflows/companion-late-ollama-result-ci.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
