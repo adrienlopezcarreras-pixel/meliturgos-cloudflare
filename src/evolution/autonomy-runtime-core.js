@@ -930,9 +930,17 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   let implementation = null;
   let bridgePreparation = null;
 
-  if (job) {
+  // A Council veto or failed execution has priority over optional model diagnostics.
+  // Never reserve a proof window while a repair transition must preserve the
+  // exact reviewed state, particularly when the reviewed bytes are unavailable.
+  const pendingRepair = job?.status === 'REPAIR_REQUIRED'
+    || (job?.status === 'READY_FOR_REVIEW' && job.result_json?.dev_bridge?.needs_repair === true);
+  if (job && !pendingRepair) {
     try {
       globalThis.__melTickStage = 'work-dag-proof';
+      if (!env?.AI || typeof env.AI.run !== 'function') {
+        throw Object.assign(new Error('AI_BINDING_MISSING'), { code: 'AI_BINDING_MISSING' });
+      }
       // Production 26/10: this proof hung every tick past 50 s and the job
       // never left QUEUED. It is evidence, not the work: bounded, then skipped.
       const reservation = await reserveRuntimeWorkProof(jobRepository, job.id);
@@ -954,13 +962,15 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
           }),
         ]).finally(() => clearTimeout(proofTimer));
       }
-      job = await jobRepository.get(job.id);
     } catch (error) {
       runtimeProof = {
         status: 'NOT_VERIFIED',
         code: error?.code || error?.message || 'RUNTIME_WORK_DAG_PROOF_FAILED',
       };
     }
+    // A reservation can persist even when fanout fails. Never carry the old
+    // CAS snapshot into the next state transition.
+    job = await jobRepository.get(job.id);
   }
 
   // A repair result stays inside the same approved goal. Distinguish an
