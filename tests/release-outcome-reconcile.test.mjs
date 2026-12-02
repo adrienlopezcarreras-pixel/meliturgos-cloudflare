@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {reconcileReleaseOutcomes} from '../scripts/release-outcome-reconcile.mjs';
 const REPO='adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const run=(id,overrides={})=>({
- id,head_sha:'b'.repeat(40),name:'deploy-cloudflare-release',
+ id,head_sha:'b'.repeat(40),name:'deploy-cloudflare-release',path:'.github/workflows/deploy-cloudflare-release.yml',
  head_branch:'release/mel-hardware-v0.1.0',event:'push',
  status:'completed',conclusion:'success',
  repository:{full_name:REPO},head_repository:{full_name:REPO},
@@ -101,4 +101,14 @@ test('scope and schedule cannot deploy or gain Cloudflare credentials',()=>{
  assert.match(reconcile,/pull-requests: write/);
  assert.match(text,/scripts\/release-outcome-reconcile\.mjs/);
  assert.doesNotMatch(text,/CLOUDFLARE_API_TOKEN|wrangler deploy|force: true|secret put/);
+});
+
+test('reconciliation accepts renamed canonical releases and refuses a forged display name',async()=>{
+ const f=mock({runs:[
+  run(61,{name:'Companion — latest approved fix (#3403)'}),
+  run(60,{name:'deploy-cloudflare-release',path:'.github/workflows/untrusted.yml'}),
+  run(59,{path:undefined})
+ ]});
+ assert.deepEqual(await reconcileReleaseOutcomes({...args,fetchImpl:f.fetchImpl}),{checked:1,created:1,skipped:0});
+ assert.match(f.posts[0],/actions\/runs\/61/);
 });

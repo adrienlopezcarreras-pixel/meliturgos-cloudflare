@@ -4,13 +4,13 @@ import { resolve } from 'node:path';
 
 const REPO = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
 const RELEASE_BRANCH = 'release/mel-hardware-v0.1.0';
-const WORKFLOW = 'deploy-cloudflare-release';
+const WORKFLOW_PATH = '.github/workflows/deploy-cloudflare-release.yml';
 
 export function releaseOutcomeComment(payload, repository = REPO) {
  if (repository !== REPO || !payload || typeof payload !== 'object') throw new Error('RELEASE_LEDGER_REPOSITORY_INVALID');
  const w = payload.workflow_run;
  if (!w || typeof w !== 'object' || payload.action !== 'completed') throw new Error('RELEASE_LEDGER_EVENT_INVALID');
- if (w.name !== WORKFLOW || w.repository?.full_name !== REPO || w.head_repository?.full_name !== REPO) throw new Error('RELEASE_LEDGER_WORKFLOW_UNTRUSTED');
+ if (w.path !== WORKFLOW_PATH || w.repository?.full_name !== REPO || w.head_repository?.full_name !== REPO) throw new Error('RELEASE_LEDGER_WORKFLOW_UNTRUSTED');
  const allowedBranch = (w.event === 'push' && w.head_branch === RELEASE_BRANCH)
   || (w.event === 'workflow_dispatch' && [RELEASE_BRANCH,'main'].includes(w.head_branch));
  if (!allowedBranch) throw new Error('RELEASE_LEDGER_SCOPE_INVALID');

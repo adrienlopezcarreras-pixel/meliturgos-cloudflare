@@ -41,7 +41,7 @@ jobs:
   record:
     if: >-
       github.event_name == 'workflow_run' &&
-      github.event.workflow_run.name == 'deploy-cloudflare-release' &&
+      github.event.workflow_run.path == '.github/workflows/deploy-cloudflare-release.yml' &&
       ((github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'release/mel-hardware-v0.1.0') ||
        (github.event.workflow_run.event == 'workflow_dispatch' &&
         (github.event.workflow_run.head_branch == 'main' || github.event.workflow_run.head_branch == 'release/mel-hardware-v0.1.0'))) &&
