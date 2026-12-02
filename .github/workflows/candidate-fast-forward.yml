@@ -20,7 +20,7 @@ permissions:
 jobs:
   fast-forward:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -31,6 +31,8 @@ jobs:
       - name: Coalesce successive main pushes
         if: github.event_name == 'push'
         run: node scripts/ci/candidate-sync-coalescence.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Fast-forward candidate/mel-clean-autonomy to main
         env:
           GH_TOKEN: ${{ github.token }}
