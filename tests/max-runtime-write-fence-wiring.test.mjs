@@ -42,12 +42,26 @@ test('real D1 tick creates an invocation-scoped repository and closes its author
     scoped = original.call(this, value);
     return scoped;
   };
-  const result = await runAutonomyRuntimeTick(f.env, { ...f.options, tickBudgetMs: 20,
-    runtimeLeaseOwner: 'test-cycle', fetchImpl: async () => new Promise(() => {}) });
-  assert.equal(result.status, 'TICK_TIMEOUT');
-  assert.equal(authority.owner, 'test-cycle');
-  assert.equal(authority.controlVersion, f.control.owner_control_version);
-  assert.equal(authority.signal.aborted, true);
-  await assert.rejects(() => scoped.update(job.id, { error: 'late' }), /AUTONOMY_TICK_TIMEOUT/);
-  assert.notEqual((await f.repository.get(job.id)).error, 'late');
+  let release;
+  let entered = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  try {
+    const result = await runAutonomyRuntimeTick(f.env, { ...f.options, tickBudgetMs: 100,
+      runtimeLeaseOwner: 'test-cycle', fetchImpl: async () => {
+        entered = true;
+        await gate;
+        return new Response('', { status: 404 });
+      } });
+    assert.equal(result.status, 'TICK_TIMEOUT');
+    assert.equal(entered, true);
+    assert.equal(authority.owner, 'test-cycle');
+    assert.equal(authority.controlVersion, f.control.owner_control_version);
+    assert.equal(authority.signal.aborted, true);
+    await assert.rejects(() => scoped.update(job.id, { error: 'late' }), /AUTONOMY_TICK_TIMEOUT/);
+    assert.notEqual((await f.repository.get(job.id)).error, 'late');
+  } finally {
+    release();
+    // Allow the losing callback to observe the aborted transport and unwind.
+    await new Promise(resolve => setImmediate(resolve));
+  }
 });
