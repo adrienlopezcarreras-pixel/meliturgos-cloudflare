@@ -10,7 +10,7 @@ const SCOPES = new Set([
 ]);
 // A scope is grantable only after its consumer enforces it at every execution
 // boundary. The V1 implementation currently wires only Windows PowerShell.
-const IMPLEMENTED_SCOPES = new Set(['companion:powershell', 'mel:execute']);
+const IMPLEMENTED_SCOPES = new Set(['companion:powershell']);
 const NO_STORE = { 'cache-control': 'no-store' };
 
 function json(body, status = 200) {
@@ -104,7 +104,7 @@ async function handleCreate(request, env, principal, now) {
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
-  if (['companion:powershell', 'mel:execute'].includes(scope) && (!deviceId || resource === '*' || resource !== deviceId)) return fail('EXECUTION_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId)) return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
   if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
@@ -219,7 +219,7 @@ export async function assertPermissionGrant(env, { owner, scope, resource, devic
   const powershell = scope === 'companion:powershell';
   const exactExecution = ['companion:powershell', 'mel:execute'].includes(scope);
   if (exactExecution && (!deviceId || resource === '*' || resource !== deviceId))
-    return { ok: false, code: 'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE' };
+    return { ok: false, code: 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' };
   if (grantId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(grantId)))
     return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
   const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
