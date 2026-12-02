@@ -103,7 +103,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.33";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.34";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1165,6 +1165,13 @@ export function mayDiscardExpiredObservationReceipt(row){
  return plan?.schema==="mel.devices.computer-use.v1"&&Array.isArray(plan.steps)&&
   plan.steps.length===1&&plan.steps[0]?.action==="ui.snapshot"&&!plan.cleanup_on_completion;
 }
+// A claimed terminal row is immutable. Recovery only instructs a newer
+// engine to archive its encrypted receipt; it does not accept its contents.
+export function mayQuarantineTerminalReceipt(row){
+ return !!row&&["SUCCEEDED","FAILED"].includes(row.status)&&
+  Number.isSafeInteger(row.claimed_at)&&row.claimed_at>0&&
+  Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.claimed_at;
+}
 async function result(request,env,a){
  const b=await request.json().catch(()=>({}));
  const id=safe(b.command_id);
@@ -1175,6 +1182,10 @@ async function result(request,env,a){
     saved.result_json===JSON.stringify(b.result??null)&&
     (saved.error_code||null)===(b.error_code?safe(b.error_code):null))
    return json({ok:true,already_recorded:true});
+ // Only new engines explicitly supporting ciphertext quarantine get this
+ // disposition. Older engines must retain their existing refusal behavior.
+ if(b.receipt_recovery==="quarantine-v1"&&typeof b.ok==="boolean"&&mayQuarantineTerminalReceipt(saved))
+  return json({ok:true,command_id:id,computer_id:a.device.id,disposition:"quarantine_terminal_receipt",executed:null,verified:false});
  // The device identity and command ID are already bound by the exact SELECT.
  // Leave the FAILED row, error code and terminal timestamp unchanged; neither
  // save the expired snapshot nor treat this acknowledgement as a success.
