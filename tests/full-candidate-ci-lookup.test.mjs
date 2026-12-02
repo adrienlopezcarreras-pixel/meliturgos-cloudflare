@@ -76,3 +76,39 @@ test('lookup rejects misleading success rows even on later pages',async()=>{
  }});
  assert.equal(run,null);
 });
+
+test('one deadline covers pagination and credential fallback, independent lookups get fresh deadlines',async()=>{
+ const signals=[];
+ const pages=[];
+ const fetchImpl=async(url,init)=>{
+   const page=Number(new URL(url).searchParams.get('page'));
+   signals.push(init.signal);
+   pages.push([page,Boolean(init.headers.authorization)]);
+   if(init.headers.authorization) return new Response('{}',{status:403});
+   if(page===1) return Response.json({workflow_runs:Array.from({length:100},(_,i)=>({...green,id:1000+i,conclusion:'failure'}))});
+   return Response.json({workflow_runs:[green]});
+ };
+ assert.equal(await findGreenFullCandidateRun(env,sha,{fetchImpl}),123);
+ assert.deepEqual(pages,[[1,true],[1,false],[2,true],[2,false]]);
+ assert.ok(signals[0] instanceof AbortSignal);
+ assert.ok(signals.every(signal=>signal===signals[0]));
+ let fresh;
+ await findGreenFullCandidateRun(env,sha,{fetchImpl:async(_url,init)=>{
+   fresh=init.signal;
+   return Response.json({workflow_runs:[]});
+ }});
+ assert.notEqual(fresh,signals[0]);
+});
+
+test('direct CI evidence verification shares its deadline with the public fallback',async()=>{
+ const signals=[];
+ const completion={candidate_branch:branch,candidate_sha:sha,ci_run_id:123};
+ const result=await verifyCompletionEvidence(completion,env,{fetchImpl:async(_url,init)=>{
+   signals.push(init.signal);
+   return signals.length===1?new Response('{}',{status:403}):Response.json(green);
+ }});
+ assert.equal(result.verified,true);
+ assert.equal(signals.length,2);
+ assert.ok(signals[0] instanceof AbortSignal);
+ assert.equal(signals[0],signals[1]);
+});

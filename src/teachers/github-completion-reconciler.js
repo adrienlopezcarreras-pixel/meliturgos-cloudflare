@@ -103,18 +103,24 @@ export function parseCompletionJsonl(text) {
   return completions;
 }
 
-async function fetchJson(fetchImpl, url, env = {}) {
-  const request = (token) => fetchImpl(url, {
-    headers: {
-      accept: 'application/vnd.github+json',
-      'user-agent': 'meliturgos-completion-reconciler',
-      'x-github-api-version': '2022-11-28',
-      ...(token ? { authorization: 'Bearer ' + String(token) } : {}),
-    },
-    // Workers does not implement redirect:'error' (TypeError before sending).
-    redirect: 'manual',
-    signal: AbortSignal.timeout(20_000),
-  });
+// Share one deadline across a logical lookup, including pagination and public fallback.
+const CI_LOOKUP_TIMEOUT_MS = 20_000;
+
+async function fetchJson(fetchImpl, url, env = {}, signal = AbortSignal.timeout(CI_LOOKUP_TIMEOUT_MS)) {
+  const request = (token) => {
+    signal.throwIfAborted();
+    return fetchImpl(url, {
+      headers: {
+        accept: 'application/vnd.github+json',
+        'user-agent': 'meliturgos-completion-reconciler',
+        'x-github-api-version': '2022-11-28',
+        ...(token ? { authorization: 'Bearer ' + String(token) } : {}),
+      },
+      // Workers does not implement redirect:'error' (TypeError before sending).
+      redirect: 'manual',
+      signal,
+    });
+  };
   let response;
   try {
     response = await request(env.MEL_GITHUB_TOKEN);
@@ -180,8 +186,9 @@ export async function findGreenFullCandidateRun(env = {}, sha, { fetchImpl = fet
   if (!SHA_RE.test(head)) return null;
   // The first page can contain only failed/retried executions. Inspect a
   // bounded number of pages without ever accepting another branch or SHA.
+  const signal = AbortSignal.timeout(CI_LOOKUP_TIMEOUT_MS);
   for (let pageNumber = 1; pageNumber <= 3; pageNumber++) {
-    const page = await fetchJson(fetchImpl, `https://api.github.com/repos/${encodePath(repository)}/actions/workflows/full-candidate-ci.yml/runs?head_sha=${head}&per_page=100&page=${pageNumber}`, env);
+    const page = await fetchJson(fetchImpl, `https://api.github.com/repos/${encodePath(repository)}/actions/workflows/full-candidate-ci.yml/runs?head_sha=${head}&per_page=100&page=${pageNumber}`, env, signal);
     if (!Array.isArray(page?.workflow_runs)) throw Object.assign(
       new Error('COMPLETION_GITHUB_RESPONSE_INVALID'), { code: 'COMPLETION_GITHUB_RESPONSE_INVALID' });
     const run = page.workflow_runs.find((row) => row?.head_sha === head
