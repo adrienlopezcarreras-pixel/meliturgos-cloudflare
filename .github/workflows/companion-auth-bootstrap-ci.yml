@@ -1,7 +1,10 @@
 name: Companion OAuth bootstrap CI
 
 on:
+  # Feature branches qualify via pull_request; avoid duplicate push + PR runs.
+  # Main retains independent post-merge qualification; manual audit stays available.
   push:
+    branches: [main]
     paths:
       - 'src/companion-auth/**'
       - 'src/devices/companion-mcp-oauth.js'
