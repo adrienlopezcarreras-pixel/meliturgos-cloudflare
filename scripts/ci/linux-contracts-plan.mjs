@@ -395,6 +395,151 @@ export const families = [
     "main"
   ]
 }
+,
+{
+  "name": "gen2-17-multi-cycle-ci",
+  "paths": [
+    "tests/autonomy-runtime.test.mjs",
+    "tests/autonomy-runtime-lease.test.mjs",
+    "src/dev/d1-dev-job-repository.js",
+    "tests/autonomy-objective-admission.test.mjs",
+    "tests/max-passive-queue-single-flight.test.mjs",
+    "tests/dev-bridge-teacher-gate.test.mjs",
+    "tests/pc-max-batch.test.mjs",
+    "tests/waiting-teacher-runtime-fix.test.mjs",
+    "tests/passive-state-recovery.test.mjs",
+    "tests/autonomy-activity-detail.test.mjs",
+    "src/api/native-companion-fallback.js",
+    "scripts/ui-production-audit.mjs",
+    "tests/native-chat-companion-fallback.test.mjs",
+    "tests/full-interface-computer.test.mjs",
+    ".github/workflows/gen2-42-runtime-tick.yml",
+    "tests/gen2/runtime-tick-lease-retry-contract.test.mjs",
+    "scripts/rebase-prepared-packages.mjs",
+    "tests/rebase-prepared-packages.test.mjs",
+    "src/evolution/**",
+    "tests/council-batch-review.test.mjs",
+    "src/maintenance/**",
+    "release-tools/predeploy-backup-refresh/system-restore-proof.mjs",
+    "release-tools/predeploy-backup-refresh/isolated-restore-runner.mjs",
+    "tests/maintenance/**",
+    "tests/mel-work-schedule.test.mjs",
+    "tests/gen2/companion-grand-cleanup.test.mjs",
+    "windows-companion/MEL-Grand-Nettoyage.ps1",
+    "windows-companion/MEL-Nettoyage-GitHub.ps1",
+    "windows-companion/MEL-Restaurer-Branches.ps1",
+    "src/security/github-actions-oidc.js",
+    "src/evaluation/capability-watch-runtime.js",
+    "tests/gen2/github-actions-oidc.test.mjs",
+    "tests/gen2/capability-watch-production-proof.test.mjs",
+    "tests/release-launch-bootstrap.test.mjs",
+    "src/roadmap/master-roadmap.js",
+    ".github/workflows/gen2-17-multi-cycle-ci.yml"
+  ],
+  "tests": [
+    "tests/rebase-prepared-packages.test.mjs",
+    "tests/prepared-mission-packages.test.mjs",
+    "tests/gen2/runtime-tick-lease-retry-contract.test.mjs",
+    "tests/gen2/event-driven-autonomy-chain-contract.test.mjs",
+    "tests/native-chat-companion-fallback.test.mjs",
+    "tests/full-interface-computer.test.mjs",
+    "tests/ui-production-audit.test.mjs",
+    "tests/maintenance/*.test.mjs",
+    "tests/gen2/companion-grand-cleanup.test.mjs",
+    "tests/mel-work-schedule.test.mjs",
+    "tests/evolution-chat-intent.test.mjs",
+    "tests/chat-intent-development.test.mjs",
+    "tests/autonomy-chat-intent.test.mjs",
+    "tests/capability-chat-routing.test.mjs",
+    "tests/self-state-introspection.test.mjs",
+    "tests/chat-gap-development-routing.test.mjs",
+    "tests/evolution-chat-gap-e2e.test.mjs",
+    "tests/capability-inventory-gate.test.mjs",
+    "tests/gen2/skill-registry.test.mjs",
+    "tests/gen2/skill-registry-runtime.test.mjs",
+    "tests/max-roadmap-dependency-priority.test.mjs"
+  ],
+  "zeroCostTests": [
+    "tests/autonomy-runtime.test.mjs",
+    "tests/autonomy-runtime-lease.test.mjs",
+    "tests/autonomy-objective-admission.test.mjs",
+    "tests/max-passive-queue-single-flight.test.mjs",
+    "tests/dev-bridge-teacher-gate.test.mjs",
+    "tests/pc-max-batch.test.mjs",
+    "tests/waiting-teacher-runtime-fix.test.mjs",
+    "tests/passive-state-recovery.test.mjs",
+    "tests/autonomy-activity-detail.test.mjs",
+    "tests/autonomy-completion-gates.test.mjs",
+    "tests/autonomy-supervisor.test.mjs",
+    "tests/autonomy-implementation-planner.test.mjs",
+    "tests/owner-chat-roadmap-id.test.mjs",
+    "tests/gen2/self-audit-supervisor.test.mjs",
+    "tests/evolution-proof-runner.test.mjs",
+    "tests/release-launch-bootstrap.test.mjs",
+    "tests/gen2/github-actions-oidc.test.mjs",
+    "tests/gen2/capability-watch-production-proof.test.mjs"
+  ],
+  "syntax": [
+    "src/evolution/chat-intent.js",
+    "src/evolution/semantic-intent.js",
+    "src/evolution/autonomy-runtime.js",
+    "src/dev/d1-dev-job-repository.js",
+    "src/evolution/passive-state-recovery.js",
+    "src/evolution/autonomy-supervisor.js",
+    "src/evolution/evolution-proof-runner.js",
+    "src/evolution/release-launch-bootstrap.js",
+    "src/security/github-actions-oidc.js",
+    "src/evaluation/capability-watch-runtime.js"
+  ],
+  "full": true,
+  "check": true,
+  "security": true,
+  "install": true
+},
+{
+  "name": "contingency-external-monitor",
+  "paths": [
+    "src/continuity/**",
+    "src/evolution/autonomy-runtime.js",
+    "src/index.js",
+    "src/security/http-auth-policy.js",
+    "tests/contingency-*.test.mjs",
+    "tests/life-contingency.test.mjs",
+    "tests/countermeasure-actions.test.mjs",
+    "tests/passive-state-recovery.test.mjs",
+    "tests/gen2/sovereign-regeneration-*.test.mjs",
+    "tests/replacement-catalog.test.mjs",
+    "tests/replacement-attestation.test.mjs",
+    "tests/public-contingency-heartbeat.test.mjs",
+    "tests/shardvault-reconstruction-stress.test.mjs",
+    "tests/maintenance/r2-snapshot-discovery.test.mjs",
+    "release-tools/predeploy-backup-refresh/**",
+    "src/backup/**",
+    "tests/predeploy-d1-restore-proof.test.mjs",
+    "tests/maintenance/system-restore-proof.test.mjs",
+    "src/continuity/external-health-monitor.js",
+    "scripts/run-external-contingency-monitor.mjs",
+    "scripts/contingency-source-rescue.mjs",
+    "tests/external-health-monitor.test.mjs",
+    ".github/workflows/contingency-external-monitor.yml"
+  ],
+  "tests": [
+    "tests/contingency-*.test.mjs",
+    "tests/life-contingency.test.mjs",
+    "tests/countermeasure-actions.test.mjs",
+    "tests/replacement-catalog.test.mjs",
+    "tests/replacement-attestation.test.mjs",
+    "tests/public-contingency-heartbeat.test.mjs",
+    "tests/external-health-monitor.test.mjs",
+    "tests/shardvault-reconstruction-stress.test.mjs",
+    "tests/passive-state-recovery.test.mjs",
+    "tests/predeploy-d1-restore-proof.test.mjs",
+    "tests/maintenance/system-restore-proof.test.mjs",
+    "tests/maintenance/r2-snapshot-discovery.test.mjs",
+    "tests/gen2/sovereign-regeneration-*.test.mjs"
+  ],
+  "install": true
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",
@@ -444,7 +589,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  const matched=eligible.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
  const active=matched.length?matched:eligible;
  const force=all||!matched.length;
- const tests=new Set(),syntax=new Set(),routingTests=new Set();
+ const tests=new Set(),zeroCostTests=new Set(),syntax=new Set(),routingTests=new Set();
  let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false;
  for(const f of active) {
   if(f.name==='companion-compute-contracts-ci') {
@@ -474,6 +619,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
      for(const path of matches)tests.add(path);
     } else tests.add(t);
    }
+   for(const t of f.zeroCostTests||[])zeroCostTests.add(t);
    for(const t of f.syntax||[])syntax.add(t);
    full ||= !!f.full;
    install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
@@ -482,5 +628,5 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {families:active.map(f=>f.name),tests:[...tests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full};
+ return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full};
 }

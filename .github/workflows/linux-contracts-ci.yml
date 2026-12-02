@@ -212,6 +212,57 @@ on:
       - 'src/capabilities/self-audit-capability.js'
       - 'tests/gen2/self-audit-supervisor.test.mjs'
       - '.github/workflows/mel-self-audit-supervisor-ci.yml'
+      - 'tests/autonomy-runtime.test.mjs'
+      - 'tests/autonomy-runtime-lease.test.mjs'
+      - 'src/dev/d1-dev-job-repository.js'
+      - 'tests/autonomy-objective-admission.test.mjs'
+      - 'tests/max-passive-queue-single-flight.test.mjs'
+      - 'tests/dev-bridge-teacher-gate.test.mjs'
+      - 'tests/pc-max-batch.test.mjs'
+      - 'tests/waiting-teacher-runtime-fix.test.mjs'
+      - 'tests/passive-state-recovery.test.mjs'
+      - 'tests/autonomy-activity-detail.test.mjs'
+      - 'scripts/ui-production-audit.mjs'
+      - 'tests/full-interface-computer.test.mjs'
+      - '.github/workflows/gen2-42-runtime-tick.yml'
+      - 'tests/gen2/runtime-tick-lease-retry-contract.test.mjs'
+      - 'scripts/rebase-prepared-packages.mjs'
+      - 'tests/rebase-prepared-packages.test.mjs'
+      - 'src/evolution/**'
+      - 'tests/council-batch-review.test.mjs'
+      - 'src/maintenance/**'
+      - 'release-tools/predeploy-backup-refresh/system-restore-proof.mjs'
+      - 'release-tools/predeploy-backup-refresh/isolated-restore-runner.mjs'
+      - 'tests/maintenance/**'
+      - 'tests/mel-work-schedule.test.mjs'
+      - 'tests/gen2/companion-grand-cleanup.test.mjs'
+      - 'windows-companion/MEL-Grand-Nettoyage.ps1'
+      - 'windows-companion/MEL-Nettoyage-GitHub.ps1'
+      - 'windows-companion/MEL-Restaurer-Branches.ps1'
+      - 'src/security/github-actions-oidc.js'
+      - 'tests/gen2/github-actions-oidc.test.mjs'
+      - 'tests/release-launch-bootstrap.test.mjs'
+      - '.github/workflows/gen2-17-multi-cycle-ci.yml'
+      - 'src/continuity/**'
+      - 'src/evolution/autonomy-runtime.js'
+      - 'tests/contingency-*.test.mjs'
+      - 'tests/life-contingency.test.mjs'
+      - 'tests/countermeasure-actions.test.mjs'
+      - 'tests/gen2/sovereign-regeneration-*.test.mjs'
+      - 'tests/replacement-catalog.test.mjs'
+      - 'tests/replacement-attestation.test.mjs'
+      - 'tests/public-contingency-heartbeat.test.mjs'
+      - 'tests/shardvault-reconstruction-stress.test.mjs'
+      - 'tests/maintenance/r2-snapshot-discovery.test.mjs'
+      - 'release-tools/predeploy-backup-refresh/**'
+      - 'src/backup/**'
+      - 'tests/predeploy-d1-restore-proof.test.mjs'
+      - 'tests/maintenance/system-restore-proof.test.mjs'
+      - 'src/continuity/external-health-monitor.js'
+      - 'scripts/run-external-contingency-monitor.mjs'
+      - 'scripts/contingency-source-rescue.mjs'
+      - 'tests/external-health-monitor.test.mjs'
+      - '.github/workflows/contingency-external-monitor.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -280,6 +331,8 @@ jobs:
           if(plan.check)run('npm',['run','check']);
           if(!plan.tests.length)throw Error('empty selected test suite');
           run(process.execPath,['--test',...plan.tests]);
+          // Keep the mock-provider flag confined to its original test environment.
+          if(plan.zeroCostTests.length)execFileSync(process.execPath,['--test',...plan.zeroCostTests],{stdio:'inherit',env:{...process.env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'}});
           if(plan.full){
             run('git',['switch','-c','candidate/linux-contracts-ci']);
             run('npm',['test']);

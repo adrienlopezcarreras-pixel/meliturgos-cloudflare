@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan} from '../scripts/ci/linux-contracts-plan.mjs';
-const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs'];
+const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files,...opts});
 test('benchmark-only and compute-only changes avoid npm installation and unrelated gates',()=>{
  const b=select(['tests/gen2/companion-benchmark-ui.test.mjs']);
@@ -67,7 +67,7 @@ test('additional three families preserve exact legacy tests, install mode and ma
   const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
   const original=legacy.match(/^        ?run: node --test (.+)$/m)?.[1]||legacy.match(/^      - run: node --test (.+)$/m)[1];assert.deepEqual(f.tests,original.split(/\s+/));
  }
- const isolated=select(['src/api/native-companion-fallback.js']);assert.equal(isolated.install,true);assert.equal(isolated.ignoreScripts,true);
+ const isolated=select(['tests/native-chat-augmentio.test.mjs']);assert.equal(isolated.install,true);assert.equal(isolated.ignoreScripts,true);
  const combined=select(['src/api/native-companion-fallback.js','src/devices/computer-companion-api.js']);assert.equal(combined.ignoreScripts,false);
  const work=select(['src/revenue/example.js']);assert.equal(work.install,true);assert.equal(work.security,true);assert.ok(work.tests.includes('tests/work-example.test.mjs'));
  assert.ok(!select(['src/revenue/example.js'],{baseRef:'other'}).families.includes('mel-work-free-validation'));
@@ -85,4 +85,21 @@ test('resilience and integrity keep mandatory full gate and deduplicate syntax a
  const p=select(['src/capabilities/default-bus.js']);assert.ok(p.full&&p.install&&p.security&&p.check);
  assert.equal(p.tests.length,new Set(p.tests).size);assert.equal(p.syntax.length,new Set(p.syntax).size);
  assert.ok(!select(['tests/gen2/self-audit-supervisor.test.mjs'],{baseRef:'other'}).families.includes('mel-self-audit-supervisor-ci'));
+});
+
+test('multi-cycle and contingency preserve legacy tests, isolated mock environment and non-PR triggers',()=>{
+ const gen=families.find(x=>x.name==='gen2-17-multi-cycle-ci');
+ const p=select(['src/evolution/example.js']);assert.ok(p.full&&p.install&&p.security&&p.check);
+ for(const t of gen.zeroCostTests)assert.ok(p.zeroCostTests.includes(t),t);
+ for(const t of gen.syntax)assert.ok(p.syntax.includes(t),t);
+ assert.equal(p.zeroCostTests.length,new Set(p.zeroCostTests).size);
+ const contingency=families.find(x=>x.name==='contingency-external-monitor');
+ const q=select(['src/continuity/example.js']);assert.ok(q.install);assert.ok(q.tests.includes('tests/contingency-example.test.mjs'));
+ for(const t of contingency.tests.filter(t=>!t.includes('*')))assert.ok(q.tests.includes(t),t);
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ assert.match(read(gen.name),/push:\n    branches:\n      - 'work\/gen2-17-multi-cycle-proof'/);
+ assert.match(read(contingency.name),/schedule:\n    - cron: '\*\/15 \* \* \* \*'/);
+ assert.match(read(contingency.name),/source-rescue:/);
+ assert.match(read('linux-contracts-ci'),/env:\{\.\.\.process\.env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'\}/);
+ for(const f of [gen,contingency])for(const t of [...f.tests,...(f.zeroCostTests||[])])assert.ok(read(f.name).includes(t),t);
 });
