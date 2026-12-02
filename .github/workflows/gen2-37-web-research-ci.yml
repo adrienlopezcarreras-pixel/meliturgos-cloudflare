@@ -28,6 +28,11 @@ on:
 permissions:
   contents: read
 
+# Only supersede obsolete validation of the same PR; never cancel a manual or push run.
+concurrency:
+  group: gen2-37-web-research-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     runs-on: ubuntu-latest
