@@ -26,17 +26,26 @@ test('shared, empty and unclassified changes never silently skip eligible gates'
 test('original jobs remain callable with their prior push/manual triggers and exact SHA assertion',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const router=read('.github/workflows/mel-evidence-contracts-ci.yml');
+ const linux=read('.github/workflows/linux-contracts-ci.yml');
  for(const s of suites){
   const legacy=read('.github/workflows/'+s.name+'.yml');
   assert.match(legacy,/^  workflow_call:/m);
   assert.doesNotMatch(legacy,/^  pull_request:/m);
   assert.equal(/^  workflow_dispatch:/m.test(legacy),s.manual);
   assert.ok(router.includes('uses: ./.github/workflows/'+s.name+'.yml'));
-  for(const p of s.paths)assert.ok(router.includes("      - '"+p+"'"),p);
+  for(const p of s.paths)assert.ok((s.name==='professor-ui-audit-ci'?linux:router).includes("      - '"+p+"'"),p);
  }
  assert.match(read('.github/workflows/gen2-47-r2-byte-backup-ci.yml'),/^  push:/m);
  assert.match(read('.github/workflows/predeploy-binder-safety-ci.yml'),/Verify exact tested SHA/);
  assert.match(read('.github/workflows/professor-ui-audit-ci.yml'),/npm test/);
  assert.match(router,/permissions:\n  contents: read/);
  assert.doesNotMatch(router,/secrets: inherit/);
+});
+
+test('automatic evidence route excludes migrated Professor only; independent proofs and manual audit survive',()=>{
+ assert.deepEqual(selectPlan(['src/evolution/autonomy-runtime-core.js'],{excludeProfessor:true}),[]);
+ assert.deepEqual(selectPlan(['src/backup/r2-byte-backup.js'],{excludeProfessor:true}),['gen2-47-r2-byte-backup-ci']);
+ assert.deepEqual(selectPlan(['src/evolution/autonomy-control.js'],{excludeProfessor:true}),['predeploy-binder-safety-ci']);
+ assert.equal(selectPlan(sharedPaths,{excludeProfessor:true}).length,3);
+ assert.equal(selectPlan([],{event:'workflow_dispatch'}).length,3);
 });

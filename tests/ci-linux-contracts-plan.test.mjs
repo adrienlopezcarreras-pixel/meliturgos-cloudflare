@@ -202,3 +202,17 @@ test('Evolution uses one machine without dropping the exact-head, syntax, securi
  assert.equal((legacy.match(/node --check /g)||[]).length,13);
  assert.equal(legacy.match(/run: node --test (.+)/)[1].split(' ').length,10);
 });
+
+test('Professor audits use one merged Linux installation and regression with original browser artifact',()=>{
+ const f=families.find(x=>x.name==='professor-ui-audit-ci');assert.ok(f);
+ const original=readFileSync(new URL('../.github/workflows/professor-ui-audit-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const expected=[...new Set([...original.matchAll(/^\s*(?:run: node --test |node --test )((?:tests\/[^\s]+\s*)+)/gm)].flatMap(m=>m[1].trim().split(/\s+/)))];
+ assert.deepEqual(f.tests,expected);
+ const p=select(['src/evolution/autonomy-runtime-core.js']);assert.ok(p.professorBrowser&&p.install&&p.full&&p.check);
+ for(const t of expected)assert.ok(p.tests.includes(t),t);
+ assert.ok(entry.includes('scripts/verify-interface-browser.mjs'));
+ assert.ok(entry.includes('MEL_TEST_BROWSER_PATH:'));
+ assert.ok(entry.includes('name: mel-interface-browser-proof'));
+ assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
+});

@@ -2,7 +2,7 @@ name: Professor UI audit CI
 
 on:
   workflow_call:
-  # Automatic PR validation is routed by mel-evidence-contracts-ci.yml.
+  # Automatic PR validation is routed by linux-contracts-ci.yml.
   workflow_dispatch:
 
 permissions:
