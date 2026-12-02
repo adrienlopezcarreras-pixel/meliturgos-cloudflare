@@ -162,7 +162,7 @@ export async function verifyCompletionEvidence(completion, env = {}, { fetchImpl
 
 export async function fetchCompletionRecords(env = {}, { fetchImpl = fetch } = {}) {
   const url = String(env.MEL_TEACHER_COMPLETIONS_URL || defaultCompletionsUrl(env));
-  const response = await fetchImpl(url, { headers: { accept: 'text/plain', 'user-agent': 'meliturgos-completion-reconciler' } });
+  const response = await fetchImpl(url, { headers: { accept: 'text/plain', 'user-agent': 'meliturgos-completion-reconciler' }, signal: AbortSignal.timeout(20_000) });
   if (response.status === 404) return [];
   if (!response.ok) {
     const error = new Error(`COMPLETIONS_FETCH_FAILED_${response.status}`);
