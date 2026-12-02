@@ -1,5 +1,6 @@
 // VIA ONE — device possession transport, not account authentication. Developed by Adrien Lopez.
 import {createTrustedDevices} from './d1-trusted-devices.js';
+import {createTrustedDeviceConfirmationHttp} from './trusted-device-confirmation-http.mjs';
 const prefix='/api/via-one/native/v1/device/';
 const hex=(x,n)=>typeof x==='string'&&x.length===n&&!/[^a-f0-9]/.test(x);
 const reply=(status,body)=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff'}});
@@ -13,8 +14,10 @@ async function read(request){
 export function createTrustedDeviceHttp({db,origin,reserveAttempt,cryptoProvider=globalThis.crypto,now=()=>Date.now()}={}){
  // Registration and revocation are deliberately absent from this public transport.
  const service=createTrustedDevices({db,origin,reserveAttempt,cryptoProvider,now,authorizeRegistration:async()=>false});
+ const confirmation=createTrustedDeviceConfirmationHttp({db,origin,reserveAttempt,cryptoProvider,now});
  return async request=>{
   const u=new URL(request.url);if(!u.pathname.startsWith(prefix))return null;
+  if(u.pathname.startsWith(prefix+'confirm/'))return confirmation(request);
   const route=u.pathname.slice(prefix.length),begin=route==='begin';if(!begin&&route!=='finish')return reply(404,{ok:false,error:'NOT_FOUND'});
   if(request.method!=='POST')return reply(405,{ok:false,error:'METHOD_DENIED'});
   if(u.origin!==origin||u.search||['cookie','origin','sec-fetch-site','authorization'].some(k=>request.headers.has(k)))return deny();
