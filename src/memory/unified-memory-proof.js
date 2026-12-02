@@ -13,6 +13,13 @@ export async function verifyUnifiedOperationalMemory(env = {}) {
   if (!db?.prepare) fail('UNIFIED_MEMORY_PROOF_DB_UNAVAILABLE');
   const owner = String(env.MELITURGOS_USER || '').trim();
   if (!owner) fail('UNIFIED_MEMORY_PROOF_OWNER_REQUIRED');
+  // Archive storage is provisioned lazily by the importer. Missing tables
+  // are missing evidence, not a reason to create schema during a read-only proof.
+  const schema = await db.prepare(`SELECT name FROM sqlite_master
+    WHERE type='table' AND name IN ('memories','archive_messages','conversations')`).all();
+  const tables = new Set((schema?.results || []).map(row=>row.name));
+  if (!['memories','archive_messages','conversations'].every(name=>tables.has(name)))
+    fail('UNIFIED_MEMORY_PROOF_INSUFFICIENT_DATA');
   const now = Date.now();
   const candidates = (await db.prepare(`SELECT id,substr(content,1,1600) AS content
     FROM memories WHERE (valid_until IS NULL OR valid_until>?)
