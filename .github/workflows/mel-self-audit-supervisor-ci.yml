@@ -1,17 +1,7 @@
 name: mel-self-audit-supervisor-ci
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'src/diagnostics/self-audit-supervisor.js'
-      - 'src/capabilities/self-audit-capability.js'
-      - 'src/capabilities/default-bus.js'
-      - 'src/index.js'
-      - 'src/roadmap/master-roadmap.js'
-      - 'wrangler.jsonc'
-      - 'tests/gen2/self-audit-supervisor.test.mjs'
-      - '.github/workflows/mel-self-audit-supervisor-ci.yml'
+  workflow_dispatch:
   push:
     branches: [main]
     paths:

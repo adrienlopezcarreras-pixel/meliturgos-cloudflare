@@ -320,6 +320,81 @@ export const families = [
   "check": true,
   "security": true
 }
+,
+{
+  "name": "mel-res-03-provider-escape-ci",
+  "paths": [
+    "src/portability/provider-escape-capsule.js",
+    "src/capabilities/default-bus.js",
+    "tests/gen2/provider-escape-capsule.test.mjs",
+    ".github/workflows/mel-res-03-provider-escape-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/provider-escape-capsule.test.mjs"
+  ],
+  "syntax": [
+    "src/portability/provider-escape-capsule.js",
+    "src/capabilities/default-bus.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "security": true
+},
+{
+  "name": "gen2-55-data-integrity-ci",
+  "paths": [
+    "src/diagnostics/data-integrity.js",
+    "src/diagnostics/final-maturity-audit.js",
+    "src/capabilities/default-bus.js",
+    "src/persistence/migrations.js",
+    "src/persistence/gen2-schema.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/data-integrity.test.mjs",
+    "tests/final-maturity-audit.test.mjs",
+    ".github/workflows/gen2-55-data-integrity-ci.yml"
+  ],
+  "tests": [
+    "tests/data-integrity.test.mjs",
+    "tests/final-maturity-audit.test.mjs",
+    "tests/gen2/contracts.test.mjs"
+  ],
+  "syntax": [
+    "src/diagnostics/data-integrity.js",
+    "src/diagnostics/final-maturity-audit.js",
+    "src/capabilities/default-bus.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "security": true
+},
+{
+  "name": "mel-self-audit-supervisor-ci",
+  "paths": [
+    "src/diagnostics/self-audit-supervisor.js",
+    "src/capabilities/self-audit-capability.js",
+    "src/capabilities/default-bus.js",
+    "src/index.js",
+    "src/roadmap/master-roadmap.js",
+    "wrangler.jsonc",
+    "tests/gen2/self-audit-supervisor.test.mjs",
+    ".github/workflows/mel-self-audit-supervisor-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/self-audit-supervisor.test.mjs",
+    "tests/gen2/persistent-capability-stress.test.mjs",
+    "tests/lora-training-heartbeat.test.mjs",
+    "tests/gen2/sovereignty-candidate-validator.test.mjs",
+    "tests/resilience-survival.test.mjs"
+  ],
+  "syntax": [],
+  "install": true,
+  "check": true,
+  "branches": [
+    "main"
+  ]
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",
@@ -399,6 +474,8 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
      for(const path of matches)tests.add(path);
     } else tests.add(t);
    }
+   for(const t of f.syntax||[])syntax.add(t);
+   full ||= !!f.full;
    install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
    check ||= !!f.check;security ||= !!f.security;
   } else throw Error('unhandled family '+f.name);

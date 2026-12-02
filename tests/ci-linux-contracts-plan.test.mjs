@@ -73,3 +73,16 @@ test('additional three families preserve exact legacy tests, install mode and ma
  assert.ok(!select(['src/revenue/example.js'],{baseRef:'other'}).families.includes('mel-work-free-validation'));
  const result=select(['tests/gen2/companion-ollama-result-route.integration.test.mjs']);assert.equal(result.tests.filter(t=>t==='tests/gen2/companion-late-ollama-result.test.mjs').length,1);
 });
+
+test('resilience and integrity keep mandatory full gate and deduplicate syntax and tests',()=>{
+ for(const name of ["mel-res-03-provider-escape-ci","gen2-55-data-integrity-ci","mel-self-audit-supervisor-ci"]){
+  const f=families.find(x=>x.name===name);assert.ok(f);
+  for(const path of f.paths){const p=select([path]);assert.ok(p.families.includes(name),path);for(const t of f.tests)assert.ok(p.tests.includes(t),t);for(const s of f.syntax)assert.ok(p.syntax.includes(s),s);if(f.full)assert.equal(p.full,true);}
+  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+  for(const t of f.tests)assert.ok(legacy.includes(t),t);
+  if(f.full)assert.match(legacy,/run: npm test/);
+ }
+ const p=select(['src/capabilities/default-bus.js']);assert.ok(p.full&&p.install&&p.security&&p.check);
+ assert.equal(p.tests.length,new Set(p.tests).size);assert.equal(p.syntax.length,new Set(p.syntax).size);
+ assert.ok(!select(['tests/gen2/self-audit-supervisor.test.mjs'],{baseRef:'other'}).families.includes('mel-self-audit-supervisor-ci'));
+});

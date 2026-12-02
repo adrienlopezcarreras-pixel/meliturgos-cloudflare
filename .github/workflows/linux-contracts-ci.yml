@@ -198,6 +198,20 @@ on:
       - 'tests/revenue/taskmarket-task-policy.test.mjs'
       - 'tests/revenue/taskmarket-worker-cycle.test.mjs'
       - 'tests/release-ai-planning-retry.test.mjs'
+      - 'src/portability/provider-escape-capsule.js'
+      - 'tests/gen2/provider-escape-capsule.test.mjs'
+      - '.github/workflows/mel-res-03-provider-escape-ci.yml'
+      - 'src/diagnostics/data-integrity.js'
+      - 'src/diagnostics/final-maturity-audit.js'
+      - 'src/persistence/migrations.js'
+      - 'src/persistence/gen2-schema.js'
+      - 'tests/data-integrity.test.mjs'
+      - 'tests/final-maturity-audit.test.mjs'
+      - '.github/workflows/gen2-55-data-integrity-ci.yml'
+      - 'src/diagnostics/self-audit-supervisor.js'
+      - 'src/capabilities/self-audit-capability.js'
+      - 'tests/gen2/self-audit-supervisor.test.mjs'
+      - '.github/workflows/mel-self-audit-supervisor-ci.yml'
   workflow_dispatch:
 permissions:
   contents: read
