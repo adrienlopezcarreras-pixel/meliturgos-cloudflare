@@ -46,3 +46,34 @@ test('a local reply cannot count as a reserved cloud review even if a transport 
   const adapter=createWorkersAIAdapter({env:{AI:{run:async()=>({response:'looks valid',local:true,model:'pc:qwen3:8b'})}},modelId:MODEL});
   await assert.rejects(adapter.invoke({input:'review independently',context:{purpose:'state-of-play-before-development'}}),{code:'COUNCIL_LOCAL_SUBSTITUTE_REFUSED'});
 });
+
+for (const purpose of ['MEL_APPROVED_IMPLEMENTATION_PLAN', 'MEL_APPROVED_IMPLEMENTATION_PLAN_REPAIR']) {
+  test(`approved planner ${purpose} preserves real model identity and the neuron budget`, async () => {
+    const DB = sqliteD1();
+    const cloud = [];
+    let local = 0;
+    try {
+      const env = withNeuronBudget({ DB, AI: { run: async (model, inputs) => {
+        cloud.push({ model, inputs });
+        return { response: 'Distinct fixture plan', usage: { prompt_tokens: 10, completion_tokens: 10 } };
+      } } }, { localRun: async () => { local++; return { response: 'local', local: true }; } });
+      bindLocalPcWorkersAi(env, async () => { local++; return { ok: true, text: 'local' }; });
+      const models = [MODEL, '@cf/google/gemma-4-26b-a4b-it'];
+      for (const modelId of models) {
+        const adapter = createWorkersAIAdapter({ env, modelId });
+        await adapter.invoke({ input: 'Prepare approved change', context: { purpose } });
+      }
+      assert.equal(local, 0);
+      assert.deepEqual(cloud.map(row => row.model), models);
+      assert.ok(cloud.every(row => !Object.hasOwn(row.inputs, 'neuron_reserve')));
+      assert.deepEqual(cloud[1].inputs.chat_template_kwargs, { enable_thinking: false });
+      assert.equal((await readNeuronBudget(DB)).calls, 2);
+      await DB.prepare('UPDATE mel_ai_neuron_budget SET neurons=9000 WHERE day=?').bind(new Date().toISOString().slice(0, 10)).run();
+      await assert.rejects(createWorkersAIAdapter({ env, modelId: MODEL }).invoke({ input: 'No paid fallback', context: { purpose } }), { code: 'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED' });
+      assert.equal(cloud.length, 2);
+      assert.equal(local, 0);
+      const substitute = createWorkersAIAdapter({ env: { AI: { run: async () => ({ response: 'local', model: 'pc:qwen3:8b', local: true }) } }, modelId: MODEL });
+      await assert.rejects(substitute.invoke({ input: 'No false provider identity', context: { purpose } }), { code: 'PLANNER_LOCAL_SUBSTITUTE_REFUSED' });
+    } finally { DB.close(); }
+  });
+}
