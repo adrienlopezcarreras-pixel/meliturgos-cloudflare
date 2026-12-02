@@ -13,6 +13,7 @@ test('backup-only recovery delegates to the sole canonical release workflow with
   assert.doesNotMatch(wrapper,/wrangler\s+(deploy|publish)|\brun:/);
   const y=await readFile(new URL('deploy-cloudflare-release.yml',dir),'utf8');
   assert.match(y,/workflow_call:/);
+  assert.match(y,/startsWith\(github\.workflow_ref, format\('\{0\}\/.github\/workflows\/deploy-cloudflare-release\.yml@', github\.repository\)\)/);
   assert.match(y,/^  deploy:\n    if: github.workflow == 'deploy-cloudflare-release'/m);
   assert.match(y,/^  post-release-health:\n[\s\S]*?    needs: deploy/m);
   assert.match(y,/^  resume-verified-repair:\n[\s\S]*?    needs: \[deploy, post-release-health\]/m);

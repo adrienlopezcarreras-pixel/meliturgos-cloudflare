@@ -81,7 +81,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.workflow == 'deploy-cloudflare-release'
+    if: github.workflow == 'deploy-cloudflare-release' && startsWith(github.workflow_ref, format('{0}/.github/workflows/deploy-cloudflare-release.yml@', github.repository))
     # Cross-workflow secret/identity lane, distinct from whole-release ordering.
     # Child probes must be able to acquire this lane after deployment.
     concurrency:
