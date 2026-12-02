@@ -119,5 +119,22 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
       queued.push({ fingerprint: row.fingerprint, job_id: result.job_id });
     }
   }
-  return { ok: true, status: 'ERROR_REPAIRS_QUEUED', queued: queued.length, repairs: queued };
+  // Diagnose missing canonical jobs without replaying unknown side effects.
+  // Keep the sample bounded and never include the stored request payload.
+  const missing = (await db.prepare(`SELECT e.job_id,e.repairs,
+      CASE WHEN s.generation=e.repairs THEN 1 ELSE 0 END AS snapshot_present
+    FROM mel_error_ledger e LEFT JOIN mel_error_repair_snapshot s ON s.fingerprint=e.fingerprint
+    WHERE e.status='QUEUED' AND e.queued_at <= ?
+    ${table ? 'AND NOT EXISTS (SELECT 1 FROM dev_jobs j WHERE j.id=e.job_id)' : ''}
+    ORDER BY e.queued_at ASC,e.fingerprint ASC LIMIT 21`).bind(now - DAY_MS).all())?.results || [];
+  const reconciliation = {
+    status: missing.length ? 'RECONCILIATION_REQUIRED' : 'NO_MISSING_REPAIRS',
+    truncated: missing.length > 20,
+    missing_jobs: missing.slice(0,20).map(row => ({
+      job_id: row.job_id || null,
+      generation: Number(row.repairs),
+      snapshot_present: Number(row.snapshot_present) === 1,
+    })),
+  };
+  return { ok: true, status: 'ERROR_REPAIRS_QUEUED', queued: queued.length, repairs: queued, reconciliation };
 }

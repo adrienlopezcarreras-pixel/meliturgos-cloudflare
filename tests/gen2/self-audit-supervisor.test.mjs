@@ -836,3 +836,23 @@ test('monthly backup checkpoint survives a narrower daily pass and candidate lim
   assert.equal(result.report.tasks['monthly-system-backup-drill'].job_id, 'backup-proof');
   assert.equal(store.state.task_checkpoint, null);
 });
+
+test('supervisor persists reconciliation diagnostics without turning missing repair evidence into another repair', async () => {
+  const store = new MemoryStateStore();
+  const result = await runMelSelfAuditSupervisor({}, {
+    bus: fakeBus(), stateStore: store, forceLevel: 'HEARTBEAT', maxLevel: 'HEARTBEAT',
+    deps: baseDeps({
+      getAutonomyControl: async () => ({ max_autonomy: true, paused: false }),
+      queueErrorRepairs: async () => ({
+        ok: true, status: 'ERROR_REPAIRS_QUEUED', queued: 0,
+        reconciliation: { status: 'RECONCILIATION_REQUIRED', truncated: false,
+          missing_jobs: [{ job_id: 'missing-repair', generation: 1, snapshot_present: true }] },
+      }),
+      enqueueDevelopment: async () => { throw Error('unexpected duplicate repair'); },
+    }),
+  });
+  assert.equal(result.report.tasks['error-ledger'].reconciliation.missing_jobs[0].job_id, 'missing-repair');
+  assert.equal(store.state.last_report.tasks['error-ledger'].reconciliation.status, 'RECONCILIATION_REQUIRED');
+  assert.equal(store.state.failure_streaks['error-ledger'], 0);
+  assert.equal(result.report.repair, null);
+});
