@@ -1,0 +1,48 @@
+// VIA ONE — isolated Worker entry mount. Developed by Adrien Lopez.
+// A trusted service binding must implement the identity HTTP contract.
+import {createIdentityPage} from './identity-page.js';
+const prefix='/api/via-one/identity/v1/';
+const assets=new Set(['/via-one/login','/via-one/login.css','/via-one/login.js']);
+const routes=new Map([['session','GET'],['passkey/begin','POST'],['passkey/finish','POST'],['password-totp','POST'],['logout','POST']]);
+const safeHeaders={'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY','strict-transport-security':'max-age=31536000','content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"};
+function httpsOrigin(value){try{const u=new URL(value);return u.protocol==='https:'&&u.origin===value?value:null;}catch{return null;}}
+const reply=(status,error,extra={})=>Response.json({ok:false,error},{status,headers:{...safeHeaders,...extra}});
+function sessionCookie(value){
+ const parts=(value||'').split(';').map(x=>x.trim()).filter(x=>x.startsWith('__Host-via_session='));
+ if(parts.length>1||parts.some(x=>!/^__Host-via_session=[a-f0-9]{64}$/.test(x)))throw Error('INVALID_COOKIE');
+ return parts[0]||null;
+}
+function secure(response){const headers=new Headers(response.headers);for(const [k,v] of Object.entries(safeHeaders))if(!headers.has(k))headers.set(k,v);return new Response(response.body,{status:response.status,headers});}
+export async function maybeHandleViaIdentity(request,env={}){
+ const u=new URL(request.url),origin=httpsOrigin(env.VIA_IDENTITY_ORIGIN),legacy=httpsOrigin(env.MEL_PUBLIC_ORIGIN);
+ const isolated=!!origin&&!!legacy&&origin!==legacy&&new URL(origin).hostname!==new URL(legacy).hostname;
+ const reserved=assets.has(u.pathname)||u.pathname.startsWith(prefix)||u.pathname.startsWith('/via-one/')||u.pathname.startsWith('/api/via-one/');
+ if(!isolated||u.origin!==origin)return reserved?reply(404,'NOT_FOUND'):null;
+ // A dedicated identity origin never falls through to MEL, even when disabled.
+ if(!reserved)return reply(404,'NOT_FOUND');
+ if(env.VIA_IDENTITY_ENABLED!=='true'||typeof env.VIA_IDENTITY_SERVICE?.fetch!=='function')return reply(503,'IDENTITY_UNAVAILABLE');
+ if(u.search)return reply(403,'ORIGIN_DENIED');
+ if(assets.has(u.pathname))return secure(createIdentityPage({origin})(request));
+ const method=routes.get(u.pathname.slice(prefix.length));
+ if(!u.pathname.startsWith(prefix)||!method)return reply(404,'NOT_FOUND');
+ if(request.method!==method)return reply(405,'METHOD_DENIED',{allow:method});
+ if(request.headers.get('sec-fetch-site')==='cross-site'||(method==='POST'&&request.headers.get('origin')!==origin))return reply(403,'ORIGIN_DENIED');
+ try{
+  const headers=new Headers();
+  for(const name of ['origin','content-type','content-length','sec-fetch-site']){const value=request.headers.get(name);if(value!==null)headers.set(name,value);}
+  const cookie=sessionCookie(request.headers.get('cookie'));if(cookie)headers.set('cookie',cookie);
+  // Deliberately omit Authorization, legacy cookies, user/role and source headers.
+  const upstream=await env.VIA_IDENTITY_SERVICE.fetch(new Request(request,{headers,redirect:'manual'}));
+  if(!(upstream instanceof Response)||![200,400,401,403,404,405,409,429,503].includes(upstream.status)||!/^application\/json(?:\s*;|$)/i.test(upstream.headers.get('content-type')||''))return reply(503,'IDENTITY_UNAVAILABLE');
+  const out=new Headers(safeHeaders);out.set('content-type','application/json; charset=utf-8');
+  const set=upstream.headers.get('set-cookie');
+  if(set!==null){
+   const issue=/^__Host-via_session=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict$/;
+   const clear='__Host-via_session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0';
+   if(upstream.status!==200||!((['password-totp','passkey/finish'].includes(u.pathname.slice(prefix.length))&&issue.test(set))||(u.pathname===prefix+'logout'&&set===clear)))return reply(503,'IDENTITY_UNAVAILABLE');
+   out.set('set-cookie',set);
+  }
+  if(upstream.status===200&&['password-totp','passkey/finish','logout'].includes(u.pathname.slice(prefix.length))&&!set)return reply(503,'IDENTITY_UNAVAILABLE');
+  return new Response(upstream.body,{status:upstream.status,headers:out});
+ }catch{return reply(503,'IDENTITY_UNAVAILABLE');}
+}

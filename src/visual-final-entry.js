@@ -1,4 +1,5 @@
 import app from './preview-auth-entry.js';
+import { maybeHandleViaIdentity } from './via-one/identity-mount.js';
 import { rejectCrossSiteMutation } from './core/security.js';
 import { withStoredZeroCostProofs, requestZeroCostProofRefresh } from './augmentio/zero-cost-proof-store.js';
 import { withNeuronBudget } from './augmentio/neuron-budget.js';
@@ -107,6 +108,9 @@ export async function finalizeVisualResponse(response, pathname) {
 
 export default {
   async fetch(request, env, ctx) {
+    // Isolated identity surface owns its stricter CSP and authentication.
+    const identityResponse = await maybeHandleViaIdentity(request, env);
+    if (identityResponse) return identityResponse;
     const crossSiteDenied = rejectCrossSiteMutation(request);
     if (crossSiteDenied) return hardenResponseHeaders(crossSiteDenied);
     env = await withStoredZeroCostProofs(env);
