@@ -43,3 +43,25 @@ test('device selection preserves the caller-selected pinned device path',async()
  assert.match(section,/return engineHeartbeatFresh\(row,\{now,onlineWithinMs\}\)\?row:null/);
  assert.match(src,/requireReadyLocalAi:needsReadyLocalAi/);
 });
+
+test('remote liveness rejects future, absent and invalid native or engine heartbeats',()=>{
+ const bad=[
+  row('future-native',{lastSeen:now+1}),
+  row('future-engine',{engineSeen:now+1}),
+  row('zero-native',{lastSeen:0}),
+  row('zero-engine',{engineSeen:0}),
+  row('invalid-native',{lastSeen:'not-a-timestamp'}),
+  row('invalid-engine',{engineSeen:'not-a-timestamp'}),
+  row('infinite-native',{lastSeen:Infinity}),
+  row('infinite-engine',{engineSeen:'Infinity'}),
+  row('expired-native',{lastSeen:now-35000}),
+  row('expired-engine',{engineSeen:now-35000})
+ ];
+ for(const item of bad){
+  assert.equal(pick([item],{now}),null,item.id);
+  assert.equal(pick([item],{now,requireReadyLocalAi:true}),null,item.id);
+ }
+ const healthy=row('healthy',{lastSeen:now,engineSeen:now});
+ assert.equal(pick([...bad,healthy],{now})?.id,'healthy');
+ assert.equal(pick([...bad,healthy],{now,requireReadyLocalAi:true})?.id,'healthy');
+});

@@ -24,6 +24,7 @@ import { runDependencyLongevityWatchRuntime } from "./evaluation/dependency-long
 import { runSovereigntyReplacementWatchRuntime } from "./evaluation/sovereignty-watch-runtime.js";
 import { runConfiguredAiCandidateValidationRuntime } from "./portability/configured-ai-candidate-validation-runtime.js";
 import { runCompanionAiPrevalidationRuntime } from "./portability/companion-ai-prevalidation-runtime.js";
+import { runPeriodicCompanionReceiptRecovery } from "./portability/periodic-companion-receipt-store.js";
 import { runCompanionSourceControlPrevalidationRuntime } from "./portability/companion-source-control-prevalidation-runtime.js";
 import { runCompanionInfrastructurePrevalidationRuntime } from "./portability/companion-infrastructure-prevalidation-runtime.js";
 import { maybeHandleAutonomyApi } from "./evolution/autonomy-api.js";
@@ -851,6 +852,20 @@ export default {
             return null;
           }),
         ];
+
+    // Existing cron only: recover outstanding remote commands independently
+    // of candidate validation and Windows liveness. No new dispatch or replay.
+    // Throttle to quarter-hour ticks plus the existing hourly maintenance.
+    const scheduledMinute = new Date(Number(controller?.scheduledTime) || Date.now()).getUTCMinutes();
+    if (maintenanceCron || (!dailySelfAuditCron && scheduledMinute % 15 === 0)) {
+      tasks.push(runPeriodicCompanionReceiptRecovery(env).then(result => {
+        if (result?.ok === false) console.error('[MEL receipt recovery] pending:', result.receipt_reason || result.reason);
+        return result;
+      }).catch(error => {
+        console.error('[MEL receipt recovery] scheduled reconciliation failed:', error?.code || error?.message || error);
+        return null;
+      }));
+    }
 
     const work = Promise.allSettled(tasks);
     if (ctx?.waitUntil) ctx.waitUntil(work);

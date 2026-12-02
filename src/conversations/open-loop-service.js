@@ -15,6 +15,51 @@ function clone(value) {
   return value == null ? value : JSON.parse(JSON.stringify(value));
 }
 
+function assertLoopIdentity(previous, { owner, taskId, conversationId }) {
+  if (!previous) return;
+  if (previous.owner !== asText(owner) ||
+      (taskId != null && previous.taskId !== asText(taskId)) ||
+      (conversationId != null && previous.conversationId !== asText(conversationId))) {
+    throw Object.assign(new Error('OPEN_LOOP_IDENTITY_MISMATCH'), {
+      code: 'OPEN_LOOP_IDENTITY_MISMATCH', status: 403,
+    });
+  }
+}
+
+function assertLoopUnclaimed(previous) {
+  // Only the claim protocol can settle or recover a claimed mission. In
+  // particular, a late event must not release an expired claim either.
+  if (previous?.leaseToken) {
+    throw Object.assign(new Error('OPEN_LOOP_CLAIM_ACTIVE'), {
+      code: 'OPEN_LOOP_CLAIM_ACTIVE', status: 409,
+    });
+  }
+}
+
+// Compare the entire mutable snapshot, not only updatedAt: two legitimate
+// writers can observe the same clock tick. No schema migration is necessary.
+const SNAPSHOT_COLUMNS = [
+  'source_event_id', 'status', 'priority', 'next_action', 'resume_at',
+  'checkpoint_json', 'metadata_json', 'created_at', 'updated_at',
+  'completed_at', 'lease_token', 'lease_until',
+];
+function loopSnapshot(loop) {
+  return loop ? [
+    loop.sourceEventId, loop.status, loop.priority, loop.nextAction, loop.resumeAt,
+    JSON.stringify(loop.checkpoint || {}), JSON.stringify(loop.metadata || {}),
+    loop.createdAt, loop.updatedAt, loop.completedAt, loop.leaseToken, loop.leaseUntil,
+  ] : SNAPSHOT_COLUMNS.map(() => null);
+}
+function loopWriteConflict() {
+  return Object.assign(new Error('OPEN_LOOP_WRITE_CONFLICT'), {
+    code: 'OPEN_LOOP_WRITE_CONFLICT', status: 409,
+  });
+}
+function assertExpectedIdentity(expected, loop) {
+  if (expected && expected.id !== loop.id) throw loopWriteConflict();
+  assertLoopIdentity(expected, loop);
+}
+
 function normalizeStatus(status) {
   const value = asText(status).toLowerCase();
   if (ACTIVE_STATUSES.has(value) || TERMINAL_STATUSES.has(value) || value === 'resuming') return value;
@@ -129,10 +174,11 @@ export class D1OpenLoopStore {
     return rowToLoop(await this.db.prepare('SELECT * FROM mel_open_loops WHERE id=?').bind(id).first());
   }
 
-  async upsert(input) {
+  async upsert(input, { expected = null } = {}) {
     await this.ready();
     const loop = normalizeLoop(input, input.updatedAt || Date.now());
-    await this.db.prepare(`INSERT INTO mel_open_loops(
+    assertExpectedIdentity(expected, loop);
+    const result = await this.db.prepare(`INSERT INTO mel_open_loops(
       id, owner, task_id, conversation_id, source_event_id, status, priority,
       next_action, resume_at, checkpoint_json, metadata_json, created_at,
       updated_at, completed_at, lease_token, lease_until
@@ -151,7 +197,13 @@ export class D1OpenLoopStore {
       updated_at=excluded.updated_at,
       completed_at=excluded.completed_at,
       lease_token=excluded.lease_token,
-      lease_until=excluded.lease_until`).bind(
+      lease_until=excluded.lease_until
+    WHERE mel_open_loops.owner=excluded.owner
+      AND mel_open_loops.task_id=excluded.task_id
+      AND mel_open_loops.conversation_id=excluded.conversation_id
+      AND mel_open_loops.lease_token IS NULL
+      AND ?=1
+      ${SNAPSHOT_COLUMNS.map(column => `AND mel_open_loops.${column} IS ?`).join('\n      ')}`).bind(
       loop.id,
       loop.owner,
       loop.taskId,
@@ -168,13 +220,27 @@ export class D1OpenLoopStore {
       loop.completedAt,
       loop.leaseToken,
       loop.leaseUntil,
+      expected ? 1 : 0,
+      ...loopSnapshot(expected),
     ).run();
-    return this.get(loop.id);
+    const changed = result?.meta?.changes;
+    if (changed === 0) {
+      const current = await this.get(loop.id);
+      assertLoopIdentity(current, loop);
+      assertLoopUnclaimed(current);
+      // A claim may have settled between the rejected write and this read.
+      // Still reject the stale write; do not retry an obsolete snapshot.
+      throw loopWriteConflict();
+    }
+    if (changed !== 1) throw new Error('OPEN_LOOP_UPSERT_UNVERIFIED');
+    const saved = await this.get(loop.id);
+    assertLoopIdentity(saved, loop);
+    return saved;
   }
 
   // A completed resume may commit only while it still owns the exact D1
   // claim. An expired/replaced worker cannot overwrite a successor's result.
-  async commitClaim(input, expectedToken) {
+  async commitClaim(input, expectedToken, { now = Date.now() } = {}) {
     await this.ready();
     const token = asText(expectedToken);
     if (!token) throw new Error('commit claim token required');
@@ -182,14 +248,30 @@ export class D1OpenLoopStore {
     const result = await this.db.prepare(`UPDATE mel_open_loops SET
       status=?, next_action=?, resume_at=?, checkpoint_json=?, metadata_json=?,
       updated_at=?, completed_at=?, lease_token=NULL, lease_until=NULL
-      WHERE id=? AND status='resuming' AND lease_token=?`).bind(
+      WHERE id=? AND status='resuming' AND lease_token=? AND lease_until>?`).bind(
       loop.status, loop.nextAction, loop.resumeAt,
       JSON.stringify(loop.checkpoint || {}), JSON.stringify(loop.metadata || {}),
-      loop.updatedAt, loop.completedAt, loop.id, token,
+      loop.updatedAt, loop.completedAt, loop.id, token, now,
     ).run();
     const changed = Number(result?.meta?.changes);
     if (!Number.isFinite(changed)) throw new Error('OPEN_LOOP_CLAIM_COMMIT_UNVERIFIED');
     return changed === 1 ? this.get(loop.id) : null;
+  }
+
+  async renewClaim(id, { token, now = Date.now(), leaseMs = 60_000 } = {}) {
+    await this.ready();
+    const leaseToken = asText(token);
+    const until = now + leaseMs;
+    if (!leaseToken || !Number.isSafeInteger(now) || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || !Number.isSafeInteger(until)) {
+      throw new Error('OPEN_LOOP_CLAIM_RENEW_INVALID');
+    }
+    const result = await this.db.prepare(`UPDATE mel_open_loops
+      SET lease_until=MAX(lease_until, ?)
+      WHERE id=? AND status='resuming' AND lease_token=? AND lease_until>?`)
+      .bind(until, id, leaseToken, now).run();
+    const changed = result?.meta?.changes;
+    if (changed !== 0 && changed !== 1) throw new Error('OPEN_LOOP_CLAIM_RENEW_UNVERIFIED');
+    return changed === 1;
   }
 
   async listDue({ owner = '', now = Date.now(), limit = 25 } = {}) {
@@ -232,22 +314,41 @@ export class MemoryOpenLoopStore {
     return clone(this.rows.get(id) || null);
   }
 
-  async upsert(input) {
+  async upsert(input, { expected = null } = {}) {
     const loop = normalizeLoop(input, input.updatedAt || Date.now());
+    assertExpectedIdentity(expected, loop);
     const previous = this.rows.get(loop.id);
+    assertLoopIdentity(previous, loop);
+    assertLoopUnclaimed(previous);
+    if (Boolean(previous) !== Boolean(expected) || (previous && JSON.stringify(loopSnapshot(previous)) !== JSON.stringify(loopSnapshot(expected)))) {
+      throw loopWriteConflict();
+    }
     if (previous && !input.createdAt) loop.createdAt = previous.createdAt;
     this.rows.set(loop.id, clone(loop));
     return this.get(loop.id);
   }
 
-  async commitClaim(input, expectedToken) {
+  async commitClaim(input, expectedToken, { now = Date.now() } = {}) {
     const token = asText(expectedToken);
     if (!token) throw new Error('commit claim token required');
     const loop = normalizeLoop(input, input.updatedAt || Date.now());
     const current = this.rows.get(loop.id);
-    if (!current || current.status !== 'resuming' || current.leaseToken !== token) return null;
+    if (!current || current.status !== 'resuming' || current.leaseToken !== token || !(current.leaseUntil > now)) return null;
     this.rows.set(loop.id, clone(loop));
     return this.get(loop.id);
+  }
+
+  async renewClaim(id, { token, now = Date.now(), leaseMs = 60_000 } = {}) {
+    const leaseToken = asText(token);
+    const until = now + leaseMs;
+    if (!leaseToken || !Number.isSafeInteger(now) || !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || !Number.isSafeInteger(until)) {
+      throw new Error('OPEN_LOOP_CLAIM_RENEW_INVALID');
+    }
+    const current = this.rows.get(id);
+    if (!current || current.status !== 'resuming' || current.leaseToken !== leaseToken || !(current.leaseUntil > now)) return false;
+    current.leaseUntil = Math.max(current.leaseUntil, until);
+    this.rows.set(id, clone(current));
+    return true;
   }
 
   async listDue({ owner = '', now = Date.now(), limit = 25 } = {}) {
@@ -273,19 +374,55 @@ export class MemoryOpenLoopStore {
   }
 }
 
+// Keep the scheduler claim alive only while its execution callback is active.
+// Loss of ownership cannot authorize another execution or a stale commit.
+function startOpenLoopClaimHeartbeat(store, claimed, { now, leaseMs, schedule, cancel }) {
+  let expiry = claimed.leaseUntil;
+  let timer = null, pending = null, stopped = false, lost = false;
+  const interval = Math.max(1, Math.floor(leaseMs / 3));
+  const arm = () => {
+    if (!stopped && !lost) timer = schedule(tick, Math.min(interval, Math.max(0, expiry - now())));
+  };
+  function tick() {
+    timer = null;
+    if (stopped || lost || pending) return;
+    const at = now();
+    if (at >= expiry) { lost = true; return; }
+    pending = Promise.resolve().then(async () => {
+      if (await store.renewClaim(claimed.id, { token: claimed.leaseToken, now: at, leaseMs })) {
+        expiry = Math.max(expiry, at + leaseMs);
+      } else lost = true;
+    }).catch(() => { lost = true; }).finally(() => { pending = null; arm(); });
+    return pending;
+  }
+  arm();
+  return {
+    async stop() {
+      stopped = true;
+      if (timer !== null) { cancel(timer); timer = null; }
+      await pending;
+      return !lost && now() < expiry;
+    },
+  };
+}
+
 export class OpenLoopService {
-  constructor(store, { now = () => Date.now(), id = () => crypto.randomUUID() } = {}) {
+  constructor(store, { now = () => Date.now(), id = () => crypto.randomUUID(), schedule = setTimeout, cancel = clearTimeout } = {}) {
     if (!store) throw new Error('open-loop store required');
     this.store = store;
     this.now = now;
     this.id = id;
+    this.schedule = schedule;
+    this.cancel = cancel;
   }
 
   async capture(input = {}) {
     const now = this.now();
     const id = asText(input.id) || openLoopId(input);
     const previous = await this.store.get(id);
+    assertLoopIdentity(previous, input);
     if (previous && input.sourceEventId && previous.sourceEventId === input.sourceEventId) return previous;
+    assertLoopUnclaimed(previous);
     return this.store.upsert(normalizeLoop({
       ...previous,
       ...input,
@@ -296,16 +433,17 @@ export class OpenLoopService {
       checkpoint: input.checkpoint ?? previous?.checkpoint ?? {},
       leaseToken: null,
       leaseUntil: null,
-    }, now));
+    }, now), { expected: previous });
   }
 
   async recordEvent({ id = '', type, taskId, conversationId, owner = '', payload = {}, at } = {}) {
     const now = asNumber(at, this.now());
     const loopId = asText(id) || openLoopId({ taskId, conversationId });
     const previous = await this.store.get(loopId);
+    assertLoopIdentity(previous, { owner, taskId, conversationId });
     if (!previous) {
       if (!taskId || !conversationId) throw new Error('unknown loop requires taskId and conversationId');
-      return this.capture({
+      return this.store.upsert(normalizeLoop({
         id: loopId,
         taskId,
         conversationId,
@@ -315,12 +453,15 @@ export class OpenLoopService {
         nextAction: payload.nextAction || '',
         resumeAt: payload.resumeAt ?? 0,
         checkpoint: payload.checkpoint || {},
-        metadata: { lastEventType: asText(type) },
-      });
+        metadata: { ...(payload.metadata || {}), lastEventType: asText(type) },
+        createdAt: now,
+        updatedAt: now,
+      }, now), { expected: null });
     }
 
     const eventId = asText(payload.eventId);
     if (eventId && previous.sourceEventId === eventId) return previous;
+    assertLoopUnclaimed(previous);
     const status = eventStatus(type, payload) || previous.status;
     return this.store.upsert(normalizeLoop({
       ...previous,
@@ -338,35 +479,43 @@ export class OpenLoopService {
       completedAt: TERMINAL_STATUSES.has(status) ? now : null,
       leaseToken: null,
       leaseUntil: null,
-    }, now));
+    }, now), { expected: previous });
   }
 
   async resumeDue({ owner = '', limit = 10, execute, leaseMs = 60_000, retryDelayMs = 60_000 } = {}) {
     if (typeof execute !== 'function') throw new Error('execute callback required');
+    leaseMs = Math.max(1000, Math.trunc(asNumber(leaseMs, 60_000)));
     const now = this.now();
     const due = await this.store.listDue({ owner, now, limit });
     const outcomes = [];
 
     for (const candidate of due) {
       const token = this.id();
-      const claimed = await this.store.claim(candidate.id, { token, now, leaseMs });
-      if (!claimed) continue;
+      const claimed = await this.store.claim(candidate.id, { token, now: this.now(), leaseMs });
+      if (!claimed || claimed.leaseToken !== token || !(claimed.leaseUntil > this.now())) continue;
+      const heartbeat = startOpenLoopClaimHeartbeat(this.store, claimed, {
+        now: this.now, leaseMs, schedule: this.schedule, cancel: this.cancel,
+      });
+      const deferLost = async () => ({ id: candidate.id, ok: false, advanced: false, deferred: true,
+        error: 'OPEN_LOOP_CLAIM_SUPERSEDED', loop: await this.store.get(candidate.id) });
       try {
         const result = await execute(clone(claimed));
+        if (!await heartbeat.stop()) { outcomes.push(await deferLost()); continue; }
+        const settledAt = this.now();
         const completed = result?.completed === true;
         const status = completed ? 'completed' : normalizeStatus(result?.status || 'resumable');
         const saved = await this.store.commitClaim(normalizeLoop({
           ...claimed,
           status,
           nextAction: result?.nextAction ?? claimed.nextAction,
-          resumeAt: completed ? 0 : Math.max(now, asNumber(result?.resumeAt, now)),
+          resumeAt: completed ? 0 : Math.max(settledAt, asNumber(result?.resumeAt, settledAt)),
           checkpoint: result?.checkpoint ?? claimed.checkpoint,
           metadata: { ...(claimed.metadata || {}), ...(result?.metadata || {}) },
-          updatedAt: now,
-          completedAt: completed ? now : null,
+          updatedAt: settledAt,
+          completedAt: completed ? settledAt : null,
           leaseToken: null,
           leaseUntil: null,
-        }, now), token);
+        }, settledAt), token, { now: settledAt });
         if (!saved) {
           outcomes.push({ id: candidate.id, ok: false, advanced: false, deferred: true,
             error: 'OPEN_LOOP_CLAIM_SUPERSEDED', loop: await this.store.get(candidate.id) });
@@ -374,19 +523,21 @@ export class OpenLoopService {
         }
         outcomes.push({ id: candidate.id, ok: true, advanced: result?.advanced === true, deferred: result?.deferred === true, loop: saved });
       } catch (error) {
+        if (!await heartbeat.stop()) { outcomes.push(await deferLost()); continue; }
+        const settledAt = this.now();
         const saved = await this.store.commitClaim(normalizeLoop({
           ...claimed,
           status: 'failed',
-          resumeAt: now + Math.max(1_000, asNumber(retryDelayMs, 60_000)),
+          resumeAt: settledAt + Math.max(1_000, asNumber(retryDelayMs, 60_000)),
           metadata: {
             ...(claimed.metadata || {}),
             lastError: asText(error?.message || error),
           },
-          updatedAt: now,
+          updatedAt: settledAt,
           completedAt: null,
           leaseToken: null,
           leaseUntil: null,
-        }, now), token);
+        }, settledAt), token, { now: settledAt });
         if (!saved) {
           outcomes.push({ id: candidate.id, ok: false, advanced: false, deferred: true,
             error: 'OPEN_LOOP_CLAIM_SUPERSEDED', loop: await this.store.get(candidate.id) });
