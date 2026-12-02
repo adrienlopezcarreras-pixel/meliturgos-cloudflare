@@ -400,3 +400,44 @@ test('issuer staging refuses promotion when public resource discovery drifts dur
   }),/AUTH_STAGE_DISCOVERY_CHANGED/);
   assert.deepEqual(calls,['discovery','upload','discovery']);
 });
+
+
+test('resource-stage preflight checks explicit identities, exact private service binding and disabled resource scope',async()=>{
+  const {verifyResourceStageSettings}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={expectedSubject:'github%3A325292704',expectedActor:'fixture-actor',expectedOwner:'fixture-owner'};
+  const plain=(name,text)=>({name,type:'plain_text',text});
+  const settings={success:true,result:{bindings:[
+    plain('MCP_RESOURCE_URL','https://meliturgos.adrien-lopezcarreras.workers.dev/mcp'),
+    plain('MCP_OAUTH_ISSUER','https://mel-companion-auth.adrien-lopezcarreras.workers.dev'),
+    plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),
+    plain('MCP_OAUTH_OWNER_SUB',ids.expectedSubject),
+    plain('MELITURGOS_USER',ids.expectedActor),plain('MEL_PERMISSION_OWNER_ID',ids.expectedOwner),
+    plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'},
+    {name:'UNRELATED_SECRET',type:'secret_text',text:'not-for-output'}
+  ]}};
+  const check=(name,value)=>{const copy=structuredClone(settings);const b=copy.result.bindings.find(b=>b.name===name);if(b)Object.assign(b,value);else copy.result.bindings.push({name,...value});return copy;};
+  assert.deepEqual(verifyResourceStageSettings(settings,ids),{resource_configuration_verified:true,resource_scope_enabled:false});
+  assert.doesNotMatch(JSON.stringify(verifyResourceStageSettings(settings,ids)),/not-for-output|fixture-owner/);
+  for(const [name,value,error] of [
+    ['AUTH_SERVER',{service:'wrong'},'RESOURCE_AUTH_BINDING_MISMATCH'],
+    ['AUTH_SERVER',{environment:'preview'},'RESOURCE_AUTH_BINDING_MISMATCH'],
+    ['MCP_OAUTH_OWNER_SUB',{text:'other'},'RESOURCE_OWNER_MISMATCH'],
+    ['MEL_PERMISSION_OWNER_ID',{text:'other'},'RESOURCE_OWNER_MISMATCH'],
+    ['MCP_OAUTH_VALIDATION_MODE',{text:'introspection'},'RESOURCE_OAUTH_CONFIGURATION_MISMATCH'],
+    ['COMPANION_MCP_DESKTOP_ENABLED',{text:'false'},'RESOURCE_EXISTING_ACCESS_NOT_PRESERVED'],
+    ['COMPANION_MCP_POWERSHELL_ENABLED',{type:'plain_text',text:'true'},'RESOURCE_POWERSHELL_NOT_DISABLED'],
+    ['MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',{type:'plain_text',text:'other'},'RESOURCE_EXISTING_MAPPING_CONFLICT'],
+    ['MCP_OAUTH_POWERSHELL_OWNER_SUB',{type:'plain_text',text:'other'},'RESOURCE_EXISTING_MAPPING_CONFLICT']
+  ])assert.throws(()=>verifyResourceStageSettings(check(name,value),ids),new RegExp(error));
+  const duplicate=structuredClone(settings);
+  duplicate.result.bindings.push(duplicate.result.bindings[0]);
+  assert.throws(()=>verifyResourceStageSettings(duplicate,ids),/RESOURCE_BINDINGS_INVALID/);
+  assert.throws(()=>verifyResourceStageSettings(settings,{...ids,expectedOwner:undefined}),/RESOURCE_EXPECTED_IDENTITY_INVALID/);
+});
+test('resource-stage preflight refuses malformed inputs before any network call',async()=>{
+  const {inspectResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
+  let calls=0;
+  await assert.rejects(inspectResourceStage({expectedSha:'main',fetchImpl:async()=>{calls++;throw Error('unexpected network');}}),/RESOURCE_PREFLIGHT_INPUT_INVALID/);
+  assert.equal(calls,0);
+});
