@@ -634,3 +634,47 @@ test('owner STOP during Council blocks repair admission and retains the retry fi
   assert.equal(queued, 0);
   assert.deepEqual(store.state.repair_fingerprints, []);
 });
+
+test('error ledger cannot admit work during release smoke, owner STOP, or disabled MAX', async () => {
+  for (const [control, repairEnabled, expected] of [
+    [{ max_autonomy: true, paused: false }, false, 'REPAIR_DISABLED'],
+    [{ max_autonomy: true, paused: true }, true, 'AUTONOMY_PAUSED'],
+    [{ max_autonomy: false, paused: false }, true, 'MAX_AUTONOMY_REQUIRED'],
+  ]) {
+    const result = await runMelSelfAuditSupervisor({}, {
+      bus: fakeBus(), stateStore: new MemoryStateStore(), maxLevel: 'HEARTBEAT',
+      forceLevel: 'HEARTBEAT', repairEnabled,
+      deps: baseDeps({
+        getAutonomyControl: async () => control,
+        queueErrorRepairs: async () => { throw Error('repair sweep must not start'); },
+        enqueueDevelopment: async () => { throw Error('unexpected admission'); },
+      }),
+    });
+    assert.equal(result.report.tasks['error-ledger'].status, expected);
+    assert.equal(result.report.tasks['error-ledger'].skipped, true);
+    assert.equal(result.report.tasks['error-ledger'].ok, true);
+  }
+});
+
+test('error-ledger admission rereads owner STOP after selecting a pending repair', async () => {
+  let paused = false, admissions = 0, sweeps = 0;
+  const result = await runMelSelfAuditSupervisor({}, {
+    bus: fakeBus(), stateStore: new MemoryStateStore(), maxLevel: 'HEARTBEAT',
+    forceLevel: 'HEARTBEAT',
+    deps: baseDeps({
+      getAutonomyControl: async () => ({ max_autonomy: true, paused }),
+      queueErrorRepairs: async (_db, { enqueue }) => {
+        sweeps++;
+        paused = true;
+        assert.deepEqual(await enqueue({ goal: 'pending repair' }), { error: 'AUTONOMY_PAUSED' });
+        paused = false;
+        assert.deepEqual(await enqueue({ goal: 'pending repair' }), { job_id: 'repair-1' });
+        return { ok: true, status: 'ERROR_REPAIRS_QUEUED' };
+      },
+      enqueueDevelopment: async () => { admissions++; return { job_id: 'repair-1' }; },
+    }),
+  });
+  assert.equal(result.report.tasks['error-ledger'].ok, true);
+  assert.equal(sweeps, 1);
+  assert.equal(admissions, 1);
+});

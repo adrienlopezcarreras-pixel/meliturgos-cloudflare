@@ -665,10 +665,26 @@ async function runSelfAuditCycle(env = {}, {
 
   if (due.includes('HEARTBEAT')) {
     // Golden rule: every recorded error becomes a MAX repair task.
-    results.push(await capture('error-ledger', async () => (deps.queueErrorRepairs || queueErrorRepairs)(env.DB, {
-      enqueue: options => (deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest)({ env, ...options }),
-      now: current,
-    })));
+    results.push(await capture('error-ledger', async () => {
+      // Release smoke and read-only audits must never admit repairs.
+      if (repairEnabled === false) return { ok: true, skipped: true, status: 'REPAIR_DISABLED' };
+      if (control?.paused === true) return { ok: true, skipped: true, status: 'AUTONOMY_PAUSED' };
+      if (control?.max_autonomy !== true) return { ok: true, skipped: true, status: 'MAX_AUTONOMY_REQUIRED' };
+      await assertLease();
+      return (deps.queueErrorRepairs || queueErrorRepairs)(env.DB, {
+        enqueue: async options => {
+          await assertLease();
+          // Admission may be delayed by D1 I/O. Re-read STOP immediately
+          // before forwarding the frozen repair request.
+          const live = await readControl();
+          if (live?.paused === true || live?.max_autonomy !== true) {
+            return { error: live?.paused === true ? 'AUTONOMY_PAUSED' : 'MAX_AUTONOMY_REQUIRED' };
+          }
+          return (deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest)({ env, ...options });
+        },
+        now: current,
+      });
+    }));
   }
 
   if (due.includes('DAILY')) {
