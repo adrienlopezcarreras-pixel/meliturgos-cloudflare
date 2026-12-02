@@ -441,3 +441,57 @@ test('resource-stage preflight refuses malformed inputs before any network call'
   await assert.rejects(inspectResourceStage({expectedSha:'main',fetchImpl:async()=>{calls++;throw Error('unexpected network');}}),/RESOURCE_PREFLIGHT_INPUT_INVALID/);
   assert.equal(calls,0);
 });
+
+
+test('resource preflight correlates both live versions, exact SHA and issuer-only discovery with GET requests',async()=>{
+  const {inspectResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
+  const sha='a'.repeat(40),resVersion='11111111-1111-1111-1111-111111111111',authVersion='22222222-2222-2222-2222-222222222222';
+  const subject='github%3A'+config.vars.GITHUB_OWNER_USER_ID,actor='fixture-actor',owner='fixture-owner';
+  const resource=melConfig.vars.MCP_RESOURCE_URL,issuer=melConfig.vars.MCP_OAUTH_ISSUER;
+  const plain=(name,text)=>({name,type:'plain_text',text});
+  const authSettings={success:true,result:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags,bindings:[
+    plain('GITHUB_OAUTH_ENABLED','true'),plain('GITHUB_OWNER_USER_ID',config.vars.GITHUB_OWNER_USER_ID),
+    plain('GITHUB_OAUTH_REDIRECT_URI',config.vars.GITHUB_OAUTH_REDIRECT_URI),plain('GITHUB_OAUTH_CLIENT_ID','fixture-client-id'),
+    {name:'OAUTH_KV',type:'kv_namespace',namespace_id:'1234567890abcdef1234567890abcdef'},
+    {name:'GITHUB_OAUTH_CLIENT_SECRET',type:'secret_text'},plain('COMPANION_MCP_POWERSHELL_ENABLED','true')
+  ]}};
+  const resourceSettings={success:true,result:{bindings:[
+    plain('MCP_RESOURCE_URL',resource),plain('MCP_OAUTH_ISSUER',issuer),plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),
+    plain('MCP_OAUTH_OWNER_SUB',subject),plain('MELITURGOS_USER',actor),plain('MEL_PERMISSION_OWNER_ID',owner),
+    plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'}
+  ]}};
+  const deployment=version_id=>({success:true,result:{deployments:[{versions:[{version_id,percentage:100}]}]}});
+  const run=async mode=>{
+    let authReads=0;let requests=0;
+    const fetchImpl=async(url,options)=>{
+      requests++;assert.ok(!options.method||options.method==='GET');assert.equal(options.redirect,'error');
+      assert.ok(options.signal instanceof AbortSignal);
+      if(url.startsWith('https://api.cloudflare.com/')){
+        assert.equal(new Headers(options.headers).get('authorization'),'Bearer fixture-token');
+        if(url.endsWith('/mel-companion-auth/deployments')){
+          authReads++;return Response.json(deployment(mode==='drift'&&authReads>=3?resVersion:authVersion));
+        }
+        if(url.endsWith('/mel-companion-auth/settings'))return Response.json(authSettings);
+        if(url.endsWith('/meliturgos/deployments'))return Response.json(deployment(resVersion));
+        if(url.endsWith('/meliturgos/settings'))return Response.json(resourceSettings);
+      }else{
+        assert.equal(new Headers(options.headers).has('authorization'),false);
+        if(url.endsWith('/api/teacher/launch-readiness'))return Response.json({proof_source:'internal-exact-sha-cache',ok:true,status:'NO_GO',candidate_sha:mode==='wrong-sha'?'b'.repeat(40):sha});
+        if(url.startsWith(issuer))return Response.json({issuer,scopes_supported:['companion:status','companion:control','companion:powershell']});
+        if(url.includes('/.well-known/oauth-protected-resource/'))return Response.json({resource,authorization_servers:[issuer],scopes_supported:['companion:status','companion:control',...(mode==='early-exposure'?['companion:powershell']:[])]});
+      }
+      throw Error('unexpected fixture URL');
+    };
+    const proof=await inspectResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',expectedSha:sha,
+      expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,fetchImpl});
+    assert.ok(requests>10);return proof;
+  };
+  const proof=await run('ok');
+  assert.deepEqual(proof,{ok:true,mode:'auth-only',deployed_sha:sha,resource_version:resVersion,auth_version:authVersion,
+    resource_scope_enabled:false,activation_approved:false,device_grant_verified:false});
+  assert.doesNotMatch(JSON.stringify(proof),/fixture-token|fixture-owner|fixture-client-id/);
+  await assert.rejects(run('wrong-sha'),/RESOURCE_DEPLOYED_SHA_MISMATCH/);
+  await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
+  await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+});
