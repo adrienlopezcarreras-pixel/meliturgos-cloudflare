@@ -244,3 +244,22 @@ test('code-only auth refresh retains live OAuth client and KV, never secret cont
     [(b,r)=>r.compatibility_date='1900-01-01', 'AUTH_COMPATIBILITY_MISMATCH']
   ]) assert.throws(()=>prepareAuthRefreshConfig(config,mutate(change)),new RegExp(error));
 });
+
+
+test('canonical owner auth preflight is isolated from production deployment and never uploads', () => {
+  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+  const start=workflow.indexOf('\n  companion-auth-refresh-preflight:\n');
+  const end=workflow.indexOf('\n  backup-recovery:\n',start);
+  assert.ok(start>=0&&end>start);
+  const job=workflow.slice(start,end);
+  assert.match(workflow,/deploy:\n    if: [^\n]+&& !\(github\.event_name == 'workflow_dispatch' && inputs\.companion_auth_refresh\)/);
+  assert.match(job,/test "\$APPROVAL" = "DEPLOY_APPROVED"/);
+  assert.match(job,/test "\$TRIGGERING_ACTOR" = "\$REPO_OWNER"/);
+  assert.match(job,/test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
+  assert.match(job,/test -z "\$OWNER_PLAN"/);
+  assert.match(job,/node scripts\/prepare-companion-auth-release\.mjs/);
+  assert.match(job,/wrangler deploy --dry-run --config \.companion-auth-release\.json/);
+  assert.equal((job.match(/wrangler deploy/g)||[]).length,1);
+  assert.doesNotMatch(job,/--secrets-file|wrangler rollback|actions\/upload-artifact/);
+  assert.match(job,/if: always\(\)\n        run: rm -f \.companion-auth-release\.json/);
+});
