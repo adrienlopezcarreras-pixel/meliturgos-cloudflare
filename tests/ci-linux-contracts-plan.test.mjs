@@ -136,3 +136,20 @@ test('cloud bridge main PR checks share the Linux installation and retain post-m
  assert.equal(p.tests.length,new Set(p.tests).size);
  assert.ok(!select(['tests/cloud-bridge-output-contract.test.mjs'],{baseRef:'other'}).families.includes(f.name));
 });
+
+test('MEL autonomy preserves exact per-suite selection and shares the complete regression',()=>{
+ const f=families.find(x=>x.name==='mel-autonomy-contracts-ci');assert.ok(f);
+ const legacy=readFileSync(new URL('../.github/workflows/mel-autonomy-contracts-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ for(const path of f.paths){assert.ok(entry.includes("      - '"+path+"'"),path);const p=select([path]);assert.ok(p.families.includes(f.name),path);assert.ok(p.install);}
+ const targeted=select(['tests/fixtures/mentor/cases/example.json']);
+ assert.ok(targeted.tests.includes('tests/mentor-engine.test.mjs'));assert.equal(targeted.full,false);
+ const combined=select(['src/dev/d1-dev-job-repository.js','src/work/work-dag.js']);
+ assert.ok(combined.full&&combined.security&&combined.check&&combined.install);
+ assert.ok(combined.tests.includes('tests/gen2/evolution-ledger.test.mjs'));
+ assert.ok(combined.tests.includes('tests/work-dag-resume.test.mjs'));
+ assert.ok(combined.routingTests.includes('tests/ci-mel-autonomy-plan.test.mjs'));
+ assert.equal(combined.tests.length,new Set(combined.tests).size);
+});
