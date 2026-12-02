@@ -1,3 +1,4 @@
+import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
@@ -13,6 +14,7 @@ async function fixture(t){
  const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
  const keys=createD1PasskeyCredentials(adapter,{rpID:'example.invalid'}),sessions=createD1IdentityStore(adapter),replay=createD1TotpReplay(adapter),store=createD1TotpSecretStore(adapter);
  let time=3000000,allowed=true,ctx={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',session_id:'session',approval_id:'approval',edition:'founder',method:'passkey',verified_at:time,temporary:false,approved:true};
+ await provisionSessionFixture(adapter,ctx,{factor:null});
  await keys.register(ctx,{id:'passkey',userHandle:'handle',publicKey:new Uint8Array([1]),counter:0},time);
  await sessions.issue({...ctx,token_hash:'digest',authentication_id:'proof',credential_id:'passkey',credential_rp_id:'example.invalid',issued_at:time,expires_at:time+3600000});
  await replay.consume(ctx,'missing',0);await store.read(['tenant','owner','founder','missing']);

@@ -27,7 +27,7 @@ export function createD1EnrollmentCommit(db,{rpID,now=()=>Date.now()}={}){
   async approve(input){
    const c=context(input);await init();const t=clock();
    if(c.verified_at>t||t-c.verified_at>=300000)return false;
-   const r=await db.prepare(`INSERT INTO via_enrollment_approvals(approval_id,rp_id,context_json,expires_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM via_identity_sessions_v2 s WHERE ${live}) ON CONFLICT DO NOTHING`).bind(c.approval_id,rpID,JSON.stringify(c),c.verified_at+300000,...sessionArgs(c,t)).run();
+   const r=await db.prepare(`INSERT INTO via_enrollment_approvals(approval_id,rp_id,context_json,expires_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM via_identity_live_sessions_v3 s WHERE ${live}) ON CONFLICT DO NOTHING`).bind(c.approval_id,rpID,JSON.stringify(c),c.verified_at+300000,...sessionArgs(c,t)).run();
    return r.meta?.changes===1;
   },
   async revoke(input){
@@ -43,7 +43,7 @@ export function createD1EnrollmentCommit(db,{rpID,now=()=>Date.now()}={}){
    const r=await db.prepare(`INSERT INTO via_enrollment_receipts(approval_id,challenge_id,rp_id,tenant_id,owner_id,edition,credential_id,user_handle,public_key_hex,counter,committed_at)
     SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM via_enrollment_approvals a WHERE a.approval_id=? AND a.rp_id=? AND a.context_json=? AND a.revoked_at IS NULL AND a.expires_at>?)
     AND EXISTS(SELECT 1 FROM via_passkey_challenges h WHERE h.challenge_id=? AND h.context_json=? AND h.consumed_at IS NOT NULL AND h.consumed_at>=h.issued_at AND h.consumed_at<=? AND h.expires_at=? AND h.expires_at>?)
-    AND EXISTS(SELECT 1 FROM via_identity_sessions_v2 s WHERE ${live})
+    AND EXISTS(SELECT 1 FROM via_identity_live_sessions_v3 s WHERE ${live})
     AND NOT EXISTS(SELECT 1 FROM via_passkey_credentials k WHERE k.rp_id=? AND k.credential_id=?) ON CONFLICT DO NOTHING`).bind(c.approval_id,challenge,rpID,c.tenant_id,c.owner_id,c.edition,key,c.user_handle,pub,n,t,c.approval_id,rpID,JSON.stringify(c),t,challenge,JSON.stringify(c),t,expiry,t,...sessionArgs(c,t),rpID,key).run();
    return r.meta?.changes===1;
   }

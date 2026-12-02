@@ -1,3 +1,4 @@
+import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
@@ -14,8 +15,8 @@ async function fixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
  const replay=createD1TotpReplay(adapter),k=await key();let time=3000000,attempt=true,password=true,serial=0,loads=0;
- const c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',edition:'founder',temporary:true};await replay.activate(c,'factor');
- const service=createPasswordTotpAuthentication({reserveAttempt:async()=>attempt,verifyPassword:async()=>password?{...c,authentication_id:'proof-'+(++serial),verified_at:time}:null,loadFactor:async()=>{loads++;return {factor_id:'factor',active:true,key:k}},consumeStep:(c,f,s)=>replay.consume(c,f,s),cryptoProvider:webcrypto,now:()=>time});
+ const c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',edition:'founder',temporary:true};await provisionSessionFixture(adapter,c);
+ const service=createPasswordTotpAuthentication({reserveAttempt:async()=>attempt,verifyPassword:async()=>password?{...c,authentication_id:'proof-'+(++serial),password_revision:1,verified_at:time}:null,loadFactor:async()=>{loads++;return {factor_id:'factor',active:true,key:k}},consumeStep:(c,f,s)=>replay.consume(c,f,s),cryptoProvider:webcrypto,now:()=>time});
  const code=await hotp(k,100,{cryptoProvider:webcrypto});return {db,adapter,replay,c,service,code,k,now:()=>time,advance:n=>time+=n,denyAttempt:()=>attempt=false,denyPassword:()=>password=false,loads:()=>loads};
 }
 test('attempt denial and bad password never load factor',async t=>{const f=await fixture(t);f.denyPassword();await assert.rejects(f.service.verify({}, {password:'fixture',code:f.code}),{code:'VIA_TOTP_PASSWORD_DENIED'});f.denyAttempt();await assert.rejects(f.service.verify({}, {password:'fixture',code:f.code}),{code:'VIA_TOTP_ATTEMPT_DENIED'});assert.equal(f.loads(),0);});

@@ -1,3 +1,4 @@
+import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
@@ -20,7 +21,8 @@ test('native password verification, attempt budget, encrypted TOTP and session i
  const vault=createTotpSecretVault({store:createD1TotpSecretStore(adapter),activeKeyId:'v1',resolveKey:async()=>aes,cryptoProvider:webcrypto});
  await replay.activate(c,'factor');await vault.seal(c,'factor',webcrypto.getRandomValues(new Uint8Array(20)));
  const record=await hashPassword('fixture-long-password'),accounts=createD1IdentityAccounts(adapter);
- await accounts.provision(c,{record,user_handle:'A'.repeat(43)},now());
+ await provisionSessionFixture(adapter,c,{factor:null});
+ assert.equal(await accounts.replacePassword(c,1,record,now()),true);
  const passwordAuth=createNodeAccountAuthentication({accounts,resolveContext:async()=>c,now});let checks=0;
  const auth=createPasswordTotpAuthentication({reserveAttempt:()=>budget.reserve({...c,account_id:'owner',source_id:'source'}),verifyPassword:async(request,password)=>{checks++;return passwordAuth.verifyPassword(request,password);},loadFactor:p=>vault.load(p,'factor'),consumeStep:(p,id,step)=>replay.consume(p,id,step),cryptoProvider:webcrypto,now});
  const sessions=createIdentitySessions({store:createD1IdentityStore(adapter),verifyAuthentication:e=>auth.verify({},e),checkMembership:async p=>!!await accounts.find(p),cryptoProvider:webcrypto,now});

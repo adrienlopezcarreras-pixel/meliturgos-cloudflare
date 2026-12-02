@@ -8,7 +8,7 @@ const check=(x,code)=>{if(!x)throw Object.assign(Error(code),{code});};
 const fields=['tenant_id','workspace_id','owner_id','device_id','session_id','approval_id'];
 const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
 function base32(raw){let bits=0,n=0,out='';for(const b of raw){n=(n<<8)|b;bits+=8;while(bits>=5){bits-=5;out+='ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[(n>>>bits)&31];}}return out;}
-const live=`EXISTS(SELECT 1 FROM via_identity_sessions_v2 s JOIN via_passkey_credentials k ON k.rp_id=s.credential_rp_id AND k.credential_id=s.credential_id AND k.tenant_id=s.tenant_id AND k.owner_id=s.owner_id AND k.edition=s.edition AND k.revoked_at IS NULL WHERE s.session_id=? AND s.tenant_id=? AND s.workspace_id=? AND s.owner_id=? AND s.device_id=? AND s.edition=? AND s.method='passkey' AND s.temporary=0 AND s.revoked_at IS NULL AND s.issued_at>=? AND s.issued_at<=? AND s.expires_at>?)`;
+const live=`EXISTS(SELECT 1 FROM via_identity_live_sessions_v3 s JOIN via_passkey_credentials k ON k.rp_id=s.credential_rp_id AND k.credential_id=s.credential_id AND k.tenant_id=s.tenant_id AND k.owner_id=s.owner_id AND k.edition=s.edition AND k.revoked_at IS NULL WHERE s.session_id=? AND s.tenant_id=? AND s.workspace_id=? AND s.owner_id=? AND s.device_id=? AND s.edition=? AND s.method='passkey' AND s.temporary=0 AND s.revoked_at IS NULL AND s.issued_at>=? AND s.issued_at<=? AND s.expires_at>?)`;
 const sessionArgs=(c,t)=>[c.session_id,c.tenant_id,c.workspace_id,c.owner_id,c.device_id,c.edition,c.verified_at,t,t];
 const account=c=>[c.tenant_id,c.owner_id,c.edition];
 const noActive=`NOT EXISTS(SELECT 1 FROM via_totp_replay WHERE tenant_id=? AND owner_id=? AND edition=? AND revoked=0)`;

@@ -1,3 +1,4 @@
+import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -11,6 +12,7 @@ async function fixture(t){
  const rpID='example.invalid';let time=1000;
  const c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',session_id:'session',approval_id:'approval',edition:'founder',method:'passkey',verified_at:1000,user_handle:'A'.repeat(43),purpose:'passkey_enrollment'};
  const keys=createD1PasskeyCredentials(adapter,{rpID}),challenges=createD1PasskeyChallenges(adapter),sessions=createD1IdentityStore(adapter);
+ await provisionSessionFixture(adapter,c,{factor:null});
  await keys.register(c,{id:'old-key',userHandle:c.user_handle,publicKey:new Uint8Array([1]),counter:0},1000);
  await sessions.issue({...c,token_hash:'digest',authentication_id:'proof',credential_id:'old-key',credential_rp_id:rpID,issued_at:1000,expires_at:3601000,temporary:false});
  const store=createD1EnrollmentCommit(adapter,{rpID,now:()=>time});

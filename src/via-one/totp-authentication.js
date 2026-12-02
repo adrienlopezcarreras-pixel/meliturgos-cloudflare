@@ -5,8 +5,8 @@ const int=x=>Number.isSafeInteger(x)&&x>=0;
 const check=(x,code)=>{if(!x)throw Object.assign(Error(code),{code});};
 const fields=['tenant_id','workspace_id','owner_id','device_id'];
 function context(p){
- check(p&&fields.every(k=>id(p[k]))&&['founder','commercial'].includes(p.edition)&&typeof p.temporary==='boolean'&&id(p.authentication_id)&&int(p.verified_at),'VIA_TOTP_PASSWORD_DENIED');
- return Object.fromEntries([...fields,'edition','temporary','authentication_id','verified_at'].map(k=>[k,p[k]]));
+ check(p&&fields.every(k=>id(p[k]))&&['founder','commercial'].includes(p.edition)&&typeof p.temporary==='boolean'&&id(p.authentication_id)&&int(p.verified_at)&&int(p.password_revision)&&p.password_revision>0,'VIA_TOTP_PASSWORD_DENIED');
+ return Object.fromEntries([...fields,'edition','temporary','authentication_id','verified_at','password_revision'].map(k=>[k,p[k]]));
 }
 export async function hotp(key,step,{digits=6,cryptoProvider=globalThis.crypto}={}){
  check(int(step)&&[6,8].includes(digits)&&key?.type==='secret'&&key.extractable===false&&key.algorithm?.name==='HMAC'&&key.algorithm?.hash?.name==='SHA-1'&&key.algorithm.length>=160&&key.usages.includes('sign'),'VIA_TOTP_KEY_INVALID');
@@ -37,6 +37,6 @@ export function createPasswordTotpAuthentication({reserveAttempt,verifyPassword,
   check(match>=0&&end>=t&&end-p.verified_at<=60000&&Math.abs(match-Math.floor(end/30000))<=1,'VIA_TOTP_CODE_DENIED');
   check(await consumeStep(Object.freeze({...p}),f.factor_id,match)===true,'VIA_TOTP_REPLAY_OR_REVOKED');
   const verified_at=clock();check(verified_at>=end&&verified_at-p.verified_at<=60000,'VIA_TOTP_PASSWORD_DENIED');
-  return {...p,method:'password_totp',verified_at};
+  return {...p,method:'password_totp',totp_factor_id:f.factor_id,verified_at};
  }});
 }

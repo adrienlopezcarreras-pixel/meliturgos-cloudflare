@@ -1,3 +1,4 @@
+import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -14,6 +15,7 @@ test('passkey proof to session with real SQLite stores and simulated WebAuthn ve
  const context={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',binding_id:'browser',edition:'founder',temporary:true};
  const credentials=createD1PasskeyCredentials(adapter,{rpID});
  const challenges=createD1PasskeyChallenges(adapter);
+ await provisionSessionFixture(adapter,context,{factor:null});
  await credentials.register(context,{id:'credential',userHandle:'handle',publicKey:new Uint8Array([1,2]),counter:0},now());
  const webAuthn={async generateAuthenticationOptions(){return {challenge:'a'.repeat(43),rpId:rpID,userVerification:'required'}},async verifyAuthenticationResponse(){return {verified:true,authenticationInfo:{userVerified:true,credentialID:'credential',origin,rpID,newCounter:1}}}};
  const passkeys=createPasskeyAuthentication({rpID,origin,webAuthn,challenges,credentials,resolveContext:async()=>context,cryptoProvider:webcrypto,now});

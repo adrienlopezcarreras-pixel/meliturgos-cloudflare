@@ -24,7 +24,7 @@ test('revocation while decrypting is checked before returning key',async t=>{con
 test('encrypted factor integrates with password/TOTP authentication and replay barrier',async t=>{
  const {createPasswordTotpAuthentication}=await import('../src/via-one/totp-authentication.js');
  const f=await fixture(t);await f.vault.seal(f.c,'factor',f.secret);
- const time=3000000,p={...f.c,workspace_id:'workspace',device_id:'device',temporary:true,authentication_id:'proof',verified_at:time};
+ const time=3000000,p={...f.c,workspace_id:'workspace',device_id:'device',temporary:true,authentication_id:'proof',password_revision:1,verified_at:time};
  const service=createPasswordTotpAuthentication({reserveAttempt:async()=>true,verifyPassword:async()=>p,loadFactor:c=>f.vault.load(c,'factor'),consumeStep:(c,id,step)=>f.replay.consume(c,id,step),cryptoProvider:webcrypto,now:()=>time});
  const loaded=await f.vault.load(f.c,'factor'),code=await hotp(loaded.key,100,{cryptoProvider:webcrypto});
  assert.equal((await service.verify({}, {password:'fixture',code})).method,'password_totp');

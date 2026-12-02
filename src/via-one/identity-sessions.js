@@ -13,8 +13,8 @@ function principal(p){
  return Object.fromEntries([...scopeKeys,'edition','method'].map(k=>[k,p[k]]));
 }
 function factor(r){
- if(r.method==='password_totp')return r.credential_id==null&&r.credential_rp_id==null?{credential_id:null,credential_rp_id:null}:null;
- return typeof r.credential_id==='string'&&r.credential_id.length>=1&&r.credential_id.length<=2048&&!/[^A-Za-z0-9_-]/.test(r.credential_id)&&typeof r.credential_rp_id==='string'&&r.credential_rp_id.length>=1&&r.credential_rp_id.length<=253&&!/[^a-z0-9.-]/.test(r.credential_rp_id)?{credential_id:r.credential_id,credential_rp_id:r.credential_rp_id}:null;
+ if(r.method==='password_totp')return r.credential_id==null&&r.credential_rp_id==null&&validId(r.totp_factor_id)&&integer(r.password_revision)&&r.password_revision>0?{credential_id:null,credential_rp_id:null,totp_factor_id:r.totp_factor_id,password_revision:r.password_revision}:null;
+ return r.totp_factor_id==null&&r.password_revision==null&&typeof r.credential_id==='string'&&r.credential_id.length>=1&&r.credential_id.length<=2048&&!/[^A-Za-z0-9_-]/.test(r.credential_id)&&typeof r.credential_rp_id==='string'&&r.credential_rp_id.length>=1&&r.credential_rp_id.length<=253&&!/[^a-z0-9.-]/.test(r.credential_rp_id)?{credential_id:r.credential_id,credential_rp_id:r.credential_rp_id,totp_factor_id:null,password_revision:null}:null;
 }
 function projection(r){return Object.freeze({...principal(r),session_id:r.session_id,issued_at:r.issued_at,expires_at:r.expires_at,temporary:r.temporary});}
 export function createIdentitySessions({store,verifyAuthentication,checkMembership,cryptoProvider=globalThis.crypto,now=()=>Date.now()}={}){
