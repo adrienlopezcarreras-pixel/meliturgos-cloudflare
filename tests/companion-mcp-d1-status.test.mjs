@@ -171,3 +171,32 @@ test('engine refresh reports only bounded states from a fresh Windows supervisor
   assert.ok(!JSON.stringify(devices).includes('PRIVATE_PATH_OR_TOKEN'));
   assert.ok(devices.every(d=>!Object.hasOwn(d,'engine_refresh_error')&&!Object.hasOwn(d,'engine_version')));
 });
+
+test('supervision aggregate separates halted and archived devices and never implies VIA is running', async () => {
+  const { readCompanionSupervision } = await import('../src/diagnostics/companion-supervision.js');
+  const now=1800000000000;
+  const pc={platform:'windows',last_seen_at:now-1};
+  const result=await readCompanionSupervision({DB:fakeDb([
+    {...pc,engine_seen:now-1,id:'private-id',name:'private-name'},
+    {...pc,supervisor_seen:now-1},
+    {...pc,engine_seen:now+1},
+    {...pc,last_seen_at:now-35000},
+    {...pc,engine_seen:now-1,halted:1},
+    {...pc,engine_seen:now-1,archived_at:now-100},
+    {platform:'android',last_seen_at:now-1}
+  ])},{now});
+  assert.equal(result.state,'DEGRADED');
+  assert.deepEqual(result.counts,{windows:5,engine_online:1,supervisor_only:1,engine_unconfirmed:1,offline:1,halted:1,archived:1,other:1});
+  assert.equal(result.via.state,'UNVERIFIED');
+  assert.doesNotMatch(JSON.stringify(result),/private-id|private-name/);
+});
+test('supervision aggregate refuses to claim health from absent or truncated observations', async () => {
+  const { readCompanionSupervision } = await import('../src/diagnostics/companion-supervision.js');
+  const now=1800000000000;
+  assert.equal((await readCompanionSupervision({},{now})).state,'UNKNOWN');
+  assert.equal((await readCompanionSupervision({DB:fakeDb([])},{now})).state,'UNVERIFIED');
+  const pc={platform:'windows',last_seen_at:now-1,engine_seen:now-1};
+  assert.equal((await readCompanionSupervision({DB:fakeDb([pc])},{now})).state,'ONLINE');
+  assert.equal((await readCompanionSupervision({DB:fakeDb([{...pc,halted:1}])},{now})).state,'HALTED');
+  assert.equal((await readCompanionSupervision({DB:fakeDb(Array.from({length:21},()=>pc))},{now})).state,'PARTIAL');
+});
