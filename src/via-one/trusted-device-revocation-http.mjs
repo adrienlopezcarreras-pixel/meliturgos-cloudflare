@@ -15,11 +15,12 @@ export function createTrustedDeviceRevocationHttp(config){
  const service=createTrustedDeviceRevocation(config),{origin}=config;
  return async request=>{
   const url=new URL(request.url);if(!url.pathname.startsWith(prefix))return null;
-  const phase=url.pathname.slice(prefix.length),begin=phase==='begin';if(!begin&&phase!=='finish')return reply(404,{ok:false,error:'NOT_FOUND'});
+  const phase=url.pathname.slice(prefix.length),begin=phase==='begin';if(!begin&&phase!=='finish'&&phase!=='list')return reply(404,{ok:false,error:'NOT_FOUND'});
   if(request.method!=='POST')return reply(405,{ok:false,error:'METHOD_DENIED'});
   if(url.origin!==origin||url.search||request.headers.get('origin')!==origin||request.headers.get('sec-fetch-site')==='cross-site'||request.headers.has('authorization'))return denied();
   try{
-   let b;try{b=await read(request,begin?2048:65536);}catch{return reply(400,{ok:false,error:'INVALID_REQUEST'});}
+   let b;try{b=await read(request,phase==='finish'?65536:2048);}catch{return reply(400,{ok:false,error:'INVALID_REQUEST'});}
+   if(phase==='list'){if(!exact(b,['cursor'])||(b.cursor!==null&&!ref(b.cursor)))return reply(400,{ok:false,error:'INVALID_REQUEST'});const result=await service.list(request,b.cursor);return result?reply(200,{ok:true,...result}):denied();}
    if(!exact(b,begin?['device_id','key_id']:['device_id','key_id','challenge_id','response'])||!id(b.device_id)||!ref(b.key_id)||(!begin&&(!ref(b.challenge_id)||!b.response||typeof b.response!=='object'||Array.isArray(b.response))))return reply(400,{ok:false,error:'INVALID_REQUEST'});
    const target=Object.freeze({device_id:b.device_id,key_id:b.key_id});
    const result=begin?await service.begin(request,target):await service.finish(request,target,{challenge_id:b.challenge_id,response:b.response});
