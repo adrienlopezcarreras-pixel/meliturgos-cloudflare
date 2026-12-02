@@ -130,3 +130,34 @@ test('domain evidence is bounded and never invents a durable id',()=>{
  assert.equal(noIds.evidence_refs,undefined);
  assert.doesNotMatch(JSON.stringify(finding),/private-text/);
 });
+
+test('unreadable sources are explicitly incomplete, not healthy', async () => {
+  const db = { prepare() { throw Error('private database failure'); } };
+  const report = await runDomainAudit(db, { now: NOW });
+  assert.equal(report.ok, false);
+  assert.equal(report.status, 'DOMAIN_AUDIT_INCOMPLETE');
+  assert.equal(report.measurement_complete, false);
+  assert.deepEqual(report.unmeasured_sources, ['architecture','backup','chat','memory','runtime','sessions','watch','work']);
+  assert.deepEqual(report.findings, []);
+  assert.doesNotMatch(JSON.stringify(report), /private database failure/);
+});
+
+test('readable empty sources are measured, and healthy evidence is distinguished from failure', async () => {
+  const db = { prepare(sql) {
+    const statement = {
+      bind() { return statement; },
+      async all() { return { results: [] }; },
+      async first() {
+        if (sql.includes('mel_architecture_audit')) return { report_json: '{}', received_at: NOW, source_sha: 'a'.repeat(40) };
+        if (sql.includes('backup_objects')) return { last: NOW };
+        return { pending: 0, pending_old: 0, expired: 0 };
+      },
+    };
+    return statement;
+  } };
+  const report = await runDomainAudit(db, { now: NOW });
+  assert.equal(report.ok, true);
+  assert.equal(report.measurement_complete, true);
+  assert.deepEqual(report.unmeasured_sources, []);
+  assert.deepEqual(report.findings, []);
+});
