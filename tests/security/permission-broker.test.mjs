@@ -314,3 +314,51 @@ test('grants are bound to owner, scope, device and expiry; idempotency is safe',
   assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-02',deviceId:'pc-02'})).ok,false);
   assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:'companion:powershell',resource:'pc-01',deviceId:'pc-01'},grant.expires_at+1)).ok,false);
 });
+
+
+test('asynchronous permission storage failures return a safe no-store error', async()=>{
+  const payload={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  for (const [route,body] of [
+    ['/grants',payload],
+    ['/authorize',payload],
+    ['/grants/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/revoke',{}],
+  ]) {
+    const e=env();
+    const prepare=e.DB.prepare.bind(e.DB);
+    e.DB.prepare=sql=>{
+      const stmt=prepare(sql);
+      if(sql.startsWith('SELECT * FROM permission_grants')) {
+        stmt.first=async()=>{ throw new Error('internal database diagnostic'); };
+      }
+      return stmt;
+    };
+    const response=await maybeHandlePermissionBroker(request('/api/permissions/v1'+route,'POST',body,{'idempotency-key':'broker-storage-failure-0001'}),e);
+    assert.equal(response.status,500,route);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.deepEqual(await response.json(),{ok:false,code:'PERMISSION_BROKER_FAILED'});
+    assert.equal(e.DB.grants.length,0);
+    assert.equal(e.DB.audit.length,0);
+  }
+});
+
+test('expired grants are presented as expired without changing stored state or extending a replay',async()=>{
+  const e=env();
+  const body={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const make=()=>request('/api/permissions/v1/grants','POST',body,{'idempotency-key':'broker-expired-display-0001'});
+  const first=await maybeHandlePermissionBroker(make(),e);
+  assert.equal(first.status,201);
+  assert.equal((await first.json()).grant.effective_status,'ACTIVE');
+  const row=e.DB.grants[0];
+  row.expires_at=Date.now()-1;
+  const listed=await (await maybeHandlePermissionBroker(request('/api/permissions/v1/grants'),e)).json();
+  assert.equal(listed.grants[0].status,'ACTIVE');
+  assert.equal(listed.grants[0].effective_status,'EXPIRED');
+  const replay=await (await maybeHandlePermissionBroker(make(),e)).json();
+  assert.equal(replay.replayed,true);
+  assert.equal(replay.grant.effective_status,'EXPIRED');
+  assert.equal(replay.grant.expires_at,row.expires_at);
+  assert.equal(e.DB.grants.length,1);
+  assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:body.scope,resource:body.resource,deviceId:body.device_id})).ok,false);
+  const revoked=await (await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+row.grant_id+'/revoke','POST',{}),e)).json();
+  assert.equal(revoked.grant.effective_status,'REVOKED');
+});
