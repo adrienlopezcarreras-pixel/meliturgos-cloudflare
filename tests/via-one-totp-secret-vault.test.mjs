@@ -21,3 +21,13 @@ test('ciphertext transplanted across account, edition or factor fails authentica
 test('unactivated and revoked factors never load, duplicate cannot replace ciphertext',async t=>{const f=await fixture(t);assert.equal(await f.vault.seal(f.c,'pending',f.secret),true);assert.equal(await f.vault.load(f.c,'pending'),null);await f.vault.seal(f.c,'factor',f.secret);assert.equal(await f.vault.seal(f.c,'factor',new Uint8Array(20)),false);await f.replay.revoke(f.c,'factor');assert.equal(await f.vault.load(f.c,'factor'),null);});
 test('new key versions do not break old records while old key retained',async t=>{const f=await fixture(t);await f.vault.seal(f.c,'factor',f.secret);const rotated=f.make('v2');assert.ok(await rotated.load(f.c,'factor'));await f.replay.activate(f.c,'new-factor');await rotated.seal(f.c,'new-factor',f.secret);f.keys.delete('v1');assert.equal(await rotated.load(f.c,'factor'),null);assert.ok(await rotated.load(f.c,'new-factor'));});
 test('revocation while decrypting is checked before returning key',async t=>{const f=await fixture(t);await f.vault.seal(f.c,'factor',f.secret);const vault=f.make('v1',async id=>{await f.replay.revoke(f.c,'factor');return f.keys.get(id);});assert.equal(await vault.load(f.c,'factor'),null);});
+test('encrypted factor integrates with password/TOTP authentication and replay barrier',async t=>{
+ const {createPasswordTotpAuthentication}=await import('../src/via-one/totp-authentication.js');
+ const f=await fixture(t);await f.vault.seal(f.c,'factor',f.secret);
+ const time=3000000,p={...f.c,workspace_id:'workspace',device_id:'device',temporary:true,authentication_id:'proof',verified_at:time};
+ const service=createPasswordTotpAuthentication({reserveAttempt:async()=>true,verifyPassword:async()=>p,loadFactor:c=>f.vault.load(c,'factor'),consumeStep:(c,id,step)=>f.replay.consume(c,id,step),cryptoProvider:webcrypto,now:()=>time});
+ const loaded=await f.vault.load(f.c,'factor'),code=await hotp(loaded.key,100,{cryptoProvider:webcrypto});
+ assert.equal((await service.verify({}, {password:'fixture',code})).method,'password_totp');
+ await assert.rejects(service.verify({}, {password:'fixture',code}),{code:'VIA_TOTP_REPLAY_OR_REVOKED'});
+ await f.replay.revoke(f.c,'factor');await assert.rejects(service.verify({}, {password:'fixture',code}),{code:'VIA_TOTP_FACTOR_DENIED'});
+});
