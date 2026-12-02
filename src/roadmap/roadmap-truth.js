@@ -73,7 +73,7 @@ export const ROADMAP_PROOF_SOURCES = Object.freeze({
   'MEL-MEM-01': { capabilities: ['memory.consolidate'] },
   'MEL-MEM-04': { capabilities: ['chatgpt.archive.preview'] },
   'MEL-MEM-05': { capabilities: ['chatgpt.history.search'] },
-  'MEL-MEM-06': { capabilities: ['chatgpt.archive.import', 'memory.retrieve'] },
+  'MEL-MEM-06': { capabilities: ['memory.unified-operational.verify'] },
   'MEL-MEM-07': { capabilities: ['memory.retrieve', 'rag.search'] },
   'MEL-MEM-08': { capabilities: ['memory.learn'] },
   'MEL-MEM-09': { capabilities: ['chatgpt.history.search'] },

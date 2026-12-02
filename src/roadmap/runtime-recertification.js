@@ -25,6 +25,7 @@ export const ROADMAP_RECERTIFICATION_PROFILES = Object.freeze({
   "MEL-CONTEXT-02": "context.long-decisions.verify",
   "MEL-CONTEXT-04": "context.interpreter.verify",
   "MEL-MEM-02": "memory.exchange-sync.verify",
+  "MEL-MEM-06": "memory.unified-operational.verify",
   "MEL-COUNCIL-04": "models.task-learning.verify",
   "GEN2-32": "connectors.sdk-catalog.verify",
   "MEL-COUNCIL-03": "council.teacher-escalation.verify",

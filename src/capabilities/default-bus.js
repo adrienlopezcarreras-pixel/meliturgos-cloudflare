@@ -9,6 +9,7 @@ import { CANONICAL_LEARNING_BENCHMARK_SUITE, REQUIRED_LEARNING_BENCHMARK_DOMAINS
 import { buildContext, buildPromptInjectionFirewallInstruction } from '../core/orchestrator/context-builder.js';
 import { createMcpCapabilityAdapter, MCP_MODERN_VERSION } from '../mcp/capability-adapter.js';
 import { createMemoryService } from '../memory/memory-service.js';
+import { verifyUnifiedOperationalMemory } from '../memory/unified-memory-proof.js';
 import { createKnowledgeGraph, validateEntity, validateRelation } from '../memory/knowledge-graph.js';
 import { PromptStrategyVersionRegistry } from '../registry/prompt-strategy-version-registry.js';
 import { apiVersionRegistry, resolveApiVersionRequest, API_CURRENT_VERSION } from '../api/api-versioning.js';
@@ -521,6 +522,17 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
       required: ['ok', 'policy_checks', 'cas_checks'], additionalProperties: false },
     risk: 'LOW', permissions: [], health: 'HEALTHY', enabled: true,
   }, () => verifyOwnerStopPolicy(runtimeEnv));
+
+  // MEL-MEM-06: actual D1 retrieval, no import, model call or personal output.
+  bus.discover({
+    id:'memory.unified-operational.verify',name:'Mémoire opérationnelle unifiée — preuve réelle',
+    category:'diagnostic',version:'1.0.0',provider:'core',
+    description:'Verifies bounded lexical retrieval from actual active memory and owned imported archives; returns counts only.',
+    input_schema:{type:'object',additionalProperties:false},
+    output_schema:{type:'object',properties:{ok:{type:'boolean'},archive_records:{type:'integer'},memory_records:{type:'integer'}},
+      required:['ok','archive_records','memory_records'],additionalProperties:false},
+    risk:'LOW',permissions:[],health:'HEALTHY',enabled:true,
+  },async()=>verifyUnifiedOperationalMemory(runtimeEnv));
 
   // GEN2-10: genuine live D1 evidence, no fabricated fixture or inserted memories.
   // A missing contradiction/provenance/expired record fails closed.
