@@ -6,7 +6,7 @@ import { errorFingerprint, queueErrorRepairs, recordError } from '../src/diagnos
 
 const T = Date.parse('2026-10-26T07:20:00Z');
 async function repairJob(db, id, status, updatedAt = T) {
-  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL)').run();
+  await db.prepare('CREATE TABLE IF NOT EXISTS dev_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at INTEGER NOT NULL, goal TEXT, requested_by TEXT, optional_context TEXT)').run();
   await db.prepare('INSERT INTO dev_jobs(id,status,updated_at) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at').bind(id,status,updatedAt).run();
 }
 
@@ -235,13 +235,14 @@ test('orphan pointer is reconciled only to an existing exact canonical repair wi
     const seed = 'error-ledger\n' + request.requestKey.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0,200) + '\n' + request.goal.toLowerCase();
     assert.equal(id, 'error-ledger-' + createHash('sha256').update(seed).digest('hex').slice(0,32));
     await repairJob(db, id, 'WAITING_DEPENDENCY');
-    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN goal TEXT').run();
-    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN requested_by TEXT').run();
-    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN optional_context TEXT').run();
     const later = T + 86400000;
     assert.equal((await queueErrorRepairs(db, { enqueue, now: later })).reconciliation.status, 'RECONCILIATION_REQUIRED');
     await db.prepare('UPDATE dev_jobs SET goal=?,requested_by=?,optional_context=? WHERE id=?')
       .bind(request.goal,'mel-autonomy',JSON.stringify({source:'error-ledger'}),id).run();
+    const mismatch = await queueErrorRepairs(db, { enqueue, now: later });
+    assert.equal(mismatch.reconciliation.status, 'RECONCILIATION_REQUIRED', 'source alone is not proof of request identity');
+    await db.prepare('UPDATE dev_jobs SET optional_context=? WHERE id=?')
+      .bind(JSON.stringify({source:'error-ledger',request_key:request.requestKey.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0,200)}),id).run();
     const restored = await queueErrorRepairs(db, { enqueue, now: later });
     assert.equal(restored.reconciliation.status, 'NO_MISSING_REPAIRS');
     assert.equal(restored.queued, 0);
@@ -265,11 +266,8 @@ test('orphan reconciliation advances beyond an irrecoverable first page and wrap
     }
     const id = await deriveDevelopmentJobId(last);
     await repairJob(db,id,'WAITING_DEPENDENCY');
-    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN goal TEXT').run();
-    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN requested_by TEXT').run();
-    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN optional_context TEXT').run();
     await db.prepare('UPDATE dev_jobs SET goal=?,requested_by=?,optional_context=? WHERE id=?')
-      .bind(last.goal,'mel-autonomy',JSON.stringify({source:'error-ledger'}),id).run();
+      .bind(last.goal,'mel-autonomy',JSON.stringify({source:'error-ledger',request_key:last.requestKey.replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0,200)}),id).run();
     const later = T + 86400000;
     await queueErrorRepairs(db,{enqueue,now:later});
     assert.equal((await db.prepare("SELECT job_id FROM mel_error_ledger WHERE code='ERR_20'").first()).job_id,'lost-21');
