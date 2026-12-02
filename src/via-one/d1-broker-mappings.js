@@ -26,6 +26,18 @@ export function createD1BrokerMappings(db,{founder,authorizeChange,cryptoProvide
    await init();const t=clock();const r=await db.prepare(`SELECT m.target_device_id,m.scope,m.expires_at,CASE WHEN m.revoked_at IS NOT NULL THEN 'revoked' WHEN m.expires_at<=? THEN 'expired' ELSE 'configured' END AS state FROM via_broker_mappings m WHERE m.tenant_id=? AND m.workspace_id=? AND m.owner_id=? AND m.device_id=? AND m.edition=? AND m.broker_owner=? AND m.created_at<=? AND ${member} ORDER BY m.created_at DESC,m.mapping_id LIMIT 21`).bind(t,...fields.map(k=>s[k]),s.device_id,s.edition,config.broker_owner,t,t,t).all();
    if(!Array.isArray(r.results))throw Error('VIA_MAPPING_LIST_INVALID');return {items:r.results.slice(0,20),truncated:r.results.length>20};
   },
+  // Browser self-revocation is separate from the trusted administrative port.
+  // The host approval is bound to the exact mapping and session, never a new grant.
+  async revokeFromSession(request,s,q,mapping_id){
+   if(!valid(s,q)||s.method!=='passkey'||s.temporary!==false||!id(s.session_id)||!Number.isSafeInteger(s.issued_at)||!Number.isSafeInteger(s.expires_at)||typeof mapping_id!=='string'||mapping_id.length!==64||/[^a-f0-9]/.test(mapping_id))return false;
+   const start=clock();if(s.issued_at>start||start-s.issued_at>=300000||s.expires_at<=start)return false;
+   const v=values(s,q),spec=Object.freeze({action:'revoke_broker_mapping_from_session',mapping_id,session_id:s.session_id,...Object.fromEntries([...fields,'device_id','edition','target_device_id','scope','broker_owner'].map((k,i)=>[k,v[i]]))});
+   if(await authorizeChange(request,spec)!==true)return false;
+   await init();const t=clock();if(t<start||t-s.issued_at>=300000||t>=s.expires_at)return false;
+   // Recheck identity, membership and exact mapping in the same SQL statement.
+   const r=await db.prepare(`UPDATE via_broker_mappings AS m SET revoked_at=? WHERE ${where} AND m.mapping_id=? AND m.revoked_at IS NULL AND m.created_at<=? AND m.expires_at>? AND ${member} AND EXISTS(SELECT 1 FROM via_identity_live_sessions_v3 x WHERE x.session_id=? AND x.tenant_id=m.tenant_id AND x.workspace_id=m.workspace_id AND x.owner_id=m.owner_id AND x.device_id=m.device_id AND x.edition=m.edition AND x.method='passkey' AND x.temporary=0 AND x.issued_at=? AND x.expires_at=? AND x.issued_at<=? AND x.expires_at>?)`).bind(t,...v,mapping_id,t,t,t,t,s.session_id,s.issued_at,s.expires_at,t,t).run();
+   return r.meta?.changes===1;
+  },
   async revoke(request,s,q,mapping_id){if(!valid(s,q)||!id(mapping_id))return false;const v=values(s,q),spec=Object.freeze({action:'revoke_broker_mapping',mapping_id,...Object.fromEntries([...fields,'device_id','edition','target_device_id','scope','broker_owner'].map((k,i)=>[k,v[i]]))});if(await authorizeChange(request,spec)!==true)return false;await init();const t=clock();const r=await db.prepare(`UPDATE via_broker_mappings AS m SET revoked_at=? WHERE ${where} AND m.mapping_id=? AND m.revoked_at IS NULL AND m.created_at<=?`).bind(t,...v,mapping_id,t).run();return r.meta?.changes===1;}
  });
 }
