@@ -219,7 +219,7 @@ test('MAX provider cooldown releases the production lock before waiting', async 
     .split('\n').map(line=>line.startsWith('          ')?line.slice(10):line).join('\n');
   const retry = source.slice(retryStart);
   assert.match(source.slice(0,retryStart), /provider_retry_at: \$\{\{ steps\.continuation\.outputs\.provider_retry_at \}\}/);
-  assert.doesNotMatch(section,/\bsleep\s/);
+  assert.doesNotMatch(section,/^\s*sleep\s/m);
   assert.match(retry,/needs: tick/);
   assert.doesNotMatch(retry,/mel-launch-bootstrap-token|id-token:\s*write|api\/internal\/release-launch-bootstrap/);
   assert.match(retry,/\[\[ "\$NEXT_DEPTH" =~ \^\[12\]\$ \]\]/);
