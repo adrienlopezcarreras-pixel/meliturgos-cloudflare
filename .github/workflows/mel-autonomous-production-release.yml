@@ -36,6 +36,11 @@ on:
     paths-ignore:
       - 'scripts/ci/**'
       - 'tests/ci-*.test.mjs'
+      - 'tests/companion-mcp-*.test.mjs'
+      - 'tests/gen2/max-promotion-contract.test.mjs'
+      - 'tests/gen2/teacher-handoff-packet.test.mjs'
+      - 'tests/gen2/runtime-teacher-handoff.test.mjs'
+      - '.github/workflows/mel-council-03-teacher-handoff-ci.yml'
       - '.github/workflows/linux-contracts-ci.yml'
       - '.github/workflows/companion-main-contracts-ci.yml'
       - '.github/workflows/companion-device-contracts-ci.yml'

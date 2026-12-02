@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { pathMatches } from '../scripts/ci/linux-contracts-plan.mjs';
 import { assertNoActiveDeploy, requestAutonomousRelease, RELEASE_BRANCH } from '../scripts/mel-autonomous-release-dispatch.mjs';
 
 const MAIN_SHA = 'a'.repeat(40);
@@ -545,7 +546,7 @@ test('CI-only pushes avoid redundant immediate release requests without disablin
  const patterns=s=>[...s.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
  assert.match(push,/branches: \[main\]\n    paths-ignore:/);
  assert.doesNotMatch(events,/^  pull_request:/m);
- assert.deepEqual(patterns(push),["scripts/ci/**","tests/ci-*.test.mjs",".github/workflows/linux-contracts-ci.yml",".github/workflows/companion-main-contracts-ci.yml",".github/workflows/companion-device-contracts-ci.yml",".github/workflows/companion-compute-contracts-ci.yml",".github/workflows/companion-benchmark-ui-ci.yml",".github/workflows/companion-independent-gpu-consent-ci.yml",".github/workflows/companion-native-compute-optin-ci.yml",".github/workflows/companion-local-ai-latency-ci.yml",".github/workflows/companion-ollama-result-route-ci.yml",".github/workflows/native-chat-companion-fallback-ci.yml",".github/workflows/mel-work-free-validation.yml",".github/workflows/mel-runtime-contracts-ci.yml",".github/workflows/mel-evidence-contracts-ci.yml",".github/workflows/mel-autonomy-contracts-ci.yml",".github/workflows/gen2-17-multi-cycle-ci.yml",".github/workflows/gen2-44-observability-ci.yml",".github/workflows/gen2-45-audit-ci.yml",".github/workflows/gen2-55-data-integrity-ci.yml",".github/workflows/mel-context-02-long-context-ci.yml",".github/workflows/mel-res-03-provider-escape-ci.yml",".github/workflows/mel-self-audit-supervisor-ci.yml",".github/workflows/companion-mcp-readonly.yml",".github/workflows/companion-proposal-contract.yml",".github/workflows/evolution-inbox-ci.yml",".github/workflows/professor-ui-audit-ci.yml",".github/workflows/device-triad-validation-ci.yml",".github/workflows/mini-android-windows-triad-audit.yml",".github/workflows/android-companion-maintenance-ci.yml",".github/workflows/mini-partition-preflight-ci.yml",".github/workflows/windows-native-triad-phase-contract.yml",".github/workflows/windows-triad-readonly-contract.yml",".github/workflows/companion-ui-snapshot-windows-ci.yml"]);
+ assert.deepEqual(patterns(push),["scripts/ci/**","tests/ci-*.test.mjs","tests/companion-mcp-*.test.mjs","tests/gen2/max-promotion-contract.test.mjs","tests/gen2/teacher-handoff-packet.test.mjs","tests/gen2/runtime-teacher-handoff.test.mjs",".github/workflows/mel-council-03-teacher-handoff-ci.yml",".github/workflows/linux-contracts-ci.yml",".github/workflows/companion-main-contracts-ci.yml",".github/workflows/companion-device-contracts-ci.yml",".github/workflows/companion-compute-contracts-ci.yml",".github/workflows/companion-benchmark-ui-ci.yml",".github/workflows/companion-independent-gpu-consent-ci.yml",".github/workflows/companion-native-compute-optin-ci.yml",".github/workflows/companion-local-ai-latency-ci.yml",".github/workflows/companion-ollama-result-route-ci.yml",".github/workflows/native-chat-companion-fallback-ci.yml",".github/workflows/mel-work-free-validation.yml",".github/workflows/mel-runtime-contracts-ci.yml",".github/workflows/mel-evidence-contracts-ci.yml",".github/workflows/mel-autonomy-contracts-ci.yml",".github/workflows/gen2-17-multi-cycle-ci.yml",".github/workflows/gen2-44-observability-ci.yml",".github/workflows/gen2-45-audit-ci.yml",".github/workflows/gen2-55-data-integrity-ci.yml",".github/workflows/mel-context-02-long-context-ci.yml",".github/workflows/mel-res-03-provider-escape-ci.yml",".github/workflows/mel-self-audit-supervisor-ci.yml",".github/workflows/companion-mcp-readonly.yml",".github/workflows/companion-proposal-contract.yml",".github/workflows/evolution-inbox-ci.yml",".github/workflows/professor-ui-audit-ci.yml",".github/workflows/device-triad-validation-ci.yml",".github/workflows/mini-android-windows-triad-audit.yml",".github/workflows/android-companion-maintenance-ci.yml",".github/workflows/mini-partition-preflight-ci.yml",".github/workflows/windows-native-triad-phase-contract.yml",".github/workflows/windows-triad-readonly-contract.yml",".github/workflows/companion-ui-snapshot-windows-ci.yml"]);
  for(const path of ['src/**','package.json','wrangler.jsonc','.github/workflows/**','.github/workflows/deploy-cloudflare-release.yml','.github/workflows/mel-autonomous-production-release.yml','.github/workflows/candidate-fast-forward.yml','.github/workflows/contingency-external-monitor.yml','scripts/**','tests/**'])assert.ok(!patterns(push).includes(path),path);
  assert.match(events,/^  schedule:\n    - cron: '7 \* \* \* \*'/m);
  assert.match(events,/^  workflow_dispatch:/m);assert.match(events,/^  workflow_run:/m);
@@ -566,4 +567,19 @@ test('runtime reconciliation cannot bypass branch protection, release batching o
   for (const key of ['MEL_REQUIRE_PROTECTED_REFS','MEL_SKIP_ALREADY_ATTEMPTED_SHA','MEL_RELEASE_BATCH_WINDOW_MS']) {
     assert.ok(yaml.split('\n').find(line => line.includes(key + ':'))?.includes('inputs.reconcile_only == true'), key);
   }
+});
+
+test('Companion MCP test-only merges avoid immediate production requests, mixed product changes still trigger',()=>{
+ const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
+ const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
+ const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const ignored=path=>patterns.some(pattern=>pathMatches(pattern,path));
+ const requests=files=>files.some(path=>!ignored(path));
+ const testFile='tests/companion-mcp-real-queue.test.mjs';
+ assert.equal(requests([testFile]),false);
+ assert.equal(requests([testFile,'src/devices/companion-mcp-control.js']),true);
+ for(const path of ['src/index.js','package-lock.json','wrangler.jsonc','scripts/mel-release-reconcile-needed.mjs','.github/workflows/gen2-42-runtime-tick.yml','.github/workflows/github-action-relay.yml','.github/workflows/deploy-cloudflare-release.yml','tests/fixtures/companion-mcp-example.json'])assert.equal(ignored(path),false,path);
+ assert.match(yaml,/^  schedule:/m);
+ assert.match(yaml,/^  workflow_dispatch:/m);
+ assert.match(yaml,/^  workflow_run:/m);
 });
