@@ -81,12 +81,13 @@ async function hash(value) {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return [...digest].map(x => x.toString(16).padStart(2, '0')).join('');
 }
-function toGrant(row) {
+function toGrant(row, now = Date.now()) {
   if (!row) return null;
   return {
     id: row.grant_id, owner: row.owner_id, scope: row.scope,
     resource: row.resource, device_id: row.device_id || null,
-    status: row.status, issued_by: row.issued_by,
+    status: row.status, effective_status: row.status === 'ACTIVE' && Number(row.expires_at) <= now ? 'EXPIRED' : row.status,
+    issued_by: row.issued_by,
     created_at: Number(row.created_at), expires_at: Number(row.expires_at),
     revoked_at: row.revoked_at == null ? null : Number(row.revoked_at),
   };
@@ -101,7 +102,7 @@ async function listGrants(db, owner) {
   const result = await db.prepare(`SELECT grant_id, owner_id, scope, resource, device_id, status,
     issued_by, created_at, expires_at, revoked_at FROM permission_grants
     WHERE owner_id = ? ORDER BY created_at DESC LIMIT 200`).bind(owner).all();
-  return (result.results || []).map(toGrant);
+  return (result.results || []).map(row => toGrant(row));
 }
 async function handleCreate(request, env, actor, owner, now) {
   let body;
@@ -211,7 +212,7 @@ const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="v
 const api='/api/permissions/v1';const msg=document.getElementById('message');
 async function call(path,opts={}){const r=await fetch(api+path,{credentials:'same-origin',cache:'no-store',...opts,headers:{'content-type':'application/json',...(opts.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.code||'REQUEST_FAILED_'+r.status);return d}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
-async function refresh(){const d=await call('/grants');const root=document.getElementById('grants');root.replaceChildren();if(!d.grants.length){root.textContent='Aucun droit attribué.'}else{for(const g of d.grants){const row=el('div','grant');const left=el('div');left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+new Date(g.expires_at).toLocaleString('fr-FR')),el('div','muted','État : '+g.status+' · propriétaire : '+g.owner));row.append(left);if(g.status==='ACTIVE'&&g.expires_at>Date.now()){const b=el('button danger','', 'Révoquer');b.addEventListener('click',async()=>{try{await call('/grants/'+encodeURIComponent(g.id)+'/revoke',{method:'POST',body:'{}'});msg.textContent='Droit révoqué.';await refresh()}catch(e){msg.textContent=e.message}});row.append(b)}root.append(row)}}await refreshAudit()}
+async function refresh(){const d=await call('/grants');const root=document.getElementById('grants');root.replaceChildren();if(!d.grants.length){root.textContent='Aucun droit attribué.'}else{for(const g of d.grants){const row=el('div','grant');const left=el('div');left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+new Date(g.expires_at).toLocaleString('fr-FR')),el('div','muted','État : '+g.effective_status+' · propriétaire : '+g.owner));row.append(left);if(g.effective_status==='ACTIVE'&&g.expires_at>Date.now()){const b=el('button danger','', 'Révoquer');b.addEventListener('click',async()=>{try{await call('/grants/'+encodeURIComponent(g.id)+'/revoke',{method:'POST',body:'{}'});msg.textContent='Droit révoqué.';await refresh()}catch(e){msg.textContent=e.message}});row.append(b)}root.append(row)}}await refreshAudit()}
 async function refreshAudit(){const d=await call('/audit');const root=document.getElementById('audit');root.replaceChildren();if(!d.events.length){root.textContent='Aucun événement enregistré.';return}for(const e of d.events){const row=el('div','grant');row.append(el('strong','',e.action),el('div','muted',new Date(e.at).toLocaleString('fr-FR')+' · '+e.actor+' · '+(e.grant_id||'—')));root.append(row)}}
 document.getElementById('scope').addEventListener('change',()=>{const powershell=document.getElementById('scope').value==='companion:powershell';document.getElementById('device').required=powershell;document.getElementById('resource').placeholder=powershell?'Identifiant exact du PC':'Identifiant de ressource';});document.getElementById('device').required=true;
 document.getElementById('grant').addEventListener('submit',async e=>{e.preventDefault();try{const scope=document.getElementById('scope').value;const resource=document.getElementById('resource').value.trim();const device=document.getElementById('device').value.trim();if(scope==='companion:powershell'&&(!device||resource==='*'||resource!==device))throw Error('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');const key=crypto.randomUUID();await call('/grants',{method:'POST',headers:{'idempotency-key':key},body:JSON.stringify({scope,resource,device_id:device,ttl_seconds:Number(document.getElementById('ttl').value)})});msg.textContent='Droit attribué et journalisé.';await refresh()}catch(err){msg.textContent=err.message}});
@@ -262,13 +263,13 @@ export async function maybeHandlePermissionBroker(request, env) {
       return json({ ok: true, schema: 'mel.permission-broker.grants/v1', grants: await listGrants(env.DB, owner) });
     }
     if (url.pathname === API + '/grants' && request.method === 'POST') {
-      return handleCreate(request, env, actor, owner, Date.now());
+      return await handleCreate(request, env, actor, owner, Date.now());
     }
     if (url.pathname === API + '/authorize' && request.method === 'POST') {
-      return handleAuthorize(request, env, owner, Date.now());
+      return await handleAuthorize(request, env, owner, Date.now());
     }
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
-    if (match && request.method === 'POST') return handleRevoke(request, env, actor, owner, match[1], Date.now());
+    if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
     if (url.pathname === API + '/audit' && request.method === 'GET') {
       const rows = await env.DB.prepare(`SELECT event_id, actor_id, grant_id, action, event_at, details_json
         FROM permission_audit WHERE owner_id=? ORDER BY event_at DESC LIMIT 200`).bind(owner).all();
@@ -280,6 +281,8 @@ export async function maybeHandlePermissionBroker(request, env) {
     return fail('PERMISSION_BROKER_ROUTE_NOT_FOUND', 404);
   } catch (error) {
     console.error('permission_broker_error', String(error?.message || error));
-    return fail(error?.code || error?.message || 'PERMISSION_BROKER_FAILED', error?.status || 500);
+    return error?.message === 'PERMISSION_BROKER_DB_REQUIRED'
+      ? fail('PERMISSION_BROKER_DB_REQUIRED', 503)
+      : fail('PERMISSION_BROKER_FAILED', 500);
   }
 }
