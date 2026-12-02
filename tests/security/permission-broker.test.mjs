@@ -336,8 +336,9 @@ test('async authorization database failure returns a controlled JSON error', asy
   const response=await maybeHandlePermissionBroker(request('/api/permissions/v1/authorize','POST',{
     scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'
   }),e);
-  assert.equal(response.status,503);
-  assert.equal((await response.json()).code,'TEST_DB_FAILURE');
+  assert.equal(response.status,500);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await response.json(),{ok:false,code:'PERMISSION_BROKER_FAILED'});
 });
 
 
