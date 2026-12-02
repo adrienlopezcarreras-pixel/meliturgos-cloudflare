@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families as mainFamilies,sharedPaths as mainSharedPaths,selectMainPlan} from '../scripts/ci/companion-main-plan.mjs';
+import {families as mainFamilies,sharedPaths as mainSharedPaths,selectMainPlan,cloudBridgePaths,cloudBridgeTests} from '../scripts/ci/companion-main-plan.mjs';
 import {suites,sharedPaths,pathMatches,selectPlan} from '../scripts/ci/companion-device-plan.mjs';
 
 const fixtures=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs'];
@@ -72,4 +72,26 @@ test('main MCP and proposal push contracts share one runner with exact routing a
  const c=selectMainPlan(['src/devices/computer-companion-api.js']);assert.ok(c.mcp&&c.proposal&&!c.directPowerShellOnly);assert.equal(c.tests.filter(t=>t==='tests/computer-companion-api.test.mjs').length,1);
  for(const p of [selectMainPlan([]),selectMainPlan(['unknown']),selectMainPlan([],{manual:true})])assert.ok(p.mcp&&p.proposal);
  assert.equal((entry.match(/runs-on:/g)||[]).length,1);assert.match(entry,/permissions:\n  contents: read/);assert.match(entry,/checkout SHA mismatch/);
+});
+
+test('cloud bridge and Companion share one exact-main runner without losing manual gates',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const entry=read('companion-main-contracts-ci'),legacy=read('cloud-bridge-auth-ci');
+ assert.doesNotMatch(legacy,/^  push:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.deepEqual(cloudBridgeTests,legacy.match(/^        run: node --test (.+)$/m)[1].split(/\s+/));
+ for(const path of cloudBridgePaths){assert.ok(entry.includes("      - '"+path+"'"),path);assert.ok(selectMainPlan([path]).cloudBridge,path);}
+ const isolated=selectMainPlan(['tests/cloud-bridge-output-contract.test.mjs']);
+ assert.ok(isolated.cloudBridge&&!isolated.mcp&&!isolated.proposal);
+ assert.deepEqual(isolated.tests,cloudBridgeTests);
+ const combined=selectMainPlan(['src/devices/computer-companion-api.js','scripts/mel-autonomous-release-dispatch.mjs']);
+ assert.ok(combined.mcp&&combined.proposal&&combined.cloudBridge);
+ assert.equal(combined.tests.length,new Set(combined.tests).size);
+ for(const p of cloudBridgeTests)assert.ok(combined.tests.includes(p),p);
+ assert.equal(selectMainPlan(['tools/mel-companion-mcp.mjs']).cloudBridge,false);
+ assert.equal(selectMainPlan([],{manual:true}).cloudBridge,false);
+ assert.equal(selectMainPlan([]).cloudBridge,true);
+ assert.equal(selectMainPlan(['unknown']).cloudBridge,true);
+ assert.match(entry,/if\(plan\.cloudBridge\)\{run\('npm',\['ci'\]\);run\('npm',\['run','check'\]\);\}/);
+ assert.equal((entry.match(/runs-on:/g)||[]).length,1);
 });
