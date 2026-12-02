@@ -105,3 +105,50 @@ test('GEN2-42 sanitized tick proof carries only known local Companion readiness 
   assert.match(source, /local_pc:\['COMPANION_OFFLINE_OR_NOT_AUTHORIZED','COMPANION_NO_ACTIVE_WINDOWS_DEVICE','COMPANION_REMOTE_ACCESS_DISABLED','COMPANION_HEARTBEAT_STALE','COMPANION_DEVICE_LOOKUP_FAILED','LOCAL_COMPUTE_DISABLED','LOCAL_DB_UNAVAILABLE','LOCAL_CHECK_FAILED','LOCAL_UNAVAILABLE'\]\.includes\(body\?\.local_pc\)\?body\.local_pc:null/);
   assert.match(source, /local_pc_reason:\['COMPANION_NO_ACTIVE_WINDOWS_DEVICE','COMPANION_REMOTE_ACCESS_DISABLED','COMPANION_HEARTBEAT_STALE','COMPANION_DEVICE_LOOKUP_FAILED'\]\.includes\(body\?\.local_pc_reason\)\?body\.local_pc_reason:null/);
 });
+
+test('runtime release reconciliation only dispatches after the current hourly window and never duplicates completed or active releases', async () => {
+  const { reconcileDueRelease } = await import('../../scripts/mel-release-reconcile-needed.mjs');
+  const main = 'a'.repeat(40), old = 'b'.repeat(40), now = 1796219000000;
+  const proof = { ok: true, max_autonomy: true, paused: false };
+  async function check({ runs = [], promotions = [], activeProof = proof, protectedRefs = true } = {}) {
+    const posts = [];
+    const result = await reconcileDueRelease({ proof: activeProof, token: 'test-only', now, fetchImpl: async (url, options) => {
+      if (options.method === 'POST') { posts.push(JSON.parse(options.body)); return { ok: true, status: 204 }; }
+      const body = url.endsWith('/branches/main') ? { protected: protectedRefs, commit: { sha: main } }
+        : url.includes('/branches/release/') ? { protected: protectedRefs, commit: { sha: old } }
+        : url.includes('/deploy-cloudflare-release.yml/runs?') ? { workflow_runs: runs }
+        : { workflow_runs: promotions };
+      return { ok: true, status: 200, json: async () => body };
+    } });
+    return { result, posts };
+  }
+  const done = { status: 'completed', head_sha: old, created_at: new Date(now - 3600001).toISOString() };
+  const due = await check({ runs: [done] });
+  assert.equal(due.result.requested, true);
+  assert.deepEqual(due.posts, [{ ref: 'main', inputs: { reconcile_only: 'true' } }]);
+  for (const [options, reason] of [
+    [{ activeProof: { ...proof, paused: true } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ activeProof: { ...proof, paused: undefined } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ activeProof: { ...proof, paused: null } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ activeProof: { ...proof, paused: 'false' } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ activeProof: { ...proof, paused: 0 } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ protectedRefs: false }, 'PROTECTED_REFS_REQUIRED'],
+    [{ runs: [{ ...done, status: 'in_progress' }] }, 'PRODUCTION_DEPLOY_ALREADY_ACTIVE'],
+    [{ runs: [{ ...done, head_sha: main }] }, 'LATEST_MAIN_ALREADY_ATTEMPTED'],
+    [{ runs: [{ ...done, created_at: new Date(now - 3599999).toISOString() }] }, 'RELEASE_BATCH_WINDOW'],
+    [{ runs: [done], promotions: [{ status: 'pending' }] }, 'RELEASE_PROMOTION_ALREADY_ACTIVE'],
+  ]) {
+    const held = await check(options);
+    assert.deepEqual(held.posts, []);
+    assert.equal(held.result.reason, reason);
+  }
+  const source = await readFile(new URL('../../.github/workflows/gen2-42-runtime-tick.yml', import.meta.url), 'utf8');
+  assert.match(source, /if: github\.ref == 'refs\/heads\/main' && !inputs\.only_job_id/);
+  assert.ok(source.indexOf('Build sanitized tick proof') < source.indexOf('run: node scripts/mel-release-reconcile-needed.mjs'));
+});
+
+test('release reconciliation reads explicit owner state from the authenticated raw response', async () => {
+  const source = await readFile(new URL('../../scripts/mel-release-reconcile-needed.mjs', import.meta.url), 'utf8');
+  assert.match(source, /reconcileDueRelease\(\{ proof: JSON\.parse\(readFileSync\('tick-response\.raw\.json','utf8'\)\)/);
+  assert.doesNotMatch(source, /readFileSync\('gen2-42-runtime-tick-proof\.json'/);
+});

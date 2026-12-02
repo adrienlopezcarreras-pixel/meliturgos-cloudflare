@@ -165,22 +165,22 @@ test('production releases are batched across hourly and main push triggers', () 
   // A merge is delivered as a main push; do not launch a second release on close.
   assert.doesNotMatch(on, /^  pull_request:/m);
   assert.match(on, /^  push:\n    branches: \[main\]/m);
-  assert.ok(yaml.includes("MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push') && '3600000' || '0' }}"));
+  assert.ok(yaml.includes("MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push' || inputs.reconcile_only == true) && '3600000' || '0' }}"));
   assert.ok(on.includes('  workflow_run:'), 'a completed deployment must check whether main advanced during its run');
   assert.ok(on.includes('workflows: [deploy-cloudflare-release]'));
   assert.ok(on.includes('types: [completed]'));
   assert.ok(yaml.includes("MEL_CATCHUP_COMPLETED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}"));
   assert.ok(!on.includes('*/15'), 'no 15-minute release polling');
   assert.ok(yaml.includes("github.ref == 'refs/heads/main'"));
-  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}"));
+  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}"));
 });
 
 test('hourly promotion uses protected refs and deduplicates failed exact SHAs', () => {
   const yaml = readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url), 'utf8');
   assert.ok(yaml.includes("  schedule:\n    - cron: '7 * * * *'"));
   assert.ok(yaml.includes("github.event_name == 'schedule' && github.ref == 'refs/heads/main'"));
-  assert.ok(yaml.includes("MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}"));
-  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}"));
+  assert.ok(yaml.includes("MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}"));
+  assert.ok(yaml.includes("MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}"));
   assert.ok(!yaml.includes('owner_max_autorelease: true'));
 });
 
@@ -559,4 +559,11 @@ test('completion gate uses the workflow file identity, not a mutable run title',
  assert.ok(gate.includes("github.event.workflow_run.head_repository.full_name == github.repository"));
  assert.ok(gate.includes("github.event.workflow_run.status == 'completed'"));
  assert.ok(!gate.includes('github.event.workflow_run.name'));
+});
+
+test('runtime reconciliation cannot bypass branch protection, release batching or exact-SHA deduplication', async () => {
+  const yaml = readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url), 'utf8');
+  for (const key of ['MEL_REQUIRE_PROTECTED_REFS','MEL_SKIP_ALREADY_ATTEMPTED_SHA','MEL_RELEASE_BATCH_WINDOW_MS']) {
+    assert.ok(yaml.split('\n').find(line => line.includes(key + ':'))?.includes('inputs.reconcile_only == true'), key);
+  }
 });

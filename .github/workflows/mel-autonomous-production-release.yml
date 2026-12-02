@@ -11,6 +11,10 @@ on:
   # exhausting the free daily AI allocation. Urgent fixes: workflow_dispatch.
   workflow_dispatch:
     inputs:
+      reconcile_only:
+        description: Reconcile a missed automatic release, retaining hourly batching and exact-SHA deduplication
+        type: boolean
+        default: false
       full_r2_backup:
         description: Include verified R2 byte copies in the pre-release maintenance backup
         type: boolean
@@ -97,8 +101,8 @@ jobs:
         env:
           MEL_FULL_R2_BACKUP: ${{ inputs.full_r2_backup && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
-          MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}
-          MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run') && 'true' || 'false' }}
-          MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push') && '3600000' || '0' }}
+          MEL_REQUIRE_PROTECTED_REFS: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}
+          MEL_SKIP_ALREADY_ATTEMPTED_SHA: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.reconcile_only == true) && 'true' || 'false' }}
+          MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push' || inputs.reconcile_only == true) && '3600000' || '0' }}
           MEL_CATCHUP_COMPLETED_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
         run: node scripts/mel-autonomous-release-dispatch.mjs
