@@ -23,13 +23,16 @@ export function createIdentitySessions({store,verifyAuthentication,checkMembersh
   async issue(evidence){
    // The verifier must consume a genuine passkey or password+TOTP assertion
    // and bind it to a server-resolved tenant, workspace, owner and device.
-   const proof=await verifyAuthentication(evidence);
+   const verified=await verifyAuthentication(evidence);
+   const proof=verified&&{...verified};
    const p=principal(proof),t=clock();
    check(validId(proof.authentication_id)&&integer(proof.verified_at)&&proof.verified_at<=t&&t-proof.verified_at<=60000&&typeof proof.temporary==='boolean','VIA_SESSION_PROOF_INVALID');
    check(await allowed(p),'VIA_SESSION_MEMBERSHIP_DENIED');
    const issued=clock();
    check(issued>=t&&issued-proof.verified_at<=60000,'VIA_SESSION_PROOF_EXPIRED');
-   const token=random(),r={...p,session_id:random(),authentication_id:proof.authentication_id,token_hash:await hash(token),issued_at:issued,expires_at:issued+(proof.temporary?15:60)*60000,temporary:proof.temporary};
+   const expires=issued+(proof.temporary?15:60)*60000;
+   check(integer(expires),'VIA_SESSION_CLOCK_INVALID');
+   const token=random(),r={...p,session_id:random(),authentication_id:proof.authentication_id,token_hash:await hash(token),issued_at:issued,expires_at:expires,temporary:proof.temporary};
    check(await store.issue(r)===true,'VIA_SESSION_PROOF_REPLAYED');
    return {token,session:projection(r)};
   },
