@@ -276,7 +276,7 @@ export class D1DevJobRepository {
 
   // Publish a verification verdict only for the job snapshot that was reviewed.
   // The journal and any repair/owner transition belong to one D1 transaction.
-  async persistVerificationCouncilVerdict(id, { expected, priorMetadata = null, record, verificationEvidence, signal } = {}) {
+  async persistVerificationCouncilVerdict(id, { expected, priorMetadata = null, record, verificationEvidence, signal, deadline = null } = {}) {
     const authority = this[runtimeWriteAuthority];
     const conflict = () => Object.assign(new Error('JOB_UPDATE_CONFLICT'), { code: 'JOB_UPDATE_CONFLICT' });
     signal?.throwIfAborted();
@@ -298,14 +298,16 @@ export class D1DevJobRepository {
     const committed = { ...record, review_write_id: crypto.randomUUID() };
     const metadata = JSON.stringify(committed);
     const guard = "EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND updated_at=? AND status IS ? AND COALESCE(result_json,'null')=? AND COALESCE(plan_json,'null')=?)";
-    const fence = authority ? RUNTIME_WRITE_FENCE_SQL : '';
+    const deadlineFence = deadline === null ? '' : " AND (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))<?";
+    if (deadline !== null && (!Number.isFinite(deadline) || deadline <= 0)) throw conflict();
+    const fence = (authority ? RUNTIME_WRITE_FENCE_SQL : '') + deadlineFence;
     const fenceParams = authority ? [`LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID] : [];
     // The compare-and-swap is inside SQL, including the cached journal value.
     // A changed owner/lease or competing review produces zero inserted rows.
     const journal = this.db.prepare(`INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
       SELECT ?,?,?,? WHERE ${guard} AND (SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?) IS ?${fence}`)
       .bind(key, record.reviewed_at, record.decision, metadata, id, raw.updated_at, raw.status,
-        raw.result_json ?? 'null', raw.plan_json ?? 'null', key, priorMetadata, ...fenceParams);
+        raw.result_json ?? 'null', raw.plan_json ?? 'null', key, priorMetadata, ...fenceParams, ...(deadline === null ? [] : [deadline]));
     const statements = [journal];
     if (record.decision === 'REJECTED' || record.decision === 'OWNER_APPROVAL_REQUIRED') {
       const rejected = record.decision === 'REJECTED';
