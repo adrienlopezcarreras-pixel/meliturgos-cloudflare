@@ -100,3 +100,43 @@ test('activity reset hides the old mission card while retaining truthful catalog
   assert.equal(activity.counts.active,0);
  }finally{f.DB.close();}
 });
+
+test('scheduler batches the same three projections and refreshes the snapshot after writes',async()=>{
+ const f=await fixture();try{
+  const active=await f.repo.create({id:'older-active-scheduler-row',requested_by:'mel-autonomy',goal:'active work',optional_context:{roadmap_id:'TEST-ACTIVE'}});
+  await f.DB.prepare('UPDATE dev_jobs SET created_at=1002,updated_at=1003 WHERE id=?').bind(active.id).run();
+  const recent=await f.repo.list(),running=await f.repo.listActiveAutonomyJobs(),accepted=await f.repo.listAutonomyAcceptanceJobs();
+  assert.ok(!recent.some(j=>j.id===active.id));
+  const baseline=new Map(accepted.map(j=>[j.id,j]));
+  for(const j of recent)baseline.set(j.id,j);
+  for(const j of running)baseline.set(j.id,j);
+  const originalBatch=f.DB.batch.bind(f.DB);let batches=0;
+  f.DB.batch=async statements=>{batches++;assert.equal(statements.length,3);return originalBatch(statements);};
+  assert.deepEqual(await listAutonomySchedulerJobs(f.repo),[...baseline.values()]);
+  assert.equal(batches,1);
+  // Persisted updates cannot be hidden behind a previous batch.
+  await f.DB.prepare('UPDATE dev_jobs SET status=? WHERE id=?').bind('TEACHER_APPROVED',active.id).run();
+  const fresh=await listAutonomySchedulerJobs(f.repo);
+  assert.equal(fresh.find(j=>j.id===active.id).status,'TEACHER_APPROVED');
+  assert.equal(batches,2);
+  assert.equal(isAcceptedRoadmapCodeJob(fresh.find(j=>j.id==='old-accepted-parent')),true);
+ }finally{f.DB.close();}
+});
+
+test('missing batch result rows fall back to original scheduler reads, not empty proof',async()=>{
+ const f=await fixture();try{
+  f.DB.batch=async()=>[{success:true},{success:true},{success:true}];
+  const jobs=await listAutonomySchedulerJobs(f.repo);
+  assert.equal(isAcceptedRoadmapCodeJob(jobs.find(j=>j.id==='old-accepted-parent')),true);
+ }finally{f.DB.close();}
+});
+
+test('raw scheduler batch is not accessible through activity or repair scopes',async()=>{
+ const f=await fixture();try{
+  const {currentAutonomyRepository}=await import('../src/evolution/autonomy-runtime-core.js');
+  const {scopeRepairRepository}=await import('../src/evolution/autonomy-repair.js');
+  assert.equal(typeof f.repo.listAutonomySchedulerSnapshot,'function');
+  assert.equal(currentAutonomyRepository(f.repo,2000,{singleFlight:true}).listAutonomySchedulerSnapshot,undefined);
+  assert.equal(scopeRepairRepository(f.repo,'old-accepted-parent').listAutonomySchedulerSnapshot,undefined);
+ }finally{f.DB.close();}
+});
