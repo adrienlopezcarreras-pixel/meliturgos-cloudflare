@@ -201,3 +201,11 @@ export function createPeriodicCompanionReceiptStore(db,authority){
   }
   return Object.freeze({recoverOutstanding,createExecutor});
 }
+
+// Scheduled recovery is independent of candidate validation, device liveness
+// and source SHA. It never creates or replays a remote command.
+export async function runPeriodicCompanionReceiptRecovery(env){
+  if(!env?.DB)return {ok:true,skipped:true,reason:'DB_NOT_CONFIGURED'};
+  const recovered=await createPeriodicCompanionReceiptStore(env.DB,'source_control').recoverOutstanding();
+  return recovered??{ok:true,skipped:true,reason:'NO_OUTSTANDING_REMOTE_RECEIPT'};
+}
