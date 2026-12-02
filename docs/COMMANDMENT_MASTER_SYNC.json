@@ -351,7 +351,7 @@
         "project": "mel-group6705044/MEL-project",
         "mr": 75,
         "branch": "integration/via-mel-companion-audit-20261120",
-        "candidate_head": "22acf81156100cbf147501acd3b9deb000706c1a",
+        "candidate_head": "e9c1704725f467fe0f3550b3c5e384d7a336093c",
         "pipeline": 3140139357,
         "qualification": "created; exact two-file Python unit suite passed locally",
         "latest_change": "Retain owned audio process receipt on failed startup cleanup, expose cleanup_pending and permit targeted stop retry.",
@@ -386,17 +386,27 @@
           "qualification_job": {
             "id": 18558277216,
             "sha": "22acf81156100cbf147501acd3b9deb000706c1a",
-            "status": "pending",
-            "runner": "via-windows-local",
-            "scope": "offline mocked native menu, HTTP, owner confirmation and permission contracts; not physical desktop acceptance"
+            "status": "failed",
+            "total": 389,
+            "passed": 383,
+            "failures": 2,
+            "errors": 4,
+            "verified_permission_center_tests": "owner-bound HTTP inventory, creation receipt and audit, effective status revocation passed; mock native tests only"
+          },
+          "qualification_fix": {
+            "commit": "e9c1704725f467fe0f3550b3c5e384d7a336093c",
+            "scope": "update menu fixture, missing MagicMock import, maintain mock psutil for closed supervisor test and install pinned psutil only in ephemeral runner job",
+            "job": 18558443297,
+            "status": "running",
+            "pipeline": 3141704893
           }
         }
       },
       "budget_extra_eur": 0,
-      "next_action": "Qualify shared PR #3369 exact HEAD and local Windows handoff job 18558277216. Verify existing grant fencing on device reassignment, retain MEL issuance lock and local consent. No deployment until qualified.",
+      "next_action": "Correct and qualify automatically without intermediate owner approvals for development, keep local permission grants unchanged. Review exact shared Broker CI and rerun VIA contract on corrected commit; real attended Windows acceptance remains separate.",
       "broker": {
         "pr": 3369,
-        "candidate_head": "e84e5bd9074b3ff4e44e4220cd5cfc71e556019f",
+        "candidate_head": "45bf97e306fbc85ae9eb09bf8ae7d506a5c4c64b",
         "mergeable": false,
         "returned_ci_counts": {},
         "ci_scope": "no PR-triggered workflow runs returned for new exact head at observation",
@@ -425,7 +435,7 @@
           "production": false
         },
         "former_pr": 3368,
-        "qualification": "pending exact shared HEAD",
+        "qualification": "pending shared HEAD",
         "latest_routing_fix": {
           "commit": "cc32b0ca71b7af0dee445d85a58081331325c665",
           "scope": "exact method/path Broker principal preflight, full Worker secondary lifecycle and cross-surface isolation regression",
