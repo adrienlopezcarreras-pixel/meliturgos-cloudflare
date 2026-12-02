@@ -1,0 +1,74 @@
+{
+  "schema": "via.one.design-tokens.v1",
+  "revision": 1,
+  "colors": {
+    "light": {
+      "background": "#F4F6FB",
+      "surface": "#FFFFFF",
+      "text": "#17233C",
+      "muted": "#53617A",
+      "border": "#DCE1ED",
+      "accent": "#5148C7",
+      "accentSurface": "#ECEAFF",
+      "onAccent": "#FFFFFF",
+      "success": "#087968",
+      "warning": "#925000",
+      "danger": "#B42336"
+    },
+    "dark": {
+      "background": "#111526",
+      "surface": "#1D2538",
+      "text": "#EDF2FF",
+      "muted": "#B0BBD2",
+      "border": "#414B65",
+      "accent": "#B9B2FF",
+      "accentSurface": "#303057",
+      "onAccent": "#111526",
+      "success": "#64DCC4",
+      "warning": "#FFC888",
+      "danger": "#FF9AAA"
+    }
+  },
+  "spacing": [
+    4,
+    8,
+    12,
+    16,
+    24,
+    32,
+    48
+  ],
+  "radius": {
+    "small": 8,
+    "control": 10,
+    "card": 15,
+    "panel": 20
+  },
+  "typography": {
+    "family": "system-ui, -apple-system, Segoe UI, sans-serif",
+    "small": 13,
+    "body": 15,
+    "heading": 22,
+    "title": 32,
+    "lineHeight": 1.5
+  },
+  "interaction": {
+    "minTarget": 44,
+    "focusWidth": 3,
+    "focusOffset": 3,
+    "transitionMs": 140
+  },
+  "navigation": {
+    "searchShortcut": "Ctrl+K",
+    "maxPrimaryDepth": 2,
+    "sections": [
+      "Accueil",
+      "Projets",
+      "Intelligence",
+      "Création",
+      "Développement",
+      "Appareils et sécurité",
+      "Diagnostic"
+    ]
+  }
+}
