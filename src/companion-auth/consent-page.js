@@ -10,6 +10,7 @@ export function consentPage(details, handle, ownerSignInEnabled = false) {
   const labels = new Map([
     ['companion:status', 'View Companion status'],
     ['companion:control', 'Allow mouse and keyboard control'],
+    ['companion:powershell', 'Submit PowerShell commands on an authorized Windows computer'],
     ['offline_access', 'Keep this connection active (refresh token)']
   ]);
   const scopes = details.scope
@@ -28,6 +29,7 @@ export function consentPage(details, handle, ownerSignInEnabled = false) {
     '<form method="post"><input type="hidden" name="handle" value="' + escapeHtml(handle) + '">' +
     '<p>Continuing authorizes these permissions:</p><ul>' + scopes + '</ul>' +
     (details.scope.includes('companion:control') ? '<p>Mouse and keyboard control also requires local consent on Windows.</p>' : '') +
+    (details.scope.includes('companion:powershell') ? '<p><strong>PowerShell may change files and system settings. This permission does not override the local opt-in, device-specific Permission Broker grant, or emergency stop.</strong></p>' : '') +
     '<button type="submit" name="decision" value="deny">Deny access</button>' +
     (ownerSignInEnabled
       ? '<button type="submit" name="decision" value="approve">Authorize and continue to GitHub</button>'

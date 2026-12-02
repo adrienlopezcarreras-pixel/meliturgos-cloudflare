@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { hasMatchingGrant, rememberConsentOptions } from './remember-consent.js';
 import { consentPage } from './consent-page.js';
+import { POWERSHELL_SCOPE, powerShellAuthorizationAllowed } from './powershell-scope.js';
 import { githubAuthorizationUrl } from './github-authorize.js';
 import { exchangeGitHubCode } from './github-exchange.js';
 import { verifyGitHubOwner } from './github-owner.js';
@@ -18,6 +19,18 @@ const oauth = new OAuthAuthorizationServer({
   scopesSupported: ['companion:status', 'companion:control', 'offline_access'],
   clientIdMetadataDocumentEnabled: true
 });
+
+// The standard provider never advertises PowerShell. A separate configuration
+// exposes the scope only after the operator enables this feature explicitly.
+const powerShellOAuth = new OAuthAuthorizationServer({
+  issuer,
+  resources: [resource, previewResource],
+  scopesSupported: ['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE],
+  clientIdMetadataDocumentEnabled: true
+});
+function oauthFor(env) {
+  return env?.COMPANION_MCP_POWERSHELL_ENABLED === 'true' ? powerShellOAuth : oauth;
+}
 
 async function continueToGitHub(api, request, env, headers, previousGrantId) {
   const pkce = await createGitHubPkcePair();
@@ -40,6 +53,7 @@ async function continueToGitHub(api, request, env, headers, previousGrantId) {
 export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
   async fetch(request) {
     const url = new URL(request.url);
+    const oauth = oauthFor(this.env);
     if (url.pathname === '/github/callback') {
       if (request.method !== 'GET') return new Response('Method not allowed', { status: 405 });
       if (!githubLoginReady(this.env)) {
@@ -53,6 +67,11 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
         if (url.searchParams.has('error')) {
           console.warn('companion_oauth_callback', 'github_returned_error');
           headers.set('Location', authorizationErrorRedirect(original, 'access_denied'));
+          headers.set('Cache-Control', 'no-store');
+          return new Response(null, { status: 302, headers });
+        }
+        if (!powerShellAuthorizationAllowed(this.env, original)) {
+          headers.set('Location', authorizationErrorRedirect(original, 'invalid_scope'));
           headers.set('Cache-Control', 'no-store');
           return new Response(null, { status: 302, headers });
         }
@@ -100,6 +119,9 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
                 status: 400, headers: approved.headers
               });
             }
+            if (!powerShellAuthorizationAllowed(this.env, approved.request)) {
+              return new Response('PowerShell permission is unavailable', { status: 403, headers: approved.headers });
+            }
             return await continueToGitHub(api, approved.request, this.env, approved.headers);
           } catch (error) {
             if (!(error instanceof AuthorizationError)) throw error;
@@ -128,7 +150,10 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
       if (!authRequest.scope.includes('companion:status')) {
         return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
       }
-      if (githubLoginReady(this.env) && url.searchParams.get('prompt') !== 'consent') {
+      if (!powerShellAuthorizationAllowed(this.env, authRequest)) {
+        return Response.redirect(authorizationErrorRedirect(authRequest, 'invalid_scope'), 302);
+      }
+      if (!authRequest.scope.includes(POWERSHELL_SCOPE) && githubLoginReady(this.env) && url.searchParams.get('prompt') !== 'consent') {
         const remember = await rememberConsentOptions(this.env);
         if (await api.isConsentRemembered(request, authRequest, remember)) {
           const grant = await hasMatchingGrant(api, authRequest, remember.subject);
@@ -145,6 +170,6 @@ export default class CompanionAuthorizationWorker extends WorkerEntrypoint {
   }
 
   validateToken(resourceUrl, token) {
-    return oauth.validateToken(resourceUrl, token, this.env);
+    return oauthFor(this.env).validateToken(resourceUrl, token, this.env);
   }
 }
