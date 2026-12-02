@@ -189,6 +189,28 @@ const LIGHT_LIST_SQL = `SELECT id,created_at,updated_at,status,requested_by,goal
   candidate_branch,approval_status,error
   FROM dev_jobs ORDER BY created_at DESC LIMIT 100`;
 
+const AUTONOMY_ACTIVE_LIST_SQL = "SELECT * FROM dev_jobs WHERE requested_by='mel-autonomy' AND (" + ACTIVE_JOB_SQL + " OR status='WAITING_DEPENDENCY') ORDER BY created_at ASC, id ASC";
+const AUTONOMY_ACCEPTANCE_LIST_SQL = `SELECT id,created_at,updated_at,status,requested_by,
+      json_object('roadmap_id',json_extract(optional_context,'$.roadmap_id'),
+        'roadmap_contract_revision',json_extract(optional_context,'$.roadmap_contract_revision'),
+        'source',json_extract(optional_context,'$.source')) AS optional_context,
+      (SELECT json_group_array(json_object('path',CASE WHEN f.type='object' THEN json_extract(f.value,'$.path') ELSE NULL END))
+        FROM json_each(CASE WHEN json_valid(dev_jobs.files_json) THEN dev_jobs.files_json ELSE '[]' END) f) AS files_json,
+      json_object('roadmap_code_acceptance',json_extract(result_json,'$.roadmap_code_acceptance'),
+        'verify_existing',json_object('status',json_extract(result_json,'$.verify_existing.status'),
+          'candidate_sha',json_extract(result_json,'$.verify_existing.candidate_sha')),
+        'autonomy_completion',json_object('status',json_extract(result_json,'$.autonomy_completion.status'),
+          'candidate_sha',json_extract(result_json,'$.autonomy_completion.candidate_sha'),
+          'candidate_branch',json_extract(result_json,'$.autonomy_completion.candidate_branch'),
+          'ci',json_extract(result_json,'$.autonomy_completion.ci'),
+          'mel_implementation',json_object(
+            'verified',json(COALESCE(result_json -> '$.autonomy_completion.mel_implementation.verified','null')),
+            'providers_attempted',json_extract(result_json,'$.autonomy_completion.mel_implementation.providers_attempted')))) AS result_json
+      FROM dev_jobs WHERE requested_by='mel-autonomy' AND status='COMPLETED'
+        AND json_valid(optional_context)
+        AND CASE WHEN json_valid(result_json) THEN json_type(result_json,'$.roadmap_code_acceptance')='object' ELSE 0 END
+      ORDER BY created_at ASC,id ASC`;
+
 export class D1DevJobRepository {
   constructor(db, { memoryStore = null, evolutionLedger = null, permissionEnv = null } = {}) {
     this.db = db;
@@ -435,7 +457,7 @@ export class D1DevJobRepository {
   async listActiveAutonomyJobs() {
     await this.init();
     return this.db
-      ? ((await this.db.prepare("SELECT * FROM dev_jobs WHERE requested_by='mel-autonomy' AND (" + ACTIVE_JOB_SQL + " OR status='WAITING_DEPENDENCY') ORDER BY created_at ASC, id ASC").all()).results || []).map(row => this._row(row))
+      ? ((await this.db.prepare(AUTONOMY_ACTIVE_LIST_SQL).all()).results || []).map(row => this._row(row))
       : [...this.memory.values()].filter(job => job.requested_by === 'mel-autonomy' && (activeJob(job) || job.status === 'WAITING_DEPENDENCY'));
   }
 
@@ -446,27 +468,29 @@ export class D1DevJobRepository {
     await this.init();
     if (!this.db) return [...this.memory.values()].filter(job => job.requested_by === 'mel-autonomy'
       && job.status === 'COMPLETED' && job.result_json?.roadmap_code_acceptance);
-    const sql = `SELECT id,created_at,updated_at,status,requested_by,
-      json_object('roadmap_id',json_extract(optional_context,'$.roadmap_id'),
-        'roadmap_contract_revision',json_extract(optional_context,'$.roadmap_contract_revision'),
-        'source',json_extract(optional_context,'$.source')) AS optional_context,
-      (SELECT json_group_array(json_object('path',CASE WHEN f.type='object' THEN json_extract(f.value,'$.path') ELSE NULL END))
-        FROM json_each(CASE WHEN json_valid(dev_jobs.files_json) THEN dev_jobs.files_json ELSE '[]' END) f) AS files_json,
-      json_object('roadmap_code_acceptance',json_extract(result_json,'$.roadmap_code_acceptance'),
-        'verify_existing',json_object('status',json_extract(result_json,'$.verify_existing.status'),
-          'candidate_sha',json_extract(result_json,'$.verify_existing.candidate_sha')),
-        'autonomy_completion',json_object('status',json_extract(result_json,'$.autonomy_completion.status'),
-          'candidate_sha',json_extract(result_json,'$.autonomy_completion.candidate_sha'),
-          'candidate_branch',json_extract(result_json,'$.autonomy_completion.candidate_branch'),
-          'ci',json_extract(result_json,'$.autonomy_completion.ci'),
-          'mel_implementation',json_object(
-            'verified',json(COALESCE(result_json -> '$.autonomy_completion.mel_implementation.verified','null')),
-            'providers_attempted',json_extract(result_json,'$.autonomy_completion.mel_implementation.providers_attempted')))) AS result_json
-      FROM dev_jobs WHERE requested_by='mel-autonomy' AND status='COMPLETED'
-        AND json_valid(optional_context)
-        AND CASE WHEN json_valid(result_json) THEN json_type(result_json,'$.roadmap_code_acceptance')='object' ELSE 0 END
-      ORDER BY created_at ASC,id ASC`;
-    return ((await this.db.prepare(sql).all()).results || []).map(row => this._row(row));
+
+    return ((await this.db.prepare(AUTONOMY_ACCEPTANCE_LIST_SQL).all()).results || []).map(row => this._row(row));
+  }
+
+  // Three read-only views in one D1 transaction: the same compact historical
+  // proof, recent UI window and complete active rows, without a network round
+  // trip between them. Never cache the returned snapshot across scheduler calls.
+  async listAutonomySchedulerSnapshot() {
+    if (!this.db || typeof this.db.batch !== 'function') return null;
+    await this.init();
+    const rows = await this.db.batch([
+      this.db.prepare(LIGHT_LIST_SQL),
+      this.db.prepare(AUTONOMY_ACTIVE_LIST_SQL),
+      this.db.prepare(AUTONOMY_ACCEPTANCE_LIST_SQL),
+    ]);
+    if (!Array.isArray(rows) || rows.length !== 3
+        || rows.some(row => row?.success === false || !Array.isArray(row?.results))) {
+      // Compatibility with adapters that implement write-only batch; use
+      // the original read path, never interpret missing rows as empty proof.
+      return null;
+    }
+    const [recent, active, accepted] = rows.map(row => row.results.map(item => this._row(item)));
+    return { recent, active, accepted };
   }
 
   // A completed/cancelled attempt can fall outside the 100-row UI list.
