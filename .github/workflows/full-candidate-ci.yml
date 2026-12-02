@@ -31,6 +31,8 @@ jobs:
   full-suite:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      promotion_needed: ${{ steps.promotion_preflight.outputs.needed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -78,6 +80,27 @@ jobs:
       - name: Development dependency advisory report
         run: |
           npm audit --package-lock-only --audit-level=high || echo 'DEV_DEPENDENCY_ADVISORY_PRESENT - non-runtime tooling advisory recorded; runtime gate passed.'
+      # A synchronized main/candidate does not need a separate write-capable
+      # promotion runner. Unavailable or stale refs always fall back to the
+      # original promotion guard; this read-only preflight never approves a release.
+      - name: Avoid a promotion runner for already synchronized candidate
+        id: promotion_preflight
+        if: github.ref == 'refs/heads/candidate/mel-clean-autonomy'
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          needed=true
+          if [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] && refs="$(git ls-remote --refs origin refs/heads/main refs/heads/candidate/mel-clean-autonomy)"; then
+            main_sha="$(awk '$2=="refs/heads/main" {print $1}' <<< "$refs")"
+            candidate_sha="$(awk '$2=="refs/heads/candidate/mel-clean-autonomy" {print $1}' <<< "$refs")"
+            if [[ "$main_sha" == "$EXPECTED_SHA" && "$candidate_sha" == "$EXPECTED_SHA" ]]; then
+              echo "CANDIDATE_ALREADY_ON_MAIN $EXPECTED_SHA"
+              needed=false
+            fi
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
       - name: Upload test report on failure
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -91,7 +114,7 @@ jobs:
   # hours for promotion. Promotion keeps its own MAX and exact-SHA checks.
   request-promotion:
     needs: full-suite
-    if: github.ref == 'refs/heads/candidate/mel-clean-autonomy'
+    if: github.ref == 'refs/heads/candidate/mel-clean-autonomy' && needs.full-suite.outputs.promotion_needed != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

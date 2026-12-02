@@ -266,3 +266,25 @@ test('candidate sync coalesces automatic main pushes and only reuses current suc
  assert.match(s,/git push origin origin\/main:refs\/heads\/candidate\/mel-clean-autonomy/);
  assert.doesNotMatch(s,/git push [^\n]*--force/);
 });
+
+test('already synchronized full candidate skips the extra promotion runner, but ambiguous refs retain the original guard',async()=>{
+ const s=await read('.github/workflows/full-candidate-ci.yml');
+ const full=s.slice(s.indexOf('  full-suite:'),s.indexOf('  request-promotion:'));
+ const request=s.slice(s.indexOf('  request-promotion:'));
+ const preflight=full.slice(full.indexOf('      - name: Avoid a promotion runner'),full.indexOf('      - name: Upload test report on failure'));
+ assert.match(full,/promotion_needed: \$\{\{ steps\.promotion_preflight\.outputs\.needed \}\}/);
+ assert.match(preflight,/needed=true/);
+ assert.match(preflight,/git ls-remote --refs origin refs\/heads\/main refs\/heads\/candidate\/mel-clean-autonomy/);
+ assert.match(preflight,/\[\[ "\$main_sha" == "\$EXPECTED_SHA" && "\$candidate_sha" == "\$EXPECTED_SHA" \]\]/);
+ assert.equal((preflight.match(/needed=false/g)||[]).length,1);
+ assert.ok(preflight.indexOf('needed=false')>preflight.indexOf('&& "$candidate_sha" == "$EXPECTED_SHA"'));
+ assert.doesNotMatch(preflight,/curl|git push|actions:\s*write/);
+ assert.match(request,/needs: full-suite\n    if: github\.ref == 'refs\/heads\/candidate\/mel-clean-autonomy' && needs\.full-suite\.outputs\.promotion_needed != 'false'/);
+ assert.match(request,/actions: write/);
+ assert.match(request,/CANDIDATE_CI_SHA_SUPERSEDED/);
+ assert.match(request,/MAIN_SHA_UNAVAILABLE/);
+ assert.match(request,/if: steps\.promotion_guard\.outputs\.needed == 'true'/);
+ assert.match(request,/mel-candidate-promotion\.yml\/dispatches/);
+ assert.ok(full.indexOf('Runtime dependency security gate')<full.indexOf('id: promotion_preflight'));
+ assert.match(s,/permissions:\n  contents: read/);
+});
