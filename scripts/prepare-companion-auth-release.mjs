@@ -5,7 +5,8 @@ import { stableProductionVersionId } from './read-production-provenance.mjs';
 
 const worker = 'mel-companion-auth';
 const fail = code => { throw Object.assign(new Error(code), { code }); };
-export function prepareAuthRefreshConfig(template, settings) {
+export function prepareAuthRefreshConfig(template, settings, { expectedPowerShell = false } = {}) {
+  if (typeof expectedPowerShell !== 'boolean') fail('AUTH_EXPECTED_MODE_INVALID');
   if (template?.name !== worker || template.main !== 'src/companion-auth/index.js') fail('AUTH_TEMPLATE_INVALID');
   if (settings?.success !== true || !Array.isArray(settings.result?.bindings)) fail('AUTH_SETTINGS_UNAVAILABLE');
   const current = settings.result;
@@ -30,8 +31,8 @@ export function prepareAuthRefreshConfig(template, settings) {
   if (kv?.type !== 'kv_namespace' || !/^[0-9a-f]{32}$/i.test(kv.namespace_id || '') ||
       /^0+$/.test(kv.namespace_id)) fail('AUTH_KV_INVALID');
   if (bindings.get('GITHUB_OAUTH_CLIENT_SECRET')?.type !== 'secret_text') fail('AUTH_SECRET_MISSING');
-  if (bindings.has('COMPANION_MCP_POWERSHELL_ENABLED') && plain('COMPANION_MCP_POWERSHELL_ENABLED') !== 'false')
-    fail('AUTH_POWERSHELL_ALREADY_ENABLED');
+  const flag = bindings.has('COMPANION_MCP_POWERSHELL_ENABLED') ? plain('COMPANION_MCP_POWERSHELL_ENABLED') : 'false';
+  if (flag !== String(expectedPowerShell)) fail(expectedPowerShell ? 'AUTH_POWERSHELL_NOT_ENABLED' : 'AUTH_POWERSHELL_ALREADY_ENABLED');
   if (current.compatibility_date !== template.compatibility_date ||
       !Array.isArray(current.compatibility_flags) ||
       JSON.stringify([...current.compatibility_flags].sort()) !== JSON.stringify([...template.compatibility_flags].sort()))
@@ -42,11 +43,11 @@ export function prepareAuthRefreshConfig(template, settings) {
     ...template, keep_vars: true,
     kv_namespaces: [{binding:'OAUTH_KV',id:kv.namespace_id}],
     vars: {...template.vars,GITHUB_OAUTH_ENABLED:'true',GITHUB_OAUTH_CLIENT_ID:client,
-      COMPANION_MCP_POWERSHELL_ENABLED:'false'}
+      COMPANION_MCP_POWERSHELL_ENABLED:String(expectedPowerShell)}
   };
 }
 
-export async function inspectAuthRefresh(template, {accountId, apiToken, fetchImpl=fetch} = {}) {
+export async function inspectAuthRefresh(template, {accountId, apiToken, fetchImpl=fetch, expectedPowerShell=false} = {}) {
   if (!/^[0-9a-f]{32}$/i.test(accountId || '') || !apiToken) fail('AUTH_READ_CREDENTIALS_MISSING');
   const base = 'https://api.cloudflare.com/client/v4/accounts/' + accountId + '/workers/scripts/' + worker;
   async function get(path) {
@@ -56,7 +57,7 @@ export async function inspectAuthRefresh(template, {accountId, apiToken, fetchIm
     return res.json();
   }
   const before = stableProductionVersionId(await get('/deployments'));
-  const config = prepareAuthRefreshConfig(template,await get('/settings'));
+  const config = prepareAuthRefreshConfig(template,await get('/settings'),{expectedPowerShell});
   const after = stableProductionVersionId(await get('/deployments'));
   if (before !== after) fail('AUTH_DEPLOYMENT_CHANGED');
   return {config,previousVersion:before};

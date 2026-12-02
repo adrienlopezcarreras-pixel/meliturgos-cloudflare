@@ -18,20 +18,27 @@ export function uploadedAuthVersion(output) {
   return records[0].version_id;
 }
 
-export async function publishAuthRefresh({inspect,discovery,upload,activate,active,verify,restore}) {
+export async function publishAuthRefresh({inspect,discovery,upload,activate,active,verify,restore,stagePowerShell=false}) {
+  if(typeof stagePowerShell!=='boolean') throw fail('AUTH_STAGE_MODE_INVALID');
   const original=await inspect();
   if(!versionPattern.test(original.previousVersion || '') || original.config?.vars?.COMPANION_MCP_POWERSHELL_ENABLED!=='false')
     throw fail('AUTH_REFRESH_BASELINE_INVALID');
   if(!(await discovery()).ok) throw fail('AUTH_DISCOVERY_BASELINE_FAILED');
-  const candidate=await upload(original.config);
+  const candidateConfig=stagePowerShell
+    ? {...original.config,vars:{...original.config.vars,COMPANION_MCP_POWERSHELL_ENABLED:'true'}}
+    : original.config;
+  const candidate=await upload(candidateConfig);
   if(!versionPattern.test(candidate || '') || candidate===original.previousVersion) throw fail('AUTH_CANDIDATE_INVALID');
   // Never promote a candidate if the serving version or binding configuration changed.
   const before=await inspect();
   if(before.previousVersion!==original.previousVersion || !same(before.config,original.config))
     throw fail('AUTH_REFRESH_BASELINE_CHANGED');
+  // Recheck both public boundaries after upload, before any traffic change.
+  // The issuer may be stable while the resource is changed independently.
+  if(stagePowerShell && !(await discovery()).ok) throw fail('AUTH_STAGE_DISCOVERY_CHANGED');
   try {
     await activate(candidate);
-    await verify(candidate,original.config);
+    await verify(candidate,candidateConfig);
     return {previousVersion:original.previousVersion,candidate,rolledBack:false};
   } catch {
     // Roll back only our own promoted version; never overwrite a third-party deployment.
@@ -48,13 +55,17 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   let scratch, ownsConfig=false;
   try {
     // Independent workflow checks also validate actor, exact main SHA and approval.
-    if(process.env.AUTH_PUBLISH_APPROVAL!=='AUTH_REFRESH_APPROVED' ||
+    const stageMode=process.env.AUTH_SCOPE_STAGE || 'false';
+    if(!['true','false'].includes(stageMode)) throw fail('AUTH_STAGE_MODE_INVALID');
+    const stagePowerShell=stageMode==='true';
+    const requiredApproval=stagePowerShell?'AUTH_POWERSHELL_SCOPE_APPROVED':'AUTH_REFRESH_APPROVED';
+    if(process.env.AUTH_PUBLISH_APPROVAL!==requiredApproval ||
         !/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA || '') ||
         process.env.EXPECTED_SHA!==process.env.GITHUB_SHA) throw fail('AUTH_PUBLICATION_NOT_APPROVED');
     const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
     const creds={accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN};
     const inspect=()=>inspectAuthRefresh(template,creds);
-    const discovery=()=>inspectPowerShellDiscovery('disabled');
+    const discovery=()=>inspectPowerShellDiscovery('disabled',globalThis.fetch,{requireDesktop:stagePowerShell});
     const active=async()=>{
       const res=await fetch('https://api.cloudflare.com/client/v4/accounts/'+creds.accountId+'/workers/scripts/mel-companion-auth/deployments',{
         headers:{authorization:'Bearer '+creds.apiToken},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
@@ -65,7 +76,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const configPath='.companion-auth-publish.json';
     const run=(args,env=process.env)=>execFileSync('node_modules/.bin/wrangler',args,{env,stdio:'ignore',timeout:120000});
     const result=await publishAuthRefresh({
-      inspect,discovery,
+      inspect,discovery,stagePowerShell,
       upload:config=>{
         writeFileSync(configPath,JSON.stringify(config),{flag:'wx',mode:0o600});
         ownsConfig=true;
@@ -79,8 +90,10 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       verify:async(id,config)=>{
         for(let attempt=0;attempt<5;attempt++){
           try{
-            const live=await inspect();
-            if(live.previousVersion===id && same(live.config,config) && (await discovery()).ok) return;
+            const expectedPowerShell=config.vars.COMPANION_MCP_POWERSHELL_ENABLED==='true';
+            const live=await inspectAuthRefresh(template,{...creds,expectedPowerShell});
+            const mode=expectedPowerShell?'auth-only':'disabled';
+            if(live.previousVersion===id && same(live.config,config) && (await inspectPowerShellDiscovery(mode,globalThis.fetch,{requireDesktop:stagePowerShell})).ok) return;
           }catch{}
           if(attempt<4) await new Promise(resolve=>setTimeout(resolve,2000));
         }
@@ -88,7 +101,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       },
       restore:id=>run(['rollback',id,'--config',configPath,'--message','Restore previous auth Worker after failed verification'])
     });
-    console.log(JSON.stringify({ok:true,previous_version:result.previousVersion,active_version:result.candidate,powershell_enabled:false}));
+    console.log(JSON.stringify({ok:true,previous_version:result.previousVersion,active_version:result.candidate,powershell_enabled:stagePowerShell,resource_powershell_enabled:false}));
   }catch(error){
     console.error(error?.code && /^[A-Z0-9_]+$/.test(error.code)?error.code:'AUTH_PUBLICATION_FAILED');
     process.exitCode=1;
