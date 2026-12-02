@@ -67,3 +67,13 @@ test('status-only authorization does not display control or refresh permissions'
   assert.match(html, /View Companion status/);
   assert.doesNotMatch(html, /mouse and keyboard control|refresh token/i);
 });
+
+test('PowerShell consent is distinct from desktop consent and explains its effects', () => {
+  const ordinary=consentPage(details,'h',true);
+  assert.doesNotMatch(ordinary,/PowerShell/);
+  const html=consentPage({...details,scope:['companion:status','companion:powershell']},'h',true);
+  assert.match(html,/Submit PowerShell commands on an authorized Windows computer/);
+  assert.match(html,/change files and system settings/);
+  assert.match(html,/device-specific Permission Broker grant/);
+  assert.doesNotMatch(html,/Allow mouse and keyboard control/);
+});

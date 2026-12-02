@@ -159,3 +159,14 @@ test('new OAuth MCP entrypoint stays disabled without changing the existing nati
   assert.ok(melConfig.services.some(item => item.binding === 'AUTH_SERVER' && item.service === 'mel-companion-auth'));
   assert.ok(melConfig.env.preview.services.some(item => item.binding === 'AUTH_SERVER' && item.service === 'mel-companion-auth'));
 });
+
+test('PowerShell OAuth is separately enabled, production-bound and requires fresh consent', () => {
+  assert.match(source, /scopesSupported: \['companion:status', 'companion:control', 'offline_access', POWERSHELL_SCOPE\]/);
+  assert.match(source, /COMPANION_MCP_POWERSHELL_ENABLED === 'true' \? powerShellOAuth : oauth/);
+  assert.match(source, /powerShellAuthorizationAllowed\(this\.env, authRequest\)/);
+  assert.match(source, /powerShellAuthorizationAllowed\(this\.env, approved\.request\)/);
+  assert.match(source, /powerShellAuthorizationAllowed\(this\.env, original\)/);
+  assert.match(source, /!authRequest\.scope\.includes\(POWERSHELL_SCOPE\) && githubLoginReady/);
+  assert.equal(config.vars.COMPANION_MCP_POWERSHELL_ENABLED, undefined);
+  assert.equal(melConfig.vars.COMPANION_MCP_POWERSHELL_ENABLED, undefined);
+});

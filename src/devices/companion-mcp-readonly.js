@@ -8,6 +8,7 @@
  * Mount only behind the verified OAuth resource-server middleware.
  */
 import { validCompanionAppName } from "./companion-app-name.js";
+import { validMcpPowerShellSubmit, validMcpPowerShellLookup } from "./computer-companion-api.js";
 
 const VERSION = "2025-03-26";
 const SERVER_VERSION = "0.3.0";
@@ -116,6 +117,30 @@ const HALT_TOOL = {
   }
 };
 const TOOLS = [OBSERVE_TOOL, ACT_TOOL, AWAIT_TOOL, HALT_TOOL];
+const POWERSHELL_EXEC_TOOL = {
+ name:"mel_companion_powershell_exec",
+ description:"Submit one PowerShell command to the authorized Windows PC. Use one stable idempotency_key per intended execution. Queue acceptance is not execution proof. If submission is uncertain, use mel_companion_powershell_wait with the same request key; never generate a new key to retry.",
+ inputSchema:{type:"object",additionalProperties:false,required:["computer_id","idempotency_key","command"],properties:{
+  computer_id:{type:"string",pattern:"^[A-Za-z0-9._:-]{1,128}$"},
+  idempotency_key:{type:"string",pattern:"^[A-Za-z0-9._:-]{8,128}$"},
+  command:{type:"string",minLength:1,maxLength:8192},
+  timeout_ms:{type:"integer",minimum:500,maximum:600000},
+  require_success_exit:{type:"boolean"}
+ }}
+};
+const POWERSHELL_WAIT_TOOL = {
+ name:"mel_companion_powershell_wait",
+ description:"Read the exact existing request by its original idempotency key. This is a one-shot status lookup; it never submits a command. Output requires a still-active local permission and Broker grant. A missing request does not prove that submission failed.",
+ inputSchema:{type:"object",additionalProperties:false,required:["computer_id","request_key"],properties:{
+  computer_id:{type:"string",pattern:"^[A-Za-z0-9._:-]{1,128}$"},
+  request_key:{type:"string",pattern:"^[A-Za-z0-9._:-]{8,128}$"}
+ }}
+};
+function powerShellAvailable(deps){
+ return deps.powerShellAuthorized===true&&typeof deps.powerShellExec==="function"&&typeof deps.powerShellWait==="function";
+}
+function serverVersion(deps){return powerShellAvailable(deps)?"0.4.0":SERVER_VERSION;}
+
 
 const response = (data, status = 200) => Response.json(data, {
   status,
@@ -298,13 +323,13 @@ function availableTools(deps) {
   const statusTools = typeof deps.readStatus === "function" ? [STATUS_TOOL] : [];
   const complete = deps.controlAuthorized === true &&
     ["observe", "act", "awaitProposal", "halt"].every(key => typeof deps[key] === "function");
-  return complete ? [...statusTools, ...TOOLS] : statusTools;
+  return [...statusTools,...(complete?TOOLS:[]),...(powerShellAvailable(deps)?[POWERSHELL_EXEC_TOOL,POWERSHELL_WAIT_TOOL]:[])];
 }
 
 async function toolInventory(deps) {
   const tools = availableTools(deps).map(({ name, inputSchema }) => ({ name, inputSchema }));
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(tools)));
-  return { server_version: SERVER_VERSION,
+  return { server_version: serverVersion(deps),
     tools_sha256: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join(""),
     tool_names: tools.map(tool => tool.name) };
 }
@@ -371,7 +396,7 @@ export async function handleCompanionMcp(request, deps) {
       return response(result(id, {
         protocolVersion: VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "mel-companion-control", version: SERVER_VERSION }
+        serverInfo: { name: "mel-companion-control", version: serverVersion(deps) }
       }));
     case "ping":
       return response(result(id, {}));
@@ -388,6 +413,18 @@ export async function handleCompanionMcp(request, deps) {
           return textResult(id, { ...status, mcp_schema: await toolInventory(deps) });
         } catch {
           return toolError(id, "COMPANION_STATUS_UNAVAILABLE");
+        }
+      }
+      if(name===POWERSHELL_EXEC_TOOL.name||name===POWERSHELL_WAIT_TOOL.name){
+        if(!powerShellAvailable(deps))return response(error(id,-32602,"POWERSHELL_OAUTH_SCOPE_REQUIRED"),403);
+        const submit=name===POWERSHELL_EXEC_TOOL.name;
+        if(!(submit?validMcpPowerShellSubmit(args):validMcpPowerShellLookup(args)))return response(error(id,-32602,"Invalid arguments"),400);
+        try{
+          const answer=await (submit?deps.powerShellExec(args):deps.powerShellWait(args));
+          if(answer?.ok!==true)return toolError(id,JSON.stringify(answer||{ok:false,code:"POWERSHELL_OPERATION_UNCONFIRMED_DO_NOT_RETRY"}));
+          return textResult(id,answer);
+        }catch{
+          return toolError(id,JSON.stringify({ok:false,code:submit?"MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY":"POWERSHELL_REQUEST_LOOKUP_UNAVAILABLE_DO_NOT_RETRY",computer_id:args.computer_id,request_key:submit?args.idempotency_key:args.request_key,executed:null,verified:false}));
         }
       }
       if (deps.controlAuthorized !== true) return response(error(id, -32602, "COMPANION_CONTROL_SCOPE_REQUIRED"), 403);
