@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {createTrustedDeviceEnrollment} from '../src/via-one/d1-trusted-device-enrollment.mjs';
+async function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec(`CREATE TABLE via_identity_accounts(tenant_id TEXT,owner_id TEXT,edition TEXT,disabled_at INTEGER);
+ CREATE TABLE via_login_memberships(tenant_id TEXT,workspace_id TEXT,owner_id TEXT,device_id TEXT,edition TEXT,granted_at INTEGER,revoked_at INTEGER);
+ CREATE TABLE via_login_temporary_devices(tenant_id TEXT,workspace_id TEXT,owner_id TEXT,device_id TEXT,edition TEXT,expires_at INTEGER);
+ CREATE TABLE via_trusted_device_keys(key_id TEXT PRIMARY KEY,tenant_id TEXT,workspace_id TEXT,owner_id TEXT,device_id TEXT,edition TEXT,public_key TEXT,registered_at INTEGER,revoked_at INTEGER,UNIQUE(tenant_id,workspace_id,owner_id,device_id,edition));
+ CREATE TABLE sessions(session_id TEXT,tenant_id TEXT,workspace_id TEXT,owner_id TEXT,device_id TEXT,edition TEXT,method TEXT,temporary INTEGER,issued_at INTEGER,expires_at INTEGER,revoked_at INTEGER);
+ CREATE VIEW via_identity_live_sessions_v3 AS SELECT * FROM sessions WHERE revoked_at IS NULL;
+ INSERT INTO via_identity_accounts VALUES('t','o','founder',NULL);
+ INSERT INTO via_login_memberships VALUES('t','w','o','new','founder',0,NULL),('t','w','o','old','founder',0,NULL),('t','w','o','new2','founder',0,NULL);
+ INSERT INTO sessions VALUES('s','t','w','o','old','founder','passkey',0,0,9999999,NULL);`);
+ const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
+ const c={tenant_id:'t',workspace_id:'w',owner_id:'o',device_id:'new',edition:'founder'};
+ let time=3000000,allow=true,rate=true,approvalPatch={};
+ const cfg={db:adapter,origin:'https://example.invalid',cryptoProvider:webcrypto,now:()=>time,reserveAttempt:async()=>rate,resolveApproval:async(_,e)=>allow?{approved:true,method:'passkey',action:'enroll_trusted_device',message:e.message,approval_id:'approval',session_id:'s',approver_device:'old',verified_at:time,...approvalPatch}:null};
+ const service=createTrustedDeviceEnrollment(cfg),pair=await webcrypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']),raw=new Uint8Array(await webcrypto.subtle.exportKey('raw',pair.publicKey));
+ const sign=async m=>Buffer.from(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,new TextEncoder().encode(m))).toString('hex');
+ const begin=()=>service.begin({},c,raw),finish=async r=>service.finish({},{challenge_id:r.challenge_id,signature:await sign(r.message)});
+ return {db,c,cfg,service,raw,begin,finish,sign,advance:n=>time+=n,deny:()=>allow=false,rate:()=>rate=false,patch:x=>approvalPatch=x};
+}
+test('enrolls exactly once with real P-256 proof, no session or new membership',async t=>{const f=await fixture(t),r=await f.begin();assert.ok(r);const out=await Promise.all([f.finish(r),f.finish(r)]);assert.equal(out.filter(Boolean).length,1);assert.deepEqual(out.find(Boolean),{key_id:r.key_id,session_issued:false,execution_authorized:false});assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_trusted_device_keys').get().n,1);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_login_memberships').get().n,3);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM sessions').get().n,1);assert.equal(await f.begin(),null);});
+test('bad signature, absent approval, different message and rate denial fail closed',async t=>{const f=await fixture(t),r=await f.begin();assert.equal(await f.service.finish({},{challenge_id:r.challenge_id,signature:'0'.repeat(128)}),null);f.patch({message:'changed'});assert.equal(await f.finish(r),null);f.deny();assert.equal(await f.finish(r),null);f.rate();assert.equal(await f.begin(),null);});
+test('missing or temporary target membership rejected',async t=>{const f=await fixture(t);assert.equal(await f.service.begin({}, {...f.c,device_id:'unknown'},f.raw),null);f.db.exec("INSERT INTO via_login_temporary_devices VALUES('t','w','o','new','founder',9999999)");assert.equal(await f.begin(),null);});
+test('revoked approver or target, expired challenge, wrong origin rejected',async t=>{const f=await fixture(t),r=await f.begin();f.db.exec("UPDATE sessions SET revoked_at=1");assert.equal(await f.finish(r),null);f.db.exec("UPDATE sessions SET revoked_at=NULL; UPDATE via_login_memberships SET revoked_at=1 WHERE device_id='new'");assert.equal(await f.finish(r),null);f.db.exec("UPDATE via_login_memberships SET revoked_at=NULL");assert.equal(await createTrustedDeviceEnrollment({...f.cfg,origin:'https://other.invalid'}).finish({},{challenge_id:r.challenge_id,signature:await f.sign(r.message)}),null);f.advance(120000);assert.equal(await f.finish(r),null);});
+test('approval freshness and scope are enforced',async t=>{const f=await fixture(t),r=await f.begin();f.advance(40000);for(const patch of [{verified_at:3000000},{approver_device:'new'},{session_id:'other'},{method:'password_totp'}]){f.patch(patch);assert.equal(await f.finish(r),null);}f.patch({});assert.ok(await f.finish(r));});
+test('same approval id cannot register another device',async t=>{const f=await fixture(t),r=await f.begin();assert.ok(await f.finish(r));const pair=await webcrypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']),raw=new Uint8Array(await webcrypto.subtle.exportKey('raw',pair.publicKey));const q=await f.service.begin({}, {...f.c,device_id:'new2'},raw);assert.ok(q);const signature=Buffer.from(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,new TextEncoder().encode(q.message))).toString('hex');assert.equal(await f.service.finish({},{challenge_id:q.challenge_id,signature}),null);});
