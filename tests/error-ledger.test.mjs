@@ -252,3 +252,31 @@ test('orphan pointer is reconciled only to an existing exact canonical repair wi
     assert.equal(calls,1);
   } finally { db.close(); }
 });
+
+test('orphan reconciliation advances beyond an irrecoverable first page and wraps durably', async () => {
+  const { deriveDevelopmentJobId } = await import('../src/evolution/development-request-identity.js');
+  const db = sqliteD1();
+  try {
+    let calls = 0, last;
+    const enqueue = async request => { last = request; return { job_id: 'lost-' + (++calls) }; };
+    for (let i=0; i<21; i++) {
+      await recordError(db, { source: 'MAX', code: 'ERR_' + String(i).padStart(2,'0'), now:T });
+      await queueErrorRepairs(db, { enqueue, now:T });
+    }
+    const id = await deriveDevelopmentJobId(last);
+    await repairJob(db,id,'WAITING_DEPENDENCY');
+    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN goal TEXT').run();
+    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN requested_by TEXT').run();
+    await db.prepare('ALTER TABLE dev_jobs ADD COLUMN optional_context TEXT').run();
+    await db.prepare('UPDATE dev_jobs SET goal=?,requested_by=?,optional_context=? WHERE id=?')
+      .bind(last.goal,'mel-autonomy',JSON.stringify({source:'error-ledger'}),id).run();
+    const later = T + 86400000;
+    await queueErrorRepairs(db,{enqueue,now:later});
+    assert.equal((await db.prepare("SELECT job_id FROM mel_error_ledger WHERE code='ERR_20'").first()).job_id,'lost-21');
+    assert.match((await db.prepare('SELECT fingerprint FROM mel_error_reconciliation_cursor WHERE id=1').first()).fingerprint,/ERR_19$/);
+    await queueErrorRepairs(db,{enqueue,now:later+1000});
+    assert.equal((await db.prepare("SELECT job_id FROM mel_error_ledger WHERE code='ERR_20'").first()).job_id,id);
+    assert.equal((await db.prepare('SELECT fingerprint FROM mel_error_reconciliation_cursor WHERE id=1').first()).fingerprint,'');
+    assert.equal(calls,21);
+  } finally { db.close(); }
+});
