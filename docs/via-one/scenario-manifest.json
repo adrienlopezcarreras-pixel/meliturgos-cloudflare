@@ -1,0 +1,354 @@
+{
+  "schema": "via.one.product-scenarios.v1",
+  "revision": 1,
+  "product": "VIA ONE",
+  "developer_credit": "Développé par Adrien Lopez",
+  "declared_founder": "Adrien Lopez",
+  "vision": "Interface universelle pour tout faire, propulsée par l'intelligence artificielle",
+  "release_ready": false,
+  "complete_inventory": false,
+  "additional_budget_eur": 0,
+  "administrative_deposit": "deferred",
+  "scenarios": [
+    {
+      "id": "S01",
+      "title": "Portabilité",
+      "actor": "Voyageur",
+      "journey": "Télécharger le lanceur officiel sur un PC Windows compatible, sans admin; vérifier signature, ouvrir session temporaire.",
+      "acceptance": "Retrouver espace synchronisé même PC principal éteint; blocages explicites; fermer sans jetons persistants.",
+      "components": [
+        "bootstrap",
+        "identity",
+        "projects",
+        "sync",
+        "modules"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S02",
+      "title": "Biométrie",
+      "actor": "Utilisateur sur PC tiers",
+      "journey": "Connexion par passkey via Windows Hello ou téléphone compatible Face ID/empreinte; alternative mot de passe + TOTP.",
+      "acceptance": "Vérification réelle, aucun stockage biométrique, anti-rejeu, récupération et révocation.",
+      "components": [
+        "identity",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S03",
+      "title": "Travail quotidien",
+      "actor": "Indépendant",
+      "journey": "Rechercher un fichier, outil, contact, mission ou projet; ouvrir depuis résultat, favori, récents.",
+      "acceptance": "Une action d'ouverture pour une capacité qualifiée; état réel et remédiation.",
+      "components": [
+        "ux",
+        "inventory",
+        "projects"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S04",
+      "title": "Écriture et édition",
+      "actor": "Auteur",
+      "journey": "Créer roman, revue, texte, sources et illustrations; réviser, BAT, export PDF/EPUB/HTML.",
+      "acceptance": "Versions préservées, export réel contrôlé, liens et contenus exacts.",
+      "components": [
+        "editor",
+        "projects",
+        "sync"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S05",
+      "title": "Production audiovisuelle",
+      "actor": "Créateur",
+      "journey": "Importer, monter, créer image, voix, musique, vidéo et 3D; lancer Blender/Godot/FFmpeg si compatibles.",
+      "acceptance": "Rendu réel, résultats et licences contrôlés; reprise après échec.",
+      "components": [
+        "media",
+        "mel-media",
+        "music",
+        "projects"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S06",
+      "title": "Publication et promotion",
+      "actor": "Éditeur",
+      "journey": "Préparer catalogue, site WordPress, publication sociale, campagnes, calendrier.",
+      "acceptance": "Prévisualisation, consentement, règles des services, reçu de publication; pas de double publication.",
+      "components": [
+        "publication",
+        "promotion",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S07",
+      "title": "Développement",
+      "actor": "Développeur",
+      "journey": "Créer application/site/jeu; éditer sources, GitHub/GitLab, tester, compiler, déployer.",
+      "acceptance": "Diff, CI exacte, artefact et rollback; aucun déploiement non autorisé.",
+      "components": [
+        "development",
+        "games",
+        "workbench"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S08",
+      "title": "Automatisation PC",
+      "actor": "Utilisateur",
+      "journey": "Décrire une tâche, apprendre une procédure, utiliser fichiers, fenêtres, clavier, souris, API, PowerShell ou navigateur.",
+      "acceptance": "Exécution réelle avec privilèges minimaux, preuve, arrêt, contrôle des processus; pas de contournement.",
+      "components": [
+        "companion",
+        "control",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S09",
+      "title": "Nouvelle intégration",
+      "actor": "Utilisateur avancé",
+      "journey": "Demander intégration d'un site, service ou logiciel; analyser interfaces, créer adaptateur, tester en LAB, approuver.",
+      "acceptance": "Contrat, permissions, provenance, compatibilité, isolation, version signée et rollback; impossibilité explicitée.",
+      "components": [
+        "lab",
+        "sdk",
+        "modules",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S10",
+      "title": "Missions autonomes",
+      "actor": "Utilisateur",
+      "journey": "Déléguer un objectif multi-outils à MEL/MAX; fermer interface puis revenir.",
+      "acceptance": "Journal durable, heartbeat, checkpoints, retries bornés, résultat vérifié et annulation; pas de dépendance à un chat ouvert.",
+      "components": [
+        "mel",
+        "max",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S11",
+      "title": "Synchronisation",
+      "actor": "Utilisateur multi-PC",
+      "journey": "Sauver un projet, couper réseau, reprendre transfert, modifier sur deux machines.",
+      "acceptance": "Intégrité par SHA-256, reprise par blocs, idempotence, conflits préservés, aucune perte silencieuse.",
+      "components": [
+        "projects",
+        "sync"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S12",
+      "title": "Récupération",
+      "actor": "Utilisateur après panne",
+      "journey": "Restaurer version historique ou sauvegarde sur nouvel appareil après incident.",
+      "acceptance": "Restauration testée des métadonnées et fichiers, preuve d'intégrité, dépendances retrouvées.",
+      "components": [
+        "projects",
+        "sync",
+        "backup"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S13",
+      "title": "Communication",
+      "actor": "Professionnel",
+      "journey": "Connecter courriel, calendrier, contacts; préparer message, rendez-vous, rappels, recherche.",
+      "acceptance": "Accès scope minimal, confirmation des actions sensibles, envoi réel ou refus expliqué.",
+      "components": [
+        "connectors",
+        "mel",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S14",
+      "title": "Achats et réservations",
+      "actor": "Utilisateur",
+      "journey": "Comparer, préparer panier ou réservation, vérifier prix et conditions, approuver.",
+      "acceptance": "Montant, destinataire, devise, frais et consentement; reçu ou échec; pas de transaction implicite.",
+      "components": [
+        "commerce",
+        "broker",
+        "identity"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S15",
+      "title": "Paiements et ventes",
+      "actor": "Commerçant",
+      "journey": "Préparer facture, encaissement ou paiement via prestataire autorisé.",
+      "acceptance": "Authentification applicable, idempotence, limites, audit, rapprochement, contestation/remboursement; aucun paiement réel avant qualification.",
+      "components": [
+        "commerce",
+        "identity",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S16",
+      "title": "Vie personnelle et administration",
+      "actor": "Particulier",
+      "journey": "Organiser archives, notes, démarches, budget, échéances et documents choisis.",
+      "acceptance": "Données minimisées, export, droits et sources; pas de collecte forcée ni promesse de conseil professionnel.",
+      "components": [
+        "projects",
+        "connectors",
+        "mel"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S17",
+      "title": "Permissions et révocation",
+      "actor": "Propriétaire de compte",
+      "journey": "Examiner les accès, limiter appareil/fonction, révoquer pendant une mission.",
+      "acceptance": "Refus réel côté moteur, audit, arrêt aux frontières sensibles, isolation entre comptes.",
+      "components": [
+        "broker",
+        "permission-center",
+        "identity"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S18",
+      "title": "Mise à jour et rollback",
+      "actor": "Utilisateur",
+      "journey": "Recevoir nouvelle version signée, interruption réseau, module incompatible.",
+      "acceptance": "Vérification signature/digest, activation atomique, retour version précédente, préservation projets.",
+      "components": [
+        "updates",
+        "bootstrap",
+        "modules"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S19",
+      "title": "Nouveau client",
+      "actor": "Utilisateur non technique",
+      "journey": "Créer un compte indépendant, installer, choisir préférences et importer ses données.",
+      "acceptance": "Aucun accès aux données fondateur ni autres comptes, expérience guidée, export et suppression possibles.",
+      "components": [
+        "identity",
+        "ux",
+        "projects",
+        "commercial"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S20",
+      "title": "Abonnements et quotas",
+      "actor": "Client",
+      "journey": "Choisir une offre, consulter consommation, changer de formule, résilier.",
+      "acceptance": "Droits commerciaux séparés des permissions, coûts transparents, pas de dépense implicite, récupération des projets.",
+      "components": [
+        "commercial",
+        "commerce",
+        "broker"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S21",
+      "title": "Accessibilité et web",
+      "actor": "Utilisateur clavier ou petit écran",
+      "journey": "Naviguer dans MEL Web et VIA ONE, chercher, reprendre, changer thème, zoom.",
+      "acceptance": "Même langage d'état et identité; tests clavier/lecteur écran/contrastes/zoom; fonctions locales absentes signalées.",
+      "components": [
+        "ux",
+        "mel",
+        "bootstrap"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S22",
+      "title": "Attribution et distribution",
+      "actor": "Fondateur",
+      "journey": "Examiner écran À propos, installateur, fichier VIA.exe, site et documentation.",
+      "acceptance": "Développé par Adrien Lopez, provenance et licences tierces conservées; dossier d'antériorité; pas de signature fictive.",
+      "components": [
+        "governance",
+        "bootstrap",
+        "updates"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S23",
+      "title": "Limites et sécurité hostile",
+      "actor": "Utilisateur",
+      "journey": "Site/fichier contient instructions malveillantes, tentative accès autre compte, module non signé.",
+      "acceptance": "Données externes non privilégiées, refus, aucun secret exposé, audit et confinement.",
+      "components": [
+        "broker",
+        "identity",
+        "sdk",
+        "companion"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S24",
+      "title": "Conservation de tous les travaux",
+      "actor": "Fondateur",
+      "journey": "Inventorier anciens dépôts, versions, interfaces, modules et projets, réconcilier alias.",
+      "acceptance": "Aucune capacité unique oubliée ou supprimée sans justification; preuve par capacité et version distribuée.",
+      "components": [
+        "inventory",
+        "governance",
+        "modules"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    }
+  ]
+}
