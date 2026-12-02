@@ -109,3 +109,25 @@ test('desktop version is distinct from the engine and requires a fresh Windows s
   assert.ok(devices.slice(2).every(d => !Object.hasOwn(d, 'desktop_version') &&
     !Object.hasOwn(d, 'desktop_heartbeat_at')));
 });
+
+test('PowerShell local readiness is explicit, read-only and fails closed on stale or unknown consent', async () => {
+  const now = 1_800_000_000_000;
+  const pc = { platform: 'windows', last_seen_at: now - 1, engine_seen: now - 1,
+    observation_engine_seen: now - 1, remote_access_flag: 1, powershell_opt_in_flag: 1 };
+  const rows = [
+    pc, { ...pc, halted: 1 }, { ...pc, archived_at: now - 100 },
+    { ...pc, last_seen_at: now - 35000 }, { ...pc, engine_seen: now + 1 },
+    { ...pc, observation_engine_seen: now - 20001 }, { ...pc, observation_engine_seen: now + 1 },
+    { ...pc, remote_access_flag: 0 }, { ...pc, powershell_opt_in_flag: 0 },
+    { ...pc, remote_access_flag: null }, { ...pc, powershell_opt_in_flag: '1' },
+    { ...pc, platform: 'android' }
+  ];
+  const status = await readCompanionStatusFromD1({ DB: fakeDb(rows) }, now);
+  assert.deepEqual(status.devices.map(d => d.powershell_local_readiness), [
+    'local_prerequisites_met', 'halted', 'archived', 'offline', 'engine_unconfirmed',
+    'engine_unconfirmed', 'engine_unconfirmed', 'remote_access_disabled', 'local_opt_in_missing',
+    'consent_unconfirmed', 'consent_unconfirmed', undefined
+  ]);
+  assert.ok(status.devices.every(d => !Object.hasOwn(d, 'remote_access_flag') &&
+    !Object.hasOwn(d, 'powershell_opt_in_flag') && !Object.hasOwn(d, 'permission_grant_id')));
+});
