@@ -481,7 +481,20 @@ export async function runScheduledSystemBackup(env, {
   const currentBySha = !expectedSha || (verifiedRestoreMetadata(latest)
     && String(latest.restoreDeployedGitSha).toLowerCase() === expectedSha);
   if (latest?.id && force !== true && currentByAge && currentBySha) {
-    const verification = await service.verify({ id: latest.id });
+    let verification;
+    try {
+      verification = await service.verify({ id: latest.id });
+    } catch (error) {
+      // Only proven envelope corruption permits renewal. Wrong keys, access,
+      // transport and unexpected errors remain fail-closed.
+      if (!['BACKUP_ENCRYPTED_CIPHERTEXT_INTEGRITY_MISMATCH',
+            'BACKUP_ENCRYPTED_PLAINTEXT_INTEGRITY_MISMATCH',
+            'BACKUP_DECRYPTED_JSON_INVALID',
+            'BACKUP_DECRYPTED_SNAPSHOT_ID_MISMATCH',
+            'BACKUP_DECRYPTED_SCHEMA_MISMATCH',
+            'BACKUP_DECRYPTED_INTEGRITY_BINDING_MISMATCH'].includes(error?.code)) throw error;
+      verification = { ok: false, code: error.code };
+    }
     if (verification?.ok) {
       return {
         ok: true,

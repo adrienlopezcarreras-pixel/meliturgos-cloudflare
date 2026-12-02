@@ -324,3 +324,47 @@ test('daily backup still fully verifies a fresh exact-SHA backup before reuse', 
   assert.equal(result.status,'VERIFIED_CURRENT');
   assert.deepEqual(verified,['current']);
 });
+
+test('daily backup replaces proven corrupt envelope without masking key or access failures', async () => {
+  const sha='a'.repeat(40),integrity='b'.repeat(64),now=()=> '2026-12-02T03:00:00.000Z';
+  const corrupt=[
+    'BACKUP_ENCRYPTED_CIPHERTEXT_INTEGRITY_MISMATCH',
+    'BACKUP_ENCRYPTED_PLAINTEXT_INTEGRITY_MISMATCH',
+    'BACKUP_DECRYPTED_JSON_INVALID',
+    'BACKUP_DECRYPTED_SNAPSHOT_ID_MISMATCH',
+    'BACKUP_DECRYPTED_SCHEMA_MISMATCH',
+    'BACKUP_DECRYPTED_INTEGRITY_BINDING_MISMATCH',
+  ];
+  const denied=['BACKUP_ENCRYPTION_KEY_ID_MISMATCH','BACKUP_DECRYPTION_FAILED',
+    'BACKUP_ENCRYPTION_CODEC_REQUIRED','R2_TIMEOUT','R2_ACCESS_DENIED'];
+  for(const code of [...corrupt,...denied]) {
+    const verified=[],created=[];
+    const service={
+      async list(){return [{id:'old',createdAt:'2026-12-02T02:00:00.000Z',restoreDeployedGitSha:sha,verified:true,restoreVerified:true,integritySha256:integrity,restoreIntegritySha256:integrity}];},
+      async verify({id}){verified.push(id);if(id==='old')throw Object.assign(Error(code),{code});return {ok:true,integritySha256:integrity};},
+      async create({id}){created.push(id);return {id,integritySha256:integrity,sourceCount:3};},
+    };
+    const operation=()=>runScheduledSystemBackup({MEL_DEPLOYED_GIT_SHA:sha},{now,service});
+    if(corrupt.includes(code)){
+      const result=await operation();
+      assert.equal(result.status,'CREATED_VERIFIED',code);
+      assert.notEqual(result.id,'old');
+      assert.deepEqual(created,[result.id]);
+      assert.deepEqual(verified,['old',result.id]);
+    }else{
+      await assert.rejects(operation,error=>error.code===code);
+      assert.deepEqual(created,[]);
+      assert.deepEqual(verified,['old']);
+    }
+  }
+});
+
+test('replacement after corrupt envelope must itself pass post-persistence verification', async()=>{
+  const sha='a'.repeat(40),integrity='b'.repeat(64),now=()=> '2026-12-02T03:00:00.000Z';
+  const service={
+    async list(){return [{id:'old',createdAt:'2026-12-02T02:00:00.000Z',restoreDeployedGitSha:sha,verified:true,restoreVerified:true,integritySha256:integrity,restoreIntegritySha256:integrity}];},
+    async verify({id}){if(id==='old')throw Object.assign(Error('BACKUP_ENCRYPTED_CIPHERTEXT_INTEGRITY_MISMATCH'),{code:'BACKUP_ENCRYPTED_CIPHERTEXT_INTEGRITY_MISMATCH'});return {ok:false};},
+    async create({id}){return {id,integritySha256:integrity,sourceCount:3};},
+  };
+  await assert.rejects(()=>runScheduledSystemBackup({MEL_DEPLOYED_GIT_SHA:sha},{now,service}),error=>error.code==='BACKUP_POST_PERSIST_VERIFY_FAILED');
+});
