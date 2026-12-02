@@ -159,6 +159,13 @@ on:
       - 'tools/mel-companion-mcp.mjs'
       - 'tools/mini-updater/verify-previous-release.mjs'
       - 'windows-companion/MEL-Companion.cs'
+      - 'tests/companion-legacy-screenshot-consent.test.mjs'
+      - 'tests/gen2/companion-native-compute-optin.test.mjs'
+      - 'tests/gen2/companion-independent-gpu-consent.test.mjs'
+      - '.github/workflows/companion-independent-gpu-consent-ci.yml'
+      - '.github/workflows/companion-native-compute-optin-ci.yml'
+      - 'tests/gen2/companion-local-ai-latency.test.mjs'
+      - '.github/workflows/companion-local-ai-latency-ci.yml'
   workflow_dispatch:
 permissions:
   contents: read

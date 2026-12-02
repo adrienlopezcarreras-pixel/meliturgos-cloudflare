@@ -26,7 +26,7 @@ test('MCP plus public auth retains both complete gates as one full regression',(
 test('shared, empty and unknown changes run all families; no duplicate test arguments',()=>{
  for(const changed of [[],['unknown'],sharedPaths]) {
   const p=select(changed);
-  assert.equal(p.families.length,4);assert.equal(p.full,true);
+  assert.equal(p.families.length,families.length);assert.equal(p.full,true);
   assert.equal(p.tests.length,new Set(p.tests).size);
   assert.ok(p.routingTests.every(t=>!p.tests.includes(t)));
  }
@@ -45,4 +45,17 @@ test('all legacy automatic paths now belong to one entry and manual jobs survive
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
  assert.match(entry,/permissions:\n  contents: read/);
  assert.doesNotMatch(entry,/secrets\.|id-token:\s*write|actions:\s*write/);
+});
+
+test('consent, opt-in and latency preserve each legacy suite and deduplicate overlap',()=>{
+ for(const name of ["companion-independent-gpu-consent-ci","companion-native-compute-optin-ci","companion-local-ai-latency-ci"]){
+  const f=families.find(x=>x.name===name);assert.ok(f);
+  for(const path of f.paths){const p=select([path]);assert.ok(p.families.includes(name),path);for(const t of f.tests)assert.ok(p.tests.includes(t),t);}
+  const legacy=readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+  const original=legacy.match(/^      - run: node --test (.+)$/m)[1].split(' ');assert.deepEqual(f.tests,original);
+ }
+ const p=select(['windows-companion/MEL-Companion.cs','src/portability/companion-local-ai-adapter.js']);
+ assert.equal(p.tests.length,new Set(p.tests).size);
+ assert.equal(p.tests.filter(t=>t==='tests/gen2/companion-native-compute-optin.test.mjs').length,1);
+ assert.equal(p.tests.filter(t=>t==='tests/gen2/companion-ollama-gpu-proof.test.mjs').length,1);
 });

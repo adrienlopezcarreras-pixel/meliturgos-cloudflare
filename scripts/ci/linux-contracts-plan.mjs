@@ -185,6 +185,50 @@ export const families = [
       ".github/workflows/companion-benchmark-ui-ci.yml"
     ]
   }
+,
+{
+  "name": "companion-independent-gpu-consent-ci",
+  "paths": [
+    "windows-companion/MEL-Companion.cs",
+    "assets/MEL-Computer-Companion.ps1",
+    "dist/MEL-Computer-Companion.ps1",
+    "src/devices/computer-companion-api.js",
+    "tests/companion-legacy-screenshot-consent.test.mjs",
+    "tests/gen2/companion-native-compute-optin.test.mjs",
+    "tests/gen2/companion-independent-gpu-consent.test.mjs",
+    ".github/workflows/companion-independent-gpu-consent-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/companion-independent-gpu-consent.test.mjs",
+    "tests/gen2/companion-native-compute-optin.test.mjs",
+    "tests/companion-legacy-screenshot-consent.test.mjs"
+  ]
+},
+{
+  "name": "companion-native-compute-optin-ci",
+  "paths": [
+    "windows-companion/MEL-Companion.cs",
+    "assets/MEL-Computer-Companion.ps1",
+    "tests/gen2/companion-native-compute-optin.test.mjs",
+    ".github/workflows/companion-native-compute-optin-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/companion-native-compute-optin.test.mjs"
+  ]
+},
+{
+  "name": "companion-local-ai-latency-ci",
+  "paths": [
+    "src/portability/companion-local-ai-adapter.js",
+    "tests/gen2/companion-local-ai-latency.test.mjs",
+    ".github/workflows/companion-local-ai-latency-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/companion-local-ai-latency.test.mjs",
+    "tests/gen2/companion-ollama-gpu-proof.test.mjs",
+    "tests/native-chat-companion-fallback.test.mjs"
+  ]
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",
@@ -255,6 +299,8 @@ export function selectPlan(changed,{manual=false,files=[]}={}) {
    routingTests.add('tests/ci-mel-runtime-plan.test.mjs');
    install=security=true;
    check ||= p.check; proof ||= p.proof; full ||= p.full;
+  } else if(Array.isArray(f.tests)) {
+   for(const t of f.tests)tests.add(t);
   } else throw Error('unhandled family '+f.name);
  }
  // Routing assertions are executed separately before business tests.
