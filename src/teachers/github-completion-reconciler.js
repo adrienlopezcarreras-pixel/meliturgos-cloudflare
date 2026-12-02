@@ -666,9 +666,12 @@ export async function reconcileFailedCandidateRuns({ repository, env = {}, fetch
       const run = page.workflow_runs.filter(run => run.name === 'full-candidate-ci' && run.head_sha === sha
         && run.head_branch === branch).sort((a, b) => Number(b.id) - Number(a.id))[0];
       if (!run) {
-        const head = await fetchJson(fetchImpl, `https://api.github.com/repos/${encodePath(repo)}/commits/${encodeURIComponent(branch)}`, env);
         const updatedAt = Number(job.updated_at) || Date.parse(job.updated_at || '') || 0;
-        if (head?.sha && head.sha !== sha && updatedAt > 0 && Number(now) - updatedAt > 30 * 60 * 1000) {
+        // A missing run can only trigger drift recovery after 30 minutes.
+        // Do not fetch a mutable branch head when no recovery is eligible.
+        if (!(updatedAt > 0 && Number(now) - updatedAt > 30 * 60 * 1000)) continue;
+        const head = await fetchJson(fetchImpl, `https://api.github.com/repos/${encodePath(repo)}/commits/${encodeURIComponent(branch)}`, env);
+        if (head?.sha && head.sha !== sha) {
           const result = { ...job.result_json, passive_state_recovery: {
             recovered_at: new Date(now).toISOString(), previous_status: 'READY_FOR_REVIEW', reason: 'CANDIDATE_MOVED_BEFORE_CI',
           } };
