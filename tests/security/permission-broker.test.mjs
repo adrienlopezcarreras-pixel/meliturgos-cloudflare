@@ -557,3 +557,110 @@ test('MEL execution grant issuance stays disabled until device ownership integra
   assert.equal(e.DB.grants.length,0);
   assert.equal(e.DB.audit.length,0);
 });
+
+test('asynchronous permission storage failures return a safe no-store error', async()=>{
+  const payload={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  for (const [route,body] of [
+    ['/grants',payload],
+    ['/authorize',payload],
+    ['/grants/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/revoke',{}],
+  ]) {
+    const e=env();
+    const prepare=e.DB.prepare.bind(e.DB);
+    e.DB.prepare=sql=>{
+      const stmt=prepare(sql);
+      if(sql.startsWith('SELECT * FROM permission_grants')) {
+        stmt.first=async()=>{ throw new Error('internal database diagnostic'); };
+      }
+      return stmt;
+    };
+    const response=await maybeHandlePermissionBroker(request('/api/permissions/v1'+route,'POST',body,{'idempotency-key':'broker-storage-failure-0001'}),e);
+    assert.equal(response.status,500,route);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.deepEqual(await response.json(),{ok:false,code:'PERMISSION_BROKER_FAILED'});
+    assert.equal(e.DB.grants.length,0);
+    assert.equal(e.DB.audit.length,0);
+  }
+});
+
+test('expired grants are presented as expired without changing stored state or extending a replay',async()=>{
+  const e=env();
+  const body={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const make=()=>request('/api/permissions/v1/grants','POST',body,{'idempotency-key':'broker-expired-display-0001'});
+  const first=await maybeHandlePermissionBroker(make(),e);
+  assert.equal(first.status,201);
+  assert.equal((await first.json()).grant.effective_status,'ACTIVE');
+  const row=e.DB.grants[0];
+  row.expires_at=Date.now()-1;
+  const listed=await (await maybeHandlePermissionBroker(request('/api/permissions/v1/grants'),e)).json();
+  assert.equal(listed.grants[0].status,'ACTIVE');
+  assert.equal(listed.grants[0].effective_status,'EXPIRED');
+  const replay=await (await maybeHandlePermissionBroker(make(),e)).json();
+  assert.equal(replay.replayed,true);
+  assert.equal(replay.grant.effective_status,'EXPIRED');
+  assert.equal(replay.grant.expires_at,row.expires_at);
+  assert.equal(e.DB.grants.length,1);
+  assert.equal((await assertPermissionGrant(e,{owner:'adrien',scope:body.scope,resource:body.resource,deviceId:body.device_id})).ok,false);
+  const revoked=await (await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+row.grant_id+'/revoke','POST',{}),e)).json();
+  assert.equal(revoked.grant.effective_status,'REVOKED');
+});
+
+
+test('Broker rejects cross-site mutations before touching storage', async()=>{
+  const e=env();
+  e.DB.prepare=()=>{throw new Error('D1 must not be touched');};
+  const payload={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  for(const headers of [{origin:'https://other.test'},{'sec-fetch-site':'cross-site'}]){
+    for(const route of ['/grants','/authorize','/grants/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/revoke']){
+      const response=await maybeHandlePermissionBroker(request('/api/permissions/v1'+route,'POST',payload,{...headers,'idempotency-key':'broker-cross-site-denied-0001'}),e);
+      assert.equal(response.status,403);
+      assert.equal((await response.json()).code,'CROSS_SITE_MUTATION_FORBIDDEN');
+    }
+  }
+});
+
+test('overlong idempotency keys cannot alias a valid request key',async()=>{
+  const e=env();
+  const payload={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const key='a'.repeat(128);
+  const make=k=>request('/api/permissions/v1/grants','POST',payload,{'idempotency-key':k});
+  assert.equal((await maybeHandlePermissionBroker(make(key),e)).status,201);
+  const response=await maybeHandlePermissionBroker(make(key+'b'),e);
+  assert.equal(response.status,400);
+  assert.equal((await response.json()).code,'IDEMPOTENCY_KEY_REQUIRED');
+  assert.equal(e.DB.grants.length,1);
+});
+
+test('web form reuses the same key after a lost grant response and rotates it after confirmation',async()=>{
+  const response=await maybeHandlePermissionBroker(request('/permission-center'),env());
+  const html=await response.text();
+  const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const nodes=new Map();
+  const values={scope:'companion:powershell',resource:'pc-01',device:'pc-01',ttl:'3600'};
+  const document={getElementById(id){
+    if(!nodes.has(id))nodes.set(id,{value:values[id],disabled:id==='submitGrant',handlers:{},addEventListener(type,fn){this.handlers[type]=fn;},replaceChildren(){},append(){}});
+    return nodes.get(id);
+  }};
+  const keys=[];
+  let counter=0;
+  const crypto={randomUUID:()=>String(++counter)};
+  const fetch=async(path,opts)=>{
+    if(opts.method==='POST'){
+      keys.push(opts.headers['idempotency-key']);
+      if(keys.length===1)throw new Error('response lost');
+      return Response.json({ok:true,grant:{id:'confirmed-grant'}});
+    }
+    if(path.endsWith('/health'))return Response.json({ok:true,owner:'adrien'});
+    if(path.endsWith('/grants'))return Response.json({ok:true,grants:[]});
+    if(path.endsWith('/audit'))return Response.json({ok:true,events:[]});
+    throw new Error('Unexpected request '+path);
+  };
+  const page=new Function('document','fetch','crypto',script+'\nreturn {refresh};')(document,fetch,crypto);
+  await page.refresh();
+  const submit=()=>document.getElementById('grant').handlers.submit({preventDefault(){}});
+  await submit();
+  await submit();
+  await submit();
+  assert.deepEqual(keys,['1','1','2']);
+  assert.equal(document.getElementById('submitGrant').disabled,false);
+});
