@@ -1,14 +1,8 @@
 name: evolution-ledger-ci
 
 on:
-  pull_request:
-    paths:
-      - 'src/evolution/evolution-ledger.js'
-      - 'src/capabilities/evolution-ledger-capabilities.js'
-      - 'src/core/orchestrator/gen2-runtime.js'
-      - 'src/dev/d1-dev-job-repository.js'
-      - 'tests/gen2/evolution-ledger.test.mjs'
-      - '.github/workflows/evolution-ledger-ci.yml'
+  # PR validation consolidated in mel-autonomy-contracts-ci.yml.
+  workflow_dispatch:
 
 permissions:
   contents: read
