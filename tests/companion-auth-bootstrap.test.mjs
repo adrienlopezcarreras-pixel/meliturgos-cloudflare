@@ -477,7 +477,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         }
         if(url.includes('/mel-companion-auth/versions/'))return Response.json({success:true,result:{id:url.split('/').at(-1),resources:{bindings:authSettings.result.bindings,script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags}}}});
         if(url.endsWith('/meliturgos/deployments'))return Response.json(deployment(resVersion));
-        if(url.endsWith('/meliturgos/settings'))return Response.json(resourceSettings);
+        if(url.endsWith('/meliturgos/versions/'+resVersion))return Response.json({success:true,result:{id:mode==='wrong-resource-version'?authVersion:resVersion,resources:{bindings:resourceSettings.result.bindings}}});
       }else{
         assert.equal(new Headers(options.headers).has('authorization'),false);
         if(url.endsWith('/api/teacher/launch-readiness'))return Response.json({proof_source:'internal-exact-sha-cache',ok:true,status:'NO_GO',candidate_sha:mode==='wrong-sha'?'b'.repeat(40):sha});
@@ -495,6 +495,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
     resource_scope_enabled:false,activation_approved:false,device_grant_verified:false});
   assert.doesNotMatch(JSON.stringify(proof),/fixture-token|fixture-owner|fixture-client-id/);
   await assert.rejects(run('wrong-sha'),/RESOURCE_DEPLOYED_SHA_MISMATCH/);
+  await assert.rejects(run('wrong-resource-version'),/RESOURCE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
   await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
 });
