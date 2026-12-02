@@ -665,3 +665,42 @@ test('web form reuses the same key after a lost grant response and rotates it af
   assert.deepEqual(keys,['1','1','2']);
   assert.equal(document.getElementById('submitGrant').disabled,false);
 });
+
+
+test('full Worker admits secondary credentials only to exact Broker routes', async()=>{
+  const {default:app}=await import('../../src/index.js');
+  const {classifyHttpAuthSurface}=await import('../../src/security/http-auth-policy.js');
+  const e={...env(),MEL_PERMISSION_SECONDARY_USER:'second-owner',
+    MEL_PERMISSION_SECONDARY_OWNER_ID:'owner-two',
+    MEL_PERMISSION_SECONDARY_PASSWORD:'secondary-test-secret-0123456789abcdef',
+    MEL_PERMISSION_SECONDARY_DEVICE_IDS:'pc-02'};
+  const authorization='Basic '+btoa('second-owner:'+e.MEL_PERMISSION_SECONDARY_PASSWORD);
+  const secondary={authorization};
+  const get=path=>request(path,'GET',undefined,secondary);
+  assert.equal(classifyHttpAuthSurface(get('/api/permissions/v1/health')).kind,'BROKER_OWNER_AUTH');
+  const health=await app.fetch(get('/api/permissions/v1/health'),e,{});
+  assert.equal(health.status,200);
+  assert.equal((await health.json()).owner,'owner-two');
+  const page=await app.fetch(get('/permission-center'),e,{});
+  assert.equal(page.status,200);
+  const body={scope:'companion:powershell',resource:'pc-02',device_id:'pc-02',ttl_seconds:3600};
+  const creation=await app.fetch(request('/api/permissions/v1/grants','POST',body,
+    {...secondary,'idempotency-key':'worker-secondary-grant-0001'}),e,{});
+  assert.equal(creation.status,201);
+  const grant=(await creation.json()).grant;
+  assert.equal(grant.owner,'owner-two');
+  const primaryList=await app.fetch(request('/api/permissions/v1/grants'),e,{});
+  assert.deepEqual((await primaryList.json()).grants,[]);
+  const revocation=await app.fetch(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{},secondary),e,{});
+  assert.equal(revocation.status,200);
+  assert.equal((await revocation.json()).grant.status,'REVOKED');
+  for(const path of ['/api/permissions/v1/unknown','/api/permissions/v10/health','/api/memory/status','/api/gen2/readiness']){
+    assert.equal(classifyHttpAuthSurface(get(path)).kind,'OWNER_AUTH');
+    assert.equal((await app.fetch(get(path),e,{})).status,401,path);
+  }
+  assert.equal(classifyHttpAuthSurface(request('/api/permissions/v1/health','POST',{},secondary)).kind,'OWNER_AUTH');
+  assert.equal((await app.fetch(new Request('https://mel.test/api/permissions/v1/health'),e,{})).status,401);
+  assert.equal((await app.fetch(request('/api/permissions/v1/grants','POST',body,
+    {...secondary,origin:'https://other.test','idempotency-key':'worker-secondary-csrf-0001'}),e,{})).status,403);
+  assert.equal(e.DB.grants.length,1);
+});
