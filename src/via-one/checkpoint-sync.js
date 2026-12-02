@@ -40,7 +40,7 @@ export function createCheckpointSync({projectStore,objects,authorize,admitTransf
   return Object.freeze({
     async saveCheckpoint(context,input,bytes,format){
       const m=normalizeProjectMutation(input);
-      check(validId(m.project_id)&&m.draft.checkpoint===null&&validId(format),'VIA_SYNC_CHECKPOINT_INPUT_INVALID');
+      check(validId(m.project_id)&&m.draft.checkpoint===null&&validId(format)&&format!=='via-chunk-manifest-v1','VIA_SYNC_CHECKPOINT_INPUT_INVALID');
       check(bytes instanceof Uint8Array&&bytes.byteLength<=MAX_CHECKPOINT_BYTES,'VIA_SYNC_SIZE_INVALID');
       // Copy before asynchronous calls to avoid caller mutating the payload.
       const copy=Uint8Array.from(bytes);
@@ -67,7 +67,7 @@ export function createCheckpointSync({projectStore,objects,authorize,admitTransf
       const project=await projectStore.head(s,projectId);
       check(project&&project.project_id===projectId&&Number.isSafeInteger(project.revision)&&project.revision>0,'VIA_SYNC_PROJECT_NOT_FOUND');
       const draft=normalizeProjectDraft(project.draft),c=draft.checkpoint;
-      check(draft.state!=='archived'&&c&&c.object_id===objectId(c.sha256)&&c.size<=MAX_CHECKPOINT_BYTES,'VIA_SYNC_CHECKPOINT_UNAVAILABLE');
+      check(draft.state!=='archived'&&c&&c.format!=='via-chunk-manifest-v1'&&c.object_id===objectId(c.sha256)&&c.size<=MAX_CHECKPOINT_BYTES,'VIA_SYNC_CHECKPOINT_UNAVAILABLE');
       await admit(context,s,projectId,'download',c.size);
       await recheck(context,'project.checkpoint.read',projectId,s);
       const bytes=await checkedRead(objectKey(s,projectId,c.sha256),c.size,c.sha256);
