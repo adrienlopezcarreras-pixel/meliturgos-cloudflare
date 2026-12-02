@@ -8,7 +8,7 @@ on:
   pull_request:
     paths:
       - "src/backup/**"
-      - ".github/workflows/mel-production-backup-recovery.yml"
+      - ".github/workflows/deploy-cloudflare-release.yml"
       - "tests/production-backup-recovery-workflow.test.mjs"
       - "src/dev/d1-dev-job-repository.js"
       - "tests/maintenance/**"
