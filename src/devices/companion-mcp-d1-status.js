@@ -33,6 +33,12 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         THEN json_extract(metadata, '$.heartbeat_diag.receipt_delivery') END AS receipt_delivery,
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.heartbeat_diag.receipt_failure') END AS receipt_failure
+      , CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN CASE json_type(metadata, '$.remote_access_enabled') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END END AS remote_access_flag
+      , CASE WHEN platform = 'windows' AND json_valid(allowed_apps)
+        THEN CASE WHEN json_type(allowed_apps) = 'array'
+          THEN EXISTS (SELECT 1 FROM json_each(computer_devices.allowed_apps)
+            WHERE type = 'text' AND value = 'powershell') END END AS powershell_opt_in_flag
       FROM computer_devices ORDER BY archived_at IS NOT NULL, last_seen_at DESC, id ASC LIMIT ${DEVICE_LIMIT + 1}`
   ).all();
   if (!Array.isArray(result?.results)) throw new Error("COMPANION_STATUS_UNAVAILABLE");
@@ -52,6 +58,17 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       supervisorSeen <= now && now - supervisorSeen < 35_000;
     const windowsPresence = !online ? "offline" : freshEngine ? "engine_online" :
       freshSupervisor ? "supervisor_only" : "engine_unconfirmed";
+    // This is a read-only diagnostic, not authorization. The owner API still
+    // enforces the exact-device Broker grant and rechecks local consent at execution.
+    const localPowerShellReadiness = Number.isSafeInteger(row?.archived_at) && row.archived_at > 0
+      ? "archived"
+      : Number(row?.halted) === 1 ? "halted"
+      : !online ? "offline"
+      : !freshEngine || observationAge === null || observationAge > COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS ? "engine_unconfirmed"
+      : row.remote_access_flag === 0 ? "remote_access_disabled"
+      : row.powershell_opt_in_flag === 0 ? "local_opt_in_missing"
+      : row.remote_access_flag === 1 && row.powershell_opt_in_flag === 1 ? "local_prerequisites_met"
+      : "consent_unconfirmed";
     return {
       name: String(row?.name || "").slice(0, 120),
       ...(typeof row?.id === "string" && row.id ? { computer_id: row.id } : {}),
@@ -62,7 +79,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       online,
       ...(row?.platform === "windows" ? { windows_presence: windowsPresence,
         observation_heartbeat_age_ms: observationAge,
-        observation_heartbeat_fresh: observationAge !== null && observationAge <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS } : {}),
+        observation_heartbeat_fresh: observationAge !== null && observationAge <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS,
+        powershell_local_readiness: localPowerShellReadiness } : {}),
       last_seen_at: validTime ? lastSeen : 0,
       ...(online && freshEngine && ["acknowledged", "retry_pending", "expired_or_device_changed", "quarantined"].includes(row?.receipt_delivery)
         ? { receipt_delivery: row.receipt_delivery,
