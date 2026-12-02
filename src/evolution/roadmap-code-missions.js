@@ -21,10 +21,15 @@ export async function refreshRoadmapCodeMissions(repository, jobs, roadmap) {
   const refreshed = [];
   const verifiedCodeIds = jobs.filter(isAcceptedRoadmapCodeJob).map(job => job.optional_context.roadmap_id);
   const safe = new Set(['QUEUED','TEACHER_APPROVED','COUNCIL_COMPLETE','REPAIR_REQUIRED','WAITING_TEACHER','WAITING_DEPENDENCY']);
+  const executing = new Set(['RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW']);
+  let roadmapById;
   for (const job of jobs) {
+    // Historical and unrelated jobs cannot be refreshed. Keep their proof in
+    // verifiedCodeIds, but avoid searching the roadmap for each of them.
+    if (job.requested_by !== 'mel-autonomy' || !safe.has(job.status)
+        || executing.has(job.result_json?.dev_bridge?.status)) continue;
     const replacement = ROADMAP_RETIRED_IDS[job.optional_context?.roadmap_id];
-    if (replacement && job.requested_by === 'mel-autonomy' && safe.has(job.status)
-        && !['RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW'].includes(job.result_json?.dev_bridge?.status)) {
+    if (replacement) {
       // Cancel obsolete scheduling only. Preserve all archived files, votes and receipts.
       const next = await repository.update(job.id, { status: 'CANCELLED', error: 'ROADMAP_ITEM_RETIRED',
         result_json: { ...(job.result_json || {}), roadmap_retirement: {
@@ -34,11 +39,15 @@ export async function refreshRoadmapCodeMissions(repository, jobs, roadmap) {
       refreshed.push(next.id);
       continue;
     }
-    const item = roadmap.find(row => row.id === job.optional_context?.roadmap_id);
-    if (job.requested_by !== 'mel-autonomy' || !item || item.contract_revision !== roadmapContractRevision(item.id)
+    // Preserve Array.find's first match if an injected roadmap has duplicate IDs.
+    if (!roadmapById) {
+      roadmapById = new Map();
+      for (const row of roadmap) if (!roadmapById.has(row.id)) roadmapById.set(row.id, row);
+    }
+    const item = roadmapById.get(job.optional_context?.roadmap_id);
+    if (!item || item.contract_revision !== roadmapContractRevision(item.id)
         || ['DONE_VERIFIED','VERIFIED','ACCEPTED'].includes(item.status)
-        || !safe.has(job.status) || job.optional_context?.roadmap_contract_revision === item.contract_revision
-        || ['RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW'].includes(job.result_json?.dev_bridge?.status)) continue;
+        || job.optional_context?.roadmap_contract_revision === item.contract_revision) continue;
     const result = { ...(job.result_json || {}) };
     result.superseded_code_contract = { goal: job.goal, revision: job.optional_context?.roadmap_contract_revision || null,
       plan: job.plan_json, files: job.files_json, tests: job.tests_json, patch: job.patch_json,

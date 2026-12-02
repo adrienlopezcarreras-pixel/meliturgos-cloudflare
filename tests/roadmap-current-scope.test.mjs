@@ -71,3 +71,32 @@ for (const storage of ['memory', 'sqlite']) test(`retirement preserves evidence 
   assert.equal((await repository.list()).length, 4, 'no replacement mission or duplicate is created');
   assert.deepEqual(await refreshRoadmapCodeMissions(repository, await repository.list(), rows), []);
 });
+
+test('MAX refresh skips unrelated and terminal jobs and indexes eligible contracts only once', async () => {
+  const objective = rows.find(row => row.id === 'MEL-MANIFEST-06');
+  let reads = 0;
+  const roadmap = Array.from({length:400},(_,i)=>({get id(){reads++;return 'SYNTH-'+i;}}));
+  roadmap.push({...objective,get id(){reads++;return objective.id;}});
+  const archive = Array.from({length:200},(_,i)=>({id:'archive-'+i,requested_by:'professor',status:'COMPLETED',optional_context:{roadmap_id:'SYNTH-399'}}));
+  const eligible = Array.from({length:200},(_,i)=>({id:'live-'+i,requested_by:'mel-autonomy',status:'QUEUED',optional_context:{roadmap_id:objective.id,roadmap_contract_revision:objective.contract_revision}}));
+  const repository = {update:async()=>{assert.fail('no unchanged mission may be rewritten');}};
+  assert.deepEqual(await refreshRoadmapCodeMissions(repository,archive,roadmap),[]);
+  assert.equal(reads,0);
+  assert.deepEqual(await refreshRoadmapCodeMissions(repository,[...archive,...eligible],roadmap),[]);
+  assert.ok(reads<2000,'one index rather than one complete scan per mission: '+reads);
+});
+
+test('MAX refresh preserves the first roadmap match and does not rewrite an executing job', async () => {
+  const objective = rows.find(row=>row.id==='MEL-MANIFEST-06');
+  const job = {id:'prepared',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',optional_context:{roadmap_id:objective.id,roadmap_contract_revision:'old'},result_json:{}};
+  const executing = {...job,id:'running',result_json:{dev_bridge:{status:'RUNNING'}}};
+  const writes = [];
+  const repository = {update:async(id,patch,options)=>{writes.push({id,patch,options});return {id};}};
+  const first = {...objective,status:'DONE_VERIFIED'};
+  assert.deepEqual(await refreshRoadmapCodeMissions(repository,[job,executing],[first,{...objective,status:'PLANNED'}]),[]);
+  assert.deepEqual(writes,[]);
+  assert.deepEqual(await refreshRoadmapCodeMissions(repository,[job,executing],[{...objective,status:'PLANNED'},first]),['prepared']);
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].options.expected,job);
+  assert.equal(writes[0].patch.optional_context.roadmap_contract_revision,objective.contract_revision);
+});
