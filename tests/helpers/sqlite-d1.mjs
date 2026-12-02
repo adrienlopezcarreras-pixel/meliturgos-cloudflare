@@ -20,7 +20,7 @@ export function sqliteD1({ maintenanceFence = false, transactionalBatch = true }
       if (!transactionalBatch) { const results=[]; for (const statement of statements) results.push(await statement.run()); return results; }
       sqlite.exec('BEGIN IMMEDIATE');
       try {
-        const results=statements.map(statement=>statement.runSync());
+        const results=statements.map(statement=>statement.batchSync());
         sqlite.exec('COMMIT');
         return results;
       } catch(error) {
