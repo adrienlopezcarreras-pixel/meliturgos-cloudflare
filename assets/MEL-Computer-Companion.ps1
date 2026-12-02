@@ -5414,6 +5414,22 @@ function Restore-CommandAppCleanup($scope) {
       if ([string]$intent.session_id -cne $scope.session_id -or [string]$intent.device_id -cne $ComputerId) { continue }
       if ([IO.File]::Exists($base + ".attempt")) {
         # No retry after an ambiguous close: it may have displayed a save dialog.
+        # A passive identity check can retire journals whose process has exited.
+        if ([IO.File]::Exists($base + ".owned")) {
+          $old = Read-AppCleanupJournal ($base + ".owned")
+          if ([string]$old.app -ceq "powershell" -and [int]$old.pid -gt 0 -and [long]$old.started_ticks -gt 0) {
+            $observed = Get-Process -Id ([int]$old.pid) -ErrorAction SilentlyContinue
+            $retired = $false
+            try {
+              $retired = ($null -eq $observed -or $observed.StartTime.ToUniversalTime().Ticks -ne [long]$old.started_ticks)
+            } finally { if ($observed) { $observed.Dispose() } }
+            if ($retired) {
+              Remove-CompletedAppCleanupJournal $base
+              $scope.skipped.Add(@{ app=$intent.app; status="already_exited"; journal_id=$file.BaseName })
+              continue
+            }
+          }
+        }
         $scope.skipped.Add(@{ app=$intent.app; status="previous_close_unconfirmed"; journal_id=$file.BaseName })
         continue
       }
@@ -5524,16 +5540,14 @@ function Process-Command($command) {
   $resultSubmissionStarted = $false
   $cleanupReceipt = $null
   $script:CommandAppCleanup = $null
-  if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
-    if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
-      throw "CLEANUP_SESSION_MISMATCH"
-    }
-    $script:CommandAppCleanup = @{ session_id=[string]$command.session_id; owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
-  }
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
-    if ($null -ne $script:CommandAppCleanup) {
+    if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
+      if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
+        throw "CLEANUP_SESSION_MISMATCH"
+      }
       Assert-ActiveRemoteCommand ([string]$command.id)
+      $script:CommandAppCleanup = @{ session_id=[string]$command.session_id; owned=[System.Collections.Generic.List[object]]::new(); skipped=[System.Collections.Generic.List[object]]::new() }
       Restore-CommandAppCleanup $script:CommandAppCleanup
     }
     if ([string]$command.plan.schema -eq 'mel.companion.desktop-view-request/v1' -or [string]$command.plan.action -eq 'desktop.view.request') {
