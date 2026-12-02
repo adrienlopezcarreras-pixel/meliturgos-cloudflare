@@ -11,7 +11,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $resolvedPackageDir = if ([IO.Path]::IsPathRooted($PackageDir)) { $PackageDir } else { Join-Path $repoRoot $PackageDir }
 if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$') { throw 'WINDOWS_RELEASE_VERSION_INVALID' }
 if ($SourceSha -notmatch '^[0-9a-fA-F]{40}$') { throw 'WINDOWS_RELEASE_SHA_INVALID' }
-$packageBase = "MEL-Windows-$Version-$($SourceSha.ToLowerInvariant())"
+$packageBase = "MEL-Windows-$Version"
 $zip = Join-Path $resolvedPackageDir "$packageBase.zip"
 $metaPath = Join-Path $resolvedPackageDir "$packageBase.release.json"
 if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "WINDOWS_PACKAGE_MISSING" }
