@@ -217,6 +217,8 @@ test('a risky change waits for a fresh exact-SHA backup receipt and a matching i
   assert.equal(code({ binding: null }), 'BACKUP_RECEIPT_REQUIRED');
   assert.equal(code({ sha: 'b'.repeat(40) }), 'BACKUP_RECEIPT_SHA_MISMATCH');
   assert.equal(code({ now: now + DEFAULT_RELEASE_BACKUP_MAX_AGE_MS }), 'BACKUP_RECEIPT_STALE');
+  assert.equal(code({ binding: { ...binding, snapshot_created_at: new Date(now + 1).toISOString() } }), 'BACKUP_RECEIPT_STALE');
+  assert.equal(code({ now: NaN }), 'BACKUP_RECEIPT_STALE');
   assert.equal(code({ restoreProof: null }), 'ISOLATED_RESTORE_PROOF_REQUIRED');
   assert.equal(code({ restoreProof: { ...proof, isolated: false } }), 'ISOLATED_RESTORE_PROOF_REQUIRED');
   assert.equal(code({ restoreProof: { ...proof, production_written: true } }), 'RESTORE_WROTE_PRODUCTION');
