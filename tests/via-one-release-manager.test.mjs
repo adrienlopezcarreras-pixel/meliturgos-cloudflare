@@ -61,3 +61,40 @@ test('competing selections cannot both win and denied or corrupt artifact does n
  assert.equal(results.find(x=>x.status==='rejected').reason.code,'VIA_RELEASE_CONFLICT');
  }finally{db.close();}
 });
+
+test('disk journal survives closing and reopening database',async()=>{
+ const {mkdtemp,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const dir=await mkdtemp(join(tmpdir(),'via-release-'));
+ let db;
+ try{
+  const path=join(dir,'journal.db');
+  db=new DatabaseSync(path);
+  const m=fixture(db).make();
+  await m.stage(manifest(1,'1.0.0'),{ok:true});await m.resolveTrial(1);
+  await m.stage(manifest(2,'1.1.0'),{ok:true});
+  db.close();db=null;
+  db=new DatabaseSync(path);
+  const reopened=fixture(db).make();
+  const r=await reopened.recoverInterruptedTrial(2);
+  assert.equal(r.active.sequence,1);assert.equal(r.highest_sequence,2);
+  assert.equal(r.trial,null);
+ }finally{db?.close();await rm(dir,{recursive:true,force:true});}
+});
+test('two database connections cannot overwrite a concurrent release selection',async()=>{
+ const {mkdtemp,rm}=await import('node:fs/promises');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const dir=await mkdtemp(join(tmpdir(),'via-release-'));
+ let a,b;
+ try{
+  const path=join(dir,'journal.db');
+  a=new DatabaseSync(path);b=new DatabaseSync(path);
+  const x=fixture(a).make(),y=fixture(b).make();
+  const results=await Promise.allSettled([x.stage(manifest(1,'1.0.0'),{ok:true}),y.stage(manifest(2,'1.1.0'),{ok:true})]);
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(results.find(r=>r.status==='rejected').reason.code,'VIA_RELEASE_CONFLICT');
+  assert.deepEqual(await x.status(),await y.status());
+ }finally{a?.close();b?.close();await rm(dir,{recursive:true,force:true});}
+});
