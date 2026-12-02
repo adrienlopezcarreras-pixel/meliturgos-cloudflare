@@ -1,0 +1,77 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { isConfiguredGitHubOAuthClientId } from '../src/companion-auth/github-client-id.js';
+import { stableProductionVersionId } from './read-production-provenance.mjs';
+
+const worker = 'mel-companion-auth';
+const fail = code => { throw Object.assign(new Error(code), { code }); };
+export function prepareAuthRefreshConfig(template, settings) {
+  if (template?.name !== worker || template.main !== 'src/companion-auth/index.js') fail('AUTH_TEMPLATE_INVALID');
+  if (settings?.success !== true || !Array.isArray(settings.result?.bindings)) fail('AUTH_SETTINGS_UNAVAILABLE');
+  const current = settings.result;
+  const bindings = new Map();
+  for (const binding of current.bindings) {
+    if (typeof binding?.name !== 'string' || bindings.has(binding.name)) fail('AUTH_BINDINGS_INVALID');
+    bindings.set(binding.name, binding);
+    if (!['plain_text','secret_text'].includes(binding.type) &&
+        !(binding.type === 'kv_namespace' && binding.name === 'OAUTH_KV')) fail('AUTH_UNEXPECTED_RESOURCE_BINDING');
+  }
+  const plain = name => {
+    const b = bindings.get(name);
+    if (b?.type !== 'plain_text' || typeof b.text !== 'string') fail('AUTH_REQUIRED_VARIABLE_MISSING');
+    return b.text;
+  };
+  if (plain('GITHUB_OAUTH_ENABLED') !== 'true' ||
+      plain('GITHUB_OWNER_USER_ID') !== template.vars.GITHUB_OWNER_USER_ID ||
+      plain('GITHUB_OAUTH_REDIRECT_URI') !== template.vars.GITHUB_OAUTH_REDIRECT_URI) fail('AUTH_OWNER_OR_CALLBACK_MISMATCH');
+  const client = plain('GITHUB_OAUTH_CLIENT_ID');
+  if (!isConfiguredGitHubOAuthClientId(client)) fail('AUTH_CLIENT_ID_INVALID');
+  const kv = bindings.get('OAUTH_KV');
+  if (kv?.type !== 'kv_namespace' || !/^[0-9a-f]{32}$/i.test(kv.namespace_id || '') ||
+      /^0+$/.test(kv.namespace_id)) fail('AUTH_KV_INVALID');
+  if (bindings.get('GITHUB_OAUTH_CLIENT_SECRET')?.type !== 'secret_text') fail('AUTH_SECRET_MISSING');
+  if (bindings.has('COMPANION_MCP_POWERSHELL_ENABLED') && plain('COMPANION_MCP_POWERSHELL_ENABLED') !== 'false')
+    fail('AUTH_POWERSHELL_ALREADY_ENABLED');
+  if (current.compatibility_date !== template.compatibility_date ||
+      !Array.isArray(current.compatibility_flags) ||
+      JSON.stringify([...current.compatibility_flags].sort()) !== JSON.stringify([...template.compatibility_flags].sort()))
+    fail('AUTH_COMPATIBILITY_MISMATCH');
+  // Do not copy secret values or arbitrary dashboard variables. Keep them on
+  // Cloudflare with keep_vars; use the existing KV, never a new namespace.
+  return {
+    ...template, keep_vars: true,
+    kv_namespaces: [{binding:'OAUTH_KV',id:kv.namespace_id}],
+    vars: {...template.vars,GITHUB_OAUTH_ENABLED:'true',GITHUB_OAUTH_CLIENT_ID:client,
+      COMPANION_MCP_POWERSHELL_ENABLED:'false'}
+  };
+}
+
+export async function inspectAuthRefresh(template, {accountId, apiToken, fetchImpl=fetch} = {}) {
+  if (!/^[0-9a-f]{32}$/i.test(accountId || '') || !apiToken) fail('AUTH_READ_CREDENTIALS_MISSING');
+  const base = 'https://api.cloudflare.com/client/v4/accounts/' + accountId + '/workers/scripts/' + worker;
+  async function get(path) {
+    const res = await fetchImpl(base + path,{method:'GET',headers:{authorization:'Bearer '+apiToken},
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+    if (res.status !== 200) fail('AUTH_API_READ_FAILED');
+    return res.json();
+  }
+  const before = stableProductionVersionId(await get('/deployments'));
+  const config = prepareAuthRefreshConfig(template,await get('/settings'));
+  const after = stableProductionVersionId(await get('/deployments'));
+  if (before !== after) fail('AUTH_DEPLOYMENT_CHANGED');
+  return {config,previousVersion:before};
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
+    const {config,previousVersion}=await inspectAuthRefresh(template,{accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN});
+    // This local file is temporary, never an artifact or a commit.
+    writeFileSync('.companion-auth-release.json',JSON.stringify(config),{flag:'wx',mode:0o600});
+    if (process.env.GITHUB_OUTPUT) writeFileSync(process.env.GITHUB_OUTPUT,'previous_version='+previousVersion+'\n',{flag:'a'});
+    console.log('AUTH_REFRESH_CONFIG_READY_POWERSHELL_DISABLED');
+  } catch (error) {
+    console.error(error?.code && /^[A-Z0-9_]+$/.test(error.code) ? error.code : 'AUTH_REFRESH_PREPARATION_FAILED');
+    process.exitCode=1;
+  }
+}
