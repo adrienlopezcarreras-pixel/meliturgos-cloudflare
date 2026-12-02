@@ -11,13 +11,13 @@ function fixture(t){
  const store=createD1IdentityStore(adapter);
  let time=1000000,member=true,lookup=null;
  const service=createIdentitySessions({store,cryptoProvider:webcrypto,now:()=>time,verifyAuthentication:async x=>x,checkMembership:async p=>{if(lookup)await lookup();return member}});
- const proof={authentication_id:'proof-a',tenant_id:'tenant-a',workspace_id:'workspace-a',owner_id:'owner-a',device_id:'device-a',edition:'founder',method:'passkey',verified_at:time,temporary:true};
+ const proof={authentication_id:'proof-a',tenant_id:'tenant-a',workspace_id:'workspace-a',owner_id:'owner-a',device_id:'device-a',edition:'founder',method:'password_totp',verified_at:time,temporary:true};
  return {db,store,service,proof,advance:n=>time+=n,deny:()=>member=false,onLookup:f=>lookup=f};
 }
 test('real opaque token, hashed storage and scoped resolution',async t=>{
  const f=fixture(t),r=await f.service.issue(f.proof);
  assert.match(r.token,/^[a-f0-9]{64}$/);
- const row=f.db.prepare('SELECT * FROM via_identity_sessions').get();
+ const row=f.db.prepare('SELECT * FROM via_identity_sessions_v2').get();
  assert.equal(row.token_hash,createHash('sha256').update(r.token).digest('hex'));
  assert.notEqual(row.token_hash,r.token);assert.equal(r.session.expires_at-r.session.issued_at,900000);
  assert.equal(r.session.tenant_id,'tenant-a');assert.equal(r.session.device_id,'device-a');
@@ -27,7 +27,7 @@ test('real opaque token, hashed storage and scoped resolution',async t=>{
 test('parallel replay allows exactly one issuance',async t=>{
  const f=fixture(t),results=await Promise.allSettled([f.service.issue(f.proof),f.service.issue(f.proof)]);
  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
- assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM via_identity_sessions').get().n,1);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM via_identity_sessions_v2').get().n,1);
 });
 test('expired, revoked, or membership withdrawn sessions fail',async t=>{
  const f=fixture(t),a=await f.service.issue(f.proof);
@@ -48,7 +48,7 @@ test('invalid authentication and membership fail before insert',async t=>{
  const f=fixture(t);
  for(const proof of [null,{...f.proof,method:'legacy_founder'},{...f.proof,verified_at:1},{...f.proof,device_id:'*'}])await assert.rejects(f.service.issue(proof));
  f.deny();await assert.rejects(f.service.issue(f.proof),{code:'VIA_SESSION_MEMBERSHIP_DENIED'});
- assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='via_identity_sessions'").get().n,0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='via_identity_sessions_v2'").get().n,0);
 });
 test('separate commercial and founder contexts, no legacy credential',async t=>{
  const f=fixture(t),a=await f.service.issue(f.proof);
