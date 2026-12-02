@@ -45,7 +45,10 @@ test('weekly chat audit shares the protocol boundary and honors documented examp
  const example=row('{"name":"code.read","arguments":{"path":"src/index.js"}}','Donne un exemple JSON d’appel de l’outil code.read');
  assert.deepEqual(auditChat([example],{now}),[]);
  const queries=[];const db={prepare(sql){queries.push(sql);return {async all(){return {results:sql.includes('mel_response_quality_events')?[example]:[]};}};}};
- assert.equal((await runDomainAudit(db,{now})).ok,true);assert.ok(queries.find(sql=>sql.includes('mel_response_quality_events')).includes('user_excerpt'));
+ const report=await runDomainAudit(db,{now});
+ assert.equal(report.measurement_complete,false);assert.equal(report.ok,false);
+ assert.equal(report.unmeasured_sources.includes('chat'),false);
+ assert.deepEqual(report.findings,[]);assert.ok(queries.find(sql=>sql.includes('mel_response_quality_events')).includes('user_excerpt'));
 });
 
 
