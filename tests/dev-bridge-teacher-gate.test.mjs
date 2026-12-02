@@ -123,3 +123,51 @@ test('a ready package left in review without a candidate commit can be claimed o
   });
   assert.equal(await repository.claimPrepared(applied.id), null);
 });
+
+test('dedicated MEL WORK jobs cannot enter the legacy or prepared Dev Bridge claim paths', async () => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  try {
+    for (const repository of [new D1DevJobRepository(null), new D1DevJobRepository(db)]) {
+      const queued = await repository.create({ id:'dedicated-work-queued', requested_by:'mel-work', goal:'dedicated' });
+      const prepared = await prepareApprovedBridgeJob(repository,{ id:'dedicated-work-prepared', requestedBy:'mel-work' });
+      assert.equal(isLegacyQueuedDevBridgeJob(queued), false);
+      assert.equal(await repository.claimPrepared(prepared.id), null);
+      assert.equal(await repository.claim(), null);
+      const manual = await repository.create({id:'manual-legacy',requested_by:'professor',goal:'manual'});
+      assert.equal((await repository.claim()).id,manual.id);
+      assert.equal((await repository.get(queued.id)).status,'QUEUED');
+      assert.equal((await repository.get(prepared.id)).status,'TEACHER_APPROVED');
+      await repository.update(prepared.id,{status:'READY_FOR_REVIEW'});
+      assert.equal(await repository.claimPrepared(prepared.id), null);
+    }
+  } finally { db.close(); }
+});
+
+test('legacy mutation routes reject dedicated MEL WORK before any write or external work', async () => {
+  const { devRuntime } = await import('../src/dev/runtime-api.js');
+  const code = 'MEL_WORK_DEDICATED_ROUTE_REQUIRED';
+  for (const requested_by of ['mel-work', ' MEL-WORK ']) {
+    const job = { id: 'dedicated', requested_by, status: 'APPROVED',
+      result_json: { teacher_bridge: { status: 'WAITING_TEACHER', request: { request_id: 'dedicated-review' } } } };
+    let writes = 0;
+    const repository = { get: async () => job, list: async () => [job],
+      update: async () => { writes++; throw new Error('unexpected write'); },
+      claimPrepared: async () => { writes++; throw new Error('unexpected claim'); } };
+    const call = (path, body = { job_id: job.id }) => devRuntime(new Request('https://mel.test/api/' + path, {
+      method: 'POST', headers: { authorization: 'Bearer test-bridge-key', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }), { MEL_DEV_BRIDGE_TOKEN: 'test-bridge-key' }, { repository });
+    for (const path of ['dev-bridge/council', 'dev-bridge/teacher/request',
+      'dev-bridge/result', 'dev-bridge/commit', 'professor/dev/jobs/dedicated/approve',
+      'professor/dev/jobs/dedicated/cancel']) {
+      await assert.rejects(call(path), error => error.code === code && error.status === 409, path);
+    }
+    await assert.rejects(call('dev-bridge/teacher/reply', { request_id: 'dedicated-review' }),
+      error => error.code === code && error.status === 409);
+    const claim = await call('dev-bridge/claim');
+    assert.equal(claim.status, 409);
+    assert.equal((await claim.json()).code, code);
+    assert.equal(writes, 0);
+  }
+});

@@ -78,13 +78,14 @@ export async function listPendingRuntimeTeacherRequests(repository, { limit = 20
   return pending;
 }
 
-export async function applyRuntimeTeacherReply(repository, reply) {
+export async function applyRuntimeTeacherReply(repository, reply, { allowJob = () => true } = {}) {
   const requestId = String(reply?.request_id || '');
   if (!requestId) throw Object.assign(new Error('TEACHER_REPLY_ID_REQUIRED'), { code: 'TEACHER_REPLY_ID_REQUIRED', status: 422 });
 
   const jobs = await repository.list();
   const job = jobs.find((candidate) => bridgeState(candidate)?.request?.request_id === requestId);
   if (!job) throw Object.assign(new Error('TEACHER_REQUEST_NOT_FOUND'), { code: 'TEACHER_REQUEST_NOT_FOUND', status: 404 });
+  if (!allowJob(job)) throw Object.assign(new Error('MEL_WORK_DEDICATED_ROUTE_REQUIRED'), { code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', status: 409 });
   const state = bridgeState(job);
   if (state.status === 'ANSWERED' && state.review?.request_id === requestId) return { job, state, duplicate: true };
   if (state.status !== 'WAITING_TEACHER') {
