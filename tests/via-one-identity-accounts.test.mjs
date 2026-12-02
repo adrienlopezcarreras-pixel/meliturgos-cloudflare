@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {hashPassword} from '../src/via-one/node-password-verifier.js';
+import {createD1IdentityAccounts} from '../src/via-one/d1-identity-accounts.js';
+import {createNodeAccountAuthentication} from '../src/via-one/node-account-authentication.js';
+async function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
+ const accounts=createD1IdentityAccounts(adapter),c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',edition:'founder',temporary:false};
+ const record=await hashPassword('fixture-long-password'),handle='A'.repeat(43);
+ assert.equal(await accounts.provision(c,{user_handle:handle,record},100),true);
+ return {db,accounts,c,record,handle};
+}
+test('persisted verifier only, exact account scope and unique stable handle',async t=>{const f=await fixture(t);assert.deepEqual((await f.accounts.find(f.c)).record,f.record);for(const field of ['tenant_id','owner_id','edition']){const other={...f.c,[field]:field==='edition'?'commercial':'other'};assert.equal(await f.accounts.find(other),null);assert.equal(await f.accounts.provision(other,{user_handle:f.handle,record:f.record},100),false);}assert.equal(await f.accounts.provision(f.c,{user_handle:f.handle,record:f.record},100),false);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_identity_accounts').get().n,1);});
+test('one atomic password replacement and irreversible disable',async t=>{const f=await fixture(t),next=await hashPassword('fixture-new-password');const r=await Promise.all([f.accounts.replacePassword(f.c,1,next,101),f.accounts.replacePassword(f.c,1,next,101)]);assert.equal(r.filter(Boolean).length,1);assert.equal((await f.accounts.find(f.c)).revision,2);assert.equal(await f.accounts.disable(f.c,100),false);assert.equal(await f.accounts.disable(f.c,102),true);assert.equal(await f.accounts.find(f.c),null);assert.equal(await f.accounts.replacePassword(f.c,2,next,103),false);assert.equal(await f.accounts.provision(f.c,{user_handle:f.handle,record:next},103),false);});
+test('real password verification yields scoped internal proof and rejects unknown account',async t=>{const f=await fixture(t);let ctx=f.c;const auth=createNodeAccountAuthentication({accounts:f.accounts,resolveContext:async()=>ctx,now:()=>200});const proof=await auth.verifyPassword({},'fixture-long-password');assert.equal(proof.owner_id,'owner');assert.equal(proof.password_revision,1);assert.match(proof.authentication_id,/^[a-f0-9]{64}$/);assert.equal(await auth.verifyPassword({},'wrong'),null);ctx={...f.c,edition:'commercial'};assert.equal(await auth.verifyPassword({},'fixture-long-password'),null);});
+test('account disable or context switch during verification rejects proof',async t=>{const f=await fixture(t);let reads=0;const accounts={async find(c){if(++reads===2)await f.accounts.disable(c,200);return f.accounts.find(c);}};const auth=createNodeAccountAuthentication({accounts,resolveContext:async()=>f.c,now:()=>200});assert.equal(await auth.verifyPassword({},'fixture-long-password'),null);});
+test('single concurrent expensive verification and changed context rejection',async t=>{const f=await fixture(t);let calls=0;const auth=createNodeAccountAuthentication({accounts:f.accounts,resolveContext:async()=>++calls===1?f.c:{...f.c,device_id:'other'},now:()=>200});const results=await Promise.all([auth.verifyPassword({},'fixture-long-password'),auth.verifyPassword({},'fixture-long-password')]);assert.deepEqual(results,[null,null]);assert.equal(calls,2);});
