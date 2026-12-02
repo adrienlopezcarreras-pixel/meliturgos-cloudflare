@@ -66,3 +66,19 @@ test('late bridge diagnostics cannot clear a successor claim or change its retry
   await persistBridgePreparationDiagnostic(r, 'j', { status: 'NOT_READY', code: 'MENTOR_NO_VALID_CODE_PROPOSAL' }, { attemptId: newId });
   assert.deepEqual(r.row, completed);
 });
+
+test('a late bridge invocation cannot begin Mentor work under a successor claim', async () => {
+  const { prepareApprovedBridgePackage } = await import('../src/evolution/autonomy-bridge-preparer.js');
+  const job = { id: 'j', status: 'TEACHER_APPROVED', result_json: { bridge_preparation_attempt: { attempt_id: 'old' } } };
+  let reads = 0, writes = 0, fetches = 0, mentorCalls = 0;
+  const repository = {
+    async get() { reads++; return { ...job, result_json: { bridge_preparation_attempt: { attempt_id: 'new' } } }; },
+    async update() { writes++; throw Error('unexpected write'); },
+  };
+  await assert.rejects(() => prepareApprovedBridgePackage({
+    env: {}, repository, job,
+    fetchImpl: async () => { fetches++; throw Error('unexpected network call'); },
+    mentorEngine: { async propose() { mentorCalls++; throw Error('unexpected Mentor call'); } },
+  }), { code: 'BRIDGE_PREPARATION_ATTEMPT_SUPERSEDED' });
+  assert.deepEqual({ reads, writes, fetches, mentorCalls }, { reads: 1, writes: 0, fetches: 0, mentorCalls: 0 });
+});
