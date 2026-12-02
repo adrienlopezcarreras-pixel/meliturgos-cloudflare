@@ -26,6 +26,11 @@ async function seedGrant(db, now = Date.now()) {
       'adrien',now,now+300_000,'mel-work-api-grant-01','hash',
     ).run();
 }
+async function seedBinding(db, now = Date.now()) {
+  await db.prepare('CREATE TABLE IF NOT EXISTS computer_devices(id TEXT PRIMARY KEY,token_hash TEXT NOT NULL,halted INTEGER NOT NULL)').run();
+  await db.prepare('INSERT INTO computer_devices(id,token_hash,halted) VALUES(?,?,0)').bind('VIA-PC-01','fixture-token-generation-a').run();
+  await db.prepare('INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at) VALUES(?,?,?,?,NULL)').bind('VIA-PC-01','adrien','fixture-token-generation-a',now).run();
+}
 
 test('mel.work.v1 API rejects unauthenticated callers before touching jobs', async () => {
   const db = sqliteD1();
@@ -46,6 +51,7 @@ test('mel.work.v1 API derives owner from credentials and rechecks exact-device g
     const repo = new D1DevJobRepository(db);
     const job = await repo.create({ id: 'mel-work-api-exact-device-01', requested_by: 'via-test', goal: 'exact device test' });
     await seedGrant(db);
+    await seedBinding(db);
     const path = '/api/mel/work/v1/jobs/' + job.id + '/claim';
     const denied = await maybeHandleMelWorkApi(request(path, {
       agent_id: 'via-win-01', device_id: 'OTHER-PC', idempotency_key: 'claim:wrong-device:1',
@@ -98,6 +104,7 @@ test('mel.work.v1 completion and failure are lease-bound terminal transitions', 
     const e = env(db);
     const repo = new D1DevJobRepository(db);
     await seedGrant(db);
+    await seedBinding(db);
     const permission = { owner: 'adrien', deviceId: 'VIA-PC-01' };
     const completedJob = await repo.create({ id: 'mel-work-api-complete-01', requested_by: 'via-test', goal: 'complete' });
     const claimBody = { agent_id: 'via-win-01', device_id: 'VIA-PC-01', idempotency_key: 'claim:complete:1' };
@@ -143,4 +150,52 @@ test('MEL API rejects a removed secondary device before repository access', asyn
     assert.equal(result.status, 403);
     assert.equal((await result.json()).code, 'PERMISSION_DEVICE_NOT_ALLOWED');
   }
+});
+
+
+test('MEL API requires a live owner-bound device association at every boundary', async () => {
+  const db=sqliteD1();
+  try {
+    const e=env(db),repo=new D1DevJobRepository(db);
+    const job=await repo.create({id:'mel-work-api-live-binding-01',requested_by:'via-test',goal:'live binding fence'});
+    await seedGrant(db);
+    const body={agent_id:'via-win-01',device_id:'VIA-PC-01',idempotency_key:'claim:live-binding:1',requireBoundDevice:false};
+    const call=(op,extra={})=>maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/'+job.id+'/'+op,{...body,...extra}),e);
+    assert.equal((await call('claim')).status,403);
+    await seedBinding(db);
+    assert.equal((await call('claim')).status,200);
+    const before=(await repo.get(job.id)).result_json;
+    for(const [sql,undo] of [
+      ["UPDATE computer_devices SET halted=1","UPDATE computer_devices SET halted=0"],
+      ["UPDATE computer_devices SET token_hash='fixture-token-generation-b'","UPDATE computer_devices SET token_hash='fixture-token-generation-a'"],
+      ["UPDATE permission_device_bindings SET revoked_at=1","UPDATE permission_device_bindings SET revoked_at=NULL"]
+    ]){
+      await db.prepare(sql).run();
+      for(const op of ['claim','heartbeat','checkpoint','complete','fail']) {
+        assert.equal((await call(op,{checkpoint:{sequence:1,phase:'resume',progress:10,source_sha:'e'.repeat(40)}})).status,403,op);
+      }
+      assert.deepEqual((await repo.get(job.id)).result_json,before);
+      await db.prepare(undo).run();
+    }
+    // Force a token rotation after the initial grant/binding read, immediately
+    // before the conditional job write. The SQL fence must reject completion.
+    const prepare=db.prepare.bind(db);
+    let injected=false;
+    db.prepare=(sql)=>{
+      const stmt=prepare(sql);
+      if(sql.startsWith('UPDATE dev_jobs SET status=?,result_json=json_set')){
+        const run=stmt.run.bind(stmt);
+        stmt.run=async()=>{
+          if(!injected){injected=true;await prepare("UPDATE computer_devices SET token_hash='fixture-token-generation-c'").run()}
+          return run();
+        };
+      }
+      return stmt;
+    };
+    try{
+      assert.equal((await call('complete')).status,403);
+      assert.equal(injected,true);
+      assert.deepEqual((await repo.get(job.id)).result_json,before);
+    }finally{db.prepare=prepare}
+  } finally {db.close();}
 });
