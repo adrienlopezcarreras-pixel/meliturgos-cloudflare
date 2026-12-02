@@ -9,7 +9,7 @@ import {hashPassword} from '../src/via-one/node-password-verifier.js';
 import {hotp} from '../src/via-one/totp-authentication.js';
 import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
 const origin='https://example.invalid',prefix='/api/via-one/identity/v1/';
-async function fixture(t,withMappings=false){
+async function fixture(t,withMappings=false,providerOptions={}){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
  const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null},async all(){return {results:stmt.all(...args)}}}}}}};
  const c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',edition:'founder'};
@@ -22,7 +22,7 @@ async function fixture(t,withMappings=false){
  await vault.seal(c,'factor',webcrypto.getRandomValues(new Uint8Array(20)));
  const {createD1BrokerMappings}=await import('../src/via-one/d1-broker-mappings.js');
  const permissionMappings=withMappings?createD1BrokerMappings(adapter,{founder:{...c,broker_owner:'legacy'},authorizeChange:async()=>true,cryptoProvider:webcrypto,now}):undefined;
- const provider=createNodeIdentityProvider({db:adapter,permissionMappings,origin,rpID:'example.invalid',webAuthn:{async generateAuthenticationOptions(){calls++;return {challenge:'A'.repeat(43),rpId:'example.invalid',userVerification:'required'};},async verifyAuthenticationResponse(){throw Error('not qualified');}},resolveSource:async()=>source,now,...config});
+ const provider=createNodeIdentityProvider({db:adapter,permissionMappings,origin,rpID:'example.invalid',webAuthn:{async generateAuthenticationOptions(){calls++;return {challenge:'A'.repeat(43),rpId:'example.invalid',userVerification:'required'};},async verifyAuthenticationResponse(){throw Error('not qualified');}},resolveSource:async()=>source,now,...config,...providerOptions});
  const code=await hotp((await vault.load(c,'factor')).key,100,{cryptoProvider:webcrypto});
  const req=(route,{token,session,body,headers={}}={})=>new Request(origin+prefix+route,{method:body===undefined?'GET':'POST',headers:{origin,'content-type':'application/json',cookie:[token?'__Host-via_binding='+token:'',session||''].filter(Boolean).join('; '),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
  return {db,adapter,c,provider,code,req,accounts,permissionMappings,advance:n=>time+=n,source:s=>source=s,calls:()=>calls};
@@ -54,4 +54,20 @@ test('provider exposes only current authenticated mapping overview, disabled whe
  const token='c'.repeat(64),session='__Host-via_session='+token;assert.equal(await createD1IdentityStore(f.adapter).issue({...f.c,session_id:'view-session',authentication_id:'view-proof',token_hash:createHash('sha256').update(token).digest('hex'),method:'passkey',temporary:false,credential_id:'view-key',credential_rp_id:'example.invalid',issued_at:now,expires_at:now+3600000}),true);
  assert.ok(await f.permissionMappings.create({},f.c,{target_device_id:'pc',scope:'mel:execute'},{approval_id:'view-approval',ttl_seconds:60}));
  const r=await f.provider.fetch(f.req('permissions',{session}));assert.equal(r.status,200);assert.deepEqual((await r.json()).items,[{target_device_id:'pc',scope:'mel:execute',state:'configured',expires_at:now+60000}]);await ctx.revokeMembership(f.c);assert.equal((await f.provider.fetch(f.req('permissions',{session}))).status,403);
+});
+test('enabled provider advertises consent only and commits via its own authority',async t=>{
+ const {createD1IdentityStore}=await import('../src/via-one/d1-identity-store.js');const {createD1PasskeyCredentials}=await import('../src/via-one/d1-passkey-credentials.js');const {createHash}=await import('node:crypto');
+ const founder={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',broker_owner:'legacy'};let counter=0;
+ const f=await fixture(t,false,{mappingFounder:founder,enableMappingCreation:true,enableMappingRevocation:true,webAuthn:{async generateAuthenticationOptions(){return {challenge:(counter+1).toString(16).padStart(64,'a'),rpId:'example.invalid',userVerification:'required'};},async verifyAuthenticationResponse(o){assert.equal(o.requireUserVerification,true);return {verified:true,authenticationInfo:{userVerified:true,credentialID:'consent-key',origin,rpID:'example.invalid',newCounter:++counter}};}}});
+ const now=3000000,ctx=f.provider.contexts;await ctx.grant(f.c);const keys=createD1PasskeyCredentials(f.adapter,{rpID:'example.invalid'});await keys.register(f.c,{id:'consent-key',userHandle:'handle',publicKey:new Uint8Array([1]),counter:0},now);
+ f.db.prepare('INSERT INTO via_trusted_device_keys(key_id,tenant_id,workspace_id,owner_id,device_id,edition,public_key,registered_at) VALUES (?,?,?,?,?,?,?,?)').run('device-key',f.c.tenant_id,f.c.workspace_id,f.c.owner_id,f.c.device_id,f.c.edition,'fixture',now);
+ const token='c'.repeat(64),session='__Host-via_session='+token;assert.equal(await createD1IdentityStore(f.adapter).issue({...f.c,session_id:'consent-session',authentication_id:'consent-proof',token_hash:createHash('sha256').update(token).digest('hex'),method:'passkey',temporary:false,credential_id:'consent-key',credential_rp_id:'example.invalid',issued_at:now,expires_at:now+3600000}),true);
+ const get=async()=>await (await f.provider.fetch(f.req('permissions',{session}))).json(),post=(route,body)=>f.provider.fetch(f.req('permissions/'+route,{session,body}));
+ let view=await get();assert.equal(view.consent_required,true);assert.equal(view.can_create,true);assert.deepEqual(view.items,[]);
+ const target={target_device_id:'pc',scope:'mel:execute'},create={operation:'create',...target,ttl_seconds:3600};assert.equal((await post('create',{...target,ttl_seconds:3600})).status,403);
+ const b=await (await post('consent/begin',create)).json(),response={id:'consent-key',rawId:'consent-key',type:'public-key',response:{userHandle:'handle'}};assert.equal(b.ok,true);
+ assert.equal((await post('consent/finish',{...create,challenge_id:b.challenge_id,approval_id:b.approval_id,response})).status,200);
+ view=await get();assert.equal(view.items[0].state,'configured');const mapping_id=view.items[0].mapping_id;assert.match(mapping_id,/^[a-f0-9]{64}$/);
+ assert.equal((await post('revoke',{...target,mapping_id})).status,403);const revoke={operation:'revoke',...target,mapping_id},c=await (await post('consent/begin',revoke)).json();assert.equal(c.ok,true);
+ assert.equal((await post('consent/finish',{...revoke,challenge_id:c.challenge_id,response})).status,200);view=await get();assert.equal(view.items[0].state,'revoked');assert.equal(view.items[0].mapping_id,undefined);assert.equal(counter,2);
 });
