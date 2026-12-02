@@ -648,7 +648,7 @@
             3377,
             3382
           ],
-          "next": "Qualify integration HEAD; reconcile historical PRs and MEL/Broker branches before release.",
+          "next": "Qualify common HEAD; retire #3368 after ancestor verification; reconcile #3360 and #3363.",
           "evidence": {
             "closed_pr_3352": {
               "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
@@ -681,7 +681,22 @@
               "unique_commits": 0,
               "files": 0
             },
-            "main_registry_reconciled": "344549d5176576583973cfd1f3cc9b6cfb4a90c9"
+            "main_registry_reconciled": "344549d5176576583973cfd1f3cc9b6cfb4a90c9",
+            "pr3368_reconciliation": {
+              "head": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
+              "reviewed_integration_head": "3cd727d578edd60948608992090bd56216942934",
+              "files_reviewed": 12,
+              "security_fix_commits": [
+                "31bd9e01e3ea7d16dcc794cc62e07d0ae5426581",
+                "7e76641b826f30fb2e2cf1c94dde0e238de08247",
+                "2cedfd287ea32e91706b67ae015d1468c7c8f3ca",
+                "3cd727d578edd60948608992090bd56216942934"
+              ],
+              "mel_grant_issuance_disabled": true,
+              "windows_exact_grant_fences_preserved": true,
+              "qualification": "pending",
+              "strategy": "preserve integrated tree and record historical branch as second parent"
+            }
           }
         },
         {
