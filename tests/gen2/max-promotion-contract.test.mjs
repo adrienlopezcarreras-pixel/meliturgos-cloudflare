@@ -252,3 +252,17 @@ test('successful full evidence is retained but identical main skips a second pro
  assert.match(p,/workflow_run:\n    workflows: \[full-candidate-ci\]\n    branches: \[candidate\/mel-clean-autonomy\]/);
  assert.match(p,/if \[ "\$MAIN" = "\$CAND" \]; then echo "IN_SYNC/);
 });
+
+test('candidate sync coalesces automatic main pushes and only reuses current successful proof artifacts',async()=>{
+ const s=await read('.github/workflows/candidate-fast-forward.yml');
+ assert.match(s,/name: Coalesce successive main pushes\n        if: github\.event_name == 'push'\n        run: sleep 30/);
+ assert.ok(s.indexOf('run: sleep 30')<s.indexOf('git fetch --quiet origin main'));
+ assert.match(s,/cancel-in-progress: false/);
+ assert.match(s,/\.head_sha==\$sha and \.status=="completed" and \.conclusion=="success"/);
+ assert.match(s,/\.expired==false and \.size_in_bytes>0/);
+ assert.match(s,/index\("founder-mission-test-evidence"\)!=null and index\("runtime-supply-chain-attestation"\)!=null/);
+ assert.ok(s.indexOf('CANDIDATE_FULL_CI_ALREADY_ACTIVE')<s.indexOf('CANDIDATE_FULL_CI_ALREADY_VERIFIED'));
+ assert.ok(s.indexOf('CANDIDATE_FULL_CI_ALREADY_VERIFIED')<s.indexOf('full-candidate-ci.yml/dispatches'));
+ assert.match(s,/git push origin origin\/main:refs\/heads\/candidate\/mel-clean-autonomy/);
+ assert.doesNotMatch(s,/git push [^\n]*--force/);
+});

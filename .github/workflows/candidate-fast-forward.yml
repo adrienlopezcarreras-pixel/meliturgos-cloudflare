@@ -26,6 +26,11 @@ jobs:
         with:
           fetch-depth: 0
           token: ${{ github.token }}
+      # Briefly coalesce owner merges before fetching the newest canonical main.
+      # Manual recovery stays immediate. Never cancel a ref update in flight.
+      - name: Coalesce successive main pushes
+        if: github.event_name == 'push'
+        run: sleep 30
       - name: Fast-forward candidate/mel-clean-autonomy to main
         env:
           GH_TOKEN: ${{ github.token }}
@@ -45,10 +50,23 @@ jobs:
               echo "CANDIDATE_CI_SUPERSEDED expected=$candidate_sha observed=$observed"
               exit 0
             fi
-            active="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-candidate-ci.yml/runs?branch=candidate%2Fmel-clean-autonomy&head_sha=$candidate_sha&per_page=100" --jq '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha=="'"$candidate_sha"'" and .status!="completed")] | length')"
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-candidate-ci.yml/runs?branch=candidate%2Fmel-clean-autonomy&head_sha=$candidate_sha&per_page=100")"
+            active="$(jq --arg sha "$candidate_sha" '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha==$sha and .status!="completed")] | length' <<< "$runs")"
             if [ "$active" -gt 0 ]; then
               echo "CANDIDATE_FULL_CI_ALREADY_ACTIVE sha=$candidate_sha"
               exit 0
+            fi
+            # Reuse only successful evidence for the identical SHA with both
+            # original, non-expired proof artifacts. A failed or expired run
+            # cannot satisfy the mandatory gate.
+            successful="$(jq -r --arg sha "$candidate_sha" '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha==$sha and .status=="completed" and .conclusion=="success")][0].id // empty' <<< "$runs")"
+            if [[ "$successful" =~ ^[0-9]+$ ]]; then
+              artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$successful/artifacts?per_page=100")"
+              verified="$(jq '[.artifacts[] | select(.expired==false and .size_in_bytes>0) | .name] | (index("founder-mission-test-evidence")!=null and index("runtime-supply-chain-attestation")!=null)' <<< "$artifacts")"
+              if [ "$verified" = true ]; then
+                echo "CANDIDATE_FULL_CI_ALREADY_VERIFIED sha=$candidate_sha run=$successful"
+                exit 0
+              fi
             fi
             # The GITHUB_TOKEN push intentionally suppresses the broad push-event
             # fan-out. Dispatch only the one mandatory exact-SHA full candidate CI.
