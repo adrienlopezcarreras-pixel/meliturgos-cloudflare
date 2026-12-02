@@ -14,7 +14,7 @@ const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).
 function parts(path){
  check(typeof path==='string'&&path.length<=180,'VIA_PACKAGE_PATH_INVALID');
  const p=path.split('/');
- check(p.length<=12&&p.every(x=>/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)&&!x.endsWith('.')&&!/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(x)),'VIA_PACKAGE_PATH_INVALID');
+ check(p.length<=12&&p.every(x=>/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)&&!/[^A-Za-z0-9._-]/.test(x)&&!x.endsWith('.')&&!/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(x)),'VIA_PACKAGE_PATH_INVALID');
  return p;
 }
 export function normalizePackageHeader(h){
