@@ -841,7 +841,9 @@ async function runSelfAuditCycle(env = {}, {
   // MEL-AUDIT-07: a repaired finding must be gone from a later audit; one
   // still present after its grace week reopens the repair with that proof.
   const outcomeLoop = measureOutcomeRepairs(state.outcome_repairs || {}, currentFindings, {
-    measured: results.some(row => outcomeAudits.has(row.name) && row.value),
+    // Without both audit reports, absence of a code is not proof of repair.
+    measured: [...outcomeAudits].every(name => results.some(row =>
+      row.name === name && Array.isArray(row.value?.findings))),
     now: current,
   });
   const developmentFindings = findingsForRepair(currentFindings, outcomeLoop);
@@ -889,7 +891,7 @@ async function runSelfAuditCycle(env = {}, {
     // A paused or unapproved handoff is not repaired. Preserve the fingerprint
     // for a future audit after release unpauses, rather than losing the retry.
     if (repair?.queued === true) {
-      outcomeRepairs = recordRepairs(outcomeRepairs, developmentFindings, { now: current });
+      outcomeRepairs = recordRepairs(outcomeRepairs, developmentFindings, { now: current, jobId: repair.job_id });
       repairFingerprints.push(fingerprint);
       repairFingerprints = repairFingerprints.slice(-MAX_REPAIR_HISTORY);
     }
