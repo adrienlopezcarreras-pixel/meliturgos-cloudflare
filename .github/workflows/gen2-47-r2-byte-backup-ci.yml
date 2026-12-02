@@ -5,16 +5,8 @@ on:
     branches:
       - 'roadmap/gen2-47-*'
       - 'candidate/gen2-47-*'
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'src/backup/system-backup-runtime.js'
-      - 'src/backup/r2-byte-backup.js'
-      - 'tests/backup-system-runtime.test.mjs'
-      - 'tests/r2-byte-backup.test.mjs'
-      - 'tests/maintenance/r2-streaming-backup.test.mjs'
-      - '.github/workflows/gen2-47-r2-byte-backup-ci.yml'
+  workflow_call:
+  # Automatic PR validation is routed by mel-evidence-contracts-ci.yml.
   workflow_dispatch:
 
 permissions:

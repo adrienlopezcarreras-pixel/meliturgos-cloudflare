@@ -1,0 +1,154 @@
+name: MEL Evidence Contracts CI
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/deploy-cloudflare-release.yml'
+      - '.github/workflows/gen2-47-r2-byte-backup-ci.yml'
+      - '.github/workflows/mel-evidence-contracts-ci.yml'
+      - '.github/workflows/predeploy-binder-safety-ci.yml'
+      - '.github/workflows/professor-ui-audit-ci.yml'
+      - '.github/workflows/roadmap-proof-backlog-ci.yml'
+      - 'release-tools/predeploy-backup-binder/worker.js'
+      - 'scripts/ci/mel-evidence-plan.mjs'
+      - 'scripts/prove-production-roadmap-176-readonly.mjs'
+      - 'scripts/roadmap-complete-evidence-ledger.mjs'
+      - 'scripts/roadmap-proof-backlog.mjs'
+      - 'scripts/verify-interface-browser.mjs'
+      - 'src/api/chat-stream.js'
+      - 'src/api/native-chat.js'
+      - 'src/api/response-grounding.js'
+      - 'src/api/response-quality.js'
+      - 'src/backup/r2-byte-backup.js'
+      - 'src/backup/system-backup-runtime.js'
+      - 'src/capabilities/**'
+      - 'src/capabilities/default-bus.js'
+      - 'src/core/security.js'
+      - 'src/evolution/autonomy-activity.js'
+      - 'src/evolution/autonomy-api.js'
+      - 'src/evolution/autonomy-control.js'
+      - 'src/evolution/autonomy-runtime-core.js'
+      - 'src/evolution/release-launch-bootstrap.js'
+      - 'src/identity/mel-operating-manual.js'
+      - 'src/pages/chat-rich-renderer.js'
+      - 'src/pages/full-interface-v2.js'
+      - 'src/pages/full-mode-control-enhancer.js'
+      - 'src/pages/mvp-interface-v3.js'
+      - 'src/pages/mvp-runtime.js'
+      - 'src/pages/revenue-interface.js'
+      - 'src/pages/service-worker.js'
+      - 'src/roadmap/master-roadmap.js'
+      - 'src/roadmap/roadmap-truth.js'
+      - 'src/roadmap/runtime-recertification.js'
+      - 'src/router.js'
+      - 'src/teachers/github-completion-reconciler.js'
+      - 'tests/autonomy-activity-detail.test.mjs'
+      - 'tests/backup-system-runtime.test.mjs'
+      - 'tests/capability-protected-health.test.mjs'
+      - 'tests/chat-readonly-explanation.test.mjs'
+      - 'tests/chat-rich-renderer.test.mjs'
+      - 'tests/chat-stream.test.mjs'
+      - 'tests/ci-mel-evidence-plan.test.mjs'
+      - 'tests/full-candidate-ci-lookup.test.mjs'
+      - 'tests/gen2-02-runtime-proof.test.mjs'
+      - 'tests/gen2-03-runtime-proof.test.mjs'
+      - 'tests/gen2-04-runtime-proof.test.mjs'
+      - 'tests/gen2-10-live-memory-proof.test.mjs'
+      - 'tests/gen2-11-runtime-proof.test.mjs'
+      - 'tests/gen2-26-pwa-offline.test.mjs'
+      - 'tests/gen2-32-runtime-proof.test.mjs'
+      - 'tests/gen2-43-runtime-proof.test.mjs'
+      - 'tests/gen2-50-mcp-runtime-proof.test.mjs'
+      - 'tests/gen2-51-runtime-proof.test.mjs'
+      - 'tests/gen2-52-runtime-proof.test.mjs'
+      - 'tests/gen2-61-runtime-proof.test.mjs'
+      - 'tests/gen2/platform-read-capabilities.test.mjs'
+      - 'tests/maintenance/r2-streaming-backup.test.mjs'
+      - 'tests/mel-context-02-runtime-proof.test.mjs'
+      - 'tests/mel-context-04-runtime-proof.test.mjs'
+      - 'tests/mel-council-03-runtime-proof.test.mjs'
+      - 'tests/mel-council-04-runtime-proof.test.mjs'
+      - 'tests/mel-eval-01-runtime-proof.test.mjs'
+      - 'tests/mel-mem-02-runtime-proof.test.mjs'
+      - 'tests/mel-operating-manual.test.mjs'
+      - 'tests/mel-sec-01-runtime-proof.test.mjs'
+      - 'tests/predeploy-backup-binder.test.mjs'
+      - 'tests/predeploy-backup-sidecar-unique-name.test.mjs'
+      - 'tests/professor-file-upload-runtime.test.mjs'
+      - 'tests/r2-byte-backup.test.mjs'
+      - 'tests/release-max-recovery.test.mjs'
+      - 'tests/response-grounding.test.mjs'
+      - 'tests/response-quality.test.mjs'
+      - 'tests/roadmap-complete-evidence-ledger.test.mjs'
+      - 'tests/roadmap-d1-evidence-integration.test.mjs'
+      - 'tests/roadmap-evidence-capability.test.mjs'
+      - 'tests/roadmap-production-readonly-proof.test.mjs'
+      - 'tests/roadmap-proof-backlog.test.mjs'
+      - 'tests/roadmap-recertification-gen2-05.test.mjs'
+      - 'tests/ui-audit-controls.test.mjs'
+      - 'tests/ui-control-contract-exhaustive.test.mjs'
+      - 'tests/ui-performance-ergonomics.test.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mel-evidence-contracts-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      roadmap: ${{ steps.route.outputs.roadmap }}
+      professor: ${{ steps.route.outputs.professor }}
+      binder: ${{ steps.route.outputs.binder }}
+      r2: ${{ steps.route.outputs.r2 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - run: node --test tests/ci-mel-evidence-plan.test.mjs
+      - name: Route exact change set
+        id: route
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {selectPlan} from './scripts/ci/mel-evidence-plan.mjs';
+          const event=process.env.CI_EVENT;
+          let changed=[];
+          if(event==='pull_request'){
+            const base=process.env.CI_BASE,head=process.env.CI_HEAD;
+            if(!/^[a-f0-9]{40}$/.test(base||'')||!/^[a-f0-9]{40}$/.test(head||''))throw Error('missing exact PR SHA');
+            if(!process.env.CI_BASE_REF)throw Error('missing PR base ref');
+            changed=execFileSync('git',['diff','--name-only','--no-renames','-z',base+'...'+head],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+          }
+          const selected=selectPlan(changed,{event,baseRef:process.env.CI_BASE_REF});
+          console.log(JSON.stringify({event,selected},null,2));
+          const mapping={"roadmap":"roadmap-proof-backlog-ci","professor":"professor-ui-audit-ci","binder":"predeploy-binder-safety-ci","r2":"gen2-47-r2-byte-backup-ci"};
+          for(const [id,name] of Object.entries(mapping))appendFileSync(process.env.GITHUB_OUTPUT,id+'='+selected.includes(name)+'\n');
+          JS
+  roadmap:
+    needs: plan
+    if: needs.plan.outputs.roadmap == 'true'
+    uses: ./.github/workflows/roadmap-proof-backlog-ci.yml
+  professor:
+    needs: plan
+    if: needs.plan.outputs.professor == 'true'
+    uses: ./.github/workflows/professor-ui-audit-ci.yml
+  binder:
+    needs: plan
+    if: needs.plan.outputs.binder == 'true'
+    uses: ./.github/workflows/predeploy-binder-safety-ci.yml
+  r2:
+    needs: plan
+    if: needs.plan.outputs.r2 == 'true'
+    uses: ./.github/workflows/gen2-47-r2-byte-backup-ci.yml

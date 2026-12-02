@@ -1,18 +1,8 @@
 name: Predeploy binder safety CI
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'tests/predeploy-backup-sidecar-unique-name.test.mjs'
-      - 'tests/predeploy-backup-binder.test.mjs'
-      - '.github/workflows/predeploy-binder-safety-ci.yml'
-      - '.github/workflows/deploy-cloudflare-release.yml'
-      - 'release-tools/predeploy-backup-binder/worker.js'
-      - 'src/evolution/autonomy-control.js'
-      - 'src/evolution/release-launch-bootstrap.js'
-      - 'src/evolution/autonomy-api.js'
-      - 'tests/release-max-recovery.test.mjs'
+  workflow_call:
+  # Automatic PR validation is routed by mel-evidence-contracts-ci.yml.
 
 permissions:
   contents: read
