@@ -955,6 +955,38 @@ export const families = [
   ],
   "install": true,
   "check": true
+},
+{
+  "name": "gen2-42-runtime-tick",
+  "paths": [
+    "src/dev/runtime-api.js",
+    "tests/integration/dev-runtime-api.test.mjs",
+    ".github/workflows/gen2-42-runtime-tick.yml"
+  ],
+  "branches": [
+    "main"
+  ],
+  "tests": [
+    "tests/gen2/github-actions-oidc.test.mjs",
+    "tests/integration/dev-runtime-api.test.mjs",
+    "tests/release-launch-bootstrap.test.mjs",
+    "tests/gen2/runtime-tick-lease-retry-contract.test.mjs"
+  ],
+  "install": true,
+  "check": true
+},
+{
+  "name": "mel-council-03-teacher-handoff-ci",
+  "paths": [
+    "src/teachers/**",
+    "tests/gen2/runtime-teacher-handoff.test.mjs",
+    "tests/gen2/teacher-handoff-packet.test.mjs",
+    ".github/workflows/mel-council-03-teacher-handoff-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/teacher-handoff-packet.test.mjs",
+    "tests/gen2/runtime-teacher-handoff.test.mjs"
+  ]
 }
 ];
 export const sharedPaths = [
