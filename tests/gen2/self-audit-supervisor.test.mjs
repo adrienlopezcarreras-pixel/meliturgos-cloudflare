@@ -774,3 +774,30 @@ test('hourly error admission rechecks STOP after reading the ledger and allows l
     assert.equal((await db.prepare('SELECT status FROM mel_error_ledger').first()).status, 'QUEUED');
   } finally { db.close(); }
 });
+
+test('scheduled prevalidation survives interruption when weekly tier becomes due', async () => {
+  const now = Date.UTC(2026, 9, 1, 12);
+  const store = new MemoryStateStore();
+  store.state.last_runs.WEEKLY = now - MEL_SELF_AUDIT_CADENCE_MS.WEEKLY + 500;
+  store.state.last_runs.MONTHLY = now;
+  const save = store.save.bind(store);
+  let interrupted = true, calls = 0;
+  store.save = async value => {
+    if (interrupted && value.task_checkpoint === null) throw Error('INTERRUPTED');
+    return save(value);
+  };
+  const env = { MEL_DEPLOYED_GIT_SHA: 'test-release' };
+  const options = { bus: fakeBus(), stateStore: store, now, maxLevel: 'WEEKLY',
+    deps: baseDeps({ runConfiguredAiCandidateValidationRuntime: async () => {
+      calls++;
+      return { ok: true, status: 'AI_SOVEREIGNTY_NOOP', prevalidated: 1 };
+    } }) };
+  await assert.rejects(runMelSelfAuditSupervisor(env, options), /INTERRUPTED/);
+  assert.equal(calls, 1);
+  interrupted = false;
+  const result = await runMelSelfAuditSupervisor(env, { ...options, now: now + 1000 });
+  assert.ok(result.report.levels.includes('WEEKLY'));
+  assert.equal(calls, 1);
+  assert.equal(result.report.tasks['sovereignty-ai-prevalidation'].prevalidated, 1);
+  assert.equal(store.state.task_checkpoint, null);
+});

@@ -643,8 +643,11 @@ async function runSelfAuditCycle(env = {}, {
   // Only checkpoint explicitly selected tasks whose full return value is not
   // consumed downstream. Forced/smoke runs must never reuse scheduled evidence.
   const checkpointSha = clean(env.MEL_DEPLOYED_GIT_SHA, 80);
+  // A retry can acquire additional due levels (for example WEEKLY) while
+  // the interrupted DAILY/MONTHLY work still belongs to the same cycle.
+  // Bind to the checkpointable tiers, not the changing set of due levels.
   const checkpointKey = !forceLevel && repairEnabled !== false && checkpointSha
-    ? JSON.stringify([checkpointSha, due, due.map(level => state.last_runs[level] || 0), candidateLimit])
+    ? JSON.stringify([checkpointSha, state.last_runs.DAILY || 0, state.last_runs.MONTHLY || 0, candidateLimit])
     : null;
   const checkpoint = state.task_checkpoint?.key === checkpointKey && checkpointKey
     ? { ...state.task_checkpoint.tasks } : {};
