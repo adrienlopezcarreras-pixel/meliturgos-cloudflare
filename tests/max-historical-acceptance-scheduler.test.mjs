@@ -140,3 +140,19 @@ test('raw scheduler batch is not accessible through activity or repair scopes',a
   assert.equal(scopeRepairRepository(f.repo,'old-accepted-parent').listAutonomySchedulerSnapshot,undefined);
  }finally{f.DB.close();}
 });
+
+test('scheduler batch preserves intentionally overridden view contracts',async()=>{
+ const f=await fixture();try{
+  const originalBatch=f.DB.batch.bind(f.DB);let batches=0;
+  f.DB.batch=async statements=>{batches++;return originalBatch(statements);};
+  for(const key of ['list','listActiveAutonomyJobs','listAutonomyAcceptanceJobs']){
+   const scoped=Object.create(f.repo);
+   scoped[key]=async()=>{throw Object.assign(Error('custom view failure'),{code:'CUSTOM_VIEW_FAILURE'});};
+   assert.equal(await scoped.listAutonomySchedulerSnapshot(),null);
+   await assert.rejects(listAutonomySchedulerJobs(scoped),{code:'CUSTOM_VIEW_FAILURE'});
+  }
+  assert.equal(batches,0);
+  assert.ok((await listAutonomySchedulerJobs(f.repo)).some(j=>j.id==='old-accepted-parent'));
+  assert.equal(batches,1);
+ }finally{f.DB.close();}
+});
