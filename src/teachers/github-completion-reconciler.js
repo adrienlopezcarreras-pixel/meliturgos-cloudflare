@@ -621,6 +621,9 @@ export async function reconcileRuntimeCompletions({ repository, env = {}, fetchI
         result_json: result,
         candidate_branch: record.candidate_branch,
       });
+      // Later records in this pass must see the persisted completion too.
+      // Do not suppress a retry until the write has actually succeeded.
+      byId.set(updated.id, updated);
       completed.push({
         job_id: updated.id,
         request_id: record.request_id,
