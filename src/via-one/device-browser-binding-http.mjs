@@ -1,7 +1,7 @@
 // VIA ONE — explicit browser binding exchange. Developed by Adrien Lopez.
 import {createDeviceBrowserBinding} from './device-browser-binding.mjs';
 const route='/api/via-one/identity/v1/device-binding/exchange';
-const ref=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const ref=x=>typeof x==='string'&&x.length===64&&!/[^a-f0-9]/.test(x);
 const json=(status,body,extra={})=>Response.json(body,{status,headers:{'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer',...extra}});
 const denied=()=>json(403,{ok:false,error:'DEVICE_BINDING_DENIED'});
 async function read(request){
