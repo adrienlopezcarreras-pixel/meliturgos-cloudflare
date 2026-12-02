@@ -36,3 +36,10 @@ test('an exited child is disposed before a delayed retry is scheduled', () => {
   assert.match(deadChild, /ScheduleEngineRestartBackoff\(\)/);
   assert.ok(deadChild.indexOf('Dispose') < deadChild.indexOf('ScheduleEngineRestartBackoff'));
 });
+
+test('restart backoff is logged without overwriting the original startup failure', () => {
+  assert.match(backoff, /companion-startup\.log/);
+  assert.match(backoff, /restart_backoff_seconds=/);
+  assert.match(backoff, /MEL_ENGINE_BACKOFF_LOG_FAILED/);
+  assert.doesNotMatch(backoff, /LastEngineStartError\s*=/);
+});

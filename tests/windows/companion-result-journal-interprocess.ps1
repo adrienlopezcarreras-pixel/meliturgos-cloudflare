@@ -1,0 +1,201 @@
+param(
+  [string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+)
+
+$ErrorActionPreference = 'Stop'
+$enginePath = Join-Path $RepositoryRoot 'assets\MEL-Computer-Companion.ps1'
+if (-not (Test-Path -LiteralPath $enginePath -PathType Leaf)) { throw 'RESULT_JOURNAL_ENGINE_MISSING' }
+
+$tokens = $null
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($enginePath,[ref]$tokens,[ref]$parseErrors)
+if ($parseErrors.Count -ne 0) { throw 'RESULT_JOURNAL_ENGINE_PARSE_FAILED' }
+
+$saveAst = $ast.Find({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Save-CommandResult'
+},$true)
+$flushAst = $ast.Find({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Flush-CommandResult'
+},$true)
+if (-not $saveAst -or -not $flushAst) { throw 'RESULT_JOURNAL_FUNCTIONS_MISSING' }
+
+$saveSource = $saveAst.Extent.Text
+$flushSource = $flushAst.Extent.Text
+$root = Join-Path ([IO.Path]::GetTempPath()) ('mel-result-journal-ipc-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($root)
+$journal = Join-Path $root 'pending-result.bin'
+$payloadPath = Join-Path $root 'expected-result.json'
+$writerPath = Join-Path $root 'writer-process.ps1'
+$ackPath = Join-Path $root 'acknowledger-process.ps1'
+$writerPidPath = Join-Path $root 'writer.pid'
+$ackPidPath = Join-Path $root 'acknowledger.pid'
+$powerShellExe = Join-Path $PSHOME 'powershell.exe'
+
+try {
+  if (-not (Test-Path -LiteralPath $powerShellExe -PathType Leaf)) { throw 'RESULT_JOURNAL_WINDOWS_POWERSHELL_MISSING' }
+
+  $expected = @{
+    command_id = 'ipc-dpapi-' + [guid]::NewGuid().ToString('N')
+    ok = $true
+    result = @{ marker = 'MEL_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'; sequence = 1 }
+  }
+  $expectedJson = $expected | ConvertTo-Json -Depth 8 -Compress
+  [IO.File]::WriteAllText($payloadPath,$expectedJson,[Text.UTF8Encoding]::new($false))
+
+  $writerPrefix = @'
+param([string]$Journal,[string]$PayloadPath,[string]$WriterPidPath)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$script:ResultJournal = $Journal
+function Invoke-MelJson {
+  param([string]$Path,[string]$Method,$Body)
+  throw 'SIMULATED_NETWORK_OUTAGE'
+}
+'@
+  $writerBody = @'
+
+$payload = Get-Content -LiteralPath $PayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
+Save-CommandResult -body $payload -Journal $Journal
+$originalCipher = [Convert]::ToBase64String([IO.File]::ReadAllBytes($Journal))
+$duplicateRejected = $false
+try { Save-CommandResult -body @{command_id='overwrite-fixture';ok=$false} -Journal $Journal }
+catch { if ($_.Exception.Message -ne 'COMPUTER_RESULT_PENDING_ALREADY') { throw }; $duplicateRejected = $true }
+if (-not $duplicateRejected) { throw 'RESULT_JOURNAL_DUPLICATE_ACCEPTED' }
+if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Journal)) -cne $originalCipher) { throw 'RESULT_JOURNAL_DUPLICATE_CHANGED_CIPHERTEXT' }
+if (@(Get-ChildItem -LiteralPath (Split-Path -Parent $Journal) -Filter '*.tmp' -File).Count -ne 0) { throw 'RESULT_JOURNAL_TEMP_FILE_LEFT_BEHIND' }
+if (Flush-CommandResult) { throw 'RESULT_JOURNAL_NETWORK_OUTAGE_WAS_NOT_SIMULATED' }
+if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_DELETED_WITHOUT_ACK' }
+$cipher = [IO.File]::ReadAllBytes($Journal)
+if ($cipher.Length -lt 16) { throw 'RESULT_JOURNAL_CIPHERTEXT_TOO_SHORT' }
+
+# The JSON acknowledgement must be a boolean, never a coerced string or number.
+function Invoke-MelJson {
+  param([string]$Path,[string]$Method,$Body)
+  return @{ok=$script:MalformedAck}
+}
+foreach ($invalid in @($null,$false,'true',1)) {
+  $script:MalformedAck=$invalid
+  if (Flush-CommandResult) { throw 'RESULT_JOURNAL_MALFORMED_ACK_ACCEPTED' }
+  if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_DELETED_AFTER_MALFORMED_ACK' }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Journal)) -cne [Convert]::ToBase64String($cipher)) { throw 'RESULT_JOURNAL_CHANGED_AFTER_MALFORMED_ACK' }
+}
+
+if (@(Get-ChildItem -LiteralPath (Split-Path -Parent $Journal) -Filter ((Split-Path -Leaf $Journal) + '.*.tmp') -Force).Count -ne 0) { throw 'RESULT_JOURNAL_TEMP_FILE_LEFT_AFTER_SAVE' }
+$duplicateRejected = $false
+try { Save-CommandResult -body @{command_id='overwrite-fixture'} -Journal $Journal }
+catch { if ($_.Exception.Message -ne 'COMPUTER_RESULT_PENDING_ALREADY') { throw }; $duplicateRejected = $true }
+if (-not $duplicateRejected) { throw 'RESULT_JOURNAL_OVERWRITE_ACCEPTED' }
+if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Journal)) -cne [Convert]::ToBase64String($cipher)) { throw 'RESULT_JOURNAL_CHANGED_ON_DUPLICATE_SAVE' }
+$asText = [Text.Encoding]::UTF8.GetString($cipher)
+if ($asText.Contains('MEL_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK')) { throw 'RESULT_JOURNAL_STORED_AS_PLAINTEXT' }
+[IO.File]::WriteAllText($WriterPidPath,[string]$PID)
+Write-Output 'RESULT_JOURNAL_PERSISTED_AFTER_NETWORK_OUTAGE'
+'@
+  [IO.File]::WriteAllText($writerPath,$writerPrefix + [Environment]::NewLine + $saveSource + [Environment]::NewLine + $flushSource + $writerBody,[Text.UTF8Encoding]::new($false))
+
+  $ackPrefix = @'
+param([string]$Journal,[string]$PayloadPath,[string]$AcknowledgerPidPath)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
+$script:ResultJournal = $Journal
+function Invoke-MelJson {
+  param([string]$Path,[string]$Method,$Body)
+  if ($Path -cne '/api/computer/v1/result') { throw 'RESULT_JOURNAL_ACK_PATH_INVALID' }
+  if ($Method -cne 'POST') { throw 'RESULT_JOURNAL_ACK_METHOD_INVALID' }
+  $expected = Get-Content -LiteralPath $PayloadPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  if ($Body.command_id -cne $expected.command_id -or
+      $Body.ok -ne $true -or
+      $Body.result.marker -cne 'MEL_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK' -or
+      [int]$Body.result.sequence -ne 1) {
+    throw 'RESULT_JOURNAL_ACK_PAYLOAD_MISMATCH'
+  }
+  return @{ ok = $true; acknowledged = $true }
+}
+'@
+  $ackBody = @'
+
+if (-not [IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_MISSING_BEFORE_REPLAY' }
+if (-not (Flush-CommandResult)) { throw 'RESULT_JOURNAL_REPLAY_NOT_ACKNOWLEDGED' }
+if ([IO.File]::Exists($Journal)) { throw 'RESULT_JOURNAL_NOT_DELETED_AFTER_ACK' }
+[IO.File]::WriteAllText($AcknowledgerPidPath,[string]$PID)
+Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
+'@
+  [IO.File]::WriteAllText($ackPath,$ackPrefix + [Environment]::NewLine + $flushSource + $ackBody,[Text.UTF8Encoding]::new($false))
+
+
+  # Isolate Process-Command with synthetic callbacks: no Windows action is run.
+  $processAst = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Process-Command'
+  },$true)
+  if (-not $processAst) { throw 'RESULT_JOURNAL_PROCESS_FUNCTION_MISSING' }
+  $cleanupAst = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Complete-CommandAppCleanup'
+  },$true)
+  if (-not $cleanupAst) { throw 'RESULT_JOURNAL_CLEANUP_FUNCTION_MISSING' }
+  . ([scriptblock]::Create($cleanupAst.Extent.Text))
+  . ([scriptblock]::Create($processAst.Extent.Text))
+  # Synthetic commands do not own applications; the real cleanup function
+  # must return without inspecting or closing any process.
+  $script:CommandAppCleanup = $null
+  if ($null -ne (Complete-CommandAppCleanup 'synthetic-no-apps')) {
+    throw 'RESULT_JOURNAL_UNEXPECTED_CLEANUP_RECEIPT'
+  }
+  $script:ResultJournal = Join-Path $root 'never-created-result.bin'
+  $script:ResultSubmitCalls = @()
+  $script:SimulateStorageFailure = $true
+  $script:SimulateExecutionFailure = $false
+  function Perform-Step($step,$commandId,$schema) {
+    if ($script:SimulateExecutionFailure) { throw 'SYNTHETIC_EXECUTION_FAILURE' }
+    return @{ action='synthetic'; marker='completed' }
+  }
+  function Active-Window { return $null }
+  function Submit-CommandResult($body) {
+    $script:ResultSubmitCalls += ,$body
+    if ($script:SimulateStorageFailure) { throw 'SYNTHETIC_STORAGE_FAILURE' }
+    return $true
+  }
+  $fixture = @{id='synthetic-journal-failure'; plan=@{schema='synthetic';steps=@(@{action='synthetic'})}}
+  $storageFailureObserved = $false
+  try { Process-Command $fixture } catch {
+    if ($_.Exception.Message -ne 'SYNTHETIC_STORAGE_FAILURE') { throw }
+    $storageFailureObserved = $true
+  }
+  if (-not $storageFailureObserved -or $script:ResultSubmitCalls.Count -ne 1 -or $script:ResultSubmitCalls[0].ok -ne $true) {
+    throw 'RESULT_JOURNAL_STORAGE_FAILURE_MISCLASSIFIED_AS_EXECUTION_FAILURE'
+  }
+  if ([IO.File]::Exists($script:ResultJournal)) { throw 'RESULT_JOURNAL_SYNTHETIC_FILE_UNEXPECTED' }
+  $script:ResultSubmitCalls = @()
+  $script:SimulateStorageFailure = $false
+  $script:SimulateExecutionFailure = $true
+  Process-Command $fixture
+  if ($script:ResultSubmitCalls.Count -ne 1 -or $script:ResultSubmitCalls[0].ok -ne $false -or
+      $script:ResultSubmitCalls[0].error_code -cne 'SYNTHETIC_EXECUTION_FAILURE') {
+    throw 'RESULT_JOURNAL_GENUINE_EXECUTION_FAILURE_NOT_REPORTED'
+  }
+  Write-Host 'PASS: storage failure after successful execution is not reclassified; genuine execution failure is reported.'
+
+  $writerOutput = @(& $powerShellExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $writerPath -Journal $journal -PayloadPath $payloadPath -WriterPidPath $writerPidPath 2>&1)
+  if ($LASTEXITCODE -ne 0) { $writerOutput | ForEach-Object { Write-Host $_ }; throw "RESULT_JOURNAL_WRITER_PROCESS_FAILED:$LASTEXITCODE" }
+  if (-not ($writerOutput -join [Environment]::NewLine).Contains('RESULT_JOURNAL_PERSISTED_AFTER_NETWORK_OUTAGE')) { throw 'RESULT_JOURNAL_WRITER_MARKER_MISSING' }
+  if (-not [IO.File]::Exists($journal)) { throw 'RESULT_JOURNAL_NOT_PERSISTED' }
+
+  $ackOutput = @(& $powerShellExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $ackPath -Journal $journal -PayloadPath $payloadPath -AcknowledgerPidPath $ackPidPath 2>&1)
+  if ($LASTEXITCODE -ne 0) { $ackOutput | ForEach-Object { Write-Host $_ }; throw "RESULT_JOURNAL_ACK_PROCESS_FAILED:$LASTEXITCODE" }
+  if (-not ($ackOutput -join [Environment]::NewLine).Contains('RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS')) { throw 'RESULT_JOURNAL_ACK_MARKER_MISSING' }
+
+  $writerPid = [int](Get-Content -LiteralPath $writerPidPath -Raw)
+  $ackPid = [int](Get-Content -LiteralPath $ackPidPath -Raw)
+  if ($writerPid -le 0 -or $ackPid -le 0 -or $writerPid -eq $ackPid -or $writerPid -eq $PID -or $ackPid -eq $PID) {
+    throw 'RESULT_JOURNAL_INTERPROCESS_IDENTITY_NOT_PROVEN'
+  }
+  if ([IO.File]::Exists($journal)) { throw 'RESULT_JOURNAL_REMAINS_AFTER_ACK' }
+
+  Write-Host "PASS: DPAPI result journal survives a simulated network outage and is acknowledged/deleted by a distinct PowerShell process (writer=$writerPid, acknowledger=$ackPid)."
+  Write-Host 'COMPANION_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'
+} finally {
+  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+}

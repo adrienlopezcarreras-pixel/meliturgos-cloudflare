@@ -39,7 +39,7 @@ test('original tests, event paths and non-PR triggers remain intact',()=>{
   assert.match(legacy,/^  workflow_dispatch:/m);
   if(['mel-device-01-files-apps-ci','companion-proposal-contract','companion-mcp-readonly'].includes(s.name))assert.match(legacy,/^  push:/m);
   for(const p of s.paths)assert.ok(router.includes("      - '"+p+"'"),p);
-  const old=[...new Set([...legacy.matchAll(/node --test ([^\n]+)/g)].flatMap(m=>m[1].trim().split(/\s+/)))];
+  const old=[...new Set([...legacy.matchAll(/node --test ([^\n]+)/g)].flatMap(m=>[...m[1].matchAll(/tests\/[\w.*\/-]+\.test\.mjs/g)].map(x=>x[0])))];
   assert.deepEqual(old,s.tests);
   if(s.full)assert.match(legacy,/run: npm test/);
  }
@@ -47,4 +47,11 @@ test('original tests, event paths and non-PR triggers remain intact',()=>{
  assert.match(router,/if\(plan\.full\)/);
  assert.match(router,/node scripts\/runtime-security-gate\.mjs/);
  assert.match(router,/permissions:\n  contents: read/);
+});
+
+test('new owner-consented MCP fixtures trigger full API file including direct PowerShell execution',()=>{
+ const p=select(['tests/fixtures/mel-mcp-powershell-mock.mjs']);
+ assert.deepEqual(p.suites,['companion-mcp-readonly']);
+ assert.ok(p.tests.includes('tests/computer-companion-api.test.mjs'));
+ assert.ok(p.tests.includes('tests/mel-companion-mcp.test.mjs'));
 });

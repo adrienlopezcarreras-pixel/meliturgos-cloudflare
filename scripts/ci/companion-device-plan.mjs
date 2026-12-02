@@ -73,9 +73,11 @@ export const suites = [
     "paths": [
       "src/devices/computer-companion-api.js",
       "tests/companion-proposal-capabilities.test.mjs",
+      "tests/computer-companion-api.test.mjs",
       ".github/workflows/companion-proposal-contract.yml"
     ],
     "tests": [
+      "tests/computer-companion-api.test.mjs",
       "tests/companion-proposal-capabilities.test.mjs"
     ],
     "full": false
@@ -89,11 +91,15 @@ export const suites = [
       "tests/companion-mcp-*.test.mjs",
       "tools/mel-companion-mcp.mjs",
       "tests/mel-companion-mcp.test.mjs",
+      "tests/computer-companion-api.test.mjs",
+      "tests/helpers/sqlite-d1.mjs",
+      "tests/fixtures/mel-mcp-*.mjs",
       ".github/workflows/companion-mcp-readonly.yml"
     ],
     "tests": [
       "tests/mel-companion-mcp.test.mjs",
-      "tests/companion-mcp-*.test.mjs"
+      "tests/companion-mcp-*.test.mjs",
+      "tests/computer-companion-api.test.mjs"
     ],
     "full": false
   }

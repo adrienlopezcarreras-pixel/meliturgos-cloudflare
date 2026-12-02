@@ -5,6 +5,7 @@ on:
     paths:
       - 'src/devices/computer-companion-api.js'
       - 'tests/companion-proposal-capabilities.test.mjs'
+      - 'tests/computer-companion-api.test.mjs'
       - '.github/workflows/companion-proposal-contract.yml'
   # PR coverage is routed by companion-device-contracts-ci.yml.
   workflow_dispatch:
@@ -22,6 +23,6 @@ jobs:
         with:
           node-version: '22'
       - name: Syntax
-        run: node --check src/devices/computer-companion-api.js && node --check tests/companion-proposal-capabilities.test.mjs
+        run: node --check src/devices/computer-companion-api.js && node --check tests/companion-proposal-capabilities.test.mjs && node --check tests/computer-companion-api.test.mjs
       - name: Proposal contracts
-        run: node --test tests/companion-proposal-capabilities.test.mjs
+        run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs

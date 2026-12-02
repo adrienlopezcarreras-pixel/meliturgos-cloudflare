@@ -18,6 +18,8 @@ on:
       - 'dist/MEL-Waveshare-Flash.ps1'
       - 'dist/MEL-Computer-Companion.ps1'
       - 'src/devices/computer-companion-api.js'
+      - 'src/security/permission-broker.js'
+      - 'tests/security/permission-broker.test.mjs'
       - 'tests/computer-companion-api.test.mjs'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - 'tests/companion-signed-proposal-windows.test.mjs'
@@ -29,6 +31,13 @@ on:
       - 'tests/gen2/companion-ble-channel.test.mjs'
       - '.github/workflows/windows-release-build.yml'
       - 'src/roadmap/master-roadmap.js'
+      - 'scripts/mel-owner-companion-release.mjs'
+      - 'src/evolution/companion-owner-release-*.js'
+      - 'src/evolution/companion-owner-release-*.mjs'
+      - 'src/evolution/owner-release-cli-auth.mjs'
+      - 'tests/companion-owner-release-*.test.mjs'
+      - 'tests/owner-release-cli-auth.test.mjs'
+      - 'tests/helpers/sqlite-d1.mjs'
   push:
     branches:
       - main
@@ -49,6 +58,8 @@ on:
       - 'tests/computer-companion-api.test.mjs'
       - 'dist/MEL-Computer-Companion.ps1'
       - 'src/devices/computer-companion-api.js'
+      - 'src/security/permission-broker.js'
+      - 'tests/security/permission-broker.test.mjs'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - 'tests/companion-signed-proposal-windows.test.mjs'
       - 'tests/companion-startup-entry.test.mjs'
@@ -57,6 +68,13 @@ on:
       - 'tests/gen2/windows-release-contract.test.mjs'
       - '.github/workflows/windows-release-build.yml'
       - 'src/roadmap/master-roadmap.js'
+      - 'scripts/mel-owner-companion-release.mjs'
+      - 'src/evolution/companion-owner-release-*.js'
+      - 'src/evolution/companion-owner-release-*.mjs'
+      - 'src/evolution/owner-release-cli-auth.mjs'
+      - 'tests/companion-owner-release-*.test.mjs'
+      - 'tests/owner-release-cli-auth.test.mjs'
+      - 'tests/helpers/sqlite-d1.mjs'
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -66,7 +84,7 @@ on:
       version:
         description: Windows companion release version
         required: true
-        default: '2.3.20'
+        default: '2.3.21'
         type: string
       signed_release:
         description: Build a signed Authenticode release
@@ -107,8 +125,14 @@ jobs:
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
       - name: MCP owner consent and proposal contracts
         run: node --test tests/mel-companion-mcp.test.mjs
+      - name: Permission Broker V1 grant, authorization and revocation contracts
+        run: node --test tests/security/permission-broker.test.mjs
+      - name: Native PowerShell engine and bounded process contracts
+        run: node --test tests/companion-powershell-engine-contract.test.mjs tests/companion-exec-pipe-drain.test.mjs
       - name: Companion startup entry lifecycle contract
         run: node --test tests/companion-startup-entry.test.mjs
+      - name: Owner release lifecycle, D1 CAS and CLI identity contracts
+        run: node --test tests/companion-owner-release-plan.test.mjs tests/companion-owner-release-d1.test.mjs tests/owner-release-cli-auth.test.mjs tests/companion-owner-release-gh.test.mjs
       - name: Repository syntax
         run: npm run check
 
@@ -117,7 +141,7 @@ jobs:
     timeout-minutes: 20
     needs: contract
     env:
-      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.20' }}
+      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.21' }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
       SIGNED_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.signed_release || false }}
     steps:
@@ -166,6 +190,10 @@ jobs:
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
             if ($errors.Count -gt 0) { throw "POWERSHELL_PARSE_FAILED:${file}:$($errors[0].Message)" }
           }
+
+      - name: Qualify owner updater preflight without modifying the installed PC
+        shell: powershell
+        run: .\tests\windows\companion-updater-preflight.ps1
 
       - name: Prove PNG screenshot upload is a raw byte array
         shell: pwsh
@@ -237,7 +265,7 @@ jobs:
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $testScript
           if ($LASTEXITCODE -ne 0) { throw "WINDOWS_POWERSHELL_ENGINE_PACKAGE_TEST_FAILED:$LASTEXITCODE" }
 
-      - name: Prove Windows release includes read-only MCP bridge
+      - name: Prove Windows release includes owner-consented MCP bridge
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
@@ -262,7 +290,10 @@ jobs:
           $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
           if ($messages.Count -ne 2) { throw 'WINDOWS_MCP_RESPONSE_COUNT_INVALID' }
           if ($messages[0].result.serverInfo.name -ne 'mel-companion-consented') { throw 'WINDOWS_MCP_SERVER_IDENTITY_INVALID' }
-          if (@($messages[1].result.tools).Count -ne 2 -or $messages[1].result.tools[0].name -ne 'mel_companion_status' -or $messages[1].result.tools[1].name -ne 'mel_companion_propose') {
+          if ($messages[0].result.serverInfo.version -ne '0.4.0') { throw 'WINDOWS_MCP_VERSION_INVALID' }
+          $toolNames = @($messages[1].result.tools | ForEach-Object { $_.name })
+          $expectedTools = @('mel_companion_status','mel_companion_propose','mel_companion_powershell_exec','mel_companion_powershell_wait')
+          if ($toolNames.Count -ne $expectedTools.Count -or (Compare-Object $expectedTools $toolNames).Count -gt 0) {
             throw 'WINDOWS_MCP_TOOL_SCOPE_INVALID'
           }
 
@@ -284,7 +315,10 @@ jobs:
             $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
             if ($messages.Count -ne 2) { throw 'WINDOWS_MCP_LAUNCHER_RESPONSES_INVALID' }
             if ($messages[0].result.serverInfo.name -ne 'mel-companion-consented') { throw 'WINDOWS_MCP_LAUNCHER_IDENTITY_INVALID' }
-            if (@($messages[1].result.tools).Count -ne 2 -or $messages[1].result.tools[0].name -ne 'mel_companion_status' -or $messages[1].result.tools[1].name -ne 'mel_companion_propose') { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
+            if ($messages[0].result.serverInfo.version -ne '0.4.0') { throw 'WINDOWS_MCP_LAUNCHER_VERSION_INVALID' }
+            $toolNames = @($messages[1].result.tools | ForEach-Object { $_.name })
+            $expectedTools = @('mel_companion_status','mel_companion_propose','mel_companion_powershell_exec','mel_companion_powershell_wait')
+            if ($toolNames.Count -ne $expectedTools.Count -or (Compare-Object $expectedTools $toolNames).Count -gt 0) { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
           } finally {
             Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
             Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue

@@ -36,8 +36,10 @@ on:
       - 'tests/companion-mcp-*.test.mjs'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - 'tests/computer-companion-api.test.mjs'
+      - 'tests/fixtures/mel-mcp-*.mjs'
       - 'tests/gen2/computer-use.test.mjs'
       - 'tests/gen2/mel-device-01-files-apps.test.mjs'
+      - 'tests/helpers/sqlite-d1.mjs'
       - 'tests/mel-companion-mcp.test.mjs'
       - 'tests/mel-device-02-power-control.test.mjs'
       - 'tests/voice-internal-device.test.mjs'
@@ -102,6 +104,7 @@ jobs:
           node --check src/devices/computer-companion-api.js
           node --check src/index.js
           node --check tests/companion-proposal-capabilities.test.mjs
+          node --check tests/computer-companion-api.test.mjs
           node scripts/runtime-security-gate.mjs
       - name: Selected tests and existing full regression gate
         run: |

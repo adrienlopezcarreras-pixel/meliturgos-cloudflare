@@ -1,4 +1,4 @@
-import { requireAuth } from '../core/security.js';
+import { requireAuth, permissionBrokerPrincipal, unauthorizedResponse } from '../core/security.js';
 import { authorizeDevBridge, isOidcBridgeCall } from '../core/dev-bridge-auth.js';
 
 const PUBLIC_GET_PREFIXES = Object.freeze(['/api/teacher/']);
@@ -38,6 +38,15 @@ export function classifyHttpAuthSurface(request) {
   const path = url.pathname;
   const method = methodOf(request);
 
+  // Broker authentication is isolated from operator authentication. Match only
+  // implemented paths and methods; never delegate a general prefix.
+  if ((method === 'GET' && (path === '/permission-center' ||
+      ['/api/permissions/v1/health', '/api/permissions/v1/grants', '/api/permissions/v1/audit'].includes(path))) ||
+      (method === 'POST' && (['/api/permissions/v1/grants', '/api/permissions/v1/authorize'].includes(path) ||
+        /^\/api\/permissions\/v1\/grants\/[a-zA-Z0-9-]{36}\/revoke$/.test(path)))) {
+    return Object.freeze({ kind: 'BROKER_OWNER_AUTH', path, method });
+  }
+
   if (!path.startsWith('/api/')) return Object.freeze({ kind: 'NON_API', path, method });
 
   if (
@@ -64,6 +73,10 @@ export function classifyHttpAuthSurface(request) {
 
 export function enforceHttpAuthPolicy(request, env) {
   const policy = classifyHttpAuthSurface(request);
+
+  if (policy.kind === 'BROKER_OWNER_AUTH') {
+    return permissionBrokerPrincipal(request, env) ? null : unauthorizedResponse(request);
+  }
 
   if (policy.kind === 'OWNER_AUTH') {
     const auth = requireAuth(request, env);
