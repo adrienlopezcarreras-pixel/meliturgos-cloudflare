@@ -33,11 +33,13 @@ test('original jobs remain callable with their prior push/manual triggers and ex
   assert.doesNotMatch(legacy,/^  pull_request:/m);
   assert.equal(/^  workflow_dispatch:/m.test(legacy),s.manual);
   assert.ok(router.includes('uses: ./.github/workflows/'+s.name+'.yml'));
-  for(const p of s.paths)assert.ok((s.name==='professor-ui-audit-ci'?linux:router).includes("      - '"+p+"'"),p);
+  for(const p of s.paths)assert.ok(linux.includes("      - '"+p+"'"),p);
  }
  assert.match(read('.github/workflows/gen2-47-r2-byte-backup-ci.yml'),/^  push:/m);
  assert.match(read('.github/workflows/predeploy-binder-safety-ci.yml'),/Verify exact tested SHA/);
  assert.match(read('.github/workflows/professor-ui-audit-ci.yml'),/npm test/);
+ assert.doesNotMatch(router,/^  pull_request:/m);
+ assert.match(router,/^  workflow_dispatch:/m);
  assert.match(router,/permissions:\n  contents: read/);
  assert.doesNotMatch(router,/secrets: inherit/);
 });
