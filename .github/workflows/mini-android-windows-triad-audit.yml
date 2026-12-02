@@ -1,67 +1,10 @@
 name: mini-android-windows-triad-audit
 
 on:
-  pull_request:
-    paths:
-      - 'docs/MINI-ANDROID-WINDOWS-TRIAD-AUDIT-2026-10-10.md'
-      - 'scripts/mini-triad-audit.mjs'
-      - 'tests/mini-triad-protocol-stress.cpp'
-      - 'contracts/mel-link-v2.json'
-      - 'tests/mini-triad-protocol-contract.test.mjs'
-      - 'tests/computer-companion-api.test.mjs'
-      - 'src/devices/mini-maintenance-companion.js'
-      - 'tests/mini-companion-maintenance-assess.test.mjs'
-      - 'android-companion/**'
-      - '.github/workflows/android-apk-build.yml'
-      - '.github/workflows/android-release-build.yml'
-      - 'windows-companion/**'
-      - 'assets/MEL-Computer-*.ps1'
-      - 'dist/MEL-Computer-Companion.ps1'
-      - 'tests/windows/companion-*.ps1'
-      - 'tests/companion-powershell-engine-contract.test.mjs'
-      - 'tests/companion-exec-pipe-drain.test.mjs'
-      - 'tests/companion-heartbeat-recovery.test.mjs'
-      - 'tests/companion-heartbeat-loopback.test.mjs'
-      - 'tests/companion-engine-version.test.mjs'
-      - 'tests/companion-startup-entry.test.mjs'
-      - 'firmware/waveshare-terminal/**'
-      - 'src/devices/computer-companion-api.js'
-      - 'src/devices/mini-firmware-stage-companion.js'
-      - 'tests/mini-firmware-stage-*.mjs'
-      - 'scripts/cloudflare-api-relay-runner.mjs'
-      - '.github/workflows/mini-android-windows-triad-audit.yml'
-  push:
-    branches:
-      - main
-    paths:
-      - 'docs/MINI-ANDROID-WINDOWS-TRIAD-AUDIT-2026-10-10.md'
-      - 'scripts/mini-triad-audit.mjs'
-      - 'tests/mini-triad-protocol-stress.cpp'
-      - 'contracts/mel-link-v2.json'
-      - 'tests/mini-triad-protocol-contract.test.mjs'
-      - 'tests/computer-companion-api.test.mjs'
-      - 'src/devices/mini-maintenance-companion.js'
-      - 'tests/mini-companion-maintenance-assess.test.mjs'
-      - 'android-companion/**'
-      - '.github/workflows/android-apk-build.yml'
-      - '.github/workflows/android-release-build.yml'
-      - 'windows-companion/**'
-      - 'assets/MEL-Computer-*.ps1'
-      - 'dist/MEL-Computer-Companion.ps1'
-      - 'tests/windows/companion-*.ps1'
-      - 'tests/companion-powershell-engine-contract.test.mjs'
-      - 'tests/companion-exec-pipe-drain.test.mjs'
-      - 'tests/companion-heartbeat-recovery.test.mjs'
-      - 'tests/companion-heartbeat-loopback.test.mjs'
-      - 'tests/companion-engine-version.test.mjs'
-      - 'tests/companion-startup-entry.test.mjs'
-      - 'firmware/waveshare-terminal/**'
-      - 'src/devices/computer-companion-api.js'
-      - 'src/devices/mini-firmware-stage-companion.js'
-      - 'tests/mini-firmware-stage-*.mjs'
-      - 'scripts/cloudflare-api-relay-runner.mjs'
-      - '.github/workflows/mini-android-windows-triad-audit.yml'
   workflow_dispatch:
+  workflow_call:
+
+# Automatic PR and main push validation is routed by device-triad-validation-ci.yml.
 
 permissions:
   contents: read

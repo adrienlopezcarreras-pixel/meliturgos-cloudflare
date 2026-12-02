@@ -1,11 +1,9 @@
 name: Windows Triad Readonly Contract
 on:
-  pull_request:
-    paths:
-      - 'src/devices/computer-companion-api.js'
-      - 'src/devices/triad-activity-readonly.js'
-      - 'tests/companion-triad-activity-readonly.test.mjs'
-      - '.github/workflows/windows-triad-readonly-contract.yml'
+  workflow_dispatch:
+
+# Automatic PR and main push validation is routed by device-triad-validation-ci.yml.
+
 permissions:
   contents: read
 jobs:
