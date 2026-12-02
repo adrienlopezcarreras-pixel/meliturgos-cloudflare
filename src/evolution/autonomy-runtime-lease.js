@@ -1,5 +1,6 @@
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 const LEASE_KEY = 'runtime-lease:autonomy-heartbeat';
+export const SELF_AUDIT_RUNTIME_LEASE_KEY = 'runtime-lease:self-audit';
 // The heartbeat runs every minute; an invocation killed before release used to
 // block the next 4 ticks (41 of 56 ticks LEASE_BUSY on 18/10). 90 s covers a
 // normal tick and frees the lease for the next minute.
@@ -23,6 +24,7 @@ function ownerStatus(owner) {
 
 export async function tryAcquireAutonomyRuntimeLease({
   db = null,
+  leaseKey = LEASE_KEY,
   owner = crypto.randomUUID(),
   leaseMs = DEFAULT_LEASE_MS,
   now = Date.now(),
@@ -34,12 +36,12 @@ export async function tryAcquireAutonomyRuntimeLease({
 
   if (!db) {
     const store = memoryStore ?? new Map();
-    const current = store.get(LEASE_KEY) || null;
+    const current = store.get(leaseKey) || null;
     if (current && Number(current.expires_at || 0) > acquiredAt) {
-      return { acquired: false, key: LEASE_KEY, expires_at: Number(current.expires_at || 0) };
+      return { acquired: false, key: leaseKey, expires_at: Number(current.expires_at || 0) };
     }
-    store.set(LEASE_KEY, { owner: ownerId, acquired_at: acquiredAt, expires_at: expiresAt });
-    return { acquired: true, key: LEASE_KEY, expires_at: expiresAt, owner: ownerId };
+    store.set(leaseKey, { owner: ownerId, acquired_at: acquiredAt, expires_at: expiresAt });
+    return { acquired: true, key: leaseKey, expires_at: expiresAt, owner: ownerId };
   }
 
   const metadata = JSON.stringify({
@@ -56,20 +58,21 @@ export async function tryAcquireAutonomyRuntimeLease({
       status=excluded.status,
       metadata_json=excluded.metadata_json
     WHERE dev_bridge_state.last_seen <= ?
-  `).bind(LEASE_KEY, expiresAt, ownerStatus(ownerId), metadata, MAINTENANCE_FENCE_ID, acquiredAt).run();
+  `).bind(leaseKey, expiresAt, ownerStatus(ownerId), metadata, MAINTENANCE_FENCE_ID, acquiredAt).run();
 
   if (changedRows(result) === 1) {
-    return { acquired: true, key: LEASE_KEY, expires_at: expiresAt, owner: ownerId };
+    return { acquired: true, key: leaseKey, expires_at: expiresAt, owner: ownerId };
   }
 
   const current = await db.prepare('SELECT last_seen FROM dev_bridge_state WHERE bridge_id=?')
-    .bind(LEASE_KEY)
+    .bind(leaseKey)
     .first();
-  return { acquired: false, key: LEASE_KEY, expires_at: Number(current?.last_seen || 0) };
+  return { acquired: false, key: leaseKey, expires_at: Number(current?.last_seen || 0) };
 }
 
 export async function releaseAutonomyRuntimeLease({
   db = null,
+  leaseKey = LEASE_KEY,
   owner,
   memoryStore = null,
 } = {}) {
@@ -78,9 +81,9 @@ export async function releaseAutonomyRuntimeLease({
 
   if (!db) {
     if (!memoryStore) return false;
-    const current = memoryStore.get(LEASE_KEY) || null;
+    const current = memoryStore.get(leaseKey) || null;
     if (!current || current.owner !== ownerId) return false;
-    memoryStore.delete(LEASE_KEY);
+    memoryStore.delete(leaseKey);
     return true;
   }
 
@@ -88,7 +91,7 @@ export async function releaseAutonomyRuntimeLease({
     UPDATE dev_bridge_state
     SET last_seen=0,status='RELEASED',metadata_json='{}'
     WHERE bridge_id=? AND status=?
-  `).bind(LEASE_KEY, ownerStatus(ownerId)).run();
+  `).bind(leaseKey, ownerStatus(ownerId)).run();
   return changedRows(result) === 1;
 }
 
@@ -96,20 +99,20 @@ export async function releaseAutonomyRuntimeLease({
 // tick started on the same job and their writes collided (JOB_UPDATE_CONFLICT,
 // TEACHER_REQUEST_ALREADY_PENDING on 25/10). The owner extends the lease while
 // it is alive; a killed tick stops renewing and the lease still expires.
-export async function renewAutonomyRuntimeLease({ db = null, owner, leaseMs = DEFAULT_LEASE_MS, now = Date.now(), memoryStore = null } = {}) {
+export async function renewAutonomyRuntimeLease({ db = null, leaseKey = LEASE_KEY, owner, leaseMs = DEFAULT_LEASE_MS, now = Date.now(), memoryStore = null } = {}) {
   const ownerId = String(owner || '');
   if (!ownerId) return false;
   const expiresAt = Number(now) + normalizedLeaseMs(leaseMs);
   if (!db) {
-    const current = memoryStore?.get(LEASE_KEY) || null;
+    const current = memoryStore?.get(leaseKey) || null;
     if (!current || current.owner !== ownerId || Number(current.expires_at || 0) <= Number(now)) return false;
-    memoryStore.set(LEASE_KEY, { ...current, expires_at: Math.max(Number(current.expires_at), expiresAt) });
+    memoryStore.set(leaseKey, { ...current, expires_at: Math.max(Number(current.expires_at), expiresAt) });
     return true;
   }
   const result = await db.prepare(`
     UPDATE dev_bridge_state SET last_seen=MAX(last_seen, ?)
     WHERE bridge_id=? AND status=? AND last_seen > ?
-  `).bind(expiresAt, LEASE_KEY, ownerStatus(ownerId), Number(now)).run();
+  `).bind(expiresAt, leaseKey, ownerStatus(ownerId), Number(now)).run();
   return changedRows(result) === 1;
 }
 

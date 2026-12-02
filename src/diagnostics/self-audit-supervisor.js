@@ -25,6 +25,8 @@ import { appendResolved, findingsForRepair, measureOutcomeRepairs, recordRepairs
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { enqueueSupervisedDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js';
+import { SELF_AUDIT_RUNTIME_LEASE_KEY, tryAcquireAutonomyRuntimeLease, renewAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from '../evolution/autonomy-runtime-lease.js';
+import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 
 export const MEL_SELF_AUDIT_STATE_ID = 'mel-self-audit-supervisor';
 export const MEL_SELF_AUDIT_LEVELS = Object.freeze(['HEARTBEAT','DAILY','WEEKLY','MONTHLY']);
@@ -140,7 +142,7 @@ export class D1SelfAuditStateStore {
     }
   }
 
-  async save(state) {
+  async save(state, { leaseOwner = null } = {}) {
     await this.ready();
     const updatedAt = Date.now();
     const value = {
@@ -151,10 +153,26 @@ export class D1SelfAuditStateStore {
         ? state.repair_fingerprints.slice(-MAX_REPAIR_HISTORY)
         : [],
     };
-    await this.db.prepare(`INSERT INTO mel_self_audit_state(id,state_json,updated_at)
-      VALUES(?,?,?)
-      ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at`)
-      .bind(MEL_SELF_AUDIT_STATE_ID, JSON.stringify(value), updatedAt).run();
+    const values = [MEL_SELF_AUDIT_STATE_ID, JSON.stringify(value), updatedAt];
+    if (leaseOwner) {
+      // Persist only while this invocation still owns the live lease.
+      const result = await this.db.prepare(`INSERT INTO mel_self_audit_state(id,state_json,updated_at)
+        SELECT ?,?,? WHERE EXISTS (
+          SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?
+        ) AND NOT EXISTS (
+          SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='PAUSED'
+        )
+        ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at`)
+        .bind(...values, SELF_AUDIT_RUNTIME_LEASE_KEY, 'LEASED:' + leaseOwner, updatedAt, MAINTENANCE_FENCE_ID).run();
+      if (Number(result?.meta?.changes ?? result?.changes ?? 0) !== 1) {
+        throw Object.assign(new Error('SELF_AUDIT_LEASE_LOST'), { code: 'SELF_AUDIT_LEASE_LOST' });
+      }
+    } else {
+      await this.db.prepare(`INSERT INTO mel_self_audit_state(id,state_json,updated_at)
+        VALUES(?,?,?)
+        ON CONFLICT(id) DO UPDATE SET state_json=excluded.state_json,updated_at=excluded.updated_at`)
+        .bind(...values).run();
+    }
     return value;
   }
 }
@@ -558,7 +576,29 @@ export async function readMelSelfAuditStatus(env, { stateStore = null } = {}) {
   };
 }
 
-export async function runMelSelfAuditSupervisor(env = {}, {
+export async function runMelSelfAuditSupervisor(env = {}, options = {}) {
+  // Injected non-D1 stores are used by isolated tests. Production uses one
+  // durable lock shared by cron, release smoke and manual capability calls.
+  if (!env?.DB || (options.stateStore && !(options.stateStore instanceof D1SelfAuditStateStore))) {
+    return runSelfAuditCycle(env, options);
+  }
+  const owner = crypto.randomUUID();
+  const args = { db: env.DB, owner, leaseKey: SELF_AUDIT_RUNTIME_LEASE_KEY };
+  const acquired = await tryAcquireAutonomyRuntimeLease(args);
+  if (!acquired.acquired) return { ok: true, skipped: true, status: 'SELF_AUDIT_LEASE_BUSY' };
+  const stop = keepAutonomyRuntimeLeaseAlive(args);
+  try {
+    return await runSelfAuditCycle(env, options, owner);
+  } catch (error) {
+    if (error?.code === 'SELF_AUDIT_LEASE_LOST') return { ok: false, skipped: true, status: 'SELF_AUDIT_LEASE_LOST' };
+    throw error;
+  } finally {
+    stop();
+    await releaseAutonomyRuntimeLease(args).catch(() => false);
+  }
+}
+
+async function runSelfAuditCycle(env = {}, {
   bus,
   waitUntil = null,
   now = Date.now(),
@@ -568,7 +608,7 @@ export async function runMelSelfAuditSupervisor(env = {}, {
   repairEnabled = true,
   candidateLimit = 4,
   deps = {},
-} = {}) {
+} = {}, leaseOwner = null) {
   if (!env?.DB && !stateStore) return { ok: true, skipped: true, status: 'SELF_AUDIT_DB_UNAVAILABLE' };
   if (!bus?.list || !bus?.execute) throw Object.assign(new Error('SELF_AUDIT_CAPABILITY_BUS_REQUIRED'), { code: 'SELF_AUDIT_CAPABILITY_BUS_REQUIRED' });
 
@@ -588,9 +628,16 @@ export async function runMelSelfAuditSupervisor(env = {}, {
     requestId: crypto.randomUUID(),
     ...(typeof waitUntil === 'function' ? { waitUntil } : {}),
   };
-  const control = deps.getAutonomyControl
-    ? await deps.getAutonomyControl(env?.DB)
-    : await getAutonomyControl(env?.DB).catch(() => ({ max_autonomy: false, paused: true }));
+  const readControl = () => deps.getAutonomyControl
+    ? deps.getAutonomyControl(env?.DB)
+    : getAutonomyControl(env?.DB).catch(() => ({ max_autonomy: false, paused: true }));
+  const control = await readControl();
+  const assertLease = async () => {
+    if (!leaseOwner) return;
+    const valid = await renewAutonomyRuntimeLease({ db: env.DB, owner: leaseOwner, leaseKey: SELF_AUDIT_RUNTIME_LEASE_KEY });
+    const fence = await env.DB.prepare('SELECT status FROM dev_bridge_state WHERE bridge_id=?').bind(MAINTENANCE_FENCE_ID).first();
+    if (!valid || fence?.status === 'PAUSED') throw Object.assign(new Error('SELF_AUDIT_LEASE_LOST'), { code: 'SELF_AUDIT_LEASE_LOST' });
+  };
   const previousStress = deps.readLatestStress
     ? await deps.readLatestStress()
     : await readLatestStress(env);
@@ -752,16 +799,21 @@ export async function runMelSelfAuditSupervisor(env = {}, {
   let repairFingerprints = Array.isArray(state.repair_fingerprints) ? [...state.repair_fingerprints] : [];
   let outcomeRepairs = outcomeLoop.ledger;
   if (repairEnabled !== false && repairNeeded && fingerprint && !repairFingerprints.includes(fingerprint)) {
+    await assertLease();
     council = await runCouncilRepairAnalysis(bus, context, {
       stress_job_id: previousStress?.job_id || previousStress?.id || null,
       capability_failures: previousStressFailures,
       recurring_task_failures: recurring,
     });
+    // The owner may STOP while Council is analysing; never admit work using
+    // the stale control snapshot from the start of the audit.
+    await assertLease();
+    const repairControl = council?.ok === true ? await readControl() : control;
     repair = council?.ok === true
       ? await maybeQueueRepair({
           env,
           bus,
-          control,
+          control: repairControl,
           failures: previousStressFailures,
           recurring,
           fingerprint,
@@ -873,7 +925,7 @@ export async function runMelSelfAuditSupervisor(env = {}, {
     capability_ledger: capabilityLedger,
     survival_ledger: survivalLedger,
     last_report: report,
-  });
+  }, { leaseOwner });
 
   return {
     ok: !auditDegraded,
