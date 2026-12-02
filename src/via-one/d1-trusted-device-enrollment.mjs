@@ -27,6 +27,11 @@ export function createTrustedDeviceEnrollment({db,origin,resolveApproval,reserve
   await db.prepare(`CREATE TRIGGER IF NOT EXISTS via_device_enrollment_apply AFTER INSERT ON via_device_enrollment_commits BEGIN INSERT INTO via_trusted_device_keys(key_id,tenant_id,workspace_id,owner_id,device_id,edition,public_key,registered_at) SELECT key_id,tenant_id,workspace_id,owner_id,device_id,edition,public_key,NEW.committed_at FROM via_device_enrollment_challenges WHERE challenge_id=NEW.challenge_id; END`).run();
  })().catch(e=>{ready=null;throw e;});return ready;}
  const clock=()=>{const t=now();if(!Number.isSafeInteger(t)||t<0||t>Number.MAX_SAFE_INTEGER-600000)throw Error('VIA_ENROLL_CLOCK_INVALID');return t;};
+ // Bounded opportunistic maintenance; retain committed challenge evidence and all audit receipts.
+ async function prune(t){
+  await db.prepare('DELETE FROM via_device_enrollment_challenges WHERE challenge_id IN (SELECT c.challenge_id FROM via_device_enrollment_challenges c WHERE c.expires_at<=? AND NOT EXISTS(SELECT 1 FROM via_device_enrollment_commits a WHERE a.challenge_id=c.challenge_id) ORDER BY c.expires_at,c.challenge_id LIMIT 32)').bind(t).run();
+  await db.prepare('DELETE FROM via_device_profile_reservations WHERE device_id IN (SELECT r.device_id FROM via_device_profile_reservations r WHERE r.expires_at<=? ORDER BY r.expires_at,r.device_id LIMIT 32)').bind(t).run();
+ }
  const digest=async b=>hex(new Uint8Array(await cryptoProvider.subtle.digest('SHA-256',b)));
  const key=raw=>cryptoProvider.subtle.importKey('raw',raw,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
  const message=e=>JSON.stringify(['via.device.enrollment.v1',origin,...fields.map(k=>e[k]),e.key_id,e.challenge_id,e.expires_at]);
@@ -34,7 +39,7 @@ export function createTrustedDeviceEnrollment({db,origin,resolveApproval,reserve
   // Host-only: approver is resolved from the official session, not a client body.
   async reserveProfile(request,approver){try{
    const c=scope(approver);if(!c||!id(approver.session_id)||approver.method!=='passkey'||approver.temporary!==false||await reserveAttempt(request)!==true)return null;
-   await init();const t=clock(),profile_id=hex(cryptoProvider.getRandomValues(new Uint8Array(32))),device_id='pc-'+profile_id,expires_at=t+600000;
+   await init();const t=clock();await prune(t);const profile_id=hex(cryptoProvider.getRandomValues(new Uint8Array(32))),device_id='pc-'+profile_id,expires_at=t+600000;
    const r=await db.prepare(`WITH e(device_id,profile_id,tenant_id,workspace_id,owner_id,edition,approver_device,session_id,issued_at,expires_at) AS (VALUES(?,?,?,?,?,?,?,?,?,?)) INSERT INTO via_device_profile_reservations SELECT e.* FROM e WHERE ${membership('e.approver_device','e.issued_at')} AND EXISTS(SELECT 1 FROM via_identity_live_sessions_v3 s WHERE s.session_id=e.session_id AND ${sameScope('s')} AND s.device_id=e.approver_device AND s.method='passkey' AND s.temporary=0 AND s.issued_at<=e.issued_at AND s.expires_at>e.issued_at) AND NOT EXISTS(SELECT 1 FROM via_login_memberships g WHERE ${sameScope('g')} AND g.device_id=e.device_id) AND NOT EXISTS(SELECT 1 FROM via_trusted_device_keys k WHERE ${sameScope('k')} AND k.device_id=e.device_id) ON CONFLICT DO NOTHING`).bind(device_id,profile_id,c.tenant_id,c.workspace_id,c.owner_id,c.edition,c.device_id,approver.session_id,t,expires_at).run();
    return r.meta?.changes===1?{...c,device_id,profile_id,expires_at,session_issued:false,execution_authorized:false}:null;
   }catch{return null;}},
