@@ -1,26 +1,8 @@
 # ChatGPT-GPT6 / MEL-MENTOR-FALLBACK — removable with PR #2327
 name: mentor-gpt6-fallback-ci
 on:
-  pull_request:
-    paths:
-      - 'src/learning/mentor-engine.js'
-      - 'src/learning/mentor-code-contract.js'
-      - 'src/evolution/autonomy-bridge-preparer.js'
-      - 'src/teachers/github-completion-reconciler.js'
-      - 'src/dev/d1-dev-job-repository.js'
-      - 'tests/mentor-candidate-safety.test.mjs'
-      - 'tests/autonomy-bridge-preparer.test.mjs'
-      - 'tests/fixtures/mentor/**'
-      - 'package*.json'
-      - 'src/learning/mentor-companion-provider.js'
-      - 'tests/mentor-engine.test.mjs'
-      - 'tests/mentor-companion-provider.test.mjs'
-      - 'src/dev/runtime-api.js'
-      - 'src/evolution/cloud-bridge-dispatch.js'
-      - 'tests/max-mode-self-knowledge.test.mjs'
-      - 'tests/cloud-first-autonomy.test.mjs'
-      - 'tests/integration/dev-runtime-api.test.mjs'
-      - '.github/workflows/mentor-gpt6-fallback-ci.yml'
+  # PR validation consolidated in mel-autonomy-contracts-ci.yml.
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
