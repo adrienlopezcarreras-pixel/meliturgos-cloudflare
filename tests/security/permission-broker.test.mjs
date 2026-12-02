@@ -116,7 +116,7 @@ test('permission resources are explicit and PowerShell grants remain exact-devic
     scope:'companion:powershell',resource:'*',device_id:'pc-01'
   }),e);
   assert.equal(wildcardPowerShell.status,400);
-  assert.equal((await wildcardPowerShell.json()).code,'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');
+  assert.equal((await wildcardPowerShell.json()).code,'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE');
 
   // Defend existing installations with a legacy wildcard row: the public
   // authorize route must not use it to authorize an exact PowerShell target.
@@ -198,7 +198,8 @@ test('concurrent revocations transition once and append one audit event',async()
 
 test('unimplemented scopes cannot be granted or authorized before consumer enforcement exists',async()=>{
   const e=env();
-  const unsupported=['companion:status','companion:control','browser:control','mel:execute','via:execute','media:read','files:read','files:write'];
+  // MEL WORK now consumes exact-device mel:execute grants; its lifecycle is tested below.
+  const unsupported=['companion:status','companion:control','browser:control','via:execute','media:read','files:read','files:write'];
   for(const scope of unsupported){
     const create=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
       scope,resource:'pc-01',device_id:'pc-01',ttl_seconds:3600
@@ -278,7 +279,7 @@ test('PowerShell grants cannot be wildcarded or detached from their device',asyn
     scope:'companion:powershell',resource:'*',ttl_seconds:3600
   },{'idempotency-key':'broker-powershell-wildcard-0001'}),e);
   assert.equal(wildcard.status,400);
-  assert.equal((await wildcard.json()).code,'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');
+  assert.equal((await wildcard.json()).code,'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE');
   const mismatched=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{
     scope:'companion:powershell',resource:'pc-01',device_id:'pc-02',ttl_seconds:3600
   },{'idempotency-key':'broker-powershell-device-0001'}),e);
@@ -537,6 +538,7 @@ test('MEL execution grants require an exact authorized device and are revoked im
   assert.equal((await assertPermissionGrant(e,{...context,deviceId:'pc-02'})).ok,false);
   const wildcard=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{...payload,resource:'*'},{'idempotency-key':'mel-execute-wildcard-denied-0001'}),e);
   assert.equal(wildcard.status,400);
+  assert.equal((await wildcard.json()).code,'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE');
   const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
   assert.equal(revoked.status,200);
   assert.equal((await assertPermissionGrant(e,context)).ok,false);

@@ -1,7 +1,7 @@
 import { createWorkDag, WorkDagRunner } from '../work/work-dag.js';
 import { summarizeWorkDag } from '../work/work-dag-state.js';
 import { D1WorkDagStore } from '../work/d1-work-dag-store.js';
-import { acquireD1WorkRunLease, releaseD1WorkRunLease } from '../work/d1-work-run-lease.js';
+import { acquireD1WorkRunLease, releaseD1WorkRunLease, startD1WorkRunHeartbeat } from '../work/d1-work-run-lease.js';
 import { createWorkPlan, compileWorkPlanNodes, summarizeWorkPlan } from '../work/planning-engine.js';
 import { D1PlanningStore, PLAN_STATUSES, TASK_STATUSES } from '../work/d1-planning-store.js';
 import { buildPlanningCatalog, buildWorkPlanningPrompt, parseCapabilityAwareWorkPlan } from '../work/ai-planning-engine.js';
@@ -680,14 +680,21 @@ export function registerWorkCapabilities(bus, { db } = {}) {
     const workStore = new D1WorkDagStore(db, dagId);
     let dag = await workStore.load();
     if (!dag) {
-      dag = await workStore.save(createWorkDag({
-        id: dagId,
-        jobId: dagId,
-        goal: record.goal,
-        conversationId: record.conversation_id || record.plan?.conversation_id || null,
-        nodes: compileWorkPlanNodes(record.plan),
-      }));
-    } else {
+      try {
+        dag = await workStore.createNew(createWorkDag({
+          id: dagId,
+          jobId: dagId,
+          goal: record.goal,
+          conversationId: record.conversation_id || record.plan?.conversation_id || null,
+          nodes: compileWorkPlanNodes(record.plan),
+        }));
+      } catch (error) {
+        if (error?.code !== 'WORK_DAG_ALREADY_EXISTS') throw error;
+        dag = await workStore.load();
+        if (!dag) throw workError('WORK_DAG_NOT_FOUND');
+      }
+    }
+    {
       const expectedIds = compileWorkPlanNodes(record.plan).map((node) => node.id);
       const actualIds = dag.nodes.map((node) => node.id);
       if (dag.goal !== record.goal || JSON.stringify(actualIds) !== JSON.stringify(expectedIds)) {
@@ -778,15 +785,25 @@ export function registerWorkCapabilities(bus, { db } = {}) {
       if (!observed) throw workError('WORK_DAG_NOT_FOUND');
       return { ...publicState(observed), execution_started: false, lease_busy: true };
     }
+    let heartbeat;
     try {
-      // Bind checkpoint writes to this exact acquired token; a stalled Worker
-      // that loses its lease must fail closed rather than overwrite a retry.
+      // Bind checkpoint writes and timer to this exact acquired token.
       store.bindRunLease(lease);
-      const dag = await runner.run(null, { maxSteps: input.maxSteps ?? Infinity });
+      heartbeat = startD1WorkRunHeartbeat(db, lease);
+      const dag = await runner.run(null, {
+        maxSteps: input.maxSteps ?? Infinity,
+        assertActive: heartbeat.assertActive,
+      });
+      heartbeat.assertActive();
       await syncWorkOpenLoop(db, dag, context);
+      heartbeat.assertActive();
       return { ...publicState(dag), execution_started: true, lease_busy: false };
     } finally {
-      await releaseD1WorkRunLease(db, lease);
+      try {
+        await heartbeat?.stop();
+      } finally {
+        await releaseD1WorkRunLease(db, lease);
+      }
     }
   });
 
