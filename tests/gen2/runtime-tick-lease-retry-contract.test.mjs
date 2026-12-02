@@ -128,6 +128,10 @@ test('runtime release reconciliation only dispatches after the current hourly wi
   assert.deepEqual(due.posts, [{ ref: 'main', inputs: { reconcile_only: 'true' } }]);
   for (const [options, reason] of [
     [{ activeProof: { ...proof, paused: true } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ activeProof: { ...proof, paused: undefined } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ activeProof: { ...proof, paused: null } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ activeProof: { ...proof, paused: 'false' } }, 'OWNER_MAX_NOT_ACTIVE'],
+    [{ activeProof: { ...proof, paused: 0 } }, 'OWNER_MAX_NOT_ACTIVE'],
     [{ protectedRefs: false }, 'PROTECTED_REFS_REQUIRED'],
     [{ runs: [{ ...done, status: 'in_progress' }] }, 'PRODUCTION_DEPLOY_ALREADY_ACTIVE'],
     [{ runs: [{ ...done, head_sha: main }] }, 'LATEST_MAIN_ALREADY_ATTEMPTED'],
@@ -141,4 +145,10 @@ test('runtime release reconciliation only dispatches after the current hourly wi
   const source = await readFile(new URL('../../.github/workflows/gen2-42-runtime-tick.yml', import.meta.url), 'utf8');
   assert.match(source, /if: github\.ref == 'refs\/heads\/main' && !inputs\.only_job_id/);
   assert.ok(source.indexOf('Build sanitized tick proof') < source.indexOf('run: node scripts/mel-release-reconcile-needed.mjs'));
+});
+
+test('release reconciliation reads explicit owner state from the authenticated raw response', async () => {
+  const source = await readFile(new URL('../../scripts/mel-release-reconcile-needed.mjs', import.meta.url), 'utf8');
+  assert.match(source, /reconcileDueRelease\(\{ proof: JSON\.parse\(readFileSync\('tick-response\.raw\.json','utf8'\)\)/);
+  assert.doesNotMatch(source, /readFileSync\('gen2-42-runtime-tick-proof\.json'/);
 });

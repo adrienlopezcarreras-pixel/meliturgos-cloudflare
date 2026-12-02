@@ -42,7 +42,9 @@ export async function reconcileDueRelease({ proof, token, fetchImpl = fetch, now
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  reconcileDueRelease({ proof: JSON.parse(readFileSync('gen2-42-runtime-tick-proof.json','utf8')), token: process.env.GH_TOKEN })
+  // The sanitized artifact collapses absent or malformed paused values to false.
+  // Use the authenticated raw response here so explicit owner state is required.
+  reconcileDueRelease({ proof: JSON.parse(readFileSync('tick-response.raw.json','utf8')), token: process.env.GH_TOKEN })
     .then(result => console.log(JSON.stringify(result)))
     .catch(error => { console.error(error.message); process.exitCode = 1; });
 }
