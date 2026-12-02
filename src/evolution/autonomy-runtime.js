@@ -1223,6 +1223,14 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     if (raw?.status === 'TICK_TIMEOUT') {
       const snapshot = repository ? await autonomyProgressSnapshot(repository, options.roadmap || null, epochMs) : {};
       raw.progress = { ...raw.progress, ...snapshot };
+      // The timeout object has no control fields. Read the current persisted
+      // state, not the pre-tick snapshot: owner STOP may have raced the tick.
+      // An unavailable read must never authorize work or claim MAX is active.
+      raw.control = await getAutonomyControl(env?.DB, { memoryState: options.autonomyControlState || null })
+        .catch(() => ({ paused: true, max_autonomy: false, reason: 'TIMEOUT_CONTROL_UNAVAILABLE' }));
+      raw.paused = raw.control.paused === true;
+      raw.local_pc = local?.ok ? null : local?.code || 'LOCAL_UNAVAILABLE';
+      raw.local_pc_reason = local?.ok ? null : local?.reason || null;
       await import('../diagnostics/error-ledger.js')
         .then(({ recordError }) => recordError(env?.DB, { source: 'max/autonomy-tick', code: 'AUTONOMY_TICK_TIMEOUT', detail: `tick > ${tickBudgetMs} ms, étape : ${globalThis.__melTickStage || 'avant-core'}` }))
         .catch(() => null);

@@ -57,7 +57,7 @@ export function parseTeacherRepliesJsonl(text) {
 
 export async function fetchTeacherReplies(env = {}, { fetchImpl = fetch } = {}) {
   const url = String(env.MEL_TEACHER_REPLIES_URL || defaultTeacherRepliesUrl(env));
-  const response = await fetchImpl(url, { headers: { 'user-agent': 'meliturgos-teacher-reconciler', accept: 'text/plain' } });
+  const response = await fetchImpl(url, { headers: { 'user-agent': 'meliturgos-teacher-reconciler', accept: 'text/plain' }, signal: AbortSignal.timeout(20_000) });
   if (response.status === 404) return [];
   if (!response.ok) {
     const error = new Error(`TEACHER_REPLIES_FETCH_FAILED_${response.status}`);
@@ -74,7 +74,7 @@ async function fetchCanonicalCandidateSha(env, fetchImpl) {
   const { repository, codeBranch } = repositoryAndBranches(env);
   const response = await fetchImpl(
     `https://api.github.com/repos/${encodePath(repository)}/branches/${encodeURIComponent(codeBranch)}`,
-    { headers: { 'user-agent': 'meliturgos-teacher-reconciler', accept: 'application/vnd.github+json' } },
+    { headers: { 'user-agent': 'meliturgos-teacher-reconciler', accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20_000) },
   );
   if (!response.ok) return null;
   const payload = await response.json().catch(() => null);
