@@ -325,3 +325,35 @@ test('GitHub relay PR checks cannot queue behind the live production watcher',()
  assert.doesNotMatch(entry,/id-token:\s*write|actions:\s*write/);
  assert.ok(!select([f.paths[0]],{baseRef:'other'}).families.includes(f.name));
 });
+
+test('runtime tick and Teacher handoff PR tests share Linux without touching autonomous execution',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const entry=read('linux-contracts-ci');
+ const tick=read('gen2-42-runtime-tick'),teacher=read('mel-council-03-teacher-handoff-ci');
+ for(const [name,count] of [['gen2-42-runtime-tick',3],['mel-council-03-teacher-handoff-ci',4]]){
+  const f=families.find(x=>x.name===name),legacy=read(name);assert.ok(f);
+  assert.equal(f.paths.length,count);
+  assert.deepEqual(f.tests,legacy.match(/^        run: node --test (.+)$/m)[1].split(' '));
+  for(const path of f.paths){
+   assert.ok(entry.includes("      - '"+path+"'"),path);
+   const concrete=path.endsWith('/**')?path.slice(0,-2)+'example.js':path;
+   const plan=select([concrete]);assert.ok(plan.families.includes(name),path);
+   for(const file of f.tests)assert.ok(plan.tests.includes(file),file);
+   if(name==='gen2-42-runtime-tick')assert.ok(plan.install&&plan.check);
+  }
+  assert.doesNotMatch(legacy,/^  pull_request:/m);
+  assert.match(legacy,/^  workflow_dispatch:/m);
+ }
+ assert.match(tick,/cron: '17 \* \* \* \*'/);
+ assert.match(tick,/^  push:\n    branches:\n      - ops\/gen2-42-runtime-tick/m);
+ assert.match(tick,/  tick:\n    if: github.event_name != 'pull_request'\n    needs: contract/);
+ assert.match(tick,/group: mel-launch-bootstrap-token/);
+ assert.match(tick,/id-token: write/);
+ assert.match(tick,/run: node scripts\/mel-release-reconcile-needed\.mjs/);
+ assert.doesNotMatch(entry,/id-token:\s*write|actions:\s*write/);
+ assert.ok(!select(['src/dev/runtime-api.js'],{baseRef:'other'}).families.includes('gen2-42-runtime-tick'));
+ assert.ok(select(['src/teachers/example.js'],{baseRef:'other'}).families.includes('mel-council-03-teacher-handoff-ci'));
+ const both=select(['src/dev/runtime-api.js','src/teachers/runtime-teacher-bridge.js']);
+ assert.ok(both.families.includes('gen2-42-runtime-tick')&&both.families.includes('mel-council-03-teacher-handoff-ci'));
+ assert.equal(both.tests.length,new Set(both.tests).size);
+});

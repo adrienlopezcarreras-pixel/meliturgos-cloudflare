@@ -15,13 +15,7 @@ on:
         required: false
         default: "0"
         type: string
-  pull_request:
-    branches:
-      - main
-    paths:
-      - src/dev/runtime-api.js
-      - tests/integration/dev-runtime-api.test.mjs
-      - .github/workflows/gen2-42-runtime-tick.yml
+  # Local PR validation is handled by Linux Contracts CI; live tick gates remain here.
   push:
     branches:
       - ops/gen2-42-runtime-tick

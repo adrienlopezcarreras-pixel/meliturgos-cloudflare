@@ -1,12 +1,7 @@
 name: mel-council-03-teacher-handoff-ci
 
 on:
-  pull_request:
-    paths:
-      - 'src/teachers/**'
-      - 'tests/gen2/runtime-teacher-handoff.test.mjs'
-      - 'tests/gen2/teacher-handoff-packet.test.mjs'
-      - '.github/workflows/mel-council-03-teacher-handoff-ci.yml'
+  # Automatic PR contracts run in Linux Contracts CI.
   workflow_dispatch:
 
 permissions:
