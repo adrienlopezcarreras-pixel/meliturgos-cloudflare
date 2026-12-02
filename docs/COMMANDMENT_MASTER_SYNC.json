@@ -356,10 +356,10 @@
         }
       },
       "budget_extra_eur": 0,
-      "next_action": "Owner priority override 2026-12-02: finish Broker and Permission Center first. Qualify new exact head, reconcile CI and main, implement distinct authenticated owner/device binding and native center, retain local consent and deny unsupported scopes; no LAB changes or production deployment before qualification.",
+      "next_action": "Qualify Broker PR #3368 exact candidate, then merge/deploy if safe under owner authorization. Finish native Permission Center and actual Windows acceptance. No LAB restart, no local permission changes, no extra cost.",
       "broker": {
         "pr": 3368,
-        "candidate_head": "e552ff445904fb0a4037df71e019b3efd59a0e45",
+        "candidate_head": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
         "mergeable": false,
         "returned_ci_counts": {},
         "ci_scope": "no PR-triggered workflow runs returned for new exact head at observation",
@@ -373,6 +373,19 @@
           "test_commit": "e552ff445904fb0a4037df71e019b3efd59a0e45",
           "scope": "async storage failure handling, safe error responses, effective expiry status and web display",
           "tests": "added, not executed or qualified"
+        },
+        "reconciliation": {
+          "commit": "35eb161ff5e48cb305b769e1a186abca611fc24f",
+          "preserved": "main owner isolation, MEL scope, Companion enforcement",
+          "status": "merged into feature branch only"
+        },
+        "latest_security_fix": {
+          "code_commit": "631d730afc49b1181f3095381087b1d1bdce71c0",
+          "test_commit": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
+          "tests_added": 3,
+          "scope": "cross-site mutations, exact idempotency key and retry after lost browser receipt",
+          "ci": "pending; 19 returned PR workflows queued or pending",
+          "production": false
         }
       }
     }
