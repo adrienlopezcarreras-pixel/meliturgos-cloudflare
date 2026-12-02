@@ -325,9 +325,10 @@
         3368
       ],
       "priorities": {
-        "via_percent": 60,
-        "broker_percent": 40,
-        "lab": "suspended"
+        "via_percent": 0,
+        "broker_percent": 100,
+        "lab": "suspended",
+        "temporary_until": "broker_and_permission_center_qualified"
       },
       "via": {
         "project": "mel-group6705044/MEL-project",
@@ -345,16 +346,24 @@
         }
       },
       "budget_extra_eur": 0,
-      "next_action": "Qualify MR !75 exact candidate, integrate cleanup_pending receipt into native lifecycle, continue native Permission Center and reconcile Broker PR #3368 without relaxing authorization; no LAB changes or local permission changes.",
+      "next_action": "Owner priority override 2026-12-02: finish Broker and Permission Center first. Qualify new exact head, reconcile CI and main, implement distinct authenticated owner/device binding and native center, retain local consent and deny unsupported scopes; no LAB changes or production deployment before qualification.",
       "broker": {
         "pr": 3368,
-        "candidate_head": "5da13c12cdbc74dd798987b57020dfb5b66cca9c",
+        "candidate_head": "e552ff445904fb0a4037df71e019b3efd59a0e45",
         "mergeable": false,
-        "returned_ci_counts": {
+        "returned_ci_counts": {},
+        "ci_scope": "no PR-triggered workflow runs returned for new exact head at observation",
+        "previous_head": "5da13c12cdbc74dd798987b57020dfb5b66cca9c",
+        "previous_returned_ci_counts": {
           "success": 19,
           "failure": 3
         },
-        "ci_scope": "first page of PR-triggered workflow runs only"
+        "latest_change": {
+          "code_commit": "2feaf6d857ce0aadb7737e2a6edc99c14ea5b000",
+          "test_commit": "e552ff445904fb0a4037df71e019b3efd59a0e45",
+          "scope": "async storage failure handling, safe error responses, effective expiry status and web display",
+          "tests": "added, not executed or qualified"
+        }
       }
     }
   },
