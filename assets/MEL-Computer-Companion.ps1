@@ -5342,7 +5342,7 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   $encrypted = [System.Security.Cryptography.ProtectedData]::Protect($bytes,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
   $temp = $Journal + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
   try {
-    $stream = [System.IO.File]::Open($temp,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None)
+    $stream = [System.IO.FileStream]::new($temp,[System.IO.FileMode]::CreateNew,[System.IO.FileAccess]::Write,[System.IO.FileShare]::None,4096,[System.IO.FileOptions]::WriteThrough)
     try {
       $stream.Write($encrypted,0,$encrypted.Length)
       $stream.Flush($true)
