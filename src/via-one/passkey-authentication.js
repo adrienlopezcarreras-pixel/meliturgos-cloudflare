@@ -31,13 +31,13 @@ export function createPasskeyAuthentication({rpID,origin,webAuthn,challenges,cre
    check(typeof challenge_id==='string'&&challenge_id.length===64&&!/[^a-f0-9]/.test(challenge_id)&&response&&b64(response.id)&&response.rawId===response.id&&response.type==='public-key','VIA_PASSKEY_RESPONSE_INVALID');
    // The store must atomically consume only a matching, unexpired challenge.
    const t=clock(),row=await challenges.consume(challenge_id,c,t);
-   check(row&&row.challenge_id===challenge_id&&same(row.context,c)&&b64(row.challenge)&&row.issued_at<=t&&t<row.expires_at,'VIA_PASSKEY_CHALLENGE_DENIED');
+   check(row&&row.challenge_id===challenge_id&&same(row.context,c)&&b64(row.challenge)&&Number.isSafeInteger(row.issued_at)&&Number.isSafeInteger(row.expires_at)&&row.expires_at-row.issued_at===120000&&row.issued_at<=t&&t<row.expires_at,'VIA_PASSKEY_CHALLENGE_DENIED');
    // A registered credential is bound to the exact account by the host store.
    const k=await credentials.find(c,response.id);
-   check(k&&k.id===response.id&&k.owner_id===c.owner_id&&k.tenant_id===c.tenant_id&&k.active===true&&k.publicKey instanceof Uint8Array&&k.publicKey.length>0&&k.publicKey.length<=4096&&counter(k.counter)&&id(k.revision),'VIA_PASSKEY_CREDENTIAL_DENIED');
+   check(k&&k.id===response.id&&k.owner_id===c.owner_id&&k.tenant_id===c.tenant_id&&k.active===true&&k.publicKey instanceof Uint8Array&&k.publicKey.length>0&&k.publicKey.length<=4096&&counter(k.counter)&&id(k.revision)&&b64(k.userHandle)&&response.response?.userHandle===k.userHandle,'VIA_PASSKEY_CREDENTIAL_DENIED');
    const result=await webAuthn.verifyAuthenticationResponse({response,expectedChallenge:row.challenge,expectedOrigin:origin,expectedRPID:rpID,credential:{id:k.id,publicKey:k.publicKey,counter:k.counter},requireUserVerification:true});
    const info=result?.authenticationInfo;
-   check(result?.verified===true&&info?.userVerified===true&&info.credentialID===k.id&&counter(info.newCounter)&&(info.newCounter>k.counter||(info.newCounter===0&&k.counter===0)),'VIA_PASSKEY_VERIFICATION_FAILED');
+   check(result?.verified===true&&info?.userVerified===true&&info.credentialID===k.id&&info.origin===origin&&info.rpID===rpID&&counter(info.newCounter)&&(info.newCounter>k.counter||(info.newCounter===0&&k.counter===0)),'VIA_PASSKEY_VERIFICATION_FAILED');
    check(same(c,await resolveContext(request))&&clock()<row.expires_at,'VIA_PASSKEY_CONTEXT_CHANGED');
    // Compare and advance on credential revision, including zero-counter passkeys.
    check(await credentials.advance(c,k.id,k.revision,info.newCounter)===true,'VIA_PASSKEY_CREDENTIAL_CHANGED');
