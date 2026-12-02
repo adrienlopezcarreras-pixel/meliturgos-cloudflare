@@ -71,10 +71,19 @@ test('mel.work.v1 API refuses wildcard grant and malformed job identifiers', asy
   const db = sqliteD1();
   try {
     const e = env(db);
-    const badRoute = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/../claim', {
+    // WHATWG URL removes dot segments before the handler sees the path.
+    // Outside this handler's namespace it must fall through, not claim a job.
+    const normalizedRoute = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/../claim', {
       agent_id: 'via-win-01', device_id: 'VIA-PC-01',
     }), e);
-    assert.equal(badRoute.status, 404);
+    assert.equal(normalizedRoute, null);
+    for (const invalidId of ['bad%20id', '%2F', '*']) {
+      const badRoute = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + invalidId + '/claim', {
+        agent_id: 'via-win-01', device_id: 'VIA-PC-01',
+      }), e);
+      assert.equal(badRoute.status, 404);
+      assert.equal((await badRoute.json()).code, 'MEL_WORK_ROUTE_INVALID');
+    }
     const job = await new D1DevJobRepository(db).create({ id: 'mel-work-api-wildcard-01', requested_by: 'via-test', goal: 'wildcard' });
     const response = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + job.id + '/claim', {
       agent_id: 'via-win-01', device_id: '*', idempotency_key: 'claim:wildcard:1',
