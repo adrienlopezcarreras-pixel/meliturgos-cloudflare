@@ -390,6 +390,8 @@ export const families = [
   "paths": [
     "src/diagnostics/self-audit-supervisor.js",
     "src/diagnostics/error-ledger.js",
+    "src/diagnostics/domain-audit.js",
+    "tests/domain-audit.test.mjs",
     "tests/error-ledger.test.mjs",
     "src/capabilities/self-audit-capability.js",
     "src/capabilities/default-bus.js",
@@ -400,6 +402,7 @@ export const families = [
     ".github/workflows/mel-self-audit-supervisor-ci.yml"
   ],
   "tests": [
+    "tests/domain-audit.test.mjs",
     "tests/error-ledger.test.mjs",
     "tests/gen2/self-audit-supervisor.test.mjs",
     "tests/gen2/persistent-capability-stress.test.mjs",
