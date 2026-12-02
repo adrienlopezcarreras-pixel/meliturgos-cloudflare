@@ -202,12 +202,38 @@ const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="v
 <script>
 const api='/api/permissions/v1';const msg=document.getElementById('message');
 async function call(path,opts={}){const r=await fetch(api+path,{credentials:'same-origin',cache:'no-store',...opts,headers:{'content-type':'application/json',...(opts.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.code||'REQUEST_FAILED_'+r.status);return d}
-const pendingGrants=new Map();
+const pendingGrants=new Map();let viewedOwner=null;let submitting=false;
+async function readIdentity(){const d=await call('/health');if(d.ok!==true||d.schema!=='mel.permission-broker/v1'||d.storage!=='D1'||typeof d.owner!=='string'||!d.owner)throw Error('PERMISSION_IDENTITY_UNVERIFIED');return d.owner}
+async function requireOwner(owner){if(await readIdentity()!==owner)throw Error('PERMISSION_OWNER_CHANGED')}
+function mutationHeaders(owner,extra={}){return {'x-mel-expected-permission-owner':encodeURIComponent(owner),...extra}}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
-async function refresh(){const identity=await call('/health');document.getElementById('identity').textContent='Propriétaire connecté : '+identity.owner;const d=await call('/grants');const root=document.getElementById('grants');root.replaceChildren();if(!d.grants.length){root.textContent='Aucun droit attribué.'}else{for(const g of d.grants){const row=el('div','grant');const left=el('div');left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+new Date(g.expires_at).toLocaleString('fr-FR')),el('div','muted','État : '+g.effective_status+' · propriétaire : '+g.owner));row.append(left);if(g.effective_status==='ACTIVE'&&g.expires_at>Date.now()){const b=el('button','danger', 'Révoquer');b.addEventListener('click',async()=>{try{await call('/grants/'+encodeURIComponent(g.id)+'/revoke',{method:'POST',body:'{}'});msg.textContent='Droit révoqué.';await refresh()}catch(e){msg.textContent=e.message}});row.append(b)}root.append(row)}}await refreshAudit();document.getElementById('submitGrant').disabled=false}
+async function refresh(){const owner=await readIdentity();const d=await call('/grants');if(d.ok!==true||d.schema!=='mel.permission-broker.grants/v1'||!Array.isArray(d.grants)||d.grants.some(g=>g.owner!==owner))throw Error('PERMISSION_INVENTORY_UNVERIFIED');await requireOwner(owner);viewedOwner=owner;document.getElementById('identity').textContent='Propriétaire connecté : '+owner;const root=document.getElementById('grants');root.replaceChildren();if(!d.grants.length){root.textContent='Aucun droit attribué.'}else{for(const g of d.grants){const row=el('div','grant');const left=el('div');left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+new Date(g.expires_at).toLocaleString('fr-FR')),el('div','muted','État : '+g.effective_status+' · propriétaire : '+g.owner));row.append(left);if(g.effective_status==='ACTIVE'&&g.expires_at>Date.now()){const b=el('button','danger', 'Révoquer');b.addEventListener('click',async()=>{try{b.disabled=true;await requireOwner(g.owner);const receipt=await call('/grants/'+encodeURIComponent(g.id)+'/revoke',{method:'POST',headers:mutationHeaders(g.owner),body:'{}'});if(receipt.ok!==true||receipt.grant?.id!==g.id||receipt.grant?.owner!==g.owner||receipt.grant?.status!=='REVOKED')throw Error('PERMISSION_REVOCATION_UNCONFIRMED');await requireOwner(g.owner);await refresh();msg.textContent='Droit révoqué.'}catch(e){msg.textContent=e.message}finally{b.disabled=false}});row.append(b)}root.append(row)}}await refreshAudit();await requireOwner(owner);document.getElementById('submitGrant').disabled=submitting}
 async function refreshAudit(){const d=await call('/audit');const root=document.getElementById('audit');root.replaceChildren();if(!d.events.length){root.textContent='Aucun événement enregistré.';return}for(const e of d.events){const row=el('div','grant');row.append(el('strong','',e.action),el('div','muted',new Date(e.at).toLocaleString('fr-FR')+' · '+e.actor+' · '+(e.grant_id||'—')));root.append(row)}}
 document.getElementById('scope').addEventListener('change',()=>{const exactExecution=['companion:powershell','mel:execute'].includes(document.getElementById('scope').value);document.getElementById('device').required=exactExecution;document.getElementById('resource').placeholder=exactExecution?'Identifiant exact du PC':'Identifiant de ressource';});document.getElementById('device').required=true;
-document.getElementById('grant').addEventListener('submit',async e=>{e.preventDefault();const button=document.getElementById('submitGrant');if(button.disabled)return;button.disabled=true;try{const scope=document.getElementById('scope').value;const resource=document.getElementById('resource').value;const device=document.getElementById('device').value;if(['companion:powershell','mel:execute'].includes(scope)&&(!device||resource==='*'||resource!==device))throw Error(scope==='companion:powershell'?'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE':'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE');const body=JSON.stringify({scope,resource,device_id:device,ttl_seconds:Number(document.getElementById('ttl').value)});const key=pendingGrants.get(body)||crypto.randomUUID();pendingGrants.set(body,key);const receipt=await call('/grants',{method:'POST',headers:{'idempotency-key':key},body});if(receipt.ok!==true||!receipt.grant?.id)throw Error('PERMISSION_RECEIPT_UNCONFIRMED');pendingGrants.delete(body);msg.textContent='Droit attribué et journalisé.';await refresh()}catch(err){msg.textContent=err.message}finally{button.disabled=false}});
+document.getElementById('grant').addEventListener('submit',async e=>{
+  e.preventDefault();const button=document.getElementById('submitGrant');if(button.disabled||submitting||!viewedOwner)return;submitting=true;button.disabled=true;
+  const owner=viewedOwner;
+  try{
+    await requireOwner(owner);
+    const scope=document.getElementById('scope').value,resource=document.getElementById('resource').value,device=document.getElementById('device').value,ttl=Number(document.getElementById('ttl').value);
+    if(scope!=='companion:powershell'||!device||resource==='*'||resource!==device)throw Error('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');
+    const body=JSON.stringify({scope,resource,device_id:device,ttl_seconds:ttl}),requestIdentity=JSON.stringify([owner,body]);
+    if(!pendingGrants.has(requestIdentity)&&pendingGrants.size>=64)throw Error('PERMISSION_PENDING_LIMIT');
+    const retry=pendingGrants.has(requestIdentity),key=pendingGrants.get(requestIdentity)||crypto.randomUUID();
+    pendingGrants.set(requestIdentity,key);
+    const receipt=await call('/grants',{method:'POST',headers:mutationHeaders(owner,{'idempotency-key':key}),body});
+    const g=receipt.grant;
+    if(receipt.ok!==true||typeof receipt.replayed!=='boolean'||(receipt.replayed&&!retry)||!g||typeof g.id!=='string'||g.owner!==owner||g.scope!==scope||g.resource!==resource||g.device_id!==device||!Number.isSafeInteger(g.created_at)||!Number.isSafeInteger(g.expires_at)||g.expires_at-g.created_at!==ttl*1000||!['ACTIVE','REVOKED'].includes(g.status))throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
+    const inventory=await call('/grants'),audit=await call('/audit');
+    const rows=inventory.grants,events=audit.events;
+    if(inventory.ok!==true||inventory.schema!=='mel.permission-broker.grants/v1'||!Array.isArray(rows)||rows.some(row=>row.owner!==owner)||rows.filter(row=>row.id===g.id&&row.scope===scope&&row.resource===resource&&row.device_id===device&&row.created_at===g.created_at&&row.expires_at===g.expires_at&&row.status===g.status&&row.revoked_at===g.revoked_at).length!==1||audit.ok!==true||!Array.isArray(events)||events.filter(row=>row.grant_id===g.id&&row.action==='GRANT_CREATED'&&row.actor===g.issued_by&&row.at===g.created_at&&row.details?.scope===scope&&row.details?.resource===resource&&row.details?.device_id===device&&row.details?.expires_at===g.expires_at).length!==1)throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
+    if(g.status==='REVOKED'&&events.filter(row=>row.grant_id===g.id&&row.action==='GRANT_REVOKED'&&row.at===g.revoked_at).length!==1)throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
+    await requireOwner(owner);
+    pendingGrants.delete(requestIdentity);
+    msg.textContent=g.status==='REVOKED'||g.expires_at<=Date.now()?'Ancienne demande clôturée : droit expiré ou révoqué. Aucun nouveau droit.':'Droit attribué et journalisé.';
+    await refresh();
+  }catch(err){msg.textContent=err.message}finally{submitting=false;button.disabled=false}
+});
 refresh().catch(e=>{document.getElementById('grants').textContent=e.message;msg.textContent='Échec du chargement : '+e.message});
 </script></body></html>`;
 
@@ -250,6 +276,11 @@ export async function maybeHandlePermissionBroker(request, env) {
   const principal = permissionBrokerPrincipal(request, env);
   if (!principal) return unauthorizedResponse(request);
   const { actor, owner } = principal;
+  // The expected identity is a comparison guard, never a source of authority.
+  // Native/legacy clients without this optional header retain compatibility.
+  const expectedOwner = request.headers.get('x-mel-expected-permission-owner');
+  if (expectedOwner !== null && expectedOwner !== encodeURIComponent(owner))
+    return fail('PERMISSION_OWNER_CHANGED', 409);
   try {
     await ensureTables(env.DB);
     if (url.pathname === UI && request.method === 'GET') {

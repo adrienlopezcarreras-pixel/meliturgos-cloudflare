@@ -633,40 +633,52 @@ test('overlong idempotency keys cannot alias a valid request key',async()=>{
   assert.equal(e.DB.grants.length,1);
 });
 
-test('web form reuses the same key after a lost grant response and rotates it after confirmation',async()=>{
-  const response=await maybeHandlePermissionBroker(request('/permission-center'),env());
-  const html=await response.text();
-  const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+test('browser reuses lost request, verifies D1 readback and separates owner changes',async()=>{
+  const e=env();
+  const response=await maybeHandlePermissionBroker(request('/permission-center'),e);
+  const script=(await response.text()).match(/<script>([\s\S]*?)<\/script>/)[1];
   const nodes=new Map();
   const values={scope:'companion:powershell',resource:'pc-01',device:'pc-01',ttl:'3600'};
-  const document={getElementById(id){
-    if(!nodes.has(id))nodes.set(id,{value:values[id],disabled:id==='submitGrant',handlers:{},addEventListener(type,fn){this.handlers[type]=fn;},replaceChildren(){},append(){}});
+  function node(){return {handlers:{},addEventListener(type,fn){this.handlers[type]=fn;},replaceChildren(){},append(){}}}
+  const document={createElement:node,getElementById(id){
+    if(!nodes.has(id))nodes.set(id,{...node(),value:values[id],disabled:id==='submitGrant'});
     return nodes.get(id);
   }};
   const keys=[];
-  let counter=0;
-  const crypto={randomUUID:()=>String(++counter)};
+  let counter=0,lose=true,ownerChanged=false;
+  const uuid={randomUUID:()=>('fixture-request-key-'+String(++counter))};
   const fetch=async(path,opts)=>{
-    if(opts.method==='POST'){
+    const method=opts.method||'GET';
+    if(ownerChanged&&path.endsWith('/health'))return Response.json({ok:true,schema:'mel.permission-broker/v1',storage:'D1',owner:'other'});
+    const result=await maybeHandlePermissionBroker(request(path,method,opts.body===undefined?undefined:JSON.parse(opts.body),opts.headers),e);
+    if(method==='POST'){
       keys.push(opts.headers['idempotency-key']);
-      if(keys.length===1)throw new Error('response lost');
-      return Response.json({ok:true,grant:{id:'confirmed-grant'}});
+      if(lose){lose=false;throw Error('response lost')}
     }
-    if(path.endsWith('/health'))return Response.json({ok:true,owner:'adrien'});
-    if(path.endsWith('/grants'))return Response.json({ok:true,grants:[]});
-    if(path.endsWith('/audit'))return Response.json({ok:true,events:[]});
-    throw new Error('Unexpected request '+path);
+    return result;
   };
-  const page=new Function('document','fetch','crypto',script+'\nreturn {refresh};')(document,fetch,crypto);
+  const page=new Function('document','fetch','crypto',script+'\nreturn {refresh};')(document,fetch,uuid);
   await page.refresh();
   const submit=()=>document.getElementById('grant').handlers.submit({preventDefault(){}});
+  await submit();assert.equal(e.DB.grants.length,1);
+  ownerChanged=true;await submit();assert.equal(keys.length,1);
+  ownerChanged=false;await submit();
+  assert.equal(e.DB.grants.length,1);
+  assert.match(document.getElementById('message').textContent,/Droit attribué/);
   await submit();
-  await submit();
-  await submit();
-  assert.deepEqual(keys,['1','1','2']);
+  assert.deepEqual(keys,['fixture-request-key-1','fixture-request-key-1','fixture-request-key-2']);
+  assert.equal(e.DB.grants.length,2);
   assert.equal(document.getElementById('submitGrant').disabled,false);
 });
 
+test('expected owner header refuses a stale browser identity before mutation',async()=>{
+  const e=env(),body={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',ttl_seconds:3600};
+  const denied=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',body,{'idempotency-key':'stale-browser-owner-0001','x-mel-expected-permission-owner':'other'}),e);
+  assert.equal(denied.status,409);
+  assert.equal((await denied.json()).code,'PERMISSION_OWNER_CHANGED');
+  assert.equal(e.DB.grants.length,0);
+  assert.equal(e.DB.audit.length,0);
+});
 
 test('full Worker admits secondary credentials only to exact Broker routes', async()=>{
   const {default:app}=await import('../../src/index.js');
