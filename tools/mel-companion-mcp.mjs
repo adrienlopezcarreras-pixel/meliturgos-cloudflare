@@ -2,6 +2,7 @@
 // Local owner-launched MCP stdio adapter for MEL Companion.
 // Owner-authenticated status/proposal bridge plus a separate locally opted-in PowerShell route. Native proposal approval and server-side PowerShell consent checks remain mandatory.
 import readline from 'node:readline';
+import {randomUUID} from 'node:crypto';
 
 const serverUrl=process.env.MEL_MCP_SERVER_URL;
 const ownerToken=process.env.MEL_MCP_OWNER_TOKEN;
@@ -105,12 +106,13 @@ async function readBoundedJson(res,maxBytes,errorPrefix){
 async function submitPowerShell(args){
  const body=validatePowerShellArgs(args);
  assertPowerShellOwnerConfiguration();
+ const requestKey=randomUUID();
  const controller=new AbortController();
  const timeout=setTimeout(()=>controller.abort(),12000);
  try{
-  const res=await fetch(new URL('/api/computer/v1/pc-control',serverUrl),{
+  const res=await fetch(new URL('/api/computer/v1/pc-control/idempotent',serverUrl),{
    method:'POST',
-   headers:{authorization:'Bearer '+ownerToken,accept:'application/json','content-type':'application/json'},
+   headers:{authorization:'Bearer '+ownerToken,accept:'application/json','content-type':'application/json','idempotency-key':requestKey},
    body:JSON.stringify({computer_id:body.computer_id,action:'system.exec',payload:{
     command:body.command,timeout_ms:body.timeout_ms,require_success_exit:body.require_success_exit
    }}),
@@ -122,7 +124,7 @@ async function submitPowerShell(args){
    throw new Error('MEL_POWERSHELL_HTTP_'+res.status+':'+code);
   }
   if(data?.ok!==true||typeof data.command_id!=='string'||
-     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.command_id)||data.status!=='PENDING'||data.device_id!==body.computer_id||data.action!=='system.exec')
+     !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.command_id)||data.status!=='PENDING'||data.replayed!==false||data.device_id!==body.computer_id||data.action!=='system.exec')
    throw new Error('MEL_POWERSHELL_SUBMIT_INVALID_RESPONSE');
   return {command_id:data.command_id,computer_id:body.computer_id,status:'PENDING',queued:true,executed:false,verified:false};
  }finally{clearTimeout(timeout);}
