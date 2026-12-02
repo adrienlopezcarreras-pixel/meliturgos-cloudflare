@@ -145,7 +145,9 @@ export function createWorkersAIAdapter({
       if (signal?.aborted) throw Object.assign(new Error('PROVIDER_ABORTED'), { code: 'PROVIDER_ABORTED' });
       const messages = normalizeMessages(input, context);
       const options = inferenceOptions(context, modelId);
-      const result = await env.AI.run(modelId, { messages, ...options });
+      signal?.throwIfAborted();
+      const result = await env.AI.run(modelId, { messages, ...options }, signal ? { signal } : undefined);
+      signal?.throwIfAborted();
       if (options.neuron_reserve === true && (result?.local === true || result?.provider === 'local-pc' || String(result?.model || '').startsWith('pc:'))) {
         const code = RESERVED_PLANNER_PURPOSES.has(String(context?.purpose || '').trim())
           ? 'PLANNER_LOCAL_SUBSTITUTE_REFUSED' : 'COUNCIL_LOCAL_SUBSTITUTE_REFUSED';
