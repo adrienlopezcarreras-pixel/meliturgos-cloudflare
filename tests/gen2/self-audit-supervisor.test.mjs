@@ -871,6 +871,7 @@ test('outcome repair retains its job identity and cannot resolve on an incomplet
       runD1Retention: async () => ({ ok: true }),
       runDomainAudit: async () => {
         if (domainMode === 'unavailable') throw Error('DOMAIN_DB_UNAVAILABLE');
+        if (domainMode === 'partial') return { ok: false, status: 'DOMAIN_AUDIT_INCOMPLETE', findings: [], measurement_complete: false, unmeasured_sources: ['watch'] };
         const findings = domainMode === 'finding' ? [{ code: 'TEST_DOMAIN_FINDING', detail: 'test anomaly' }] : [];
         return { ok: !findings.length, status: findings.length ? 'DOMAIN_AUDIT_FAILED' : 'DOMAIN_AUDIT_OK', findings };
       },
@@ -883,6 +884,11 @@ test('outcome repair retains its job identity and cannot resolve on an incomplet
   const second = await runMelSelfAuditSupervisor({}, { ...options, now: now + 1000 });
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id, 'repair-job');
   assert.ok(!second.report.outcome_loop.resolved.some(row => row.code === 'TEST_DOMAIN_FINDING'));
+  domainMode = 'partial';
+  const partial = await runMelSelfAuditSupervisor({}, { ...options, now: now + 1500 });
+  assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id, 'repair-job');
+  assert.equal(partial.report.tasks['domain-audit'].measurement_complete, false);
+  assert.deepEqual(partial.report.tasks['domain-audit'].unmeasured_sources, ['watch']);
   domainMode = 'healthy';
   const third = await runMelSelfAuditSupervisor({}, { ...options, now: now + 2000 });
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING, undefined);
