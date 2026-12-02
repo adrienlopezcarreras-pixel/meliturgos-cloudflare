@@ -249,3 +249,51 @@ export function requireAuth(request, env) {
   if (!authorized(request, env)) return { ok: false, response: unauthorizedResponse(request) };
   return { ok: true };
 }
+
+/** Broker-only identity contract. Secondary credentials never enter authorized().
+ * Configuration is server-side; callers cannot select an owner via headers.
+ * Secondary access is Basic-only and disabled unless explicitly configured.
+ */
+export function permissionBrokerPrincipal(request, env) {
+  const primaryUser = String(env.MELITURGOS_USER || '');
+  const primaryPassword = withoutTerminalNewline(env.MELITURGOS_PASSWORD || '');
+  const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || primaryUser);
+  const secondaryUser = String(env.MEL_PERMISSION_SECONDARY_USER || '');
+  const secondaryPassword = withoutTerminalNewline(env.MEL_PERMISSION_SECONDARY_PASSWORD || '');
+  const secondaryOwner = String(env.MEL_PERMISSION_SECONDARY_OWNER_ID || '');
+  const validIdentity = value => value.length > 0 && value.length <= 80 && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+  if (!validIdentity(primaryUser) || !validIdentity(primaryOwner) || !primaryPassword) return null;
+  const header = request.headers.get('Authorization') || '';
+  const basic = basicCredentials(header);
+  const bearer = bearerToken(header);
+  if ((basic && safeEqual(basic.user, primaryUser) && safeEqual(basic.pass, primaryPassword)) ||
+      (bearer && safeEqual(bearer, primaryPassword))) return { actor: primaryUser, owner: primaryOwner };
+  if (!validIdentity(secondaryUser) || !validIdentity(secondaryOwner) || secondaryUser === primaryUser ||
+      secondaryOwner === primaryOwner || secondaryPassword.length < 32 || safeEqual(secondaryPassword, primaryPassword)) return null;
+  if (basic && safeEqual(basic.user, secondaryUser) && safeEqual(basic.pass, secondaryPassword))
+    return { actor: secondaryUser, owner: secondaryOwner };
+  return null;
+}
+
+/** Explicit server-side device binding for secondary Broker principals.
+ * No wildcard or caller-selected ownership. Primary behavior stays compatible.
+ */
+export function permissionBrokerDeviceAllowed(env, principal, deviceId) {
+  if (!principal || typeof deviceId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(deviceId)) return false;
+  const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
+  if (principal.owner === primaryOwner && principal.actor === String(env.MELITURGOS_USER || '')) return true;
+  if (principal.owner !== String(env.MEL_PERMISSION_SECONDARY_OWNER_ID || '') ||
+      principal.actor !== String(env.MEL_PERMISSION_SECONDARY_USER || '') || !principal.owner || !principal.actor) return false;
+  const primaryPassword = withoutTerminalNewline(env.MELITURGOS_PASSWORD || '');
+  const secondaryPassword = withoutTerminalNewline(env.MEL_PERMISSION_SECONDARY_PASSWORD || '');
+  const primaryUser = String(env.MELITURGOS_USER || '');
+  const validIdentity = value => value.length > 0 && value.length <= 80 && value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+  if (!validIdentity(primaryUser) || !validIdentity(primaryOwner) || !primaryPassword ||
+      !validIdentity(principal.actor) || !validIdentity(principal.owner) ||
+      principal.actor === primaryUser || principal.owner === primaryOwner ||
+      secondaryPassword.length < 32 || safeEqual(secondaryPassword, primaryPassword)) return false;
+  const configured = String(env.MEL_PERMISSION_SECONDARY_DEVICE_IDS || '');
+  const ids = configured.split(',');
+  if (!configured || ids.length > 64 || ids.some(id => !/^[A-Za-z0-9._:-]{1,128}$/.test(id))) return false;
+  return ids.includes(deviceId);
+}

@@ -1,4 +1,4 @@
-import { requireAuth } from '../core/security.js';
+import { permissionBrokerPrincipal, permissionBrokerDeviceAllowed, unauthorizedResponse } from '../core/security.js';
 
 const API = '/api/permissions/v1';
 const UI = '/permission-center';
@@ -10,7 +10,7 @@ const SCOPES = new Set([
 ]);
 // A scope is grantable only after its consumer enforces it at every execution
 // boundary. The V1 implementation currently wires only Windows PowerShell.
-const IMPLEMENTED_SCOPES = new Set(['companion:powershell']);
+const IMPLEMENTED_SCOPES = new Set(['companion:powershell', 'mel:execute']);
 const NO_STORE = { 'cache-control': 'no-store' };
 
 function json(body, status = 200) {
@@ -24,19 +24,6 @@ function clean(value, max = 160) {
 }
 function safeId(value) {
   return /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(String(value || ''));
-}
-function actorFromRequest(request, env) {
-  // requireAuth has already checked the credential. Never take the actor from
-  // a request body or query string.
-  const header = request.headers.get('authorization') || '';
-  if (/^basic\s/i.test(header)) {
-    try {
-      const decoded = atob(header.slice(6).trim());
-      const split = decoded.indexOf(':');
-      if (split > 0) return clean(decoded.slice(0, split), 80);
-    } catch { /* requireAuth will have rejected malformed credentials */ }
-  }
-  return clean(env.MELITURGOS_USER, 80);
 }
 async function ensureTables(db) {
   if (!db?.prepare) throw Object.assign(new Error('PERMISSION_BROKER_DB_REQUIRED'), { status: 503 });
@@ -104,12 +91,13 @@ async function listGrants(db, owner) {
     WHERE owner_id = ? ORDER BY created_at DESC LIMIT 200`).bind(owner).all();
   return (result.results || []).map(row => toGrant(row));
 }
-async function handleCreate(request, env, actor, owner, now) {
+async function handleCreate(request, env, principal, now) {
   let body;
   try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+  const { actor, owner } = principal;
   const scope = clean(body?.scope, 80);
-  const resource = clean(body?.resource, 180);
-  const deviceId = clean(body?.device_id, 128) || null;
+  const resource = typeof body?.resource === 'string' ? body.resource : '';
+  const deviceId = typeof body?.device_id === 'string' ? body.device_id : null;
   const ttl = Number(body?.ttl_seconds);
   const idem = clean(request.headers.get('idempotency-key'), 128);
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
@@ -117,7 +105,8 @@ async function handleCreate(request, env, actor, owner, now) {
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
-  if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId)) return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (['companion:powershell', 'mel:execute'].includes(scope) && (!deviceId || resource === '*' || resource !== deviceId)) return fail('EXECUTION_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
   const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ttl_seconds: ttl }));
@@ -171,22 +160,24 @@ async function handleRevoke(request, env, actor, owner, grantId, now) {
   const updated = await env.DB.prepare('SELECT * FROM permission_grants WHERE grant_id=?').bind(grantId).first();
   return json({ ok: true, grant: toGrant(updated) });
 }
-async function handleAuthorize(request, env, owner, now) {
+async function handleAuthorize(request, env, principal, now) {
   let body;
   try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
   const scope = clean(body?.scope, 80);
-  const resource = clean(body?.resource, 180);
-  const deviceId = clean(body?.device_id, 128);
+  const resource = typeof body?.resource === 'string' ? body.resource : '';
+  const deviceId = typeof body?.device_id === 'string' ? body.device_id : '';
+  const owner = principal.owner;
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
   if (!IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
   if (!resource) return fail('PERMISSION_RESOURCE_REQUIRED');
   if (resource !== '*' && !safeId(resource)) return fail('PERMISSION_RESOURCE_INVALID');
-  if (scope === 'companion:powershell' && (!deviceId || resource === '*' || resource !== deviceId))
-    return fail('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (['companion:powershell', 'mel:execute'].includes(scope) && (!deviceId || resource === '*' || resource !== deviceId))
+    return fail('EXECUTION_GRANT_REQUIRES_EXACT_DEVICE', 400);
+  if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
   // PowerShell is always bound to one exact device. Do not let a legacy
   // wildcard row authorize it, even if such a row predates V1 validation.
-  const powershell = scope === 'companion:powershell';
-  const sql = powershell
+  const exactExecution = ['companion:powershell', 'mel:execute'].includes(scope);
+  const sql = exactExecution
     ? `SELECT * FROM permission_grants
        WHERE owner_id=? AND scope=? AND status='ACTIVE' AND expires_at>?
          AND resource=? AND device_id=?
@@ -196,7 +187,7 @@ async function handleAuthorize(request, env, owner, now) {
          AND (resource=? OR resource='*')
          AND (device_id IS NULL OR device_id=?)
        ORDER BY CASE WHEN resource=? THEN 0 ELSE 1 END, created_at DESC LIMIT 1`;
-  const bindings = powershell
+  const bindings = exactExecution
     ? [owner, scope, now, resource, deviceId]
     : [owner, scope, now, resource, deviceId || '', resource];
   const row = await env.DB.prepare(sql).bind(...bindings).first();
@@ -205,18 +196,18 @@ async function handleAuthorize(request, env, owner, now) {
 }
 const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Permission Center</title>
 <style>body{font:16px system-ui;max-width:980px;margin:32px auto;padding:0 18px;color:#18202a}h1{font-size:1.8rem}p,small{color:#536171}.panel{border:1px solid #d5dce4;border-radius:12px;padding:18px;margin:18px 0}label{display:block;margin:10px 0 4px}input,select,button{font:inherit;padding:9px;border:1px solid #aeb8c4;border-radius:7px}button{cursor:pointer;background:#172b4d;color:white}button.danger{background:#8c1d18}.grant{padding:12px 0;border-top:1px solid #e1e6eb;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.muted{color:#657384}.status{font-weight:600}code{overflow-wrap:anywhere}</style>
-<body><h1>Permission Center</h1><p>Autorisation centrale actuellement raccordée : PowerShell Companion sur un PC exact. Les autres capacités ne seront proposées qu'après raccordement de leurs contrôles d'exécution. Le consentement local Windows reste obligatoire.</p>
-<div class="panel"><h2>Attribuer un droit</h2><form id="grant"><label for="scope">Permission</label><select id="scope"><option>companion:powershell</option></select><label for="resource">Identifiant exact du PC</label><input id="resource" placeholder="DESKTOP-…" maxlength="180" required><label for="device">Appareil Windows</label><input id="device" placeholder="Même identifiant exact que le périmètre" maxlength="128" required><label for="ttl">Durée</label><select id="ttl"><option value="3600">1 heure</option><option value="86400" selected>24 heures</option><option value="604800">7 jours</option><option value="2592000">30 jours</option></select><p><button>Attribuer explicitement</button></p></form><p id="message" role="status" aria-live="polite"></p></div>
+<body><h1>Permission Center</h1><p id="identity" role="status">Identification du propriétaire…</p><p>Autorisations centrales disponibles : PowerShell Companion et exécution MEL sur un appareil exact. Les autres capacités ne seront proposées qu'après raccordement de leurs contrôles d'exécution. Le consentement local Windows reste obligatoire.</p>
+<div class="panel"><h2>Attribuer un droit</h2><form id="grant"><label for="scope">Permission</label><select id="scope"><option>companion:powershell</option><option>mel:execute</option></select><label for="resource">Identifiant exact du PC</label><input id="resource" placeholder="DESKTOP-…" maxlength="180" required><label for="device">Appareil Windows</label><input id="device" placeholder="Même identifiant exact que le périmètre" maxlength="128" required><label for="ttl">Durée</label><select id="ttl"><option value="3600">1 heure</option><option value="86400" selected>24 heures</option><option value="604800">7 jours</option><option value="2592000">30 jours</option></select><p><button id="submitGrant" disabled>Attribuer explicitement</button></p></form><p id="message" role="status" aria-live="polite"></p></div>
 <div class="panel"><h2>Droits existants</h2><div id="grants">Chargement…</div></div><div class="panel"><h2>Journal des opérations</h2><div id="audit">Chargement…</div></div>
 <script>
 const api='/api/permissions/v1';const msg=document.getElementById('message');
 async function call(path,opts={}){const r=await fetch(api+path,{credentials:'same-origin',cache:'no-store',...opts,headers:{'content-type':'application/json',...(opts.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.code||'REQUEST_FAILED_'+r.status);return d}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
-async function refresh(){const d=await call('/grants');const root=document.getElementById('grants');root.replaceChildren();if(!d.grants.length){root.textContent='Aucun droit attribué.'}else{for(const g of d.grants){const row=el('div','grant');const left=el('div');left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+new Date(g.expires_at).toLocaleString('fr-FR')),el('div','muted','État : '+g.effective_status+' · propriétaire : '+g.owner));row.append(left);if(g.effective_status==='ACTIVE'&&g.expires_at>Date.now()){const b=el('button danger','', 'Révoquer');b.addEventListener('click',async()=>{try{await call('/grants/'+encodeURIComponent(g.id)+'/revoke',{method:'POST',body:'{}'});msg.textContent='Droit révoqué.';await refresh()}catch(e){msg.textContent=e.message}});row.append(b)}root.append(row)}}await refreshAudit()}
+async function refresh(){const identity=await call('/health');document.getElementById('identity').textContent='Propriétaire connecté : '+identity.owner;const d=await call('/grants');const root=document.getElementById('grants');root.replaceChildren();if(!d.grants.length){root.textContent='Aucun droit attribué.'}else{for(const g of d.grants){const row=el('div','grant');const left=el('div');left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+new Date(g.expires_at).toLocaleString('fr-FR')),el('div','muted','État : '+g.effective_status+' · propriétaire : '+g.owner));row.append(left);if(g.effective_status==='ACTIVE'&&g.expires_at>Date.now()){const b=el('button','danger', 'Révoquer');b.addEventListener('click',async()=>{try{await call('/grants/'+encodeURIComponent(g.id)+'/revoke',{method:'POST',body:'{}'});msg.textContent='Droit révoqué.';await refresh()}catch(e){msg.textContent=e.message}});row.append(b)}root.append(row)}}await refreshAudit();document.getElementById('submitGrant').disabled=false}
 async function refreshAudit(){const d=await call('/audit');const root=document.getElementById('audit');root.replaceChildren();if(!d.events.length){root.textContent='Aucun événement enregistré.';return}for(const e of d.events){const row=el('div','grant');row.append(el('strong','',e.action),el('div','muted',new Date(e.at).toLocaleString('fr-FR')+' · '+e.actor+' · '+(e.grant_id||'—')));root.append(row)}}
-document.getElementById('scope').addEventListener('change',()=>{const powershell=document.getElementById('scope').value==='companion:powershell';document.getElementById('device').required=powershell;document.getElementById('resource').placeholder=powershell?'Identifiant exact du PC':'Identifiant de ressource';});document.getElementById('device').required=true;
-document.getElementById('grant').addEventListener('submit',async e=>{e.preventDefault();try{const scope=document.getElementById('scope').value;const resource=document.getElementById('resource').value.trim();const device=document.getElementById('device').value.trim();if(scope==='companion:powershell'&&(!device||resource==='*'||resource!==device))throw Error('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');const key=crypto.randomUUID();await call('/grants',{method:'POST',headers:{'idempotency-key':key},body:JSON.stringify({scope,resource,device_id:device,ttl_seconds:Number(document.getElementById('ttl').value)})});msg.textContent='Droit attribué et journalisé.';await refresh()}catch(err){msg.textContent=err.message}});
-refresh().catch(e=>{document.getElementById('grants').textContent=e.message;msg.textContent='Authentification propriétaire requise.'});
+document.getElementById('scope').addEventListener('change',()=>{const exactExecution=['companion:powershell','mel:execute'].includes(document.getElementById('scope').value);document.getElementById('device').required=exactExecution;document.getElementById('resource').placeholder=exactExecution?'Identifiant exact du PC':'Identifiant de ressource';});document.getElementById('device').required=true;
+document.getElementById('grant').addEventListener('submit',async e=>{e.preventDefault();const button=document.getElementById('submitGrant');if(button.disabled)return;button.disabled=true;try{const scope=document.getElementById('scope').value;const resource=document.getElementById('resource').value;const device=document.getElementById('device').value;if(['companion:powershell','mel:execute'].includes(scope)&&(!device||resource==='*'||resource!==device))throw Error('EXECUTION_GRANT_REQUIRES_EXACT_DEVICE');const key=crypto.randomUUID();await call('/grants',{method:'POST',headers:{'idempotency-key':key},body:JSON.stringify({scope,resource,device_id:device,ttl_seconds:Number(document.getElementById('ttl').value)})});msg.textContent='Droit attribué et journalisé.';await refresh()}catch(err){msg.textContent=err.message}finally{button.disabled=false}});
+refresh().catch(e=>{document.getElementById('grants').textContent=e.message;msg.textContent='Échec du chargement : '+e.message});
 </script></body></html>`;
 
 export async function assertPermissionGrant(env, { owner, scope, resource, deviceId = '', grantId = null } = {}, now = Date.now()) {
@@ -227,11 +218,16 @@ export async function assertPermissionGrant(env, { owner, scope, resource, devic
     return { ok: false, code: 'PERMISSION_SCOPE_NOT_IMPLEMENTED' };
   if (resource !== '*' && !safeId(resource)) return { ok: false, code: 'PERMISSION_RESOURCE_INVALID' };
   const powershell = scope === 'companion:powershell';
-  if (powershell && (!deviceId || resource === '*' || resource !== deviceId))
-    return { ok: false, code: 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' };
+  const exactExecution = ['companion:powershell', 'mel:execute'].includes(scope);
+  if (exactExecution && (!deviceId || resource === '*' || resource !== deviceId))
+    return { ok: false, code: 'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE' };
   if (grantId !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(grantId)))
     return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
-  const resourcePredicate = powershell
+  const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
+  const actor = owner === primaryOwner ? String(env.MELITURGOS_USER || '') : String(env.MEL_PERMISSION_SECONDARY_USER || '');
+  if (!permissionBrokerDeviceAllowed(env, { owner, actor }, deviceId))
+    return { ok: false, code: 'PERMISSION_DEVICE_NOT_ALLOWED' };
+  const resourcePredicate = exactExecution
     ? 'resource=? AND device_id=?'
     : "(resource=? OR resource='*') AND (device_id IS NULL OR device_id=?)";
   const grantPredicate = grantId === null ? '' : ' AND grant_id=?';
@@ -246,11 +242,11 @@ export async function assertPermissionGrant(env, { owner, scope, resource, devic
 export async function maybeHandlePermissionBroker(request, env) {
   const url = new URL(request.url);
   if (url.pathname !== UI && !url.pathname.startsWith(API)) return null;
-  const auth = requireAuth(request, env);
-  if (!auth.ok) return auth.response;
-  const actor = actorFromRequest(request, env);
-  const owner = clean(env.MEL_PERMISSION_OWNER_ID || actor, 80);
-  if (!actor || !owner) return fail('PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED', 503);
+  // Authentication is scoped to the Broker. Do not allow release-smoke
+  // credentials or caller-provided owner headers to select an identity.
+  const principal = permissionBrokerPrincipal(request, env);
+  if (!principal) return unauthorizedResponse(request);
+  const { actor, owner } = principal;
   try {
     await ensureTables(env.DB);
     if (url.pathname === UI && request.method === 'GET') {
@@ -263,10 +259,10 @@ export async function maybeHandlePermissionBroker(request, env) {
       return json({ ok: true, schema: 'mel.permission-broker.grants/v1', grants: await listGrants(env.DB, owner) });
     }
     if (url.pathname === API + '/grants' && request.method === 'POST') {
-      return await handleCreate(request, env, actor, owner, Date.now());
+      return await handleCreate(request, env, principal, Date.now());
     }
     if (url.pathname === API + '/authorize' && request.method === 'POST') {
-      return await handleAuthorize(request, env, owner, Date.now());
+      return await handleAuthorize(request, env, principal, Date.now());
     }
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());

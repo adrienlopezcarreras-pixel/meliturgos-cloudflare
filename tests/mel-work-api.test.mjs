@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sqliteD1 } from './helpers/sqlite-d1.mjs';
+import { maybeHandleMelWorkApi } from '../src/work/mel-work-api.js';
+import { assertPermissionGrant } from '../src/security/permission-broker.js';
+import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
+
+function env(db) {
+  return { DB: db, MELITURGOS_USER: 'adrien', MELITURGOS_PASSWORD: 'primary-test-secret' };
+}
+function request(path, body, auth = 'Basic ' + btoa('adrien:primary-test-secret')) {
+  return new Request('https://mel.test' + path, {
+    method: 'POST',
+    headers: { authorization: auth, 'content-type': 'application/json', 'idempotency-key': body.idempotency_key || 'mel-work-api-idempotency-0001' },
+    body: JSON.stringify(body),
+  });
+}
+async function seedGrant(db, now = Date.now()) {
+  await assertPermissionGrant({ DB: db, MELITURGOS_USER: 'adrien', MELITURGOS_PASSWORD: 'primary-test-secret' }, {
+    owner: 'adrien', scope: 'mel:execute', resource: 'VIA-PC-01', deviceId: 'VIA-PC-01',
+  }, now);
+  await db.prepare(`INSERT INTO permission_grants
+    (grant_id,owner_id,scope,resource,device_id,status,issued_by,created_at,expires_at,revoked_at,idempotency_key,request_hash)
+    VALUES(?,?,?,?,?,'ACTIVE',?,?,?,NULL,?,?)`).bind(
+      '22222222-2222-4222-8222-222222222222','adrien','mel:execute','VIA-PC-01','VIA-PC-01',
+      'adrien',now,now+300_000,'mel-work-api-grant-01','hash',
+    ).run();
+}
+
+test('mel.work.v1 API rejects unauthenticated callers before touching jobs', async () => {
+  const db = sqliteD1();
+  try {
+    const job = await new D1DevJobRepository(db).create({ id: 'mel-work-api-auth-01', requested_by: 'via-test', goal: 'auth test' });
+    const response = await maybeHandleMelWorkApi(new Request('https://mel.test/api/mel/work/v1/jobs/' + job.id + '/claim', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agent_id: 'via-01', device_id: 'VIA-PC-01' }),
+    }), env(db));
+    assert.equal(response.status, 401);
+    assert.equal((await new D1DevJobRepository(db).get(job.id)).result_json?.mel_work?.lease, undefined);
+  } finally { db.close(); }
+});
+
+test('mel.work.v1 API derives owner from credentials and rechecks exact-device grant at claim and heartbeat', async () => {
+  const db = sqliteD1();
+  try {
+    const e = env(db);
+    const repo = new D1DevJobRepository(db);
+    const job = await repo.create({ id: 'mel-work-api-exact-device-01', requested_by: 'via-test', goal: 'exact device test' });
+    await seedGrant(db);
+    const path = '/api/mel/work/v1/jobs/' + job.id + '/claim';
+    const denied = await maybeHandleMelWorkApi(request(path, {
+      agent_id: 'via-win-01', device_id: 'OTHER-PC', idempotency_key: 'claim:wrong-device:1',
+    }), e);
+    assert.equal(denied.status, 403);
+    const accepted = await maybeHandleMelWorkApi(request(path, {
+      owner: 'spoofed-owner', agent_id: 'via-win-01', device_id: 'VIA-PC-01', idempotency_key: 'claim:exact-device:1',
+    }), e);
+    assert.equal(accepted.status, 200);
+    const lease = (await accepted.json()).result;
+    assert.equal(lease.agent_id, 'via-win-01');
+
+    await db.prepare("UPDATE permission_grants SET status='REVOKED',revoked_at=? WHERE grant_id=?")
+      .bind(Date.now(), '22222222-2222-4222-8222-222222222222').run();
+    const heartbeat = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + job.id + '/heartbeat', {
+      agent_id: 'via-win-01', device_id: 'VIA-PC-01', idempotency_key: 'claim:exact-device:1',
+    }), e);
+    assert.equal(heartbeat.status, 403);
+  } finally { db.close(); }
+});
+
+test('mel.work.v1 API refuses wildcard grant and malformed job identifiers', async () => {
+  const db = sqliteD1();
+  try {
+    const e = env(db);
+    const badRoute = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/../claim', {
+      agent_id: 'via-win-01', device_id: 'VIA-PC-01',
+    }), e);
+    assert.equal(badRoute.status, 404);
+    const job = await new D1DevJobRepository(db).create({ id: 'mel-work-api-wildcard-01', requested_by: 'via-test', goal: 'wildcard' });
+    const response = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + job.id + '/claim', {
+      agent_id: 'via-win-01', device_id: '*', idempotency_key: 'claim:wildcard:1',
+    }), e);
+    assert.equal(response.status, 403);
+  } finally { db.close(); }
+});
+
+test('mel.work.v1 completion and failure are lease-bound terminal transitions', async () => {
+  const db = sqliteD1();
+  try {
+    const e = env(db);
+    const repo = new D1DevJobRepository(db);
+    await seedGrant(db);
+    const permission = { owner: 'adrien', deviceId: 'VIA-PC-01' };
+    const completedJob = await repo.create({ id: 'mel-work-api-complete-01', requested_by: 'via-test', goal: 'complete' });
+    const claimBody = { agent_id: 'via-win-01', device_id: 'VIA-PC-01', idempotency_key: 'claim:complete:1' };
+    const claim = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + completedJob.id + '/claim', claimBody), e);
+    assert.equal(claim.status, 200);
+    const completed = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + completedJob.id + '/complete', {
+      ...claimBody, evidence: { test: 'finished' },
+    }), e);
+    assert.equal(completed.status, 200);
+    assert.equal((await repo.get(completedJob.id)).status, 'COMPLETED');
+    assert.equal(await repo.heartbeatMelWork(completedJob.id, {
+      agentId: 'via-win-01', idempotencyKey: claimBody.idempotency_key, permission,
+    }), null, 'terminal job cannot renew its lease');
+
+    const failedJob = await repo.create({ id: 'mel-work-api-fail-01', requested_by: 'via-test', goal: 'fail' });
+    const failBody = { agent_id: 'via-win-01', device_id: 'VIA-PC-01', idempotency_key: 'claim:fail:1' };
+    assert.equal((await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + failedJob.id + '/claim', failBody), e)).status, 200);
+    const failed = await maybeHandleMelWorkApi(request('/api/mel/work/v1/jobs/' + failedJob.id + '/fail', {
+      ...failBody, evidence: { reason: 'test failure' },
+    }), e);
+    assert.equal(failed.status, 200);
+    assert.equal((await repo.get(failedJob.id)).status, 'FAILED');
+  } finally { db.close(); }
+});

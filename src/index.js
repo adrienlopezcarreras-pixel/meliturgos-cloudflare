@@ -27,6 +27,8 @@ import { runCompanionAiPrevalidationRuntime } from "./portability/companion-ai-p
 import { runCompanionSourceControlPrevalidationRuntime } from "./portability/companion-source-control-prevalidation-runtime.js";
 import { runCompanionInfrastructurePrevalidationRuntime } from "./portability/companion-infrastructure-prevalidation-runtime.js";
 import { maybeHandleAutonomyApi } from "./evolution/autonomy-api.js";
+import { maybeHandleMelWorkApi } from "./work/mel-work-api.js";
+import { maybeHandlePermissionBroker } from "./security/permission-broker.js";
 import { maybeHandleReleaseLaunchBootstrap } from "./evolution/release-launch-bootstrap.js";
 import { maybeHandleSovBackupDownload } from "./portability/google-drive-backup-restore-prevalidation-runtime.js";
 import { runLoraTrainingHeartbeat } from "./learning/lora-training-heartbeat.js";
@@ -47,7 +49,6 @@ import { enforceHttpAuthPolicy } from "./security/http-auth-policy.js";
 import { acceptContingencyProbe } from './continuity/contingency-probe-inbox.js';
 import { runShardVaultCycle, searchAutonomousShardVaultRepositories } from "./continuity/shardvault-runtime.js";
 import { resolveApiVersionRequest, decorateApiVersionResponse, unsupportedApiVersionResponse, apiMethodNotAllowedResponse } from "./api/api-versioning.js";
-import { maybeHandlePermissionBroker } from './security/permission-broker.js';
 
 function deployedWatchSourceSha() {
   return typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? String(MEL_DEPLOYED_GIT_SHA || '') || null : null;
@@ -499,8 +500,6 @@ async function fetchResolvedRequest(request, env, ctx) {
       }
       const authPolicyResponse = enforceHttpAuthPolicy(request, env);
       if (authPolicyResponse) return authPolicyResponse;
-      const permissionBrokerResponse = await maybeHandlePermissionBroker(request, env);
-      if (permissionBrokerResponse) return permissionBrokerResponse;
       if (path === '/api/internal/contingency-probe') return acceptContingencyProbe(request, env);
       // Read-only external reachability marker. Does not touch D1, secrets or MAX.
       // This is not an application, database or disaster-recovery certification.
@@ -566,6 +565,16 @@ async function fetchResolvedRequest(request, env, ctx) {
       if (path.startsWith('/api/work/')) {
         const safeWorkResponse = await maybeHandleWorkPreflight(request, env);
         if (safeWorkResponse) return safeWorkResponse;
+      }
+
+      if (path.startsWith('/api/permissions/v1/') || path === '/permission-center') {
+        const permissionResponse = await maybeHandlePermissionBroker(request, env);
+        if (permissionResponse) return permissionResponse;
+      }
+
+      if (path.startsWith('/api/mel/work/v1/jobs/')) {
+        const melWorkResponse = await maybeHandleMelWorkApi(request, env);
+        if (melWorkResponse) return melWorkResponse;
       }
 
       if (path.startsWith('/api/gen2/autonomy/')) {
