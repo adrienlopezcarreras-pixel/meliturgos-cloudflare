@@ -57,6 +57,11 @@ on:
       - '.github/workflows/mini-partition-preflight-ci.yml'
 permissions:
   contents: read
+# Only supersede obsolete validation of the same PR; never cancel a manual or push run.
+concurrency:
+  group: mini-partition-preflight-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   partition-preflight:
     runs-on: ubuntu-24.04

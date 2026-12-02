@@ -8,6 +8,11 @@ on:
       - '.github/workflows/companion-owner-compute-status-ci.yml'
 permissions:
   contents: read
+# Only supersede obsolete validation of the same PR; never cancel a manual or push run.
+concurrency:
+  group: companion-owner-compute-status-ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   status-contract:
     runs-on: ubuntu-latest

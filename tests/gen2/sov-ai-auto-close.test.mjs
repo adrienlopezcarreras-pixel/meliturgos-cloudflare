@@ -45,3 +45,15 @@ test('AI SOV auto-close is OIDC-scoped, follows live deployed SHA and never depe
   assert.equal(source.includes('refresh=infrastructure'),false);
   assert.equal(source.includes('refresh=backup_restore'),false);
 });
+
+
+test('incomplete authenticated sovereignty proof permits only scoped repair, not final certification', async()=>{
+  const source=await readFile(new URL('../../.github/workflows/mel-sov-ai-auto-close.yml',import.meta.url),'utf8');
+  const code=source.split("valid_incomplete_proof() {")[1].split("\n          NODE")[0].split("<<'NODE'\n")[1];
+  const check=(http,body)=>{let result;new Function('require','process',code)(()=>body,{env:{BEFORE_CODE:String(http)},exit:n=>{result=n}});return result===0};
+  const proof={ok:true,status:'MEL_SOV_01_INCOMPLETE',phase:'sovereignty-proof',done_verified_eligible:false,deployed_sha:'a'.repeat(40),secret_values_exposed:false,autonomy_started:false};
+  assert.equal(check(409,proof),true);
+  for(const [http,change] of [[401,{}],[503,{}],[409,{ok:false}],[409,{status:'OTHER'}],[409,{phase:'identity'}],[409,{done_verified_eligible:true}],[409,{deployed_sha:'bad'}],[409,{secret_values_exposed:true}],[409,{autonomy_started:true}]]) assert.equal(check(http,{...proof,...change}),false);
+  assert.match(source,/if \[ "\$BEFORE_CODE" != "200" \] && ! valid_incomplete_proof; then/);
+  assert.match(source,/Number\(process.env.FINAL_CODE\)===200/);
+});
