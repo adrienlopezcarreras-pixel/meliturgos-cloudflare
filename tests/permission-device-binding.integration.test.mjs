@@ -22,6 +22,10 @@ test('device binding lifecycle is explicit, audited and credential-bound', async
     ]);
     assert.deepEqual(concurrent.map(r=>r.status).sort((a,b)=>a-b),[201,409]);
     assert.deepEqual(await resolveBoundComputerPrincipal(env,device),{owner:'owner',deviceId:'PC-01'});
+    // Existing device credentials cannot outlive invalid or absent owner configuration.
+    for (const invalid of [{MELITURGOS_PASSWORD:''},{MELITURGOS_USER:'',MEL_PERMISSION_OWNER_ID:'owner'},{MELITURGOS_USER:' owner',MEL_PERMISSION_OWNER_ID:'owner'}]) {
+      assert.equal(await resolveBoundComputerPrincipal({...env,...invalid},device),null);
+    }
     assert.equal((await call('/devices','POST',{device_id:'PC-01',confirm:true})).status,409);
     const listResponse=await call('/devices');
     assert.equal(listResponse.status,200);
