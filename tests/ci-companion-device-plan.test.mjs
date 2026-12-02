@@ -64,7 +64,11 @@ test('main MCP and proposal push contracts share one runner with exact routing a
  const entry=read('companion-main-contracts-ci');
  for(const f of mainFamilies){
   const legacy=read(f.name);assert.doesNotMatch(legacy,/^  push:/m);assert.match(legacy,/^  workflow_dispatch:/m);
-  for(const path of f.paths){assert.ok(entry.includes("      - '"+path+"'"),path);const p=selectMainPlan([path]);assert.ok(f.name==='companion-mcp-readonly'?p.mcp:p.proposal,path);}
+  for(const path of f.paths){
+   if(path==='tests/companion-mcp-*.test.mjs')assert.ok(!entry.includes("      - '"+path+"'"),path);
+   else assert.ok(entry.includes("      - '"+path+"'"),path);
+   const p=selectMainPlan([path]);assert.ok(f.name==='companion-mcp-readonly'?p.mcp:p.proposal,path);
+  }
  }
  for(const path of mainSharedPaths)assert.ok(entry.includes("      - '"+path+"'"),path);
  const a=selectMainPlan(['tools/mel-companion-mcp.mjs']);assert.ok(a.mcp&&!a.proposal&&a.directPowerShellOnly);
@@ -94,4 +98,29 @@ test('cloud bridge and Companion share one exact-main runner without losing manu
  assert.equal(selectMainPlan(['unknown']).cloudBridge,true);
  assert.match(entry,/if\(plan\.cloudBridge\)\{run\('npm',\['ci'\]\);run\('npm',\['run','check'\]\);\}/);
  assert.equal((entry.match(/runs-on:/g)||[]).length,1);
+});
+
+test('MCP test-only merges avoid the redundant main runner but preserve PR, full candidate and mixed product checks',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const entry=read('companion-main-contracts-ci'),linux=read('linux-contracts-ci');
+ const candidate=read('full-candidate-ci');
+ const push=entry.slice(entry.indexOf('  push:'),entry.indexOf('  workflow_dispatch:'));
+ const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const triggered=paths=>paths.some(path=>patterns.some(pattern=>pathMatches(pattern,path)));
+ const file='tests/companion-mcp-real-queue.test.mjs';
+ assert.equal(triggered([file]),false);
+ assert.equal(triggered([file,'src/devices/companion-mcp-control.js']),true);
+ assert.equal(triggered(['src/devices/computer-companion-api.js']),true);
+ assert.equal(triggered(['tests/computer-companion-api.test.mjs']),true);
+ assert.equal(triggered(['tests/mel-autonomous-release-dispatch.test.mjs']),true);
+ assert.ok(linux.includes("      - 'tests/companion-mcp-*.test.mjs'"));
+ const pr=selectPlan([file],{files:[...fixtures,file]});
+ assert.ok(pr.suites.includes('companion-mcp-readonly'));
+ assert.ok(pr.tests.includes(file));
+ assert.ok(pr.tests.includes('tests/computer-companion-api.test.mjs'));
+ assert.ok(selectMainPlan([file]).mcp);
+ assert.ok(selectMainPlan([],{manual:true}).mcp);
+ assert.match(candidate,/npm test 2>&1/);
+ const runner=readFileSync(new URL('../scripts/run-tests.mjs',import.meta.url),'utf8');
+ assert.ok(runner.includes('entry.name.endsWith(".test.mjs")'));
 });
