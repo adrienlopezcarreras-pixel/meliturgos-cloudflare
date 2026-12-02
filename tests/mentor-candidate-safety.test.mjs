@@ -234,3 +234,34 @@ test('a review whose candidate moved before any CI resumes the approved step', a
   assert.equal(stored.result_json.concurrentEvidence, 'must survive');
 });
 
+test('MAX skips mutable branch lookups while a missing CI run is too recent to recover', async () => {
+  const repository = new D1DevJobRepository(null, {memoryStore:new Map()});
+  const job = await publishedJob(repository);
+  const started = Number(job.updated_at);
+  for (const delay of [0, 29*60*1000, 30*60*1000]) {
+    const calls = [];
+    const result = await reconcileFailedCandidateRuns({
+      repository, env, now:started+delay,
+      fetchImpl:async url=>{
+        calls.push(String(url));
+        return Response.json(String(url).includes('/commits/') ? {sha:BASE} : {workflow_runs:[]});
+      },
+    });
+    assert.equal(calls.length,1);
+    assert.match(calls[0],/\/actions\/workflows\//);
+    assert.deepEqual(result.repaired,[]);
+    assert.deepEqual(result.deferred,[]);
+    assert.equal((await repository.get(job.id)).status,'READY_FOR_REVIEW');
+  }
+  const calls = [];
+  const result = await reconcileFailedCandidateRuns({
+    repository, env, now:started+30*60*1000+1,
+    fetchImpl:async url=>{
+      calls.push(String(url));
+      return Response.json(String(url).includes('/commits/') ? {sha:BASE} : {workflow_runs:[]});
+    },
+  });
+  assert.equal(calls.length,2);
+  assert.match(calls[1],/\/commits\//);
+  assert.equal(result.repaired[0].code,'CANDIDATE_MOVED_BEFORE_CI');
+});
