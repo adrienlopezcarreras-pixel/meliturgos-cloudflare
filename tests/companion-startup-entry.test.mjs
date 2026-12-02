@@ -35,3 +35,17 @@ test('startup integration verifies --background entry without launching an appli
   assert.match(script, /REAL_EXE_STARTUP_ENTRY_NO_PROCESS_LAUNCHED_PASS/);
   assert.doesNotMatch(script, /Start-Process|Process\.Start|schtasks\.exe/);
 });
+
+
+test('native Permission Center binds mutations to verified identity and exact durable receipts',()=>{
+ const form=source.slice(source.indexOf('class BrokerPermissionsForm : Form'),source.indexOf('class MainForm : Form'));
+ assert.match(form,/req\.AllowAutoRedirect=false/);
+ assert.match(form,/x-mel-expected-permission-owner/);
+ assert.match(form,/void ClearView\(\)[^\n]*viewedOwner=null[^\n]*create.Enabled=false[^\n]*revoke.Enabled=false/);
+ assert.match(form,/FileMode\.CreateNew[\s\S]*file\.Flush\(true\)/);
+ assert.match(form,/new Mutex\(false,[\s\S]*gate\.WaitOne\(0\)/);
+ assert.match(form,/var query="\?grant_id="\+Uri\.EscapeDataString\(id\)/);
+ assert.match(form,/VerifyGrant\(grant,owner,false\);\s*File\.Delete\(path\)/);
+ assert.match(form,/VerifyGrant\(grant,owner,true\);\s*if\(LoadGrants\(\)\)/);
+ assert.match(form,/GRANT_CREATED/);assert.match(form,/GRANT_REVOKED/);
+});
