@@ -274,6 +274,64 @@ export class D1DevJobRepository {
     };
   }
 
+  // Publish a verification verdict only for the job snapshot that was reviewed.
+  // The journal and any repair/owner transition belong to one D1 transaction.
+  async persistVerificationCouncilVerdict(id, { expected, priorMetadata = null, record, verificationEvidence, signal } = {}) {
+    const authority = this[runtimeWriteAuthority];
+    const conflict = () => Object.assign(new Error('JOB_UPDATE_CONFLICT'), { code: 'JOB_UPDATE_CONFLICT' });
+    signal?.throwIfAborted();
+    authority?.signal?.throwIfAborted();
+    if (!this.db || typeof this.db.batch !== 'function' || (signal && !authority)
+        || expected?.id !== id || record?.mode !== 'VERIFY_EXISTING'
+        || record.jobs?.length !== 1 || record.jobs[0] !== id
+        || !/^[a-f0-9]{40}$/.test(String(record.head || '')))
+      throw Object.assign(new Error('COUNCIL_SCOPED_REPOSITORY_REQUIRED'), { code: 'COUNCIL_SCOPED_REPOSITORY_REQUIRED' });
+    const raw = await this.db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(id).first();
+    const current = raw && this._row({ ...raw });
+    if (!current || !['TEACHER_APPROVED','READY_FOR_REVIEW'].includes(current.status)
+        || current.updated_at !== expected.updated_at || current.status !== expected.status
+        || JSON.stringify(current.result_json) !== JSON.stringify(expected.result_json)
+        || JSON.stringify(current.plan_json) !== JSON.stringify(expected.plan_json)) throw conflict();
+    const key = 'council-review:verify:' + id + ':' + record.head;
+    // Unique per successful write: a competing invocation cannot accidentally
+    // authorize our second statement by persisting an identical verdict.
+    const committed = { ...record, review_write_id: crypto.randomUUID() };
+    const metadata = JSON.stringify(committed);
+    const guard = "EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND updated_at=? AND status IS ? AND COALESCE(result_json,'null')=? AND COALESCE(plan_json,'null')=?)";
+    const fence = authority ? RUNTIME_WRITE_FENCE_SQL : '';
+    const fenceParams = authority ? [`LEASED:${authority.owner}`, authority.controlVersion, MAINTENANCE_FENCE_ID] : [];
+    // The compare-and-swap is inside SQL, including the cached journal value.
+    // A changed owner/lease or competing review produces zero inserted rows.
+    const journal = this.db.prepare(`INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json)
+      SELECT ?,?,?,? WHERE ${guard} AND (SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?) IS ?${fence}`)
+      .bind(key, record.reviewed_at, record.decision, metadata, id, raw.updated_at, raw.status,
+        raw.result_json ?? 'null', raw.plan_json ?? 'null', key, priorMetadata, ...fenceParams);
+    const statements = [journal];
+    if (record.decision === 'REJECTED' || record.decision === 'OWNER_APPROVAL_REQUIRED') {
+      const rejected = record.decision === 'REJECTED';
+      const objections = (record.reviews || []).filter(r => r.verdict === 'REJECT').flatMap(r => (r.blocking || [])
+        .map(b => String(r.model || '').split('/').pop() + ' : ' + b)).slice(0, 12);
+      const review = rejected
+        ? { decision: record.decision, head: record.head, mode: record.mode, repair_required: false,
+          verification_repair_required: current.requested_by === 'mel-autonomy', objections, reviewed_at: record.reviewed_at }
+        : { decision: record.decision, head: record.head, mode: record.mode, key, reviewed_at: record.reviewed_at };
+      const result = { ...(current.result_json || {}), council_review: review, verify_existing: verificationEvidence };
+      const next = rejected ? (current.requested_by === 'mel-autonomy' ? 'REPAIR_REQUIRED' : 'FAILED') : 'READY_FOR_REVIEW';
+      const error = rejected ? ('COUNCIL_REJECTED_VERIFY_EXISTING: ' + objections.join(' | ')).slice(0, 900) : null;
+      // The first statement established the write authority within this same
+      // transaction. Its unique receipt is required for the job transition.
+      statements.push(this.db.prepare(`UPDATE dev_jobs SET result_json=?,error=?,status=CASE WHEN status='TEACHER_APPROVED' THEN ? ELSE status END,updated_at=?
+        WHERE id=? AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND metadata_json=?)`)
+        .bind(JSON.stringify(result), error, next, Math.max(Date.now(), Number(current.updated_at || 0) + 1), id, key, metadata));
+    }
+    signal?.throwIfAborted();
+    authority?.signal?.throwIfAborted();
+    const writes = await this.db.batch(statements);
+    if (writes[0]?.meta?.changes !== 1) throw conflict();
+    if (writes.some(write => write?.success === false || write?.meta?.changes !== 1)) throw conflict();
+    return committed;
+  }
+
   async resolveMelWorkExecutionPermission(permission) {
     if (!this.permissionEnv) return { ok: true, grantId: null };
     // The grant fence must execute on the same D1 binding as the job write.
