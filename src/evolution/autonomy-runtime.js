@@ -326,7 +326,7 @@ async function recordCoreRuntimeFailure(repository, error, { maxAttempts = 3, ep
   const updated = await repository.update(candidate.id, {
     result_json: result,
     error: `AUTONOMY_RUNTIME_RETRY:${code}`,
-  });
+  }, { expected: candidate });
   return { job_id: updated.id, attempts, quarantined: false, code };
 }
 
@@ -362,11 +362,15 @@ async function runCoreResilient(env, coreOptions, repository) {
       };
     }
 
-    const failure = await recordCoreRuntimeFailure(repository, error, { epochMs: coreOptions.epochMs, roadmap: coreOptions.roadmap, onlyJobId: coreOptions.onlyJobId, evolutionLoader: coreOptions.roadmap ? null : createRuntimeEvolutionLoader(env) }).catch(() => ({
+    const failure = await recordCoreRuntimeFailure(repository, error, { epochMs: coreOptions.epochMs, roadmap: coreOptions.roadmap, onlyJobId: coreOptions.onlyJobId, evolutionLoader: coreOptions.roadmap ? null : createRuntimeEvolutionLoader(env) }).catch(recordError => ({
       job_id: null,
       attempts: 0,
       quarantined: false,
-      code: error?.code || error?.message || 'AUTONOMY_RUNTIME_FAILED',
+      // A newer checkpoint won the CAS while we were recording the failure.
+      // Report the conflict, not a failed attempt against the newer state.
+      code: recordError?.code === 'JOB_UPDATE_CONFLICT'
+        ? 'JOB_UPDATE_CONFLICT'
+        : error?.code || error?.message || 'AUTONOMY_RUNTIME_FAILED',
     }));
 
     // Once a repeatedly blocking item is quarantined, immediately give the
