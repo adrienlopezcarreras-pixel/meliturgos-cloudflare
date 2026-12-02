@@ -33,6 +33,9 @@ export async function publishAuthRefresh({inspect,discovery,upload,activate,acti
   const before=await inspect();
   if(before.previousVersion!==original.previousVersion || !same(before.config,original.config))
     throw fail('AUTH_REFRESH_BASELINE_CHANGED');
+  // Recheck both public boundaries after upload, before any traffic change.
+  // The issuer may be stable while the resource is changed independently.
+  if(stagePowerShell && !(await discovery()).ok) throw fail('AUTH_STAGE_DISCOVERY_CHANGED');
   try {
     await activate(candidate);
     await verify(candidate,candidateConfig);
