@@ -1,3 +1,4 @@
+import { VIA_PRODUCT_IDENTITY } from '../via-one/product-identity.js';
 import { VIA_THEME_CSS } from '../via-one/theme.generated.js';
 import { describeWorkshopSkills, workshopSkillSummary } from '../workshop/workshop-skills.js';
 
@@ -41,6 +42,7 @@ export function renderWorkshopLanding() {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="author" content="${VIA_PRODUCT_IDENTITY.founder}">
 <meta name="color-scheme" content="light dark">
 <title>MEL · Mode Workshop</title>
 <style>
@@ -71,7 +73,7 @@ a:focus-visible{outline:var(--focus-width) solid var(--accent);outline-offset:va
 <main>
 <header>
   <img src="/assets/avatars/mel-full.webp" alt="">
-  <div><strong>MEL · VIA ONE</strong><small>Vérité Interdite — Atelier</small></div>
+  <div><strong>MEL · VIA ONE</strong><small>Vérité Interdite — Atelier</small><small>${VIA_PRODUCT_IDENTITY.developerCredit}</small></div>
 </header>
 <h1>Mode Workshop</h1>
 <nav aria-label="Changer de mode MEL">
@@ -83,6 +85,7 @@ a:focus-visible{outline:var(--focus-width) solid var(--accent);outline-offset:va
   <p>Les commandes seront disponibles ici après le raccordement des moteurs et la validation des permissions.</p>
 </div>
 <div class="grid">${cards}</div>
+<footer><p>${VIA_PRODUCT_IDENTITY.developerCredit} · ${VIA_PRODUCT_IDENTITY.copyrightNotice}</p></footer>
 </main>
 </body>
 </html>`;
