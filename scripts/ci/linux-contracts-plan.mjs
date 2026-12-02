@@ -320,6 +320,310 @@ export const families = [
   "check": true,
   "security": true
 }
+,
+{
+  "name": "mel-res-03-provider-escape-ci",
+  "paths": [
+    "src/portability/provider-escape-capsule.js",
+    "src/capabilities/default-bus.js",
+    "tests/gen2/provider-escape-capsule.test.mjs",
+    ".github/workflows/mel-res-03-provider-escape-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/provider-escape-capsule.test.mjs"
+  ],
+  "syntax": [
+    "src/portability/provider-escape-capsule.js",
+    "src/capabilities/default-bus.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "security": true
+},
+{
+  "name": "gen2-55-data-integrity-ci",
+  "paths": [
+    "src/diagnostics/data-integrity.js",
+    "src/diagnostics/final-maturity-audit.js",
+    "src/capabilities/default-bus.js",
+    "src/persistence/migrations.js",
+    "src/persistence/gen2-schema.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/data-integrity.test.mjs",
+    "tests/final-maturity-audit.test.mjs",
+    ".github/workflows/gen2-55-data-integrity-ci.yml"
+  ],
+  "tests": [
+    "tests/data-integrity.test.mjs",
+    "tests/final-maturity-audit.test.mjs",
+    "tests/gen2/contracts.test.mjs"
+  ],
+  "syntax": [
+    "src/diagnostics/data-integrity.js",
+    "src/diagnostics/final-maturity-audit.js",
+    "src/capabilities/default-bus.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "security": true
+},
+{
+  "name": "mel-self-audit-supervisor-ci",
+  "paths": [
+    "src/diagnostics/self-audit-supervisor.js",
+    "src/capabilities/self-audit-capability.js",
+    "src/capabilities/default-bus.js",
+    "src/index.js",
+    "src/roadmap/master-roadmap.js",
+    "wrangler.jsonc",
+    "tests/gen2/self-audit-supervisor.test.mjs",
+    ".github/workflows/mel-self-audit-supervisor-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/self-audit-supervisor.test.mjs",
+    "tests/gen2/persistent-capability-stress.test.mjs",
+    "tests/lora-training-heartbeat.test.mjs",
+    "tests/gen2/sovereignty-candidate-validator.test.mjs",
+    "tests/resilience-survival.test.mjs"
+  ],
+  "syntax": [],
+  "install": true,
+  "check": true,
+  "branches": [
+    "main"
+  ]
+}
+,
+{
+  "name": "gen2-17-multi-cycle-ci",
+  "paths": [
+    "tests/autonomy-runtime.test.mjs",
+    "tests/autonomy-runtime-lease.test.mjs",
+    "src/dev/d1-dev-job-repository.js",
+    "tests/autonomy-objective-admission.test.mjs",
+    "tests/max-passive-queue-single-flight.test.mjs",
+    "tests/dev-bridge-teacher-gate.test.mjs",
+    "tests/pc-max-batch.test.mjs",
+    "tests/waiting-teacher-runtime-fix.test.mjs",
+    "tests/passive-state-recovery.test.mjs",
+    "tests/autonomy-activity-detail.test.mjs",
+    "src/api/native-companion-fallback.js",
+    "scripts/ui-production-audit.mjs",
+    "tests/native-chat-companion-fallback.test.mjs",
+    "tests/full-interface-computer.test.mjs",
+    ".github/workflows/gen2-42-runtime-tick.yml",
+    "tests/gen2/runtime-tick-lease-retry-contract.test.mjs",
+    "scripts/rebase-prepared-packages.mjs",
+    "tests/rebase-prepared-packages.test.mjs",
+    "src/evolution/**",
+    "tests/council-batch-review.test.mjs",
+    "src/maintenance/**",
+    "release-tools/predeploy-backup-refresh/system-restore-proof.mjs",
+    "release-tools/predeploy-backup-refresh/isolated-restore-runner.mjs",
+    "tests/maintenance/**",
+    "tests/mel-work-schedule.test.mjs",
+    "tests/gen2/companion-grand-cleanup.test.mjs",
+    "windows-companion/MEL-Grand-Nettoyage.ps1",
+    "windows-companion/MEL-Nettoyage-GitHub.ps1",
+    "windows-companion/MEL-Restaurer-Branches.ps1",
+    "src/security/github-actions-oidc.js",
+    "src/evaluation/capability-watch-runtime.js",
+    "tests/gen2/github-actions-oidc.test.mjs",
+    "tests/gen2/capability-watch-production-proof.test.mjs",
+    "tests/release-launch-bootstrap.test.mjs",
+    "src/roadmap/master-roadmap.js",
+    ".github/workflows/gen2-17-multi-cycle-ci.yml"
+  ],
+  "tests": [
+    "tests/rebase-prepared-packages.test.mjs",
+    "tests/prepared-mission-packages.test.mjs",
+    "tests/gen2/runtime-tick-lease-retry-contract.test.mjs",
+    "tests/gen2/event-driven-autonomy-chain-contract.test.mjs",
+    "tests/native-chat-companion-fallback.test.mjs",
+    "tests/full-interface-computer.test.mjs",
+    "tests/ui-production-audit.test.mjs",
+    "tests/maintenance/*.test.mjs",
+    "tests/gen2/companion-grand-cleanup.test.mjs",
+    "tests/mel-work-schedule.test.mjs",
+    "tests/evolution-chat-intent.test.mjs",
+    "tests/chat-intent-development.test.mjs",
+    "tests/autonomy-chat-intent.test.mjs",
+    "tests/capability-chat-routing.test.mjs",
+    "tests/self-state-introspection.test.mjs",
+    "tests/chat-gap-development-routing.test.mjs",
+    "tests/evolution-chat-gap-e2e.test.mjs",
+    "tests/capability-inventory-gate.test.mjs",
+    "tests/gen2/skill-registry.test.mjs",
+    "tests/gen2/skill-registry-runtime.test.mjs",
+    "tests/max-roadmap-dependency-priority.test.mjs"
+  ],
+  "zeroCostTests": [
+    "tests/autonomy-runtime.test.mjs",
+    "tests/autonomy-runtime-lease.test.mjs",
+    "tests/autonomy-objective-admission.test.mjs",
+    "tests/max-passive-queue-single-flight.test.mjs",
+    "tests/dev-bridge-teacher-gate.test.mjs",
+    "tests/pc-max-batch.test.mjs",
+    "tests/waiting-teacher-runtime-fix.test.mjs",
+    "tests/passive-state-recovery.test.mjs",
+    "tests/autonomy-activity-detail.test.mjs",
+    "tests/autonomy-completion-gates.test.mjs",
+    "tests/autonomy-supervisor.test.mjs",
+    "tests/autonomy-implementation-planner.test.mjs",
+    "tests/owner-chat-roadmap-id.test.mjs",
+    "tests/gen2/self-audit-supervisor.test.mjs",
+    "tests/evolution-proof-runner.test.mjs",
+    "tests/release-launch-bootstrap.test.mjs",
+    "tests/gen2/github-actions-oidc.test.mjs",
+    "tests/gen2/capability-watch-production-proof.test.mjs"
+  ],
+  "syntax": [
+    "src/evolution/chat-intent.js",
+    "src/evolution/semantic-intent.js",
+    "src/evolution/autonomy-runtime.js",
+    "src/dev/d1-dev-job-repository.js",
+    "src/evolution/passive-state-recovery.js",
+    "src/evolution/autonomy-supervisor.js",
+    "src/evolution/evolution-proof-runner.js",
+    "src/evolution/release-launch-bootstrap.js",
+    "src/security/github-actions-oidc.js",
+    "src/evaluation/capability-watch-runtime.js"
+  ],
+  "full": true,
+  "check": true,
+  "security": true,
+  "install": true
+},
+{
+  "name": "contingency-external-monitor",
+  "paths": [
+    "src/continuity/**",
+    "src/evolution/autonomy-runtime.js",
+    "src/index.js",
+    "src/security/http-auth-policy.js",
+    "tests/contingency-*.test.mjs",
+    "tests/life-contingency.test.mjs",
+    "tests/countermeasure-actions.test.mjs",
+    "tests/passive-state-recovery.test.mjs",
+    "tests/gen2/sovereign-regeneration-*.test.mjs",
+    "tests/replacement-catalog.test.mjs",
+    "tests/replacement-attestation.test.mjs",
+    "tests/public-contingency-heartbeat.test.mjs",
+    "tests/shardvault-reconstruction-stress.test.mjs",
+    "tests/maintenance/r2-snapshot-discovery.test.mjs",
+    "release-tools/predeploy-backup-refresh/**",
+    "src/backup/**",
+    "tests/predeploy-d1-restore-proof.test.mjs",
+    "tests/maintenance/system-restore-proof.test.mjs",
+    "src/continuity/external-health-monitor.js",
+    "scripts/run-external-contingency-monitor.mjs",
+    "scripts/contingency-source-rescue.mjs",
+    "tests/external-health-monitor.test.mjs",
+    ".github/workflows/contingency-external-monitor.yml"
+  ],
+  "tests": [
+    "tests/contingency-*.test.mjs",
+    "tests/life-contingency.test.mjs",
+    "tests/countermeasure-actions.test.mjs",
+    "tests/replacement-catalog.test.mjs",
+    "tests/replacement-attestation.test.mjs",
+    "tests/public-contingency-heartbeat.test.mjs",
+    "tests/external-health-monitor.test.mjs",
+    "tests/shardvault-reconstruction-stress.test.mjs",
+    "tests/passive-state-recovery.test.mjs",
+    "tests/predeploy-d1-restore-proof.test.mjs",
+    "tests/maintenance/system-restore-proof.test.mjs",
+    "tests/maintenance/r2-snapshot-discovery.test.mjs",
+    "tests/gen2/sovereign-regeneration-*.test.mjs"
+  ],
+  "install": true
+}
+,
+{
+  "name": "mel-context-02-long-context-ci",
+  "paths": [
+    "src/core/orchestrator/context-builder.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/context-builder-budget.test.mjs",
+    "tests/context-priority.test.mjs",
+    "tests/tool-context-grounding.test.mjs",
+    ".github/workflows/mel-context-02-long-context-ci.yml"
+  ],
+  "tests": [
+    "tests/context-builder-budget.test.mjs",
+    "tests/context-priority.test.mjs",
+    "tests/tool-context-grounding.test.mjs",
+    "tests/conversation-latest-window.test.mjs"
+  ],
+  "syntax": [
+    "src/core/orchestrator/context-builder.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "security": true
+},
+{
+  "name": "gen2-44-observability-ci",
+  "paths": [
+    "src/capabilities/capability-bus.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "src/diagnostics/health-dashboard.js",
+    "src/diagnostics/runtime-observability.js",
+    "src/diagnostics/system-readiness.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/gen2/runtime-observability.test.mjs",
+    "tests/system-readiness.test.mjs",
+    ".github/workflows/gen2-44-observability-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/runtime-observability.test.mjs",
+    "tests/gen2/health-dashboard.test.mjs",
+    "tests/system-readiness.test.mjs",
+    "tests/capability-permissions-enforcement.test.mjs",
+    "tests/runtime-diagnostics-capabilities.test.mjs"
+  ],
+  "syntax": [
+    "src/capabilities/capability-bus.js",
+    "src/core/orchestrator/gen2-runtime.js",
+    "src/diagnostics/health-dashboard.js",
+    "src/diagnostics/runtime-observability.js",
+    "src/diagnostics/system-readiness.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "npmAudit": true
+},
+{
+  "name": "gen2-45-audit-ci",
+  "paths": [
+    "src/capabilities/capability-bus.js",
+    "src/audit/**",
+    "src/core/orchestrator/gen2-runtime.js",
+    "src/roadmap/master-roadmap.js",
+    "tests/gen2/audit-sensitive-correlation.test.mjs",
+    "tests/gen2/contracts.test.mjs",
+    ".github/workflows/gen2-45-audit-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/audit-sensitive-correlation.test.mjs",
+    "tests/capability-permissions-enforcement.test.mjs",
+    "tests/approval-gates.test.mjs",
+    "tests/gen2/runtime-observability.test.mjs"
+  ],
+  "syntax": [
+    "src/capabilities/capability-bus.js",
+    "src/audit/audit-service.js",
+    "src/core/orchestrator/gen2-runtime.js"
+  ],
+  "install": true,
+  "check": true,
+  "full": true,
+  "security": true
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",
@@ -369,8 +673,8 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  const matched=eligible.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
  const active=matched.length?matched:eligible;
  const force=all||!matched.length;
- const tests=new Set(),syntax=new Set(),routingTests=new Set();
- let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false;
+ const tests=new Set(),zeroCostTests=new Set(),syntax=new Set(),routingTests=new Set();
+ let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false,npmAudit=false;
  for(const f of active) {
   if(f.name==='companion-compute-contracts-ci') {
    for(const t of computeTests)tests.add(t);
@@ -399,11 +703,14 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
      for(const path of matches)tests.add(path);
     } else tests.add(t);
    }
+   for(const t of f.zeroCostTests||[])zeroCostTests.add(t);
+   for(const t of f.syntax||[])syntax.add(t);
+   full ||= !!f.full; npmAudit ||= !!f.npmAudit;
    install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
    check ||= !!f.check;security ||= !!f.security;
   } else throw Error('unhandled family '+f.name);
  }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {families:active.map(f=>f.name),tests:[...tests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full};
+ return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit};
 }

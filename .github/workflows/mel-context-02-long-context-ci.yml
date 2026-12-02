@@ -1,14 +1,7 @@
 name: mel-context-02-long-context-ci
 
 on:
-  pull_request:
-    paths:
-      - 'src/core/orchestrator/context-builder.js'
-      - 'src/roadmap/master-roadmap.js'
-      - 'tests/context-builder-budget.test.mjs'
-      - 'tests/context-priority.test.mjs'
-      - 'tests/tool-context-grounding.test.mjs'
-      - '.github/workflows/mel-context-02-long-context-ci.yml'
+  workflow_dispatch:
   push:
     branches:
       - 'roadmap/mel-context-02-reconciled-20260925'

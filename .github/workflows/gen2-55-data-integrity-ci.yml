@@ -1,17 +1,7 @@
 name: gen2-55-data-integrity-ci
 
 on:
-  pull_request:
-    paths:
-      - 'src/diagnostics/data-integrity.js'
-      - 'src/diagnostics/final-maturity-audit.js'
-      - 'src/capabilities/default-bus.js'
-      - 'src/persistence/migrations.js'
-      - 'src/persistence/gen2-schema.js'
-      - 'src/roadmap/master-roadmap.js'
-      - 'tests/data-integrity.test.mjs'
-      - 'tests/final-maturity-audit.test.mjs'
-      - '.github/workflows/gen2-55-data-integrity-ci.yml'
+  workflow_dispatch:
   push:
     branches:
       - 'roadmap/gen2-55-data-integrity-20260925'
