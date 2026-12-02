@@ -38,6 +38,23 @@ on:
       - 'tests/companion-owner-release-*.test.mjs'
       - 'tests/owner-release-cli-auth.test.mjs'
       - 'tests/helpers/sqlite-d1.mjs'
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'src/devices/computer-agent*.js'
+      - 'src/devices/computer-use.js'
+      - 'tests/computer-agent.test.mjs'
+      - 'tests/windows/companion-dev-executor-controls.ps1'
+      - 'tests/windows/companion-permission-center-controls.ps1'
+      - 'scripts/mel-dev-bridge.mjs'
+      - 'windows-companion/MEL-Companion.cs'
+      - 'tests/windows-companion-unattended-access.ps1'
+      - 'tests/windows/companion-engine-watchdog.ps1'
+      - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
+      - 'tests/windows/companion-result-journal-interprocess.ps1'
+      - 'tests/windows/companion-signed-proposal-canonical-json.ps1'
+      - 'tests/windows/companion-signed-terminal-classifier.ps1'
+      - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
+      - 'scripts/ci/windows-validation-plan.mjs'
+      - 'tests/ci-windows-validation-plan.test.mjs'
   push:
     branches:
       - main
@@ -95,51 +112,102 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: windows-release-build-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   contract:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      package: ${{ steps.route.outputs.package }}
+      ui: ${{ steps.route.outputs.ui }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
           cache: npm
+      - name: Route package and native UI checks on the exact PR change set
+        id: route
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          node --test tests/ci-windows-validation-plan.test.mjs
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {selectPlan} from './scripts/ci/windows-validation-plan.mjs';
+          const event=process.env.CI_EVENT;
+          let changed=[];
+          if(event==='pull_request'){
+            for(const sha of [process.env.CI_BASE,process.env.CI_HEAD]){
+              if(!/^[a-f0-9]{40}$/.test(sha||''))throw Error('missing exact PR SHA');
+            }
+            if(!process.env.CI_BASE_REF)throw Error('missing PR base ref');
+            changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'...'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+          }
+          const plan=selectPlan(changed,{event,baseRef:process.env.CI_BASE_REF});
+          for(const [key,value] of Object.entries(plan))appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');
+          console.log(JSON.stringify(plan));
+          JS
       - name: Install exact lockfile
+        if: steps.route.outputs.package == 'true'
         run: npm ci
       - name: GEN2-59 contract tests
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs
 
       - name: Cross-session desktop mutex contract
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-desktop-global-mutex.test.mjs
       - name: Engine supervisor restart backoff contract
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-engine-restart-backoff.test.mjs
       - name: Single retry after immediate engine exit contract
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-engine-restart-retry.test.mjs
       - name: Heartbeat recovery and supervisor serialization contract
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-heartbeat-recovery.test.mjs
       - name: Actual packaged heartbeat loopback contract
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-heartbeat-loopback.test.mjs
 
       - name: Signed Windows Companion proposal contracts
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/computer-companion-api.test.mjs tests/companion-proposal-capabilities.test.mjs tests/companion-signed-proposal-windows.test.mjs
       - name: MCP owner consent and proposal contracts
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/mel-companion-mcp.test.mjs
       - name: Permission Broker V1 grant, authorization and revocation contracts
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/security/permission-broker.test.mjs
       - name: Native PowerShell engine and bounded process contracts
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-powershell-engine-contract.test.mjs tests/companion-exec-pipe-drain.test.mjs
       - name: Companion startup entry lifecycle contract
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-startup-entry.test.mjs
       - name: Owner release lifecycle, D1 CAS and CLI identity contracts
+        if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-owner-release-plan.test.mjs tests/companion-owner-release-d1.test.mjs tests/owner-release-cli-auth.test.mjs tests/companion-owner-release-gh.test.mjs
       - name: Repository syntax
+        if: steps.route.outputs.package == 'true'
         run: npm run check
 
   package:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     needs: contract
+    if: needs.contract.outputs.package == 'true' || needs.contract.outputs.ui == 'true'
     env:
       RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '2.3.21' }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
@@ -157,7 +225,87 @@ jobs:
           if ($expected -notmatch '^[0-9a-f]{40}$') { throw "WINDOWS_RELEASE_EXPECTED_SHA_INVALID" }
           if ($actual -ne $expected) { throw "WINDOWS_RELEASE_EXACT_SHA_MISMATCH:$actual" }
 
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        if: needs.contract.outputs.ui == 'true'
+        with:
+          node-version: '22'
+      - name: Install exact Node lockfile for computer-agent contract tests
+        if: needs.contract.outputs.ui == 'true'
+        shell: pwsh
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Compile native Companion controls
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $sourcePath = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
+          & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath
+          if ($LASTEXITCODE -ne 0) { throw 'COMPANION_NATIVE_COMPILE_FAILED' }
+      - name: Construct native Permission Center without credentials or network
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-permission-center-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
+      - name: Dev Executor controls with real Windows Node processes
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-dev-executor-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
+      - name: Verify native recovery policy for a stalled PowerShell engine
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-engine-watchdog.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
+      - name: Run signed proposal and local allowlist contract tests
+        if: needs.contract.outputs.ui == 'true'
+        shell: pwsh
+        run: node --test tests/companion-signed-proposal-windows.test.mjs
+      - name: Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: .\\tests\\windows\\companion-signed-proposal-canonical-json.ps1
+      - name: Verify signed PowerShell terminal classifier on Windows PowerShell 5.1
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: .\\tests\\windows\\companion-signed-terminal-classifier.ps1
+      - name: Run computer-agent queue, timeout and result diagnostics tests
+        if: needs.contract.outputs.ui == 'true'
+        shell: pwsh
+        run: node --test tests/computer-agent.test.mjs
+      - name: Verify local grants and exact app aliases on Windows PowerShell
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: .\tests\windows-companion-unattended-access.ps1
+      - name: System.exec liveness, pipe draining, owner stop and timeout smoke
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-system-exec-liveness-smoke.ps1
+      - name: Verify encrypted result journal survives network outage across PowerShell processes
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-result-journal-interprocess.ps1
+      - name: Engine parses and assets/dist are identical
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: |
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'assets/MEL-Computer-Companion.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { $errors | ForEach-Object { Write-Host $_ }; throw "ENGINE_PARSE_FAILED" }
+          if ((Get-FileHash assets/MEL-Computer-Companion.ps1).Hash -ne (Get-FileHash dist/MEL-Computer-Companion.ps1).Hash) { throw "ENGINE_COPIES_DIFFER" }
+      - name: Assert live Windows UIA scenario is reserved for interactive Companion acceptance
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: |
+          # GitHub-hosted runners have a non-user desktop; their Notepad window
+          # exposes only anonymous Pane nodes. Do not mislabel CI as a real-PC test.
+          # This job validates engine syntax and distribution parity only.
+          $tokens = $null; $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'assets/MEL-Computer-Companion.ps1'), [ref]$tokens, [ref]$errors)
+          $functions = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
+          foreach ($required in @('Get-UiSnapshot', 'Perform-Step')) {
+            if ($required -notin $functions) { throw "COMPANION_ENTRYPOINT_MISSING:$required" }
+          }
+          Write-Host "::notice title=Real PC acceptance still required::F5/F6 UIA, typing and screenshot need Windows Companion running on an interactive user desktop; this CI does not certify them."
+
       - name: Parse PowerShell sources
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $files = @(
@@ -192,17 +340,21 @@ jobs:
           }
 
       - name: Qualify owner updater preflight without modifying the installed PC
+        if: needs.contract.outputs.package == 'true'
         shell: powershell
         run: .\tests\windows\companion-updater-preflight.ps1
 
       - name: Prove PNG screenshot upload is a raw byte array
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: ./tests/windows-companion-png-payload.ps1
 
       - name: Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1
+        if: needs.contract.outputs.package == 'true' && needs.contract.outputs.ui != 'true'
         shell: powershell
         run: .\\tests\\windows\\companion-signed-proposal-canonical-json.ps1
       - name: Qualify native PowerShell engine 54 cases on Windows PowerShell 5.1
+        if: needs.contract.outputs.package == 'true'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -211,6 +363,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "WINDOWS_POWERSHELL_ENGINE_TEST_FAILED:$LASTEXITCODE" }
           if (($testOutput -join "`n") -notmatch 'WINDOWS_POWERSHELL_ENGINE_TESTS=54/54') { throw 'WINDOWS_POWERSHELL_ENGINE_TEST_COUNT_54_NOT_CONFIRMED' }
       - name: Prove Global Windows desktop mutex excludes a second process
+        if: needs.contract.outputs.package == 'true'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -218,11 +371,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "GLOBAL_MUTEX_TEST_EXIT_$LASTEXITCODE" }
 
       - name: Prove unattended opt-in and immediate local revocation on Windows
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: ./tests/windows-companion-unattended-access.ps1
 
       - name: Require signing secrets for signed release
-        if: env.SIGNED_RELEASE == 'true'
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
         shell: pwsh
         env:
           MEL_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.MEL_WINDOWS_SIGNING_PFX_BASE64 }}
@@ -232,13 +386,13 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:MEL_WINDOWS_SIGNING_PFX_PASSWORD)) { throw "WINDOWS_SIGN_PASSWORD_SECRET_MISSING" }
 
       - name: Build unsigned package
-        if: env.SIGNED_RELEASE != 'true'
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA"
 
       - name: Build signed package
-        if: env.SIGNED_RELEASE == 'true'
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
         shell: pwsh
         env:
           MEL_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.MEL_WINDOWS_SIGNING_PFX_BASE64 }}
@@ -247,6 +401,7 @@ jobs:
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
 
       - name: Exercise actual packaged Heartbeat 503-to-200 recovery on loopback only
+        if: needs.contract.outputs.package == 'true'
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -255,6 +410,7 @@ jobs:
           & ./tests/windows/companion-heartbeat-loopback.ps1 -CompanionExe $exe
 
       - name: Prove packaged PowerShell engine is complete and executable
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
@@ -266,6 +422,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "WINDOWS_POWERSHELL_ENGINE_PACKAGE_TEST_FAILED:$LASTEXITCODE" }
 
       - name: Prove Windows release includes owner-consented MCP bridge
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
@@ -274,6 +431,7 @@ jobs:
           }
 
       - name: Smoke test packaged MCP stdio handshake
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
@@ -298,6 +456,7 @@ jobs:
           }
 
       - name: Smoke test packaged MCP PowerShell launcher
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
@@ -325,6 +484,7 @@ jobs:
           }
 
       - name: Verify MCP launcher fails closed without owner configuration
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
@@ -344,6 +504,7 @@ jobs:
           $global:LASTEXITCODE = 0
 
       - name: Verify packaged MCP rejects malformed owner tokens
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $launcher = ".windows-release/MEL-Windows-$env:RELEASE_VERSION/Start-MEL-Companion-MCP.ps1"
@@ -364,11 +525,13 @@ jobs:
           $global:LASTEXITCODE = 0
 
       - name: Verify release package
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           ./scripts/verify-windows-release.ps1 -PackageDir "artifacts/windows" -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA"
 
       - name: Prove MINI USB helper requires owner confirmation before bootloader access
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -393,7 +556,7 @@ jobs:
           $global:LASTEXITCODE = 0
 
       - name: Verify Authenticode for signed release
-        if: env.SIGNED_RELEASE == 'true'
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
@@ -403,6 +566,7 @@ jobs:
           }
 
       - name: Prove archive metadata matches the packaged SHA
+        if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
           $path = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json"
@@ -415,6 +579,7 @@ jobs:
           }
 
       - name: Upload Windows release artifacts
+        if: needs.contract.outputs.package == 'true'
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
         with:
           name: MEL-Windows-${{ github.event_name }}-${{ env.RELEASE_VERSION }}-${{ env.EXPECTED_SHA }}

@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {packagePaths,uiPaths,sharedPaths,selectPlan} from '../scripts/ci/windows-validation-plan.mjs';
+const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+test('Windows package and UI share a machine only when selected, preserving manual and push behavior',()=>{
+ assert.deepEqual(selectPlan(['src/devices/computer-agent-worker.js']),{package:false,ui:true});
+ assert.deepEqual(selectPlan(['src/security/permission-broker.js']),{package:true,ui:false});
+ assert.deepEqual(selectPlan(['windows-companion/MEL-Companion.cs']),{package:true,ui:true});
+ assert.deepEqual(selectPlan(['windows-companion/MEL-Companion.cs'],{baseRef:'integration'}),{package:true,ui:false});
+ for(const event of ['push','workflow_dispatch'])assert.deepEqual(selectPlan([],{event}),{package:true,ui:false});
+ assert.deepEqual(selectPlan(sharedPaths),{package:true,ui:true});
+ for(const p of packagePaths)assert.ok(selectPlan([p]).package,p);
+ for(const p of uiPaths)assert.ok(selectPlan([p]).ui,p);
+});
+test('Every original Windows UI step remains on the shared runner and manual UI is retained',()=>{
+ const w=read('.github/workflows/windows-release-build.yml');
+ const ui=read('.github/workflows/companion-ui-snapshot-windows-ci.yml');
+ const trigger=w.slice(w.indexOf('  pull_request:'),w.indexOf('  push:'));
+ for(const p of [...packagePaths,...uiPaths,...sharedPaths])assert.ok(trigger.includes("      - '"+p+"'"),p);
+ assert.doesNotMatch(ui,/^  pull_request:/m);
+ assert.match(ui,/^  workflow_dispatch:/m);
+ const pkg=w.slice(w.indexOf('  package:\n'),w.indexOf('  publish-signed-release:'));
+ for(const m of ui.matchAll(/^      - name: (.+)$/gm))assert.ok(pkg.includes('      - name: '+m[1]),m[1]);
+ assert.equal((pkg.match(/runs-on: windows-latest/g)||[]).length,1);
+ assert.match(pkg,/needs\.contract\.outputs\.package == 'true' \|\| needs\.contract\.outputs\.ui == 'true'/);
+ assert.match(pkg,/needs\.contract\.outputs\.package == 'true' && needs\.contract\.outputs\.ui != 'true'/);
+ assert.match(pkg,/if: needs\.contract\.outputs\.ui == 'true'/);
+ assert.match(pkg,/WINDOWS_RELEASE_EXACT_SHA_MISMATCH/);
+ assert.match(w,/if: github\.event_name == 'workflow_dispatch' && inputs\.signed_release == true && github\.ref == 'refs\/heads\/main'/);
+ assert.ok(w.includes("cancel-in-progress: "+"$"+"{{ github.event_name == 'pull_request' }}"));
+});

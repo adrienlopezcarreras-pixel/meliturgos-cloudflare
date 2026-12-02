@@ -4,26 +4,7 @@ name: companion-ui-snapshot-windows-ci
 # not expose a normal interactive Notepad UIA tree. F5/F6 functional acceptance
 # must run on the user's authorized, interactive Windows Companion.
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'assets/MEL-Computer-Companion.ps1'
-      - 'dist/MEL-Computer-Companion.ps1'
-      - 'src/devices/computer-agent*.js'
-      - 'src/devices/computer-use.js'
-      - 'tests/computer-agent.test.mjs'
-      - 'tests/windows/companion-dev-executor-controls.ps1'
-      - 'tests/windows/companion-permission-center-controls.ps1'
-      - 'scripts/mel-dev-bridge.mjs'
-      - 'windows-companion/MEL-Companion.cs'
-      - 'tests/windows-companion-unattended-access.ps1'
-      - 'tests/windows/companion-engine-watchdog.ps1'
-      - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
-      - 'tests/windows/companion-result-journal-interprocess.ps1'
-      - 'tests/windows/companion-signed-proposal-canonical-json.ps1'
-      - 'tests/windows/companion-signed-terminal-classifier.ps1'
-      - 'tests/companion-signed-proposal-windows.test.mjs'
-      - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
+  # Automatic PR validation shares the windows-release-build runner.
   workflow_dispatch:
 
 permissions:
