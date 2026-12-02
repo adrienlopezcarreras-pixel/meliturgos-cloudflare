@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deletableBranches, applyTarget } from '../scripts/ops/branch-cleanup.mjs';
+import { deletableBranches, applyTarget, protectedOpenRefs, mainMergedHeads } from '../scripts/ops/branch-cleanup.mjs';
 
 test('branch cleanup keeps protected, open and unmerged branches', () => {
   const branches = [
@@ -33,4 +33,16 @@ test('cleanup skips moved, protected, missing and reopened branches',async()=>{
 });
 test('a failed lease is surfaced rather than silently deleting a newer head',async()=>{
  await assert.rejects(applyTarget({name:'fix/example',sha:'old'},{readBranch:async()=>({commit:{sha:'old'}}),readOpenHeads:async()=>new Set(),deleteWithLease:async()=>{throw Error('stale lease')}}),/stale lease/);
+});
+
+test('open PR target branches and same-repository source branches are retained',()=>{
+ const repo='owner/repo';
+ const side=ref=>({ref,repo:{full_name:repo}});
+ assert.deepEqual([...protectedOpenRefs([{head:side('fix/open'),base:side('integration/active')},{head:{ref:'foreign',repo:{full_name:'other/repo'}},base:side('main')}],repo)],['fix/open','integration/active','main']);
+});
+test('only merged PRs with a merge commit reachable from main qualify',()=>{
+ const repo='owner/repo',a='a'.repeat(40),b='b'.repeat(40);
+ const pr=(ref,base,sha)=>({merged_at:'2026-12-01',base:{ref:base,repo:{full_name:repo}},head:{ref,sha:'head',repo:{full_name:repo}},merge_commit_sha:sha});
+ const result=mainMergedHeads([pr('fix/yes','main',a),pr('fix/integration','integration',a),pr('fix/unknown','main',b)],repo,(_,sha)=>sha===a);
+ assert.deepEqual([...result.keys()],['fix/yes']);
 });

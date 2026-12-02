@@ -15,6 +15,28 @@ export function deletableBranches({ branches, openHeads, mergedHeads, ancestorOf
   return out;
 }
 
+// An integration-only merge is not a proof of inclusion in main.
+export function protectedOpenRefs(prs, repo) {
+  const refs = new Set();
+  for (const p of prs) {
+    for (const side of [p.head,p.base]) {
+      if (side?.repo?.full_name === repo && typeof side.ref === 'string') refs.add(side.ref);
+    }
+  }
+  return refs;
+}
+export function mainMergedHeads(prs, repo, ancestorOfMain) {
+  const heads = new Map();
+  for (const p of prs) {
+    if (p.merged_at && p.base?.ref === 'main' && p.base?.repo?.full_name === repo &&
+        p.head?.repo?.full_name === repo && /^[a-f0-9]{40}$/.test(p.merge_commit_sha || '') &&
+        ancestorOfMain('merge-commit',p.merge_commit_sha)) {
+      if (!heads.has(p.head.ref)) heads.set(p.head.ref,p.head.sha);
+    }
+  }
+  return heads;
+}
+
 async function gh(path, { method = 'GET' } = {}) {
   const res = await fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/${path}`, {
     method,
@@ -64,7 +86,7 @@ async function main() {
             try { return await gh('branches/'+encodeURIComponent(name)); }
             catch(e) { if (e.message.endsWith('HTTP 404')) return null; throw e; }
           },
-          readOpenHeads: async name => new Set((await pages('pulls?state=open&head='+encodeURIComponent(process.env.GITHUB_REPOSITORY.split('/')[0]+':'+name))).map(p=>p.head.ref)),
+          readOpenHeads: async name => protectedOpenRefs([...(await pages('pulls?state=open&head='+encodeURIComponent(process.env.GITHUB_REPOSITORY.split('/')[0]+':'+name))),...(await pages('pulls?state=open&base='+encodeURIComponent(name)))],process.env.GITHUB_REPOSITORY),
           deleteWithLease: async (name, sha) => {
             const ref = 'refs/heads/'+name;
             execFileSync('git', ['push', '--force-with-lease='+ref+':'+sha, 'origin', ':'+ref], {stdio:'pipe'});
@@ -78,11 +100,11 @@ async function main() {
     return;
   }
   const branches = (await pages('branches')).map(b => ({ name: b.name, sha: b.commit.sha, protected: b.protected }));
-  const openHeads = new Set((await pages('pulls?state=open')).map(p => p.head.ref));
-  const mergedHeads = new Map((await pages('pulls?state=closed')).filter(p => p.merged_at).map(p => [p.head.ref, p.head.sha]));
+  const openHeads = protectedOpenRefs(await pages('pulls?state=open'),process.env.GITHUB_REPOSITORY);
   const ancestorOfMain = (name, sha) => {
     try { execFileSync('git', ['merge-base', '--is-ancestor', sha, 'origin/main'], { stdio: 'ignore' }); return true; } catch { return false; }
   };
+  const mergedHeads = mainMergedHeads(await pages('pulls?state=closed'),process.env.GITHUB_REPOSITORY,ancestorOfMain);
   const targets = deletableBranches({ branches, openHeads, mergedHeads, ancestorOfMain });
   console.log(JSON.stringify({ branches: branches.length, deletable: targets.length, apply }));
   // Persist the immutable name/SHA inventory before any deletion is allowed.
