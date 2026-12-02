@@ -212,3 +212,35 @@ test('PowerShell discovery gate performs only bounded unauthenticated metadata G
   assert.deepEqual(calls.sort(),[issuer+'/.well-known/oauth-authorization-server',new URL(resource).origin+'/.well-known/oauth-protected-resource/mcp'].sort());
   await assert.rejects(inspectPowerShellDiscovery('disabled',async()=>({ok:false})),/DISCOVERY_HTTP_ERROR/);
 });
+
+
+test('code-only auth refresh retains live OAuth client and KV, never secret contents or PowerShell activation', async () => {
+  const {prepareAuthRefreshConfig} = await import('../scripts/prepare-companion-auth-release.mjs');
+  const binding=(name,text)=>({name,type:'plain_text',text});
+  const settings={success:true,result:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags,bindings:[
+    binding('GITHUB_OAUTH_ENABLED','true'),binding('GITHUB_OWNER_USER_ID',config.vars.GITHUB_OWNER_USER_ID),
+    binding('GITHUB_OAUTH_REDIRECT_URI',config.vars.GITHUB_OAUTH_REDIRECT_URI),binding('GITHUB_OAUTH_CLIENT_ID','fixture-client-id'),
+    {name:'OAUTH_KV',type:'kv_namespace',namespace_id:'1234567890abcdef1234567890abcdef'},
+    {name:'GITHUB_OAUTH_CLIENT_SECRET',type:'secret_text',text:'fixture-secret-never-copy'},
+    binding('COMPANION_MCP_HTTP_ENABLED','true')
+  ]}};
+  const out=prepareAuthRefreshConfig(config,settings);
+  assert.equal(out.keep_vars,true);
+  assert.equal(out.vars.GITHUB_OAUTH_ENABLED,'true');
+  assert.equal(out.vars.GITHUB_OAUTH_CLIENT_ID,'fixture-client-id');
+  assert.equal(out.vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');
+  assert.equal(out.kv_namespaces[0].id,'1234567890abcdef1234567890abcdef');
+  assert.doesNotMatch(JSON.stringify(out),/fixture-secret-never-copy|REPLACE_WITH_/);
+  assert.equal(out.vars.COMPANION_MCP_HTTP_ENABLED,undefined);
+  const mutate=fn=>{const s=structuredClone(settings);fn(s.result.bindings,s.result);return s;};
+  for (const [change,error] of [
+    [b=>b.push(binding('COMPANION_MCP_POWERSHELL_ENABLED','true')), 'AUTH_POWERSHELL_ALREADY_ENABLED'],
+    [b=>b.push({name:'OTHER_KV',type:'kv_namespace',namespace_id:'1'.repeat(32)}), 'AUTH_UNEXPECTED_RESOURCE_BINDING'],
+    [b=>b.push(binding('GITHUB_OAUTH_CLIENT_ID','second-id')), 'AUTH_BINDINGS_INVALID'],
+    [b=>b.find(x=>x.name==='GITHUB_OWNER_USER_ID').text='wrong', 'AUTH_OWNER_OR_CALLBACK_MISMATCH'],
+    [b=>b.find(x=>x.name==='GITHUB_OAUTH_CLIENT_ID').text='REPLACE_WITH_CLIENT', 'AUTH_CLIENT_ID_INVALID'],
+    [b=>b.find(x=>x.name==='OAUTH_KV').namespace_id='0'.repeat(32), 'AUTH_KV_INVALID'],
+    [b=>b.splice(b.findIndex(x=>x.name==='GITHUB_OAUTH_CLIENT_SECRET'),1), 'AUTH_SECRET_MISSING'],
+    [(b,r)=>r.compatibility_date='1900-01-01', 'AUTH_COMPATIBILITY_MISMATCH']
+  ]) assert.throws(()=>prepareAuthRefreshConfig(config,mutate(change)),new RegExp(error));
+});
