@@ -634,3 +634,17 @@ for(const flag of ['MEL_MCP_TEST_LOST_SUBMIT_ACK','MEL_MCP_TEST_ABORTED_SUBMIT']
   assert.equal(JSON.stringify(results).includes('"executed":true'),false);
  });
 }
+
+test('PowerShell MCP fails closed if the idempotent route is not deployed',async()=>{
+ const results=await request([{jsonrpc:'2.0',id:223,method:'tools/call',
+  params:{name:'mel_companion_powershell_exec',arguments:{computer_id:'win-test',command:'Get-Date'}}}],{
+   MEL_MCP_SERVER_URL:'https://mel.example.test/',
+   MEL_MCP_OWNER_TOKEN:'fixture-powershell-owner-token',
+   MEL_MCP_TEST_IDEMPOTENT_ROUTE_MISSING:'1',
+   NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
+ });
+ assert.equal(results.length,1);
+ assert.equal(results[0].result.isError,true);
+ assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_HTTP_404:COMPUTER_ROUTE_NOT_FOUND');
+ assert.equal(JSON.stringify(results).includes('"queued":true'),false);
+});
