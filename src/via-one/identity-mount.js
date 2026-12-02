@@ -49,7 +49,7 @@ export async function maybeHandleViaIdentity(request,env={}){
  }
  if((u.pathname.startsWith(prefix+'handoff/')||['/via-one/handoff','/via-one/handoff.css','/via-one/handoff.js'].includes(u.pathname))&&(env.VIA_NATIVE_ENABLED!=='true'||typeof env.VIA_NATIVE_SERVICE?.fetch!=='function'))return reply(503,'NATIVE_UNAVAILABLE');
  if(deviceAssets.has(u.pathname))return env.VIA_DEVICE_ENROLLMENT_ENABLED==='true'?secure(createDeviceEnrollmentPage({origin})(request)):reply(503,'DEVICE_ENROLLMENT_UNAVAILABLE');
- if(assets.has(u.pathname))return secure(createIdentityPage({origin})(request)??createPermissionCenterPage({origin})(request)??createNativeHandoffPage({origin})(request));
+ if(assets.has(u.pathname))return secure(createIdentityPage({origin,enableDeviceEnrollment:env.VIA_DEVICE_ENROLLMENT_ENABLED==='true'})(request)??createPermissionCenterPage({origin})(request)??createNativeHandoffPage({origin})(request));
  const method=routes.get(u.pathname.slice(prefix.length));
  if(!u.pathname.startsWith(prefix)||!method)return reply(404,'NOT_FOUND');
  if(request.method!==method)return reply(405,'METHOD_DENIED',{allow:method});
