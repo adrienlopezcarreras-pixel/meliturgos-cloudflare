@@ -18,7 +18,7 @@
         "3377": "6e4d0b7b07eb06a06622262abccf6ff9b0085717"
       },
       "candidate_heads": {
-        "3377": "7e3c9ae262da954c22b37e17207a8c14be8d7466"
+        "3377": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
@@ -43,10 +43,9 @@
             "scope": "PR-triggered runs returned by GitHub connector, not production"
           },
           "latest_exact_head": {
-            "sha": "7e3c9ae262da954c22b37e17207a8c14be8d7466",
-            "returned_workflows": 13,
-            "unfinished": 13,
-            "scope": "PR-triggered runs returned at initial observation; not production"
+            "sha": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770",
+            "returned_workflows": 0,
+            "scope": "No runs returned at initial observation; not qualification"
           }
         }
       },
@@ -70,7 +69,8 @@
         "remote_timeout_terminal_timestamp",
         "single_step_receipt_cardinality_and_boolean_validation",
         "cross_lane_periodic_receipt_recovery",
-        "scheduled_remote_receipt_reconciliation"
+        "scheduled_remote_receipt_reconciliation",
+        "scheduled_multi_authority_receipt_recovery_isolation"
       ],
       "dependencies": [
         2,
@@ -82,7 +82,7 @@
         "External executor already in flight cannot be assumed cancelled",
         "MAX production control endpoint unavailable from current web environment; actual stop reason unverified"
       ],
-      "next_action": "Qualify scheduled reconciliation exact HEAD, reconcile main before merge, integrate Permission Broker and verify production MAX state. No owner-stop override.",
+      "next_action": "Qualify scheduled and multi-authority reconciliation exact HEAD, merge when checks pass, integrate Permission Broker and verify production MAX state. No owner-stop override.",
       "budget_extra_eur": 0,
       "local_sqlite_proof": {
         "assertions_passed": 10,
@@ -175,6 +175,13 @@
         ],
         "tests_added": 3,
         "scope": "existing quarter-hour and hourly cron; recovery only, no dispatch/replay; Miniflare D1 test code committed, qualification pending",
+        "production": false
+      },
+      "latest_receipt_isolation": {
+        "commit": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770",
+        "code_commit": "e3981690c123e1a5d273f1db7ac974d9e14908f8",
+        "tests_added": 2,
+        "scope": "Fixed authority slots independently reconciled; invalid slot remains fenced; legacy multi-slot and corrupt receipt isolation tests pending exact HEAD CI",
         "production": false
       }
     },
