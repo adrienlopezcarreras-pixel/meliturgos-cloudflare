@@ -1,9 +1,9 @@
 # VIA ONE — Cahier des charges maître
 **Développé par Adrien Lopez** — créateur, fondateur et propriétaire déclaré.
-Révision 1 — 2 décembre 2026. Document de pilotage vivant, pas une certification.
+Révision 2 — 2 décembre 2026. Document de pilotage vivant, pas une certification.
 
 ## 1. Objet et sources de vérité
-VIA ONE : interface universelle pour tout faire, propulsée par l'IA. Un espace de travail portable qui fédère les moteurs existants, les services connectés et les intégrations futures. La définition fonctionnelle est le [manifeste fondateur](MANIFESTE_FONDATEUR.md). La réception est structurée par [24 scénarios utilisateurs](scenario-manifest.json), tous non qualifiés à ce stade. Le [registre initial](capabilities.json) contient 92 entrées et le [registre des modules](modules.json) 17 regroupements; aucun de ces nombres n'établit l'exhaustivité historique ou la maturité opérationnelle.
+VIA ONE : interface universelle pour tout faire, propulsée par l'IA. Un espace de travail portable qui fédère les moteurs existants, les services connectés et les intégrations futures. La définition fonctionnelle est le [manifeste fondateur](MANIFESTE_FONDATEUR.md). La réception est structurée par [31 scénarios utilisateurs](scenario-manifest.json), tous non qualifiés à ce stade. Le [registre initial](capabilities.json) contient 92 entrées et le [registre des modules](modules.json) 17 regroupements; aucun de ces nombres n'établit l'exhaustivité historique ou la maturité opérationnelle.
 Conserver les contrats existants : [architecture](../VIA_ONE_ARCHITECTURE.md), [UX](UX_DESIGN_CONTRACT.md), [convergence MEL](MEL_WEB_CONVERGENCE.md), [identité](IDENTITY_ROADMAP.md), [projets](PROJECT_HUB_CONTRACT.md), [synchronisation](CHECKPOINT_SYNC_CONTRACT.md), [commerce](PRODUCT_COMMERCIAL_DIRECTION.md), [propriété](PRODUCT_OWNERSHIP.md). Chaque décision nouvelle doit être versionnée sans écraser les travaux concurrents.
 
 ## 2. Scénarios de réception
@@ -64,3 +64,7 @@ P4 produit : preuves de sécurité, performance, licences, droits, support; bêt
 ## 10. Définition de terminé
 Pour chaque exigence/scénario : code réel, source et HEAD, version distribuée, test automatisé pertinent, résultat observé de bout en bout, preuve datée, procédure de diagnostic et rollback, sécurité et non-régression. Un prototype, un test avec double ou une CI seule ne démontre pas une exécution réelle sur Windows. Aucun scénario déclaré qualifié sans preuve suffisante. Test final sur ordinateur propre compatible, PC principal éteint, PC tiers sans admin, réseau intermittent, gros fichiers, deux comptes isolés, révocation, module incompatible et update interrompue; conserver les données et reprendre sans simulation.
 L'objectif de couverture totale exige d'abord un inventaire exhaustif et rapproché de tous les travaux. Ne pas annoncer 100% sur le seul registre initial. La livraison commerciale reste bloquée tant que les exigences critiques ne sont pas démontrées.
+
+## 11. Deux éditions et réception commerciale
+Appliquer [DUAL_EDITION_CONTRACT.md](DUAL_EDITION_CONTRACT.md) : autorisations internes existantes préservées, politique commerciale distincte et restrictive par défaut, mêmes composants métier. Les deux éditions avancent en parallèle. Aucune modification de droits par ce document.
+Les scénarios S25–S31 complètent la réception : assistance intégrée, console de support, incident/correctif, aide, cycle de facturation, actions sensibles Windows et présentation aux éditeurs. Le [contrat de préparation commerciale](COMMERCIAL_READINESS_CONTRACT.md) et les [25 critères bloquants](commercial-readiness.json) sont obligatoires pour la décision de mise en vente. Un registre documentaire ne vaut ni verrou de déploiement technique ni certification. Les contrôles commerciaux doivent être raccordés aux exécuteurs, sans dégrader le chantier interne. Développement à 0 EUR additionnel; dépôt officiel et services payants reportés.
