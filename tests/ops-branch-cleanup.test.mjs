@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { deletableBranches, applyTarget, protectedOpenRefs, mainMergedHeads } from '../scripts/ops/branch-cleanup.mjs';
+import { deletableBranches, applyTarget, protectedOpenRefs, mainMergedHeads, pages } from '../scripts/ops/branch-cleanup.mjs';
 
 test('branch cleanup keeps protected, open and unmerged branches', () => {
   const branches = [
@@ -45,4 +45,35 @@ test('only merged PRs with a merge commit reachable from main qualify',()=>{
  const pr=(ref,base,sha)=>({merged_at:'2026-12-01',base:{ref:base,repo:{full_name:repo}},head:{ref,sha:'head',repo:{full_name:repo}},merge_commit_sha:sha});
  const result=mainMergedHeads([pr('fix/yes','main',a),pr('fix/integration','integration',a),pr('fix/unknown','main',b)],repo,(_,sha)=>sha===a);
  assert.deepEqual([...result.keys()],['fix/yes']);
+});
+
+test('pagination reaches a short final page and preserves existing filters', async () => {
+  const calls = [];
+  const first = Array.from({length:100}, (_,i)=>({id:i}));
+  const last = [{id:100}];
+  const rows = await pages('pulls?state=open', {maxPages:2, request:async url=>{
+    calls.push(url);
+    return calls.length===1 ? first : last;
+  }});
+  assert.deepEqual(rows,[...first,...last]);
+  assert.deepEqual(calls,['pulls?state=open&per_page=100&page=1','pulls?state=open&per_page=100&page=2']);
+});
+
+test('pagination fails closed rather than returning an incomplete protection list', async () => {
+  let calls=0;
+  await assert.rejects(pages('pulls?state=open',{maxPages:2,request:async()=>{
+    calls++;
+    return Array.from({length:100},()=>({}));
+  }}),/Incomplete branch cleanup inventory/);
+  assert.equal(calls,2);
+  await assert.rejects(pages('branches',{request:async()=>({message:'unexpected payload'})}),/Invalid branch cleanup pagination response/);
+});
+
+test('an incomplete open PR inventory prevents deletion at the apply boundary', async () => {
+  const target={name:'fix/example',sha:'old'};
+  await assert.rejects(applyTarget(target,{
+    readBranch:async()=>({commit:{sha:'old'}}),
+    readOpenHeads:async()=>new Set(await pages('pulls?state=open',{maxPages:1,request:async()=>Array(100).fill({})})),
+    deleteWithLease:async()=>assert.fail('deletion on partial inventory')
+  }),/Incomplete branch cleanup inventory/);
 });
