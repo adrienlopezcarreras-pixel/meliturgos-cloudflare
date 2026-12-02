@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {createDeviceAdmission} from '../src/via-one/d1-device-admission.js';
+import {createD1LoginContext} from '../src/via-one/d1-login-context.js';
+import {createD1IdentityStore} from '../src/via-one/d1-identity-store.js';
+import {createD1PasskeyCredentials} from '../src/via-one/d1-passkey-credentials.js';
+import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
+async function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
+ let time=3000000,allowed=true;
+ let c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',edition:'founder',session_id:'session',approval_id:'approval',method:'passkey',temporary:false,approved:true,action:'admit_temporary_device',verified_at:time};
+ const now=()=>time;await provisionSessionFixture(adapter,c);
+ const contexts=createD1LoginContext(adapter,{cryptoProvider:webcrypto,now}),keys=createD1PasskeyCredentials(adapter,{rpID:'example.invalid'}),sessions=createD1IdentityStore(adapter);
+ await contexts.grant(c);await keys.register(c,{id:'key',userHandle:'handle',publicKey:new Uint8Array([1]),counter:0},time);
+ assert.equal(await sessions.issue({...c,authentication_id:'proof',token_hash:'digest',credential_id:'key',credential_rp_id:'example.invalid',issued_at:time,expires_at:time+3600000}),true);
+ const service=createDeviceAdmission({db:adapter,resolveApproval:async()=>c,reserveAttempt:async()=>allowed,cryptoProvider:webcrypto,now});
+ return {db,contexts,keys,sessions,service,c,advance:n=>time+=n,change:p=>c={...c,...p},deny:()=>allowed=false};
+}
+test('single-use invitation creates only a temporary context, with hashed secrets',async t=>{const f=await fixture(t),i=await f.service.invite({});assert.equal(i.execution_authorized,false);assert.notEqual(f.db.prepare('SELECT token_hash FROM via_device_invites').get().token_hash,i.token);const r=await f.service.claim({},{token:i.token});assert.equal(r.session_issued,false);assert.equal(r.execution_authorized,false);assert.notEqual(f.db.prepare('SELECT binding_hash FROM via_device_claims').get().binding_hash,r.binding);const c=await f.contexts.resolve(r.binding);assert.equal(c.device_id,r.device_id);assert.equal(c.owner_id,f.c.owner_id);assert.equal(c.temporary,true);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_identity_sessions_v3').get().n,1);await assert.rejects(f.service.claim({},{token:i.token}));await assert.rejects(f.service.invite({}));});
+test('concurrent claims succeed only once, binding and membership expire',async t=>{const f=await fixture(t),i=await f.service.invite({});const attempts=await Promise.allSettled([1,2].map(()=>f.service.claim({},{token:i.token})));assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);const r=attempts.find(x=>x.status==='fulfilled').value,c=await f.contexts.resolve(r.binding);f.advance(300000);assert.equal(await f.contexts.resolve(r.binding),null);assert.equal(await f.contexts.checkMembership(c),true);f.advance(900000);assert.equal(await f.contexts.checkMembership(c),false);assert.equal(await f.contexts.bind(c),null);});
+test('expired invite or revoked approver session or membership fails closed',async t=>{for(const kind of ['expiry','session','membership','passkey']){const f=await fixture(t),i=await f.service.invite({});if(kind==='expiry')f.advance(120000);if(kind==='session')await f.sessions.revoke('digest',3000000);if(kind==='membership')await f.contexts.revokeMembership(f.c);if(kind==='passkey')await f.keys.revoke(f.c,'key',3000000);await assert.rejects(f.service.claim({},{token:i.token}),{code:'VIA_ADMISSION_CLAIM_DENIED'});assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_device_claims').get().n,0);}});
+test('explicit approval and rate admission required, temporary device cannot authorize admission',async t=>{const f=await fixture(t);f.change({approved:false});await assert.rejects(f.service.invite({}));f.change({approved:true,temporary:true});await assert.rejects(f.service.invite({}));f.change({temporary:false});f.db.prepare('INSERT INTO via_login_temporary_devices VALUES (?,?,?,?,?,?)').run(f.c.tenant_id,f.c.workspace_id,f.c.owner_id,f.c.device_id,f.c.edition,4200000);await assert.rejects(f.service.invite({}),{code:'VIA_ADMISSION_INVITE_DENIED'});f.deny();await assert.rejects(f.service.invite({}),{code:'VIA_ADMISSION_RATE_DENIED'});});
+test('transaction failure rolls back claim and membership',async t=>{const f=await fixture(t),i=await f.service.invite({});f.db.exec("CREATE TRIGGER reject_binding BEFORE INSERT ON via_login_bindings BEGIN SELECT RAISE(ABORT,'test failure'); END");await assert.rejects(f.service.claim({},{token:i.token}));assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_device_claims').get().n,0);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_login_memberships').get().n,1);assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_login_temporary_devices').get().n,0);});
