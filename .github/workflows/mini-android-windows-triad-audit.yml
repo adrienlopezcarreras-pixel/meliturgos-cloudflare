@@ -96,9 +96,9 @@ jobs:
       - name: MINI stale-backup reconciliation read-only safety contract
         run: node --test tests/mini-companion-maintenance-assess.test.mjs
       - name: Backend, Companion, Android and MINI contracts
-        run: node --test tests/computer-companion-api.test.mjs tests/android-companion-api.test.mjs tests/android-companion-source-contract.test.mjs tests/waveshare-terminal-api.test.mjs tests/waveshare-terminal-owner-routes.test.mjs tests/waveshare-terminal-android-sync-contract.test.mjs tests/waveshare-terminal-mobile-status.test.mjs tests/waveshare-terminal-storage.test.mjs tests/waveshare-terminal-release-safety.test.mjs tests/mini-triad-security-contract.test.mjs tests/mini-triad-protocol-contract.test.mjs tests/companion-powershell-engine-contract.test.mjs tests/companion-exec-pipe-drain.test.mjs tests/companion-engine-version.test.mjs
-      - name: Heartbeat retry and real loopback test contracts
-        run: node --test tests/companion-heartbeat-recovery.test.mjs tests/companion-heartbeat-loopback.test.mjs
+        run: node --test tests/computer-companion-api.test.mjs tests/android-companion-api.test.mjs tests/android-companion-source-contract.test.mjs tests/waveshare-terminal-api.test.mjs tests/waveshare-terminal-owner-routes.test.mjs tests/waveshare-terminal-android-sync-contract.test.mjs tests/waveshare-terminal-mobile-status.test.mjs tests/waveshare-terminal-storage.test.mjs tests/waveshare-terminal-release-safety.test.mjs tests/mini-triad-security-contract.test.mjs tests/mini-triad-protocol-contract.test.mjs
+      - name: Mandatory Companion native engine, bounded pipes, version and heartbeat contracts
+        run: node --test tests/companion-powershell-engine-contract.test.mjs tests/companion-exec-pipe-drain.test.mjs tests/companion-engine-version.test.mjs tests/companion-heartbeat-recovery.test.mjs tests/companion-heartbeat-loopback.test.mjs
       - name: Isolated candidate branch context for full suite
         if: github.event_name == 'pull_request'
         run: git checkout -b "candidate/mini-triad-pr-${{ github.event.pull_request.number }}"
@@ -152,13 +152,14 @@ jobs:
             'scripts/build-windows-release.ps1','scripts/verify-windows-release.ps1',
             'windows-companion/MEL-PowerShell-Engine.psm1','windows-companion/MEL-PowerShell-Worker.ps1',
             'windows-companion/Test-MEL-PowerShell-Engine.ps1',
-            'tests/windows/companion-powershell-engine.ps1','tests/windows/companion-system-exec-runtime.ps1')) {
+            'tests/windows/companion-powershell-engine.ps1','tests/windows/companion-system-exec-runtime.ps1',
+            'tests/windows/companion-system-exec-liveness-smoke.ps1')) {
             $tokens=$null; $errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $p),[ref]$tokens,[ref]$errors)
             if($errors.Count -gt 0) { throw "TRIAD_PS_PARSE_FAILED:$p" }
           }
-          ./scripts/build-windows-release.ps1 -Version '2.3.20' -SourceSha '${{ github.sha }}'
-          ./scripts/verify-windows-release.ps1 -PackageDir 'artifacts/windows' -Version '2.3.20' -SourceSha '${{ github.sha }}'
+          ./scripts/build-windows-release.ps1 -Version '2.3.21' -SourceSha '${{ github.sha }}'
+          ./scripts/verify-windows-release.ps1 -PackageDir 'artifacts/windows' -Version '2.3.21' -SourceSha '${{ github.sha }}'
       - name: Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1
         shell: powershell
         run: .\\tests\\windows\\companion-signed-proposal-canonical-json.ps1
@@ -182,11 +183,29 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-system-exec-runtime.ps1"
           if ($LASTEXITCODE -ne 0) { throw "SYSTEM_EXEC_RUNTIME_TEST_EXIT_$LASTEXITCODE" }
+      - name: Qualify Companion supervision, revocation and durable result recovery
+        shell: powershell
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testOutput = & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-system-exec-liveness-smoke.ps1" 2>&1
+          $exitCode = $LASTEXITCODE
+          $testOutput | ForEach-Object { Write-Host $_ }
+          if ($exitCode -ne 0) { throw "COMPANION_LIVENESS_TEST_EXIT_$exitCode" }
+          $log = $testOutput -join "`n"
+          foreach ($marker in @(
+            'PASS: 48-second real child retains liveness and owner controls',
+            'PASS: dedicated PowerShell opt-in revocation is re-read during system.exec',
+            'PASS: unavailable authorization probe fails closed',
+            'PASS: DPAPI result journal survives process restart and network failure'
+          )) {
+            if (!$log.Contains($marker)) { throw "COMPANION_LIVENESS_EVIDENCE_MISSING:$marker" }
+          }
       - name: Execute real Windows Companion self-test without pairing
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = 'artifacts/windows/MEL-Windows-2.3.20.zip'
+          $zip = 'artifacts/windows/MEL-Windows-2.3.21.zip'
           if (!(Test-Path $zip)) { throw 'COMPANION_PACKAGE_MISSING' }
           $dir = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke'
           Expand-Archive -Path $zip -DestinationPath $dir -Force
@@ -199,7 +218,7 @@ jobs:
           if (!(Test-Path $reportPath)) { throw 'COMPANION_SELF_TEST_REPORT_MISSING' }
           $report = Get-Content -Path $reportPath -Raw | ConvertFrom-Json
           if ($report.schema -ne 'mel.windows-companion-self-test.v1') { throw 'COMPANION_SELF_TEST_SCHEMA_INVALID' }
-          if ($report.version -ne '2.3.20') { throw 'COMPANION_SELF_TEST_VERSION_INVALID' }
+          if ($report.version -ne '2.3.21') { throw 'COMPANION_SELF_TEST_VERSION_INVALID' }
           if ($report.remote_access_enabled -ne $false) { throw 'COMPANION_REMOTE_ACCESS_UNEXPECTEDLY_ENABLED' }
           if ($report.config_loaded -ne $false) { throw 'COMPANION_RUNNER_HAS_UNEXPECTED_PAIRING' }
           Write-Host "COMPANION_REAL_EXE_SELF_TEST_PASS version=$($report.version) remote_access=false"

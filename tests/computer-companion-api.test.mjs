@@ -1,7 +1,9 @@
 import { awaitCompanionProposalForMcp } from '../src/devices/companion-mcp-control.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { maybeHandleComputerApi, COMPUTER_API_BASE, CURRENT_COMPANION_ENGINE_VERSION } from '../src/devices/computer-companion-api.js';
+import { maybeHandleComputerApi, COMPUTER_API_BASE } from '../src/devices/computer-companion-api.js';
+import { maybeHandlePermissionBroker } from '../src/security/permission-broker.js';
+import { CompanionProposalWake } from '../src/devices/companion-proposal-wake.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -129,19 +131,40 @@ test('Windows heartbeats merge telemetry instead of erasing richer engine metada
       body:JSON.stringify({pair_code:code,computer_id:'pc-heartbeat'})
     }),env);
     const paired=await pairRes.json();
+    assert.deepEqual(paired.computer.allowed_apps,['notepad','calculator','explorer','msedge','firefox','chrome']);
     const headers={authorization:'Bearer '+paired.token,'x-mel-computer-id':'pc-heartbeat','content-type':'application/json'};
 
+    // A supervisor heartbeat cannot self-grant PowerShell or expand the
+    // allowlist. Only the authenticated Engine's full local snapshot may do so.
     let response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,
-      body:JSON.stringify({version:'2.3.2',hostname:'PC',user:'adrien',screen:{x:0,y:0,width:2560,height:1440}})
+      body:JSON.stringify({version:'2.3.2',hostname:'PC',user:'adrien',allowed_apps:['powershell'],screen:{x:0,y:0,width:2560,height:1440}})
     }),env);
     assert.equal(response.status,200);
+    let initialApps=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(initialApps.allowed_apps),['notepad','calculator','explorer','msedge','firefox','chrome']);
 
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,
-      body:JSON.stringify({engine_version:'1.2.0',active_window:'MEL_INPUT_READY'})
+      body:JSON.stringify({
+        engine_version:'1.2.0',active_window:'MEL_INPUT_READY',
+        allowed_apps:['notepad','calculator','explorer','msedge','firefox','chrome','powershell','unlisted-app']
+      })
     }),env);
     assert.equal(response.status,200);
+
+    let appRow=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(appRow.allowed_apps),['notepad','calculator','explorer','msedge','firefox','chrome','powershell']);
+
+    // The next complete local snapshot revokes PowerShell; the server must not
+    // preserve a stale opt-in after the owner unchecks the dedicated permission.
+    response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
+      method:'POST',headers,
+      body:JSON.stringify({engine_version:'1.2.0',allowed_apps:['notepad']})
+    }),env);
+    assert.equal(response.status,200);
+    appRow=await DB.prepare('SELECT allowed_apps FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
+    assert.deepEqual(JSON.parse(appRow.allowed_apps),['notepad']);
 
     const row=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-heartbeat').first();
     const metadata=JSON.parse(row.metadata);
@@ -364,15 +387,15 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
   }finally{DB.close();}
 });
 
-test('Windows Companion 2.3.20 preserves interactive desktop geometry and engine self-refresh',async()=>{
+test('Windows Companion 2.3.21 preserves interactive desktop geometry and engine self-refresh',async()=>{
   const desktop=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
   const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
-  assert.match(desktop,/Version = "2\.3\.20"/);
+  assert.match(desktop,/Version = "2\.3\.21"/);
   assert.match(desktop,/EnsureCompanion/);
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,new RegExp('\\$Version = "' + CURRENT_COMPANION_ENGINE_VERSION.replace(/\./g,'\\.') + '"'));
+  assert.match(companion,/\$Version = "1\.5\.32"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -419,6 +442,140 @@ test('native Companion implements read-only serial.inspect for PC Control', () =
   assert.ok(companion.includes('"serial.inspect" { return PcControl-SerialInspect $payload }'));
   assert.ok(companion.includes('flash_performed=$false'));
   assert.ok(companion.includes('SERIAL_PORT_INVALID'));
+});
+
+
+test('PowerShell commands remain bound to the exact grant through queue, claim, execution and revocation',async()=>{
+  const DB=sqliteD1();
+  try{
+    const computerId='pc-permission-exact-grant';
+    const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+    const codeResponse=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env);
+    assert.equal(codeResponse.status,200);
+    const pairCode=(await codeResponse.json()).code;
+    const pairResponse=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({pair_code:pairCode,computer_id:computerId,name:'Permission test PC',platform:'windows',version:'2.3.21',allowed_apps:['powershell']})
+    }),env);
+    assert.equal(pairResponse.status,200);
+    const paired=await pairResponse.json();
+    const deviceRequest=(path,method='GET',body=null)=>new Request('https://mel.test'+path,{
+      method,
+      headers:{
+        authorization:'Bearer '+paired.token,
+        'x-mel-computer-id':computerId,
+        ...(body?{'content-type':'application/json'}:{})
+      },
+      ...(body?{body:JSON.stringify(body)}:{})
+    });
+    const beat=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/heartbeat','POST',{
+      engine_version:'1.5.31',engine_heartbeat_at:Date.now(),remote_access_enabled:true,windows_session_id:1,windows_interactive:true
+    }),env);
+    assert.equal(beat.status,200);
+    assert.equal((await beat.json()).engine_online,true);
+
+    let grantSequence=0;
+    const createGrant=async()=>{
+      grantSequence+=1;
+      const response=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+        method:'POST',
+        headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'powershell-exact-grant-'+String(grantSequence).padStart(4,'0')},
+        body:JSON.stringify({scope:'companion:powershell',resource:computerId,device_id:computerId,ttl_seconds:3600})
+      }),env);
+      assert.ok([200,201].includes(response.status));
+      const payload=await response.json();
+      return payload.grant.id;
+    };
+    const revokeGrant=async(grantId)=>{
+      const response=await maybeHandlePermissionBroker(ownerRequest('/api/permissions/v1/grants/'+grantId+'/revoke','POST',{}),env);
+      assert.equal(response.status,200);
+      assert.equal((await response.json()).grant.status,'REVOKED');
+    };
+    const queueSystemExec=async()=>{
+      const response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
+        computer_id:computerId,action:'mini.maintenance.assess'
+      }),env);
+      assert.equal(response.status,202);
+      return (await response.json()).command_id;
+    };
+    const storedCommand=async(commandId)=>DB.prepare(
+      'SELECT status,error_code,plan_json FROM computer_commands WHERE id=? AND device_id=?'
+    ).bind(commandId,computerId).first();
+
+    // A queued command must be irrevocably failed by revoking its original grant.
+    const firstGrant=await createGrant();
+    const auditRow=await DB.prepare(
+      "SELECT event_id FROM permission_audit WHERE grant_id=? AND action='GRANT_CREATED' LIMIT 1"
+    ).bind(firstGrant).first();
+    assert.ok(auditRow?.event_id);
+    await assert.rejects(
+      () => DB.prepare("UPDATE permission_audit SET details_json='{}' WHERE event_id=?").bind(auditRow.event_id).run(),
+      /PERMISSION_AUDIT_APPEND_ONLY/
+    );
+    await assert.rejects(
+      () => DB.prepare("DELETE FROM permission_audit WHERE event_id=?").bind(auditRow.event_id).run(),
+      /PERMISSION_AUDIT_APPEND_ONLY/
+    );
+    const firstCommand=await queueSystemExec();
+    const firstRow=await storedCommand(firstCommand);
+    assert.equal(JSON.parse(firstRow.plan_json).permission_grant_id,firstGrant);
+    await revokeGrant(firstGrant);
+
+    const blocked=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(blocked.status,200);
+    const blockedPayload=await blocked.json();
+    assert.equal(blockedPayload.command,null);
+    assert.equal(blockedPayload.blocked_command.id,firstCommand);
+    assert.equal(blockedPayload.blocked_command.code,'PERMISSION_GRANT_REVOKED');
+    const failed=await storedCommand(firstCommand);
+    assert.equal(failed.status,'FAILED');
+    assert.equal(failed.error_code,'PERMISSION_GRANT_REVOKED');
+
+    // A new grant is a new authorization epoch; it cannot revive the old command.
+    const secondGrant=await createGrant();
+    const afterRegrant=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(afterRegrant.status,200);
+    assert.equal((await afterRegrant.json()).command,null);
+    assert.equal((await storedCommand(firstCommand)).status,'FAILED');
+
+    // A running command is stopped at the next control-state checkpoint after revocation.
+    const secondCommand=await queueSystemExec();
+    const claimed=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(claimed.status,200);
+    assert.equal((await claimed.json()).command.id,secondCommand);
+    assert.equal((await storedCommand(secondCommand)).status,'RUNNING');
+    await revokeGrant(secondGrant);
+
+    // Even if the local agent misses a control-state poll, the result endpoint
+    // must recheck the original grant and refuse a late success.
+    const lateResult=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/result','POST',{
+      command_id:secondCommand,ok:true,result:{outputs:[]}
+    }),env);
+    assert.equal(lateResult.status,409);
+    assert.equal((await lateResult.json()).code,'PERMISSION_GRANT_REVOKED');
+    const resultStopped=await storedCommand(secondCommand);
+    assert.equal(resultStopped.status,'FAILED');
+    assert.equal(resultStopped.error_code,'PERMISSION_GRANT_REVOKED');
+
+    // The local checkpoint independently denies execution and terminalizes
+    // a running command as soon as the broker grant is revoked.
+    const thirdGrant=await createGrant();
+    const thirdCommand=await queueSystemExec();
+    const thirdClaim=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/commands'),env);
+    assert.equal(thirdClaim.status,200);
+    assert.equal((await thirdClaim.json()).command.id,thirdCommand);
+    assert.equal((await storedCommand(thirdCommand)).status,'RUNNING');
+    await revokeGrant(thirdGrant);
+
+    const control=await maybeHandleComputerApi(deviceRequest('/api/computer/v1/control-state?command_id='+encodeURIComponent(thirdCommand)),env);
+    assert.equal(control.status,200);
+    const controlPayload=await control.json();
+    assert.equal(controlPayload.permitted,false);
+    assert.equal(controlPayload.code,'PERMISSION_GRANT_REVOKED');
+    const stopped=await storedCommand(thirdCommand);
+    assert.equal(stopped.status,'FAILED');
+    assert.equal(stopped.error_code,'PERMISSION_GRANT_REVOKED');
+  }finally{DB.close();}
 });
 
 
@@ -621,4 +778,161 @@ test('signed COMPANION proposal lifecycle runs through authenticated API routes 
     assert.equal(response.status,200);
     assert.deepEqual(await response.json(),{ok:true,permitted:false,code:'PROPOSAL_EXPIRED_OR_REVOKED'});
   }finally{DB.close();}
+});
+
+
+test('direct PowerShell execution requires owner authentication, fresh engine and the local PowerShell opt-in',async()=>{
+  const DB=sqliteD1();
+  try{
+    const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+    const codeResponse=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env);
+    assert.equal(codeResponse.status,200);
+    const code=(await codeResponse.json()).code;
+    const pairResponse=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({pair_code:code,computer_id:'pc-direct-powershell',platform:'windows'})
+    }),env);
+    assert.equal(pairResponse.status,200);
+    const paired=await pairResponse.json();
+    const now=Date.now();
+    const metadata={remote_access_enabled:true,engine_version:'1.5.31',engine_heartbeat_at:now,windows_session_id:1,windows_interactive:true};
+    await DB.prepare('UPDATE computer_devices SET last_seen_at=?,metadata=? WHERE id=?')
+      .bind(now,JSON.stringify(metadata),'pc-direct-powershell').run();
+    const requestBody={computer_id:'pc-direct-powershell',action:'system.exec',payload:{
+      command:"Write-Output 'COMPANION_DIRECT_POWERSHELL_OK'",timeout_ms:15000
+    }};
+
+    // General PC access is not a substitute for the dedicated PowerShell switch.
+    let response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
+    assert.equal(response.status,403);
+    assert.equal((await response.json()).code,'POWERSHELL_LOCAL_OPT_IN_REQUIRED');
+    let count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+    assert.equal(Number(count.count),0);
+
+    // The full Engine heartbeat carries the local owner's current allowlist.
+    await DB.prepare('UPDATE computer_devices SET allowed_apps=? WHERE id=?')
+      .bind(JSON.stringify(['notepad','calculator','explorer','msedge','firefox','chrome','powershell']),'pc-direct-powershell').run();
+    await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+      .bind(JSON.stringify({...metadata,engine_heartbeat_at:now-20_001}),'pc-direct-powershell').run();
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
+    assert.equal(response.status,409);
+    assert.equal((await response.json()).code,'COMPUTER_ENGINE_OFFLINE');
+    await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+      .bind(JSON.stringify(metadata),'pc-direct-powershell').run();
+    const grantResponse=await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants',{
+      method:'POST',
+      headers:{authorization:ownerAuth,'content-type':'application/json','idempotency-key':'direct-powershell-exact-pc-grant-0001'},
+      body:JSON.stringify({scope:'companion:powershell',resource:'pc-direct-powershell',device_id:'pc-direct-powershell',ttl_seconds:3600})
+    }),env);
+    assert.equal(grantResponse.status,201);
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',requestBody),env);
+    assert.equal(response.status,202);
+    const queued=await response.json();
+    assert.equal(queued.action,'system.exec');
+    const command=await DB.prepare('SELECT plan_json FROM computer_commands WHERE id=?').bind(queued.command_id).first();
+    const plan=JSON.parse(command.plan_json);
+    assert.equal(plan.schema,'mel.devices.pc-control.v1');
+    assert.equal(plan.owner_authorized,true);
+    assert.equal(plan.steps[0].action,'system.exec');
+    assert.equal(plan.steps[0].payload.require_local_powershell_permission,true);
+    assert.equal(plan.steps[0].payload.command,requestBody.payload.command);
+
+    // Real SQLite: simultaneous deliveries of one request identity must not
+    // produce a second Windows command, even after result acknowledgement loss.
+    const keyed=(body=requestBody,key='direct-powershell-replay-0001')=>new Request('https://mel.test/api/computer/v1/pc-control/idempotent',{
+      method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json',...(key===null?{}:{'idempotency-key':key})},body:JSON.stringify(body)
+    });
+    const missingKey=await maybeHandleComputerApi(keyed(requestBody,null),env);
+    assert.equal(missingKey.status,400);
+    const deliveries=await Promise.all([maybeHandleComputerApi(keyed(),env),maybeHandleComputerApi(keyed(),env)]);
+    assert.deepEqual(deliveries.map(r=>r.status).sort(),[200,202]);
+    const accepted=await Promise.all(deliveries.map(r=>r.json()));
+    assert.equal(accepted[0].command_id,accepted[1].command_id);
+    assert.deepEqual(accepted.map(x=>x.replayed).sort(),[false,true]);
+    const idemId=accepted[0].command_id;
+    count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+    assert.equal(Number(count.count),2);
+    const conflict=await maybeHandleComputerApi(keyed({...requestBody,payload:{...requestBody.payload,command:'Get-Date'}}),env);
+    assert.equal(conflict.status,409);
+    assert.equal((await conflict.json()).code,'POWERSHELL_IDEMPOTENCY_CONFLICT');
+    await DB.prepare("UPDATE computer_commands SET status='SUCCEEDED' WHERE id=?").bind(idemId).run();
+    const terminalReplay=await maybeHandleComputerApi(keyed(),env);
+    assert.equal(terminalReplay.status,200);
+    assert.equal((await terminalReplay.json()).status,'SUCCEEDED');
+    await DB.prepare('DELETE FROM computer_commands WHERE id=?').bind(idemId).run();
+    const retired=await maybeHandleComputerApi(keyed(),env);
+    assert.equal(retired.status,410);
+    assert.equal((await retired.json()).code,'POWERSHELL_REQUEST_RETIRED');
+    count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+    assert.equal(Number(count.count),1);
+
+    // The keyed path must enforce the same halt and local permission gates,
+    // even for a request identity already recorded in the ledger.
+    await DB.prepare('UPDATE computer_devices SET halted=1 WHERE id=?').bind('pc-direct-powershell').run();
+    const haltedReplay=await maybeHandleComputerApi(keyed(),env);
+    assert.equal(haltedReplay.status,409);
+    assert.equal((await haltedReplay.json()).code,'OWNER_HALT_ACTIVE');
+    await DB.prepare('UPDATE computer_devices SET halted=0,metadata=? WHERE id=?')
+      .bind(JSON.stringify({...metadata,remote_access_enabled:false}),'pc-direct-powershell').run();
+    const localDenial=await maybeHandleComputerApi(keyed(),env);
+    assert.equal(localDenial.status,403);
+    assert.equal((await localDenial.json()).code,'REMOTE_ACCESS_DISABLED_LOCALLY');
+    await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?')
+      .bind(JSON.stringify({...metadata,engine_heartbeat_at:Date.now()}),'pc-direct-powershell').run();
+
+    // Owner-authenticated access still enforces the command and timeout bounds.
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
+      ...requestBody,payload:{command:'x'.repeat(8193)}
+    }),env);
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).code,'POWERSHELL_COMMAND_INVALID');
+    response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
+      ...requestBody,payload:{command:'Write-Output ok',timeout_ms:499}
+    }),env);
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).code,'POWERSHELL_TIMEOUT_INVALID');
+
+    const unauthenticated=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pc-control',{
+      method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(requestBody)
+    }),env);
+    assert.equal(unauthenticated.status,401);
+    const grantId=(await grantResponse.json()).grant.id;
+    const revoked=await maybeHandlePermissionBroker(ownerRequest('/api/permissions/v1/grants/'+grantId+'/revoke','POST',{}),env);
+    assert.equal(revoked.status,200);
+    for(const key of ['direct-powershell-replay-0001','direct-powershell-new-after-revocation']){
+      const denied=await maybeHandleComputerApi(keyed(requestBody,key),env);
+      assert.equal(denied.status,403);
+      assert.equal((await denied.json()).code,'PERMISSION_GRANT_REQUIRED');
+    }
+    const afterRevocation=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+    assert.equal(Number(afterRevocation.count),1);
+  }finally{DB.close();}
+});
+
+
+test('CompanionProposalWake notifies connected sockets with the exact ready signal',async()=>{
+  const sent=[];
+  const live={send:value=>sent.push(value),close(){}};
+  const dead={send(){throw new Error('socket closed')},close(){}};
+  const ctx={getWebSockets:()=>[live,dead]};
+  const wake=new CompanionProposalWake(ctx);
+  const response=await wake.fetch(new Request('https://wake.test/notify',{method:'POST'}));
+  assert.equal(response.status,204);
+  assert.deepEqual(sent,['ready']);
+});
+
+test('CompanionProposalWake enforces notification-only sockets and rejects unknown routes',async()=>{
+  const wake=new CompanionProposalWake({getWebSockets:()=>[]});
+  const response=await wake.fetch(new Request('https://wake.test/unknown',{method:'GET'}));
+  assert.equal(response.status,404);
+  let closed=null;
+  wake.webSocketMessage({close:(code,reason)=>{closed={code,reason}}});
+  assert.deepEqual(closed,{code:1008,reason:'Notifications only'});
+});
+
+test('CompanionProposalWake bounds concurrent connections and rejects missing upgrades',async()=>{
+  const wake=new CompanionProposalWake({getWebSockets:()=>Array.from({length:4},()=>({}))});
+  assert.equal((await wake.fetch(new Request('https://wake.test/connect',{headers:{upgrade:'websocket'}}))).status,429);
+  assert.equal((await wake.fetch(new Request('https://wake.test/connect'))).status,404);
+  assert.equal((await wake.fetch(new Request('https://wake.test/notify'))).status,404);
 });

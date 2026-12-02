@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import { CURRENT_COMPANION_ENGINE_VERSION } from '../src/devices/computer-companion-api.js';
 
 const asset = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
 const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, new RegExp('\\$Version = "' + CURRENT_COMPANION_ENGINE_VERSION.replace(/\./g, '\\.') + '"'));
+  assert.match(asset, /\$Version = "1\.5\.32"/);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {
@@ -17,6 +16,21 @@ test('signed proposal polling is fail-closed and capability-gated', () => {
   assert.match(asset, /\/api\/computer\/v1\/proposals\/next/);
   assert.match(asset, /SIGNED_PROPOSAL_CAPABILITIES_INVALID/);
   assert.match(asset, /catch\s*\{\s*return\s*\}/);
+});
+
+test('PowerShell 5.1 signed HMAC canonical JSON matches ECMAScript and runs in Windows CI', async () => {
+  assert.match(asset, /function ConvertTo-SignedCanonicalJsonString/);
+  assert.match(asset, /function ConvertTo-SignedCanonicalNumber/);
+  assert.match(asset, /function ConvertTo-SignedCanonicalJson\(\$Value\)/);
+  assert.doesNotMatch(asset, /return ConvertTo-Json -InputObject \(ConvertTo-SignedCanonicalValue/);
+  const release = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
+  const triad = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
+  const step = 'Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1';
+  const fixture = 'companion-signed-proposal-canonical-json.ps1';
+  for (const workflow of [release, triad]) {
+    assert.ok(workflow.includes(step), 'Windows PowerShell 5.1 HMAC step is missing');
+    assert.ok(workflow.includes(fixture), 'Windows PowerShell 5.1 HMAC fixture path is missing');
+  }
 });
 
 test('proposal HMAC is verified before the native owner prompt', () => {
@@ -104,7 +118,7 @@ test('local grant persists until revoked and is checked again before acting', ()
   assert.match(policy, /\$session -cne \(Get-SignedControlGrant\)/);
   assert.match(asset, /\$grant\.device -ceq \$ComputerId -and \$grant\.server -ceq \$Server/);
   assert.match(policy, /remote_access_enabled/);
-  assert.match(policy, /allowed_apps -contains \$app/);
+  assert.match(policy, /\$current\.allowed_apps -notcontains \$app/);
   const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
   assert.match(action, /AUTHORIZED"[\s\S]+DoEvents\(\)[\s\S]+SIGNED_PROPOSAL_CONTROL_SESSION_ENDED[\s\S]+Start-Process/);
 });
@@ -142,7 +156,7 @@ test('general access is one explicit local choice and does not enable optional c
   for (const flag of ['remoteAccess','signedControl','installedApps','allLocalPaths']) {
     assert.ok(handler.includes(flag + '.Checked=enabled;'), flag);
   }
-  assert.match(handler, /foreach\(var cb in appBoxes\) cb.Checked=enabled/);
+  assert.match(handler, /foreach\(var cb in appBoxes\) if\(!String\.Equals\(Convert\.ToString\(cb\.Tag\),"powershell",StringComparison\.OrdinalIgnoreCase\)\) cb\.Checked=enabled/);
   assert.doesNotMatch(handler, /localCompute\.Checked=|gpuCompute\.Checked=/);
   assert.match(native, /if \(!generalAccess.Checked && remoteAccess.Checked/);
   assert.match(native, /generalAccess.Checked=remoteAccess.Checked && signedControl.Checked/);
@@ -189,7 +203,9 @@ test('localized File Explorer names use the existing local Explorer grant', () =
   const aliasLookupIndex = resolver.indexOf('id=(Resolve-App $name)');
   assert.ok(normalizationIndex >= 0 && normalizationIndex < aliasLookupIndex);
   assert.ok(aliasLookupIndex < resolver.indexOf('Get-StartApps'));
-  assert.match(asset, /return -not \$launch\['item'\] -and \$current\.allowed_apps -contains \$launch\.name/);
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy, /if \(\$launch\['item'\]\)[\s\S]+installed_app_launch_not_allowed/);
+  assert.match(policy, /if \(\$current\.allowed_apps -contains \$launch\.name\) \{ return \$true \}/);
 });
 
 test('signed input checks the requested process before consent and rechecks mouse targeting before injection', () => {
@@ -218,7 +234,7 @@ test('a shared Windows app frame can reuse only the identified Calculator permis
   assert.match(native, /return visibleApps == 1 && calculator/);
   const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
   assert.match(policy, /\$processName -eq "ApplicationFrameHost" -and \[MelNative\]::IsHostedCalculator\(\$foreground, \$targetPid\)/);
-  assert.match(policy, /allowed_apps -contains \$app/);
+  assert.match(policy, /\$current\.allowed_apps -notcontains \$app/);
 });
 
 test('local diagnostics identify the consent path without recording the grant', () => {
@@ -317,17 +333,296 @@ test('activation tolerates only null foreground during passive verification and 
 });
 
 
-test('PowerShell 5.1 signed HMAC canonical JSON matches ECMAScript and runs in Windows CI', async () => {
-  assert.match(asset, /function ConvertTo-SignedCanonicalJsonString/);
-  assert.match(asset, /function ConvertTo-SignedCanonicalNumber/);
-  assert.match(asset, /function ConvertTo-SignedCanonicalJson\(\$Value\)/);
-  assert.doesNotMatch(asset, /return ConvertTo-Json -InputObject \(ConvertTo-SignedCanonicalValue/);
-  const release = await readFile(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
-  const triad = await readFile(new URL('../.github/workflows/mini-android-windows-triad-audit.yml', import.meta.url), 'utf8');
-  const step = 'Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1';
-  const fixture = 'companion-signed-proposal-canonical-json.ps1';
-  for (const workflow of [release, triad]) {
-    assert.ok(workflow.includes(step), 'Windows PowerShell 5.1 HMAC step is missing');
-    assert.ok(workflow.includes(fixture), 'Windows PowerShell 5.1 HMAC fixture path is missing');
-  }
+test('PowerShell has a distinct local permission and is denied by default', async () => {
+  const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const setup = await readFile(new URL('../assets/MEL-Computer-Setup.ps1', import.meta.url), 'utf8');
+  const heartbeat = asset.slice(asset.indexOf('function Send-Heartbeat'), asset.indexOf('function ', asset.indexOf('function Send-Heartbeat') + 10));
+  assert.match(heartbeat, /\$body\.allowed_apps\s*=\s*@\(\$localConfig\.allowed_apps\)/);
+  const api = await readFile(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
+  const resolver = asset.slice(asset.indexOf('function Resolve-App'), asset.indexOf('function Select-SignedAppEntry'));
+  const signedResolver = asset.slice(asset.indexOf('function Resolve-SignedApp'), asset.indexOf('function Get-EffectiveLocalPaths'));
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.ok(desktop.includes('"chrome", "powershell"'));
+  assert.ok(desktop.includes('PowerShell (autorisation explicite)'));
+  assert.ok(desktop.includes('d["allowed_apps"] = new string[] { "notepad", "calculator", "explorer", "msedge", "firefox", "chrome" }'));
+  assert.ok(desktop.includes('body["allowed_apps"] = new string[] { "notepad","calculator","explorer","msedge","firefox","chrome" }'));
+  assert.ok(resolver.includes('"powershell" { return "powershell.exe" }'));
+  assert.ok(signedResolver.includes('Windows PowerShell'));
+  assert.ok(signedResolver.includes('powershell.exe'));
+  assert.ok(policy.includes('"powershell"'));
+  assert.ok(policy.includes('current.allowed_apps -notcontains $app'));
+  assert.ok(setup.includes('allowedApps = @("notepad","calculator","explorer","msedge","firefox","chrome")'));
+  assert.match(api, /const DEFAULT_APPS=\["notepad","calculator","explorer","msedge","firefox","chrome"\]/);
+  const defaultAppsDeclaration = api.match(/const DEFAULT_APPS=\[[^\]]*\];/)?.[0] || '';
+  assert.equal(defaultAppsDeclaration, 'const DEFAULT_APPS=["notepad","calculator","explorer","msedge","firefox","chrome"];');
+  assert.match(api, /const ALLOWED_COMPANION_APPS=new Set\(\[\.\.\.DEFAULT_APPS,"powershell"\]\)/);
+});
+
+
+test('signed-control diagnostics distinguish missing app opt-in from missing grant', () => {
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  const action = asset.slice(asset.indexOf('function Invoke-SignedProposal'), asset.indexOf('function Poll-SignedProposalOnce'));
+  assert.match(policy, /ConsentReason\.Value = "desktop_v2_grant_missing"/);
+  assert.match(policy, /ConsentReason\.Value = "target_app_not_allowlisted"/);
+  assert.match(policy, /ConsentReason\.Value = "terminal_not_exclusively_powershell"/);
+  assert.match(policy, /ConsentReason\.Value = "target_app_not_supported"/);
+  assert.match(action, /SIGNED_PROPOSAL_TARGET_APP_NOT_ALLOWLISTED/);
+  assert.match(action, /SIGNED_PROPOSAL_TERMINAL_NOT_EXCLUSIVELY_POWERSHELL/);
+  assert.match(action, /SIGNED_PROPOSAL_TARGET_APP_NOT_SUPPORTED/);
+  assert.match(action, /SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT/);
+});
+
+test('PowerShell permission row fits above the global-applications checkbox', async () => {
+  const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  assert.ok(desktop.includes('int column=i<4?0:1, row=i<4?i:i-4;'));
+  assert.ok(desktop.includes('Location=new Point(24+column*350,176+row*48)'));
+  const fourthAppY = 176 + 3 * 48;
+  const fourthAppBottom = fourthAppY + 38;
+  const installedAppsY = 366;
+  assert.ok(fourthAppBottom <= installedAppsY, 'app row must not overlap installed-app opt-in');
+  assert.ok(desktop.includes('Location=new Point(24,366)'));
+  assert.ok(desktop.includes('int pathHeadingY=755;'));
+});
+
+
+test('PowerShell remains explicit when broad application grants are selected', async () => {
+  const desktop = await readFile(new URL('../windows-companion/MEL-Companion.cs', import.meta.url), 'utf8');
+  const applyStart = desktop.indexOf('void Apply(object sender,EventArgs e)');
+  const applyEnd = desktop.indexOf('class MainForm : Form', applyStart);
+  assert.ok(applyStart >= 0 && applyEnd > applyStart);
+  const apply = desktop.slice(applyStart, applyEnd);
+  assert.match(desktop, /PowerShell nécessite toujours sa propre autorisation/);
+  assert.match(desktop, /PowerShell reste soumis à sa case dédiée/);
+  assert.match(desktop, /appBoxes\.Where\(cb=>!String\.Equals\(Convert\.ToString\(cb\.Tag\),"powershell",StringComparison\.OrdinalIgnoreCase\)\)\.All\(cb=>cb\.Checked\)/);
+  assert.match(desktop, /foreach\(var cb in appBoxes\) if\(!String\.Equals\(Convert\.ToString\(cb\.Tag\),"powershell",StringComparison\.OrdinalIgnoreCase\)\) cb\.Checked=enabled/);
+  assert.match(apply, /if\(installedApps\.Checked\) foreach\(var app in MelApp\.PermissionApps\) if\(!String\.Equals\(app,"powershell",StringComparison\.OrdinalIgnoreCase\) && !apps\.Contains\(app\)\) apps\.Add\(app\)/);
+  assert.match(apply, /foreach\(var cb in appBoxes\)if\(cb\.Checked\)apps\.Add\(Convert\.ToString\(cb\.Tag\)\)/);
+});
+
+
+test('Windows Terminal is admitted only for a verified PowerShell-only shell tree', async () => {
+  const helperStart = asset.indexOf('function Test-SignedPowerShellTerminal(');
+  const helperEnd = asset.indexOf('function Test-SignedControlSession(', helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = asset.slice(helperStart, helperEnd);
+  assert.match(helper, /WindowTitle -notmatch .*PowerShell/);
+  assert.match(helper, /GetFileNameWithoutExtension/);
+  assert.match(helper, /@\('powershell','pwsh'\)/);
+  assert.match(helper, /@\('cmd','wsl','bash','ubuntu','debian','kali','fish','zsh'\)/);
+  assert.match(helper, /\$shells.Count -eq 1 -and \$otherShells.Count -eq 0/);
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy, /\$processName -eq "WindowsTerminal"[\s\S]+GetWindowText[\s\S]+Get-CimInstance -ClassName Win32_Process[\s\S]+Test-SignedPowerShellTerminal/);
+  assert.match(policy, /\$current.allowed_apps -notcontains \$app/);
+});
+
+
+test('system.exec timeout terminates the owned process tree, not only its root', async () => {
+  const helperStart = asset.indexOf('function Stop-PcControlProcessTree(');
+  const helperEnd = asset.indexOf('function PcControl-SystemExec(', helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = asset.slice(helperStart, helperEnd);
+  assert.ok(helper.includes('System32\\taskkill.exe'));
+  assert.ok(helper.includes("'/PID'"));
+  assert.ok(helper.includes("'/T'"));
+  assert.ok(helper.includes("'/F'"));
+  assert.match(helper, /SYSTEM_EXEC_TREE_KILL_UNAVAILABLE/);
+  const exec = asset.slice(helperEnd, asset.indexOf('function Perform-PcControl(', helperEnd));
+  assert.ok(exec.includes('[MelPcJobObject]::CreateKillOnClose()'));
+  assert.ok(exec.includes('[MelPcJobObject]::Assign($job,$p.Handle)'));
+  assert.ok(exec.includes('[MelPcJobObject]::Terminate($job,1)'));
+  assert.ok(exec.includes('[MelPcJobObject]::Close($job)'));
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.match(fixture, /Start-Process -FilePath '\$childPowerShell'/);
+  assert.match(fixture, /TIMED_OUT_DESCENDANT_STILL_RUNNING/);
+  assert.match(fixture, /PASS: timeout terminates the root process and its real PowerShell descendant/);
+});
+
+
+test('system.exec bounds inherited pipes when the parent exits before its child', async () => {
+  const helperStart = asset.indexOf('function Stop-PcControlProcessDescendants(');
+  const helperEnd = asset.indexOf('function PcControl-SystemExec(', helperStart);
+  assert.ok(helperStart >= 0 && helperEnd > helperStart);
+  const helper = asset.slice(helperStart, helperEnd);
+  assert.ok(helper.includes('Get-CimInstance -ClassName Win32_Process'));
+  assert.ok(helper.includes('Stop-Process -Id'));
+  const exec = asset.slice(helperEnd, asset.indexOf('function Perform-PcControl(', helperEnd));
+  assert.ok(exec.includes('Task]::WaitAll'));
+  assert.ok(exec.includes('[MelPcJobObject]::Terminate($job,0)'));
+  assert.ok(exec.includes('Task]::WaitAll'));
+  assert.ok(exec.includes('SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT'));
+  assert.ok(exec.includes('SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT'));
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('INHERITED_PIPE_DRAIN_TOO_SLOW'));
+  assert.ok(fixture.includes('$drainClock.ElapsedMilliseconds -gt 10000'));
+  assert.ok(fixture.includes('INHERITED_PIPE_DESCENDANT_STILL_RUNNING'));
+  assert.ok(fixture.includes('PASS: three normal-parent exits cannot hang on inherited stdout/stderr handles'));
+  assert.ok(fixture.includes('PASS: normal parent exit stops both child and grandchild while bounding inherited pipe drainage.'));
+  assert.ok(fixture.includes('NESTED_DESCENDANT_STILL_RUNNING'));
+});
+
+
+test('system.exec fixture covers stdout/stderr caps and non-zero exits', async () => {
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('OUTPUT_LIMIT_HELPER_FAILED'));
+  assert.ok(fixture.includes('STDOUT_CAP_FAILED'));
+  assert.ok(fixture.includes('STDERR_CAP_FAILED'));
+  assert.ok(fixture.includes('SYSTEM_EXEC_NONZERO_EXIT_CODE_23'));
+  assert.ok(fixture.includes('PASS: stdout/stderr caps and non-zero exit policy are enforced.'));
+  const exec = asset.slice(asset.indexOf('function PcControl-SystemExec('), asset.indexOf('function Perform-PcControl('));
+  assert.ok(exec.includes('ReadAsync($p.StandardOutput,65536)'));
+  assert.ok(exec.includes('ReadAsync($p.StandardError,32768)'));
+  assert.ok(exec.includes('$out.Truncated'));
+  assert.ok(exec.includes('$err.Truncated'));
+  assert.ok(exec.includes('SYSTEM_EXEC_NONZERO_EXIT_CODE_'));
+});
+
+
+test('system.exec rejects empty/oversized commands and reports non-zero exits truthfully', async () => {
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('EMPTY_COMMAND_ACCEPTED'));
+  assert.ok(fixture.includes('SYSTEM_COMMAND_REQUIRED'));
+  assert.ok(fixture.includes('OVERSIZED_COMMAND_ACCEPTED'));
+  assert.ok(fixture.includes('SYSTEM_COMMAND_TOO_LONG'));
+  assert.ok(fixture.includes('NONZERO_EXIT_CODE_NOT_REPORTED'));
+  assert.ok(fixture.includes('require_success_exit=$false'));
+  const exec = asset.slice(asset.indexOf('function PcControl-SystemExec('), asset.indexOf('function Perform-PcControl('));
+  assert.ok(exec.includes('SYSTEM_COMMAND_REQUIRED'));
+  assert.ok(exec.includes('SYSTEM_COMMAND_TOO_LONG'));
+  assert.ok(exec.includes('$command.Length -gt 8192'));
+  assert.ok(exec.includes('exit_code=$p.ExitCode'));
+});
+
+
+test('descendant cleanup is bounded to the root process lifetime and guards PID reuse', async () => {
+  const start = asset.indexOf('function Stop-PcControlProcessDescendants(');
+  const end = asset.indexOf('function PcControl-SystemExec(', start);
+  assert.ok(start >= 0 && end > start);
+  const helper = asset.slice(start, end);
+  const converterStart = asset.indexOf('function Convert-PcControlCreationDateUtc(');
+  const converterEnd = asset.indexOf('function Stop-PcControlProcessDescendants(', converterStart);
+  assert.ok(converterStart >= 0 && converterEnd > converterStart);
+  const converter = asset.slice(converterStart, converterEnd);
+  assert.ok(converter.includes('$Value -is [DateTime]'));
+  assert.ok(converter.includes('ManagementDateTimeConverter]::ToDateTime'));
+  assert.ok(converter.includes('[DateTime]::Parse'));
+  assert.ok(helper.includes('[DateTime]$RootStartedAt'));
+  assert.ok(helper.includes('[DateTime]$RootExitedAt'));
+  assert.ok(converter.includes('return $Value.ToUniversalTime()'));
+  assert.ok(converter.includes('$parsedDmtf = [Management.ManagementDateTimeConverter]::ToDateTime($text)'));
+  assert.ok(converter.includes('return $parsedDmtf.ToUniversalTime()'));
+  assert.ok(helper.includes('Convert-PcControlCreationDateUtc $child.CreationDate'));
+  assert.ok(helper.includes('Convert-PcControlCreationDateUtc $current.CreationDate'));
+  assert.ok(helper.includes('$rootStartUtc = $RootStartedAt.ToUniversalTime()'));
+  assert.ok(helper.includes('$rootExitUtc = $RootExitedAt.ToUniversalTime()'));
+  assert.ok(helper.includes('$createdUtc -lt $rootStartUtc'));
+  assert.ok(helper.includes('$createdUtc -gt $rootExitUtc'));
+  assert.ok(helper.includes('$currentCreatedUtc -ne $entry.CreatedAtUtc'));
+  assert.ok(helper.includes('Convert-PcControlCreationDateUtc $child.CreationDate'));
+  assert.ok(helper.includes('$RootExitedAt.ToUniversalTime()'));
+  const exec = asset.slice(end, asset.indexOf('function Perform-PcControl(', end));
+  assert.ok(exec.includes('[MelPcJobObject]::CreateKillOnClose()'));
+  assert.ok(exec.includes('[MelPcJobObject]::Assign($job,$p.Handle)'));
+  assert.ok(exec.includes('[MelPcJobObject]::Terminate($job,0)'));
+});
+
+
+test('Windows fixture executes native DateTime and DMTF creation-time conversions', async () => {
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('CREATION_DATE_NATIVE_DMTF_MISMATCH'));
+  assert.ok(fixture.includes('CREATION_DATE_INVALID_VALUE_ACCEPTED'));
+  assert.ok(fixture.includes('ToDmtfDateTime($creationSample)'));
+  assert.ok(fixture.includes('PASS: native DateTime and DMTF process creation times normalize to the same UTC instant.'));
+});
+
+
+test('Windows fixture proves reused PIDs and out-of-lifetime processes are never terminated', async () => {
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('MelPidReuseRows'));
+  assert.ok(fixture.includes('MelPidReuseCurrent'));
+  assert.ok(fixture.includes('PID_REUSE_CANDIDATE_COUNT_WRONG'));
+  assert.ok(fixture.includes('PID_REUSE_GUARD_FAILED'));
+  assert.ok(fixture.includes("($global:MelPidReuseStopped -join ',') -ne '7100,7150'"));
+  assert.ok(fixture.includes('PASS: reused PIDs and out-of-lifetime processes are never terminated.'));
+});
+
+
+test('system.exec rechecks remote command authorization and kills descendants on revocation', async () => {
+  const execStart = asset.indexOf('function PcControl-SystemExec(');
+  const execEnd = asset.indexOf('function Perform-PcControl(', execStart);
+  const performStart = execEnd;
+  const performEnd = asset.indexOf('function Assert-ActiveRemoteCommand(', performStart);
+  assert.ok(execStart >= 0 && execEnd > execStart && performEnd > performStart);
+  const exec = asset.slice(execStart, execEnd);
+  const perform = asset.slice(performStart, performEnd);
+  const authorization = asset.slice(performEnd, asset.indexOf('function Assert-LocalRemoteAccess(', performEnd));
+  assert.ok(exec.includes('Assert-ActiveRemoteCommand $commandId'));
+  assert.ok(exec.includes('$authorizationClock.ElapsedMilliseconds -ge 1000'));
+  assert.ok(exec.includes('[MelPcJobObject]::Terminate($job,1)'));
+  assert.ok(exec.includes('Assert-LocalPowerShellOptIn'));
+  assert.ok(perform.includes('PcControl-SystemExec $payload $commandId'));
+  assert.ok(authorization.includes('COMPUTER_REMOTE_COMMAND_REVOKED'));
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('revocation-fixture-001'));
+  assert.ok(fixture.includes('COMPUTER_REMOTE_COMMAND_REVOKED'));
+  assert.ok(fixture.includes('REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
+  assert.ok(fixture.includes('PASS: owner revocation during system.exec terminates the real child process tree'));
+});
+
+
+test('system.exec enforces local grant revocation during a running command', async () => {
+  const localAccessStart = asset.indexOf('function Assert-LocalRemoteAccess {');
+  const localAccessEnd = asset.indexOf('function Assert-UnattendedCapturePermission {', localAccessStart);
+  const remoteStart = asset.indexOf('function Assert-ActiveRemoteCommand(');
+  const remoteEnd = localAccessStart;
+  assert.ok(localAccessStart >= 0 && localAccessEnd > localAccessStart && remoteEnd > remoteStart);
+  const localAccess = asset.slice(localAccessStart, localAccessEnd);
+  const remote = asset.slice(remoteStart, remoteEnd);
+  assert.ok(localAccess.includes('$current.remote_access_enabled -ne $true'));
+  assert.ok(remote.includes('Assert-LocalRemoteAccess'));
+  assert.ok(remote.includes('COMPUTER_CONTROL_CHECK_UNAVAILABLE'));
+  const fixture = await readFile(new URL('../tests/windows/companion-system-exec-liveness-smoke.ps1', import.meta.url), 'utf8');
+  assert.ok(fixture.includes('$script:ConfigPath=$localGrantPath'));
+  assert.ok(fixture.includes("@{remote_access_enabled=$true;allowed_apps=@('powershell')}"));
+  assert.ok(fixture.includes('remote_access_enabled'));
+  assert.ok(fixture.includes('$authorizationNode.Extent.Text'));
+  assert.ok(fixture.includes("'Assert-LocalRemoteAccess'"));
+  assert.ok(fixture.includes("$localRevokeCommand="));
+  const localCommand = fixture.match(/^\$localRevokeCommand=.*$/m)?.[0];
+  assert.ok(localCommand, 'local revocation command fixture must exist');
+  assert.match(localCommand, /WriteAllText\('\$localGrantPath','\{.*remote_access_enabled.*true,.*allowed_apps.*notepad.*\}'\)/);
+  assert.doesNotMatch(localCommand, /allowed_apps.*powershell/, 'revocation fixture must remove the PowerShell opt-in');
+  assert.ok(fixture.includes('LOCAL_POWERSHELL_OPT_IN_REQUIRED'));
+  assert.ok(fixture.includes('LOCAL_POWERSHELL_REVOKED_COMMAND_DESCENDANT_STILL_RUNNING'));
+  assert.ok(fixture.includes('PASS: dedicated PowerShell opt-in revocation is re-read during system.exec and terminates the real child process tree.'));
+  assert.ok(localCommand.indexOf('Start-Process') < localCommand.indexOf('remote_access_enabled'));
+});
+
+
+test('owner direct system.exec is server-gated and locally revocable by the PowerShell opt-in', async () => {
+  const api = await readFile(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
+  const ownerPcControl = api.slice(api.indexOf('async function ownerPcControl'), api.indexOf('async function ownerSovereigntyCommand'));
+  assert.match(ownerPcControl, /PC_CONTROL_ACTIONS/);
+  const proofActions = api.slice(api.indexOf('const PC_CONTROL_PROOF_ACTIONS=new Set('), api.indexOf('async function authorizeOwnerOrPcProof'));
+  assert.ok(proofActions.length > 0, 'OIDC proof allowlist must exist');
+  assert.equal(proofActions.includes('"system.exec"'), false, 'arbitrary PowerShell must never be available to scheduled OIDC workflows');
+  assert.match(ownerPcControl, /action==="system\.exec"[\s\S]+POWERSHELL_OWNER_AUTH_REQUIRED/);
+  assert.match(ownerPcControl, /device\.allowed_apps\.includes\("powershell"\)/);
+  assert.match(ownerPcControl, /engine_heartbeat_at/);
+  assert.match(ownerPcControl, /require_local_powershell_permission:true/);
+  const directExec = asset.slice(asset.indexOf('function PcControl-SystemExec('), asset.indexOf('function Perform-PcControl('));
+  assert.match(directExec, /require_local_powershell_permission/);
+  assert.match(directExec, /Assert-LocalPowerShellOptIn/);
+  assert.match(directExec, /Assert-ActiveRemoteCommand/);
+  assert.match(asset, /function Assert-LocalPowerShellOptIn/);
+});
+
+test('extended desktop actions remain locally scoped to the target app allowlist', () => {
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy, /\$Taskbar -or \$WindowTarget -or \$AltTab/);
+  assert.match(policy, /Get-SignedControlGrant -Extended/);
+  assert.match(policy, /if \(\$current\.allowed_apps -contains "explorer"\) \{ return \$true \}/);
+  assert.match(policy, /\$app -notin @\("notepad","calculator","explorer","msedge","chrome","firefox","powershell"\)/);
+  assert.match(policy, /\$current\.allowed_apps -notcontains \$app/);
+  assert.match(policy, /Test-SignedPowerShellTerminal -WindowTitle/);
+  assert.match(policy, /terminal_not_exclusively_powershell/);
 });

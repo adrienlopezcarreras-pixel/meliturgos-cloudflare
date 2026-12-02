@@ -77,7 +77,10 @@ $cases = @(
   @{alias='Google Chrome';id='chrome';exe='chrome.exe'},
   @{alias='Chrome';id='chrome';exe='chrome.exe'},
   @{alias='Mozilla Firefox';id='firefox';exe='firefox.exe'},
-  @{alias='Firefox';id='firefox';exe='firefox.exe'}
+  @{alias='Firefox';id='firefox';exe='firefox.exe'},
+  @{alias='PowerShell';id='powershell';exe='powershell.exe'},
+  @{alias='Windows PowerShell';id='powershell';exe='powershell.exe'},
+  @{alias='powershell.exe';id='powershell';exe='powershell.exe'}
 )
 try {
   foreach ($case in $cases) {
@@ -93,6 +96,12 @@ try {
     }
   }
   @{allowed_apps=@('notepad');allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  try {
+    $null=Resolve-SignedApp 'PowerShell'
+    throw 'SIGNED_POWERSHELL_DEFAULT_ALLOW_BYPASSED'
+  } catch {
+    if ($_.Exception.Message -ne 'APP_OUTSIDE_LOCAL_ALLOWLIST') { throw }
+  }
   foreach ($unknown in @('notepad.exe','Bloc-notes inconnu','C:\Windows\notepad.exe')) {
     try {
       $null=Resolve-SignedApp $unknown
@@ -147,3 +156,105 @@ $target=[IntPtr]202
 if ((& $check ([IntPtr]::Zero) $original $target) -or (& $check $original $original $target) -or (& $check $target $original $target)) { throw 'SIGNED_ACTIVATION_EXPECTED_TRANSITION_REJECTED' }
 if (-not (& $check ([IntPtr]303) $original $target)) { throw 'SIGNED_ACTIVATION_FOREIGN_WINDOW_NOT_BLOCKED' }
 Write-Host 'COMPANION_ACTIVATION_PASSIVE_FOREGROUND_GUARD_OK'
+
+
+# Test the Windows Terminal host identity without sending any input or
+# launching a shell. A title alone is insufficient: the process tree must
+# contain exactly one PowerShell shell and no competing interactive shell.
+$terminalStart = $source.IndexOf('function Test-SignedPowerShellTerminal(')
+$terminalEnd = $source.IndexOf('function Test-SignedControlSession(', $terminalStart)
+if ($terminalStart -lt 0 -or $terminalEnd -le $terminalStart) { throw 'SIGNED_POWERSHELL_TERMINAL_HELPER_MISSING' }
+. ([ScriptBlock]::Create($source.Substring($terminalStart,$terminalEnd-$terminalStart)))
+$powerShellTree = @(
+  [pscustomobject]@{ ProcessId=101; ParentProcessId=100; Name='OpenConsole.exe' },
+  [pscustomobject]@{ ProcessId=102; ParentProcessId=101; Name='powershell.exe' }
+)
+if (-not (Test-SignedPowerShellTerminal -WindowTitle 'Windows PowerShell' -RootProcessId 100 -Processes $powerShellTree)) {
+  throw 'SIGNED_POWERSHELL_TERMINAL_VALID_TREE_REJECTED'
+}
+$cmdTree = @(
+  [pscustomobject]@{ ProcessId=101; ParentProcessId=100; Name='OpenConsole.exe' },
+  [pscustomobject]@{ ProcessId=102; ParentProcessId=101; Name='cmd.exe' }
+)
+if (Test-SignedPowerShellTerminal -WindowTitle 'C:\\WINDOWS\\system32\\cmd.exe' -RootProcessId 100 -Processes $cmdTree) {
+  throw 'SIGNED_CMD_TERMINAL_ACCEPTED_AS_POWERSHELL'
+}
+$mixedTree = @(
+  [pscustomobject]@{ ProcessId=101; ParentProcessId=100; Name='OpenConsole.exe' },
+  [pscustomobject]@{ ProcessId=102; ParentProcessId=101; Name='powershell.exe' },
+  [pscustomobject]@{ ProcessId=103; ParentProcessId=100; Name='cmd.exe' }
+)
+if (Test-SignedPowerShellTerminal -WindowTitle 'Windows PowerShell' -RootProcessId 100 -Processes $mixedTree) {
+  throw 'SIGNED_MIXED_TERMINAL_ACCEPTED_AS_POWERSHELL'
+}
+if (Test-SignedPowerShellTerminal -WindowTitle 'Windows PowerShell' -RootProcessId 100 -Processes @()) {
+  throw 'SIGNED_EMPTY_TERMINAL_ACCEPTED_AS_POWERSHELL'
+}
+Write-Host 'COMPANION_WINDOWS_TERMINAL_POWERSHELL_IDENTITY_OK'
+
+
+# Real Windows PowerShell subprocess smoke: no profile, no interactive window,
+# no filesystem mutation, and no user configuration. This validates executable
+# resolution plus stdout and exit-code propagation on the Windows runner.
+$PowerShellSmokeConfig = Join-Path ([IO.Path]::GetTempPath()) ('mel-powershell-smoke-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+  @{allowed_apps=@('powershell')} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $PowerShellSmokeConfig
+  $ConfigPath = $PowerShellSmokeConfig
+  $resolvedPowerShell = Resolve-App 'powershell'
+  if ($resolvedPowerShell -cne 'powershell.exe') { throw 'SIGNED_POWERSHELL_RESOLVER_WRONG_BINARY' }
+  $powerShellCommand = Get-Command $resolvedPowerShell -ErrorAction Stop
+  $stdout = & $powerShellCommand.Source -NoLogo -NoProfile -NonInteractive -Command "[Console]::Out.WriteLine('MEL_POWERSHELL_SUBPROCESS_OK'); exit 0"
+  if ($LASTEXITCODE -ne 0) { throw "SIGNED_POWERSHELL_SUBPROCESS_EXIT:$LASTEXITCODE" }
+  if ((@($stdout) -join "`n").Trim() -cne 'MEL_POWERSHELL_SUBPROCESS_OK') { throw 'SIGNED_POWERSHELL_SUBPROCESS_STDOUT_MISMATCH' }
+  & $powerShellCommand.Source -NoLogo -NoProfile -NonInteractive -Command 'exit 17' | Out-Null
+  if ($LASTEXITCODE -ne 17) { throw "SIGNED_POWERSHELL_EXIT_CODE_NOT_PROPAGATED:$LASTEXITCODE" }
+} finally {
+  Remove-Item -LiteralPath $PowerShellSmokeConfig -Force -ErrorAction SilentlyContinue
+}
+Write-Host 'COMPANION_REAL_POWERSHELL_SUBPROCESS_OK'
+# The tested child exit code 17 is intentional; normalize the fixture's own exit.
+# The direct PowerShell command path must re-read the owner's dedicated
+# allowlist and reject both a missing opt-in and a later revocation.
+$powerShellGuardStart = $source.IndexOf('function Assert-LocalPowerShellOptIn {')
+$powerShellGuardEnd = $source.IndexOf('function Stop-PcControlProcessTree(', $powerShellGuardStart)
+if ($powerShellGuardStart -lt 0 -or $powerShellGuardEnd -le $powerShellGuardStart) {
+  throw 'LOCAL_POWERSHELL_OPT_IN_GUARD_MISSING'
+}
+. ([ScriptBlock]::Create($source.Substring($powerShellGuardStart,$powerShellGuardEnd-$powerShellGuardStart)))
+$ConfigPath = Join-Path ([IO.Path]::GetTempPath()) ('mel-local-powershell-opt-in-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+  '{"remote_access_enabled":true,"allowed_apps":["notepad","chrome"]}' | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  try {
+    Assert-LocalPowerShellOptIn
+    throw 'DIRECT_POWERSHELL_SUCCEEDED_WITHOUT_OWNER_OPT_IN'
+  } catch {
+    if ($_.Exception.Message -ne 'LOCAL_POWERSHELL_OPT_IN_REQUIRED') { throw }
+  }
+  '{"remote_access_enabled":true,"allowed_apps":["notepad","powershell"]}' | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  Assert-LocalPowerShellOptIn
+  '{"remote_access_enabled":true,"allowed_apps":["notepad"]}' | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  try {
+    Assert-LocalPowerShellOptIn
+    throw 'DIRECT_POWERSHELL_IGNORED_LOCAL_REVOCATION'
+  } catch {
+    if ($_.Exception.Message -ne 'LOCAL_POWERSHELL_OPT_IN_REQUIRED') { throw }
+  }
+  Remove-Item -LiteralPath $ConfigPath -Force
+  try {
+    Assert-LocalPowerShellOptIn
+    throw 'DIRECT_POWERSHELL_SUCCEEDED_WITHOUT_LOCAL_CONFIG'
+  } catch {
+    if ($_.Exception.Message -ne 'LOCAL_POWERSHELL_OPT_IN_REQUIRED') { throw }
+  }
+} finally {
+  Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue
+}
+$execStart = $source.IndexOf('function PcControl-SystemExec(')
+$execEnd = $source.IndexOf('function Perform-PcControl(', $execStart)
+if ($execStart -lt 0 -or $execEnd -le $execStart) { throw 'DIRECT_POWERSHELL_EXEC_HANDLER_MISSING' }
+$execSource = $source.Substring($execStart,$execEnd-$execStart)
+if (-not $execSource.Contains('$payloadValues[''require_local_powershell_permission'']') -or -not $execSource.Contains("'require_local_powershell_permission'")) { throw 'DIRECT_POWERSHELL_EXEC_MARKER_MISSING' }
+if ([regex]::Matches($execSource,'Assert-LocalPowerShellOptIn').Count -lt 3) { throw 'DIRECT_POWERSHELL_OPT_IN_NOT_RECHECKED' }
+Write-Host 'COMPANION_DIRECT_POWERSHELL_OPT_IN_AND_REVOCATION_OK'
+
+exit 0

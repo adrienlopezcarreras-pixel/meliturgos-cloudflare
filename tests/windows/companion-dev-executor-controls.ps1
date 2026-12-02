@@ -8,7 +8,7 @@ function Assert($condition, $message) { if (-not $condition) { throw $message } 
 $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../assets/MEL-Computer-Companion.ps1'))
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
-Assert ($errors.Count -eq 0) 'PARSE_FAILED'
+if ($errors.Count -gt 0) { $details = ($errors | ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }) -join ' | '; throw ("PARSE_FAILED:" + $details) }
 $root = Join-Path ([IO.Path]::GetTempPath()) ('mel executor ' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($root)
 $MelDir = $root; $ConfigPath = Join-Path $root 'computer.json'; $Server = 'https://example.invalid'

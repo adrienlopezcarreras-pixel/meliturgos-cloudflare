@@ -7,6 +7,7 @@ Registre commun initialisé le 1er décembre 2026. Chaque chantier actualise sa 
 - 1 MEL : autonomie, heartbeat, transport, registre durable, reprise et réparation.
 - 2 Companion normal : moteur Windows/PowerShell, MCP, opt-in, UI, packaging, qualification et tests réels.
 - 3 Broker/LAB/VIA : grants persistants, révocation, identités, audit, enforcement et intégration.
+- 4 Coordination : réconciliation, qualification transversale et recette finale.
 
 ## Chantier 2 — état vérifié
 
@@ -26,3 +27,14 @@ Registre commun initialisé le 1er décembre 2026. Chaque chantier actualise sa 
 ## Règles communes
 
 Contrat unique de permissions, commandes/résultats, supervision et reprise; budget supplémentaire 0 EUR; préserver OAuth et secrets; aucune fusion ou publication non qualifiée. Les observations ne constituent pas une preuve d'exécution.
+
+## Chantier 4 — coordination et réconciliation
+
+- C4-001 (P0) : registre commun, mises à jour concurrentes protégées.
+- C4-002 (P0) : réconciliation des PR #3352, #3369, #3360, #3363, #3368 ; préserver les commits uniques.
+- C4-003 (P0) : package MEL-FOUNDER-06, quatre fichiers sur cinq identiques sur HEAD 18da138940738b4eb71909d23a8d654e8c96a0a1 ; préserver le test Broker exact-device. Preuve CI 46621969773, job 142553779359, commentaire #3369 id 7307672085. Reconstruction non validée.
+- C4-004 (P0) : qualification interop et Windows physique sur package exact-HEAD, créneau exclusif préalable. Aucun test physique du candidat certifié.
+- Budget supplémentaire : 0 EUR. Aucun changement de permission locale, aucune publication.
+- C4-003 : correction d38b6b727d36e745d5214054691f0ba5ace20dac ; 5/5 snapshots identiques, anciennes lignes conservées, CI en qualification (17 succès, 15 en cours, 0 échec à la lecture).
+- C4-003 : HEAD 60e96c794f5514056e6957b6b7088a4bb9141809, correctifs fixtures Taskmarket/Android/MINI flash/BLE, package 5/5 identique. Qualification CI non certifiée ; aucune permission réelle modifiée.
+- C4-004 : moteur installé 1.5.31, MCP 0.3.0, transport HTTP de secours actif (transport_failure). Diagnostic à coordonner avec chantier 1 ; candidat non testé physiquement.

@@ -29,6 +29,7 @@ import { androidMaintenancePcCommand } from "./android-maintenance-companion.js"
 import { androidStagePcCommand } from "./android-apk-stage-companion.js";
 import { readAndroidTriadActivityForCompanion } from "./triad-activity-readonly.js";
 import { D1GitHubActionRelayStore } from '../platform/github-action-relay.js';
+import { assertPermissionGrant } from '../security/permission-broker.js';
 
 // [Codex] Cloud relay is independent from Companion/Node presence. Expose no
 // relay metadata, queued work, credentials or inferred execution success.
@@ -84,6 +85,16 @@ export const COMPUTER_ROUTES=Object.freeze({
  deviceFile:"/api/computer/v1/device-file"
 });
 const DEFAULT_APPS=["notepad","calculator","explorer","msedge","firefox","chrome"];
+const ALLOWED_COMPANION_APPS=new Set([...DEFAULT_APPS,"powershell"]);
+function normalizeHeartbeatApps(value){
+ if(!Array.isArray(value))return null;
+ const apps=[];
+ for(const raw of value){
+  const app=safe(raw,64).toLowerCase();
+  if(ALLOWED_COMPANION_APPS.has(app)&&!apps.includes(app))apps.push(app);
+ }
+ return apps;
+}
 const PAIR_TTL_MS=10*60*1000;
 const MINI_ONLINE_MS=60*1000;
 const ANDROID_ONLINE_MS=35*60*1000;
@@ -92,7 +103,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.31";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.32";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -112,6 +123,26 @@ function bearer(r){const h=r.headers.get("authorization")||"";return /^Bearer\s+
 async function sha(v){const b=new TextEncoder().encode(String(v||""));const d=new Uint8Array(await crypto.subtle.digest("SHA-256",b));return [...d].map(x=>x.toString(16).padStart(2,"0")).join("")}
 async function shaBytes(v){const d=new Uint8Array(await crypto.subtle.digest("SHA-256",v));return [...d].map(x=>x.toString(16).padStart(2,"0")).join("")}
 function parse(v,f){try{return JSON.parse(v)}catch{return f}}
+function requiresPowerShellPermission(plan){
+ return Array.isArray(plan?.steps)&&plan.steps.some(step=>String(step?.action||"")==="system.exec");
+}
+async function checkPowerShellGrant(env,deviceId,plan){
+ const owner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
+ if(!owner)return {ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED",unavailable:true};
+ const grantId=String(plan?.permission_grant_id||"");
+ if(!grantId)return {ok:false,code:"PERMISSION_GRANT_ID_MISSING"};
+ try{
+  const verdict=await assertPermissionGrant(env,{owner,scope:"companion:powershell",resource:deviceId,deviceId,grantId});
+  return !verdict.ok&&verdict.code==="PERMISSION_GRANT_REQUIRED"
+   ?{ok:false,code:"PERMISSION_GRANT_REVOKED"}
+   :verdict;
+ }catch{return {ok:false,code:"PERMISSION_BROKER_UNAVAILABLE",unavailable:true};}
+}
+async function failComputerCommand(env,id,deviceId,expectedStatus,code){
+ const updated=await env.DB.prepare("UPDATE computer_commands SET status=?,finished_at=?,error_code=? WHERE id=? AND device_id=? AND status=?")
+  .bind(COMPUTER_COMMAND_STATUS.FAILED,Date.now(),code,id,deviceId,expectedStatus).run();
+ return !!updated&&updated.success!==false&&Number(updated.meta?.changes)===1;
+}
 function pairCode(){const alphabet="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";const bytes=new Uint8Array(8);crypto.getRandomValues(bytes);return [...bytes].map(byte=>alphabet[byte%alphabet.length]).join("")}
 
 async function tables(env){
@@ -206,6 +237,20 @@ async function ownerCommand(request,env){
  const id=safe(b.computer_id);const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();const device=normalizeDevice(row);
  if(!device)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404); if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
  const session=safe(b.session_id)||crypto.randomUUID();const steps=(Array.isArray(b.steps)?b.steps:[]).map((x,i)=>({...x,id:String(x?.id||`step-${i+1}`)}));
+ let permissionGrantId=null;
+ if(steps.some(step=>String(step?.action||"")==="system.exec")){
+  if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
+  if(!device.allowed_apps.includes("powershell"))return json({ok:false,code:"POWERSHELL_LOCAL_OPT_IN_REQUIRED"},403);
+  const engineSeen=Number(device.metadata?.engine_heartbeat_at);
+  const now=Date.now();
+  if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
+   return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
+  const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
+  if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
+  const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
+  if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
+  permissionGrantId=grant.grant_id;
+ }
  // Desktop control is live only when the Windows command engine, not merely
  // the Companion shell, has a recent heartbeat. Fail before queuing commands
  // that would otherwise remain PENDING and time out after 30 seconds.
@@ -225,7 +270,16 @@ async function ownerCommand(request,env){
  const effectivePaths=requestedPaths.filter(x=>pairedPaths.has(String(x).toLowerCase()));
  const plan=evaluateComputerUsePlan({session_id:session,owner_halt:false,device:{id:device.id,capabilities:device.capabilities},sandbox:{allowed_apps:device.allowed_apps,allowed_paths:effectivePaths,allowed_origins:Array.isArray(b.allowed_origins)?b.allowed_origins:[],max_steps:Math.max(1,Math.min(100,Number(b.max_steps)||20))},approvals:b.approve_sensitive===true?approvals(session,steps):(Array.isArray(b.approvals)?b.approvals:[]),steps});
  if(!plan.allowed)return json({ok:false,code:plan.reason,decisions:plan.decisions},403);const cid=crypto.randomUUID();
- await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)").bind(cid,device.id,session,JSON.stringify(plan.request),"PENDING",Date.now()).run();
+ const commandSteps=Array.isArray(plan.request.steps)?plan.request.steps.map(step=>
+  String(step?.action||"")==="system.exec"
+   ?{...step,payload:{...(step.payload&&typeof step.payload==="object"?step.payload:{}),require_local_powershell_permission:true}}
+   :step):[];
+ // Cleanup is an explicit, owner-authorized command boundary. Never infer
+ // mission completion from a single remote observation or a reused session ID.
+ if(b.cleanup_on_completion===true && b.approve_sensitive!==true)
+  return json({ok:false,code:"CLEANUP_EXPLICIT_APPROVAL_REQUIRED"},403);
+ const commandPlan={...plan.request,...(b.cleanup_on_completion===true?{cleanup_on_completion:true}:{}),...(permissionGrantId?{permission_grant_id:permissionGrantId}:{}),...(commandSteps.length?{steps:commandSteps}:{})};
+ await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)").bind(cid,device.id,session,JSON.stringify(commandPlan),"PENDING",Date.now()).run();
  return json({ok:true,command_id:cid,status:"PENDING",decisions:plan.decisions},202);
 }
 
@@ -339,7 +393,7 @@ const PC_CONTROL_ACTIONS=new Set([
  "serial.list","serial.read","serial.inspect","serial.hard_reset",
  "process.list","process.start","process.kill",
  "file.list","file.read_text","file.write_text",
- "system.info","taskmarket.readonly.probe","mini.readonly.discover","mini.readonly.security","mini.readonly.backup","mini.readonly.backup.status","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","mini.flash","mini.ble.pair","android.update","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"
+ "system.info","system.exec","taskmarket.readonly.probe","mini.readonly.discover","mini.readonly.security","mini.readonly.backup","mini.readonly.backup.status","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","mini.flash","mini.ble.pair","android.update","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"
 ]);
 const PC_CONTROL_PROOF_ACTIONS=new Set(["system.info","serial.list","serial.read","serial.inspect","mini.readonly.discover","process.list","mini.readonly.backup.audit","mini.maintenance.assess","mini.android.ble.diagnose","android.maintenance.assess"]);
 
@@ -354,13 +408,35 @@ async function authorizeOwnerOrPcProof(request,env,{action=null}={}){
  return owner;
 }
 
-async function ownerPcControl(request,env){
+// Keep request identities even if a device or its command rows are deleted.
+ // D1 batch is transactional: only the winning request inserts a command.
+async function enqueueIdempotentPowerShell(env,{owner,key,deviceId,session,requestedSession,plan,cid}){
+ const fingerprint=await sha(JSON.stringify([deviceId,requestedSession,plan.steps[0].action,plan.steps[0].payload]));
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS computer_powershell_requests(owner_id TEXT NOT NULL,request_key TEXT NOT NULL,request_hash TEXT NOT NULL,device_id TEXT NOT NULL,command_id TEXT NOT NULL,PRIMARY KEY(owner_id,request_key))").run();
+ await env.DB.batch([
+  env.DB.prepare("INSERT INTO computer_powershell_requests(owner_id,request_key,request_hash,device_id,command_id) VALUES(?,?,?,?,?) ON CONFLICT(owner_id,request_key) DO NOTHING")
+   .bind(owner,key,fingerprint,deviceId,cid),
+  env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) SELECT ?,?,?,?,?,? FROM computer_powershell_requests WHERE owner_id=? AND request_key=? AND command_id=?")
+   .bind(cid,deviceId,session,JSON.stringify(plan),"PENDING",Date.now(),owner,key,cid)
+ ]);
+ const recorded=await env.DB.prepare("SELECT request_hash,device_id,command_id FROM computer_powershell_requests WHERE owner_id=? AND request_key=?").bind(owner,key).first();
+ if(!recorded)return json({ok:false,code:"POWERSHELL_REQUEST_RECORD_UNAVAILABLE"},503);
+ if(recorded.request_hash!==fingerprint||recorded.device_id!==deviceId)
+  return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_CONFLICT"},409);
+ const command=await env.DB.prepare("SELECT id,status FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(recorded.command_id,deviceId).first();
+ if(!command)return json({ok:false,code:"POWERSHELL_REQUEST_RETIRED"},410);
+ const replayed=recorded.command_id!==cid;
+ return json({ok:true,command_id:recorded.command_id,status:command.status,action:"system.exec",device_id:deviceId,replayed},replayed?200:202);
+}
+
+async function ownerPcControl(request,env,{requireIdempotency=false}={}){
  const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id),action=safe(b.action,160);
  const a=await authorizeOwnerOrPcProof(request,env,{action});if(!a.ok)return a.response;await tables(env);
  const payload=b.payload&&typeof b.payload==="object"?b.payload:{};
  if(!id)return json({ok:false,code:"COMPUTER_ID_REQUIRED"},400);
  if(!PC_CONTROL_ACTIONS.has(action))return json({ok:false,code:"PC_CONTROL_ACTION_NOT_ALLOWED"},403);
+ if(requireIdempotency&&(action!=="system.exec"||!(/^[A-Za-z0-9._:-]{8,128}$/.test(request.headers.get("idempotency-key")||""))))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_REQUIRED"},400);
  if(action.startsWith("mini.readonly.")&&a.kind!=="owner"&&!["mini.readonly.discover","mini.readonly.backup.audit"].includes(action))return json({ok:false,code:"MINI_READONLY_OWNER_ONLY"},403);
  if((action==="mini.readonly.security"||action==="mini.readonly.backup")&&payload.ack_bootloader_reset!==true)return json({ok:false,code:"MINI_BOOTLOADER_RESET_ACK_REQUIRED"},400);
  if(action==="mini.readonly.backup"&&payload.ack_local_backup!==true)return json({ok:false,code:"MINI_BACKUP_ACK_REQUIRED"},400);
@@ -385,11 +461,31 @@ async function ownerPcControl(request,env){
  if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
  if(String(device.platform||"").toLowerCase()!=="windows")return json({ok:false,code:"PC_CONTROL_WINDOWS_REQUIRED"},409);
  if(!device.online)return json({ok:false,code:"COMPUTER_OFFLINE"},409);
+ let effectiveAction=action;
+ let effectivePayload=payload;
+ if(action==="system.exec"){
+  if(a.kind!=="owner")return json({ok:false,code:"POWERSHELL_OWNER_AUTH_REQUIRED"},403);
+  if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
+  if(!device.allowed_apps.includes("powershell"))return json({ok:false,code:"POWERSHELL_LOCAL_OPT_IN_REQUIRED"},403);
+  const engineSeen=Number(device.metadata?.engine_heartbeat_at);
+  const now=Date.now();
+  if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
+   return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
+  const command=typeof payload.command==="string"?payload.command:"";
+  if(!command.trim()||command.length>8192)return json({ok:false,code:"POWERSHELL_COMMAND_INVALID"},400);
+  const timeout=payload.timeout_ms===undefined?20_000:payload.timeout_ms;
+  if(!Number.isSafeInteger(timeout)||timeout<500||timeout>600_000)
+   return json({ok:false,code:"POWERSHELL_TIMEOUT_INVALID"},400);
+  effectivePayload={
+   command,
+   timeout_ms:timeout,
+   require_success_exit:payload.require_success_exit===true,
+   require_local_powershell_permission:true
+  };
+ }
  if(["mini.readonly.discover","mini.readonly.backup.audit"].includes(action)&&device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
  if(["mini.maintenance.assess","mini.android.ble.diagnose","mini.maintenance.stage","android.maintenance.assess","android.maintenance.stage","android.maintenance.install"].includes(action)&&device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
  if(device.metadata?.remote_access_enabled!==true&&a.kind!=="github-oidc")return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
- let effectiveAction=action;
- let effectivePayload=payload;
  if(a.kind==="github-oidc"){
   if(action==="serial.read"){
    const port=safe(payload.port,16).toUpperCase();
@@ -487,9 +583,31 @@ async function ownerPcControl(request,env){
   // No strict exit: a failed flash must still return its esptool log; success = flash_verified.
   effectivePayload=miniFlashCommand({downloadUrl:new URL(request.url).origin+COMPUTER_ROUTES.deviceFile+"?ticket="+ticket,sha256:firmware.sha256});
  }
+ let permissionGrantId=null;
+ if(effectiveAction==="system.exec"){
+  if(a.kind!=="owner")return json({ok:false,code:"POWERSHELL_OWNER_AUTH_REQUIRED"},403);
+  if(device.metadata?.remote_access_enabled!==true)return json({ok:false,code:"REMOTE_ACCESS_DISABLED_LOCALLY"},403);
+  if(!device.allowed_apps.includes("powershell"))return json({ok:false,code:"POWERSHELL_LOCAL_OPT_IN_REQUIRED"},403);
+  const engineSeen=Number(device.metadata?.engine_heartbeat_at);
+  const now=Date.now();
+  if(!Number.isFinite(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>20_000)
+   return json({ok:false,code:"COMPUTER_ENGINE_OFFLINE"},409);
+  effectivePayload={...(effectivePayload&&typeof effectivePayload==="object"?effectivePayload:{}),require_local_powershell_permission:true};
+  const permissionOwner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
+  if(!permissionOwner)return json({ok:false,code:"PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED"},503);
+  const grant=await assertPermissionGrant(env,{owner:permissionOwner,scope:"companion:powershell",resource:device.id,deviceId:device.id});
+  if(!grant.ok)return json({ok:false,code:grant.code||"PERMISSION_GRANT_REQUIRED"},403);
+  permissionGrantId=grant.grant_id;
+ }
  const session=safe(b.session_id)||crypto.randomUUID();
  const cid=crypto.randomUUID();
- const plan={schema:"mel.devices.pc-control.v1",owner_authorized:true,steps:[{id:"pc-control-1",action:effectiveAction,payload:effectivePayload}]};
+ const plan={schema:"mel.devices.pc-control.v1",owner_authorized:true,...(permissionGrantId?{permission_grant_id:permissionGrantId}:{}),steps:[{id:"pc-control-1",action:effectiveAction,payload:effectivePayload}]};
+ const requestKey=request.headers.get("idempotency-key");
+ if(action==="system.exec"&&requestKey!==null){
+  if(!/^[A-Za-z0-9._:-]{8,128}$/.test(requestKey))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_KEY_INVALID"},400);
+  const owner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
+  return enqueueIdempotentPowerShell(env,{owner,key:requestKey,deviceId:device.id,session,requestedSession:safe(b.session_id),plan,cid});
+ }
  await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)")
   .bind(cid,device.id,session,JSON.stringify(plan),"PENDING",Date.now()).run();
  return json({ok:true,command_id:cid,status:"PENDING",action,device_id:device.id},202);
@@ -701,6 +819,7 @@ async function heartbeat(request,env,a){
  const remoteAccessWasEnabled=metadata.remote_access_enabled===true;
  const now=Date.now();
  const engineBeat=typeof b.engine_version==="string"&&b.engine_version.trim().length>0;
+ const heartbeatApps=engineBeat?normalizeHeartbeatApps(b.allowed_apps):null;
  const supervisorBeat=!engineBeat&&b.version!==undefined;
  const patch={};
  if(supervisorBeat&&b.version!==undefined)patch.version=b.version||null;
@@ -828,6 +947,12 @@ async function heartbeat(request,env,a){
  if(supervisorBeat){
   await env.DB.prepare(`UPDATE computer_devices SET last_seen_at=?,metadata=${metadataWithArchive} WHERE id=?`)
    .bind(now,heartbeatMetadata,heartbeatMetadata,a.device.id).run();
+ }else if(engineBeat&&heartbeatApps!==null){
+  // The authenticated Engine is the source of the owner's current application
+  // allowlist. PowerShell is accepted only when explicitly present in this
+  // complete local snapshot; it is never part of DEFAULT_APPS.
+  await env.DB.prepare(`UPDATE computer_devices SET allowed_apps=?,metadata=${metadataWithArchive} WHERE id=?`)
+   .bind(JSON.stringify(heartbeatApps),heartbeatMetadata,heartbeatMetadata,a.device.id).run();
  }else{
   await env.DB.prepare(`UPDATE computer_devices SET metadata=${metadataWithArchive} WHERE id=?`)
    .bind(heartbeatMetadata,heartbeatMetadata,a.device.id).run();
@@ -881,9 +1006,20 @@ async function controlState(request,env,a,url){
  // A new opt-in does not revive a command cancelled by a prior STOP.
  const id=safe(url.searchParams.get("command_id"));
  if(!id)return json({ok:false,code:"COMPUTER_CONTROL_COMMAND_REQUIRED"},400);
- const command=await env.DB.prepare("SELECT status FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
+ const command=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
   .bind(id,a.device.id).first();
  if(!command)return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
+ const plan=parse(command.plan_json,{});
+ if(requiresPowerShellPermission(plan)){
+  const grant=await checkPowerShellGrant(env,a.device.id,plan);
+  if(!grant.ok){
+   if(command.status==="RUNNING"){
+    try{await failComputerCommand(env,id,a.device.id,COMPUTER_COMMAND_STATUS.RUNNING,grant.code||"PERMISSION_GRANT_REVOKED");}
+    catch{return json({ok:true,permitted:false,code:"PERMISSION_BROKER_UNAVAILABLE"});}
+   }
+   return json({ok:true,permitted:false,code:grant.code||"PERMISSION_GRANT_REVOKED"});
+  }
+ }
  const device=await env.DB.prepare("SELECT halted,metadata FROM computer_devices WHERE id=? LIMIT 1")
   .bind(a.device.id).first();
  const halted=!device||Number(device.halted)===1;
@@ -897,6 +1033,17 @@ async function claim(env,a){
  const r=await env.DB.prepare("SELECT * FROM computer_commands WHERE device_id=? AND status=? ORDER BY created_at ASC LIMIT 1").bind(a.device.id,"PENDING").first();
  if(!r)return json({ok:true,halted:false,command:null});
  const plan=parse(r.plan_json,{});
+ const needsPowerShell=requiresPowerShellPermission(plan);
+ if(needsPowerShell){
+  const grant=await checkPowerShellGrant(env,a.device.id,plan);
+  if(!grant.ok){
+   if(grant.unavailable)return json({ok:false,code:grant.code||"PERMISSION_BROKER_UNAVAILABLE"},503);
+   const code=grant.code||"PERMISSION_GRANT_REVOKED";
+   if(!await failComputerCommand(env,r.id,a.device.id,COMPUTER_COMMAND_STATUS.PENDING,code))
+    return json({ok:false,code:"COMPUTER_CLAIM_REVALIDATION_RACE"},409);
+   return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code}});
+  }
+ }
  if(await expireQueuedLocalModelCommand(env.DB, r, Date.now())) {
   return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:"LOCAL_MODEL_REQUEST_EXPIRED"}});
  }
@@ -933,9 +1080,26 @@ async function claim(env,a){
  }
  // The authenticated device snapshot is not a lock: owner STOP may race
  // between the initial SELECT and the final claim.
- const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)")
-  .bind("RUNNING",Date.now(),r.id,a.device.id,"PENDING",a.device.id).run();
- if(!update || update.success===false || Number(update.meta?.changes)!==1)return json({ok:false,code:"COMPUTER_CLAIM_NOT_CONFIRMED"},409);
+ const grantFence=needsPowerShell
+  ? " AND EXISTS (SELECT 1 FROM permission_grants pg WHERE pg.grant_id=? AND pg.owner_id=? AND pg.scope='companion:powershell' AND pg.resource=? AND pg.device_id=? AND pg.status='ACTIVE' AND pg.expires_at>?)"
+  : "";
+ const claimBindings=["RUNNING",Date.now(),r.id,a.device.id,"PENDING",a.device.id];
+ if(needsPowerShell){
+  claimBindings.push(plan.permission_grant_id,String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim(),a.device.id,a.device.id,Date.now());
+ }
+ const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence)
+  .bind(...claimBindings).run();
+ if(!update || update.success===false || Number(update.meta?.changes)!==1){
+  if(needsPowerShell){
+   const latestGrant=await checkPowerShellGrant(env,a.device.id,plan);
+   if(!latestGrant.ok&&!latestGrant.unavailable){
+    const code=latestGrant.code||"PERMISSION_GRANT_REVOKED";
+    if(await failComputerCommand(env,r.id,a.device.id,COMPUTER_COMMAND_STATUS.PENDING,code))
+     return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code}});
+   }
+  }
+  return json({ok:false,code:"COMPUTER_CLAIM_NOT_CONFIRMED"},409);
+ }
  return json({ok:true,halted:false,command:{id:r.id,session_id:r.session_id,plan}});
 }
 async function result(request,env,a){
@@ -952,6 +1116,17 @@ async function result(request,env,a){
   const current=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(id,a.device.id).first();
   if(!current||current.status!=="RUNNING")return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
   const plan=parse(current.plan_json,{});
+  if(requiresPowerShellPermission(plan)){
+   const grant=await checkPowerShellGrant(env,a.device.id,plan);
+   if(!grant.ok){
+    const code=grant.code||"PERMISSION_GRANT_REVOKED";
+    try{
+     if(!await failComputerCommand(env,id,a.device.id,COMPUTER_COMMAND_STATUS.RUNNING,code))
+      return json({ok:false,code:"COMPUTER_RESULT_NOT_RUNNING"},409);
+    }catch{return json({ok:false,code:"PERMISSION_BROKER_UNAVAILABLE"},503);}
+    return json({ok:false,code},409);
+   }
+  }
   // A late Ollama result is evidence of a finished local call, NOT a timely
   // MEL response. Mark it failed instead of creating a false SUCCEEDED proof.
   const aiResultVerdict=evaluateOptionalAiResultDeadline({plan,now:Date.now()});
@@ -1398,6 +1573,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.resume&&request.method==="POST")return ownerHalt(request,env,false);
  if(url.pathname===COMPUTER_ROUTES.power&&request.method==="POST")return ownerPower(request,env);
  if(url.pathname===COMPUTER_ROUTES.sovereigntyCommand&&request.method==="POST")return ownerSovereigntyCommand(request,env);
+ if(url.pathname===COMPUTER_ROUTES.pcControl+"/idempotent"&&request.method==="POST")return ownerPcControl(request,env,{requireIdempotency:true});
  if(url.pathname===COMPUTER_ROUTES.pcControl&&request.method==="POST")return ownerPcControl(request,env);
  if(url.pathname===COMPUTER_ROUTES.deviceFile&&request.method==="GET")return serveDeviceFileByTicket(request,env);
  if(url.pathname===COMPUTER_ROUTES.installer&&request.method==="GET")return asset(request,env,"MEL-Computer-Setup.ps1");

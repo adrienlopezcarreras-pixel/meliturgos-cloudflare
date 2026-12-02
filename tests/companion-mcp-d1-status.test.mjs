@@ -84,3 +84,28 @@ test('Windows availability distinguishes the engine, supervisor and stale PC', a
   assert.deepEqual(devices.map(device => device.windows_presence),
     ['engine_online', 'supervisor_only', 'engine_unconfirmed', 'offline']);
 });
+
+test('desktop version is distinct from the engine and requires a fresh Windows supervisor heartbeat', async () => {
+  const now = 1_800_000_000_000;
+  const pc = { platform: 'windows', last_seen_at: now - 1, supervisor_version: '2.3.21' };
+  const { devices } = await readCompanionStatusFromD1({
+    DB: fakeDb([
+      { ...pc, supervisor_seen: now - 10, engine_version: '1.5.32', engine_seen: now - 5 },
+      { ...pc, supervisor_seen: now - 10 },
+      { ...pc, supervisor_seen: now - 35000 },
+      { ...pc, supervisor_seen: now + 1 },
+      { ...pc, supervisor_seen: now, supervisor_version: 'invalid' },
+      { ...pc, supervisor_seen: now, platform: 'android' },
+      { ...pc, supervisor_seen: now, last_seen_at: now - 35000 },
+      { ...pc, engine_seen: now, engine_version: '1.5.32' }
+    ])
+  }, now);
+  assert.equal(devices[0].desktop_version, '2.3.21');
+  assert.equal(devices[0].desktop_heartbeat_at, now - 10);
+  assert.equal(devices[0].engine_version, '1.5.32');
+  assert.equal(devices[0].engine_heartbeat_at, now - 5);
+  assert.equal(devices[1].desktop_version, '2.3.21');
+  assert.equal(Object.hasOwn(devices[1], 'engine_version'), false);
+  assert.ok(devices.slice(2).every(d => !Object.hasOwn(d, 'desktop_version') &&
+    !Object.hasOwn(d, 'desktop_heartbeat_at')));
+});

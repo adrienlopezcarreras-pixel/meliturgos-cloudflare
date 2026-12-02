@@ -15,7 +15,7 @@ using System.Web.Script.Serialization;
 static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";
-    public const string Version = "2.3.20";
+    public const string Version = "2.3.21";
     public static readonly string MelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
     public static readonly string ConfigPath = Path.Combine(MelDir, "computer.json");
     public static readonly string InstalledExe = Path.Combine(MelDir, "MEL-Companion.exe");
@@ -55,10 +55,18 @@ static class MelApp
     public static Process AdbWifiProcess;
     public static System.Threading.Timer SupervisorTimer;
     static int SupervisorBusy;
-    static int EngineRestartFailures;
-    static DateTime NextEngineRestartUtc = DateTime.MinValue;
     static int EngineRefreshBusy;
     static bool EngineRefreshRestartPending;
+    static int ConsecutiveEngineOfflineHeartbeats;
+    static int CompanionRecoveryBusy;
+    static int EngineRestartFailures;
+    static DateTime NextEngineRestartUtc = DateTime.MinValue;
+    static DateTime NextCompanionRecoveryUtc = DateTime.MinValue;
+    static DateTime CompanionStartedUtc = DateTime.MinValue;
+    static bool? LastEngineOnlineReported;
+    const int EngineOfflineReportsBeforeRecovery = 6;
+    const int EngineStartupGraceSeconds = 90;
+    const int EngineRecoveryCooldownSeconds = 120;
     public static DateTime LastEngineRefreshUtc = DateTime.MinValue;
     public static string LastEngineRefreshStatus = "NOT_RUN";
     public static string LastEngineRefreshError = "";
@@ -503,8 +511,8 @@ static class MelApp
         return false;
     }
 
-    public static readonly string[] PermissionApps = new string[] { "notepad", "calculator", "explorer", "msedge", "firefox", "chrome" };
-    public static readonly string[] PermissionAppLabels = new string[] { "Bloc-notes", "Calculatrice", "Explorateur", "Microsoft Edge", "Firefox", "Google Chrome" };
+    public static readonly string[] PermissionApps = new string[] { "notepad", "calculator", "explorer", "msedge", "firefox", "chrome", "powershell" };
+    public static readonly string[] PermissionAppLabels = new string[] { "Bloc-notes", "Calculatrice", "Explorateur", "Microsoft Edge", "Firefox", "Google Chrome", "PowerShell (autorisation explicite)" };
 
     public static string[] PermissionPaths()
     {
@@ -711,7 +719,14 @@ static class MelApp
     {
         try
         {
-            if (CompanionProcess != null && !CompanionProcess.HasExited) return;
+            if (CompanionProcess != null)
+            {
+                bool running = false;
+                try { running = !CompanionProcess.HasExited; } catch (Exception ex) { LogEngineStart(ex); }
+                if (running) return;
+                try { CompanionProcess.Dispose(); } catch (Exception ex) { LogEngineStart(ex); }
+                CompanionProcess = null;
+            }
             if (!File.Exists(CompanionPath))
             {
                 LogEngineStart(new FileNotFoundException("MEL_ENGINE_SCRIPT_MISSING", CompanionPath));
@@ -733,6 +748,9 @@ static class MelApp
                 LogEngineStart(new InvalidOperationException("MEL_ENGINE_PROCESS_MISSING"));
                 return;
             }
+            CompanionStartedUtc = DateTime.UtcNow;
+            ConsecutiveEngineOfflineHeartbeats = 0;
+            LastEngineOnlineReported = null;
             LastEngineStartError = "";
         }
         catch (Exception ex) { LogEngineStart(ex); }
@@ -747,7 +765,7 @@ static class MelApp
             File.AppendAllText(Path.Combine(MelDir, "companion-startup.log"),
                 DateTime.UtcNow.ToString("o") + " [engine] " + (ex == null ? "MEL_ENGINE_PROCESS_MISSING" : ex.ToString()) + Environment.NewLine);
         }
-        catch { }
+        catch (Exception logError) { System.Diagnostics.Debug.WriteLine("MEL_ENGINE_START_LOG_FAILED: " + logError.GetType().Name); }
     }
 
     public static bool CompanionRunning()
@@ -756,19 +774,77 @@ static class MelApp
         catch { return false; }
     }
 
+    internal static bool ShouldRecoverStalledCompanion(DateTime nowUtc, DateTime startedUtc,
+        int offlineReports, DateTime cooldownUntilUtc, bool processRunning, bool exiting, bool refreshing)
+    {
+        if (!processRunning || exiting || refreshing) return false;
+        if (offlineReports < EngineOfflineReportsBeforeRecovery) return false;
+        if (startedUtc == DateTime.MinValue || nowUtc < startedUtc || nowUtc < cooldownUntilUtc) return false;
+        return (nowUtc - startedUtc).TotalSeconds >= EngineStartupGraceSeconds;
+    }
+
+    static void LogEngineRecovery(string code, int pid)
+    {
+        try
+        {
+            Directory.CreateDirectory(MelDir);
+            string path = Path.Combine(MelDir, "companion-engine-supervisor.log");
+            if (File.Exists(path) && new FileInfo(path).Length >= 256 * 1024)
+            {
+                string backup = path + ".1";
+                if (File.Exists(backup)) File.Delete(backup);
+                File.Move(path, backup);
+            }
+            File.AppendAllText(path, DateTime.UtcNow.ToString("o") + " " + code + " pid=" +
+                pid.ToString() + " offline_reports=" + ConsecutiveEngineOfflineHeartbeats.ToString() +
+                Environment.NewLine, Encoding.UTF8);
+        }
+        catch { }
+    }
+
+    static void RecoverStalledCompanionIfNeeded()
+    {
+        if (Interlocked.Exchange(ref CompanionRecoveryBusy, 1) != 0) return;
+        try
+        {
+            bool running = CompanionRunning();
+            bool refreshing = Volatile.Read(ref EngineRefreshBusy) != 0 || EngineRefreshRestartPending;
+            DateTime now = DateTime.UtcNow;
+            if (LastEngineOnlineReported != false ||
+                !ShouldRecoverStalledCompanion(now, CompanionStartedUtc, ConsecutiveEngineOfflineHeartbeats,
+                    NextCompanionRecoveryUtc, running, Exiting, refreshing)) return;
+
+            int pid = 0;
+            try { pid = CompanionProcess.Id; } catch { }
+            NextCompanionRecoveryUtc = now.AddSeconds(EngineRecoveryCooldownSeconds);
+            LogEngineRecovery("ENGINE_HEARTBEAT_STALE_RESTART_REQUESTED", pid);
+            if (!StopCompanionTree())
+            {
+                LogEngineRecovery("ENGINE_HEARTBEAT_STALE_STOP_UNCONFIRMED", pid);
+                return;
+            }
+            ConsecutiveEngineOfflineHeartbeats = 0;
+            LastEngineOnlineReported = null;
+            StartCompanion();
+            LogEngineRecovery(CompanionRunning() ? "ENGINE_HEARTBEAT_STALE_RESTART_STARTED" :
+                "ENGINE_HEARTBEAT_STALE_RESTART_FAILED", pid);
+        }
+        finally { Interlocked.Exchange(ref CompanionRecoveryBusy, 0); }
+    }
+
     static void ScheduleEngineRestartBackoff()
     {
         EngineRestartFailures = Math.Min(EngineRestartFailures + 1, 7);
-        var delaySeconds = Math.Min(300, 5 * (1 << (EngineRestartFailures - 1)));
+        int delaySeconds = Math.Min(300, 5 * (1 << (EngineRestartFailures - 1)));
         NextEngineRestartUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
-        LastEngineStartError = "ENGINE_RESTART_BACKOFF_" + delaySeconds + "S";
+        // Keep the original startup failure visible; record the retry schedule separately.
         try
         {
             Directory.CreateDirectory(MelDir);
             File.AppendAllText(Path.Combine(MelDir, "companion-startup.log"),
                 DateTime.UtcNow.ToString("o") + " [engine-supervisor] restart_backoff_seconds=" + delaySeconds + Environment.NewLine);
         }
-        catch { }
+        catch (Exception logError) { System.Diagnostics.Debug.WriteLine("MEL_ENGINE_BACKOFF_LOG_FAILED: " + logError.GetType().Name); }
     }
 
     public static void EnsureCompanion()
@@ -777,16 +853,10 @@ static class MelApp
         {
             EngineRestartFailures = 0;
             NextEngineRestartUtc = DateTime.MinValue;
+            RecoverStalledCompanionIfNeeded();
             return;
         }
         if (DateTime.UtcNow < NextEngineRestartUtc) return;
-        if (CompanionProcess != null)
-        {
-            try { CompanionProcess.Dispose(); } catch { }
-            CompanionProcess = null;
-            ScheduleEngineRestartBackoff();
-            return;
-        }
         StartCompanion();
         if (CompanionRunning())
         {
@@ -794,9 +864,6 @@ static class MelApp
             NextEngineRestartUtc = DateTime.MinValue;
             return;
         }
-        // A child that exits immediately must not remain referenced until the next
-        // supervisor tick: dispose it now so the backoff deadline leads to one retry,
-        // not an additional second backoff interval.
         if (CompanionProcess != null)
         {
             try { CompanionProcess.Dispose(); } catch { }
@@ -979,11 +1046,11 @@ static class MelApp
 
     static void ScheduleHeartbeatRetry(string errorCode)
     {
+        LastHeartbeatError = string.IsNullOrWhiteSpace(errorCode) ? "HEARTBEAT_FAILED" : errorCode;
         LastHeartbeatFailures = Math.Min(LastHeartbeatFailures + 1, 1000);
         var retryLevel = Math.Min(LastHeartbeatFailures, 7);
         var delaySeconds = Math.Min(300, 5 * (1 << (retryLevel - 1)));
         NextHeartbeatAttemptUtc = DateTime.UtcNow.AddSeconds(delaySeconds);
-        LastHeartbeatError = errorCode ?? "HEARTBEAT_FAILED";
         LastHeartbeatServerOk = false;
     }
 
@@ -1028,19 +1095,28 @@ static class MelApp
             object ok;
             var serverOk = o.TryGetValue("ok", out ok) && Convert.ToBoolean(ok);
             LastHeartbeatServerOk = serverOk;
-            if (serverOk)
-            {
-                LastHeartbeatError = null;
-                LastHeartbeatFailures = 0;
-                NextHeartbeatAttemptUtc = DateTime.MinValue;
-            }
+            if (serverOk) { LastHeartbeatError = null; LastHeartbeatFailures = 0; NextHeartbeatAttemptUtc = DateTime.MinValue; }
             else ScheduleHeartbeatRetry("HEARTBEAT_REJECTED");
             object updateRequired;
             if (o.TryGetValue("engine_update_required", out updateRequired) && updateRequired != null && Convert.ToBoolean(updateRequired))
                 MaybeRefreshCompanionEngine(true);
             object engineOnline;
             if (o.TryGetValue("engine_online", out engineOnline) && engineOnline != null)
-                return serverOk && Convert.ToBoolean(engineOnline);
+            {
+                bool reportedOnline = Convert.ToBoolean(engineOnline);
+                if (serverOk)
+                {
+                    LastEngineOnlineReported = reportedOnline;
+                    ConsecutiveEngineOfflineHeartbeats = reportedOnline ? 0 :
+                        Math.Min(ConsecutiveEngineOfflineHeartbeats + 1, 1000);
+                }
+                return serverOk && reportedOnline;
+            }
+            if (serverOk)
+            {
+                LastEngineOnlineReported = null;
+                ConsecutiveEngineOfflineHeartbeats = 0;
+            }
             return serverOk && CompanionRunning();
         }
         catch (Exception ex) { ScheduleHeartbeatRetry(ex.GetType().Name); return false; }
@@ -1151,6 +1227,7 @@ static class MelApp
     }
 
     public static void OpenMel() { try { Process.Start(Server); } catch { } }
+
     public static void OpenPermissionCenter()
     {
         Uri serverUri;
@@ -1292,7 +1369,7 @@ static class MelApp
         Tray = new NotifyIcon(); Tray.Icon = MakeIcon(); Tray.Text = "MEL Companion"; Tray.Visible = true;
         var menu = new ContextMenuStrip(); menu.BackColor = Panel; menu.ForeColor = Text; menu.Font = new Font("Segoe UI", 10);
         var open = menu.Items.Add("Ouvrir MEL"); var show = menu.Items.Add("Afficher le compagnon");
-        var permissions = menu.Items.Add("Autorisations locales");
+        var permissions = menu.Items.Add("Autorisations");
         var centralPermissions = menu.Items.Add("Permission Center — droits centraux");
         menu.Items.Add("-"); var quit = menu.Items.Add("Quitter MEL Companion");
         open.Click += delegate { OpenMel(); }; show.Click += delegate { ShowMain(); };
@@ -1589,6 +1666,10 @@ class PermissionsForm : Form
         var save=new Button {Text="Appliquer",Width=145,Height=42,Font=new Font("Segoe UI",10f),
             FlatStyle=FlatStyle.Flat,BackColor=MelApp.Cyan,ForeColor=Color.FromArgb(3,18,27)};
         save.Click+=Apply; actions.Controls.Add(save);
+        var central=new Button {Text="Droits centralisés",Width=165,Height=42,Font=new Font("Segoe UI",10f),
+            FlatStyle=FlatStyle.Flat,BackColor=MelApp.Glass,ForeColor=MelApp.Text};
+        central.Click+=delegate { using(var dlg=new BrokerPermissionsForm()) dlg.ShowDialog(this); };
+        actions.Controls.Add(central);
         var cancel=new Button {Text="Annuler",Width=125,Height=42,Font=new Font("Segoe UI",10f),
             FlatStyle=FlatStyle.Flat,BackColor=MelApp.Glass,ForeColor=MelApp.Text};
         cancel.Click+=delegate{Close();}; actions.Controls.Add(cancel);
@@ -1608,7 +1689,7 @@ class PermissionsForm : Form
         var header=Caption("Autorisations locales",15,true);
         header.Dock=DockStyle.None;header.SetBounds(22,18,700,50);content.Controls.Add(header);
         generalAccess=new CheckBox {
-            Text="Accès général permanent : applications, disques locaux et pilotage ordinaire",
+            Text="Accès général permanent (PowerShell nécessite toujours sa propre autorisation)",
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
             Size=new Size(740,52),Location=new Point(24,70)
         };
@@ -1620,26 +1701,26 @@ class PermissionsForm : Form
         appsTitle.Dock=DockStyle.None;appsTitle.SetBounds(22,126,650,38);content.Controls.Add(appsTitle);
         for(int i=0;i<MelApp.PermissionApps.Length;i++)
         {
-            int column=i<3?0:1, row=i<3?i:i-3;
+            int column=i<4?0:1, row=i<4?i:i-4;
             var cb=new CheckBox {Text=MelApp.PermissionAppLabels[i],Tag=MelApp.PermissionApps[i],
                 Checked=MelApp.ContainsIgnoreCase(currentApps,MelApp.PermissionApps[i]),
                 Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
                 Size=new Size(320,38),Location=new Point(24+column*350,176+row*48)};
             content.Controls.Add(cb);appBoxes.Add(cb);
         }
-        int pathHeadingY=700;
+        int pathHeadingY=755;
         installedApps=new CheckBox {
-            Text="Toutes les applications installées (autres applications : confirmation locale)",
+            Text="Toutes les applications installées (PowerShell reste soumis à sa case dédiée)",
             Checked=MelApp.ConfigBool("allow_installed_apps"),
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,318)
+            Size=new Size(740,52),Location=new Point(24,366)
         };
         content.Controls.Add(installedApps);
         remoteAccess=new CheckBox {
             Text="Autoriser MEL à accéder à ce PC en mon absence (écran, commandes, fichiers, processus)",
             Checked=MelApp.ConfigBool("remote_access_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,376)
+            Size=new Size(740,52),Location=new Point(24,424)
         };
         content.Controls.Add(remoteAccess);
         signedControl=new CheckBox {
@@ -1647,7 +1728,7 @@ class PermissionsForm : Form
             Checked=remoteAccess.Checked && MelApp.HasSignedControlGrant(true),
             Enabled=remoteAccess.Checked,
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,52),Location=new Point(24,430)
+            Size=new Size(740,52),Location=new Point(24,478)
         };
         content.Controls.Add(signedControl);
         remoteAccess.CheckedChanged+=delegate {
@@ -1658,15 +1739,15 @@ class PermissionsForm : Form
             Text="Autoriser MEL a utiliser le calcul local de ce PC (facultatif)",
             Checked=MelApp.ConfigBool("local_compute_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,489)
+            Size=new Size(740,48),Location=new Point(24,537)
         };
         content.Controls.Add(localCompute);
         var computeLabel=Caption("Profil de charge cible : non encore applique aux ressources Windows",9,false);
-        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,539,720,31);
+        computeLabel.Dock=DockStyle.None;computeLabel.SetBounds(24,587,720,31);
         content.Controls.Add(computeLabel);
         computeProfile=new ComboBox {
             DropDownStyle=ComboBoxStyle.DropDownList,
-            Font=new Font("Segoe UI",10f),Location=new Point(24,575),Width=250
+            Font=new Font("Segoe UI",10f),Location=new Point(24,623),Width=250
         };
         computeProfile.Items.AddRange(new object[]{"Leger (CPU cible 15%)","Equilibre (CPU cible 35%)","Performances (CPU cible 60%)"});
         var savedProfile=MelApp.ConfigString("local_compute_profile");
@@ -1676,7 +1757,7 @@ class PermissionsForm : Form
             Text="Autoriser aussi le GPU (couches limitees, pas un plafond % garanti)",
             Checked=MelApp.ConfigBool("local_compute_gpu_enabled"),
             Font=new Font("Segoe UI",10f,FontStyle.Bold),ForeColor=ink,AutoSize=false,
-            Size=new Size(740,48),Location=new Point(24,622),
+            Size=new Size(740,48),Location=new Point(24,670),
             Enabled=localCompute.Checked
         };
         content.Controls.Add(gpuCompute);
@@ -1704,7 +1785,7 @@ class PermissionsForm : Form
         // One explicit local selection grants the three existing permission scopes.
         // Do not infer expanded consent from a legacy remote-access switch alone.
         generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
-            installedApps.Checked && allLocalPaths.Checked && appBoxes.All(cb=>cb.Checked);
+            installedApps.Checked && allLocalPaths.Checked && appBoxes.Where(cb=>!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)).All(cb=>cb.Checked);
         generalAccess.CheckedChanged+=delegate {
             if(syncingGeneralAccess) return;
             syncingGeneralAccess=true;
@@ -1714,7 +1795,8 @@ class PermissionsForm : Form
                 signedControl.Checked=enabled;
                 installedApps.Checked=enabled;
                 allLocalPaths.Checked=enabled;
-                foreach(var cb in appBoxes) cb.Checked=enabled;
+                // PowerShell is deliberately excluded from broad grants; its own checkbox is the only opt-in.
+                foreach(var cb in appBoxes) if(!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)) cb.Checked=enabled;
                 foreach(var cb in pathBoxes) cb.Checked=enabled;
             } finally {syncingGeneralAccess=false;}
         };
@@ -1723,7 +1805,7 @@ class PermissionsForm : Form
             syncingGeneralAccess=true;
             try {
                 generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
-                    installedApps.Checked && allLocalPaths.Checked && appBoxes.All(cb=>cb.Checked);
+                    installedApps.Checked && allLocalPaths.Checked && appBoxes.Where(cb=>!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)).All(cb=>cb.Checked);
             } finally {syncingGeneralAccess=false;}
         };
         remoteAccess.CheckedChanged+=syncGeneral;
@@ -1752,7 +1834,8 @@ class PermissionsForm : Form
             if (!generalAccess.Checked && remoteAccess.Checked && ((installedApps.Checked && !MelApp.ConfigBool("allow_installed_apps")) || (allLocalPaths.Checked && !MelApp.ConfigBool("allow_all_local_paths")))) {
                 if (MessageBox.Show("Cette autorisation élargit les accès de MEL aux applications et fichiers accessibles à votre compte. Vous pouvez la révoquer ici. Continuer ?", "Autorisation étendue MEL", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
-            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!apps.Contains(app)) apps.Add(app);
+            // The broad installed-apps switch must not silently authorize PowerShell.
+            if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!String.Equals(app,"powershell",StringComparison.OrdinalIgnoreCase) && !apps.Contains(app)) apps.Add(app);
             var profile=computeProfile.SelectedIndex==1?"balanced":computeProfile.SelectedIndex==2?"performance":"light";
             MelApp.SavePermissions(apps,allowedPaths,remoteAccess!=null&&remoteAccess.Checked,
                 localCompute!=null&&localCompute.Checked,profile,
@@ -1765,6 +1848,49 @@ class PermissionsForm : Form
                 "MEL Companion",MessageBoxButtons.OK,MessageBoxIcon.Error);
         }
     }
+}
+
+
+class BrokerPermissionsForm : Form
+{
+    readonly ListBox grants=new ListBox(); readonly ListBox audit=new ListBox(); readonly Label status=new Label();
+    string ownerUser; string ownerPassword;
+    readonly List<Dictionary<string,object>> rows=new List<Dictionary<string,object>>();
+    Dictionary<string,string> Headers(){return new Dictionary<string,string>{{"Authorization","Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(ownerUser+":"+ownerPassword))}};}
+    Dictionary<string,object> Api(string path,string method,string body){
+        Uri endpoint;
+        if(!Uri.TryCreate(MelApp.Server,UriKind.Absolute,out endpoint)||endpoint.Scheme!=Uri.UriSchemeHttps)
+            throw new InvalidOperationException("Le Permission Broker exige une URL HTTPS.");
+        return MelApp.Json.Deserialize<Dictionary<string,object>>(MelApp.Http(endpoint.AbsoluteUri.TrimEnd('/')+"/api/permissions/v1"+path,method,body,Headers()));
+    }
+    string V(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)&&v!=null?Convert.ToString(v):"";}
+    public BrokerPermissionsForm(){
+        Text="MEL Companion — Permission Center";StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(720,480);MinimumSize=new Size(600,380);BackColor=MelApp.Bg;ForeColor=MelApp.Text;Font=new Font("Segoe UI",10f);
+        Controls.Add(new Label{Text="Droits centralisés du propriétaire",Dock=DockStyle.Top,Height=48,Font=new Font("Segoe UI",13f,FontStyle.Bold),ForeColor=MelApp.Text,Padding=new Padding(12,8,0,0)});
+        var split=new SplitContainer{Dock=DockStyle.Fill,Orientation=Orientation.Horizontal,SplitterDistance=230,BackColor=MelApp.Bg};
+        grants.Dock=DockStyle.Fill;grants.BackColor=MelApp.Panel;grants.ForeColor=MelApp.Text;grants.Font=new Font("Segoe UI",9f);split.Panel1.Controls.Add(grants);
+        var auditTitle=new Label{Text="Journal d’audit (200 derniers événements)",Dock=DockStyle.Top,Height=26,ForeColor=MelApp.Text};audit.Dock=DockStyle.Fill;audit.BackColor=MelApp.Panel;audit.ForeColor=MelApp.Text;audit.Font=new Font("Segoe UI",8.5f);split.Panel2.Controls.Add(audit);split.Panel2.Controls.Add(auditTitle);Controls.Add(split);
+        var footer=new FlowLayoutPanel{Dock=DockStyle.Bottom,Height=92,Padding=new Padding(10),FlowDirection=FlowDirection.LeftToRight,WrapContents=true,BackColor=MelApp.Bg};
+        var refresh=new Button{Text="Actualiser",Width=110,Height=36};refresh.Click+=delegate{LoadGrants();};footer.Controls.Add(refresh);
+        var create=new Button{Text="Autoriser PowerShell (1 h)",Width=190,Height=36};create.Click+=delegate{CreateGrant();};footer.Controls.Add(create);
+        var revoke=new Button{Text="Révoquer le droit sélectionné",Width=205,Height=36};revoke.Click+=delegate{RevokeSelected();};footer.Controls.Add(revoke);
+        status.Dock=DockStyle.Bottom;status.Height=28;status.ForeColor=MelApp.Muted;Controls.Add(status);Controls.Add(footer);footer.BringToFront();status.BringToFront();Shown+=delegate{if(PromptOwnerCredentials())LoadGrants();else Close();};
+        FormClosed+=delegate{ownerPassword=null;ownerUser=null;};
+    }
+
+    bool PromptOwnerCredentials(){
+        using(var dialog=new Form()){dialog.Text="Authentification Permission Broker";dialog.StartPosition=FormStartPosition.CenterParent;dialog.ClientSize=new Size(420,190);dialog.FormBorderStyle=FormBorderStyle.FixedDialog;dialog.MaximizeBox=false;dialog.MinimizeBox=false;
+            var user=new TextBox{Left=150,Top=22,Width=235};var pass=new TextBox{Left=150,Top=62,Width=235,UseSystemPasswordChar=true};
+            dialog.Controls.Add(new Label{Text="Identifiant propriétaire",Left=16,Top=25,Width=130});dialog.Controls.Add(user);
+            dialog.Controls.Add(new Label{Text="Mot de passe",Left=16,Top=65,Width=130});dialog.Controls.Add(pass);
+            var ok=new Button{Text="Se connecter",Left=270,Top=112,Width=115,DialogResult=DialogResult.OK};var cancel=new Button{Text="Annuler",Left=165,Top=112,Width=95,DialogResult=DialogResult.Cancel};dialog.Controls.Add(ok);dialog.Controls.Add(cancel);dialog.AcceptButton=ok;dialog.CancelButton=cancel;
+            if(dialog.ShowDialog(this)!=DialogResult.OK)return false;ownerUser=user.Text;ownerPassword=pass.Text;return !String.IsNullOrWhiteSpace(ownerUser)&&!String.IsNullOrEmpty(ownerPassword);
+        }
+    }
+    void LoadGrants(){try{var identity=Api("/health","GET",null);var result=Api("/grants","GET",null);rows.Clear();grants.Items.Clear();var items=result.ContainsKey("grants")?result["grants"] as System.Collections.IEnumerable:null;if(items!=null)foreach(var item in items){var row=item as Dictionary<string,object>;if(row==null)continue;rows.Add(row);grants.Items.Add(V(row,"scope")+" · "+V(row,"resource")+" · "+V(row,"status")+" · expire "+V(row,"expires_at"));}status.Text="Propriétaire : "+V(identity,"owner")+" · "+rows.Count+" droit(s)";LoadAudit();}catch(Exception ex){status.Text="Broker indisponible : "+ex.Message;}}
+    void LoadAudit(){try{var result=Api("/audit","GET",null);audit.Items.Clear();var events=result.ContainsKey("events")?result["events"] as System.Collections.IEnumerable:null;if(events!=null)foreach(var item in events){var row=item as Dictionary<string,object>;if(row==null)continue;audit.Items.Add(V(row,"action")+" · "+V(row,"actor")+" · "+V(row,"grant_id")+" · "+V(row,"at"));}}catch(Exception ex){audit.Items.Clear();audit.Items.Add("Journal indisponible : "+ex.Message);}}
+    void CreateGrant(){if(String.IsNullOrWhiteSpace(MelApp.ComputerId)){status.Text="Identifiant de cet appareil indisponible.";return;}if(MessageBox.Show("Attribuer à cet appareil un droit PowerShell valable une heure ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;try{var payload=new Dictionary<string,object>{{"scope","companion:powershell"},{"resource",MelApp.ComputerId},{"device_id",MelApp.ComputerId},{"ttl_seconds",3600}};var h=Headers();h["idempotency-key"]="native-"+Guid.NewGuid().ToString("N");var raw=MelApp.Http(MelApp.Server+"/api/permissions/v1/grants","POST",MelApp.Json.Serialize(payload),h);var result=MelApp.Json.Deserialize<Dictionary<string,object>>(raw);status.Text=result.ContainsKey("ok")&&Convert.ToBoolean(result["ok"])?"Droit attribué.":"Attribution non confirmée.";LoadGrants();}catch(Exception ex){status.Text="Attribution refusée : "+ex.Message;}}
+    void RevokeSelected(){int i=grants.SelectedIndex;if(i<0||i>=rows.Count){status.Text="Sélectionne un droit.";return;}var id=V(rows[i],"id");if(id.Length==0){status.Text="Identifiant absent.";return;}if(MessageBox.Show("Révoquer immédiatement ce droit ?","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;try{Api("/grants/"+Uri.EscapeDataString(id)+"/revoke","POST","{}");status.Text="Révocation demandée.";LoadGrants();}catch(Exception ex){status.Text="Révocation refusée : "+ex.Message;}}
 }
 
 class MainForm : Form
@@ -1781,7 +1907,7 @@ class MainForm : Form
     System.Windows.Forms.Timer triadPoll;
     int triadRefreshing;
     int adbRefreshBusy;
-    int powerShellTestBusy;
+int powerShellTestBusy;
     bool refreshing;
     readonly Color text=MelApp.Text;
     readonly Color gray=MelApp.Muted;
@@ -1969,9 +2095,9 @@ class MainForm : Form
         devExecutorDetails=CellLabel(executorLayout,"État : Démarrage · vérification du moteur…",9f,false,gray);
         var executorActions = new FlowLayoutPanel { Dock=DockStyle.Fill, WrapContents=false, Margin=new Padding(0) };
         executorLayout.Controls.Add(executorActions);
-        executorActions.Controls.Add(ActionButton("Démarrer l'exécuteur",170,delegate{ControlDevExecutor("Start");},true));
-        executorActions.Controls.Add(ActionButton("Arrêter l'exécuteur",160,delegate{ControlDevExecutor("Stop");}));
-        executorActions.Controls.Add(ActionButton("Redémarrer l'exécuteur",185,delegate{ControlDevExecutor("Restart");}));
+        executorActions.Controls.Add(ActionButton("Démarrer l'exécuteur",195,delegate{ControlDevExecutor("Start");},true));
+        executorActions.Controls.Add(ActionButton("Arrêter l'exécuteur",185,delegate{ControlDevExecutor("Stop");}));
+        executorActions.Controls.Add(ActionButton("Redémarrer l'exécuteur",215,delegate{ControlDevExecutor("Restart");}));
         executorActions.Controls.Add(ActionButton("Tester PowerShell",140,delegate{TestPowerShellEngine();}));
 
         var section=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,
@@ -2787,7 +2913,7 @@ class Program
         if (!created)
         {
             if (args == null || !Array.Exists(args, a => a == "--background"))
-                MessageBox.Show("MEL Companion est deja lance dans une autre session Windows. Verifiez la zone de notification.", "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("MEL Companion est deja lance dans cette session. Verifiez la zone de notification Windows.", "MEL Companion", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);

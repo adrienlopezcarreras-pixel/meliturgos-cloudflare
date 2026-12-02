@@ -13,8 +13,16 @@ on:
       - 'src/devices/computer-use.js'
       - 'tests/computer-agent.test.mjs'
       - 'tests/windows/companion-dev-executor-controls.ps1'
+      - 'tests/windows/companion-permission-center-controls.ps1'
       - 'scripts/mel-dev-bridge.mjs'
       - 'windows-companion/MEL-Companion.cs'
+      - 'tests/windows-companion-unattended-access.ps1'
+      - 'tests/windows/companion-engine-watchdog.ps1'
+      - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
+      - 'tests/windows/companion-result-journal-interprocess.ps1'
+      - 'tests/windows/companion-signed-proposal-canonical-json.ps1'
+      - 'tests/windows/companion-signed-terminal-classifier.ps1'
+      - 'tests/companion-signed-proposal-windows.test.mjs'
       - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
   workflow_dispatch:
 
@@ -35,6 +43,9 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
+      - name: Install exact Node lockfile for computer-agent contract tests
+        shell: pwsh
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Compile native Companion controls
         shell: powershell
         run: |
@@ -42,9 +53,36 @@ jobs:
           $sourcePath = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
           & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_NATIVE_COMPILE_FAILED' }
+      - name: Construct native Permission Center without credentials or network
+        shell: powershell
+        run: .\tests\windows\companion-permission-center-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
       - name: Dev Executor controls with real Windows Node processes
         shell: powershell
         run: .\tests\windows\companion-dev-executor-controls.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
+      - name: Verify native recovery policy for a stalled PowerShell engine
+        shell: powershell
+        run: .\tests\windows\companion-engine-watchdog.ps1 -NativeAssembly "$env:RUNNER_TEMP\MEL-Companion-controls.exe"
+      - name: Run signed proposal and local allowlist contract tests
+        shell: pwsh
+        run: node --test tests/companion-signed-proposal-windows.test.mjs
+      - name: Verify ECMAScript-compatible signed proposal HMAC canonicalization on Windows PowerShell 5.1
+        shell: powershell
+        run: .\\tests\\windows\\companion-signed-proposal-canonical-json.ps1
+      - name: Verify signed PowerShell terminal classifier on Windows PowerShell 5.1
+        shell: powershell
+        run: .\\tests\\windows\\companion-signed-terminal-classifier.ps1
+      - name: Run computer-agent queue, timeout and result diagnostics tests
+        shell: pwsh
+        run: node --test tests/computer-agent.test.mjs
+      - name: Verify local grants and exact app aliases on Windows PowerShell
+        shell: powershell
+        run: .\tests\windows-companion-unattended-access.ps1
+      - name: System.exec liveness, pipe draining, owner stop and timeout smoke
+        shell: powershell
+        run: .\tests\windows\companion-system-exec-liveness-smoke.ps1
+      - name: Verify encrypted result journal survives network outage across PowerShell processes
+        shell: powershell
+        run: .\tests\windows\companion-result-journal-interprocess.ps1
       - name: Engine parses and assets/dist are identical
         shell: powershell
         run: |

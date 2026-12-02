@@ -4,7 +4,8 @@
   "owners": {
     "1": "MEL",
     "2": "Companion normal",
-    "3": "Broker, Permission Center, LAB, VIA"
+    "3": "Broker, Permission Center, LAB, VIA",
+    "4": "Coordination, réconciliation, qualification transversale"
   },
   "reservations": [],
   "workstreams": {
@@ -195,7 +196,7 @@
       ],
       "verified_heads": {
         "3352": "66b7e0a4cac854e1abffc647452c51f7908af44b",
-        "3369": "89ae03b3c4e900d72c69b42b3b81263957e45289"
+        "3369": "a04f9430ec4380f6ff0ea717f00fde3a0e5d510d"
       },
       "ci": {
         "success": 27,
@@ -278,6 +279,27 @@
           "artifact_id": 15477358608,
           "artifact_sha256": "fe3a481ddb1cfbb786c1f14731aaace21f93f5beccfacc87d63894799440d278",
           "signed": false
+        },
+        {
+          "n": 3369,
+          "head": "a04f9430ec4380f6ff0ea717f00fde3a0e5d510d",
+          "counts": {
+            "success": 41,
+            "unfinished": 0,
+            "failure": 0
+          },
+          "windows_release_run": 46653303226,
+          "windows_triad_run": 46653302768,
+          "windows_triad_job": 142662958059,
+          "windows_triad_job_result": "success",
+          "native_powershell_cases": "54/54",
+          "stress_invocations": 250,
+          "heartbeat_endurance": 250,
+          "artifact_id": 15493461046,
+          "artifact_sha256": "4d0105f137faa49a8ac36cee5825fbb9c1aa7187d2c93845b7e49bb8554b935b",
+          "signed": false,
+          "physical_candidate_tested": false,
+          "triad_workflow_result": "success"
         }
       ],
       "startup_test_fix": {
@@ -296,7 +318,212 @@
         "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
         "qualification": "41_workflows_passed"
       },
-      "next_action": "Qualify exact candidate MCP receipt tests; reconcile Broker contract with chantier 1/3 without relaxing authorization; qualify package before physical acceptance.",
+      "next_action": "Qualify exact candidate MCP receipt tests; reconcile Broker contract and scoped routing with chantiers 1/3 without relaxing authorization; qualify package and physical acceptance; no main merge or deployment until gates pass.",
+      "version_delivery_fix": {
+        "engine": "1.5.32",
+        "package": "2.3.21",
+        "target_mcp": "0.4.0",
+        "observed_engine": "1.5.31",
+        "observed_mcp": "0.3.0",
+        "first_commit": "48dbc07b5dd99dd486e00a58fb4d9e5eb88189bf",
+        "ci_failure_reason": "Static assertions retained 1.5.31 after engine bump; align current server version and exact version assertions without changing permission logic",
+        "status": "requalification_required",
+        "historical_pr_3352": "closed, integrated via ae303b5d",
+        "physical_candidate_tested": false
+      },
+      "historical_reconciliation": {
+        "pr3360": {
+          "identical_files_verified": 13,
+          "missing": "Windows triad CI qualification restored (54 cases, signed HMAC, mutex, bounded execution, packaged heartbeat recovery and per-user ACL); pending full content audit and CI",
+          "latest_audit": {
+            "source_head": "b2af9e5f8089486d0ef446c7b71fa8a8de926d94",
+            "compared_head": "b1a106f9202b504ee4b0aa35637d99c755b0bccf",
+            "runtime_test": "AST extraction replaces brittle string extraction; remaining test body unchanged",
+            "mandatory_ci_gate_restored": "0be86f6066bf98c090703811b45df9e7fcb704e7",
+            "targeted_test_files": 5,
+            "ci": "pending",
+            "physical": false,
+            "closure": "pending complete audit"
+          },
+          "hmac_regression": {
+            "commit": "a56051df8f3f2eabb7b9a38f1c4d9561400211bf",
+            "restored_test_blob": "d75f2dfdf424cca886e9f520ea632e3e94ff6a8c",
+            "static_assertions": 8,
+            "static_passed": 8,
+            "windows_ci": "pending",
+            "physical": false
+          },
+          "restart_fixture_hardening": {
+            "commit": "e4b09b523055ab6274459f216cfeaa2770fee019",
+            "static_readback": 5,
+            "assertions_removed": 0,
+            "windows_ci": "pending",
+            "physical": false
+          },
+          "final_authorization": {
+            "commit": "e98f7bd102c3d40341df0a7f45716cd059d605df",
+            "engine_blob": "493258a7f2af7b93b47ebcb4a6ea8dbdc39d67fd",
+            "static_readback": 4,
+            "windows_ci": "pending",
+            "physical": false,
+            "scope": "final local and remote authorization recheck before success receipt; no new grant or permissions"
+          },
+          "liveness_ci_gate": {
+            "commit": "5a406d27f14ad4d61f49b48c5f9977bfb0085bee",
+            "markers_verified": 4,
+            "timeout_minutes": 8,
+            "ci": "pending",
+            "physical": false
+          }
+        },
+        "pr3363": {
+          "identical_added_files_verified": 5,
+          "status": "remaining modified files to compare"
+        }
+      },
+      "latest_runtime_fix": {
+        "failed_head": "ad62fd8cad19899327fa77cfc331af3e69ec3639",
+        "failed_run": 46648223404,
+        "failed_job": 142645070779,
+        "reason": "Obsolete exact function signature in isolated system.exec runtime fixture; IndexOf returned -1 after optional commandId added.",
+        "resolution": "Extract unique real production function via PowerShell AST; retain all runtime assertions and all permission gates.",
+        "release_run": 46648223300,
+        "release_status": "success_unsigned",
+        "physical_candidate_tested": false
+      },
+      "mcp_production_gap": {
+        "status": "open",
+        "production": "0.3.0",
+        "local_stdio": "0.4.0",
+        "files": [
+          "src/devices/companion-mcp-readonly.js",
+          "src/devices/companion-mcp-integration.js",
+          "src/devices/computer-companion-api.js"
+        ],
+        "constraint": "Existing OAuth verifier filters status/control only; no implicit upgrade from graphical control to PowerShell. Broker owner mapping and distinct authorization contract required."
+      },
+      "desktop_version_reporting": {
+        "status": "ci_passed_physical_pending",
+        "source": "Authenticated Windows supervisor heartbeat metadata.version, separate from engine heartbeat",
+        "fields": [
+          "desktop_version",
+          "desktop_heartbeat_at"
+        ],
+        "freshness_ms": 35000,
+        "physical_candidate_tested": false
+      },
+      "native_update_bundle": {
+        "status": "ci_passed_physical_pending",
+        "files": [
+          "MEL-PowerShell-Engine.psm1",
+          "MEL-PowerShell-Worker.ps1",
+          "Test-MEL-PowerShell-Engine.ps1"
+        ],
+        "behavior": "Require complete bundle and parse PS1/PSM1 before owner prompt; install through existing support transaction and rollback. No pairing or permission changes.",
+        "physical_candidate_tested": false
+      },
+      "preparation_branch": {
+        "branch": "fix/companion-mcp-receipt-provenance-20261201",
+        "head_before_registry": "5e2663e1c7b7d533f5e698621f047767f0ea5b13",
+        "commits": [
+          "0a97f147ba89b80adee51e511da102e8d37b3dfa",
+          "2fd3670dbafc80f1b523928fef33528376dc7f42",
+          "7ceae5555a481abf9b8a3191408c79028f35cf75",
+          "ac1b5eb86128b98f558cc0dd2d2e521bc11bc236",
+          "5e2663e1c7b7d533f5e698621f047767f0ea5b13"
+        ],
+        "receipt_fix": "6 Node stdio processes passed with mock HTTP",
+        "updater_preflight": "7 cases written; Windows run pending",
+        "permission_center_controls": "5 cases written; Windows run pending",
+        "merged": false,
+        "mcp_receipt_and_correlation": {
+          "commit": "5e2663e1c7b7d533f5e698621f047767f0ea5b13",
+          "node_version": "22.16.0",
+          "checks": 11,
+          "passed": 11,
+          "adapter_blob": "bb567253e78f9f1e741940711bb2b5f1cbf402c5",
+          "fixture_blob": "a74987ddac9ced8b2152877ec6e70649f4e0d92f",
+          "transport": "mock HTTP, actual Node subprocesses",
+          "physical": false
+        }
+      },
+      "reconciliation_preparation": {
+        "base": "63ddbbee32bf708882037be2112369b67043c395",
+        "companion_parent": "acead36c884109d0f2f7754f00d62f650465c6e8",
+        "adopted_main_files": [
+          "src/core/security.js",
+          "src/dev/d1-dev-job-repository.js",
+          "src/evolution/mel-work-contract.js",
+          "src/index.js",
+          "src/security/permission-broker.js",
+          "src/work/mel-work-api.js",
+          "tests/mel-work-api.test.mjs",
+          "tests/mel-work-contract.test.mjs",
+          "tests/mel-work-d1.integration.test.mjs",
+          "tests/security/permission-broker.test.mjs"
+        ],
+        "blockers": [
+          "Broker secondary identity is rejected by global HTTP auth policy before Broker handler; C3 owns correction",
+          "Run new Windows updater and Permission Center tests",
+          "Requalify merged exact HEAD and confirm physical candidate before signed publication"
+        ],
+        "production": false
+      },
+      "result_journal_durability": {
+        "commit": "8cdba255bd60d759374444e93764ad5f64f8a86b",
+        "engine_blob": "4333051368d48c0386f65fcd22a8de2d3f6b4e6e",
+        "static_readback": 6,
+        "windows_ci": "pending",
+        "physical": false,
+        "scope": "exclusive encrypted temporary file, disk flush before rename, cleanup and duplicate save tests; permission gates unchanged"
+      },
+      "local_mcp_version_projection": {
+        "implementation": "a1b157f40458fc202deb799ed318dce3e92d40eb",
+        "fixture": "2b0f6b85a565774f72e6aea4142f7dba9d4134ec",
+        "tests": "fa263848ea5a5bc5abeff6988cf572a0127fa153",
+        "fields": [
+          "engine_version",
+          "engine_heartbeat_at",
+          "engine_heartbeat_fresh",
+          "desktop_version",
+          "desktop_heartbeat_at",
+          "desktop_heartbeat_fresh"
+        ],
+        "ci": "pending",
+        "physical": false,
+        "production": false
+      },
+      "mcp_wait_lifecycle_fix": {
+        "code_commit": "cae6ca634f3b712225480bc14ff6700db2f64fc2",
+        "fixture_commit": "3fcb688689cdca2460bd5764a46369ac87c56667",
+        "tests_commit": "9914873f292a80e4230edfc93b4122d83d4582c8",
+        "contract": "Only four server-defined states; reject premature result or finish time; monotonic deadline limits followup polling; initial snapshot retains 12s transport timeout; no execution confirmation on pending.",
+        "new_regression_cases": 3,
+        "ci": "pending",
+        "physical": false
+      },
+      "result_journal_strict_ack": {
+        "base": "fe60d05bc9a6546959f0a542edb9c4ca926281ff",
+        "change": "accept only actual boolean true; retain encrypted result on malformed acknowledgement",
+        "negative_cases": [
+          "null",
+          "false",
+          "string true",
+          "integer 1"
+        ],
+        "windows_ci": "pending",
+        "physical": false
+      },
+      "result_journal_storage_failure": {
+        "base": "b9d07865ddb23e4591b84eadbb290dc3fee3e6bb",
+        "change": "Do not reclassify terminal success as execution failure if result persistence throws before journal creation.",
+        "regression_cases": [
+          "successful synthetic operation with storage failure",
+          "genuine synthetic execution failure"
+        ],
+        "windows_ci": "pending",
+        "physical": false
+      },
       "latest_candidate": {
         "pr": 3369,
         "head": "b1a106f9202b504ee4b0aa35637d99c755b0bccf",
@@ -490,7 +717,168 @@
           "secondary_owner_routing": "passed",
           "exclusive_device_reservation": "passed"
         }
-      }
+      },
+      "permission_center": {
+        "pr": 3371,
+        "status": "merged_into_integration",
+        "qualified_head": "8021baaadcbfcb88ed2a02120c93b834a0bd634a",
+        "ci_success": 7,
+        "merge_commit": "a4b4158e033657a175489ac8981a4c1e011b68cd"
+      },
+      "lab": {
+        "status": "paused",
+        "resume": "explicit_owner_instruction_only"
+      },
+      "tasks": [
+        "Separate authenticated owner identities",
+        "Integrate Broker with MEL and VIA",
+        "Qualify common Windows package and physical candidate"
+      ],
+      "physical_candidate_tested": false,
+      "production_deployed": false,
+      "dependencies": [
+        1,
+        2
+      ]
+    },
+    "4": {
+      "status": "in_progress",
+      "tasks": [
+        {
+          "id": "C4-001",
+          "priority": "P0",
+          "status": "in_progress",
+          "next": "Synchroniser Markdown avec le registre JSON réconcilié."
+        },
+        {
+          "id": "C4-002",
+          "priority": "P0",
+          "status": "in_progress",
+          "prs": [
+            3363,
+            3369,
+            3375,
+            3377,
+            3382
+          ],
+          "next": "Qualify combined main ancestry and continue historical PR #3363 reconciliation.",
+          "evidence": {
+            "closed_pr_3352": {
+              "head": "66b7e0a4cac854e1abffc647452c51f7908af44b",
+              "ancestor_of": "f9cf9f57339f69ff7ad4c23145ae233a152adfbf",
+              "unique_commits": 0,
+              "files": 0,
+              "branch_preserved": true
+            },
+            "pr3375": {
+              "head": "37fee7921ff2c4f11a6f7b4416222720e3019205",
+              "draft": true,
+              "ci_success": 3,
+              "ci_failure": 0,
+              "comment": 7311217211,
+              "behind": 7,
+              "ahead": 10
+            },
+            "closed_pr_3381": {
+              "replacement": 3382,
+              "comment": 7324751482
+            },
+            "closed_pr_3380": {
+              "replacement": 3382,
+              "comment": 7324854111,
+              "recovered_tests_commit": "22245b2d2d4f3f8bfe1160fc9a84d50c728aad24"
+            },
+            "closed_pr_3384": {
+              "replacement": 3369,
+              "merge_commit": "641df2b0c58cfbd261830c8314aff17efeaf4aa6",
+              "unique_commits": 0,
+              "files": 0
+            },
+            "main_registry_reconciled": "344549d5176576583973cfd1f3cc9b6cfb4a90c9",
+            "pr3368_reconciliation": {
+              "head": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
+              "reviewed_integration_head": "3cd727d578edd60948608992090bd56216942934",
+              "files_reviewed": 12,
+              "security_fix_commits": [
+                "31bd9e01e3ea7d16dcc794cc62e07d0ae5426581",
+                "7e76641b826f30fb2e2cf1c94dde0e238de08247",
+                "2cedfd287ea32e91706b67ae015d1468c7c8f3ca",
+                "3cd727d578edd60948608992090bd56216942934"
+              ],
+              "mel_grant_issuance_disabled": true,
+              "windows_exact_grant_fences_preserved": true,
+              "qualification": "pending",
+              "strategy": "preserve integrated tree and record historical branch as second parent"
+            },
+            "owner_merged_3360": {
+              "main_merge": "a17acf9a545174e5b58c60565686a3faa9302e39",
+              "reviewed_integration_head": "182f227ab1249e3eea1c77e015849cc5d58b814a",
+              "files_reviewed": 28,
+              "notes": "Keep newer native opt-in, broker fences, MCP 0.4.0, runtime AST extraction, durable journal and version 2.3.21; native PowerShell module, worker, 54-case test and build script identical."
+            }
+          }
+        },
+        {
+          "id": "C4-003",
+          "priority": "P0",
+          "status": "in_qualification",
+          "files": [
+            "prepared/MEL-FOUNDER-06.json",
+            "tests/mini-usb-provision.test.mjs"
+          ],
+          "evidence": {
+            "head": "18da138940738b4eb71909d23a8d654e8c96a0a1",
+            "run": 46621969773,
+            "job": 142553779359,
+            "identical_package_files": 4,
+            "total_package_files": 5,
+            "coordination_comment": 7307672085,
+            "fix_commit": "d38b6b727d36e745d5214054691f0ba5ace20dac",
+            "identical_package_files_after_fix": 5,
+            "old_test_lines_preserved": true,
+            "latest_head": "60e96c794f5514056e6957b6b7088a4bb9141809",
+            "fixture_commits": [
+              "3fdac6c137e0f5a8f6bbc2146b770267163a72ec",
+              "949a389f3cf6b2bfa7e39b549c9af77bae59fb2c",
+              "ec7523170c27d3b22af58340a101d362a4411cdd",
+              "e092812ca8f90586a9f4eae84ccee4d658bf2914"
+            ],
+            "ci": {
+              "queued": 27,
+              "pending": 3,
+              "in_progress": 2,
+              "success": 0,
+              "failure": 0
+            },
+            "qualified_integration_head": "f9cf9f57339f69ff7ad4c23145ae233a152adfbf",
+            "qualified_workflows": 41,
+            "artifact_id": 15484972958,
+            "artifact_sha256": "ea0eccbbc788e348eb472aa8c500e75c4022d61f472e65976f0267b0470e2464",
+            "manifest_files_verified": 26,
+            "signed": false
+          },
+          "next": "Requalifier le HEAD commun après réconciliation; publication signée et recette physique distinctes."
+        },
+        {
+          "id": "C4-004",
+          "priority": "P0",
+          "status": "pending",
+          "next": "Confirmer version effective du binaire et raccordement MCP 0.4.0; ne pas assimiler observation graphique à recette PowerShell.",
+          "evidence": {
+            "production_engine": "1.5.31",
+            "mcp": "0.3.0",
+            "wake_state": "http_fallback",
+            "wake_failure": "transport_failure",
+            "candidate_tested": false,
+            "observation_command": "e92b98cf-5f09-48ee-b914-ab233a6338d3",
+            "owner_reported_installation": true,
+            "effective_binary_version_verified": false,
+            "post_install_observation": "fab234d2-ff59-495b-bf44-110e2a9e7319",
+            "post_install_windows_observation": "eff948fa-7df3-4c73-b1a4-83cd49c8390f"
+          }
+        }
+      ],
+      "real_windows_candidate_tested": false
     }
   },
   "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."

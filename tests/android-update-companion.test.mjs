@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { maybeHandleComputerApi } from '../src/devices/computer-companion-api.js';
 import { androidUpdateCommand, validateAndroidUpdateInput, ANDROID_UPDATE_CONFIRMATION } from '../src/devices/android-update-companion.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
+import { maybeHandlePermissionBroker } from '../src/security/permission-broker.js';
 
 const ownerAuth = 'Basic ' + Buffer.from('adrien:test').toString('base64');
 const SHA = 'c'.repeat(64);
@@ -26,7 +27,12 @@ async function seededEnv({ manifest = MANIFEST } = {}) {
   const env = { DB, MELITURGOS_USER: 'adrien', MELITURGOS_PASSWORD: 'test', MEDIA_BUCKET: bucket(manifest) };
   assert.equal((await maybeHandleComputerApi(request('/api/computer/v1/status'), env)).status, 200);
   await DB.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
-    .bind('pc-1', 'h', 'PC', 'windows', JSON.stringify(['computer.use']), JSON.stringify([]), 0, Date.now(), Date.now(), JSON.stringify({ remote_access_enabled: true })).run();
+    .bind('pc-1', 'h', 'PC', 'windows', JSON.stringify(['computer.use']), JSON.stringify(['powershell']), 0, Date.now(), Date.now(), JSON.stringify({ engine_heartbeat_at: Date.now(), remote_access_enabled: true })).run();
+  const grant = await maybeHandlePermissionBroker(new Request('https://mel.test/api/permissions/v1/grants', {
+    method:'POST', headers:{ authorization:ownerAuth, 'content-type':'application/json', 'idempotency-key':'test-android-update-powershell-grant-0001' },
+    body:JSON.stringify({ scope:'companion:powershell', resource:'pc-1', device_id:'pc-1', ttl_seconds:3600 })
+  }), env);
+  assert.equal(grant.status, 201);
   return { DB, env };
 }
 const update = (env, payload, authenticated = true) => maybeHandleComputerApi(request('/api/computer/v1/pc-control', 'POST', { computer_id: 'pc-1', action: 'android.update', payload }, authenticated), env);

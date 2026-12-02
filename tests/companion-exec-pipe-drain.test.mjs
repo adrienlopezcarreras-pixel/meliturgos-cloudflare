@@ -6,7 +6,7 @@ import { CURRENT_COMPANION_ENGINE_VERSION } from '../src/devices/computer-compan
 test('system.exec drains both pipes into bounded buffers and contains the process tree', async () => {
   for (const file of ['../assets/MEL-Computer-Companion.ps1', '../dist/MEL-Computer-Companion.ps1']) {
     const ps = await readFile(new URL(file, import.meta.url), 'utf8');
-    const start = ps.indexOf('function PcControl-SystemExec($payload)');
+    const start = ps.indexOf('function PcControl-SystemExec($payload,');
     const end = ps.indexOf('function Perform-PcControl', start);
     assert.ok(start > 0 && end > start, file + ': system.exec function must exist');
     const exec = ps.slice(start, end);
@@ -19,6 +19,10 @@ test('system.exec drains both pipes into bounded buffers and contains the proces
     assert.match(exec, /if \(\$p -and -not \$p\.HasExited\) \{ try \{ \$p\.Kill\(\); \[void\]\$p\.WaitForExit\(3000\) \} catch \{\} \}/);
     assert.match(exec, /Terminate\(\$job,0\)/);
     assert.ok(exec.indexOf('Terminate($job,0)') > exec.indexOf('$p.WaitForExit()'), 'detached descendants must be stopped after the parent exits');
+    assert.match(exec, /Task\]::WaitAll\(/);
+    assert.match(exec, /SYSTEM_EXEC_PIPE_DRAIN_TIMEOUT/);
+    const finalChecks = exec.slice(exec.indexOf('$err = $errTask.GetAwaiter().GetResult()'), exec.indexOf('action="system.exec"'));
+    assert.match(finalChecks, /Assert-LocalPowerShellOptIn[\s\S]*Assert-ActiveRemoteCommand \$commandId[\s\S]*Assert-LocalPowerShellOptIn/);
     assert.match(exec, /stdout_truncated/);
     assert.match(exec, /stderr_truncated/);
     assert.doesNotMatch(exec, /ReadToEndAsync/);

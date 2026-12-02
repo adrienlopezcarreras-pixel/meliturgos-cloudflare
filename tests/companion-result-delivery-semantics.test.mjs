@@ -9,8 +9,15 @@ test('Windows companion journals a single encrypted terminal outcome and replays
  const save = ps.match(/function Save-CommandResult\(\$body,\[string\]\$Journal = \$script:ResultJournal\) \{([\s\S]*?)\nfunction Flush-CommandResult/)?.[1];
  assert.ok(save);
  const duplicateGuard = save.indexOf('COMPUTER_RESULT_PENDING_ALREADY');
- const write = save.indexOf('[System.IO.File]::WriteAllBytes($temp,$encrypted)');
+ const write = save.indexOf('$stream.Write($encrypted,0,$encrypted.Length)');
+ const flushToDisk = save.indexOf('$stream.Flush($true)');
+ const finalGuard = save.lastIndexOf('COMPUTER_RESULT_PENDING_ALREADY');
+ const publish = save.indexOf('[System.IO.File]::Move($temp,$Journal)');
  assert.ok(duplicateGuard >= 0 && write > duplicateGuard);
+ assert.ok(flushToDisk > write && finalGuard > flushToDisk && publish > finalGuard);
+ assert.match(save,/FileMode\]::CreateNew/);
+ assert.match(save,/FileOptions\]::WriteThrough/);
+ assert.match(save,/finally \{ \$stream\.Dispose\(\) \}/);
  assert.match(save,/\[System.IO.File\]::Move\(\$temp,\$Journal\)/);
  assert.match(save,/finally \{/);
  assert.match(save,/\[System.IO.File\]::Delete\(\$temp\)/);
@@ -40,6 +47,7 @@ test('delivery errors cannot overwrite a persisted successful result with a fail
  const execution=ps.split('function Process-Command($command) {')[1]?.split('\n$trayResources')[0];
  assert.ok(execution);
  const caught=execution.split('  } catch {').at(-1);
- assert.match(caught,/if \(\[System\.IO\.File\]::Exists\(\$script:ResultJournal\)\) \{ throw \}/);
+ assert.match(caught,/if \(\$resultSubmissionStarted -or \[System\.IO\.File\]::Exists\(\$script:ResultJournal\)\) \{ throw \}/);
+ assert.equal((execution.match(/\$resultSubmissionStarted = \$true\s+\[void\]\(Submit-CommandResult \$body\)/g)||[]).length,2);
  assert.ok(caught.indexOf('ResultJournal') < caught.indexOf('ok=$false'));
 });

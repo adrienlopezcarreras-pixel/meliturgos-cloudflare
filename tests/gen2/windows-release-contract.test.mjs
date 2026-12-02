@@ -89,7 +89,7 @@ test('native Windows Companion refreshes only its authenticated MEL engine with 
   assert.match(source, /engine_refresh_status/);
   assert.match(source, /engine_update_required/);
   assert.match(source, /MaybeRefreshCompanionEngine\(true\)/);
-  assert.match(source, /public const string Version = "2\.3\.20"/);
+  assert.match(source, /public const string Version = "2\.3\.21"/);
   assert.match(source, /StartBackgroundSupervisor/);
   assert.match(source, /System\.Threading\.Timer/);
 });
@@ -244,4 +244,22 @@ test('native engine refresh does not report a successful update on failed restar
   assert.match(refresh, /EngineRefreshRestartPending = true;\s+return FinishEngineRefresh\(\);/);
   assert.match(refresh, /if \(!TryRestartCompanion\(\)\)[\s\S]*?LastEngineRefreshStatus = "RESTART_FAILED";[\s\S]*?return false;\s+\}\s+EngineRefreshRestartPending = false;\s+LastEngineRefreshStatus = "UPDATED"/);
   assert.match(restart, /if \(!StopCompanionTree\(\)\) return false;[\s\S]*?StartCompanion\(\);\s+return CompanionRunning\(\);/);
+});
+
+test('Windows archive verifier requires the PowerShell runtime and validates complete manifest coverage', async () => {
+  const verify = await read('scripts/verify-windows-release.ps1');
+  const build = await read('scripts/build-windows-release.ps1');
+  const required = verify.slice(verify.indexOf('# The updater and native UI require'), verify.indexOf('# The owner-consented MCP'));
+  for (const name of ['MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1','MEL-portrait.png']) {
+    assert.ok(required.includes(name), 'archive verifier missing: ' + name);
+    assert.ok(build.includes(name), 'archive builder missing: ' + name);
+  }
+  assert.match(required, /WINDOWS_COMPANION_RUNTIME_FILE_MISSING/);
+  assert.match(verify, /WINDOWS_MANIFEST_CHECKSUM_MISMATCH/);
+  assert.ok(verify.indexOf('WINDOWS_MANIFEST_CHECKSUM_MISMATCH') < verify.indexOf('$manifest = Get-Content'));
+  for (const code of ['FILE_NAME_INVALID','FILE_DUPLICATE','FILE_SIZE_MISMATCH','FILE_HASH_MISMATCH','UNLISTED_FILE']) {
+    assert.ok(verify.includes('WINDOWS_MANIFEST_' + code));
+  }
+  assert.match(verify, /WINDOWS_PACKAGE_UNEXPECTED_DIRECTORY/);
+  assert.match(verify, /Get-ChildItem -LiteralPath \$temp -Force/);
 });
