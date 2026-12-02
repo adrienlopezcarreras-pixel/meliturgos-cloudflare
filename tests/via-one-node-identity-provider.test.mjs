@@ -9,9 +9,9 @@ import {hashPassword} from '../src/via-one/node-password-verifier.js';
 import {hotp} from '../src/via-one/totp-authentication.js';
 import {provisionSessionFixture} from './via-one-session-fixtures.mjs';
 const origin='https://example.invalid',prefix='/api/via-one/identity/v1/';
-async function fixture(t){
+async function fixture(t,withMappings=false){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
- const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null}}}}}};
+ const adapter={prepare(sql){const stmt=db.prepare(sql);return {async run(){return {meta:{changes:Number(stmt.run().changes)}}},bind(...args){return {async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}},async first(){return stmt.get(...args)??null},async all(){return {results:stmt.all(...args)}}}}}}};
  const c={tenant_id:'tenant',workspace_id:'workspace',owner_id:'owner',device_id:'device',edition:'founder'};
  let time=3000000,source='trusted-source',calls=0;
  const now=()=>time,{accounts}=await provisionSessionFixture(adapter,c);
@@ -20,10 +20,12 @@ async function fixture(t){
  const config={activeKeyId:'v1',resolveKey:async()=>key,cryptoProvider:webcrypto};
  const vault=createTotpSecretVault({store:createD1TotpSecretStore(adapter),...config});
  await vault.seal(c,'factor',webcrypto.getRandomValues(new Uint8Array(20)));
- const provider=createNodeIdentityProvider({db:adapter,origin,rpID:'example.invalid',webAuthn:{async generateAuthenticationOptions(){calls++;return {challenge:'A'.repeat(43),rpId:'example.invalid',userVerification:'required'};},async verifyAuthenticationResponse(){throw Error('not qualified');}},resolveSource:async()=>source,now,...config});
+ const {createD1BrokerMappings}=await import('../src/via-one/d1-broker-mappings.js');
+ const permissionMappings=withMappings?createD1BrokerMappings(adapter,{founder:{...c,broker_owner:'legacy'},authorizeChange:async()=>true,cryptoProvider:webcrypto,now}):undefined;
+ const provider=createNodeIdentityProvider({db:adapter,permissionMappings,origin,rpID:'example.invalid',webAuthn:{async generateAuthenticationOptions(){calls++;return {challenge:'A'.repeat(43),rpId:'example.invalid',userVerification:'required'};},async verifyAuthenticationResponse(){throw Error('not qualified');}},resolveSource:async()=>source,now,...config});
  const code=await hotp((await vault.load(c,'factor')).key,100,{cryptoProvider:webcrypto});
  const req=(route,{token,session,body,headers={}}={})=>new Request(origin+prefix+route,{method:body===undefined?'GET':'POST',headers:{origin,'content-type':'application/json',cookie:[token?'__Host-via_binding='+token:'',session||''].filter(Boolean).join('; '),...headers},...(body===undefined?{}:{body:JSON.stringify(body)})});
- return {db,adapter,c,provider,code,req,accounts,advance:n=>time+=n,source:s=>source=s,calls:()=>calls};
+ return {db,adapter,c,provider,code,req,accounts,permissionMappings,advance:n=>time+=n,source:s=>source=s,calls:()=>calls};
 }
 test('server grant, opaque binding and exact membership; revoked membership cannot be regranted',async t=>{const f=await fixture(t),ctx=f.provider.contexts;assert.equal(await ctx.bind(f.c),null);assert.equal(await ctx.grant({...f.c,owner_id:'unknown'}),false);assert.equal(await ctx.grant(f.c),true);const b=await ctx.bind(f.c);assert.ok(b);assert.notEqual(f.db.prepare('SELECT token_hash FROM via_login_bindings').get().token_hash,b.token);const p=await ctx.resolve(b.token);assert.equal(p.temporary,true);assert.equal(p.owner_id,'owner');assert.equal(await ctx.checkMembership({...p,workspace_id:'other'}),false);assert.equal(await ctx.checkMembership({...p,edition:'commercial'}),false);assert.equal(await ctx.revokeMembership(f.c),true);assert.equal(await ctx.resolve(b.token),null);assert.equal(await ctx.grant(f.c),false);});
 test('binding expiration and explicit revocation',async t=>{const f=await fixture(t),ctx=f.provider.contexts;await ctx.grant(f.c);const a=await ctx.bind(f.c),b=await ctx.bind(f.c);assert.equal(await ctx.revokeBinding(a.token),true);assert.equal(await ctx.resolve(a.token),null);assert.ok(await ctx.resolve(b.token));f.advance(300000);assert.equal(await ctx.resolve(b.token),null);});
@@ -43,4 +45,13 @@ test('approved temporary device authenticates using real password and TOTP, then
  const r=await f.provider.fetch(f.req('password-totp',{token:claimed.binding,body:{password:'fixture-long-password',code:f.code}}));assert.equal(r.status,200);assert.equal((await r.json()).session.temporary,true);
  const session=r.headers.get('set-cookie').split(';')[0];assert.equal((await f.provider.fetch(f.req('session',{session}))).status,200);
  f.advance(1200000);assert.equal((await f.provider.fetch(f.req('session',{session}))).status,401);assert.equal(await ctx.checkMembership({...f.c,device_id:claimed.device_id}),false);
+});
+test('provider exposes only current authenticated mapping overview, disabled when not configured',async t=>{
+ const {createD1IdentityStore}=await import('../src/via-one/d1-identity-store.js');const {createD1PasskeyCredentials}=await import('../src/via-one/d1-passkey-credentials.js');const {createHash}=await import('node:crypto');
+ const disabled=await fixture(t);assert.equal((await disabled.provider.fetch(disabled.req('permissions'))).status,503);
+ const f=await fixture(t,true),now=3000000,ctx=f.provider.contexts;await ctx.grant(f.c);const keys=createD1PasskeyCredentials(f.adapter,{rpID:'example.invalid'});await keys.register(f.c,{id:'view-key',userHandle:'handle',publicKey:new Uint8Array([1]),counter:0},now);
+ f.db.prepare('INSERT INTO via_trusted_device_keys(key_id,tenant_id,workspace_id,owner_id,device_id,edition,public_key,registered_at) VALUES (?,?,?,?,?,?,?,?)').run('device-key',f.c.tenant_id,f.c.workspace_id,f.c.owner_id,f.c.device_id,f.c.edition,'fixture',now);
+ const token='c'.repeat(64),session='__Host-via_session='+token;assert.equal(await createD1IdentityStore(f.adapter).issue({...f.c,session_id:'view-session',authentication_id:'view-proof',token_hash:createHash('sha256').update(token).digest('hex'),method:'passkey',temporary:false,credential_id:'view-key',credential_rp_id:'example.invalid',issued_at:now,expires_at:now+3600000}),true);
+ assert.ok(await f.permissionMappings.create({},f.c,{target_device_id:'pc',scope:'mel:execute'},{approval_id:'view-approval',ttl_seconds:60}));
+ const r=await f.provider.fetch(f.req('permissions',{session}));assert.equal(r.status,200);assert.deepEqual((await r.json()).items,[{target_device_id:'pc',scope:'mel:execute',state:'configured',expires_at:now+60000}]);await ctx.revokeMembership(f.c);assert.equal((await f.provider.fetch(f.req('permissions',{session}))).status,403);
 });

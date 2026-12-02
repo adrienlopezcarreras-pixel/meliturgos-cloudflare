@@ -1,9 +1,10 @@
 // VIA ONE — isolated Worker entry mount. Developed by Adrien Lopez.
 // A trusted service binding must implement the identity HTTP contract.
+import {createPermissionCenterPage} from './permission-center-page.js';
 import {createIdentityPage} from './identity-page.js';
 const prefix='/api/via-one/identity/v1/';
-const assets=new Set(['/via-one/login','/via-one/login.css','/via-one/login.js']);
-const routes=new Map([['session','GET'],['passkey/begin','POST'],['passkey/finish','POST'],['password-totp','POST'],['logout','POST']]);
+const assets=new Set(['/via-one/login','/via-one/login.css','/via-one/login.js','/via-one/permissions','/via-one/permissions.css','/via-one/permissions.js']);
+const routes=new Map([['session','GET'],['permissions','GET'],['passkey/begin','POST'],['passkey/finish','POST'],['password-totp','POST'],['logout','POST']]);
 const safeHeaders={'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY','strict-transport-security':'max-age=31536000','content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"};
 function httpsOrigin(value){try{const u=new URL(value);return u.protocol==='https:'&&u.origin===value?value:null;}catch{return null;}}
 const reply=(status,error,extra={})=>Response.json({ok:false,error},{status,headers:{...safeHeaders,...extra}});
@@ -26,7 +27,7 @@ export async function maybeHandleViaIdentity(request,env={}){
  if(!reserved)return reply(404,'NOT_FOUND');
  if(env.VIA_IDENTITY_ENABLED!=='true'||typeof env.VIA_IDENTITY_SERVICE?.fetch!=='function')return reply(503,'IDENTITY_UNAVAILABLE');
  if(u.search)return reply(403,'ORIGIN_DENIED');
- if(assets.has(u.pathname))return secure(createIdentityPage({origin})(request));
+ if(assets.has(u.pathname))return secure(createIdentityPage({origin})(request)??createPermissionCenterPage({origin})(request));
  const method=routes.get(u.pathname.slice(prefix.length));
  if(!u.pathname.startsWith(prefix)||!method)return reply(404,'NOT_FOUND');
  if(request.method!==method)return reply(405,'METHOD_DENIED',{allow:method});

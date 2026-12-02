@@ -22,6 +22,10 @@ export function createD1BrokerMappings(db,{founder,authorizeChange,cryptoProvide
    return r.meta?.changes===1?{mapping_id,expires_at:t+ttl_seconds*1000,execution_authorized:false}:null;
   },
   async resolve(s,q){if(!valid(s,q))return null;try{await init();const t=clock();const r=await db.prepare(`SELECT m.mapping_id,m.tenant_id,m.workspace_id,m.owner_id,m.device_id,m.edition,m.target_device_id,m.scope,m.broker_owner FROM via_broker_mappings m WHERE ${where} AND m.revoked_at IS NULL AND m.created_at<=? AND m.expires_at>? AND ${member} LIMIT 2`).bind(...values(s,q),t,t,t,t).all();return r.results?.length===1?Object.freeze({...r.results[0]}):null;}catch{return null;}},
+  async list(s){if(!s||!fields.every(k=>s[k]===config[k])||s.edition!=='founder'||s.method!=='passkey'||s.temporary!==false||!id(s.device_id))return null;
+   await init();const t=clock();const r=await db.prepare(`SELECT m.target_device_id,m.scope,m.expires_at,CASE WHEN m.revoked_at IS NOT NULL THEN 'revoked' WHEN m.expires_at<=? THEN 'expired' ELSE 'configured' END AS state FROM via_broker_mappings m WHERE m.tenant_id=? AND m.workspace_id=? AND m.owner_id=? AND m.device_id=? AND m.edition=? AND m.broker_owner=? AND m.created_at<=? AND ${member} ORDER BY m.created_at DESC,m.mapping_id LIMIT 21`).bind(t,...fields.map(k=>s[k]),s.device_id,s.edition,config.broker_owner,t,t,t).all();
+   if(!Array.isArray(r.results))throw Error('VIA_MAPPING_LIST_INVALID');return {items:r.results.slice(0,20),truncated:r.results.length>20};
+  },
   async revoke(request,s,q,mapping_id){if(!valid(s,q)||!id(mapping_id))return false;const v=values(s,q),spec=Object.freeze({action:'revoke_broker_mapping',mapping_id,...Object.fromEntries([...fields,'device_id','edition','target_device_id','scope','broker_owner'].map((k,i)=>[k,v[i]]))});if(await authorizeChange(request,spec)!==true)return false;await init();const t=clock();const r=await db.prepare(`UPDATE via_broker_mappings AS m SET revoked_at=? WHERE ${where} AND m.mapping_id=? AND m.revoked_at IS NULL AND m.created_at<=?`).bind(t,...v,mapping_id,t).run();return r.meta?.changes===1;}
  });
 }
