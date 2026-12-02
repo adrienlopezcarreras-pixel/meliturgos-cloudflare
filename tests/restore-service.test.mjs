@@ -343,3 +343,68 @@ test('an isolated copy restores ledger, conversations and jobs and matches count
     assert.deepEqual(writes, ['isolated'], 'no write ever targets a non-isolated database');
   } finally { source.close(); }
 });
+
+
+function permissionPatrimonyFixture() {
+  const data = patrimonyFixture();
+  const extra = [
+    ['permission_grants','grant_id',{grant_id:'g1',owner_id:'owner-a',status:'REVOKED',revoked_at:42}],
+    ['permission_audit','event_id',{event_id:'a1',owner_id:'owner-a',action:'GRANT_REVOKED'}],
+    ['permission_device_bindings','device_id',{device_id:'d1',owner_id:'owner-a',token_hash:'fixture-hash',revoked_at:42}],
+    ['permission_job_bindings','job_id',{job_id:'j1',owner_id:'owner-a',job_created_at:100}],
+  ];
+  for (const [name,id,row] of extra) {
+    data.tables.push({name,schema:'CREATE TABLE '+name+'('+Object.keys(row).map(key=>key+' TEXT'+(key===id?' PRIMARY KEY':'')).join(',')+')',rowCount:1,rows:[row]});
+  }
+  data.tableCount=data.tables.length;
+  return data;
+}
+
+test('permission patrimony detects lost rights, missing tables and modified owners or generation', () => {
+  const before=permissionPatrimonyFixture();
+  assert.equal(comparePatrimonyExports(before,structuredClone(before)).identical,true);
+  for (const name of ['permission_grants','permission_audit','permission_device_bindings','permission_job_bindings']) {
+    const changed=structuredClone(before);
+    changed.tables.find(t=>t.name===name).rows[0].owner_id='owner-b';
+    const result=comparePatrimonyExports(before,changed);
+    assert.equal(result.identical,false,name);
+    assert.equal(result.tables[name].same,false);
+    assert.equal(result.production_written,false);
+    assert.equal(JSON.stringify(result).includes('owner-b'),false);
+    const absent=structuredClone(before);
+    absent.tables=absent.tables.filter(t=>t.name!==name);
+    absent.tableCount=absent.tables.length;
+    const missing=comparePatrimonyExports(before,absent);
+    assert.equal(missing.identical,false,name);
+    assert.deepEqual(missing.tables[name],{before:1,after:null,same:false});
+    assert.equal(comparePatrimonyExports(absent,before).identical,false);
+    const duplicate=structuredClone(before);
+    const t=duplicate.tables.find(t=>t.name===name);
+    t.rows.push(structuredClone(t.rows[0]));t.rowCount++;
+    assert.equal(comparePatrimonyExports(before,duplicate).code,'RESTORE_PATRIMONY_DUPLICATE_ROW_ID');
+  }
+  for(const [name,field,value] of [['permission_grants','status','ACTIVE'],['permission_device_bindings','revoked_at',null],['permission_job_bindings','job_created_at',101]]) {
+    const changed=structuredClone(before);
+    changed.tables.find(t=>t.name===name).rows[0][field]=value;
+    assert.equal(comparePatrimonyExports(before,changed).identical,false);
+  }
+  assert.equal(comparePatrimonyExports(patrimonyFixture(),patrimonyFixture()).identical,true);
+});
+
+test('isolated permission restore fingerprints and detects missing Broker tables without throwing', async () => {
+  const { verifyIsolatedRestore } = await import('../src/backup/restore-service.js');
+  const before=permissionPatrimonyFixture();
+  const restored=await verifyIsolatedRestore(before,{isolated:true,restore:async x=>x});
+  assert.equal(restored.identical,true);
+  for(const name of before.tables.filter(t=>t.name.startsWith('permission_')).map(t=>t.name)){
+    assert.equal(restored.tables[name].fingerprint_match,true);
+    assert.match(restored.fingerprints[name].before,/^[0-9a-f]{64}$/);
+  }
+  const missing=await verifyIsolatedRestore(before,{isolated:true,restore:async x=>{
+    x.tables=x.tables.filter(t=>t.name!=='permission_grants');x.tableCount=x.tables.length;return x;
+  }});
+  assert.equal(missing.identical,false);
+  assert.equal(missing.tables.permission_grants.fingerprint_match,false);
+  assert.equal(missing.fingerprints.permission_grants.after,null);
+  assert.equal(missing.production_written,false);
+});

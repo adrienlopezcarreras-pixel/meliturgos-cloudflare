@@ -33,6 +33,16 @@ function validateDatabaseExport(value) {
 }
 
 const PATRIMONY_TABLES = ['evolution_ledger', 'conversations', 'dev_jobs'];
+const PERMISSION_TABLE_IDS = Object.freeze({
+  permission_grants: 'grant_id',
+  permission_audit: 'event_id',
+  permission_device_bindings: 'device_id',
+  permission_job_bindings: 'job_id',
+});
+function patrimonyNames(...exports) {
+  return [...PATRIMONY_TABLES, ...Object.keys(PERMISSION_TABLE_IDS).filter(name =>
+    exports.some(tables => tables.has(name)))];
+}
 
 function validatePatrimonyExport(value) {
   const validation = validateDatabaseExport(value);
@@ -43,13 +53,13 @@ function validatePatrimonyExport(value) {
     if (tables.has(name)) return { ok: false, code: 'RESTORE_PATRIMONY_DUPLICATE_TABLE', table: name };
     tables.set(name, table);
   }
-  for (const name of PATRIMONY_TABLES) {
+  for (const name of patrimonyNames(tables)) {
     const table = tables.get(name);
     if (!table) return { ok: false, code: 'RESTORE_PATRIMONY_TABLE_REQUIRED', table: name };
     if (typeof table.schema !== 'string' || !table.schema.trim()) {
       return { ok: false, code: 'RESTORE_PATRIMONY_SCHEMA_REQUIRED', table: name };
     }
-    const idField = name === 'evolution_ledger' ? 'event_id' : 'id';
+    const idField = PERMISSION_TABLE_IDS[name] || (name === 'evolution_ledger' ? 'event_id' : 'id');
     const ids = new Set();
     for (const row of table.rows) {
       const id = row?.[idField];
@@ -71,9 +81,14 @@ export function comparePatrimonyExports(before, after) {
   if (!right.ok) return { ...right, identical: false, side: 'after', production_written: false };
   const tables = {};
   let identical = true;
-  for (const name of PATRIMONY_TABLES) {
+  for (const name of patrimonyNames(left.tables, right.tables)) {
     const previousTable = left.tables.get(name);
     const nextTable = right.tables.get(name);
+    if (!previousTable || !nextTable) {
+      identical = false;
+      tables[name] = { before: previousTable?.rows.length ?? null, after: nextTable?.rows.length ?? null, same: false };
+      continue;
+    }
     const previous = previousTable.rows;
     const next = nextTable.rows;
     const same = previousTable.schema === nextTable.schema
@@ -107,9 +122,10 @@ export async function verifyIsolatedRestore(exported, target) {
   if (!comparison.ok) return comparison;
   const after = validatePatrimonyExport(restored);
   const fingerprints = {};
-  for (const name of PATRIMONY_TABLES) {
-    fingerprints[name] = { before: await tableFingerprint(source.tables.get(name)), after: await tableFingerprint(after.tables.get(name)) };
-    comparison.tables[name].fingerprint_match = fingerprints[name].before === fingerprints[name].after;
+  for (const name of patrimonyNames(source.tables, after.tables)) {
+    const previous = source.tables.get(name), next = after.tables.get(name);
+    fingerprints[name] = { before: previous ? await tableFingerprint(previous) : null, after: next ? await tableFingerprint(next) : null };
+    comparison.tables[name].fingerprint_match = Boolean(previous && next && fingerprints[name].before === fingerprints[name].after);
   }
   return { ...comparison, fingerprints, isolated: true, production_written: false };
 }
@@ -122,7 +138,7 @@ export function registerPatrimonyCompareCapability(bus) {
     category: 'resilience',
     version: '1.0.0',
     provider: 'mel',
-    description: 'Compares evolution_ledger, conversations and dev_jobs between two logical exports. It never writes production.',
+    description: 'Compares evolution_ledger, conversations, dev_jobs and any present Permission Broker tables between two logical exports. It never writes production.',
     input_schema: {
       type: 'object',
       properties: {
