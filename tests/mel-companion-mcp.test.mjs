@@ -562,7 +562,8 @@ for(const flag of ['MEL_MCP_TEST_WRONG_ACTION','MEL_MCP_TEST_WRONG_SUBMIT_DEVICE
     [flag]:'1',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-powershell-mock.mjs'
    });
   assert.equal(results[0].result.isError,true);
-  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_INVALID_RESPONSE');
+  assert.equal(results[0].result.content[0].text,'MEL_POWERSHELL_SUBMIT_OUTCOME_UNKNOWN_DO_NOT_RETRY');
+  assert.equal(JSON.stringify(results).includes('"queued":true'),false);
  });
 }
 
@@ -619,7 +620,7 @@ test('PowerShell MCP returns last pending snapshot when followup exceeds wait bu
  assert.equal(data.verified,false);
 });
 
-for(const flag of ['MEL_MCP_TEST_LOST_SUBMIT_ACK','MEL_MCP_TEST_ABORTED_SUBMIT']){
+for(const flag of ['MEL_MCP_TEST_LOST_SUBMIT_ACK','MEL_MCP_TEST_ABORTED_SUBMIT','MEL_MCP_TEST_SUBMIT_503','MEL_MCP_TEST_SUBMIT_BAD_JSON','MEL_MCP_TEST_SUBMIT_BAD_CONTENT_TYPE','MEL_MCP_TEST_SUBMIT_BAD_REFUSAL']){
  test('PowerShell MCP reports uncertain submission without automatic replay: '+flag,async()=>{
   const results=await request([{jsonrpc:'2.0',id:222,method:'tools/call',
    params:{name:'mel_companion_powershell_exec',arguments:{computer_id:'win-test',command:'Get-Date'}}}],{

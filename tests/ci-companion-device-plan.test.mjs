@@ -33,17 +33,18 @@ test('manual, orchestration, unexpected changes fail conservatively; missing wil
 test('original tests, event paths and non-PR triggers remain intact',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const router=read('.github/workflows/companion-device-contracts-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
  for(const s of suites){
   const legacy=read('.github/workflows/'+s.name+'.yml');
   assert.doesNotMatch(legacy,/^  pull_request:/m);
   assert.match(legacy,/^  workflow_dispatch:/m);
   if(['mel-device-01-files-apps-ci','companion-proposal-contract','companion-mcp-readonly'].includes(s.name))assert.match(legacy,/^  push:/m);
-  for(const p of s.paths)assert.ok(router.includes("      - '"+p+"'"),p);
+  for(const p of s.paths)assert.ok(entry.includes("      - '"+p+"'"),p);
   const old=[...new Set([...legacy.matchAll(/node --test ([^\n]+)/g)].flatMap(m=>[...m[1].matchAll(/tests\/[\w.*\/-]+\.test\.mjs/g)].map(x=>x[0])))];
   assert.deepEqual(old,s.tests);
   if(s.full)assert.match(legacy,/run: npm test/);
  }
- for(const p of sharedPaths)assert.ok(router.includes("      - '"+p+"'"),p);
+ for(const p of sharedPaths)assert.ok(entry.includes("      - '"+p+"'"),p);
  assert.match(router,/if\(plan\.full\)/);
  assert.match(router,/node scripts\/runtime-security-gate\.mjs/);
  assert.match(router,/permissions:\n  contents: read/);

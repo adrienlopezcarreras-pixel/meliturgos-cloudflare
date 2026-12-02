@@ -1,0 +1,228 @@
+name: Linux Contracts CI
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/companion-benchmark-ui-ci.yml'
+      - '.github/workflows/companion-compute-claim-ci.yml'
+      - '.github/workflows/companion-compute-contracts-ci.yml'
+      - '.github/workflows/companion-device-contracts-ci.yml'
+      - '.github/workflows/companion-late-ollama-result-ci.yml'
+      - '.github/workflows/companion-mcp-readonly.yml'
+      - '.github/workflows/companion-native-resource-telemetry-ci.yml'
+      - '.github/workflows/companion-ollama-consent-gate-ci.yml'
+      - '.github/workflows/companion-ollama-cooperative-cancel-ci.yml'
+      - '.github/workflows/companion-ollama-gpu-proof-ci.yml'
+      - '.github/workflows/companion-ollama-result-proof-ci.yml'
+      - '.github/workflows/companion-owner-compute-status-ci.yml'
+      - '.github/workflows/companion-prebootstrap-deadline-ci.yml'
+      - '.github/workflows/companion-proposal-contract.yml'
+      - '.github/workflows/deploy-cloudflare-release.yml'
+      - '.github/workflows/durable-state-runtime-ci.yml'
+      - '.github/workflows/gen2-37-web-research-ci.yml'
+      - '.github/workflows/hardware-lab-ci.yml'
+      - '.github/workflows/linux-contracts-ci.yml'
+      - '.github/workflows/mel-autonomous-production-release.yml'
+      - '.github/workflows/mel-conn-01-public-chat-ci.yml'
+      - '.github/workflows/mel-device-01-files-apps-ci.yml'
+      - '.github/workflows/mel-device-02-power-control-ci.yml'
+      - '.github/workflows/mel-evol-05-runtime-ci.yml'
+      - '.github/workflows/mel-runtime-contracts-ci.yml'
+      - '.github/workflows/mel-sov-ai-auto-close.yml'
+      - '.github/workflows/publish-waveshare-firmware.yml'
+      - '.github/workflows/release-downstream-proof-decoupled.yml'
+      - '.github/workflows/release-observability-smoke-ci.yml'
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'assets/MEL-Computer-Setup.ps1'
+      - 'dist/MEL-*.ps1'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'dist/MEL-Computer-Setup.ps1'
+      - 'package-lock.json'
+      - 'package.json'
+      - 'release-tools/predeploy-backup-refresh/d1-export.mjs'
+      - 'release-tools/predeploy-backup-refresh/runner.mjs'
+      - 'release-tools/predeploy-backup-refresh/worker.js'
+      - 'scripts/check-release-council-proof.mjs'
+      - 'scripts/check-release-proof-shell.mjs'
+      - 'scripts/check-syntax.mjs'
+      - 'scripts/ci/companion-device-plan.mjs'
+      - 'scripts/ci/linux-contracts-plan.mjs'
+      - 'scripts/ci/mel-runtime-plan.mjs'
+      - 'scripts/mel-autonomous-release-dispatch.mjs'
+      - 'scripts/prove-media-02-release.mjs'
+      - 'scripts/release-autonomy-deep-proof.sh'
+      - 'scripts/run-tests.mjs'
+      - 'scripts/runtime-security-gate.mjs'
+      - 'scripts/verify-downstream-proof-attestation.mjs'
+      - 'scripts/verify-github-downstream-run.mjs'
+      - 'src/api/native-chat.js'
+      - 'src/api/public-wordpress-chat.js'
+      - 'src/api/research-api.js'
+      - 'src/api/voice-transcribe.js'
+      - 'src/capabilities/computer-runtime-capabilities.js'
+      - 'src/capabilities/d1-console-capabilities.js'
+      - 'src/capabilities/default-bus.js'
+      - 'src/capabilities/event-bus-capabilities.js'
+      - 'src/capabilities/planning-capabilities.js'
+      - 'src/capabilities/skill-registry-capabilities.js'
+      - 'src/capabilities/web-research-capability.js'
+      - 'src/connectors/wordpress.js'
+      - 'src/core/security.js'
+      - 'src/devices/companion-compute-admission.js'
+      - 'src/devices/companion-mcp-*.js'
+      - 'src/devices/computer-*.js'
+      - 'src/devices/computer-companion-api.js'
+      - 'src/devices/computer-use.js'
+      - 'src/devices/waveshare-terminal-api.js'
+      - 'src/devices/web-capability.js'
+      - 'src/evaluation/capability-watch-runtime.js'
+      - 'src/evolution/d1-skill-registry-store.js'
+      - 'src/evolution/skill-registry-evidence-bridge.js'
+      - 'src/evolution/skill-registry.js'
+      - 'src/index.js'
+      - 'src/pages/full-interface-v2.js'
+      - 'src/portability/companion-local-ai-adapter.js'
+      - 'src/portability/companion-sovereignty-executor.js'
+      - 'src/roadmap/master-roadmap.js'
+      - 'src/router.js'
+      - 'src/search/web-source-quality.js'
+      - 'src/security/http-auth-policy.js'
+      - 'src/security/runtime-permissions.js'
+      - 'src/services/internet-service.js'
+      - 'src/services/web-tool.js'
+      - 'tests/*computer*.test.mjs'
+      - 'tests/*terminal*.test.mjs'
+      - 'tests/autonomous-release-exact-main.test.mjs'
+      - 'tests/ci-companion-device-plan.test.mjs'
+      - 'tests/ci-linux-contracts-plan.test.mjs'
+      - 'tests/ci-mel-runtime-plan.test.mjs'
+      - 'tests/ci-validation-policy.test.mjs'
+      - 'tests/companion-mcp-*.test.mjs'
+      - 'tests/companion-proposal-capabilities.test.mjs'
+      - 'tests/computer-companion-api.test.mjs'
+      - 'tests/d1-console-capabilities.test.mjs'
+      - 'tests/fixtures/mel-mcp-*.mjs'
+      - 'tests/gen2/capability-watch-production-proof.test.mjs'
+      - 'tests/gen2/companion-ai-prevalidation-runtime.test.mjs'
+      - 'tests/gen2/companion-benchmark-ui.test.mjs'
+      - 'tests/gen2/companion-compute-admission.test.mjs'
+      - 'tests/gen2/companion-compute-claim-safety.test.mjs'
+      - 'tests/gen2/companion-late-ollama-result.test.mjs'
+      - 'tests/gen2/companion-native-resource-telemetry.test.mjs'
+      - 'tests/gen2/companion-ollama-consent-gate.test.mjs'
+      - 'tests/gen2/companion-ollama-cooperative-cancel.test.mjs'
+      - 'tests/gen2/companion-ollama-gpu-proof.test.mjs'
+      - 'tests/gen2/companion-ollama-result-proof.test.mjs'
+      - 'tests/gen2/companion-ollama-result-route.integration.test.mjs'
+      - 'tests/gen2/companion-owner-compute-status.test.mjs'
+      - 'tests/gen2/companion-prebootstrap-deadline.test.mjs'
+      - 'tests/gen2/computer-use.test.mjs'
+      - 'tests/gen2/durable-state-capabilities.test.mjs'
+      - 'tests/gen2/event-bus-d1.test.mjs'
+      - 'tests/gen2/mel-device-01-files-apps.test.mjs'
+      - 'tests/gen2/projects-decisions-d1.test.mjs'
+      - 'tests/gen2/public-chat-auth-surface.test.mjs'
+      - 'tests/gen2/release-downstream-proof-decoupled.test.mjs'
+      - 'tests/gen2/runtime-observability.test.mjs'
+      - 'tests/gen2/skill-registry-d1.test.mjs'
+      - 'tests/gen2/skill-registry-evidence-bridge.test.mjs'
+      - 'tests/gen2/skill-registry-runtime.test.mjs'
+      - 'tests/gen2/skill-registry.test.mjs'
+      - 'tests/gen2/sov-ai-auto-close.test.mjs'
+      - 'tests/gen2/timeline-d1.test.mjs'
+      - 'tests/gen2/web-source-quality.test.mjs'
+      - 'tests/gen2/wordpress-public-chat.test.mjs'
+      - 'tests/helpers/sqlite-d1.mjs'
+      - 'tests/max-release-handoff-diagnostics.test.mjs'
+      - 'tests/mel-autonomous-release-dispatch.test.mjs'
+      - 'tests/mel-companion-mcp.test.mjs'
+      - 'tests/mel-device-02-power-control.test.mjs'
+      - 'tests/native-chat-web-research.test.mjs'
+      - 'tests/operator-auth.test.mjs'
+      - 'tests/phase5-web-research.test.mjs'
+      - 'tests/predeploy-backup-refresh-multipart.test.mjs'
+      - 'tests/predeploy-d1-backup-large-table.test.mjs'
+      - 'tests/release-council-proof.test.mjs'
+      - 'tests/release-downstream-summary-gate.test.mjs'
+      - 'tests/release-media-bootstrap-propagation.test.mjs'
+      - 'tests/release-predeploy-backup-reuse.test.mjs'
+      - 'tests/release-predeploy-r2-retry.test.mjs'
+      - 'tests/release-production-smoke-routes.test.mjs'
+      - 'tests/shardvault-release-request-budget.test.mjs'
+      - 'tests/system-readiness.test.mjs'
+      - 'tests/verify-downstream-proof-attestation.test.mjs'
+      - 'tests/verify-github-downstream-run.test.mjs'
+      - 'tests/voice-internal-device.test.mjs'
+      - 'tests/web-research-capability.test.mjs'
+      - 'tests/windows/companion-ollama-http-cancel-smoke.ps1'
+      - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
+      - 'tests/wordpress-public-connector.test.mjs'
+      - 'tools/mel-companion-mcp.mjs'
+      - 'tools/mini-updater/verify-previous-release.mjs'
+      - 'windows-companion/MEL-Companion.cs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: linux-contracts-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Verify routing and select exact change set
+        id: plan
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --test tests/ci-linux-contracts-plan.test.mjs
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync,writeFileSync} from 'node:fs';
+          import {selectPlan} from './scripts/ci/linux-contracts-plan.mjs';
+          const manual=process.env.CI_EVENT==='workflow_dispatch';
+          let changed=[];
+          if(!manual){
+            for(const sha of [process.env.CI_BASE,process.env.CI_HEAD]){
+              if(!/^[a-f0-9]{40}$/.test(sha||'')) throw Error('missing exact PR SHA');
+            }
+            changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'...'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+          }
+          const files=execFileSync('git',['ls-files','-z'],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+          const plan=selectPlan(changed,{manual,files});
+          writeFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json',JSON.stringify(plan));
+          appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\n');
+          console.log(JSON.stringify(plan,null,2));
+          JS
+      - name: Install exact lockfile once if needed
+        if: steps.plan.outputs.install == 'true'
+        run: npm ci
+      - name: Run selected routing, security, syntax, business tests and at most one full regression
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {readFileSync} from 'node:fs';
+          const plan=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json','utf8'));
+          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit'});
+          if(plan.routingTests.length)run(process.execPath,['--test',...plan.routingTests]);
+          if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
+          for(const file of plan.syntax)run(process.execPath,['--check',file]);
+          if(plan.proof)run(process.execPath,['scripts/check-release-proof-shell.mjs']);
+          if(plan.check)run('npm',['run','check']);
+          if(!plan.tests.length)throw Error('empty selected test suite');
+          run(process.execPath,['--test',...plan.tests]);
+          if(plan.full){
+            run('git',['switch','-c','candidate/linux-contracts-ci']);
+            run('npm',['test']);
+          }
+          JS

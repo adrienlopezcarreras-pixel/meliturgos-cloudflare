@@ -93,11 +93,13 @@ test('Companion compute validation is consolidated without losing original cover
   for (const file of command[1].split(/\s+/)) expected.add(file);
  }
  const router = read('companion-compute-contracts-ci');
+ const entry = read('linux-contracts-ci');
  const actual = [...router.matchAll(/^          (tests\/[\w./-]+\.test\.mjs)$/gm)].map(m=>m[1]);
  assert.equal(actual.length,new Set(actual).size,'duplicate tests');
  assert.deepEqual([...actual].sort(),[...expected].sort(),'lost test coverage');
- for (const path of requiredPaths) assert.ok(router.includes("      - '"+path+"'"),path);
- assert.match(router,/^  pull_request:/m);
+ for (const path of requiredPaths) assert.ok(entry.includes("      - '"+path+"'"),path);
+ assert.doesNotMatch(router,/^  pull_request:/m);
+ assert.match(entry,/^  pull_request:/m);
  assert.match(router,/cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
  assert.doesNotMatch(router,/id-token:\s*write|actions:\s*write|wrangler deploy|secrets\./);
 });
@@ -107,6 +109,7 @@ test('Windows runtime validation retains actual PowerShell and Windows Node cove
  const cooperative = read('companion-ollama-cooperative-cancel-ci');
  const runtime = read('companion-windows-runtime-ci');
  const compute = read('companion-compute-contracts-ci');
+ const entry = read('linux-contracts-ci');
  for (const old of [bootstrap,cooperative]) {
   assert.match(old,/^on:\n  workflow_dispatch:/m);
   assert.doesNotMatch(old,/^  pull_request:/m);
@@ -141,7 +144,7 @@ test('Windows runtime validation retains actual PowerShell and Windows Node cove
   "tests/windows/companion-ollama-http-cancel-smoke.ps1",
   "tests/windows/companion-system-exec-liveness-smoke.ps1",
   ".github/workflows/companion-ollama-cooperative-cancel-ci.yml"
-]) assert.ok(compute.includes("      - '"+path+"'"),path);
+]) assert.ok(entry.includes("      - '"+path+"'"),path);
  assert.match(runtime,/runs-on: windows-latest/);
  assert.match(runtime,/cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
 });

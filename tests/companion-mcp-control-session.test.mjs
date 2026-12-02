@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { observeCompanionForMcp } from '../src/devices/companion-mcp-control.js';
+import { observeCompanionForMcp, observationFailureCode } from '../src/devices/companion-mcp-control.js';
 
 const control = readFileSync(new URL('../src/devices/companion-mcp-control.js', import.meta.url), 'utf8');
 const worker = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
@@ -207,4 +207,22 @@ test('receipt lookup only reports a fresh confirmation for the matching claimed 
   progress.request_id = requestId;
   progress.reported_at -= 60_000;
   assert.equal((await read()).confirmation, undefined);
+});
+
+test('observation timeout preserves only consistent, safe queue diagnostics', () => {
+  const timeout = { code: 'COMPUTER_AGENT_TIMEOUT' };
+  const secret = 'DO_NOT_EXPOSE';
+  for (const [command, expected] of [
+    [{ ...timeout, timeout_diagnostics: { command_status: 'PENDING', phase: 'NOT_CLAIMED', command: secret } }, 'COMPUTER_AGENT_TIMEOUT_NOT_CLAIMED'],
+    [{ ...timeout, timeout_diagnostics: { command_status: 'RUNNING', phase: 'CLAIMED_NO_RESULT', command: secret } }, 'COMPUTER_AGENT_TIMEOUT_CLAIMED_NO_RESULT'],
+    [{ ...timeout, timeout_diagnostics: { command_status: 'PENDING', phase: 'CLAIMED_NO_RESULT' } }, 'COMPUTER_AGENT_TIMEOUT'],
+    [{ ...timeout, timeout_diagnostics: { command_status: 'SUCCEEDED', phase: 'UNKNOWN' } }, 'COMPUTER_AGENT_TIMEOUT'],
+    [timeout, 'COMPUTER_AGENT_TIMEOUT'],
+    [{ code: 'COMPUTER_COMMAND_CANCELLED', timeout_diagnostics: { command_status: 'PENDING', phase: 'NOT_CLAIMED' } }, 'COMPUTER_COMMAND_CANCELLED'],
+    [null, 'COMPANION_OBSERVE_FAILED']
+  ]) {
+    assert.equal(observationFailureCode(command), expected);
+    assert.ok(!observationFailureCode(command).includes(secret));
+  }
+  assert.match(control, /if \(command\?\.ok !== true\) throw fail\(observationFailureCode\(command\)\)/);
 });
