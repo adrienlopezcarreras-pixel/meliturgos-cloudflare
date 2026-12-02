@@ -39,3 +39,24 @@ test('real password verifier and persistent rate limit gate recovery',async t=>{
  assert.equal(f.db.prepare('SELECT password_revision FROM via_recovery_receipts').get().password_revision,2);
  await assert.rejects(service.consume({},{password:'fixture-long-password',code:r.codes[1]}),{code:'VIA_RECOVERY_RATE_DENIED'});
 });
+
+async function resetFixture(t){
+ const {createRecoveryReset}=await import('../src/via-one/recovery-reset.js');
+ const f=await fixture(t),batch=await f.service.generate({}),receipt=await f.service.consume({},{password:'fixture',code:batch.codes[0]});
+ let c=f.c,time=3000000,allowed=true,approved=true,revision=1,serial=0,passwordOK=true;
+ const reset=createRecoveryReset({db:f.adapter,resolveConsent:async()=>({...c,approved,action:'reset_totp',receipt_id:receipt.receipt_id}),verifyPassword:async()=>passwordOK?{...c,password_revision:revision,authentication_id:'reset-proof-'+(++serial),verified_at:time}:null,reserveAttempt:async()=>allowed,now:()=>time});
+ return {...f,batch,receipt,reset,changeReset:x=>c={...c,...x},advanceReset:n=>time+=n,denyReset:()=>allowed=false,denyConsent:()=>approved=false,badResetPassword:()=>passwordOK=false,run:()=>reset.reset({},{receipt_id:receipt.receipt_id,password:'fixture'})};
+}
+test('lost TOTP reset revokes factors, sessions and codes without issuing session',async t=>{
+ const f=await resetFixture(t);const result=await f.run();assert.deepEqual(result,{state:'totp_reset',reauthentication_required:true,session_issued:false,execution_authorized:false});
+ assert.equal(f.db.prepare('SELECT revoked FROM via_totp_replay').get().revoked,1);
+ assert.equal(await f.sessions.find('digest'),null);assert.ok(await f.keys.find(f.c,'key'));
+ assert.equal(f.db.prepare('SELECT used_at FROM via_recovery_receipts').get().used_at,3000000);
+ await assert.rejects(f.service.consume({},{password:'fixture',code:f.batch.codes[1]}),{code:'VIA_RECOVERY_CODE_DENIED'});
+ assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_totp_reset_events').get().n,1);
+});
+test('concurrent reset only succeeds once',async t=>{const f=await resetFixture(t),r=await Promise.allSettled([f.run(),f.run()]);assert.equal(r.filter(x=>x.status==='fulfilled').length,1);});
+test('expired, rotated or stale receipt cannot reset',async t=>{for(const kind of ['expiry','rotation','revision']){const f=await resetFixture(t);if(kind==='expiry')f.advanceReset(300000);if(kind==='rotation'){f.change({approval_id:'replacement'});await f.service.generate({});}if(kind==='revision')f.db.prepare('UPDATE via_identity_accounts SET revision=2').run();await assert.rejects(f.run(),{code:'VIA_RESET_DENIED'});assert.equal(f.db.prepare('SELECT revoked FROM via_totp_replay').get().revoked,0);}});
+test('wrong device and absent consent or password or rate admission denied',async t=>{const f=await resetFixture(t);f.changeReset({device_id:'other'});await assert.rejects(f.run(),{code:'VIA_RESET_DENIED'});f.changeReset({device_id:'device'});f.badResetPassword();await assert.rejects(f.run());f.denyConsent();await assert.rejects(f.run(),{code:'VIA_RESET_CONSENT_DENIED'});f.denyReset();await assert.rejects(f.run(),{code:'VIA_RESET_RATE_DENIED'});assert.equal(f.db.prepare('SELECT revoked FROM via_totp_replay').get().revoked,0);});
+test('no registered active passkey means no reset',async t=>{const f=await resetFixture(t);await f.keys.revoke(f.c,'key',3000000);await assert.rejects(f.run(),{code:'VIA_RESET_DENIED'});assert.equal(f.db.prepare('SELECT revoked FROM via_totp_replay').get().revoked,0);});
+test('failure inside reset trigger rolls back all effects',async t=>{const f=await resetFixture(t);f.db.exec("CREATE TRIGGER reject_test_reset BEFORE UPDATE OF revoked_at ON via_recovery_batches BEGIN SELECT RAISE(ABORT,'test failure'); END");await assert.rejects(f.run());assert.equal(f.db.prepare('SELECT COUNT(*) n FROM via_totp_reset_events').get().n,0);assert.equal(f.db.prepare('SELECT used_at FROM via_recovery_receipts').get().used_at,null);assert.equal(f.db.prepare('SELECT revoked FROM via_totp_replay').get().revoked,0);assert.ok(await f.sessions.find('digest'));});
