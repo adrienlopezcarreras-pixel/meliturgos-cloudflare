@@ -20,6 +20,8 @@ export function scopeRepairRepository(repository,id) {
  const listKeys=new Set(['list','listActiveAutonomyJobs']);
  const writeKeys=new Set(['update','resume','checkpoint','claimPrepared','resumeWaitingDependency','resumeSecondPassQueued','reconcileVerifiedAutonomyJob']);
  return new Proxy(repository,{get(target,key){
+  // Keep the raw scheduler snapshot unavailable through repair scoping.
+  if(key==='listAutonomySchedulerSnapshot')return undefined;
   if(key==='create'||key==='createIfAbsent'||key==='claim')return async()=>{throw fail('AUTONOMY_REPAIR_NEW_JOB_FORBIDDEN');};
   if(key==='get')return async(wanted)=>wanted===id?target.get(wanted):null;
   if(listKeys.has(key))return async(...args)=>(await target[key](...args)).filter(job=>job.id===id);

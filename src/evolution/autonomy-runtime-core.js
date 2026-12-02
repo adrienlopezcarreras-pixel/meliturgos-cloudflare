@@ -37,6 +37,8 @@ export function currentAutonomyRepository(repository, epochMs = 0, { singleFligh
   const epoch = Math.max(0, Number(epochMs) || 0);
   return new Proxy(repository, {
     get(target, key) {
+      // A raw scheduler batch must never bypass this scoped list filter.
+      if (key === 'listAutonomySchedulerSnapshot') return undefined;
       if ((key === 'list' || key === 'listActiveAutonomyJobs') && typeof target[key] === 'function') return async (...args) => {
         const rows = singleFlight ? await listAutonomySchedulerJobs(target) : await target[key](...args);
         const jobs = rows.filter(job => (!epoch || jobActivityTimestamp(job) >= epoch)

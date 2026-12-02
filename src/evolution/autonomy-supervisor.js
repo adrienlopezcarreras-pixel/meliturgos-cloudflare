@@ -352,10 +352,12 @@ export function isSupervisedAutonomyJob(job) {
 }
 
 export async function listAutonomySchedulerJobs(repository) {
-  const recent = await repository.list();
-  const active = typeof repository.listActiveAutonomyJobs === 'function'
+  const snapshot = typeof repository.listAutonomySchedulerSnapshot === 'function'
+    ? await repository.listAutonomySchedulerSnapshot() : null;
+  const recent = snapshot ? snapshot.recent : await repository.list();
+  const active = snapshot ? snapshot.active : typeof repository.listActiveAutonomyJobs === 'function'
     ? await repository.listActiveAutonomyJobs() : [];
-  const accepted = typeof repository.listAutonomyAcceptanceJobs === 'function'
+  const accepted = snapshot ? snapshot.accepted : typeof repository.listAutonomyAcceptanceJobs === 'function'
     ? await repository.listAutonomyAcceptanceJobs() : [];
   const byId = new Map(accepted.map(job => [job.id, job]));
   // Retain the richer current row when it is already in the recent window.
