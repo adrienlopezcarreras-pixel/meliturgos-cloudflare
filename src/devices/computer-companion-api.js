@@ -404,6 +404,27 @@ async function authorizeOwnerOrPcProof(request,env,{action=null}={}){
  return owner;
 }
 
+// Keep request identities even if a device or its command rows are deleted.
+ // D1 batch is transactional: only the winning request inserts a command.
+async function enqueueIdempotentPowerShell(env,{owner,key,deviceId,session,requestedSession,plan,cid}){
+ const fingerprint=await sha(JSON.stringify([deviceId,requestedSession,plan.steps[0].action,plan.steps[0].payload]));
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS computer_powershell_requests(owner_id TEXT NOT NULL,request_key TEXT NOT NULL,request_hash TEXT NOT NULL,device_id TEXT NOT NULL,command_id TEXT NOT NULL,PRIMARY KEY(owner_id,request_key))").run();
+ await env.DB.batch([
+  env.DB.prepare("INSERT INTO computer_powershell_requests(owner_id,request_key,request_hash,device_id,command_id) VALUES(?,?,?,?,?) ON CONFLICT(owner_id,request_key) DO NOTHING")
+   .bind(owner,key,fingerprint,deviceId,cid),
+  env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) SELECT ?,?,?,?,?,? FROM computer_powershell_requests WHERE owner_id=? AND request_key=? AND command_id=?")
+   .bind(cid,deviceId,session,JSON.stringify(plan),"PENDING",Date.now(),owner,key,cid)
+ ]);
+ const recorded=await env.DB.prepare("SELECT request_hash,device_id,command_id FROM computer_powershell_requests WHERE owner_id=? AND request_key=?").bind(owner,key).first();
+ if(!recorded)return json({ok:false,code:"POWERSHELL_REQUEST_RECORD_UNAVAILABLE"},503);
+ if(recorded.request_hash!==fingerprint||recorded.device_id!==deviceId)
+  return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_CONFLICT"},409);
+ const command=await env.DB.prepare("SELECT id,status FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(recorded.command_id,deviceId).first();
+ if(!command)return json({ok:false,code:"POWERSHELL_REQUEST_RETIRED"},410);
+ const replayed=recorded.command_id!==cid;
+ return json({ok:true,command_id:recorded.command_id,status:command.status,action:"system.exec",device_id:deviceId,replayed},replayed?200:202);
+}
+
 async function ownerPcControl(request,env){
  const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id),action=safe(b.action,160);
@@ -576,6 +597,12 @@ async function ownerPcControl(request,env){
  const session=safe(b.session_id)||crypto.randomUUID();
  const cid=crypto.randomUUID();
  const plan={schema:"mel.devices.pc-control.v1",owner_authorized:true,...(permissionGrantId?{permission_grant_id:permissionGrantId}:{}),steps:[{id:"pc-control-1",action:effectiveAction,payload:effectivePayload}]};
+ const requestKey=request.headers.get("idempotency-key");
+ if(action==="system.exec"&&requestKey!==null){
+  if(!/^[A-Za-z0-9._:-]{8,128}$/.test(requestKey))return json({ok:false,code:"POWERSHELL_IDEMPOTENCY_KEY_INVALID"},400);
+  const owner=String(env.MEL_PERMISSION_OWNER_ID||env.MELITURGOS_USER||"").trim();
+  return enqueueIdempotentPowerShell(env,{owner,key:requestKey,deviceId:device.id,session,requestedSession:safe(b.session_id),plan,cid});
+ }
  await env.DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)")
   .bind(cid,device.id,session,JSON.stringify(plan),"PENDING",Date.now()).run();
  return json({ok:true,command_id:cid,status:"PENDING",action,device_id:device.id},202);
