@@ -29,17 +29,18 @@ export async function maybeHandleViaIdentity(request,env={}){
  if(env.VIA_IDENTITY_ENABLED!=='true'||typeof env.VIA_IDENTITY_SERVICE?.fetch!=='function')return reply(503,'IDENTITY_UNAVAILABLE');
  if(u.search)return reply(403,'ORIGIN_DENIED');
  if(u.pathname.startsWith('/api/via-one/native/v1/')){
-  const route=u.pathname.slice('/api/via-one/native/v1/'.length),nativeMethod=route==='status'?'GET':['exchange','revoke'].includes(route)?'POST':null;
+  const route=u.pathname.slice('/api/via-one/native/v1/'.length),device=['device/begin','device/finish'].includes(route),nativeMethod=route==='status'?'GET':['exchange','revoke'].includes(route)||device?'POST':null;
   if(!nativeMethod)return reply(404,'NOT_FOUND');
   if(request.method!==nativeMethod)return reply(405,'METHOD_DENIED',{allow:nativeMethod});
-  if(env.VIA_NATIVE_ENABLED!=='true'||typeof env.VIA_NATIVE_SERVICE?.fetch!=='function')return reply(503,'NATIVE_UNAVAILABLE');
+  const service=device?env.VIA_DEVICE_SERVICE:env.VIA_NATIVE_SERVICE;
+  if((device?env.VIA_DEVICE_ENABLED:env.VIA_NATIVE_ENABLED)!=='true'||typeof service?.fetch!=='function')return reply(503,'NATIVE_UNAVAILABLE');
   if(request.headers.has('cookie')||request.headers.has('origin')||request.headers.has('sec-fetch-site'))return reply(403,'ORIGIN_DENIED');
   const auth=request.headers.get('authorization');
-  if(route==='exchange'?auth!==null:(!auth||auth.length!==71||!/^Bearer [a-f0-9]{64}$/.test(auth)))return reply(403,'NATIVE_RECEIPT_DENIED');
+  if((route==='exchange'||device)?auth!==null:(!auth||auth.length!==71||!/^Bearer [a-f0-9]{64}$/.test(auth)))return reply(403,'NATIVE_RECEIPT_DENIED');
   try{
    const headers=new Headers();for(const name of ['content-type','content-length']){const value=request.headers.get(name);if(value!==null)headers.set(name,value);}
    if(auth!==null)headers.set('authorization',auth);
-   const upstream=await env.VIA_NATIVE_SERVICE.fetch(new Request(request,{headers,redirect:'manual'}));
+   const upstream=await service.fetch(new Request(request,{headers,redirect:'manual'}));
    if(!(upstream instanceof Response)||![200,400,403,404,405,429,503].includes(upstream.status)||!/^application\/json(?:\s*;|$)/i.test(upstream.headers.get('content-type')||'')||upstream.headers.has('set-cookie')||upstream.headers.has('location'))return reply(503,'NATIVE_UNAVAILABLE');
    return new Response(upstream.body,{status:upstream.status,headers:{...safeHeaders,'content-type':'application/json; charset=utf-8'}});
   }catch{return reply(503,'NATIVE_UNAVAILABLE');}
