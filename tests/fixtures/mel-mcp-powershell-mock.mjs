@@ -1,6 +1,7 @@
 const commandId='00000000-0000-4000-8000-000000000001';
 const expectedOwnerToken='fixture-powershell-owner-token';
 let statusReads=0;
+let submitReads=0;
 
 globalThis.fetch=async(input,init={})=>{
  const url=new URL(input);
@@ -24,6 +25,15 @@ globalThis.fetch=async(input,init={})=>{
   if(process.env.MEL_MCP_TEST_POWERSHELL_EXPECT_COMMAND&&
      body.payload.command!==process.env.MEL_MCP_TEST_POWERSHELL_EXPECT_COMMAND)
    return json({ok:false,code:'FIXTURE_COMMAND_MISMATCH'},400);
+  submitReads++;
+  if(process.env.MEL_MCP_TEST_LOST_SUBMIT_ACK==='1'){
+   if(submitReads!==1)throw new Error('FIXTURE_UNEXPECTED_REPLAY');
+   throw new TypeError('Fixture: connection lost after acceptance');
+  }
+  if(process.env.MEL_MCP_TEST_ABORTED_SUBMIT==='1'){
+   if(submitReads!==1)throw new Error('FIXTURE_UNEXPECTED_REPLAY');
+   throw new DOMException('Fixture: response deadline expired','AbortError');
+  }
   if(process.env.MEL_MCP_TEST_POWERSHELL_DENY==='1')
    return json({ok:false,code:'POWERSHELL_LOCAL_OPT_IN_REQUIRED'},403);
   return json({ok:true,command_id:commandId,status:'PENDING',action:process.env.MEL_MCP_TEST_WRONG_ACTION==='1'?'window.activate':'system.exec',device_id:process.env.MEL_MCP_TEST_WRONG_SUBMIT_DEVICE==='1'?'other-fixture':'win-test'},202);
