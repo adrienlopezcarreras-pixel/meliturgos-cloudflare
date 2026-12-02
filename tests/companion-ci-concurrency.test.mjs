@@ -25,3 +25,17 @@ test('OAuth bootstrap runs on pull requests that change dependency or deploy pre
     assert.ok(pull.includes("'" + path + "'"), 'pull_request path missing: ' + path);
   }
 });
+
+test('OAuth automatic qualification runs once per feature PR and retains main pushes and manual recovery', () => {
+  const text = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
+  const push = text.slice(text.indexOf('  push:'), text.indexOf('  pull_request:'));
+  const pull = text.slice(text.indexOf('  pull_request:'), text.indexOf('  workflow_dispatch:'));
+  const paths = s => [...s.matchAll(/^      - '([^']+)'$/gm)].map(m => m[1]).sort();
+  assert.match(push, /^  push:\n    branches: \[main\]\n    paths:/);
+  assert.doesNotMatch(pull, /branches(?:-ignore)?:/);
+  assert.deepEqual(paths(push), paths(pull));
+  assert.match(text, /^  workflow_dispatch:/m);
+  assert.match(text, /node-version: '24'/);
+  assert.match(text, /npx wrangler deploy --dry-run/);
+  assert.match(text, /Run OAuth bootstrap and token boundary tests/);
+});
