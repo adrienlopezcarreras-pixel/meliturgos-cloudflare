@@ -138,13 +138,14 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
   if (!cloud?.__melLocalPc) env.MEL_CLOUD_AI = cloud;
   env.AI = {
     __melLocalPc: true,
-    run: async (model, inputs = {}) => {
+    run: async (model, inputs = {}, options) => {
+      options?.signal?.throwIfAborted();
       if (inputs.neuron_reserve === true) {
         const reservedCloud = env.MEL_CLOUD_AI || cloud;
         if (typeof reservedCloud?.run !== 'function' || reservedCloud.__melLocalPc) {
           throw Object.assign(new Error('RESERVED_CLOUD_BINDING_UNAVAILABLE'), {code:'RESERVED_CLOUD_BINDING_UNAVAILABLE'});
         }
-        return reservedCloud.run(model, inputs);
+        return reservedCloud.run(model, inputs, options);
       }
       const messages = Array.isArray(inputs.messages) && inputs.messages.length
         ? inputs.messages
@@ -152,6 +153,7 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
       if (!messages) throw Object.assign(new Error('LOCAL_MODEL_TEXT_ONLY'), { code: 'LOCAL_MODEL_TEXT_ONLY' });
       const wanted = chooseLocalModel(messages, model);
       const local = await run({ env: dbEnv, messages, model: wanted });
+      options?.signal?.throwIfAborted();
       if (local?.ok && String(local.text || '').trim()) {
         return { response: local.text, model: local.model, local: true };
       }
@@ -159,7 +161,7 @@ export function bindLocalPcWorkersAi(env, run = runLocalPcModel) {
         throw Object.assign(new Error(local?.code || 'LOCAL_MODEL_FAILED'), { code: local?.code || 'LOCAL_MODEL_FAILED' });
       }
       const online = wanted === LOCAL_PC_CODER_MODEL ? ONLINE_CODER_MODEL : model;
-      const answer = await cloud.run(online, inputs);
+      const answer = await cloud.run(online, inputs, options);
       return { ...(answer && typeof answer === 'object' ? answer : { response: String(answer || '') }), local: false, local_fallback: local?.code || 'LOCAL_MODEL_FAILED' };
     },
   };
