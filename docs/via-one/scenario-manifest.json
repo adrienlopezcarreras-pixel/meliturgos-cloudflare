@@ -1,6 +1,6 @@
 {
   "schema": "via.one.product-scenarios.v1",
-  "revision": 2,
+  "revision": 3,
   "product": "VIA ONE",
   "developer_credit": "Développé par Adrien Lopez",
   "declared_founder": "Adrien Lopez",
@@ -420,6 +420,40 @@
         "commerce",
         "support",
         "identity"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S30",
+      "title": "Actions sensibles et interopérabilité Windows",
+      "actor": "Utilisateur et administrateur autorisé",
+      "journey": "Demander une action PowerShell ou multi-logiciel; examiner effets et cible, approuver si nécessaire, observer résultat ou refus et récupération.",
+      "acceptance": "Classification calculée par exécutant fiable, niveau maximal par étape, droits Broker et OS distincts, UAC préservé, refus si cible incertaine, arrêt et audit; aucun contournement antivirus ou privilège implicite.",
+      "components": [
+        "broker",
+        "companion",
+        "control",
+        "mel",
+        "sdk",
+        "support"
+      ],
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "S31",
+      "title": "Préparation à la qualification éditeur",
+      "actor": "Fondateur et responsable sécurité",
+      "journey": "Présenter VIA ONE et une version de démonstration vérifiable à un éditeur ou programme partenaire; préparer dossier technique et tests de compatibilité.",
+      "acceptance": "Dossier de sécurité, permissions et données, APIs documentées, signature, installation/désinstallation, SBOM, tests de compatibilité et résultats de certification distincts des déclarations internes. Aucun label partenaire sans accord réel.",
+      "components": [
+        "governance",
+        "bootstrap",
+        "updates",
+        "broker",
+        "commercial",
+        "support"
       ],
       "state": "not_qualified",
       "evidence": []
