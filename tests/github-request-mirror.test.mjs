@@ -182,3 +182,64 @@ test('mirror fails closed if transport is configured to use a candidate branch',
     (error) => error?.code === 'TEACHER_MIRROR_TRANSPORT_BRANCH_INVALID',
   );
 });
+
+
+const boundedMirrorEnv = {
+  MEL_GITHUB_REPOSITORY: 'owner/repo',
+  MEL_TEACHER_TRANSPORT_BRANCH: 'teacher-bridge/runtime',
+  MEL_GITHUB_TOKEN: 'fixture-token',
+};
+
+test('mirror shares one cancellation deadline across read, write and collision recovery', async () => {
+  const calls = [];
+  const statuses = [404, 422, 200];
+  const result = await mirrorRuntimeTeacherRequestToGitHub({
+    ...fixture(), env: boundedMirrorEnv,
+    fetchImpl: async (url, init) => {
+      calls.push({ method: init.method || 'GET', signal: init.signal });
+      return new Response('', { status: statuses.shift() });
+    },
+  });
+  assert.equal(result.status, 'ALREADY_PRESENT');
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'PUT', 'GET']);
+  assert.ok(calls[0].signal instanceof AbortSignal);
+  assert.ok(calls.every(c => c.signal === calls[0].signal && !c.signal.aborted));
+});
+
+test('mirror refuses a write after cancellation even if the lookup resolves late', async () => {
+  const abort = new AbortController();
+  const calls = [];
+  await assert.rejects(() => mirrorRuntimeTeacherRequestToGitHub({
+    ...fixture(), env: boundedMirrorEnv, signal: abort.signal,
+    fetchImpl: async (_url, init) => {
+      calls.push(init.method || 'GET');
+      abort.abort();
+      return new Response('', { status: 404 });
+    },
+  }), error => error.name === 'AbortError');
+  assert.deepEqual(calls, ['GET']);
+});
+
+test('ambiguous mirror write is not retried; next invocation reconciles by reading first', async () => {
+  const abort = new AbortController();
+  const calls = [];
+  let committed = false;
+  const fetchImpl = async (_url, init) => {
+    calls.push(init.method || 'GET');
+    if (init.method === 'PUT') {
+      committed = true;
+      abort.abort();
+      return new Response('', { status: 201 });
+    }
+    return new Response('', { status: committed ? 200 : 404 });
+  };
+  await assert.rejects(() => mirrorRuntimeTeacherRequestToGitHub({
+    ...fixture(), env: boundedMirrorEnv, signal: abort.signal, fetchImpl,
+  }), error => error.name === 'AbortError');
+  assert.deepEqual(calls, ['GET', 'PUT']);
+  const result = await mirrorRuntimeTeacherRequestToGitHub({
+    ...fixture(), env: boundedMirrorEnv, fetchImpl,
+  });
+  assert.equal(result.status, 'ALREADY_PRESENT');
+  assert.deepEqual(calls, ['GET', 'PUT', 'GET']);
+});
