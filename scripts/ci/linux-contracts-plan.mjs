@@ -926,6 +926,35 @@ export const families = [
     "tests/gen2/autonomy-runtime-observation-safety.test.mjs"
   ],
   "install": true
+},
+{
+  "name": "github-action-relay",
+  "paths": [
+    ".github/workflows/github-action-relay.yml",
+    "scripts/github-action-relay-runner.mjs",
+    "src/platform/github-action-relay.js",
+    "src/api/github-action-relay-api.js",
+    "src/capabilities/platform-control-capabilities.js",
+    "src/capabilities/platform-read-capabilities.js",
+    "src/router.js",
+    "tests/gen2/github-action-relay-watch.test.mjs",
+    "scripts/github-action-relay-stale-queue.mjs",
+    "tests/gen2/github-action-relay-stale-queue.test.mjs",
+    "tests/gen2/github-action-relay.test.mjs",
+    "src/security/github-actions-oidc.js",
+    "tests/gen2/github-actions-oidc.test.mjs"
+  ],
+  "branches": [
+    "main"
+  ],
+  "tests": [
+    "tests/gen2/github-actions-oidc.test.mjs",
+    "tests/gen2/github-action-relay.test.mjs",
+    "tests/gen2/github-action-relay-watch.test.mjs",
+    "tests/gen2/platform-control-capabilities.test.mjs"
+  ],
+  "install": true,
+  "check": true
 }
 ];
 export const sharedPaths = [
