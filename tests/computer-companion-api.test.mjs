@@ -837,6 +837,35 @@ test('direct PowerShell execution requires owner authentication, fresh engine an
     assert.equal(plan.steps[0].payload.require_local_powershell_permission,true);
     assert.equal(plan.steps[0].payload.command,requestBody.payload.command);
 
+    // Real SQLite: simultaneous deliveries of one request identity must not
+    // produce a second Windows command, even after result acknowledgement loss.
+    const keyed=(body=requestBody,key='direct-powershell-replay-0001')=>new Request('https://mel.test/api/computer/v1/pc-control/idempotent',{
+      method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json',...(key===null?{}:{'idempotency-key':key})},body:JSON.stringify(body)
+    });
+    const missingKey=await maybeHandleComputerApi(keyed(requestBody,null),env);
+    assert.equal(missingKey.status,400);
+    const deliveries=await Promise.all([maybeHandleComputerApi(keyed(),env),maybeHandleComputerApi(keyed(),env)]);
+    assert.deepEqual(deliveries.map(r=>r.status).sort(),[200,202]);
+    const accepted=await Promise.all(deliveries.map(r=>r.json()));
+    assert.equal(accepted[0].command_id,accepted[1].command_id);
+    assert.deepEqual(accepted.map(x=>x.replayed).sort(),[false,true]);
+    const idemId=accepted[0].command_id;
+    count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+    assert.equal(Number(count.count),2);
+    const conflict=await maybeHandleComputerApi(keyed({...requestBody,payload:{...requestBody.payload,command:'Get-Date'}}),env);
+    assert.equal(conflict.status,409);
+    assert.equal((await conflict.json()).code,'POWERSHELL_IDEMPOTENCY_CONFLICT');
+    await DB.prepare("UPDATE computer_commands SET status='SUCCEEDED' WHERE id=?").bind(idemId).run();
+    const terminalReplay=await maybeHandleComputerApi(keyed(),env);
+    assert.equal(terminalReplay.status,200);
+    assert.equal((await terminalReplay.json()).status,'SUCCEEDED');
+    await DB.prepare('DELETE FROM computer_commands WHERE id=?').bind(idemId).run();
+    const retired=await maybeHandleComputerApi(keyed(),env);
+    assert.equal(retired.status,410);
+    assert.equal((await retired.json()).code,'POWERSHELL_REQUEST_RETIRED');
+    count=await DB.prepare('SELECT COUNT(*) AS count FROM computer_commands').first();
+    assert.equal(Number(count.count),1);
+
     // Owner-authenticated access still enforces the command and timeout bounds.
     response=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pc-control','POST',{
       ...requestBody,payload:{command:'x'.repeat(8193)}
