@@ -181,38 +181,67 @@ export function manifestFunctionalEvidence(env, output) {
     external_acceptance_verified: false };
 }
 
-export async function runLiveChecks(env, ids, { now = Date.now(), createRuntime = null } = {}) {
+// Bound the entire read-only proof sequence, not each provider separately.
+export async function runLiveChecks(env, ids, { now = Date.now(), createRuntime = null, budgetMs = 45_000 } = {}) {
   if (!Array.isArray(ids) || !ids.length) return [];
-  const runtime = createRuntime
-    ? await createRuntime(env)
-    : (await import('../core/orchestrator/gen2-runtime.js')).createGen2Runtime({ env });
-  const context = { owner: env?.MELITURGOS_USER || 'owner', permissions: runtimeCapabilityPermissions(env), requestId: crypto.randomUUID() };
+  const configured = Number(budgetMs);
+  const budget = Number.isFinite(configured) && configured > 0 ? Math.min(configured, 45_000) : 45_000;
+  const controller = new AbortController();
   const results = [];
-  for (const id of ids) {
-    try {
-      const out = await runtime.bus.execute(id, LIVE_READ_CHECKS[id](now), context);
-      const ok = readSucceeded(id, out);
-      results.push({ capability: id, ok, outcome: ok ? 'READ_SUCCEEDED' : 'FAILED',
-        items: ok ? itemCount(out) : null,
-        code: ok ? null : 'CAPABILITY_READ_RESULT_INVALID',
-        ...(ok && id === 'autonomy.status' ? { functional_evidence: manifestFunctionalEvidence(env, out) } : {}) });
-    } catch (error) {
-      // The bus checks real provider health before execute(). If that health
-      // reports unavailable it throws CAPABILITY_UNAVAILABLE; retain the exact
-      // safe authorization diagnostic from that already-executed probe.
-      let healthCode = null;
-      if (String(error?.code || '') === 'CAPABILITY_UNAVAILABLE') {
-        try {
-          const described = runtime.bus.describe(id);
-          if (described?.health === 'UNAVAILABLE') healthCode = described.health_detail;
-        } catch {}
+  let timer;
+  const run = async () => {
+    const runtime = createRuntime
+      ? await createRuntime(env)
+      : (await import('../core/orchestrator/gen2-runtime.js')).createGen2Runtime({ env });
+    if (controller.signal.aborted) return results;
+    const context = { owner: env?.MELITURGOS_USER || 'owner', permissions: runtimeCapabilityPermissions(env), requestId: crypto.randomUUID(), signal: controller.signal };
+    for (const id of ids) {
+      if (controller.signal.aborted) break;
+      try {
+        const out = await runtime.bus.execute(id, LIVE_READ_CHECKS[id](now), context);
+        if (controller.signal.aborted) break;
+        const ok = readSucceeded(id, out);
+        results.push({ capability: id, ok, outcome: ok ? 'READ_SUCCEEDED' : 'FAILED',
+          items: ok ? itemCount(out) : null,
+          code: ok ? null : 'CAPABILITY_READ_RESULT_INVALID',
+          ...(ok && id === 'autonomy.status' ? { functional_evidence: manifestFunctionalEvidence(env, out) } : {}) });
+      } catch (error) {
+        if (controller.signal.aborted) break;
+        // The bus checks real provider health before execute(). If that health
+        // reports unavailable it throws CAPABILITY_UNAVAILABLE; retain the exact
+        // safe authorization diagnostic from that already-executed probe.
+        let healthCode = null;
+        if (String(error?.code || '') === 'CAPABILITY_UNAVAILABLE') {
+          try {
+            const described = runtime.bus.describe(id);
+            if (described?.health === 'UNAVAILABLE') healthCode = described.health_detail;
+          } catch {}
+        }
+        const auth = exactAuthDiagnostic(id, error?.fallback_code, error?.native_code, healthCode, error?.code);
+        const raw = auth || String(error?.code || error?.message || 'CAPABILITY_FAILED');
+        const code = /^[A-Z0-9_:.\-]{1,80}$/.test(raw) ? raw : 'CAPABILITY_FAILED';
+        results.push({ capability: id, ok: false, outcome: auth ? 'AUTH_REQUIRED' : 'FAILED',
+          items: null, code });
       }
-      const auth = exactAuthDiagnostic(id, error?.fallback_code, error?.native_code, healthCode, error?.code);
-      const raw = auth || String(error?.code || error?.message || 'CAPABILITY_FAILED');
-      const code = /^[A-Z0-9_:.\-]{1,80}$/.test(raw) ? raw : 'CAPABILITY_FAILED';
-      results.push({ capability: id, ok: false, outcome: auth ? 'AUTH_REQUIRED' : 'FAILED',
-        items: null, code });
     }
-  }
-  return results;
+
+    return results;
+  };
+  try {
+    return await Promise.race([
+      run(),
+      new Promise(resolve => {
+        timer = setTimeout(() => {
+          // A timeout is never a successful read or an authentication proof.
+          // Preserve completed rows, mark every unfinished read as failed,
+          // and prevent the losing callback from starting the next read.
+          const snapshot = [...results, ...ids.slice(results.length).map(capability => ({
+            capability, ok: false, outcome: 'FAILED', items: null, code: 'LIVE_PROOF_TIMEOUT',
+          }))];
+          controller.abort(Object.assign(new Error('LIVE_PROOF_TIMEOUT'), { code: 'LIVE_PROOF_TIMEOUT' }));
+          resolve(snapshot);
+        }, budget);
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
 }
