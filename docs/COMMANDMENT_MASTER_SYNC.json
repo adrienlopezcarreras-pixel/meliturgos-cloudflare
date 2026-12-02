@@ -339,7 +339,7 @@
     "3": {
       "status": "in_progress",
       "prs": [
-        3368
+        3369
       ],
       "priorities": {
         "via_percent": 0,
@@ -351,7 +351,7 @@
         "project": "mel-group6705044/MEL-project",
         "mr": 75,
         "branch": "integration/via-mel-companion-audit-20261120",
-        "candidate_head": "7d3033ad178afd8e5d08cad4315f7bebb0dace82",
+        "candidate_head": "22acf81156100cbf147501acd3b9deb000706c1a",
         "pipeline": 3140139357,
         "qualification": "created; exact two-file Python unit suite passed locally",
         "latest_change": "Retain owned audio process receipt on failed startup cleanup, expose cleanup_pending and permit targeted stop retry.",
@@ -365,9 +365,9 @@
           "status": "read_only_integration_committed",
           "commit": "2e5b32bbdcedae9b63de2d252e220998333faa95",
           "scope": "authenticated health and grants GET, owner binding, read-only local dashboard, no secrets exposed, no local authorization change",
-          "tests": "added, not executed",
+          "tests": "not qualified",
           "ci": "running",
-          "pipeline": 3141660861,
+          "pipeline": 3141682840,
           "physical_windows": false,
           "remaining": "qualify all native operations and full real Windows acceptance",
           "native_existing_features": "WinForms owner login, inventory, audit and explicitly confirmed revocation",
@@ -380,14 +380,16 @@
             "commit": "2520a36ad7ccbb3ed4c0dace277f43e7e4eb4f9c",
             "scope": "explicit native owner confirmation, exact device, bounded TTL, idempotency key, independent audit and grant readback, no automatic retry",
             "tests": "added, menu inventory expectations updated; not executed"
-          }
+          },
+          "issuance": "companion:powershell only until MEL qualification",
+          "last_scope_alignment": "22acf81156100cbf147501acd3b9deb000706c1a"
         }
       },
       "budget_extra_eur": 0,
-      "next_action": "Qualify Broker #3368 exact candidate and native Permission Center including creation, revocation and audit; reconcile current main without discarding changes, merge/deploy only after qualification. No local grants changed, LAB remains suspended, no extra spend.",
+      "next_action": "Qualify shared PR #3369 exact HEAD and VIA MR !75 native Permission Center. Keep MEL issuance disabled pending device ownership integration. No production deployment until qualification; no local grant changes or extra cost.",
       "broker": {
-        "pr": 3368,
-        "candidate_head": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
+        "pr": 3369,
+        "candidate_head": "cc32b0ca71b7af0dee445d85a58081331325c665",
         "mergeable": false,
         "returned_ci_counts": {},
         "ci_scope": "no PR-triggered workflow runs returned for new exact head at observation",
@@ -414,7 +416,16 @@
           "scope": "cross-site mutations, exact idempotency key and retry after lost browser receipt",
           "ci": "pending; 19 returned PR workflows queued or pending",
           "production": false
-        }
+        },
+        "former_pr": 3368,
+        "qualification": "pending exact shared HEAD",
+        "latest_routing_fix": {
+          "commit": "cc32b0ca71b7af0dee445d85a58081331325c665",
+          "scope": "exact method/path Broker principal preflight, full Worker secondary lifecycle and cross-surface isolation regression",
+          "tests": "added, not yet executed"
+        },
+        "issuance": "companion:powershell only; mel:execute disabled until ownership integration is qualified",
+        "production": false
       }
     }
   },
