@@ -1,0 +1,137 @@
+name: MEL Autonomy Contracts CI
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/evolution-ledger-ci.yml'
+      - '.github/workflows/max-cloud-readiness-ci.yml'
+      - '.github/workflows/mel-autonomy-contracts-ci.yml'
+      - '.github/workflows/mel-core-durable-work-ci.yml'
+      - '.github/workflows/mentor-gpt6-fallback-ci.yml'
+      - 'package*.json'
+      - 'package-lock.json'
+      - 'package.json'
+      - 'scripts/check-syntax.mjs'
+      - 'scripts/ci/mel-autonomy-plan.mjs'
+      - 'scripts/run-tests.mjs'
+      - 'scripts/runtime-security-gate.mjs'
+      - 'src/api/native-chat.js'
+      - 'src/capabilities/evolution-ledger-capabilities.js'
+      - 'src/capabilities/open-loop-capabilities.js'
+      - 'src/capabilities/work-capabilities.js'
+      - 'src/conversations/open-loop-service.js'
+      - 'src/core/orchestrator/gen2-runtime.js'
+      - 'src/dev/d1-dev-job-repository.js'
+      - 'src/dev/runtime-api.js'
+      - 'src/evolution/**'
+      - 'src/evolution/autonomy-activity.js'
+      - 'src/evolution/autonomy-bridge-preparer.js'
+      - 'src/evolution/autonomy-runtime-core.js'
+      - 'src/evolution/autonomy-supervisor.js'
+      - 'src/evolution/cloud-bridge-dispatch.js'
+      - 'src/evolution/evolution-ledger.js'
+      - 'src/evolution/provider-exhaustion-rotation.js'
+      - 'src/index.js'
+      - 'src/learning/mentor-code-contract.js'
+      - 'src/learning/mentor-companion-provider.js'
+      - 'src/learning/mentor-engine.js'
+      - 'src/pages/full-interface-v2.js'
+      - 'src/portability/atomic-dispatch.mjs'
+      - 'src/portability/companion-sovereignty-executor.js'
+      - 'src/portability/periodic-companion-receipt-store.js'
+      - 'src/teachers/github-completion-reconciler.js'
+      - 'src/work/d1-work-dag-store.js'
+      - 'src/work/d1-work-run-lease.js'
+      - 'src/work/mel-general-kickoff.js'
+      - 'src/work/work-dag.js'
+      - 'tests/autonomy-bridge-preparer.test.mjs'
+      - 'tests/autonomy-repair-required-contract.test.mjs'
+      - 'tests/autonomy-runtime-epoch.test.mjs'
+      - 'tests/autonomy-runtime.test.mjs'
+      - 'tests/autonomy-supervisor-revision-priority.test.mjs'
+      - 'tests/autonomy-verification-wait.test.mjs'
+      - 'tests/bridge-attempt-killed.test.mjs'
+      - 'tests/ci-mel-autonomy-plan.test.mjs'
+      - 'tests/cloud-first-autonomy.test.mjs'
+      - 'tests/conversations/open-loop-capabilities.test.mjs'
+      - 'tests/conversations/open-loop-service.test.mjs'
+      - 'tests/conversations/work-open-loop-integration.test.mjs'
+      - 'tests/d1-work-dag-leased-checkpoints.test.mjs'
+      - 'tests/d1-work-run-lease.test.mjs'
+      - 'tests/fixtures/mentor/**'
+      - 'tests/gen2/evolution-ledger.test.mjs'
+      - 'tests/gen2/periodic-atomic-dispatch*.test.mjs'
+      - 'tests/gen2/periodic-atomic-dispatch-d1.test.mjs'
+      - 'tests/gen2/periodic-atomic-dispatch.test.mjs'
+      - 'tests/gen2/prepared-mel-audit-02-contract.test.mjs'
+      - 'tests/integration/dev-runtime-api.test.mjs'
+      - 'tests/max-*.test.mjs'
+      - 'tests/max-mentor-cas-conflict.test.mjs'
+      - 'tests/max-mode-self-knowledge.test.mjs'
+      - 'tests/max-passive-queue-single-flight.test.mjs'
+      - 'tests/max-passive-roadmap-collapse-ui.test.mjs'
+      - 'tests/max-provider-exhaustion-rotation.test.mjs'
+      - 'tests/max-queued-atomic-first-pass.test.mjs'
+      - 'tests/max-quick-win-priority.test.mjs'
+      - 'tests/max-release-handoff-diagnostics.test.mjs'
+      - 'tests/mel-general-durable-work.test.mjs'
+      - 'tests/mel-work-kickoff.test.mjs'
+      - 'tests/mentor-attempt-history.test.mjs'
+      - 'tests/mentor-candidate-safety.test.mjs'
+      - 'tests/mentor-companion-provider.test.mjs'
+      - 'tests/mentor-engine.test.mjs'
+      - 'tests/work-augmentio-goal-context.test.mjs'
+      - 'tests/work-dag-resume.test.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mel-autonomy-contracts-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install exact lockfile once
+        run: npm ci
+      - name: Verify routing contract
+        run: node --test tests/ci-mel-autonomy-plan.test.mjs
+      - name: Run selected syntax, security, targeted tests and full regression when required
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {selectPlan} from './scripts/ci/mel-autonomy-plan.mjs';
+          const manual=process.env.CI_EVENT==='workflow_dispatch';
+          let changed=[];
+          if(!manual){
+            for(const sha of [process.env.CI_BASE,process.env.CI_HEAD]){
+              if(!/^[a-f0-9]{40}$/.test(sha||''))throw Error('missing PR SHA');
+            }
+            changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'...'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+          }
+          const plan=selectPlan(changed,{manual});
+          console.log(JSON.stringify(plan,null,2));
+          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit'});
+          if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
+          for(const file of plan.syntax)run(process.execPath,['--check',file]);
+          if(plan.check)run('npm',['run','check']);
+          run(process.execPath,['--test',...plan.tests]);
+          if(plan.full){
+            run('git',['switch','-c','candidate/mel-autonomy-ci']);
+            run('npm',['test']);
+          }
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### MEL autonomy qualification (unit/integration only)\n- Tested commit: '+process.env.GITHUB_SHA+'\n- Selected suites: '+plan.suites.join(', ')+'\n- No production D1, real mission, deployment, Council review or ShardVault certification. Independent live gates remain mandatory.\n');
+          JS
