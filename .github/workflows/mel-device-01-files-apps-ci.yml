@@ -5,21 +5,7 @@ on:
     branches:
       - 'roadmap/mel-device-01-*'
       - 'candidate/mel-device-01-*'
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'src/devices/computer-use.js'
-      - 'src/devices/computer-companion-api.js'
-      - 'src/capabilities/computer-runtime-capabilities.js'
-      - 'assets/MEL-Computer-Setup.ps1'
-      - 'dist/MEL-Computer-Setup.ps1'
-      - 'assets/MEL-Computer-Companion.ps1'
-      - 'dist/MEL-Computer-Companion.ps1'
-      - 'tests/gen2/mel-device-01-files-apps.test.mjs'
-      - 'tests/gen2/computer-use.test.mjs'
-      - 'tests/computer-companion-api.test.mjs'
-      - '.github/workflows/mel-device-01-files-apps-ci.yml'
+  # PR coverage is routed by companion-device-contracts-ci.yml.
   workflow_dispatch:
 
 permissions:

@@ -6,11 +6,7 @@ on:
       - 'src/devices/computer-companion-api.js'
       - 'tests/companion-proposal-capabilities.test.mjs'
       - '.github/workflows/companion-proposal-contract.yml'
-  pull_request:
-    paths:
-      - 'src/devices/computer-companion-api.js'
-      - 'tests/companion-proposal-capabilities.test.mjs'
-      - '.github/workflows/companion-proposal-contract.yml'
+  # PR coverage is routed by companion-device-contracts-ci.yml.
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

@@ -10,15 +10,7 @@ on:
       - 'tools/mel-companion-mcp.mjs'
       - 'tests/mel-companion-mcp.test.mjs'
       - '.github/workflows/companion-mcp-readonly.yml'
-  pull_request:
-    paths:
-      - 'src/devices/companion-mcp-*.js'
-      - 'src/devices/computer-companion-api.js'
-      - 'src/index.js'
-      - 'tests/companion-mcp-*.test.mjs'
-      - 'tools/mel-companion-mcp.mjs'
-      - 'tests/mel-companion-mcp.test.mjs'
-      - '.github/workflows/companion-mcp-readonly.yml'
+  # PR coverage is routed by companion-device-contracts-ci.yml.
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
