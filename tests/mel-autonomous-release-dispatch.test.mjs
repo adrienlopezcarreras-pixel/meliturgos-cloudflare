@@ -534,3 +534,18 @@ test('production completion catch-up supports dispatched and release-branch push
  assert.ok(!yaml.includes("github.event.workflow_run.event == 'workflow_dispatch'"));
  assert.ok(yaml.includes("MEL_CATCHUP_COMPLETED_SHA:"));
 });
+
+test('CI-only pushes and merged PRs avoid redundant immediate release requests without disabling reconciliation',()=>{
+ const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
+ const events=yaml.slice(yaml.indexOf('\non:\n'),yaml.indexOf('\npermissions:'));
+ const push=events.slice(events.indexOf('  push:\n'),events.indexOf('  # A merged PR'));
+ const pr=events.slice(events.indexOf('  pull_request:\n'),events.indexOf('  schedule:\n'));
+ const patterns=s=>[...s.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ assert.match(push,/branches: \[main\]\n    paths-ignore:/);
+ assert.match(pr,/types: \[closed\]\n    branches: \[main\]\n    paths-ignore:/);
+ assert.deepEqual(patterns(push),patterns(pr));
+ assert.deepEqual(patterns(push),["scripts/ci/**","tests/ci-*.test.mjs",".github/workflows/linux-contracts-ci.yml",".github/workflows/companion-main-contracts-ci.yml",".github/workflows/companion-device-contracts-ci.yml",".github/workflows/companion-compute-contracts-ci.yml",".github/workflows/companion-benchmark-ui-ci.yml",".github/workflows/companion-independent-gpu-consent-ci.yml",".github/workflows/companion-native-compute-optin-ci.yml",".github/workflows/companion-local-ai-latency-ci.yml",".github/workflows/companion-ollama-result-route-ci.yml",".github/workflows/native-chat-companion-fallback-ci.yml",".github/workflows/mel-work-free-validation.yml",".github/workflows/mel-runtime-contracts-ci.yml",".github/workflows/mel-evidence-contracts-ci.yml",".github/workflows/mel-autonomy-contracts-ci.yml",".github/workflows/gen2-17-multi-cycle-ci.yml",".github/workflows/gen2-44-observability-ci.yml",".github/workflows/gen2-45-audit-ci.yml",".github/workflows/gen2-55-data-integrity-ci.yml",".github/workflows/mel-context-02-long-context-ci.yml",".github/workflows/mel-res-03-provider-escape-ci.yml",".github/workflows/mel-self-audit-supervisor-ci.yml",".github/workflows/companion-mcp-readonly.yml",".github/workflows/companion-proposal-contract.yml"]);
+ for(const path of ['src/**','package.json','wrangler.jsonc','.github/workflows/**','.github/workflows/deploy-cloudflare-release.yml','.github/workflows/mel-autonomous-production-release.yml','.github/workflows/candidate-fast-forward.yml','.github/workflows/contingency-external-monitor.yml','scripts/**','tests/**'])assert.ok(!patterns(push).includes(path),path);
+ assert.match(events,/^  schedule:\n    - cron: '7 \* \* \* \*'/m);
+ assert.match(events,/^  workflow_dispatch:/m);assert.match(events,/^  workflow_run:/m);
+});
