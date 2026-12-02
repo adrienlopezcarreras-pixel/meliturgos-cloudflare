@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { jobActivityTimestamp, isJobInActivityEpoch } from '../src/evolution/autonomy-job-epoch.js';
-import { runAutonomyRuntimeTick } from '../src/evolution/autonomy-runtime.js';
+import { runAutonomyRuntimeTick, runtimeScopedFetch } from '../src/evolution/autonomy-runtime.js';
 import { AutonomySupervisor, selectActionableAutonomyJob } from '../src/evolution/autonomy-supervisor.js';
 import { setAutonomyControl } from '../src/evolution/autonomy-control.js';
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from '../src/evolution/autonomy-runtime-lease.js';
@@ -104,4 +104,43 @@ test('MAX raw Teacher transport reads have bounded cancellation signals', async 
     assert.equal(calls,1);
     assert.deepEqual(records,[]);
   }
+});
+
+
+test('runtime network cancellation rejects a late response and all subsequent requests', async () => {
+  const parent = new AbortController();
+  const child = new AbortController();
+  let resolve;
+  const gate = new Promise(r => { resolve = r; });
+  let calls = 0;
+  let observed;
+  const transport = runtimeScopedFetch(async (_url, init) => {
+    calls++;
+    observed = init.signal;
+    return gate;
+  }, parent.signal);
+  const pending = transport('https://example.invalid/', { signal: child.signal });
+  const rejected = assert.rejects(pending, /AUTONOMY_TICK_TIMEOUT/);
+  parent.abort(new Error('AUTONOMY_TICK_TIMEOUT'));
+  assert.equal(observed.aborted, true);
+  assert.equal(child.signal.aborted, false);
+  resolve(new Response('late'));
+  await rejected;
+  await assert.rejects(transport('https://example.invalid/', { method: 'PUT' }), /AUTONOMY_TICK_TIMEOUT/);
+  assert.equal(calls, 1);
+});
+
+test('scoped transport preserves a narrower child cancellation and isolates sibling ticks', async () => {
+  const parent = new AbortController();
+  const child = new AbortController();
+  const next = new AbortController();
+  let calls = 0;
+  const transport = runtimeScopedFetch(async () => { calls++; return new Response('ok'); }, parent.signal);
+  child.abort(new Error('CHILD_DEADLINE'));
+  await assert.rejects(transport('https://example.invalid/', { signal: child.signal }), /CHILD_DEADLINE/);
+  assert.equal(calls, 0);
+  parent.abort();
+  const successor = runtimeScopedFetch(async () => { calls++; return new Response('ok'); }, next.signal);
+  assert.equal(await (await successor('https://example.invalid/')).text(), 'ok');
+  assert.equal(calls, 1);
 });
