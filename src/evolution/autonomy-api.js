@@ -11,7 +11,7 @@ import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { getAutonomyReadiness } from './autonomy-readiness.js';
 import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isReleaseAutonomyPause, isRollbackAutonomyPause, isOwnerAutonomyStop } from './autonomy-control.js';
 import { AUTONOMY_RUNTIME_CRON } from './autonomy-schedule.js';
-import { getAutonomyLaunchReadiness, prepareAutonomyLaunch } from './launch-readiness.js';
+import { getAutonomyLaunchReadiness, prepareAutonomyLaunch, writeAutonomyLaunchReadinessPublicCache } from './launch-readiness.js';
 import { D1AlternativeRegistryStore } from '../portability/d1-alternative-registry-store.js';
 import { sovereigntyCoverageFromRegistry } from '../portability/prevalidated-alternative-registry.js';
 import { liveTechnicalSovereigntyReport } from '../portability/technical-sovereignty-live.js';
@@ -22,6 +22,19 @@ import { evaluateCandidateReadiness, readinessRequirementsForDescriptor } from '
 import { localSovereigntyProfile } from '../portability/local-sovereignty-profile.js';
 import { buildAutonomyActivity, resetAutonomyActivityList } from './autonomy-activity.js';
 import { readAutonomyProgressWatchdog, resetAutonomyProgressWatchdog } from './autonomy-progress-watchdog.js';
+
+// Only explicit authenticated launch preparation refreshes the public diagnostic.
+ // A public GET remains read-only and the cache never authorizes execution.
+async function prepareOwnerAutonomyLaunch(env, repository) {
+  const prepared = await prepareAutonomyLaunch(env, { repository });
+  const readiness = prepared?.readiness;
+  let cache_status = 'PUBLIC_LAUNCH_READINESS_NOT_EVALUATED';
+  if (readiness?.ok === true && readiness.candidate_sha) {
+    const cache = await writeAutonomyLaunchReadinessPublicCache(env, readiness);
+    cache_status = cache.status;
+  }
+  return { ...prepared, cache_status };
+}
 
 const TERMINAL = new Set(['COMPLETED', 'COMMITTED', 'CANCELLED', 'FAILED']);
 const CANONICAL_CANDIDATE_BRANCH = 'candidate/mel-clean-autonomy';
@@ -375,7 +388,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const repo = repository || new D1DevJobRepository(env.DB);
 
   if (isLaunchPrepare) {
-    const prepared = await prepareAutonomyLaunch(env, { repository: repo });
+    const prepared = await prepareOwnerAutonomyLaunch(env, repo);
     return Response.json(prepared, {
       status: prepared.ok ? 200 : 409,
       headers: { 'cache-control': 'no-store' },
@@ -395,11 +408,13 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   }
 
   if (isResume) {
-    const prepared = await prepareAutonomyLaunch(env, { repository: repo });
+    const prepared = await prepareOwnerAutonomyLaunch(env, repo);
     if (!prepared.ok || prepared.readiness?.launch_ready !== true) {
       return Response.json({
         ok: false,
         code: 'AUTONOMY_LAUNCH_GATE_BLOCKED',
+        preparation_status: prepared.status || 'LAUNCH_EVIDENCE_INCOMPLETE',
+        cache_status: prepared.cache_status,
         readiness: prepared.readiness || null,
       }, { status: 409, headers: { 'cache-control': 'no-store' } });
     }
@@ -432,11 +447,13 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     }
     let prepared = null;
     if (enabled) {
-      prepared = await prepareAutonomyLaunch(env, { repository: repo });
+      prepared = await prepareOwnerAutonomyLaunch(env, repo);
       if (!prepared.ok || prepared.readiness?.launch_ready !== true) {
         return Response.json({
           ok: false,
           code: 'AUTONOMY_LAUNCH_GATE_BLOCKED',
+        preparation_status: prepared.status || 'LAUNCH_EVIDENCE_INCOMPLETE',
+        cache_status: prepared.cache_status,
           readiness: prepared.readiness || null,
         }, { status: 409, headers: { 'cache-control': 'no-store' } });
       }
