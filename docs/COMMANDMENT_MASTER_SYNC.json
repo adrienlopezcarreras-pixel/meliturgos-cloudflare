@@ -14,10 +14,11 @@
         3377
       ],
       "verified_heads": {
-        "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8"
+        "3376": "5948f73bb69ce032edf9e64e00cf7f44c982a5d8",
+        "3377": "6e4d0b7b07eb06a06622262abccf6ff9b0085717"
       },
       "candidate_heads": {
-        "3377": "2124dd8f0b473bfcaf166fd5a07e7e0561404ee9"
+        "3377": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770"
       },
       "ci": {
         "3376": "37_targeted_pass_full_suite_blocked_by_preexisting_companion_startup_assertion",
@@ -34,6 +35,17 @@
           "remote_poll_recovery": {
             "passed": 4,
             "run": 46651270654
+          },
+          "previous_exact_head": {
+            "sha": "5083474ad4c221f6a0a7a0472b5a7f59052b7368",
+            "returned_workflows": 10,
+            "success": 10,
+            "scope": "PR-triggered runs returned by GitHub connector, not production"
+          },
+          "latest_exact_head": {
+            "sha": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770",
+            "returned_workflows": 0,
+            "scope": "No runs returned at initial observation; not qualification"
           }
         }
       },
@@ -51,19 +63,26 @@
         "uncertain_enqueue_reconciliation",
         "read_only_receipt_diagnosis",
         "strict_receipt_output_validation",
-        "transient_d1_store_init_recovery"
+        "transient_d1_store_init_recovery",
+        "atomic_live_receipt_exact_session_and_plan",
+        "atomic_timeout_cleanup_fenced",
+        "remote_timeout_terminal_timestamp",
+        "single_step_receipt_cardinality_and_boolean_validation",
+        "cross_lane_periodic_receipt_recovery",
+        "scheduled_remote_receipt_reconciliation",
+        "scheduled_multi_authority_receipt_recovery_isolation"
       ],
       "dependencies": [
         2,
         3
       ],
       "blockers": [
-        "Qualification exact latest HEAD pending",
-        "Full periodic remote reconciliation not yet connected",
+        "Qualification of scheduled reconciliation exact HEAD and branch integration pending",
         "Permission Broker integration pending",
-        "External executor already in flight cannot be assumed cancelled"
+        "External executor already in flight cannot be assumed cancelled",
+        "MAX production control endpoint unavailable from current web environment; actual stop reason unverified"
       ],
-      "next_action": "Qualify candidate before additional changes, then connect read-only reconciliation to periodic supervisor with durable trusted receipt correlation; no deployment.",
+      "next_action": "Qualify scheduled and multi-authority reconciliation exact HEAD, merge when checks pass, integrate Permission Broker and verify production MAX state. No owner-stop override.",
       "budget_extra_eur": 0,
       "local_sqlite_proof": {
         "assertions_passed": 10,
@@ -102,6 +121,68 @@
       "resolved_ci_blockers": {
         "prepared_founder_05": "9cb9730e8df301392ca6463d1ce2a4f59241150b",
         "companion_startup_assertion": "d785ae2e40cffd8cdadb8fe13f0aadea37b50890"
+      },
+      "latest_live_receipt_fix": {
+        "code_commit": "27a8dda9c820605681f5befc10edc2eb735d6fe7",
+        "test_commit": "8ca52c8cc5cd75dc8a188e802be33225fb635ce7",
+        "tests_added": 3,
+        "ci": "pending",
+        "scope": "local D1 qualification only; no physical Windows or deployment"
+      },
+      "latest_timeout_terminal_fix": {
+        "code_commit": "2c03686c9ecdada446f7d5d009348c92f69bcbf4",
+        "test_commit": "70b34bf3352c2d0463b2740beeb2d2363f6e50ef",
+        "local_sqlite": {
+          "passed": 6,
+          "scope": "isolated exact atomic timeout UPDATE against in-memory SQLite; not full JavaScript runner or cloud D1"
+        },
+        "ci": "pending exact test HEAD",
+        "scope": "terminal timestamp and confirmed write; no permission changes"
+      },
+      "latest_single_output_fix": {
+        "commit": "f37f6f1033b494f94a2865e703a7969f42d480db",
+        "isolated_exact_validator": {
+          "passed": 12,
+          "total": 12
+        },
+        "regression_paths": [
+          "live polling",
+          "read-only receipt reconciliation"
+        ],
+        "ci": "5/10 returned workflows passed; 5 in progress",
+        "production": false
+      },
+      "latest_cross_lane_fix": {
+        "commit": "2e6e52b715da85d8dab7f15f891af8058370ae7a",
+        "regression_scenarios": 6,
+        "scope": "shared fixed authority slots; CAS recovery only, no peer dispatch",
+        "ci": "pending",
+        "production": false
+      },
+      "latest_cross_lane_qualification": {
+        "commit": "6e4d0b7b07eb06a06622262abccf6ff9b0085717",
+        "tests_added": 6,
+        "scenario_matrix": 48,
+        "scope": "SQLite fixture and exact-head returned CI; not production",
+        "ci": "10/10 returned PR workflows succeeded on exact HEAD",
+        "production": false
+      },
+      "latest_scheduled_recovery": {
+        "commit": "7e3c9ae262da954c22b37e17207a8c14be8d7466",
+        "code_commits": [
+          "b7d19a50ff37d15fce3a1625b89e902d26d3c190",
+          "4920f148ff78f1b91deb9fc577ea435e2c7b14ea"
+        ],
+        "tests_added": 3,
+        "scope": "existing quarter-hour and hourly cron; recovery only, no dispatch/replay; Miniflare D1 test code committed, qualification pending",
+        "production": false
+      },
+      "latest_receipt_isolation": {
+        "commit": "a61f8f47878f8ca47e4f66cd2e2c745eec3a2770",
+        "code_commit": "e3981690c123e1a5d273f1db7ac974d9e14908f8",
+        "tests_added": 2,
+        "scope": "Fixed authority slots independently reconciled; invalid slot remains fenced; legacy multi-slot and corrupt receipt isolation tests pending exact HEAD CI",
+        "production": false
       }
     },
     "2": {
@@ -215,13 +296,171 @@
         "commit": "ae303b5d0bb5fb763ac3db86ddae00b95fb32bbe",
         "qualification": "41_workflows_passed"
       },
-      "next_action": "Reconcile main registry before merge; verify owner identity distinction with Broker owner; signed release and candidate PC acceptance remain pending."
+      "next_action": "Qualify exact candidate MCP receipt tests; reconcile Broker contract with chantier 1/3 without relaxing authorization; qualify package before physical acceptance.",
+      "latest_candidate": {
+        "pr": 3369,
+        "head": "b1a106f9202b504ee4b0aa35637d99c755b0bccf",
+        "previous_head": "1381bab0a2e43fd35ddacb2677fd9a1e5775e046",
+        "previous_ci": {
+          "success": 34,
+          "failure": 4,
+          "windows_release_run": 46662707585,
+          "package": "skipped"
+        },
+        "correction": "Reject malformed or duplicate terminal system.exec outputs; preserve uncertain no-output and pending states",
+        "isolated_formatter": {
+          "passed": 8,
+          "previous_false_confirmations": 5,
+          "scope": "isolated exact formatter in JS; not Windows or full MCP integration"
+        },
+        "ci": "pending exact HEAD",
+        "real_pc_candidate_tested": false
+      },
+      "historical_pr_reconciliation": {
+        "3352": {
+          "state": "closed",
+          "ancestor_of_candidate": true
+        },
+        "3360": {
+          "state": "open",
+          "reason": "diverged; full equivalence not proven"
+        },
+        "3363": {
+          "state": "open",
+          "reason": "diverged; full equivalence not proven"
+        }
+      },
+      "current_blockers": [
+        "Production MCP 0.3.0; installed engine reports 1.5.31",
+        "Previous release contract fails on exact-device error code and mel:execute scope enforcement; coordinate with chantier 1/3, do not relax tests",
+        "Signed candidate package and real Windows acceptance pending"
+      ]
     },
     "3": {
-      "status": "awaiting_owner_update",
+      "status": "in_progress",
       "prs": [
-        3368
-      ]
+        3369
+      ],
+      "priorities": {
+        "via_percent": 0,
+        "broker_percent": 100,
+        "lab": "suspended",
+        "temporary_until": "broker_and_permission_center_qualified"
+      },
+      "via": {
+        "project": "mel-group6705044/MEL-project",
+        "mr": 75,
+        "branch": "integration/via-mel-companion-audit-20261120",
+        "candidate_head": "bdd4533bc6f7b7fc5e9a454500f7ddd535da6e1d",
+        "pipeline": 3140139357,
+        "qualification": "created; exact two-file Python unit suite passed locally",
+        "latest_change": "Retain owned audio process receipt on failed startup cleanup, expose cleanup_pending and permit targeted stop retry.",
+        "real_windows_tested": false,
+        "local_audio_unit_tests": {
+          "passed": 10,
+          "failed": 0,
+          "scope": "Exact source and test SHA256 verified; injected test hooks, not physical Windows or actual audio process."
+        },
+        "permission_center": {
+          "status": "native_contract_qualified",
+          "commit": "2e5b32bbdcedae9b63de2d252e220998333faa95",
+          "scope": "authenticated health and grants GET, owner binding, read-only local dashboard, no secrets exposed, no local authorization change",
+          "tests": "not qualified",
+          "ci": "running",
+          "pipeline": 3141682840,
+          "physical_windows": false,
+          "remaining": "qualify shared Broker and interactive Windows acceptance; full VIA MR gate remains distinct",
+          "native_existing_features": "WinForms owner login, inventory, audit and explicitly confirmed revocation",
+          "native_fix": {
+            "commit": "aa41e4518cae5dbcf58ff0578fd570bb221b41f5",
+            "scope": "validate effective_status transition in native revocation receipt; refuse expired selection and inconsistent receipt",
+            "tests": "added, not executed"
+          },
+          "native_create": {
+            "commit": "2520a36ad7ccbb3ed4c0dace277f43e7e4eb4f9c",
+            "scope": "explicit native owner confirmation, exact device, bounded TTL, idempotency key, independent audit and grant readback, no automatic retry",
+            "tests": "added, menu inventory expectations updated; not executed"
+          },
+          "issuance": "companion:powershell only until MEL qualification",
+          "last_scope_alignment": "22acf81156100cbf147501acd3b9deb000706c1a",
+          "qualification_job": {
+            "id": 18558601641,
+            "sha": "bdd4533bc6f7b7fc5e9a454500f7ddd535da6e1d",
+            "status": "success",
+            "unit_total": 390,
+            "unit_passed": 390,
+            "overlay_total": 11,
+            "overlay_passed": 11,
+            "route_integration": "passed",
+            "native_lifecycle": "passed",
+            "transaction_rollback": "passed",
+            "marker": "VIA_MEL_COMPANION_HANDOFF_OK",
+            "physical_windows_runner": true,
+            "interactive_desktop_acceptance": false
+          },
+          "qualification_fix": {
+            "commit": "e9c1704725f467fe0f3550b3c5e384d7a336093c",
+            "scope": "update menu fixture, missing MagicMock import, maintain mock psutil for closed supervisor test and install pinned psutil only in ephemeral runner job",
+            "job": 18558443297,
+            "status": "running",
+            "pipeline": 3141704893
+          },
+          "lifecycle_fix": {
+            "commit": "07b399e1d17c14307a58e2205580107daa28bff9",
+            "scope": "require shown and closed event handlers, register revocation before mount, fail closed when hooks absent",
+            "pipeline": 3141715582,
+            "job": 18558518860,
+            "status": "running"
+          }
+        }
+      },
+      "budget_extra_eur": 0,
+      "next_action": "Preserve qualified VIA SHA and avoid redundant commits; qualify shared PR #3369 exact HEAD, then resume VIA after Broker and real attended native acceptance. No extra cost or local grant modifications.",
+      "broker": {
+        "pr": 3369,
+        "candidate_head": "0ead0033af789759b8db632a28498c9e831e6b40",
+        "mergeable": false,
+        "returned_ci_counts": {},
+        "ci_scope": "no PR-triggered workflow runs returned for new exact head at observation",
+        "previous_head": "5da13c12cdbc74dd798987b57020dfb5b66cca9c",
+        "previous_returned_ci_counts": {
+          "success": 19,
+          "failure": 3
+        },
+        "latest_change": {
+          "code_commit": "2feaf6d857ce0aadb7737e2a6edc99c14ea5b000",
+          "test_commit": "e552ff445904fb0a4037df71e019b3efd59a0e45",
+          "scope": "async storage failure handling, safe error responses, effective expiry status and web display",
+          "tests": "added, not executed or qualified"
+        },
+        "reconciliation": {
+          "commit": "35eb161ff5e48cb305b769e1a186abca611fc24f",
+          "preserved": "main owner isolation, MEL scope, Companion enforcement",
+          "status": "merged into feature branch only"
+        },
+        "latest_security_fix": {
+          "code_commit": "631d730afc49b1181f3095381087b1d1bdce71c0",
+          "test_commit": "f840f9c7477d8aec6f20b6e80fdc80ceceba1d7b",
+          "tests_added": 3,
+          "scope": "cross-site mutations, exact idempotency key and retry after lost browser receipt",
+          "ci": "pending; 19 returned PR workflows queued or pending",
+          "production": false
+        },
+        "former_pr": 3368,
+        "qualification": "pending shared HEAD",
+        "latest_routing_fix": {
+          "commit": "cc32b0ca71b7af0dee445d85a58081331325c665",
+          "scope": "exact method/path Broker principal preflight, full Worker secondary lifecycle and cross-surface isolation regression",
+          "tests": "added, not yet executed"
+        },
+        "issuance": "companion:powershell only; mel:execute disabled until ownership integration is qualified",
+        "production": false,
+        "latest_device_fix": {
+          "commit": "e84e5bd9074b3ff4e44e4220cd5cfc71e556019f",
+          "scope": "explicit secondary device reservations exclude primary issuance and execution; invalid mapping denies both owners; owner revocation remains available",
+          "tests": "added, not executed"
+        }
+      }
     }
   },
   "concurrency": "Read current blob SHA before update; reconcile conflicts; no blind overwrite."

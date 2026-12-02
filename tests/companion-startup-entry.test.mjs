@@ -17,7 +17,8 @@ test('packaged startup entry enables background launch and disables current and 
 
 test('real EXE startup harness preserves pre-existing Startup folder entries', () => {
   assert.match(script, /\[Reflection\.Assembly\]::LoadFrom/);
-  assert.match(script, /\$melType\.GetField\(\$name, \$flags\)/);
+  assert.match(script, /function Get-MelField\(\[string\]\$name\)/);
+  assert.match(script, /GetField\(\$name, \$flags\)/);
   assert.match(script, /\$field\.GetValue\(\$null\)/);
   assert.match(script, /Get-MelField 'StartupCmd'/);
   assert.match(script, /Get-MelField 'LegacyStartupCmd'/);
