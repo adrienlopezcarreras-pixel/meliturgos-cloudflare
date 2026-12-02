@@ -19,13 +19,15 @@ export function roadmapCodeMissionGoal(item) {
 // evidence. Do not interrupt an executing Bridge, live review or committed CI.
 export async function refreshRoadmapCodeMissions(repository, jobs, roadmap) {
   const refreshed = [];
-  const verifiedCodeIds = jobs.filter(isAcceptedRoadmapCodeJob).map(job => job.optional_context.roadmap_id);
+  // Historical receipts are needed only when a stale contract is actually
+  // refreshed. Avoid revalidating the whole archive during a no-op pass.
+  let verifiedCodeIds;
   const safe = new Set(['QUEUED','TEACHER_APPROVED','COUNCIL_COMPLETE','REPAIR_REQUIRED','WAITING_TEACHER','WAITING_DEPENDENCY']);
   const executing = new Set(['RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW']);
   let roadmapById;
   for (const job of jobs) {
-    // Historical and unrelated jobs cannot be refreshed. Keep their proof in
-    // verifiedCodeIds, but avoid searching the roadmap for each of them.
+    // Historical and unrelated jobs cannot be refreshed. Their proof remains
+    // available on demand, but no roadmap search is needed for them.
     if (job.requested_by !== 'mel-autonomy' || !safe.has(job.status)
         || executing.has(job.result_json?.dev_bridge?.status)) continue;
     const replacement = ROADMAP_RETIRED_IDS[job.optional_context?.roadmap_id];
@@ -59,6 +61,7 @@ export async function refreshRoadmapCodeMissions(repository, jobs, roadmap) {
     for (const key of ['teacher_bridge','implementation_proposal','bridge_preparation','bridge_package','dev_bridge',
       'autonomy_deferral','council_model_exclusions','runtime_retry','candidate_ci_failure',
       'last_teacher_review','last_teacher_stale','repair_cycle','verify_existing','autonomy_completion','roadmap_code_acceptance']) delete result[key];
+    verifiedCodeIds ??= jobs.filter(isAcceptedRoadmapCodeJob).map(job => job.optional_context.roadmap_id);
     const pending = unmetRoadmapPrerequisites(item, roadmap, verifiedCodeIds);
     if (pending.length || job.status === 'WAITING_DEPENDENCY')
       result.dependency_wait = { previous_status: 'QUEUED', prerequisites: pending, observed_at: new Date().toISOString() };

@@ -263,3 +263,13 @@ test('canonical owner auth preflight is isolated from production deployment and 
   assert.doesNotMatch(job,/--secrets-file|wrangler rollback|actions\/upload-artifact/);
   assert.match(job,/if: always\(\)\n        run: rm -f \.companion-auth-release\.json/);
 });
+
+
+test('OAuth refresh uses the same pinned checkout action as canonical deploy', () => {
+  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+  const canonical=workflow.split('\n  deploy:\n')[1].split('\n  post-release-health:')[0];
+  const refresh=workflow.split('\n  companion-auth-refresh-preflight:\n')[1].split('\n  backup-recovery:')[0];
+  const pin = text => text.match(/uses: actions\/checkout@([a-f0-9]{40})(?:\s|$)/)?.[1];
+  assert.ok(pin(canonical));
+  assert.equal(pin(refresh),pin(canonical));
+});

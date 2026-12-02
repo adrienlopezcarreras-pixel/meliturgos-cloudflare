@@ -100,3 +100,51 @@ test('MAX refresh preserves the first roadmap match and does not rewrite an exec
   assert.equal(writes[0].options.expected,job);
   assert.equal(writes[0].patch.optional_context.roadmap_contract_revision,objective.contract_revision);
 });
+
+test('MAX refresh reads historical proof only for a stale eligible contract', async () => {
+  const objective = rows.find(row=>row.id==='MEL-MANIFEST-06');
+  let reads=0;
+  const archive=Array.from({length:200},(_,i)=>({
+    id:'historical-'+i,requested_by:'professor',status:'COMPLETED',
+    get result_json(){reads++;return {};},
+  }));
+  const current={id:'current',requested_by:'mel-autonomy',status:'QUEUED',
+    optional_context:{roadmap_id:objective.id,roadmap_contract_revision:objective.contract_revision}};
+  const writes=[];
+  const repository={update:async(id,patch,options)=>{writes.push({id,patch,options});return {id};}};
+  assert.deepEqual(await refreshRoadmapCodeMissions(repository,[...archive,current],rows),[]);
+  assert.equal(reads,0);
+  assert.equal(writes.length,0);
+  const stale={...current,id:'stale',optional_context:{...current.optional_context,roadmap_contract_revision:'old'}};
+  const second={...stale,id:'stale-2'};
+  assert.deepEqual(await refreshRoadmapCodeMissions(repository,[...archive,stale,second],rows),['stale','stale-2']);
+  assert.equal(reads,archive.length,'validate the archive at most once per actual refresh pass');
+  assert.equal(writes[0].options.expected,stale);
+  assert.equal(writes[1].options.expected,second);
+});
+
+test('MAX deferred receipt validation still rejects forged prerequisite evidence', async () => {
+  const {createRoadmapCodeAcceptance}=await import('../src/roadmap/roadmap-code-acceptance.js');
+  const parent={...rows.find(row=>row.id==='MEL-FOUNDER-02'),status:'PLANNED'};
+  const child={...rows.find(row=>row.id==='MEL-MANIFEST-06'),status:'PLANNED',depends_on:[parent.id]};
+  const sha='a'.repeat(40),branch='candidate/mel-clean-autonomy';
+  const record={candidate_sha:sha,candidate_branch:branch,ci_run_id:42};
+  const ci={verified:true,workflow:'full-candidate-ci',head_sha:sha,head_branch:branch,run_id:42,conclusion:'success'};
+  const completed={id:'history',status:'COMPLETED',requested_by:'mel-autonomy',
+    optional_context:{roadmap_id:parent.id,roadmap_contract_revision:parent.contract_revision}};
+  const proof=createRoadmapCodeAcceptance(completed,record,ci,{verifiedExisting:true});
+  assert.ok(proof);
+  completed.result_json={roadmap_code_acceptance:proof,verify_existing:{status:'VERIFIED',candidate_sha:sha},
+    autonomy_completion:{status:'VERIFIED',candidate_sha:sha,candidate_branch:branch,ci,
+      mel_implementation:{verified:true,providers_attempted:2}}};
+  const stale={id:'stale',status:'QUEUED',requested_by:'mel-autonomy',
+    optional_context:{roadmap_id:child.id,roadmap_contract_revision:'old'}};
+  const writes=[];
+  const repository={update:async(id,patch)=>{writes.push(patch);return {id};}};
+  await refreshRoadmapCodeMissions(repository,[completed,stale],[parent,child]);
+  assert.equal(writes[0].status,'QUEUED');
+  completed.result_json={...completed.result_json,autonomy_completion:{...completed.result_json.autonomy_completion,ci:{...ci,head_sha:'b'.repeat(40)}}};
+  await refreshRoadmapCodeMissions(repository,[completed,stale],[parent,child]);
+  assert.equal(writes[1].status,'WAITING_DEPENDENCY');
+  assert.deepEqual(writes[1].result_json.dependency_wait.prerequisites,[parent.id]);
+});

@@ -690,6 +690,38 @@ test('maintenance started during health refresh prevents the next audit task and
   } finally { db.close(); }
 });
 
+test('scheduled audit resumes a persisted successful prevalidation after final save interruption', async () => {
+  const store = new MemoryStateStore();
+  const save = store.save.bind(store);
+  let interrupted = true;
+  store.save = async value => {
+    if (interrupted && value.task_checkpoint === null) throw new Error('INTERRUPTED');
+    return save(value);
+  };
+  let calls = 0;
+  const options = {
+    bus: fakeBus(), stateStore: store, maxLevel: 'DAILY',
+    now: Date.UTC(2026, 9, 1, 12),
+    deps: baseDeps({
+      runConfiguredAiCandidateValidationRuntime: async () => {
+        calls++;
+        return { ok: true, status: 'AI_SOVEREIGNTY_NOOP', prevalidated: 1 };
+      },
+    }),
+  };
+  const env = { MEL_DEPLOYED_GIT_SHA: 'test-release' };
+  await assert.rejects(runMelSelfAuditSupervisor(env, options), /INTERRUPTED/);
+  assert.equal(calls, 1);
+  assert.equal(store.state.last_runs.DAILY, 0);
+  interrupted = false;
+  const result = await runMelSelfAuditSupervisor(env, { ...options, now: options.now + 1000 });
+  assert.equal(calls, 1);
+  assert.equal(result.report.tasks['sovereignty-ai-prevalidation'].prevalidated, 1);
+  assert.equal(store.state.task_checkpoint, null);
+  await runMelSelfAuditSupervisor(env, { ...options, forceLevel: 'DAILY' });
+  assert.equal(calls, 2);
+});
+
 test('hourly error repairs respect release smoke and the owner STOP before admission', async () => {
   for (const [repairEnabled, control, expected] of [
     [false, { max_autonomy: true, paused: false }, 'ERROR_REPAIRS_DISABLED'],
