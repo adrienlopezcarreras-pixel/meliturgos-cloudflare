@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.33"
+$Version = "1.5.34"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -5385,9 +5385,37 @@ function Flush-CommandResult {
     $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
     $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
     $failureState = "journal_delivery_failed"
+    # Advertise recovery only on the wire, never rewrite the durable ciphertext.
+    $body | Add-Member -NotePropertyName receipt_recovery -NotePropertyValue "quarantine-v1" -Force
     $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
     if ($null -eq $ack -or $ack.ok -isnot [bool] -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
     $failureState = "journal_cleanup_failed"
+    # A missing disposition is the legacy success acknowledgment. An explicit
+    # null, empty or contradictory disposition is not an acknowledgment.
+    if ($ack -is [System.Collections.IDictionary]) {
+      $hasDisposition = $ack.Contains("disposition")
+      $hasExecuted = $ack.Contains("executed")
+    } else {
+      $hasDisposition = $null -ne $ack.PSObject.Properties["disposition"]
+      $hasExecuted = $null -ne $ack.PSObject.Properties["executed"]
+    }
+    if ($hasDisposition) {
+      # A terminal refusal is not an execution receipt. Keep the original
+      # encrypted evidence in a unique sibling file; never replay the action.
+      if ($ack.disposition -isnot [string] -or
+          $ack.disposition -cnotin @("quarantine_terminal_receipt","discarded_expired_observation") -or
+          [string]$ack.command_id -cne [string]$body.command_id -or
+          -not $hasExecuted -or $null -ne $ack.executed -or
+          ($ack.disposition -ceq "quarantine_terminal_receipt" -and
+           ([string]$ack.computer_id -cne [string]$ComputerId -or
+            $ack.verified -isnot [bool] -or $ack.verified -ne $false))) {
+        throw "COMPUTER_RESULT_RECOVERY_ACK_MISMATCH"
+      }
+      $archive = $script:ResultJournal + ".quarantine-" + [Guid]::NewGuid().ToString("N")
+      [System.IO.File]::Move($script:ResultJournal,$archive)
+      Write-Warning "MEL_RESULT_QUARANTINED_TERMINAL"
+      return $true
+    }
     [System.IO.File]::Delete($script:ResultJournal)
     return $true
   } catch {

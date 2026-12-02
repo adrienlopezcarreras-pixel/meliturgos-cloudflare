@@ -399,7 +399,7 @@ test('Windows Companion 2.3.21 preserves interactive desktop geometry and engine
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.33"/);
+  assert.match(companion,/\$Version = "1\.5\.34"/);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
@@ -1117,5 +1117,38 @@ test('heartbeat metadata patches preserve concurrent engine evidence and archive
   await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind('bad JSON',id).run();
   await apply({command_queue_diag:{state:'idle',received_at:103}});
   assert.deepEqual(await read(),{command_queue_diag:{state:'idle',received_at:103}});
+ }finally{DB.close();}
+});
+
+test('terminal receipt quarantine is explicit, device-bound, immutable and never a success proof',async()=>{
+ const DB=sqliteD1();
+ try{
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+  const id='pc-quarantine-fixture';
+  const code=(await (await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env)).json()).code;
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:code,computer_id:id,platform:'windows'})}),env);
+  assert.equal(pair.status,200);
+  const {token}=await pair.json();
+  const now=Date.now();
+  const plan=JSON.stringify({schema:'mel.devices.pc-control.v1',steps:[{action:'system.exec'}]});
+  const fixtures=[['revoked','FAILED',now-2000,now-1000,null,'PERMISSION_GRANT_REVOKED'],['completed','SUCCEEDED',now-2000,now-1000,'{"outputs":[]}',null],['unclaimed','FAILED',null,now-1000,null,'COMPUTER_AGENT_TIMEOUT'],['foreign','FAILED',now-2000,now-1000,null,'COMPUTER_AGENT_TIMEOUT']];
+  const post=async(commandId,recovery,ok=true)=>maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/result',{method:'POST',headers:{authorization:'Bearer '+token,'x-mel-computer-id':id,'content-type':'application/json'},body:JSON.stringify({command_id:commandId,ok,result:{outputs:[{action:'system.exec',stdout:'PRIVATE_LATE_OUTPUT'}]},...(recovery?{receipt_recovery:recovery}:{})})}),env);
+  for(const [command,status,claimed,finished,result,error] of fixtures){
+   await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(command,command==='foreign'?'another-pc':id,'session',plan,status,now-3000,claimed,finished,result,error).run();
+   assert.equal((await post(command,null)).status,409);
+   assert.equal((await post(command,'unknown-recovery')).status,409);
+   const response=await post(command,'quarantine-v1');
+   const allowed=command==='revoked'||command==='completed';
+   assert.equal(response.status,allowed?200:409,command);
+   const ack=await response.json();
+   if(allowed){
+    assert.deepEqual(ack,{ok:true,command_id:command,computer_id:id,disposition:'quarantine_terminal_receipt',executed:null,verified:false});
+    assert.deepEqual(await (await post(command,'quarantine-v1')).json(),ack);
+   }
+   assert.ok(!JSON.stringify(ack).includes('PRIVATE_LATE_OUTPUT'));
+   const row=await DB.prepare('SELECT status,claimed_at,finished_at,result_json,error_code FROM computer_commands WHERE id=?').bind(command).first();
+   assert.deepEqual({...row},{status,claimed_at:claimed,finished_at:finished,result_json:result,error_code:error},command);
+  }
+  assert.equal((await post('unknown','quarantine-v1')).status,409);
  }finally{DB.close();}
 });

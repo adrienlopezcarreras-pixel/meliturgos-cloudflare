@@ -195,6 +195,56 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if ([IO.File]::Exists($journal)) { throw 'RESULT_JOURNAL_REMAINS_AFTER_ACK' }
 
   Write-Host "PASS: DPAPI result journal survives a simulated network outage and is acknowledged/deleted by a distinct PowerShell process (writer=$writerPid, acknowledger=$ackPid)."
+  # Verify the original encrypted bytes survive quarantine and that mismatched
+  # acknowledgements never release the active journal.
+  Add-Type -AssemblyName System.Security
+  . ([scriptblock]::Create($saveSource))
+  . ([scriptblock]::Create($flushSource))
+  $ComputerId = 'pc-quarantine-fixture'
+  $script:ResultJournal = Join-Path $root 'terminal-fixture.bin'
+  Save-CommandResult -body @{command_id='terminal-fixture';ok=$true;result=@{marker='PRIVATE_TERMINAL_FIXTURE'}}
+  $cipherBefore = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:ResultJournal))
+  $script:RecoveryAck = @{ok=$true;disposition='quarantine_terminal_receipt';command_id='wrong';computer_id=$ComputerId;executed=$null;verified=$false}
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body)
+    if ($Body.receipt_recovery -cne 'quarantine-v1') { throw 'RECOVERY_OPT_IN_MISSING' }
+    return $script:RecoveryAck
+  }
+  if (Flush-CommandResult) { throw 'WRONG_COMMAND_RECOVERY_ACCEPTED' }
+  if (-not [IO.File]::Exists($script:ResultJournal)) { throw 'WRONG_COMMAND_REMOVED_JOURNAL' }
+  $script:RecoveryAck.command_id='terminal-fixture'
+  $script:RecoveryAck.computer_id='wrong-pc'
+  if (Flush-CommandResult) { throw 'WRONG_DEVICE_RECOVERY_ACCEPTED' }
+  if (-not [IO.File]::Exists($script:ResultJournal)) { throw 'WRONG_DEVICE_REMOVED_JOURNAL' }
+  $script:RecoveryAck.computer_id=$ComputerId
+  $script:RecoveryAck.disposition='unknown-disposition'
+  if (Flush-CommandResult) { throw 'UNKNOWN_DISPOSITION_ACCEPTED' }
+  $script:RecoveryAck.disposition='quarantine_terminal_receipt'
+  foreach ($invalidVerified in @($null,$true,'false',0)) {
+    $script:RecoveryAck.verified=$invalidVerified
+    if (Flush-CommandResult) { throw 'CONTRADICTORY_VERIFICATION_ACCEPTED' }
+  }
+  $script:RecoveryAck.verified=$false
+  $script:RecoveryAck.executed=$true
+  if (Flush-CommandResult) { throw 'CONTRADICTORY_EXECUTION_ACCEPTED' }
+  $script:RecoveryAck.Remove('executed')
+  if (Flush-CommandResult) { throw 'MISSING_EXECUTION_DISPOSITION_ACCEPTED' }
+  $script:RecoveryAck.executed=$null
+  foreach ($invalidDisposition in @($null,'',$false,1)) {
+    $script:RecoveryAck.disposition=$invalidDisposition
+    if (Flush-CommandResult) { throw 'MALFORMED_DISPOSITION_ACCEPTED' }
+  }
+  if (-not [IO.File]::Exists($script:ResultJournal)) { throw 'MALFORMED_ACK_REMOVED_JOURNAL' }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($script:ResultJournal)) -cne $cipherBefore) { throw 'MALFORMED_ACK_CHANGED_CIPHERTEXT' }
+  $script:RecoveryAck.disposition='quarantine_terminal_receipt'
+  # Exercise the actual JSON response shape, not only a Hashtable test double.
+  $script:RecoveryAck = $script:RecoveryAck | ConvertTo-Json -Compress | ConvertFrom-Json
+  if (-not (Flush-CommandResult)) { throw 'TERMINAL_RECOVERY_FAILED' }
+  if ([IO.File]::Exists($script:ResultJournal)) { throw 'ACTIVE_JOURNAL_NOT_RELEASED' }
+  $archived = @(Get-ChildItem -LiteralPath $root -Filter 'terminal-fixture.bin.quarantine-*' -File)
+  if ($archived.Count -ne 1) { throw 'QUARANTINE_FILE_COUNT_INVALID' }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($archived[0].FullName)) -cne $cipherBefore) { throw 'QUARANTINE_CIPHERTEXT_CHANGED' }
+  Write-Host 'PASS: terminal receipt quarantine preserves the exact DPAPI ciphertext and rejects mismatched acknowledgements.'
   Write-Host 'COMPANION_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

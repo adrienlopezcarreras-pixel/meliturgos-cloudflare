@@ -51,3 +51,14 @@ test('delivery errors cannot overwrite a persisted successful result with a fail
  assert.equal((execution.match(/\$resultSubmissionStarted = \$true\s+\[void\]\(Submit-CommandResult \$body\)/g)||[]).length,2);
  assert.ok(caught.indexOf('ResultJournal') < caught.indexOf('ok=$false'));
 });
+
+test('terminal receipt quarantine moves encrypted evidence without replay or acceptance',()=>{
+ const ps=readFileSync(new URL('../dist/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
+ const flush=ps.split('function Flush-CommandResult {')[1]?.split('\nfunction Submit-CommandResult')[0];
+ assert.match(flush,/receipt_recovery -NotePropertyValue "quarantine-v1"/);
+ assert.match(flush,/COMPUTER_RESULT_RECOVERY_ACK_MISMATCH/);
+ assert.match(flush,/\$ack\.command_id -cne \[string\]\$body\.command_id/);
+ assert.match(flush,/\$ack\.computer_id -cne \[string\]\$ComputerId/);
+ assert.match(flush,/\[System\.IO\.File\]::Move\(\$script:ResultJournal,\$archive\)/);
+ assert.ok(flush.indexOf('COMPUTER_RESULT_RECOVERY_ACK_MISMATCH')<flush.indexOf('[System.IO.File]::Move($script:ResultJournal,$archive)'));
+});
