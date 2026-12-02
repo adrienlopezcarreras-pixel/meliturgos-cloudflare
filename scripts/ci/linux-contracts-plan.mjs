@@ -229,6 +229,97 @@ export const families = [
     "tests/native-chat-companion-fallback.test.mjs"
   ]
 }
+,
+{
+  "name": "companion-ollama-result-route-ci",
+  "paths": [
+    "tests/gen2/companion-ollama-result-route.integration.test.mjs",
+    ".github/workflows/companion-ollama-result-route-ci.yml"
+  ],
+  "tests": [
+    "tests/gen2/companion-ollama-result-route.integration.test.mjs",
+    "tests/gen2/companion-late-ollama-result.test.mjs"
+  ]
+},
+{
+  "name": "native-chat-companion-fallback-ci",
+  "paths": [
+    "src/api/native-chat.js",
+    "src/api/native-companion-fallback.js",
+    "tests/native-chat-companion-fallback.test.mjs",
+    "tests/native-chat-augmentio.test.mjs",
+    "tests/native-chat-lean-core.test.mjs",
+    ".github/workflows/native-chat-companion-fallback-ci.yml"
+  ],
+  "tests": [
+    "tests/native-chat-companion-fallback.test.mjs",
+    "tests/native-chat-inference-settings.test.mjs",
+    "tests/native-chat-augmentio.test.mjs",
+    "tests/native-chat-lean-core.test.mjs"
+  ],
+  "ignoreScriptsInstall": true
+},
+{
+  "name": "mel-work-free-validation",
+  "paths": [
+    "src/api/revenue-worker-api.js",
+    "src/revenue/**",
+    "src/crypto/**",
+    "tests/work-*.test.mjs",
+    "tests/mel-work-*.test.mjs",
+    "tests/taskmarket-*.test.mjs",
+    "tests/evm-sign.test.mjs",
+    "src/devices/computer-companion-api.js",
+    "src/devices/computer-command-status.js",
+    "src/devices/taskmarket-readonly-companion.js",
+    "src/pages/revenue-interface.js",
+    "src/work/mel-work-kickoff.js",
+    "tests/mel-work-kickoff.test.mjs",
+    "src/pages/full-interface-v2.js",
+    "src/router.js",
+    "tests/revenue-interface.test.mjs",
+    "tests/revenue-watch.test.mjs",
+    "tests/revenue/github-bounty-discovery.test.mjs",
+    "tests/taskmarket-readonly-companion.test.mjs",
+    "package.json",
+    "package-lock.json",
+    "wrangler.jsonc",
+    ".github/workflows/mel-work-free-validation.yml",
+    ".github/workflows/deploy-cloudflare-release.yml",
+    "docs/REVENUE-RAW-JOB-WORKER.md",
+    "scripts/revenue/taskmarket-scan.mjs",
+    "src/revenue/taskmarket-task-policy.js",
+    "src/revenue/taskmarket-worker-cycle.js",
+    "tests/revenue/taskmarket-scan.test.mjs",
+    "tests/revenue/taskmarket-task-policy.test.mjs",
+    "tests/revenue/taskmarket-worker-cycle.test.mjs",
+    "tests/release-ai-planning-retry.test.mjs"
+  ],
+  "tests": [
+    "tests/revenue-watch.test.mjs",
+    "tests/revenue/github-bounty-discovery.test.mjs",
+    "tests/gen2/workers-ai-zero-cost-proof.test.mjs",
+    "tests/mel-work-kickoff.test.mjs",
+    "tests/revenue-interface.test.mjs",
+    "tests/taskmarket-readonly-companion.test.mjs",
+    "tests/release-ai-planning-retry.test.mjs",
+    "tests/gen2/companion-late-ollama-result.test.mjs",
+    "tests/revenue/taskmarket-scan.test.mjs",
+    "tests/revenue/taskmarket-task-policy.test.mjs",
+    "tests/revenue/taskmarket-worker-cycle.test.mjs",
+    "tests/mel-work-stream.test.mjs",
+    "tests/work-*.test.mjs",
+    "tests/taskmarket-autosubmit.test.mjs",
+    "tests/taskmarket-cloud.test.mjs",
+    "tests/evm-sign.test.mjs"
+  ],
+  "branches": [
+    "main"
+  ],
+  "install": true,
+  "check": true,
+  "security": true
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",
@@ -271,14 +362,15 @@ export function pathMatches(pattern,path) {
  const re=pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[|\\{}()[\]^$+?.]/g,'\\$&')).join('');
  return new RegExp('^'+re+'$').test(path);
 }
-export function selectPlan(changed,{manual=false,files=[]}={}) {
+export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
- const matched=families.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
- const active=matched.length?matched:families;
+ const eligible=families.filter(f=>manual||!f.branches||f.branches.includes(baseRef));
+ const matched=eligible.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
+ const active=matched.length?matched:eligible;
  const force=all||!matched.length;
  const tests=new Set(),syntax=new Set(),routingTests=new Set();
- let install=false,security=false,check=false,proof=false,full=false;
+ let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false;
  for(const f of active) {
   if(f.name==='companion-compute-contracts-ci') {
    for(const t of computeTests)tests.add(t);
@@ -300,10 +392,18 @@ export function selectPlan(changed,{manual=false,files=[]}={}) {
    install=security=true;
    check ||= p.check; proof ||= p.proof; full ||= p.full;
   } else if(Array.isArray(f.tests)) {
-   for(const t of f.tests)tests.add(t);
+   for(const t of f.tests){
+    if(t.includes('*')){
+     const matches=files.filter(path=>pathMatches(t,path));
+     if(!matches.length)throw Error('missing test glob '+t);
+     for(const path of matches)tests.add(path);
+    } else tests.add(t);
+   }
+   install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
+   check ||= !!f.check;security ||= !!f.security;
   } else throw Error('unhandled family '+f.name);
  }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {families:active.map(f=>f.name),tests:[...tests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install,security,check,proof,full};
+ return {families:active.map(f=>f.name),tests:[...tests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full};
 }
