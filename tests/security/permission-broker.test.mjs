@@ -505,7 +505,7 @@ test('permission center displays authenticated owner and guards duplicate submis
   assert.ok(html.includes("await call('/health')"));
   assert.ok(html.includes("textContent='Propriétaire connecté : '+owner"));
   assert.ok(html.includes('if(button.disabled||submitting||!viewedOwner)return;submitting=true;button.disabled=true'));
-  assert.ok(html.includes('finally{submitting=false;button.disabled=false}'));
+  assert.ok(html.includes('finally{submitting=false;button.disabled=!viewedOwner}'));
   assert.ok(html.includes('await requireOwner(owner)'));
   assert.ok(html.includes('await completeRequest(slot,key)'));
   const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
@@ -647,7 +647,7 @@ test('browser reuses lost request, verifies D1 readback and separates owner chan
     return nodes.get(id);
   }};
   const keys=[];
-  let counter=0,lose=true,ownerChanged=false;
+  let counter=0,lose=true,ownerChanged=false,switchDuringAudit=false;
   const uuid={randomUUID:()=>('fixture-request-key-'+String(++counter)),subtle:globalThis.crypto.subtle};
   const data=new Map();
   const storage={get length(){return data.size},key(i){return [...data.keys()][i]??null},getItem(k){return data.get(k)??null},setItem(k,v){data.set(k,v)},removeItem(k){data.delete(k)}};
@@ -657,6 +657,7 @@ test('browser reuses lost request, verifies D1 readback and separates owner chan
     const method=opts.method||'GET';
     if(ownerChanged&&path.endsWith('/health'))return Response.json({ok:true,schema:'mel.permission-broker/v1',storage:'D1',owner:'other'});
     const result=await maybeHandlePermissionBroker(request(path,method,opts.body===undefined?undefined:JSON.parse(opts.body),opts.headers),e);
+    if(switchDuringAudit&&path.endsWith('/audit'))ownerChanged=true;
     if(method==='POST'){
       keys.push(opts.headers['idempotency-key']);
       if(lose){lose=false;throw Error('response lost')}
@@ -673,13 +674,22 @@ test('browser reuses lost request, verifies D1 readback and separates owner chan
   assert.ok([...data.keys()].every(k=>!k.includes('adrien')&&!k.includes('pc-01')));
   page=openPage();await page.refresh();
   ownerChanged=true;await submit();assert.equal(keys.length,1);
-  ownerChanged=false;await submit();
+  assert.equal(document.getElementById('submitGrant').disabled,true);
+  assert.equal(document.getElementById('identity').textContent,'Identité non vérifiée');
+  ownerChanged=false;await page.refresh();await submit();
   assert.equal(e.DB.grants.length,1);
   assert.match(document.getElementById('message').textContent,/Droit attribué/);
   await submit();
   assert.deepEqual(keys,['fixture-request-key-1','fixture-request-key-1','fixture-request-key-2']);
   assert.equal(e.DB.grants.length,2);
   assert.equal(data.size,0);
+  switchDuringAudit=true;
+  await assert.rejects(page.refresh(),/PERMISSION_OWNER_CHANGED/);
+  assert.equal(document.getElementById('identity').textContent,'Identité non vérifiée');
+  assert.equal(document.getElementById('grants').textContent,'Données indisponibles.');
+  assert.equal(document.getElementById('audit').textContent,'Données indisponibles.');
+  assert.equal(document.getElementById('submitGrant').disabled,true);
+  switchDuringAudit=false;ownerChanged=false;await page.refresh();
   storage.setItem=()=>{throw Error('storage unavailable')};
   await submit();assert.equal(keys.length,3);assert.equal(e.DB.grants.length,2);
   assert.equal(document.getElementById('submitGrant').disabled,false);
