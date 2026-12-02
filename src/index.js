@@ -38,6 +38,7 @@ import { handleVoiceTranscription } from "./api/voice-transcribe.js";
 import { handleFileUpload } from "./api/file-upload.js";
 import { handleGeneratedMedia } from "./api/generated-media.js";
 import { runExpiredMediaCleanup } from "./media/media-vault-cleanup.js";
+import { runViaEnrollmentMaintenance } from "./via-one/enrollment-maintenance.mjs";
 import { readLastSafeWorkJob, writeLastSafeWorkJob } from "./dev/dev-bridge-state-store.js";
 import { buildVerifiedWorkComputerContext, interpretWorkScreenCapture, revokeWorkScreenConsent, workScreenErrorResponse } from "./work/companion-screen-evidence.js";
 import { getChatGPTImportStatus, recordChatGPTCollectorCoverage } from "./persistence/chatgpt-archive-importer.js";
@@ -723,6 +724,14 @@ export default {
             console.error('[MEL WORK] hourly paid-work watch failed:', error?.code || error?.message || error);
             return null;
           }),
+          // VIA identity retention reuses the hourly cron, never the legacy DB.
+          env.VIA_DEVICE_MAINTENANCE_ENABLED === 'true' ? runViaEnrollmentMaintenance(env).then(result => {
+            if (result.status !== 'COMPLETE') console.error('[VIA ONE] enrollment maintenance:', result.status, result.skipped || []);
+            return result;
+          }).catch(() => {
+            console.error('[VIA ONE] enrollment maintenance failed');
+            return null;
+          }) : null,
           runExpiredMediaCleanup(env).catch((error) => {
             console.error('[MEL MediaVault] expired media cleanup failed:', error?.code || error?.message || error);
             return null;
