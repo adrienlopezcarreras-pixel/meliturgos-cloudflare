@@ -384,3 +384,19 @@ test('issuer-only stage uses a distinct approval, exact SHA and no generic resou
   assert.match(job,/test "\$EXPECTED_SHA" = "\$GITHUB_SHA"/);
   assert.match(job,/AUTH_SCOPE_STAGE: \$\{\{ inputs\.companion_auth_scope_stage \}\}/);
 });
+
+
+test('issuer staging refuses promotion when public resource discovery drifts during upload', async()=>{
+  const {publishAuthRefresh}=await import('../scripts/publish-companion-auth-release.mjs');
+  const previous='11111111-1111-1111-1111-111111111111',candidate='22222222-2222-2222-2222-222222222222';
+  const config={vars:{COMPANION_MCP_POWERSHELL_ENABLED:'false'}};
+  const calls=[];let drift=false;
+  await assert.rejects(publishAuthRefresh({
+    stagePowerShell:true,inspect:async()=>({previousVersion:previous,config}),
+    discovery:async()=>{calls.push('discovery');return {ok:!drift};},
+    upload:async()=>{calls.push('upload');drift=true;return candidate;},
+    activate:async()=>calls.push('activate'),active:async()=>previous,
+    verify:async()=>calls.push('verify'),restore:async()=>calls.push('restore')
+  }),/AUTH_STAGE_DISCOVERY_CHANGED/);
+  assert.deepEqual(calls,['discovery','upload','discovery']);
+});
