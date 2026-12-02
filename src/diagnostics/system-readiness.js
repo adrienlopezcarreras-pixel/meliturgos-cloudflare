@@ -4,6 +4,7 @@ import { roadmapSummary, flattenRoadmap } from '../roadmap/master-roadmap.js';
 import { buildHealthDashboard, readSupervisionHealth } from './health-dashboard.js';
 import { inspectZeroCostProviderReadiness } from '../augmentio/zero-cost-readiness.js';
 import { readRuntimeObservability } from './runtime-observability.js';
+import { readCompanionSupervision } from './companion-supervision.js';
 
 function costIsExplicitZero(model) {
   return model?.cost !== null && model?.cost !== undefined && model?.cost !== '' && Number(model.cost) === 0;
@@ -73,7 +74,9 @@ export async function getSystemReadiness({ env = {}, refreshHealth = false, fetc
   const blockers = blockersFromRoadmap();
   const selfCode = deploymentIdentity(env);
   const observability = await readRuntimeObservability({ db: env.DB });
-  const supervision = await readSupervisionHealth(env.DB, { env });
+  const [supervision, companion] = await Promise.all([
+    readSupervisionHealth(env.DB, { env }), readCompanionSupervision(env),
+  ]);
 
   const bindings = {
     ai: Boolean(env.AI && typeof env.AI.run === 'function'),
@@ -149,6 +152,7 @@ export async function getSystemReadiness({ env = {}, refreshHealth = false, fetc
     blockers,
     observability,
     supervision,
+    companion,
   });
 
   return {
