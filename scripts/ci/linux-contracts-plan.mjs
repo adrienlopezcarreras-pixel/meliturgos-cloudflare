@@ -1,3 +1,4 @@
+import {suites as evidenceSuites,sharedPaths as evidenceSharedPaths,selectPlan as selectEvidence} from './mel-evidence-plan.mjs';
 import {selectPlan as selectDevice} from './companion-device-plan.mjs';
 import {selectPlan as selectRuntime} from './mel-runtime-plan.mjs';
 // Shared Linux validation: no deployment, no credentials. Keep original family contracts.
@@ -1044,11 +1045,18 @@ export const evolutionPaths = [
   "tests/gen2/runtime-permissions.test.mjs",
   ".github/workflows/evolution-inbox-ci.yml"
 ];
+export const evidencePaths = [...new Set([...evidenceSharedPaths,...evidenceSuites.filter(s=>s.name!=='professor-ui-audit-ci').flatMap(s=>s.paths)])];
+export function selectEvidenceCampaigns(changed,{manual=false,baseRef='main'}={}) {
+ if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
+ if(manual)return [];
+ return selectEvidence(changed,{event:'pull_request',baseRef,excludeProfessor:true});
+}
 export function selectCampaigns(changed,{manual=false}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(manual)return {linux:true,evolution:false};
  const linux=changed.some(p=>sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
  const evolution=changed.some(p=>evolutionPaths.some(g=>pathMatches(g,p)));
  // Unexpected or empty change sets fail closed rather than silently dropping a gate.
- return linux||evolution?{linux,evolution}:{linux:true,evolution:true};
+ const evidence=changed.some(p=>evidencePaths.some(g=>pathMatches(g,p)));
+ return linux||evolution||evidence?{linux,evolution}:{linux:true,evolution:true};
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns} from '../scripts/ci/linux-contracts-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files,...opts});
 test('benchmark-only and compute-only changes avoid npm installation and unrelated gates',()=>{
@@ -226,7 +226,7 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...families.flatMap(f=>f.paths),...evolutionPaths])].sort());
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
  assert.equal(triggered.length,new Set(triggered).size);
  assert.equal(evolutionPaths.length,17);
  assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
@@ -278,4 +278,28 @@ test('GEN2-42 PR contracts use shared Linux without transferring production cred
  assert.doesNotMatch(entry,/secrets\.|id-token:\s*write|wrangler d1 execute/);
  const combined=select(['src/evolution/release-launch-bootstrap.js','src/dev/d1-bridge-repository.js']);
  assert.equal(combined.tests.length,new Set(combined.tests).size);
+});
+
+test('Evidence and Linux share one PR planner while preserving exact proof jobs and manual dispatch',()=>{
+ const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
+ const entry=read('linux-contracts-ci'),legacy=read('mel-evidence-contracts-ci');
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ for(const path of evidencePaths)assert.ok(entry.includes("      - '"+path+"'"),path);
+ assert.deepEqual(selectCampaigns(['tests/predeploy-backup-binder.test.mjs']),{linux:false,evolution:false});
+ assert.deepEqual(selectEvidenceCampaigns(['tests/predeploy-backup-binder.test.mjs']),['predeploy-binder-safety-ci']);
+ assert.deepEqual(selectEvidenceCampaigns(['src/backup/r2-byte-backup.js']),['gen2-47-r2-byte-backup-ci']);
+ assert.deepEqual(selectEvidenceCampaigns(['tests/roadmap-evidence-capability.test.mjs']),['roadmap-proof-backlog-ci']);
+ assert.deepEqual(selectEvidenceCampaigns(['src/backup/r2-byte-backup.js'],{baseRef:'other'}),[]);
+ assert.deepEqual(selectEvidenceCampaigns([],{manual:true}),[]);
+ assert.equal(selectEvidenceCampaigns([]).length,3);
+ assert.deepEqual(selectEvidenceCampaigns(['src/evolution/autonomy-runtime-core.js']),[]);
+ for(const [id,name] of [['roadmap','roadmap-proof-backlog-ci'],['binder','predeploy-binder-safety-ci'],['r2','gen2-47-r2-byte-backup-ci']]){
+  assert.ok(entry.includes('uses: ./.github/workflows/'+name+'.yml'));
+  assert.ok(entry.includes("!cancelled() && needs.contracts.outputs.evidence_"+id+" == 'true'"));
+  assert.ok(legacy.includes('uses: ./.github/workflows/'+name+'.yml'));
+ }
+ assert.match(read('predeploy-binder-safety-ci'),/Verify exact tested SHA/);
+ assert.match(read('gen2-47-r2-byte-backup-ci'),/run: npm test/);
+ assert.match(read('roadmap-proof-backlog-ci'),/name: roadmap-complete-evidence-ledger/);
 });
