@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { stableProductionVersionId } from './read-production-provenance.mjs';
 import { inspectAuthRefresh } from './prepare-companion-auth-release.mjs';
 import { inspectPowerShellDiscovery } from './check-companion-powershell-discovery.mjs';
 
@@ -44,7 +45,7 @@ export async function publishAuthRefresh({inspect,discovery,upload,activate,acti
 }
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  let scratch;
+  let scratch, ownsConfig=false;
   try {
     // Independent workflow checks also validate actor, exact main SHA and approval.
     if(process.env.AUTH_PUBLISH_APPROVAL!=='AUTH_REFRESH_APPROVED' ||
@@ -54,6 +55,12 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     const creds={accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN};
     const inspect=()=>inspectAuthRefresh(template,creds);
     const discovery=()=>inspectPowerShellDiscovery('disabled');
+    const active=async()=>{
+      const res=await fetch('https://api.cloudflare.com/client/v4/accounts/'+creds.accountId+'/workers/scripts/mel-companion-auth/deployments',{
+        headers:{authorization:'Bearer '+creds.apiToken},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+      if(res.status!==200)throw fail('AUTH_ACTIVE_VERSION_UNAVAILABLE');
+      return stableProductionVersionId(await res.json());
+    };
     scratch=mkdtempSync(join(tmpdir(),'companion-auth-version-'));
     const configPath='.companion-auth-publish.json';
     const run=(args,env=process.env)=>execFileSync('node_modules/.bin/wrangler',args,{env,stdio:'ignore',timeout:120000});
@@ -61,13 +68,14 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
       inspect,discovery,
       upload:config=>{
         writeFileSync(configPath,JSON.stringify(config),{flag:'wx',mode:0o600});
+        ownsConfig=true;
         const receipt=join(scratch,'upload.jsonl');
         run(['versions','upload','--config',configPath,'--keep-vars','--strict','--tag',process.env.GITHUB_SHA],
           {...process.env,WRANGLER_OUTPUT_FILE_PATH:receipt});
         return uploadedAuthVersion(readFileSync(receipt,'utf8'));
       },
       activate:id=>run(['versions','deploy',id+'@100%','--config',configPath,'--yes']),
-      active:async()=>(await inspect()).previousVersion,
+      active,
       verify:async(id,config)=>{
         for(let attempt=0;attempt<5;attempt++){
           try{
@@ -78,7 +86,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
         }
         throw fail('AUTH_POSTDEPLOY_PROOF_FAILED');
       },
-      restore:id=>run(['rollback',id,'--config',configPath,'--yes','--message','Restore previous auth Worker after failed verification'])
+      restore:id=>run(['rollback',id,'--config',configPath,'--message','Restore previous auth Worker after failed verification'])
     });
     console.log(JSON.stringify({ok:true,previous_version:result.previousVersion,active_version:result.candidate,powershell_enabled:false}));
   }catch(error){
@@ -86,6 +94,6 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     process.exitCode=1;
   }finally{
     if(scratch)rmSync(scratch,{recursive:true,force:true});
-    rmSync('.companion-auth-publish.json',{force:true});
+    if(ownsConfig)rmSync('.companion-auth-publish.json',{force:true});
   }
 }
