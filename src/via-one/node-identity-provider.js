@@ -16,7 +16,7 @@ import {createIdentityBrowserRuntime} from './identity-http.js';
 import {createPermissionCenterHttp} from './permission-center-http.js';
 import {createIdentitySessions} from './identity-sessions.js';
 function binding(request){const cookies=(request.headers.get('cookie')||'').split(';').map(s=>s.trim()).filter(s=>s.startsWith('__Host-via_binding='));return cookies.length===1&&/^__Host-via_binding=[a-f0-9]{64}$/.test(cookies[0])?cookies[0].slice('__Host-via_binding='.length):null;}
-export function createNodeIdentityProvider({db,origin,rpID,webAuthn,activeKeyId,resolveKey,resolveSource,permissionMappings,enableMappingRevocation=false,cryptoProvider=globalThis.crypto,now=()=>Date.now()}={}){
+export function createNodeIdentityProvider({db,origin,rpID,webAuthn,activeKeyId,resolveKey,resolveSource,permissionMappings,enableMappingRevocation=false,enableMappingCreation=false,cryptoProvider=globalThis.crypto,now=()=>Date.now()}={}){
  if(typeof resolveSource!=='function')throw Error('VIA_PROVIDER_SOURCE_REQUIRED');
  const contexts=createD1LoginContext(db,{cryptoProvider,now}),accounts=createD1IdentityAccounts(db),replay=createD1TotpReplay(db),budget=createD1AuthAttempts(db,{now});
  const resolveContext=request=>contexts.resolve(binding(request));
@@ -33,7 +33,7 @@ export function createNodeIdentityProvider({db,origin,rpID,webAuthn,activeKeyId,
  const store=createD1IdentityStore(db);
  const reader=createIdentitySessions({store,checkMembership:contexts.checkMembership,cryptoProvider,now,verifyAuthentication:async()=>{throw Error('VIA_PROVIDER_READ_ONLY');}});
  const identityFetch=createIdentityBrowserRuntime({origin,store,passkeys,passwordTotp,checkMembership:contexts.checkMembership,reservePasskeyAttempt:reserveAttempt,cryptoProvider,now});
- const permissions=typeof permissionMappings?.list==='function'?createPermissionCenterHttp({origin,resolveSession:reader.resolve,listMappings:permissionMappings.list,revokeMapping:enableMappingRevocation===true?permissionMappings.revokeFromSession:undefined,now}):null;
- const fetch=async request=>{if(['/api/via-one/identity/v1/permissions','/api/via-one/identity/v1/permissions/revoke'].includes(new URL(request.url).pathname))return permissions?permissions(request):Response.json({ok:false,error:'PERMISSION_VIEW_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});return identityFetch(request);};
+ const permissions=typeof permissionMappings?.list==='function'?createPermissionCenterHttp({origin,resolveSession:reader.resolve,listMappings:permissionMappings.list,revokeMapping:enableMappingRevocation===true?permissionMappings.revokeFromSession:undefined,createMapping:enableMappingCreation===true?permissionMappings.createFromSession:undefined,cryptoProvider,now}):null;
+ const fetch=async request=>{if(['/api/via-one/identity/v1/permissions','/api/via-one/identity/v1/permissions/revoke','/api/via-one/identity/v1/permissions/create'].includes(new URL(request.url).pathname))return permissions?permissions(request):Response.json({ok:false,error:'PERMISSION_VIEW_UNAVAILABLE'},{status:503,headers:{'cache-control':'no-store'}});return identityFetch(request);};
  return Object.freeze({fetch,contexts,resolveSession:reader.resolve});
 }

@@ -4,7 +4,7 @@ import {createPermissionCenterPage} from './permission-center-page.js';
 import {createIdentityPage} from './identity-page.js';
 const prefix='/api/via-one/identity/v1/';
 const assets=new Set(['/via-one/login','/via-one/login.css','/via-one/login.js','/via-one/permissions','/via-one/permissions.css','/via-one/permissions.js']);
-const routes=new Map([['session','GET'],['permissions','GET'],['permissions/revoke','POST'],['passkey/begin','POST'],['passkey/finish','POST'],['password-totp','POST'],['logout','POST']]);
+const routes=new Map([['session','GET'],['permissions','GET'],['permissions/revoke','POST'],['permissions/create','POST'],['passkey/begin','POST'],['passkey/finish','POST'],['password-totp','POST'],['logout','POST']]);
 const safeHeaders={'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY','strict-transport-security':'max-age=31536000','content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"};
 function httpsOrigin(value){try{const u=new URL(value);return u.protocol==='https:'&&u.origin===value?value:null;}catch{return null;}}
 const reply=(status,error,extra={})=>Response.json({ok:false,error},{status,headers:{...safeHeaders,...extra}});
