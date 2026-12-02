@@ -15,10 +15,12 @@ This is the local **owner-authenticated** stdio adapter `mel-companion-consented
 | --- | --- |
 | `mel_companion_status` | Read owner-authenticated connection and recent command status. |
 | `mel_companion_propose` | Submit bounded mouse, navigation-key or Unicode text proposals for native approval. |
-| `mel_companion_powershell_exec` | Queue an explicitly owner-requested PowerShell command through the existing server command route. |
+| `mel_companion_powershell_exec` | Queue an explicitly owner-requested PowerShell command through the dedicated idempotent server route. |
 | `mel_companion_powershell_wait` | Read the exact result for the specified computer and command ID. |
 
 The proposal route retains native confirmation and signed-request checks. Text entry requires an editable foreground control; a pending proposal does not prove execution.
+
+The PowerShell adapter sends a unique idempotency key to `POST /api/computer/v1/pc-control/idempotent`. Deploy the server route before the updated adapter. The client must fail closed if the route is unavailable, rather than fall back to the legacy unkeyed route. The server persists request identities; repeats of the same key cannot create another command. The current client does not persist keys across restarts or automatically replay an uncertain submission. Reconcile through owner status before any new submission.
 
 The PowerShell route is separate: it requires owner authentication, an online non-halted Windows device with fresh engine heartbeat, active local remote access, explicit local PowerShell opt-in and an active Permission Broker grant `companion:powershell` bound to that exact device. The server and engine enforce authorization independently. Do not use GUI input, alternative credentials, or another device to evade a denial.
 
