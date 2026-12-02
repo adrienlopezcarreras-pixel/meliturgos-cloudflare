@@ -19,6 +19,8 @@ export function createTrustedDeviceEnrollment({db,origin,resolveApproval,reserve
   await db.prepare(`CREATE TABLE IF NOT EXISTS via_device_enrollment_challenges (challenge_id TEXT PRIMARY KEY,origin TEXT NOT NULL,tenant_id TEXT NOT NULL,workspace_id TEXT NOT NULL,owner_id TEXT NOT NULL,device_id TEXT NOT NULL,edition TEXT NOT NULL,key_id TEXT NOT NULL,public_key TEXT NOT NULL,issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL)`).run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS via_device_enrollment_commits (challenge_id TEXT PRIMARY KEY,approval_id TEXT NOT NULL UNIQUE,committed_at INTEGER NOT NULL)`).run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS via_device_profile_reservations (device_id TEXT PRIMARY KEY,profile_id TEXT NOT NULL UNIQUE,tenant_id TEXT NOT NULL,workspace_id TEXT NOT NULL,owner_id TEXT NOT NULL,edition TEXT NOT NULL,approver_device TEXT NOT NULL,session_id TEXT NOT NULL,issued_at INTEGER NOT NULL,expires_at INTEGER NOT NULL)`).run();
+  await db.prepare('CREATE INDEX IF NOT EXISTS via_enrollment_expiry_idx ON via_device_enrollment_challenges(expires_at,challenge_id)').run();
+  await db.prepare('CREATE INDEX IF NOT EXISTS via_profile_reservation_expiry_idx ON via_device_profile_reservations(expires_at,device_id)').run();
   // Runs in the same statement as the existing key insertion. Any failure rolls both back.
   await db.prepare(`CREATE TRIGGER IF NOT EXISTS via_device_enrollment_membership_v1 AFTER INSERT ON via_device_enrollment_commits BEGIN
    INSERT INTO via_login_memberships(tenant_id,workspace_id,owner_id,device_id,edition,granted_at)
@@ -45,7 +47,7 @@ export function createTrustedDeviceEnrollment({db,origin,resolveApproval,reserve
   }catch{return null;}},
   async begin(request,target,raw){try{
    const c=scope(target);if(!c||!(raw instanceof Uint8Array)||raw.length!==65||raw[0]!==4||await reserveAttempt(request)!==true)return null;
-   const copy=new Uint8Array(raw);await key(copy);const key_id=await digest(copy),challenge_id=hex(cryptoProvider.getRandomValues(new Uint8Array(32)));await init();const t=clock(),expires_at=t+120000;
+   const copy=new Uint8Array(raw);await key(copy);const key_id=await digest(copy),challenge_id=hex(cryptoProvider.getRandomValues(new Uint8Array(32)));await init();const t=clock();await prune(t);const expires_at=t+120000;
    const r=await db.prepare(`WITH e(challenge_id,origin,tenant_id,workspace_id,owner_id,device_id,edition,key_id,public_key,issued_at,expires_at) AS (VALUES(?,?,?,?,?,?,?,?,?,?,?)) INSERT INTO via_device_enrollment_challenges SELECT e.* FROM e WHERE ${eligible('e.issued_at')} AND NOT EXISTS(SELECT 1 FROM via_trusted_device_keys k WHERE k.key_id=e.key_id OR (k.tenant_id=e.tenant_id AND k.workspace_id=e.workspace_id AND k.owner_id=e.owner_id AND k.device_id=e.device_id AND k.edition=e.edition)) ON CONFLICT DO NOTHING`).bind(challenge_id,origin,...fields.map(k=>c[k]),key_id,hex(copy),t,expires_at).run();
    return r.meta?.changes===1?{challenge_id,key_id,expires_at,message:message({...c,key_id,challenge_id,expires_at}),session_issued:false,execution_authorized:false}:null;
   }catch{return null;}},
