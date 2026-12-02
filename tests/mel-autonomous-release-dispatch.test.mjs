@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { pathMatches } from '../scripts/ci/linux-contracts-plan.mjs';
 import { assertNoActiveDeploy, requestAutonomousRelease, RELEASE_BRANCH } from '../scripts/mel-autonomous-release-dispatch.mjs';
 
 const MAIN_SHA = 'a'.repeat(40);
@@ -572,7 +573,7 @@ test('Companion MCP test-only merges avoid immediate production requests, mixed 
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
  const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
  const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- const ignored=path=>patterns.some(pattern=>new RegExp('^'+pattern.split(/(\\*\\*|\\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[|\\\\{}()[\\]^$+?.]/g,'\\\\$&')).join('')+'$').test(path));
+ const ignored=path=>patterns.some(pattern=>pathMatches(pattern,path));
  const requests=files=>files.some(path=>!ignored(path));
  const testFile='tests/companion-mcp-real-queue.test.mjs';
  assert.equal(requests([testFile]),false);
