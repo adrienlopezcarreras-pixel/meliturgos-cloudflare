@@ -171,3 +171,35 @@ test('legacy mutation routes reject dedicated MEL WORK before any write or exter
     assert.equal(writes, 0);
   }
 });
+
+test('legacy Teacher transports cannot read, queue, answer or requeue dedicated MEL WORK', async () => {
+  const { queueRuntimeTeacherRequest, queueRuntimeTeacherHandoff, listPendingRuntimeTeacherRequests,
+    applyRuntimeTeacherReply, applyRuntimeTeacherHandoffReply } = await import('../src/teachers/runtime-teacher-bridge.js');
+  const { reconcileRuntimeTeacherReplies } = await import('../src/teachers/github-reply-reconciler.js');
+  const code = 'MEL_WORK_DEDICATED_ROUTE_REQUIRED';
+  for (const requested_by of ['mel-work', ' MEL-WORK ']) {
+    const repo = new D1DevJobRepository(null, { memoryStore: new Map() });
+    const job = await repo.create({ id: 'dedicated-teacher', requested_by, goal: 'dedicated work' });
+    const request = { request_id: 'dedicated-legacy-reply', target_sha: 'a'.repeat(40),
+      type: 'MEL_TEACHER_REVIEW_REQUEST' };
+    const previous = await repo.update(job.id, { status: 'WAITING_TEACHER', result_json: {
+      teacher_bridge: { status: 'WAITING_TEACHER', request },
+      teacher_handoff: { request_id: request.request_id },
+    } });
+    const denied = error => error.code === code && error.status === 409;
+    await assert.rejects(queueRuntimeTeacherRequest(repo, job.id, request), denied);
+    await assert.rejects(queueRuntimeTeacherHandoff(repo, job.id, request), denied);
+    await assert.rejects(applyRuntimeTeacherReply(repo, request), denied);
+    await assert.rejects(applyRuntimeTeacherHandoffReply(repo, request), denied);
+    assert.deepEqual(await listPendingRuntimeTeacherRequests(repo), []);
+    for (const candidateSha of ['a'.repeat(40), 'b'.repeat(40)]) {
+      const result = await reconcileRuntimeTeacherReplies({ repository: repo,
+        env: { MEL_CANONICAL_CANDIDATE_SHA: candidateSha },
+        fetchImpl: async () => { throw new Error('unexpected network access'); } });
+      assert.equal(result.pending, 0);
+      assert.deepEqual(result.stale, []);
+      assert.deepEqual(result.applied, []);
+      assert.deepEqual(await repo.get(job.id), previous);
+    }
+  }
+});

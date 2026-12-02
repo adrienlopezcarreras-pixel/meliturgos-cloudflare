@@ -1,5 +1,6 @@
 import { listPendingRuntimeTeacherRequests, applyRuntimeTeacherReply } from './runtime-teacher-bridge.js';
 import { createMentorEngine } from '../learning/mentor-engine.js';
+import { isDedicatedMelWorkJob } from '../dev/d1-dev-job-repository.js';
 
 const ALLOWED_VERDICTS = new Set(['APPROVE_PLAN', 'NEEDS_CHANGES', 'REJECT']);
 const SHA40 = /^[0-9a-f]{40}$/i;
@@ -83,7 +84,7 @@ async function fetchCanonicalCandidateSha(env, fetchImpl) {
 
 async function requeueStaleRequest(repository, request, currentSha) {
   const job = await repository.get(request.job_id);
-  if (!job) return null;
+  if (!job || isDedicatedMelWorkJob(job)) return null;
   const result = job.result_json && typeof job.result_json === 'object' ? { ...job.result_json } : {};
   const state = result.teacher_bridge;
   if (state?.status !== 'WAITING_TEACHER' || state?.request?.request_id !== request.request_id) return null;
