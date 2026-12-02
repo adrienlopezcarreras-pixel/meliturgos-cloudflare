@@ -29,7 +29,8 @@ export function verifyResourceStageSettings(settings,{expectedSubject,expectedAc
       read('MCP_OAUTH_VALIDATION_MODE')!=='service-binding') throw fail('RESOURCE_OAUTH_CONFIGURATION_MISMATCH');
   const auth=bindings.get('AUTH_SERVER');
   if(auth?.type!=='service'||auth.service!=='mel-companion-auth'||
-      (auth.environment!==undefined&&auth.environment!=='production')) throw fail('RESOURCE_AUTH_BINDING_MISMATCH');
+      (auth.environment!==undefined&&auth.environment!=='production')||
+      (auth.entrypoint!==undefined&&auth.entrypoint!==null)) throw fail('RESOURCE_AUTH_BINDING_MISMATCH');
   if(read('MCP_OAUTH_OWNER_SUB')!==expectedSubject||
       read('MELITURGOS_USER')!==expectedActor||
       (read('MEL_PERMISSION_OWNER_ID',true)||expectedActor)!==expectedOwner) throw fail('RESOURCE_OWNER_MISMATCH');
@@ -59,8 +60,12 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
     if(response.status!==200)throw fail('RESOURCE_API_READ_FAILED');
     return response.json();
   };
-  const settings=await read('/settings');
-  verifyResourceStageSettings(settings,{expectedSubject,expectedActor,expectedOwner});
+  // A loaded but inactive version must never serve as the resource baseline.
+  const version=await read('/versions/'+before.cloudflare_version_id);
+  if(version?.success!==true||version.result?.id!==before.cloudflare_version_id||
+     !Array.isArray(version.result?.resources?.bindings))throw fail('RESOURCE_VERSION_SETTINGS_INVALID');
+  verifyResourceStageSettings({success:true,result:{bindings:version.result.resources.bindings}},
+    {expectedSubject,expectedActor,expectedOwner});
   if(!(await inspectPowerShellDiscovery('auth-only',fetchImpl,{requireDesktop:true})).ok)throw fail('RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED');
   const after=await observeProductionProvenance(productionOptions);
   const authAfter=await inspectAuthRefresh(authTemplate,authOptions);
