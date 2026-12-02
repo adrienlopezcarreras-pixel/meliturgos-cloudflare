@@ -168,7 +168,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = 'artifacts/windows/MEL-Windows-2.3.21.zip'
+          $zip = "artifacts/windows/MEL-Windows-2.3.21-$($env:GITHUB_SHA.ToLowerInvariant()).zip"
           if (!(Test-Path $zip)) { throw 'COMPANION_PACKAGE_MISSING' }
           $dir = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke'
           Expand-Archive -Path $zip -DestinationPath $dir -Force

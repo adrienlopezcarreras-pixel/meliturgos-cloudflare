@@ -186,7 +186,8 @@ Set-Content -LiteralPath $manifestPath -Value $manifestJson -Encoding UTF8
 
 $manifestHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $manifestPath).Hash.ToLowerInvariant()
 
-$zipPath = Join-Path $packageDir "MEL-Windows-$Version.zip"
+$packageBase = "MEL-Windows-$Version-$($SourceSha.ToLowerInvariant())"
+$zipPath = Join-Path $packageDir "$packageBase.zip"
 if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
 
 Add-Type -AssemblyName System.IO.Compression
@@ -218,7 +219,7 @@ $releaseMeta = [ordered]@{
   package_sha256 = $zipHash
   signed = [bool]$Sign
 }
-$releaseMetaPath = Join-Path $packageDir "MEL-Windows-$Version.release.json"
+$releaseMetaPath = Join-Path $packageDir "$packageBase.release.json"
 $releaseMeta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $releaseMetaPath -Encoding UTF8
 
 Write-Output ($releaseMeta | ConvertTo-Json -Compress)

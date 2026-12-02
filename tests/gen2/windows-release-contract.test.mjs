@@ -264,3 +264,24 @@ test('Windows archive verifier requires the PowerShell runtime and validates com
   assert.match(verify, /WINDOWS_PACKAGE_UNEXPECTED_DIRECTORY/);
   assert.match(verify, /Get-ChildItem -LiteralPath \$temp -Force/);
 });
+
+test('Windows download names identify exact source SHA without renaming the installed executable', async () => {
+  const build=await read('scripts/build-windows-release.ps1');
+  const verify=await read('scripts/verify-windows-release.ps1');
+  const workflow=await read('.github/workflows/windows-release-build.yml');
+  const triad=await read('.github/workflows/mini-android-windows-triad-audit.yml');
+  const canonical='$packageBase = "MEL-Windows-$Version-$($SourceSha.ToLowerInvariant())"';
+  for (const script of [build,verify]) {
+    assert.ok(script.includes(canonical));
+    assert.ok(script.includes('"$packageBase.zip"'));
+    assert.ok(script.includes('"$packageBase.release.json"'));
+    assert.ok(script.includes('MEL-Companion.exe'));
+  }
+  assert.ok(verify.includes('WINDOWS_RELEASE_PACKAGE_NAME_MISMATCH'));
+  assert.ok(workflow.includes('MEL-Windows-$env:RELEASE_VERSION-$($env:EXPECTED_SHA.ToLowerInvariant()).zip'));
+  assert.ok(workflow.includes('MEL-Windows-$env:RELEASE_VERSION-$($env:EXPECTED_SHA.ToLowerInvariant()).release.json'));
+  assert.ok(workflow.includes('package_base="MEL-Windows-$RELEASE_VERSION-${EXPECTED_SHA,,}"'));
+  assert.ok(workflow.includes('WINDOWS_RELEASE_PACKAGE_NAME_MISMATCH'));
+  assert.ok(triad.includes('MEL-Windows-2.3.21-$($env:GITHUB_SHA.ToLowerInvariant()).zip'));
+  for (const source of [build,verify,workflow,triad]) assert.ok(!source.includes('MEL-Windows-2.3.21.zip'));
+});

@@ -9,8 +9,11 @@ Set-StrictMode -Version Latest
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $resolvedPackageDir = if ([IO.Path]::IsPathRooted($PackageDir)) { $PackageDir } else { Join-Path $repoRoot $PackageDir }
-$zip = Join-Path $resolvedPackageDir "MEL-Windows-$Version.zip"
-$metaPath = Join-Path $resolvedPackageDir "MEL-Windows-$Version.release.json"
+if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$') { throw 'WINDOWS_RELEASE_VERSION_INVALID' }
+if ($SourceSha -notmatch '^[0-9a-fA-F]{40}$') { throw 'WINDOWS_RELEASE_SHA_INVALID' }
+$packageBase = "MEL-Windows-$Version-$($SourceSha.ToLowerInvariant())"
+$zip = Join-Path $resolvedPackageDir "$packageBase.zip"
+$metaPath = Join-Path $resolvedPackageDir "$packageBase.release.json"
 if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { throw "WINDOWS_PACKAGE_MISSING" }
 if (-not (Test-Path -LiteralPath $metaPath -PathType Leaf)) { throw "WINDOWS_RELEASE_METADATA_MISSING" }
 
@@ -18,6 +21,8 @@ $meta = Get-Content -Raw -Encoding UTF8 $metaPath | ConvertFrom-Json
 if ($meta.schema -ne "mel.windows-release.v1") { throw "WINDOWS_RELEASE_SCHEMA_MISMATCH" }
 if ($meta.version -ne $Version) { throw "WINDOWS_RELEASE_VERSION_MISMATCH" }
 if ($meta.source_sha -ne $SourceSha.ToLowerInvariant()) { throw "WINDOWS_RELEASE_SHA_MISMATCH" }
+
+if ($meta.package -cne [IO.Path]::GetFileName($zip)) { throw "WINDOWS_RELEASE_PACKAGE_NAME_MISMATCH" }
 
 $actualZipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
 if ($actualZipHash -ne [string]$meta.package_sha256) { throw "WINDOWS_PACKAGE_CHECKSUM_MISMATCH" }

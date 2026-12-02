@@ -530,7 +530,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = 'artifacts/windows/MEL-Windows-2.3.21.zip'
+          $zip = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION-$($env:EXPECTED_SHA.ToLowerInvariant()).zip"
           if (!(Test-Path $zip)) { throw 'COMPANION_PACKAGE_MISSING' }
           $dir = Join-Path $env:RUNNER_TEMP 'mel-desktop-smoke'
           Expand-Archive -Path $zip -DestinationPath $dir -Force
@@ -724,7 +724,7 @@ jobs:
         if: needs.contract.outputs.package == 'true'
         shell: pwsh
         run: |
-          $path = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json"
+          $path = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION-$($env:EXPECTED_SHA.ToLowerInvariant()).release.json"
           if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'WINDOWS_RELEASE_METADATA_NOT_FOUND' }
           $meta = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
           if ($meta.source_sha -ne $env:EXPECTED_SHA.ToLowerInvariant()) { throw 'WINDOWS_RELEASE_ARCHIVE_PROVENANCE_MISMATCH' }
@@ -829,19 +829,22 @@ jobs:
           [[ "$EXPECTED_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "WINDOWS_RELEASE_SHA_INVALID"; exit 1; }
           [[ "${EXPECTED_SHA,,}" == "${GITHUB_SHA,,}" ]] || { echo "WINDOWS_RELEASE_NOT_CURRENT_MAIN_SHA"; exit 1; }
           [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "WINDOWS_RELEASE_VERSION_INVALID"; exit 1; }
-          test -f "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json"
-          test -f "signed-windows/MEL-Windows-$RELEASE_VERSION.zip"
-          manifest_sha="$(jq -er '.source_sha' "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json")"
+          package_base="MEL-Windows-$RELEASE_VERSION-${EXPECTED_SHA,,}"
+          test -f "signed-windows/$package_base.release.json"
+          test -f "signed-windows/$package_base.zip"
+          manifest_sha="$(jq -er '.source_sha' "signed-windows/$package_base.release.json")"
           [[ "${manifest_sha,,}" == "${EXPECTED_SHA,,}" ]] || { echo "WINDOWS_RELEASE_MANIFEST_SHA_MISMATCH"; exit 1; }
-          signed="$(jq -er '.signed' "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json")"
+          declared_package="$(jq -er '.package' "signed-windows/$package_base.release.json")"
+          [[ "$declared_package" == "$package_base.zip" ]] || { echo "WINDOWS_RELEASE_PACKAGE_NAME_MISMATCH"; exit 1; }
+          signed="$(jq -er '.signed' "signed-windows/$package_base.release.json")"
           [[ "$signed" == "true" ]] || { echo "WINDOWS_RELEASE_NOT_SIGNED"; exit 1; }
-          declared_hash="$(jq -er '.package_sha256' "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json")"
+          declared_hash="$(jq -er '.package_sha256' "signed-windows/$package_base.release.json")"
           [[ "$declared_hash" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "WINDOWS_RELEASE_CHECKSUM_INVALID"; exit 1; }
-          actual_hash="$(sha256sum "signed-windows/MEL-Windows-$RELEASE_VERSION.zip" | cut -d' ' -f1)"
+          actual_hash="$(sha256sum "signed-windows/$package_base.zip" | cut -d' ' -f1)"
           [[ "${declared_hash,,}" == "${actual_hash,,}" ]] || { echo "WINDOWS_RELEASE_CHECKSUM_MISMATCH"; exit 1; }
-          expected_manifest_hash="$(jq -er '.manifest_sha256' "signed-windows/MEL-Windows-$RELEASE_VERSION.release.json")"
+          expected_manifest_hash="$(jq -er '.manifest_sha256' "signed-windows/$package_base.release.json")"
           [[ "$expected_manifest_hash" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "WINDOWS_RELEASE_INTERNAL_MANIFEST_HASH_INVALID"; exit 1; }
-          unzip -p "signed-windows/MEL-Windows-$RELEASE_VERSION.zip" release-manifest.json > "$RUNNER_TEMP/mel-release-manifest.json"
+          unzip -p "signed-windows/$package_base.zip" release-manifest.json > "$RUNNER_TEMP/mel-release-manifest.json"
           internal_manifest_hash="$(sha256sum "$RUNNER_TEMP/mel-release-manifest.json" | cut -d' ' -f1)"
           [[ "${expected_manifest_hash,,}" == "${internal_manifest_hash,,}" ]] || { echo "WINDOWS_RELEASE_INTERNAL_MANIFEST_HASH_MISMATCH"; exit 1; }
           tag="mel-companion-windows-v${RELEASE_VERSION}-${EXPECTED_SHA:0:12}"
