@@ -126,7 +126,8 @@ for(const unavailable of [false,true])test(`a veto is bound to reviewed GitHub b
   dev_bridge:{needs_repair:true,applied_files:['src/example.js'],tests:[]},
  }});
  const before=await repository.get(created.id),reads=[];
- const result=await runAutonomyRuntimeTick({MEL_GITHUB_REPOSITORY:'o/r'}, {repository,roadmap:[],maxAutonomy:true,epochMs:0,onlyJobId:created.id,
+ let diagnosticCalls=0;
+ const result=await runAutonomyRuntimeTick({MEL_GITHUB_REPOSITORY:'o/r',AI:{async run(){diagnosticCalls++;return {response:'diagnostic'};}}}, {repository,roadmap:[],maxAutonomy:true,epochMs:0,onlyJobId:created.id,
   fetchImpl:async url=>{
    reads.push(String(url));
    if(unavailable)return new Response('',{status:503});
@@ -134,6 +135,7 @@ for(const unavailable of [false,true])test(`a veto is bound to reviewed GitHub b
    return new Response('',{status:403});
   }});
  const after=await repository.get(created.id);
+ if(unavailable) assert.equal(diagnosticCalls,0,'repair with unavailable reviewed content must not spend model calls');
  assert.ok(reads.some(url=>url.includes(SHA)),'the read is pinned to the vetoed SHA');
  if(unavailable){
   assert.equal(result.status,'COUNCIL_REJECTED_CONTENT_UNAVAILABLE');

@@ -27,6 +27,21 @@ function safeId(value) {
 }
 async function ensureTables(db) {
   if (!db?.prepare) throw Object.assign(new Error('PERMISSION_BROKER_DB_REQUIRED'), { status: 503 });
+  // No backfill: existing devices do not acquire a Broker identity automatically.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS permission_device_bindings (
+    device_id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  )`).run();
+  // Assignment is provisioned only by a trusted registration path, never by
+  // an execution request. No implicit ownership of historical jobs.
+  await db.prepare(`CREATE TABLE IF NOT EXISTS permission_job_bindings (
+    job_id TEXT PRIMARY KEY,
+    job_created_at INTEGER NOT NULL,
+    owner_id TEXT NOT NULL
+  )`).run();
   await db.prepare(`CREATE TABLE IF NOT EXISTS permission_grants (
     grant_id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,
@@ -205,7 +220,7 @@ const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="v
 <style>body{font:16px system-ui;max-width:980px;margin:32px auto;padding:0 18px;color:#18202a}h1{font-size:1.8rem}p,small{color:#536171}.panel{border:1px solid #d5dce4;border-radius:12px;padding:18px;margin:18px 0}label{display:block;margin:10px 0 4px}input,select,button{font:inherit;padding:9px;border:1px solid #aeb8c4;border-radius:7px}button{cursor:pointer;background:#172b4d;color:white}button.danger{background:#8c1d18}.grant{padding:12px 0;border-top:1px solid #e1e6eb;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.muted{color:#657384}.status{font-weight:600}code{overflow-wrap:anywhere}</style>
 <body><h1>Permission Center</h1><p id="identity" role="status">Identification du propriétaire…</p><p>Autorisation centrale actuellement raccordée : PowerShell Companion sur un PC exact. Les autres capacités ne seront proposées qu'après raccordement de leurs contrôles d'exécution. Le consentement local Windows reste obligatoire.</p>
 <div class="panel"><h2>Attribuer un droit</h2><form id="grant"><label for="scope">Permission</label><select id="scope"><option>companion:powershell</option><option disabled>mel:execute (qualification en cours)</option></select><label for="resource">Identifiant exact du PC</label><input id="resource" placeholder="DESKTOP-…" maxlength="180" required><label for="device">Appareil Windows</label><input id="device" placeholder="Même identifiant exact que le périmètre" maxlength="128" required><label for="ttl">Durée</label><select id="ttl"><option value="3600">1 heure</option><option value="86400" selected>24 heures</option><option value="604800">7 jours</option><option value="2592000">30 jours</option></select><p><button id="submitGrant" disabled>Attribuer explicitement</button></p></form><p id="message" role="status" aria-live="polite"></p></div>
-<div class="panel"><h2>Droits existants</h2><div id="grants">Chargement…</div></div><div class="panel"><h2>Journal des opérations</h2><div id="audit">Chargement…</div></div>
+<div class="panel"><h2>Appareils associés</h2><form id="bindDevice"><label for="bindingId">Identifiant exact</label><input id="bindingId" maxlength="128" required><p><button id="bindSubmit" disabled>Associer explicitement</button></p></form><div id="bindings">Chargement…</div></div><div class="panel"><h2>Droits existants</h2><div id="grants">Chargement…</div></div><div class="panel"><h2>Journal des opérations</h2><div id="audit">Chargement…</div></div>
 <script>
 const api='/api/permissions/v1';const msg=document.getElementById('message');
 async function call(path,opts={}){const r=await fetch(api+path,{credentials:'same-origin',cache:'no-store',...opts,headers:{'content-type':'application/json',...(opts.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.code||'REQUEST_FAILED_'+r.status);return d}
@@ -220,12 +235,13 @@ async function requireOwner(owner){if(await readIdentity()!==owner)throw Error('
 function mutationHeaders(owner,extra={}){return {'x-mel-expected-permission-owner':encodeURIComponent(owner),...extra}}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
 let refreshGeneration=0;
-function clearView(){viewedOwner=null;document.getElementById('identity').textContent='Identité non vérifiée';for(const id of ['grants','audit']){const root=document.getElementById(id);root.replaceChildren();root.textContent='Données indisponibles.'}document.getElementById('submitGrant').disabled=true}
+function clearView(){viewedOwner=null;document.getElementById('identity').textContent='Identité non vérifiée';for(const id of ['grants','audit','bindings']){const root=document.getElementById(id);root.replaceChildren();root.textContent='Données indisponibles.'}document.getElementById('submitGrant').disabled=true;document.getElementById('bindSubmit').disabled=true}
 async function refresh(){
   const generation=++refreshGeneration;clearView();
   try{
     const owner=await readIdentity(),opts={headers:mutationHeaders(owner)};
-    const d=await call('/grants',opts),a=await call('/audit',opts);
+    const d=await call('/grants',opts),a=await call('/audit',opts),bindings=await call('/devices',opts);
+    if(bindings.ok!==true||typeof bindings.can_enroll!=='boolean'||!Array.isArray(bindings.devices)||bindings.devices.some(v=>!v||typeof v.device_id!=='string'))throw Error('PERMISSION_DEVICE_INVENTORY_UNVERIFIED');
     if(d.ok!==true||d.schema!=='mel.permission-broker.grants/v1'||!Array.isArray(d.grants)||d.grants.some(g=>!g||g.owner!==owner)||a.ok!==true||!Array.isArray(a.events))throw Error('PERMISSION_INVENTORY_UNVERIFIED');
     await requireOwner(owner);
     if(generation!==refreshGeneration)return;
@@ -253,9 +269,40 @@ async function refresh(){
     }
     if(!a.events.length)audit.textContent='Aucun événement enregistré.';
     for(const e of a.events){const row=el('div','grant');row.append(el('strong','',e.action),el('div','muted',new Date(e.at).toLocaleString('fr-FR')+' · '+e.actor+' · '+(e.grant_id||'—')));audit.append(row)}
+    const deviceRoot=document.getElementById('bindings');deviceRoot.replaceChildren();
+    if(!bindings.devices.length)deviceRoot.textContent='Aucun appareil associé.';
+    for(const device of bindings.devices){
+      const row=el('div','grant');row.append(el('strong','',device.device_id),el('span','muted',({REVOKED:'Révoqué',MISSING:'Absent',ROTATED:'Jeton renouvelé',HALTED:'Arrêté',ACTIVE:'Associé'})[device.status]||'État inconnu'));
+      if(!device.revoked_at){
+        const button=el('button','danger','Révoquer association');
+        button.addEventListener('click',async()=>{
+          if(button.disabled||viewedOwner!==owner||!confirm('Révoquer cette association et ses droits MEL ?'))return;
+          button.disabled=true;
+          try{
+            await requireOwner(owner);
+            const receipt=await call('/devices/'+encodeURIComponent(device.device_id)+'/revoke',{method:'POST',headers:mutationHeaders(owner),body:'{}'});
+            const inventory=await call('/devices',opts);
+            if(receipt.ok!==true||receipt.device_id!==device.device_id||receipt.revoked!==true||inventory.ok!==true||!Array.isArray(inventory.devices)||inventory.devices.filter(v=>v.device_id===device.device_id&&v.status==='REVOKED'&&v.revoked_at!=null).length!==1)throw Error('PERMISSION_DEVICE_REVOCATION_UNCONFIRMED');
+            await requireOwner(owner);await refresh();msg.textContent='Association révoquée.';
+          }catch(e){++refreshGeneration;clearView();msg.textContent=e.message}
+        });row.append(button);
+      }deviceRoot.append(row);
+    }
+    document.getElementById('bindSubmit').disabled=bindings.can_enroll!==true;
     viewedOwner=owner;document.getElementById('identity').textContent='Propriétaire connecté : '+owner;document.getElementById('submitGrant').disabled=submitting;
   }catch(e){if(generation===refreshGeneration){clearView();throw e}}
 }
+document.getElementById('bindDevice').addEventListener('submit',async e=>{
+  e.preventDefault();const button=document.getElementById('bindSubmit');if(button.disabled||!viewedOwner||!confirm('Associer cet appareil à votre compte ?'))return;
+  const owner=viewedOwner,deviceId=document.getElementById('bindingId').value;button.disabled=true;
+  try{
+    await requireOwner(owner);
+    const receipt=await call('/devices',{method:'POST',headers:mutationHeaders(owner),body:JSON.stringify({device_id:deviceId,confirm:true})});
+    const inventory=await call('/devices',{headers:mutationHeaders(owner)});
+    if(receipt.ok!==true||receipt.device_id!==deviceId||inventory.ok!==true||!Array.isArray(inventory.devices)||inventory.devices.filter(v=>v.device_id===deviceId&&v.status==='ACTIVE'&&v.revoked_at==null).length!==1)throw Error('PERMISSION_DEVICE_ENROLLMENT_UNCONFIRMED');
+    await requireOwner(owner);await refresh();msg.textContent='Association enregistrée.';
+  }catch(e){++refreshGeneration;clearView();msg.textContent=e.message}
+});
 document.getElementById('scope').addEventListener('change',()=>{const exactExecution=['companion:powershell','mel:execute'].includes(document.getElementById('scope').value);document.getElementById('device').required=exactExecution;document.getElementById('resource').placeholder=exactExecution?'Identifiant exact du PC':'Identifiant de ressource';});document.getElementById('device').required=true;
 document.getElementById('grant').addEventListener('submit',async e=>{
   e.preventDefault();const button=document.getElementById('submitGrant');if(button.disabled||submitting||!viewedOwner)return;submitting=true;button.disabled=true;
@@ -323,6 +370,7 @@ export async function maybeHandlePermissionBroker(request, env) {
   const principal = permissionBrokerPrincipal(request, env);
   if (!principal) return unauthorizedResponse(request);
   const { actor, owner } = principal;
+  const canEnroll = actor === String(env.MELITURGOS_USER || '') && owner === String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
   // The expected identity is a comparison guard, never a source of authority.
   // Native/legacy clients without this optional header retain compatibility.
   const expectedOwner = request.headers.get('x-mel-expected-permission-owner');
@@ -349,6 +397,88 @@ export async function maybeHandlePermissionBroker(request, env) {
     }
     const match = url.pathname.match(/^\/api\/permissions\/v1\/grants\/([a-zA-Z0-9-]{36})\/revoke$/);
     if (match && request.method === 'POST') return await handleRevoke(request, env, actor, owner, match[1], Date.now());
+    // Dedicated, explicit mission assignment. Do not turn the general MAX
+    // queue into an externally claimable work queue. The primary owner can
+    // register an eligible new MEL WORK job to their own namespace only.
+    const jobAssign = url.pathname.match(/^\/api\/permissions\/v1\/jobs\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/assign$/);
+    if (jobAssign && request.method === 'POST') {
+      if (!canEnroll) return fail('PERMISSION_JOB_ASSIGNMENT_PRIMARY_ONLY',403);
+      if (env.MEL_WORK_JOB_ASSIGNMENT_ENABLED !== 'true') return fail('PERMISSION_JOB_ASSIGNMENT_DISABLED',501);
+      let body;
+      try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+      const jobId=jobAssign[1], generation=body?.job_created_at;
+      if (body?.confirm !== true || !Number.isSafeInteger(generation) || generation<=0 ||
+          Object.hasOwn(body,'owner') || Object.hasOwn(body,'owner_id'))
+        return fail('PERMISSION_JOB_ASSIGNMENT_CONFIRMATION_REQUIRED',400);
+      const now=Date.now();
+      const [write]=await env.DB.batch([
+        env.DB.prepare(`INSERT INTO permission_job_bindings(job_id,job_created_at,owner_id)
+          SELECT id,created_at,? FROM dev_jobs
+          WHERE id=? AND created_at=? AND requested_by='mel-work'
+            AND status='QUEUED' AND result_json IS NULL
+          ON CONFLICT(job_id) DO NOTHING`).bind(owner,jobId,generation),
+        env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+          SELECT ?,?,?,NULL,'JOB_BOUND',?,? WHERE changes()=1`)
+          .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({job_id:jobId,job_created_at:generation}))
+      ]);
+      const row=await env.DB.prepare(`SELECT b.job_id,b.job_created_at,b.owner_id
+        FROM permission_job_bindings b JOIN dev_jobs j ON j.id=b.job_id AND j.created_at=b.job_created_at
+        WHERE b.job_id=? AND b.job_created_at=? AND b.owner_id=? AND j.requested_by='mel-work'`).bind(jobId,generation,owner).first();
+      if (!row) return fail('PERMISSION_JOB_ASSIGNMENT_CONFLICT_OR_UNAVAILABLE',409);
+      const created=Number(write.meta?.changes || 0)===1;
+      return json({ok:true,job_id:row.job_id,job_created_at:row.job_created_at,owner:row.owner_id,replayed:!created},created?201:200);
+    }
+    // Only the primary owner can enroll existing legacy computers: their
+    // pairing records do not establish secondary ownership.
+    if (url.pathname === API + '/devices' && request.method === 'POST') {
+      if (!canEnroll)
+        return fail('PERMISSION_DEVICE_ENROLLMENT_PRIMARY_ONLY', 403);
+      let body;
+      try { body = await request.json(); } catch { return fail('INVALID_JSON'); }
+      const deviceId = body?.device_id;
+      if (typeof deviceId !== 'string' || !safeId(deviceId) || body?.confirm !== true)
+        return fail('PERMISSION_DEVICE_ENROLLMENT_CONFIRMATION_REQUIRED', 400);
+      if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
+      const now = Date.now();
+      const [result] = await env.DB.batch([
+        env.DB.prepare(`INSERT INTO permission_device_bindings(device_id,owner_id,token_hash,created_at,revoked_at)
+          SELECT id,?,token_hash,?,NULL FROM computer_devices WHERE id=? AND halted=0
+          ON CONFLICT(device_id) DO UPDATE SET token_hash=excluded.token_hash,created_at=excluded.created_at,revoked_at=NULL
+          WHERE permission_device_bindings.owner_id=excluded.owner_id
+            AND permission_device_bindings.revoked_at IS NOT NULL
+            AND permission_device_bindings.token_hash<>excluded.token_hash`).bind(owner,now,deviceId),
+        env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+          SELECT ?,?,?,NULL,'DEVICE_BOUND',?,? WHERE changes()=1`)
+          .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({device_id:deviceId}))
+      ]);
+      if (Number(result.meta?.changes || 0) !== 1)
+        return fail('PERMISSION_DEVICE_ENROLLMENT_CONFLICT_OR_UNAVAILABLE',409);
+      return json({ok:true,device_id:deviceId},201);
+    }
+    // Revocation is owner-scoped and idempotent; never expose credential hashes.
+    const bindingRevoke = url.pathname.match(/^\/api\/permissions\/v1\/devices\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/revoke$/);
+    if (bindingRevoke && request.method === 'POST') {
+      const deviceId = bindingRevoke[1];
+      const row = await env.DB.prepare('SELECT device_id FROM permission_device_bindings WHERE device_id=? AND owner_id=?').bind(deviceId, owner).first();
+      if (!row) return fail('PERMISSION_DEVICE_BINDING_NOT_FOUND', 404);
+      const now = Date.now();
+      await env.DB.batch([
+        env.DB.prepare('UPDATE permission_device_bindings SET revoked_at=? WHERE device_id=? AND owner_id=? AND revoked_at IS NULL').bind(now,deviceId,owner),
+        env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+          SELECT ?,?,?,NULL,'DEVICE_UNBOUND',?,? WHERE changes()=1`)
+          .bind(crypto.randomUUID(),owner,actor,now,JSON.stringify({device_id:deviceId})),
+        env.DB.prepare(`INSERT INTO permission_audit(event_id,owner_id,actor_id,grant_id,action,event_at,details_json)
+          SELECT 'revoke-'||grant_id,owner_id,?,grant_id,'GRANT_REVOKED',?,'{}'
+          FROM permission_grants WHERE owner_id=? AND device_id=? AND scope='mel:execute' AND status='ACTIVE'
+          ON CONFLICT(event_id) DO NOTHING`).bind(actor,now,owner,deviceId),
+        env.DB.prepare("UPDATE permission_grants SET status='REVOKED',revoked_at=? WHERE owner_id=? AND device_id=? AND scope='mel:execute' AND status='ACTIVE'").bind(now,owner,deviceId)
+      ]);
+      return json({ok:true,device_id:deviceId,revoked:true});
+    }
+    if (url.pathname === API + '/devices' && request.method === 'GET') {
+      const rows = await env.DB.prepare(`SELECT b.device_id,b.created_at,b.revoked_at, CASE WHEN b.revoked_at IS NOT NULL THEN 'REVOKED' WHEN d.id IS NULL THEN 'MISSING' WHEN d.token_hash IS NOT b.token_hash THEN 'ROTATED' WHEN d.halted<>0 THEN 'HALTED' ELSE 'ACTIVE' END AS status FROM permission_device_bindings b LEFT JOIN computer_devices d ON d.id=b.device_id WHERE b.owner_id=? ORDER BY b.device_id`).bind(owner).all();
+      return json({ok:true,can_enroll:canEnroll,devices:rows.results || []});
+    }
     if (url.pathname === API + '/audit' && request.method === 'GET') {
       const grantId = receiptGrantId(url);
       if (grantId === false) return fail('PERMISSION_GRANT_ID_INVALID');

@@ -811,3 +811,23 @@ test('receipt readback survives inventory truncation and never crosses owner bou
     assert.equal((await get(path+query+'&grant_id='+grant.id)).status,400);
   }
 });
+
+test('permission center exposes device controls while MEL grant issuance is disabled',async()=>{
+ const html=await (await maybeHandlePermissionBroker(request('/permission-center'),env())).text();
+ assert.ok(html.includes('id="bindDevice"'));
+ assert.ok(html.includes('id="bindSubmit" disabled'));
+ assert.ok(html.includes('<option disabled>mel:execute'));
+ assert.ok(html.includes("await call('/devices',opts)"));
+ assert.ok(html.includes('confirm:true'));
+});
+
+
+test('device mutations reject a stale displayed owner before any D1 write',async()=>{
+ const e=env();
+ for(const path of ['/api/permissions/v1/devices','/api/permissions/v1/devices/pc-01/revoke']){
+  const response=await maybeHandlePermissionBroker(request(path,'POST',{device_id:'pc-01',confirm:true},{'x-mel-expected-permission-owner':'other'}),e);
+  assert.equal(response.status,409);
+  assert.equal((await response.json()).code,'PERMISSION_OWNER_CHANGED');
+ }
+ assert.equal(e.DB.audit.length,0);
+});

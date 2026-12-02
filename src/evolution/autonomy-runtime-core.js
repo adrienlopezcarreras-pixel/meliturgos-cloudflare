@@ -24,7 +24,7 @@ import { reconcileRuntimeTeacherReplies } from '../teachers/github-reply-reconci
 import { reconcileRuntimeCompletions, findGreenFullCandidateRun, reconcileFailedCandidateRuns } from '../teachers/github-completion-reconciler.js';
 import { reviewVerificationEvidence } from './council-review.js';
 import { requiredLiveChecks, runLiveChecks, liveProofGate } from './verify-existing-live-checks.js';
-import { runRuntimeWorkDagResumeProof } from './autonomy-proof.js';
+import { runRuntimeWorkDagResumeProof, reserveRuntimeWorkProof } from './autonomy-proof.js';
 import { prepareApprovedImplementationProposal } from './autonomy-implementation-planner.js';
 import { prepareApprovedBridgePackage } from './autonomy-bridge-preparer.js';
 import { droppedTeacherApproval } from '../teachers/owner-max-approval.js';
@@ -930,32 +930,47 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   let implementation = null;
   let bridgePreparation = null;
 
-  if (job) {
+  // A Council veto or failed execution has priority over optional model diagnostics.
+  // Never reserve a proof window while a repair transition must preserve the
+  // exact reviewed state, particularly when the reviewed bytes are unavailable.
+  const pendingRepair = job?.status === 'REPAIR_REQUIRED'
+    || (job?.status === 'READY_FOR_REVIEW' && job.result_json?.dev_bridge?.needs_repair === true);
+  if (job && !pendingRepair) {
     try {
       globalThis.__melTickStage = 'work-dag-proof';
+      if (!env?.AI || typeof env.AI.run !== 'function') {
+        throw Object.assign(new Error('AI_BINDING_MISSING'), { code: 'AI_BINDING_MISSING' });
+      }
       // Production 26/10: this proof hung every tick past 50 s and the job
       // never left QUEUED. It is evidence, not the work: bounded, then skipped.
-      let proofTimer;
-      const proofAbort = new AbortController();
-      const requestedBudget = Number(env?.MEL_WORK_DAG_PROOF_BUDGET_MS ?? 15_000);
-      const proofBudget = Number.isFinite(requestedBudget) && requestedBudget > 0
-        ? Math.min(15_000, requestedBudget) : 15_000;
-      runtimeProof = await Promise.race([
-        runRuntimeWorkDagResumeProof(env, { repository: jobRepository, targetJobId: job.id, signal: proofAbort.signal }),
-        new Promise(resolve => {
-          proofTimer = setTimeout(() => {
-            resolve({ status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_TIMEOUT' });
-            proofAbort.abort();
-          }, proofBudget);
-        }),
-      ]).finally(() => clearTimeout(proofTimer));
-      job = await jobRepository.get(job.id);
+      const reservation = await reserveRuntimeWorkProof(jobRepository, job.id);
+      if (!reservation.run) {
+        runtimeProof = reservation;
+      } else {
+        let proofTimer;
+        const proofAbort = new AbortController();
+        const requestedBudget = Number(env?.MEL_WORK_DAG_PROOF_BUDGET_MS ?? 15_000);
+        const proofBudget = Number.isFinite(requestedBudget) && requestedBudget > 0
+          ? Math.min(15_000, requestedBudget) : 15_000;
+        runtimeProof = await Promise.race([
+          runRuntimeWorkDagResumeProof(env, { repository: jobRepository, targetJobId: job.id, signal: proofAbort.signal }),
+          new Promise(resolve => {
+            proofTimer = setTimeout(() => {
+              resolve({ status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_TIMEOUT' });
+              proofAbort.abort();
+            }, proofBudget);
+          }),
+        ]).finally(() => clearTimeout(proofTimer));
+      }
     } catch (error) {
       runtimeProof = {
         status: 'NOT_VERIFIED',
         code: error?.code || error?.message || 'RUNTIME_WORK_DAG_PROOF_FAILED',
       };
     }
+    // A reservation can persist even when fanout fails. Never carry the old
+    // CAS snapshot into the next state transition.
+    job = await jobRepository.get(job.id);
   }
 
   // A repair result stays inside the same approved goal. Distinguish an
@@ -1391,6 +1406,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       providers_attempted: Number(runtimeProof.providers_attempted || 0),
       successful_candidates: Number(runtimeProof.successful_candidates || 0),
       code: runtimeProof.code || null,
+      retry_after: runtimeProof.retry_after || null,
     } : null,
     teacher_mirror: teacherMirror ? {
       status: teacherMirror.status,

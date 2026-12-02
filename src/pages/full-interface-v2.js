@@ -126,7 +126,7 @@ function requestTimeoutMs(url,method){
   if(value.includes('/api/gen2/connections/'))return 30000;
   // MAX launch prepares a backup and a code sync before enabling MAX; at 45 s
   // the page aborted and the activation never completed (2026-10-24).
-  if(value.includes('/api/gen2/autonomy/max'))return 240000;
+  if(['/api/gen2/autonomy/max','/api/gen2/autonomy/resume','/api/gen2/autonomy/launch-prepare'].some(part=>value.includes(part)))return 240000;
   return method==='GET'?20000:45000;
 }
 function apiErrorMessage(payload,status){
@@ -135,7 +135,14 @@ function apiErrorMessage(payload,status){
   if(code==='PIPEDREAM_CONNECT_TOKEN_FAILED'&&Number(payload?.upstream_status)===400)return 'Pipedream Connect Production n’est pas disponible pour ce projet. Utilise Development (gratuit) ou un plan Production.';
   if(code==='PIPEDREAM_AUTH_FAILED')return 'Identifiants Pipedream refusés. Vérifie le Client ID et le Client Secret.';
   if(code==='PIPEDREAM_NOT_CONFIGURED')return 'Pipedream n’est pas encore configuré.';
-  if(code==='AUTONOMY_LAUNCH_GATE_BLOCKED')return 'Activation refusée';
+  if(code==='AUTONOMY_LAUNCH_GATE_BLOCKED'){
+    const safe=v=>typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,119}$/.test(v);
+    const blockers=Array.isArray(payload?.readiness?.blockers)?payload.readiness.blockers.filter(safe).slice(0,5):[];
+    const statusCode=safe(payload?.preparation_status)?payload.preparation_status:'';
+    const details=[...new Set([statusCode,...blockers].filter(Boolean))].join(' · ');
+    const backupMismatch=blockers.includes('SYSTEM_BACKUP_DEPLOYED_SHA_MISMATCH');
+    return 'Activation refusée'+(backupMismatch?' : sauvegarde vérifiée non liée à la version déployée.':'')+(details?' ('+details+')':'');
+  }
   if(code==='CHAT_DEADLINE_EXCEEDED'||(code==='CHAT_INFERENCE_FAILED'&&String(payload?.detail||'')==='CHAT_DEADLINE_EXCEEDED'))return 'MEL n’a pas pu terminer dans le délai (CHAT_DEADLINE_EXCEEDED). Le serveur s’est arrêté proprement : relance ou découpe la demande.';
   return code||('HTTP '+status);
 }

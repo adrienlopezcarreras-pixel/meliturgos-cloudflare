@@ -473,10 +473,29 @@ export async function runScheduledSystemBackup(env, {
   const interval = resolvedInterval(env, intervalMs);
   const latest = (await service.list({ limit: 1 }))[0] || null;
 
-  if (latest?.id && force !== true) {
-    const verification = await service.verify({ id: latest.id });
-    const latestMs = Date.parse(latest.createdAt || '');
-    if (verification?.ok && Number.isFinite(latestMs) && currentMs - latestMs < interval) {
+  const latestMs = Date.parse(latest?.createdAt || '');
+  const expectedSha = deployedGitSha(env);
+  // Never download/decrypt a large obsolete backup just to discover that it
+  // cannot be reused. A fresh snapshot of a different release is also due.
+  const currentByAge = Number.isFinite(latestMs) && latestMs <= currentMs && currentMs - latestMs < interval;
+  const currentBySha = !expectedSha || (verifiedRestoreMetadata(latest)
+    && String(latest.restoreDeployedGitSha).toLowerCase() === expectedSha);
+  if (latest?.id && force !== true && currentByAge && currentBySha) {
+    let verification;
+    try {
+      verification = await service.verify({ id: latest.id });
+    } catch (error) {
+      // Only proven envelope corruption permits renewal. Wrong keys, access,
+      // transport and unexpected errors remain fail-closed.
+      if (!['BACKUP_ENCRYPTED_CIPHERTEXT_INTEGRITY_MISMATCH',
+            'BACKUP_ENCRYPTED_PLAINTEXT_INTEGRITY_MISMATCH',
+            'BACKUP_DECRYPTED_JSON_INVALID',
+            'BACKUP_DECRYPTED_SNAPSHOT_ID_MISMATCH',
+            'BACKUP_DECRYPTED_SCHEMA_MISMATCH',
+            'BACKUP_DECRYPTED_INTEGRITY_BINDING_MISMATCH'].includes(error?.code)) throw error;
+      verification = { ok: false, code: error.code };
+    }
+    if (verification?.ok) {
       return {
         ok: true,
         status: 'VERIFIED_CURRENT',
@@ -554,7 +573,7 @@ export function riskyChangeBackupGate({ binding = null, restoreProof = null, sha
   if (!binding?.ok || !binding.snapshot_id) return block('BACKUP_RECEIPT_REQUIRED');
   if (sha && binding.deployed_sha !== sha) return block('BACKUP_RECEIPT_SHA_MISMATCH');
   const createdAt = Date.parse(String(binding.snapshot_created_at || ''));
-  if (!Number.isFinite(createdAt) || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');
+  if (!Number.isFinite(createdAt) || !Number.isFinite(now) || createdAt > now || now - createdAt > maxAgeMs) return block('BACKUP_RECEIPT_STALE');
   if (!restoreProof || restoreProof.ok !== true || restoreProof.isolated !== true) return block('ISOLATED_RESTORE_PROOF_REQUIRED');
   if (restoreProof.production_written !== false) return block('RESTORE_WROTE_PRODUCTION');
   const tables = Object.values(restoreProof.tables || {});

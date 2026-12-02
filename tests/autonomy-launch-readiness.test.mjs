@@ -13,6 +13,7 @@ import {
   summarizeAutonomyLaunchCodeSync,
   prepareAutonomyLaunch,
 } from '../src/evolution/launch-readiness.js';
+import { maybeHandleAutonomyApi } from '../src/evolution/autonomy-api.js';
 import { maybeHandlePublicTeacherBridge } from '../src/teachers/public-teacher-api.js';
 import { runScheduledSystemBackup } from '../src/backup/system-backup-runtime.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
@@ -280,6 +281,19 @@ test('prepareAutonomyLaunch reuses exact SHA-bound compact restore proof without
     assert.equal(prepared.status, 'LAUNCH_EVIDENCE_REUSED');
     assert.equal(prepared.backup.status, 'REUSED_VERIFIED_SHA_BOUND_BACKUP');
     assert.equal(prepared.readiness.candidate_sha, sha);
+
+    const ownerEnv={...env,MELITURGOS_USER:'test',MELITURGOS_PASSWORD:'pw'};
+    const auth='Basic '+Buffer.from('test:pw').toString('base64');
+    const prep=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/launch-prepare',{method:'POST',headers:{authorization:auth}}),ownerEnv,{repository:new D1DevJobRepository(DB)});
+    assert.equal(prep.status,200);
+    assert.equal((await prep.json()).cache_status,'PUBLIC_LAUNCH_READINESS_CACHE_WRITTEN');
+    const publicResponse=await maybeHandlePublicTeacherBridge(new Request('http://mel/api/teacher/launch-readiness'),ownerEnv);
+    const published=await publicResponse.json();
+    assert.equal(publicResponse.status,200);
+    assert.equal(published.candidate_sha,sha);
+    assert.equal(published.launch_ready,true);
+    assert.equal(published.mutation_allowed,false);
+    assert.equal('active_work' in published,false);
   } finally {
     DB.close();
   }

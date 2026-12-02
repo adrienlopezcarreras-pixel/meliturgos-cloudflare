@@ -1,0 +1,73 @@
+export const packagePaths = [
+  "assets/MEL-Computer-*.ps1",
+  "windows-companion/**",
+  "tests/windows/companion-*.ps1",
+  "tests/companion-powershell-engine-contract.test.mjs",
+  "tests/companion-exec-pipe-drain.test.mjs",
+  "tests/companion-engine-version.test.mjs",
+  "tests/companion-heartbeat-recovery.test.mjs",
+  "tests/companion-heartbeat-loopback.test.mjs",
+  "tests/windows-companion-powershell-encoding.test.mjs",
+  "tools/mel-companion-mcp.mjs",
+  "tests/mel-companion-mcp.test.mjs",
+  "tests/fixtures/mel-mcp-*.mjs",
+  "dist/MEL-Waveshare-Flash.ps1",
+  "dist/MEL-Computer-Companion.ps1",
+  "src/devices/computer-companion-api.js",
+  "src/security/permission-broker.js",
+  "tests/security/permission-broker.test.mjs",
+  "tests/computer-companion-api.test.mjs",
+  "tests/companion-proposal-capabilities.test.mjs",
+  "tests/companion-signed-proposal-windows.test.mjs",
+  "tests/companion-startup-entry.test.mjs",
+  "scripts/*windows-release*.ps1",
+  "scripts/companion-local-ai-benchmark.ps1",
+  "tests/gen2/windows-release-contract.test.mjs",
+  "tests/gen2/windows-adb-wifi-contract.test.mjs",
+  "tests/gen2/companion-ble-channel.test.mjs",
+  ".github/workflows/windows-release-build.yml",
+  "src/roadmap/master-roadmap.js",
+  "scripts/mel-owner-companion-release.mjs",
+  "src/evolution/companion-owner-release-*.js",
+  "src/evolution/companion-owner-release-*.mjs",
+  "src/evolution/owner-release-cli-auth.mjs",
+  "tests/companion-owner-release-*.test.mjs",
+  "tests/owner-release-cli-auth.test.mjs",
+  "tests/helpers/sqlite-d1.mjs"
+];
+export const uiPaths = [
+  "assets/MEL-Computer-Companion.ps1",
+  "dist/MEL-Computer-Companion.ps1",
+  "src/devices/computer-agent*.js",
+  "src/devices/computer-use.js",
+  "tests/computer-agent.test.mjs",
+  "tests/windows/companion-dev-executor-controls.ps1",
+  "tests/windows/companion-permission-center-controls.ps1",
+  "scripts/mel-dev-bridge.mjs",
+  "windows-companion/MEL-Companion.cs",
+  "tests/windows-companion-unattended-access.ps1",
+  "tests/windows/companion-engine-watchdog.ps1",
+  "tests/windows/companion-system-exec-liveness-smoke.ps1",
+  "tests/windows/companion-result-journal-interprocess.ps1",
+  "tests/windows/companion-signed-proposal-canonical-json.ps1",
+  "tests/windows/companion-signed-terminal-classifier.ps1",
+  "tests/companion-signed-proposal-windows.test.mjs",
+  ".github/workflows/companion-ui-snapshot-windows-ci.yml"
+];
+export const sharedPaths = [
+  "scripts/ci/windows-validation-plan.mjs",
+  "tests/ci-windows-validation-plan.test.mjs"
+];
+export function matches(pattern,path){
+ const re=pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[|\\{}()[\]^$+?.]/g,'\\$&')).join('');
+ return new RegExp('^'+re+'$').test(path);
+}
+export function selectPlan(paths,{event='pull_request',baseRef='main'}={}){
+ if(!Array.isArray(paths)||paths.some(p=>typeof p!=='string'))throw Error('invalid path list');
+ if(event!=='pull_request')return {package:true,ui:false};
+ const all=!paths.length||paths.some(p=>sharedPaths.includes(p)||p==='.github/workflows/windows-release-build.yml');
+ const pkg=all||paths.some(p=>packagePaths.some(g=>matches(g,p)));
+ const uiMatch=all||paths.some(p=>uiPaths.some(g=>matches(g,p)));
+ if(!pkg&&!uiMatch)return {package:true,ui:baseRef==='main'};
+ return {package:pkg,ui:baseRef==='main'&&uiMatch};
+}

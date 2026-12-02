@@ -41,12 +41,19 @@ export function classifyHttpAuthSurface(request) {
   // Broker authentication is isolated from operator authentication. Match only
   // implemented paths and methods; never delegate a general prefix.
   if ((method === 'GET' && (path === '/permission-center' ||
-      ['/api/permissions/v1/health', '/api/permissions/v1/grants', '/api/permissions/v1/audit'].includes(path))) ||
-      (method === 'POST' && (['/api/permissions/v1/grants', '/api/permissions/v1/authorize'].includes(path) ||
-        /^\/api\/permissions\/v1\/grants\/[a-zA-Z0-9-]{36}\/revoke$/.test(path)))) {
+      ['/api/permissions/v1/health', '/api/permissions/v1/grants', '/api/permissions/v1/audit', '/api/permissions/v1/devices'].includes(path))) ||
+      (method === 'POST' && (['/api/permissions/v1/grants', '/api/permissions/v1/authorize', '/api/permissions/v1/devices'].includes(path) ||
+        /^\/api\/permissions\/v1\/grants\/[a-zA-Z0-9-]{36}\/revoke$/.test(path) ||
+        /^\/api\/permissions\/v1\/devices\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/revoke$/.test(path) ||
+        /^\/api\/permissions\/v1\/jobs\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/assign$/.test(path)))) {
     return Object.freeze({ kind: 'BROKER_OWNER_AUTH', path, method });
   }
 
+  // Only these five mutations delegate to the MEL WORK handler, which
+  // verifies the Broker owner or explicitly enabled bound device credential.
+  if (method === 'POST' && /^\/api\/mel\/work\/v1\/jobs\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/(claim|heartbeat|checkpoint|complete|fail)$/.test(path)) {
+    return Object.freeze({ kind: 'DELEGATED_STRONG_AUTH', path, method });
+  }
   if (!path.startsWith('/api/')) return Object.freeze({ kind: 'NON_API', path, method });
 
   if (

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
-import { runRuntimeWorkDagResumeProof, findVerifiedRuntimeWorkProof } from '../src/evolution/autonomy-proof.js';
+import { runRuntimeWorkDagResumeProof, findVerifiedRuntimeWorkProof, reserveRuntimeWorkProof } from '../src/evolution/autonomy-proof.js';
 
 test('runtime proof recovers an interrupted idempotent Work DAG node through live .augmentio plumbing and persists evidence', async () => {
   const aiCalls = [];
@@ -90,4 +90,39 @@ test('a concurrent checkpoint is not overwritten by proof persistence', async ()
   await assert.rejects(() => runRuntimeWorkDagResumeProof(env, { repository: concurrent, targetJobId: job.id }), { code: 'JOB_UPDATE_CONFLICT' });
   assert.equal((await repository.get(job.id)).result_json.checkpoint, 'newer');
   assert.equal((await repository.get(job.id)).result_json.autonomy_proofs, undefined);
+});
+
+test('failed or interrupted scheduled diagnostic keeps a durable cooldown without certifying a job', async t => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  t.after(() => db.close());
+  const repository = new D1DevJobRepository(db);
+  const job = await repository.create({ id: 'proof-cooldown', requested_by: 'mel-autonomy', goal: 'target' });
+  const first = await reserveRuntimeWorkProof(repository, job.id, { now: 1000000 });
+  assert.equal(first.run, true);
+  const restarted = new D1DevJobRepository(db);
+  const during = await reserveRuntimeWorkProof(restarted, job.id, { now: 1000001 });
+  assert.equal(during.run, false);
+  assert.equal(during.code, 'RUNTIME_WORK_DAG_PROOF_COOLDOWN');
+  assert.equal(during.retry_after, 1300000);
+  assert.equal(await findVerifiedRuntimeWorkProof(restarted, { targetJobId: job.id }), null);
+  const resumed = await reserveRuntimeWorkProof(restarted, job.id, { now: 1300000 });
+  assert.equal(resumed.run, true);
+  const env = { AI: { async run(model) { return { response: 'ack:'+model }; } } };
+  await runRuntimeWorkDagResumeProof(env, { repository: restarted, targetJobId: job.id });
+  const verified = await reserveRuntimeWorkProof(restarted, job.id, { now: 1300001 });
+  assert.equal(verified.run, false);
+  assert.equal(verified.status, 'VERIFIED');
+  assert.equal(verified.reused, true);
+});
+
+test('a concurrent proof reservation cannot spend a second diagnostic window', async () => {
+  const repository = new D1DevJobRepository(null, { memoryStore: new Map() });
+  const job = await repository.create({ id: 'proof-window-race', requested_by: 'mel-autonomy', goal: 'target' });
+  const contenders = await Promise.all([
+    reserveRuntimeWorkProof(repository, job.id, { now: 1000000 }),
+    reserveRuntimeWorkProof(repository, job.id, { now: 1000000 }),
+  ]);
+  assert.equal(contenders.filter(x => x.run).length, 1);
+  assert.equal(await findVerifiedRuntimeWorkProof(repository, { targetJobId: job.id }), null);
 });
