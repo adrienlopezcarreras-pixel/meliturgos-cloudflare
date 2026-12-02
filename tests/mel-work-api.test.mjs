@@ -203,3 +203,55 @@ test('MEL API requires a live owner-bound device association at every boundary',
     }finally{db.prepare=prepare}
   } finally {db.close();}
 });
+
+
+test('bound device token authenticates only its exact MEL WORK device, with explicit enablement and grant', async()=>{
+  const db=sqliteD1();
+  try{
+    const e=env(db),repo=new D1DevJobRepository(db);
+    const job=await repo.create({id:'mel-work-device-token-01',requested_by:'via-test',goal:'device credential boundary'});
+    await seedGrant(db);await seedBinding(db);
+    const token='a'.repeat(43),newToken='b'.repeat(43);
+    const digest=async token=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(token)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+    const hash=await digest(token),newHash=await digest(newToken);
+    await db.prepare('UPDATE computer_devices SET token_hash=?').bind(hash).run();
+    await db.prepare('UPDATE permission_device_bindings SET token_hash=?').bind(hash).run();
+    const body={agent_id:'via-win-01',device_id:'VIA-PC-01',idempotency_key:'claim:device-token:1'};
+    const call=(op,extra={},credential=token)=>app.fetch(new Request('https://mel.test/api/mel/work/v1/jobs/'+job.id+'/'+op,{
+      method:'POST',headers:{authorization:'Bearer '+credential,'x-mel-computer-id':'VIA-PC-01','content-type':'application/json'},
+      body:JSON.stringify({...body,...extra})
+    }),e,{});
+    assert.equal((await call('claim')).status,401,'device mode is disabled by default');
+    e.MEL_WORK_DEVICE_AUTH_ENABLED='true';
+    assert.equal((await call('claim',{},'z'.repeat(43))).status,401);
+    assert.equal((await call('claim',{device_id:'OTHER-PC'})).status,403);
+    const accepted=await call('claim',{owner:'spoofed'});
+    assert.equal(accepted.status,200);
+    const lease=(await accepted.json()).result;
+    assert.equal(lease.owner_id,'adrien');assert.equal(lease.device_id,'VIA-PC-01');
+    assert.equal('credentialHash' in lease,false);
+    // Rotate both records after authentication, but before final SQL update:
+    // matching each other is insufficient; the original credential must match too.
+    const prepare=db.prepare.bind(db);
+    let injected=false;
+    db.prepare=(sql)=>{
+      const stmt=prepare(sql);
+      if(sql.startsWith('UPDATE dev_jobs SET status=?,result_json=json_set')){
+        const run=stmt.run.bind(stmt);
+        stmt.run=async()=>{
+          if(!injected){injected=true;await prepare('UPDATE computer_devices SET token_hash=?').bind(newHash).run();await prepare('UPDATE permission_device_bindings SET token_hash=?').bind(newHash).run()}
+          return run();
+        };
+      }
+      return stmt;
+    };
+    try{
+      assert.equal((await call('complete')).status,403);
+      assert.equal(injected,true);
+      assert.equal((await repo.get(job.id)).status,'QUEUED');
+    }finally{db.prepare=prepare}
+    assert.equal((await call('heartbeat')).status,401);
+    await db.prepare("UPDATE permission_grants SET status='REVOKED'").run();
+    assert.equal((await call('heartbeat',{},newToken)).status,403);
+  }finally{db.close()}
+});

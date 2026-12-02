@@ -1,5 +1,6 @@
 import { permissionBrokerPrincipal, permissionBrokerDeviceAllowed } from '../core/security.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
+import { resolveBoundComputerPrincipal } from '../security/permission-device-binding.js';
 
 const PREFIX = '/api/mel/work/v1/jobs/';
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -28,7 +29,14 @@ export async function maybeHandleMelWorkApi(request, env, { repository = null, n
   const url = new URL(request.url);
   if (!url.pathname.startsWith(PREFIX)) return null;
   if (request.method !== 'POST') return response({ ok: false, code: 'METHOD_NOT_ALLOWED' }, 405);
-  const principal = permissionBrokerPrincipal(request, env);
+  if (request.headers.get('sec-fetch-site') === 'cross-site' ||
+      (request.headers.has('origin') && request.headers.get('origin') !== url.origin))
+    return response({ ok:false, code:'CROSS_SITE_MUTATION_DENIED' },403);
+  const deviceMode = request.headers.has('x-mel-computer-id');
+  // Never fall back to owner credentials after a failed device authentication.
+  const bound = deviceMode && env.MEL_WORK_DEVICE_AUTH_ENABLED === 'true'
+    ? await resolveBoundComputerPrincipal(env, request, { includeCredentialHash:true }) : null;
+  const principal = deviceMode ? bound : permissionBrokerPrincipal(request, env);
   if (!principal) return response({ ok: false, code: 'AUTH_REQUIRED' }, 401);
   const match = url.pathname.slice(PREFIX.length).match(/^([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\/(claim|heartbeat|checkpoint|complete|fail)$/);
   if (!match || !safeJobId(match[1])) return response({ ok: false, code: 'MEL_WORK_ROUTE_INVALID' }, 404);
@@ -37,10 +45,11 @@ export async function maybeHandleMelWorkApi(request, env, { repository = null, n
   if (!body) return response({ ok: false, code: 'INVALID_JSON' }, 400);
   const agentId = typeof body.agent_id === 'string' ? body.agent_id : '';
   const deviceId = typeof body.device_id === 'string' ? body.device_id : '';
-  if (!deviceId || !permissionBrokerDeviceAllowed(env, principal, deviceId)) return response({ ok: false, code: 'PERMISSION_DEVICE_NOT_ALLOWED' }, 403);
+  if (!deviceId || (deviceMode ? deviceId !== bound.deviceId : !permissionBrokerDeviceAllowed(env, principal, deviceId))) return response({ ok: false, code: 'PERMISSION_DEVICE_NOT_ALLOWED' }, 403);
   // Only the server may request this constraint. The caller cannot disable
   // it in JSON. Owner credentials alone do not prove a live device identity.
-  const permission = { owner: principal.owner, deviceId, grantId: body.grant_id ?? null, requireBoundDevice: true };
+  const permission = { owner: principal.owner, deviceId, grantId: body.grant_id ?? null, requireBoundDevice: true,
+    ...(deviceMode ? { deviceCredentialHash:bound.credentialHash } : {}) };
   const idempotencyKey = request.headers.get('idempotency-key') || body.idempotency_key || '';
   const repo = repository || new D1DevJobRepository(env.DB, { permissionEnv: env });
   if (repository && !repository.permissionEnv) repository.permissionEnv = env;

@@ -15,6 +15,14 @@ import { isRotatableProviderExhaustion, ROTATABLE_PROVIDER_EXHAUSTION_SQL, PASSI
 // Device association is pinned to the current pairing credential generation.
 // This is an association check, not proof that the HTTP caller is the device.
 const MEL_WORK_BOUND_DEVICE_SQL = "EXISTS (SELECT 1 FROM permission_device_bindings b JOIN computer_devices d ON d.id=b.device_id AND d.token_hash=b.token_hash WHERE b.owner_id=? AND b.device_id=? AND b.revoked_at IS NULL AND d.halted=0)";
+function melWorkBoundDeviceFence(permission) {
+  const credentialHash = permission.deviceCredentialHash;
+  if (credentialHash !== undefined && !/^[0-9a-f]{64}$/.test(credentialHash)) throw new TypeError('MEL_WORK_DEVICE_CREDENTIAL_INVALID');
+  return {
+    sql: credentialHash === undefined ? MEL_WORK_BOUND_DEVICE_SQL : MEL_WORK_BOUND_DEVICE_SQL.slice(0,-1) + ' AND b.token_hash=?)',
+    bindings: [permission.owner, permission.deviceId, ...(credentialHash === undefined ? [] : [credentialHash])],
+  };
+}
 const OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL = `NOT EXISTS (
   SELECT 1 FROM dev_bridge_state AS owner
   WHERE owner.bridge_id='mel-autonomy-control'
@@ -200,7 +208,8 @@ export class D1DevJobRepository {
     if (result.ok !== true || typeof result.grant_id !== 'string' || !result.grant_id) return { ok: false };
     if (permission.requireBoundDevice === true) {
       try {
-        const row = await this.db.prepare("SELECT 1 AS allowed WHERE " + MEL_WORK_BOUND_DEVICE_SQL).bind(owner, deviceId).first();
+        const fence = melWorkBoundDeviceFence(permission);
+        const row = await this.db.prepare("SELECT 1 AS allowed WHERE " + fence.sql).bind(...fence.bindings).first();
         if (row?.allowed !== 1) return { ok: false };
       } catch {
         return { ok: false };
@@ -215,12 +224,12 @@ export class D1DevJobRepository {
 
   melWorkGrantFence(permission, grantId) {
     if (!this.permissionEnv) return { sql: '', bindings: [] };
-    const requireBinding = permission.requireBoundDevice === true;
+    const binding = permission.requireBoundDevice === true ? melWorkBoundDeviceFence(permission) : null;
     return {
       sql: " AND EXISTS (SELECT 1 FROM permission_grants WHERE grant_id=? AND owner_id=? AND scope='mel:execute' AND resource=? AND device_id=? AND status='ACTIVE' AND expires_at>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))" +
-        (requireBinding ? " AND " + MEL_WORK_BOUND_DEVICE_SQL : ""),
+        (binding ? " AND " + binding.sql : ""),
       bindings: [grantId, permission.owner, permission.deviceId, permission.deviceId,
-        ...(requireBinding ? [permission.owner, permission.deviceId] : [])],
+        ...(binding ? binding.bindings : [])],
     };
   }
 

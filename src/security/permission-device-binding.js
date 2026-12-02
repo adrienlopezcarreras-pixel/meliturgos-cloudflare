@@ -2,7 +2,7 @@ import { permissionBrokerDeviceAllowed } from '../core/security.js';
 
 // Explicit, read-only device identity resolution. No implicit ownership migration.
 // A binding must be provisioned by a separately authorized owner workflow.
-export async function resolveBoundComputerPrincipal(env, request) {
+export async function resolveBoundComputerPrincipal(env, request, { includeCredentialHash = false } = {}) {
   const id = request.headers.get('x-mel-computer-id') || '';
   const auth = request.headers.get('authorization') || '';
   const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(auth);
@@ -19,7 +19,7 @@ export async function resolveBoundComputerPrincipal(env, request) {
     const primaryOwner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '');
     const actor = row.owner_id === primaryOwner ? String(env.MELITURGOS_USER || '') : String(env.MEL_PERMISSION_SECONDARY_USER || '');
     if (!permissionBrokerDeviceAllowed(env, {owner:row.owner_id,actor}, id)) return null;
-    return {owner:row.owner_id,deviceId:id};
+    return {owner:row.owner_id,deviceId:id,...(includeCredentialHash ? {credentialHash:hash} : {})};
   } catch {
     return null;
   }
