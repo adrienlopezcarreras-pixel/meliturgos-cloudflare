@@ -37,6 +37,20 @@ const CANONICAL_CANDIDATE_BRANCH = 'candidate/mel-clean-autonomy';
 export const PC_DEVELOPMENTS_PER_TICK = 4;
 export const PC_PARALLEL_DEVELOPMENTS = 2;
 
+// Preserve narrower transport deadlines while closing all injected fetches
+// belonging to this invocation on timeout, including late mock responses.
+export function runtimeScopedFetch(fetchImpl, signal) {
+  return async (input, init = {}) => {
+    signal.throwIfAborted();
+    const child = init.signal || (input instanceof Request ? input.signal : null);
+    const combined = child ? AbortSignal.any([signal, child]) : signal;
+    combined.throwIfAborted();
+    const result = await fetchImpl(input, { ...init, signal: combined });
+    combined.throwIfAborted();
+    return result;
+  };
+}
+
 export async function advanceMoreOnPc({ env, ready = localPcModelReady, run, seed, alreadyRan = 1, limit = PC_DEVELOPMENTS_PER_TICK, selectJobs = null, width = PC_PARALLEL_DEVELOPMENTS, resumeSameJob = false } = {}) {
   const observedEvents = new Set(Array.isArray(seed?.progress?.events) ? seed.progress.events : []);
   const observe = result => {
@@ -349,15 +363,20 @@ async function recordCoreRuntimeFailure(repository, error, { maxAttempts = 3, ep
 
 async function runCoreResilient(env, coreOptions, repository) {
   let passiveRecovery = null;
+  const signal = coreOptions.runtimeSignal;
+  signal?.throwIfAborted();
   try {
     passiveRecovery = await recoverPassiveRuntimeStates(repository, {
       canonicalSha: deployedCandidateSha(env),
       limit: 200,
       activeOnly: true,
     });
+    signal?.throwIfAborted();
     const core = await runCoreAutonomyRuntimeTick(env, coreOptions);
+    signal?.throwIfAborted();
     return core && typeof core === 'object' ? { ...core, passive_recovery: passiveRecovery } : core;
   } catch (error) {
+    signal?.throwIfAborted();
     // Configuration/safety errors must never be converted into a retryable job.
     // Retrying those would hide a bad branch configuration and weaken the
     // candidate-only deployment boundary.
@@ -392,11 +411,13 @@ async function runCoreResilient(env, coreOptions, repository) {
 
     // Once a repeatedly blocking item is quarantined, immediately give the
     // same heartbeat one bounded chance to advance the next executable item.
+    signal?.throwIfAborted();
     if (failure.quarantined) {
       try {
         const next = await runCoreAutonomyRuntimeTick(env, coreOptions);
         return { ...next, recovered_after_quarantine: failure };
       } catch (secondError) {
+        signal?.throwIfAborted();
         if (mustFailClosed(secondError)) throw secondError;
         return {
           ok: false,
@@ -497,6 +518,8 @@ export async function approveAllWaitingTeachersUnderOwnerMax(repository, { sourc
 // external work only when MEL is genuinely idle. Existing active work must be
 // reconciled first so Teacher replies/completions keep their exact job ordering.
 async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = null) {
+  const signal = options.runtimeSignal;
+  signal?.throwIfAborted();
   const control = knownControl || await getAutonomyControl(env?.DB, { memoryState: options.autonomyControlState || null });
   if (control.paused) {
     return {
@@ -533,6 +556,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
     };
   }
 
+  signal?.throwIfAborted();
   const queueHygiene = null;
 
   const benchmarkRuntime = resolveRuntimeBenchmarkEvaluator(env, options);
@@ -548,6 +572,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
   const passiveRecovery = first?.passive_recovery || null;
   if (first?.status==='REPAIR_RESERVED') return first;
 
+  signal?.throwIfAborted();
   let internalTeacherMirror = null;
   try {
     const mirroredInCore = first?.teacher_mirror
@@ -569,6 +594,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
     };
   }
 
+  signal?.throwIfAborted();
   let ownerChatTeacherMirror = null;
   try {
     ownerChatTeacherMirror = await mirrorAllWaitingOwnerChatTeachers({
@@ -584,6 +610,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
     };
   }
 
+  signal?.throwIfAborted();
   if (!control.max_autonomy) {
     return {
       ...first,
@@ -614,6 +641,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
     };
   }
 
+  signal?.throwIfAborted();
   if (!ownerMaxSweep.applied.length) {
     const more = await advanceMoreOnPc({
       env,
@@ -621,6 +649,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
       limit: options.onlyJobId ? 1 : PC_DEVELOPMENTS_PER_TICK,
       resumeSameJob: true,
       run: async ({ onlyJobId } = {}) => {
+        signal?.throwIfAborted();
         bindLocalPcWorkersAi(env, options.runLocalPcModel);
         return preservePreEnsureCreation(await runCoreResilient(env, { ...coreOptions, onlyJobId: onlyJobId || null }, repository), preEnsure);
       },
@@ -649,6 +678,7 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
     limit: options.onlyJobId ? 2 : PC_DEVELOPMENTS_PER_TICK,
     resumeSameJob: true,
     run: async ({ onlyJobId } = {}) => {
+      signal?.throwIfAborted();
       bindLocalPcWorkersAi(env, options.runLocalPcModel);
       return preservePreEnsureCreation(await runCoreResilient(env, { ...coreOptions, onlyJobId: onlyJobId || null }, repository), preEnsure);
     },
@@ -1209,6 +1239,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       : { ...base, watchdog };
   }
 
+  const invocation = new AbortController();
   const stopRenewal = keepAutonomyRuntimeLeaseAlive({ db: leaseArgs.db, owner: leaseArgs.owner, leaseMs: leaseArgs.leaseMs, memoryStore: leaseArgs.memoryStore });
   try {
     // A tick that never answers must not hold MAX (26/10: every tick hung for
@@ -1217,8 +1248,16 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     const tickBudgetMs = Number(options.tickBudgetMs ?? env?.MEL_AUTONOMY_TICK_BUDGET_MS ?? 240_000);
     let timer;
     const raw = await Promise.race([
-      (globalThis.__melTickStage = 'pre-ensure', runAutonomyRuntimeTickUnlocked)(env, { ...options, epochMs, repository: repository || options.repository }, control),
-      new Promise(resolve => { timer = setTimeout(() => resolve({ ok: false, status: 'TICK_TIMEOUT', advanced: false, progress: { advanced: false, block_reason: 'AUTONOMY_TICK_TIMEOUT' } }), tickBudgetMs); }),
+      (globalThis.__melTickStage = 'pre-ensure', runAutonomyRuntimeTickUnlocked)(env, {
+        ...options, epochMs, repository: repository || options.repository,
+        runtimeSignal: invocation.signal, fetchImpl: runtimeScopedFetch(options.fetchImpl || fetch, invocation.signal),
+      }, control),
+      new Promise(resolve => { timer = setTimeout(() => {
+        // Settle the public timeout first, then cancel its transport and
+        // prevent the losing invocation from entering another runtime stage.
+        resolve({ ok: false, status: 'TICK_TIMEOUT', advanced: false, progress: { advanced: false, block_reason: 'AUTONOMY_TICK_TIMEOUT' } });
+        invocation.abort(Object.assign(new Error('AUTONOMY_TICK_TIMEOUT'), { code: 'AUTONOMY_TICK_TIMEOUT' }));
+      }, tickBudgetMs); }),
     ]).finally(() => clearTimeout(timer));
     if (raw?.status === 'TICK_TIMEOUT') {
       const snapshot = repository ? await autonomyProgressSnapshot(repository, options.roadmap || null, epochMs) : {};
@@ -1255,6 +1294,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     }
     return { ...tick, watchdog, countermeasures, ...(repair?{repairing:true,repair_job_id:repair.job_id}: {}) };
   } finally {
+    invocation.abort();
     stopRenewal();
     await releaseAutonomyRuntimeLease({
       db: env?.DB || null,

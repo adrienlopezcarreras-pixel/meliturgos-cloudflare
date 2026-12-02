@@ -801,7 +801,8 @@ export function autonomyQueueReadBlocker(state) {
     : null;
 }
 
-export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false } = {}) {
+export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null } = {}) {
+  runtimeSignal?.throwIfAborted();
   const jobRepository = repository || new D1DevJobRepository(env.DB);
   const activityEpoch = epochMs ?? await readActivityListEpoch(env?.DB, { strict: true });
   const currentRepository = currentAutonomyRepository(jobRepository, activityEpoch, { singleFlight: true });
@@ -813,6 +814,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     applied: [],
   }));
 
+  runtimeSignal?.throwIfAborted();
   globalThis.__melTickStage = 'completions';
   const completions = focused && !repairOnly ? { ok: true, completed: [], rejected: [], skipped: 'FOCUSED_JOB' } : await reconcileRuntimeCompletions({ repository: currentRepository, env, fetchImpl, benchmarkEvaluator, benchmarkModelId }).catch((error) => ({
     ok: false,
@@ -821,9 +823,11 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     rejected: [],
   }));
 
+  runtimeSignal?.throwIfAborted();
   globalThis.__melTickStage = 'candidate-ci';
   const candidateCI = focused && !repairOnly ? { ok: true, repaired: [], skipped: 'FOCUSED_JOB' } : await reconcileFailedCandidateRuns({ repository: currentRepository, env, fetchImpl });
 
+  runtimeSignal?.throwIfAborted();
   // A full-CI failure is discovered here, rather than through the Bridge's
   // result API. Reserve the same repair lane before the supervisor can rotate
   // or select another objective in this tick.
@@ -1119,8 +1123,10 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     try {
       globalThis.__melTickStage = 'council-teacher';
       teacher = await prepareAutonomyTeacherRequest({ env, repository: jobRepository, job, fetchImpl });
+      runtimeSignal?.throwIfAborted();
       job = await jobRepository.get(job.id);
     } catch (error) {
+      runtimeSignal?.throwIfAborted();
       const code = safeDiagnosticCode(error);
       const deferred = providerDeferral(code);
       if (!deferred) throw error;
@@ -1231,9 +1237,11 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         job,
         fetchImpl,
       });
+      runtimeSignal?.throwIfAborted();
       await persistImplementationDiagnostic(jobRepository, job.id, { status: 'READY' });
       job = await jobRepository.get(job.id);
     } catch (error) {
+      runtimeSignal?.throwIfAborted();
       implementation = {
         status: 'NOT_READY',
         code: safeDiagnosticCode(error),
@@ -1279,6 +1287,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       const council = gate.ok && job ? await reviewVerificationEvidence(env, {
         job, implementation, ciRunId, liveChecks, missionTestProof: founderProof,
       }).catch(() => null) : null;
+      runtimeSignal?.throwIfAborted();
       const proofFailureCode = council?.decision === 'MISSION_TEST_EVIDENCE_REQUIRED' && founderProof?.ok === false && /^MISSION_TEST_[A-Z0-9_]+$/.test(String(founderProof.code || ''))
         ? founderProof.code : null;
       const verificationCode = !gate.ok ? gate.code : (proofFailureCode || council?.decision || 'COUNCIL_REVIEW_UNAVAILABLE');
@@ -1332,9 +1341,11 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
           job,
           fetchImpl,
         });
+        runtimeSignal?.throwIfAborted();
         await persistBridgePreparationDiagnostic(jobRepository, job.id, { status: 'READY' }, { attemptId });
         job = await jobRepository.get(job.id);
       } catch (error) {
+        runtimeSignal?.throwIfAborted();
         bridgePreparation = {
           status: 'NOT_READY',
           code: safeDiagnosticCode(error, 'BRIDGE_PREPARATION_FAILED'),
