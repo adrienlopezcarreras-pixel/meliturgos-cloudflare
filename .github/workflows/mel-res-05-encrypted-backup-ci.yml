@@ -8,6 +8,9 @@ on:
   pull_request:
     paths:
       - "src/backup/**"
+      - ".github/workflows/deploy-cloudflare-release.yml"
+      - ".github/workflows/mel-production-backup-recovery.yml"
+      - "tests/production-backup-recovery-workflow.test.mjs"
       - "src/dev/d1-dev-job-repository.js"
       - "tests/maintenance/**"
       - "release-tools/predeploy-backup-refresh/**"
@@ -51,7 +54,7 @@ jobs:
       - name: Repository syntax
         run: npm run check
       - name: Encrypted backup and restore tests
-        run: node --test tests/encrypted-backup-storage.test.mjs tests/backup-system-runtime.test.mjs tests/backup-verified-snapshot.test.mjs tests/restore-service.test.mjs tests/gen2/recovery-drill.test.mjs tests/maintenance/system-restore-proof.test.mjs tests/maintenance/r2-snapshot-discovery.test.mjs
+        run: node --test tests/production-backup-recovery-workflow.test.mjs tests/encrypted-backup-storage.test.mjs tests/backup-system-runtime.test.mjs tests/backup-verified-snapshot.test.mjs tests/restore-service.test.mjs tests/gen2/recovery-drill.test.mjs tests/maintenance/system-restore-proof.test.mjs tests/maintenance/r2-snapshot-discovery.test.mjs
       - name: Normalize branch for candidate-only integration tests
         run: git checkout -B candidate/mel-res-05-encrypted-backup-ci "$(git rev-parse HEAD)"
       - name: Full regression suite

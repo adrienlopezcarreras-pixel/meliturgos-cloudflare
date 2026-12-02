@@ -83,7 +83,7 @@ test('canonical deployment cannot be green before the post-release health suite 
     readFile(new URL('../../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8'),
     readFile(new URL('../../.github/workflows/post-release-proof-suite.yml', import.meta.url), 'utf8'),
   ]);
-  assert.match(deploy, /deploy:\n(?:\s*#[^\n]*\n)*\s+concurrency:\n\s+group:\s*mel-launch-bootstrap-token/);
+  assert.match(deploy, /deploy:\n\s+if: github\.workflow == 'deploy-cloudflare-release' && startsWith\(github\.workflow_ref,[^\n]+\)\n(?:\s*#[^\n]*\n)*\s+concurrency:\n\s+group:\s*mel-launch-bootstrap-token/);
   assert.match(deploy, /post-release-health:\n[\s\S]*needs:\s*deploy[\s\S]*uses:\s*\.\/\.github\/workflows\/post-release-proof-suite\.yml/);
   assert.match(deploy, /name:\s*post-release-health-gate/);
   assert.match(suite, /workflow_call:/);
@@ -133,7 +133,7 @@ test('an official release retains its serving SHA until downstream proofs finish
   assert.ok(pipeline, 'all official releases, including manual dispatch, must queue until the complete previous run finishes');
   assert.equal(pipeline[1], 'mel-production-release-pipeline');
   assert.notEqual(pipeline[1], 'mel-launch-bootstrap-token', 'the parent must not hold the child proof identity lane');
-  assert.match(source, /deploy:\n(?:\s*#[^\n]*\n)*\s+concurrency:\n\s+group:\s*mel-launch-bootstrap-token/);
+  assert.match(source, /deploy:\n\s+if: github\.workflow == 'deploy-cloudflare-release' && startsWith\(github\.workflow_ref,[^\n]+\)\n(?:\s*#[^\n]*\n)*\s+concurrency:\n\s+group:\s*mel-launch-bootstrap-token/);
   assert.match(source, /post-release-health:\n[\s\S]*needs:\s*deploy/);
   assert.match(source, /Require explicit production approval/);
   assert.doesNotMatch(parent, /cancel-in-progress:\s*true/);

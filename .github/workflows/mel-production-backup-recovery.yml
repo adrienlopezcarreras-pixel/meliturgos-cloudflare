@@ -1,0 +1,25 @@
+name: MEL production backup recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_production_sha:
+        description: Exact SHA currently serving production (not the next release)
+        required: true
+        type: string
+
+# The called canonical workflow declares these maximum token permissions.
+# Its backup-only job reduces them to contents: read.
+permissions:
+  contents: read
+  actions: write
+  id-token: write
+
+jobs:
+  recover:
+    uses: ./.github/workflows/deploy-cloudflare-release.yml
+    with:
+      approval: BACKUP_RECOVERY_APPROVED
+      release_branch: release/mel-hardware-v0.1.0
+      expected_sha: ${{ inputs.expected_production_sha }}
+    secrets: inherit
