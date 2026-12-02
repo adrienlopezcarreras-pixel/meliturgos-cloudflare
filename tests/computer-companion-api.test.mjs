@@ -977,7 +977,9 @@ test('expired read-only observation receipt releases the journal without revivin
     else assert.equal(body.code,'COMPUTER_RESULT_NOT_RUNNING');
    }
    const row=await DB.prepare('SELECT status,finished_at,result_json,error_code FROM computer_commands WHERE id=?').bind(id).first();
-   assert.deepEqual(row,{status:'FAILED',finished_at:now-1000,result_json:recorded,error_code:error},id);
+   // node:sqlite returns null-prototype rows; compare every persisted field.
+   assert.ok(row,id);
+   assert.deepEqual({...row},{status:'FAILED',finished_at:now-1000,result_json:recorded,error_code:error},id);
   }
   assert.equal((await post('unknown')).status,409);
  }finally{DB.close();}
