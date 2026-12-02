@@ -1,3 +1,5 @@
+import { deriveDevelopmentJobId } from '../evolution/development-request-identity.js';
+
 // Owner golden rule (26/10): every error, wherever it happens in MEL, becomes a
 // MAX task that fixes it, permanently. Server errors are recorded here once per
 // fingerprint (route + code); the hourly self-audit hands each new or returning
@@ -77,6 +79,36 @@ async function repairSnapshot(db, row, options) {
   return saved ? JSON.parse(saved.request_json) : null;
 }
 
+// Repair only the ledger pointer, never create or execute a missing job.
+// The frozen request and an existing exact canonical job are both required.
+async function reconcileMissingRepairLinks(db, now) {
+  const candidates = (await db.prepare(`SELECT e.fingerprint,e.job_id,e.repairs,s.request_json
+    FROM mel_error_ledger e JOIN mel_error_repair_snapshot s
+      ON s.fingerprint=e.fingerprint AND s.generation=e.repairs
+    WHERE e.status='QUEUED' AND e.queued_at <= ?
+      AND NOT EXISTS (SELECT 1 FROM dev_jobs j WHERE j.id=e.job_id)
+    ORDER BY e.queued_at ASC,e.fingerprint ASC LIMIT 20`).bind(now - DAY_MS).all())?.results || [];
+  for (const row of candidates) {
+    let request;
+    try { request = JSON.parse(row.request_json); } catch { continue; }
+    if (request?.source !== 'error-ledger' || request.requestedBy !== 'mel-autonomy'
+      || request.requestKey !== 'error-ledger:' + row.fingerprint + ':' + Number(row.repairs)
+      || typeof request.goal !== 'string' || !request.goal.trim() || request.goal.length > 4000) continue;
+    const id = await deriveDevelopmentJobId(request);
+    if (id === row.job_id) continue;
+    const job = await db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(id).first();
+    if (!job || job.requested_by !== 'mel-autonomy' || job.goal !== request.goal.trim()) continue;
+    let context;
+    try { context = typeof job.optional_context === 'string' ? JSON.parse(job.optional_context) : job.optional_context; } catch { continue; }
+    if (context?.source !== 'error-ledger') continue;
+    await db.prepare(`UPDATE mel_error_ledger SET job_id=?
+      WHERE fingerprint=? AND status='QUEUED' AND repairs=? AND job_id IS ?
+        AND NOT EXISTS (SELECT 1 FROM dev_jobs WHERE id=mel_error_ledger.job_id)
+        AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=?)`)
+      .bind(id,row.fingerprint,Number(row.repairs),row.job_id,id).run();
+  }
+}
+
 /** Hourly: hand new errors, and errors back after a repair, to MAX. */
 export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit = MAX_REPAIRS_PER_RUN } = {}) {
   if (!db?.prepare) return { ok: true, status: 'SKIPPED_NO_DB', queued: 0 };
@@ -90,6 +122,7 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
   // Failed/cancelled jobs retain the existing retry policy.
   const table = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='dev_jobs'").first();
   if (table) {
+    await reconcileMissingRepairLinks(db, now);
     await db.prepare(`UPDATE mel_error_ledger SET status = 'OPEN'
       WHERE status = 'QUEUED' AND last_seen > queued_at + ?
       AND EXISTS (SELECT 1 FROM dev_jobs j WHERE j.id=mel_error_ledger.job_id
@@ -126,11 +159,12 @@ export async function queueErrorRepairs(db, { enqueue, now = Date.now(), limit =
   }
   // Diagnose missing canonical jobs without replaying unknown side effects.
   // Keep the sample bounded and never include the stored request payload.
+  const reconciliationTable = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='dev_jobs'").first();
   const missing = (await db.prepare(`SELECT e.job_id,e.repairs,
       CASE WHEN s.generation=e.repairs THEN 1 ELSE 0 END AS snapshot_present
     FROM mel_error_ledger e LEFT JOIN mel_error_repair_snapshot s ON s.fingerprint=e.fingerprint
     WHERE e.status='QUEUED' AND e.queued_at <= ?
-    ${table ? 'AND NOT EXISTS (SELECT 1 FROM dev_jobs j WHERE j.id=e.job_id)' : ''}
+    ${reconciliationTable ? 'AND NOT EXISTS (SELECT 1 FROM dev_jobs j WHERE j.id=e.job_id)' : ''}
     ORDER BY e.queued_at ASC,e.fingerprint ASC LIMIT 21`).bind(now - DAY_MS).all())?.results || [];
   const reconciliation = {
     status: missing.length ? 'RECONCILIATION_REQUIRED' : 'NO_MISSING_REPAIRS',
