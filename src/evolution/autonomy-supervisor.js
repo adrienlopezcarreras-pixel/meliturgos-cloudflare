@@ -8,7 +8,7 @@ import { approvedEvolutionRoadmap } from '../roadmap/evolution-autonomy-queue.js
 import { flattenRoadmap, ROADMAP_STATUSES, isClosedRoadmapStatus } from '../roadmap/master-roadmap.js';
 import { isClaimedPreparedDevBridgeJob } from '../dev/bridge-job-state.js';
 import { providerRetryContext, isRotatableProviderExhaustion, isLegacyRequeuedMission, isSecondPassQueued, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
-import { unmetSoftwarePrerequisites, createSoftwarePrerequisiteChecker, preparedBypassesExhaustion } from './own-roadmap-advance.js';
+import { createSoftwarePrerequisiteChecker, preparedBypassesExhaustion } from './own-roadmap-advance.js';
 export { providerRetryContext } from './provider-exhaustion-rotation.js';
 
 // Strict category order: roadmap, recorded errors, then ecosystem watches.
@@ -555,10 +555,16 @@ export class AutonomySupervisor {
     if (retiringExecution) return { created: false, job: null, next: current.next, complete: false,
       external_progress: { job_id: retiringExecution.id, status: 'ROADMAP_RETIRED_EXECUTION_PENDING' } };
 
-    const unfinishedRoadmap = this.roadmap.filter(row => !current.verifiedDependencyIds.includes(row.id));
+    // Use the same fresh state snapshot for all read-only admission guards.
+    const verifiedIds = new Set(current.verifiedDependencyIds);
+    const roadmapById = firstRoadmapById(this.roadmap);
+    const unfinishedRoadmap = this.roadmap.filter(row => !verifiedIds.has(row.id));
+    // Build the prerequisite index only if a guard needs it, once per pass.
+    let prerequisiteChecker;
+    const unmet = item => (prerequisiteChecker ??= createSoftwarePrerequisiteChecker(this.roadmap, current.verifiedDependencyIds))(item);
     if (unfinishedRoadmap.length && !this.onlyJobId) {
       const lower = current.active.find(job => job.requested_by === 'mel-autonomy'
-        && !this.roadmap.some(row => row.id === roadmapIdFromJob(job))
+        && !roadmapById.has(roadmapIdFromJob(job))
         && ['QUEUED','TEACHER_APPROVED','WAITING_TEACHER','COUNCIL_COMPLETE','REPAIR_REQUIRED'].includes(job.status)
         && !['RUNNING','IN_PROGRESS','CLAIMED','READY_FOR_REVIEW'].includes(job.result_json?.dev_bridge?.status));
       if (lower) {
@@ -579,13 +585,13 @@ export class AutonomySupervisor {
         if (job.requested_by !== 'mel-autonomy'
             || isSecondPassQueued(job)
             || !['QUEUED', 'TEACHER_APPROVED'].includes(String(job.status || '').toUpperCase())) return false;
-        const item = this.roadmap.find(row => row.id === roadmapIdFromJob(job));
+        const item = roadmapById.get(roadmapIdFromJob(job));
         return item && (BLOCKED_ROADMAP.has(String(item.status || '').toUpperCase())
-          || unmetSoftwarePrerequisites(item, this.roadmap, current.verifiedDependencyIds).length > 0);
+          || unmet(item).length > 0);
       });
       if (blocked) {
-        const item = this.roadmap.find(row => row.id === roadmapIdFromJob(blocked));
-        const dependencies = unmetSoftwarePrerequisites(item, this.roadmap, current.verifiedDependencyIds);
+        const item = roadmapById.get(roadmapIdFromJob(blocked));
+        const dependencies = unmet(item);
         try {
           await this.repository.update(blocked.id, {
             status: 'WAITING_DEPENDENCY',
@@ -621,10 +627,10 @@ export class AutonomySupervisor {
         return { created: false, job: null, next: current.next, complete: false,
           external_progress: { job_id: wanted.id, status: 'AUTONOMY_FOCUS_NOT_SLOT_OWNER' } };
       }
-      const item = this.roadmap.find(row => row.id === roadmapIdFromJob(wanted));
+      const item = roadmapById.get(roadmapIdFromJob(wanted));
       if (wanted && !item && unfinishedRoadmap.length) return { created: false, job: null, next: current.next, complete: false, external_progress: { job_id: wanted.id, status: 'ROADMAP_PRIORITY_ABSOLUTE' } };
       if (item && (BLOCKED_ROADMAP.has(String(item.status || '').toUpperCase())
-        || unmetSoftwarePrerequisites(item, this.roadmap, current.verifiedDependencyIds).length)) {
+        || unmet(item).length)) {
         return { created: false, job: null, next: current.next, complete: false,
           external_progress: { job_id: wanted.id, status: 'ROADMAP_PREREQUISITES_PENDING' } };
       }
@@ -733,7 +739,7 @@ export class AutonomySupervisor {
         // Do not revive historically retained work for a verified objective.
         // Candidate evidence is preserved for audits, never re-admitted.
         .filter(job => {
-          const item = this.roadmap.find(row => row.id === roadmapIdFromJob(job));
+          const item = roadmapById.get(roadmapIdFromJob(job));
           return !item || !isVerifiedRoadmap(item);
         })
         .sort((a,b) => Number(a.result_json.autonomy_queue_pass.deferred_at||0)
@@ -743,9 +749,9 @@ export class AutonomySupervisor {
       // status and pass marker intact, and try the next passive candidate.
       // Otherwise one missing prerequisite starves every other second turn.
       const eligibleSecondPass = deferredSecondPass.find(job => {
-        const item = this.roadmap.find(row => row.id === roadmapIdFromJob(job));
+        const item = roadmapById.get(roadmapIdFromJob(job));
         return !item || (!BLOCKED_ROADMAP.has(String(item.status || '').toUpperCase())
-          && unmetSoftwarePrerequisites(item, this.roadmap, current.verifiedDependencyIds).length === 0);
+          && unmet(item).length === 0);
       });
       if (eligibleSecondPass) {
         if (typeof this.repository.resumeSecondPassQueued !== 'function') {
