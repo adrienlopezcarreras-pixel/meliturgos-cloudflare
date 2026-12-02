@@ -23,7 +23,7 @@ test('restarts and updates never leave a stale cleanup script installed', () => 
   assert.match(update, /'mel-companion-mcp\.mjs'/);
   assert.match(update, /'Start-MEL-Companion-MCP\.ps1'/);
   assert.match(update, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
-  assert.match(update, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\$null\)/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\[NullString\]::Value\)/);
   assert.match(update, /Move-Item -LiteralPath \$staged -Destination \$to -Force/);
   assert.match(update, /Copy-Item -LiteralPath \$entry\.Backup -Destination \$entry\.Path -Force/);
   assert.match(update, /COMPANION_NATIVE_STOP_UNCONFIRMED/);
@@ -67,7 +67,7 @@ test('the GitHub cleanup reads the repository without a trailing slash', () => {
 test('native Companion updater starts the installed executable, not the extracted ZIP copy', () => {
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
   assert.match(update, /\$stagedExe = \$installedExe \+ '\.new'/);
-  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\$null\)/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\[NullString\]::Value\)/);
   assert.match(update, /Start-Process -FilePath \$installedExe -PassThru/);
   assert.doesNotMatch(update, /Start-Process -FilePath \$packageExe/);
   assert.match(update, /COMPANION_NATIVE_RUNNING_FROM_NON_INSTALLED_PATH/);
@@ -79,7 +79,7 @@ test('MCP/support files are committed only after the installed native process an
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
   const installFunction = update.slice(update.indexOf('function Install-SupportUpdates'), update.indexOf('$nativeUpdateNeeded ='));
   assert.match(installFunction, /COMPANION_SUPPORT_STAGING_HASH_MISMATCH/);
-  assert.match(installFunction, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\$null\)/);
+  assert.match(installFunction, /\[System\.IO\.File\]::Replace\(\$staged,\$to,\[NullString\]::Value\)/);
   assert.match(installFunction, /COMPANION_SUPPORT_ROLLBACK_FAILED/);
   assert.match(installFunction, /throw \$supportError/);
   const consent = update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'");
@@ -95,7 +95,7 @@ test('MCP/support files are committed only after the installed native process an
 test('updater restores the previous EXE only after the new EXE was actually replaced', () => {
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
   assert.match(update, /\$nativeReplaced = \$false/);
-  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\$null\)\s+\$nativeReplaced = \$true/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\[NullString\]::Value\)\s+\$nativeReplaced = \$true/);
   const catchBlock = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
   assert.match(catchBlock, /if \(\$nativeReplaced\)\s*\{/);
   assert.ok(catchBlock.indexOf('if ($nativeReplaced)') < catchBlock.indexOf('Copy-Item -LiteralPath $backupExe'));
@@ -113,6 +113,7 @@ test('updater installs the portrait expected beside the executable and restores 
   assert.match(update, /\$portraitReplaced = \$false/);
   assert.match(update, /COMPANION_PORTRAIT_STAGING_HASH_MISMATCH/);
   assert.match(update, /\$portraitReplaced = \$true/);
+  assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedPortrait,\$installedPortrait,\[NullString\]::Value\)/);
   const portraitInstall = update.indexOf("if ($supportUpdates -contains 'MEL-portrait.png')");
   const nativeStart = update.indexOf('$started = Start-Process -FilePath $installedExe -PassThru');
   const rollback = update.slice(update.indexOf('} catch {\n  $upgradeError = $_'));
