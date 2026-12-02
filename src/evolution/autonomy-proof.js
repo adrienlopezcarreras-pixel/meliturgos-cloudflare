@@ -188,3 +188,34 @@ export async function runRuntimeWorkDagResumeProof(env = {}, {
 
   return persistProof(repository, targetJobId, proof, signal);
 }
+
+// Reserve a diagnostic window before spending model calls. This marker is
+// deliberately separate from evidence and cannot certify a mission. A killed
+// heartbeat leaves the cooldown durable; an existing verified proof wins.
+export async function reserveRuntimeWorkProof(repository, targetJobId, { now = Date.now() } = {}) {
+  const job = await repository.get(targetJobId);
+  if (!job || ['CANCELLED', 'FAILED', 'COMPLETED'].includes(String(job.status || '').toUpperCase())) {
+    return { run: false, status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_TARGET_UNAVAILABLE' };
+  }
+  const proof = proofFromJob(job);
+  if (isVerifiedRuntimeWorkProof(proof, job.id)) {
+    return { run: false, ...proof, reused: true, evidence_job_id: job.id };
+  }
+  const retryAt = Number(job.result_json?.runtime_work_proof_attempt?.retry_after);
+  if (Number.isFinite(retryAt) && retryAt > now) {
+    return { run: false, status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_COOLDOWN', retry_after: retryAt };
+  }
+  const marker = { attempt_id: crypto.randomUUID(), started_at: now, retry_after: now + 5 * 60_000 };
+  let saved;
+  try {
+    saved = await repository.update(job.id, {
+      result_json: { ...job.result_json, runtime_work_proof_attempt: marker },
+    }, { expected: job });
+  } catch (error) {
+    if (error?.code !== 'JOB_UPDATE_CONFLICT') throw error;
+  }
+  if (saved?.result_json?.runtime_work_proof_attempt?.attempt_id !== marker.attempt_id) {
+    return { run: false, status: 'NOT_VERIFIED', code: 'RUNTIME_WORK_DAG_PROOF_CLAIM_CONFLICT' };
+  }
+  return { run: true, retry_after: marker.retry_after };
+}
