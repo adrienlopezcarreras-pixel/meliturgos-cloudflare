@@ -9,7 +9,7 @@ const prefix='/api/via-one/identity/v1/';
 const deviceAssets=new Set(['/via-one/devices','/via-one/devices.css','/via-one/devices.js']);
 const managementAssets=new Set(['/via-one/trusted-devices','/via-one/trusted-devices.css','/via-one/trusted-devices.js']);
 const assets=new Set([...managementAssets,...deviceAssets,'/via-one/login','/via-one/login.css','/via-one/login.js','/via-one/permissions','/via-one/permissions.css','/via-one/permissions.js','/via-one/handoff','/via-one/handoff.css','/via-one/handoff.js']);
-const routes=new Map([['session','GET'],['devices/revocation/list','POST'],['devices/revocation/begin','POST'],['devices/revocation/finish','POST'],['devices/enrollment/reserve','POST'],['devices/enrollment/begin','POST'],['devices/enrollment/consent','POST'],['devices/enrollment/finish','POST'],['handoff/begin','POST'],['handoff/finish','POST'],['permissions','GET'],['permissions/revoke','POST'],['permissions/create','POST'],['permissions/consent/begin','POST'],['permissions/consent/finish','POST'],['passkey/begin','POST'],['passkey/finish','POST'],['password-totp','POST'],['logout','POST']]);
+const routes=new Map([['session','GET'],['device-binding/exchange','POST'],['devices/revocation/list','POST'],['devices/revocation/begin','POST'],['devices/revocation/finish','POST'],['devices/enrollment/reserve','POST'],['devices/enrollment/begin','POST'],['devices/enrollment/consent','POST'],['devices/enrollment/finish','POST'],['handoff/begin','POST'],['handoff/finish','POST'],['permissions','GET'],['permissions/revoke','POST'],['permissions/create','POST'],['permissions/consent/begin','POST'],['permissions/consent/finish','POST'],['passkey/begin','POST'],['passkey/finish','POST'],['password-totp','POST'],['logout','POST']]);
 const safeHeaders={'cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY','strict-transport-security':'max-age=31536000','content-security-policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'"};
 function httpsOrigin(value){try{const u=new URL(value);return u.protocol==='https:'&&u.origin===value?value:null;}catch{return null;}}
 const reply=(status,error,extra={})=>Response.json({ok:false,error},{status,headers:{...safeHeaders,...extra}});
@@ -56,6 +56,10 @@ export async function maybeHandleViaIdentity(request,env={}){
  const method=routes.get(u.pathname.slice(prefix.length));
  if(!u.pathname.startsWith(prefix)||!method)return reply(404,'NOT_FOUND');
  if(request.method!==method)return reply(405,'METHOD_DENIED',{allow:method});
+ if(u.pathname===prefix+'device-binding/exchange'){
+  if(env.VIA_DEVICE_BROWSER_BINDING_ENABLED!=='true'||env.VIA_DEVICE_ENABLED!=='true')return reply(503,'DEVICE_BINDING_UNAVAILABLE');
+  if(request.headers.has('authorization'))return reply(403,'ORIGIN_DENIED');
+ }
  if(u.pathname.startsWith(prefix+'devices/revocation/')){
   if(env.VIA_DEVICE_REVOCATION_ENABLED!=='true')return reply(503,'DEVICE_REVOCATION_UNAVAILABLE');
   if(request.headers.has('authorization'))return reply(403,'ORIGIN_DENIED');
@@ -76,11 +80,12 @@ export async function maybeHandleViaIdentity(request,env={}){
   const set=upstream.headers.get('set-cookie');
   if(set!==null){
    const issue=/^__Host-via_session=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict$/;
+   const bindingIssue=/^__Host-via_binding=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict$/;
    const clear='__Host-via_session=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0';
-   if(upstream.status!==200||!((['password-totp','passkey/finish'].includes(u.pathname.slice(prefix.length))&&issue.test(set))||(u.pathname===prefix+'logout'&&set===clear)))return reply(503,'IDENTITY_UNAVAILABLE');
+   if(upstream.status!==200||!((['password-totp','passkey/finish'].includes(u.pathname.slice(prefix.length))&&issue.test(set))||(u.pathname===prefix+'logout'&&set===clear)||(u.pathname===prefix+'device-binding/exchange'&&bindingIssue.test(set))))return reply(503,'IDENTITY_UNAVAILABLE');
    out.set('set-cookie',set);
   }
-  if(upstream.status===200&&['password-totp','passkey/finish','logout'].includes(u.pathname.slice(prefix.length))&&!set)return reply(503,'IDENTITY_UNAVAILABLE');
+  if(upstream.status===200&&['password-totp','passkey/finish','logout','device-binding/exchange'].includes(u.pathname.slice(prefix.length))&&!set)return reply(503,'IDENTITY_UNAVAILABLE');
   return new Response(upstream.body,{status:upstream.status,headers:out});
  }catch{return reply(503,'IDENTITY_UNAVAILABLE');}
 }
