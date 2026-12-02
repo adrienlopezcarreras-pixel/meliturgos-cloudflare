@@ -37,51 +37,75 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --quiet origin main candidate/mel-clean-autonomy
-          if git merge-base --is-ancestor origin/main origin/candidate/mel-clean-autonomy; then
-            echo "Candidate already contains main."
+          main_sha="$(git rev-parse origin/main)"
+          current_candidate_sha="$(git rev-parse origin/candidate/mel-clean-autonomy)"
+          already_equal=false
+          if [ "$main_sha" = "$current_candidate_sha" ]; then
+            candidate_sha="$main_sha"
+            already_equal=true
+            echo "Candidate already contains main; checking exact qualification."
+          elif git merge-base --is-ancestor origin/main origin/candidate/mel-clean-autonomy; then
+            echo "Candidate already contains main and has its own commits."
+            exit 0
           elif git merge-base --is-ancestor origin/candidate/mel-clean-autonomy origin/main; then
             git push origin origin/main:refs/heads/candidate/mel-clean-autonomy
-            candidate_sha="$(git rev-parse origin/main)"
+            candidate_sha="$main_sha"
             echo "Candidate fast-forwarded to $candidate_sha."
-            # Do not dispatch a second run for a SHA already under qualification,
-            # or dispatch for a candidate that has moved since our fast-forward.
-            observed="$(git ls-remote origin refs/heads/candidate/mel-clean-autonomy | cut -f1)"
-            if [ "$observed" != "$candidate_sha" ]; then
-              echo "CANDIDATE_CI_SUPERSEDED expected=$candidate_sha observed=$observed"
-              exit 0
-            fi
-            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-candidate-ci.yml/runs?branch=candidate%2Fmel-clean-autonomy&head_sha=$candidate_sha&per_page=100")"
-            active="$(jq --arg sha "$candidate_sha" '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha==$sha and .status!="completed")] | length' <<< "$runs")"
-            if [ "$active" -gt 0 ]; then
-              echo "CANDIDATE_FULL_CI_ALREADY_ACTIVE sha=$candidate_sha"
-              exit 0
-            fi
-            # Reuse only successful evidence for the identical SHA with both
-            # original, non-expired proof artifacts. A failed or expired run
-            # cannot satisfy the mandatory gate.
-            successful="$(jq -r --arg sha "$candidate_sha" '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha==$sha and .status=="completed" and .conclusion=="success")][0].id // empty' <<< "$runs")"
-            if [[ "$successful" =~ ^[0-9]+$ ]]; then
-              artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$successful/artifacts?per_page=100")"
-              verified="$(jq '[.artifacts[] | select(.expired==false and .size_in_bytes>0) | .name] | (index("founder-mission-test-evidence")!=null and index("runtime-supply-chain-attestation")!=null)' <<< "$artifacts")"
-              if [ "$verified" = true ]; then
-                echo "CANDIDATE_FULL_CI_ALREADY_VERIFIED sha=$candidate_sha run=$successful"
-                exit 0
-              fi
-            fi
-            # The GITHUB_TOKEN push intentionally suppresses the broad push-event
-            # fan-out. Dispatch only the one mandatory exact-SHA full candidate CI.
-            code="$(curl --silent --show-error --max-time 30 --request POST \
-              --header "Authorization: Bearer $GH_TOKEN" \
-              --header "Accept: application/vnd.github+json" \
-              --header "X-GitHub-Api-Version: 2022-11-28" \
-              --data '{"ref":"candidate/mel-clean-autonomy"}' \
-              --output /dev/null --write-out '%{http_code}' \
-              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/full-candidate-ci.yml/dispatches")"
-            if [ "$code" != "204" ]; then
-              echo "::error::CANDIDATE_FULL_CI_DISPATCH_FAILED http=$code"
-              exit 1
-            fi
-            echo "CANDIDATE_FULL_CI_DISPATCHED exact_ref=candidate/mel-clean-autonomy expected_sha=$candidate_sha http=$code"
           else
             echo "::notice::Candidate has its own commits; left for reconciliation."
+            exit 0
           fi
+          # Do not dispatch a second run for a SHA already under qualification,
+          # or dispatch for a candidate that has moved since our fast-forward.
+          observed="$(git ls-remote origin refs/heads/candidate/mel-clean-autonomy | cut -f1)"
+          if [ "$observed" != "$candidate_sha" ]; then
+            echo "CANDIDATE_CI_SUPERSEDED expected=$candidate_sha observed=$observed"
+            exit 0
+          fi
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-candidate-ci.yml/runs?branch=candidate%2Fmel-clean-autonomy&head_sha=$candidate_sha&per_page=100")"
+          jq -e '.workflow_runs | type == "array"' <<< "$runs" >/dev/null
+          active="$(jq --arg sha "$candidate_sha" '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha==$sha and .status!="completed")] | length' <<< "$runs")"
+          if [ "$active" -gt 0 ]; then
+            echo "CANDIDATE_FULL_CI_ALREADY_ACTIVE sha=$candidate_sha"
+            exit 0
+          fi
+          # Reuse only successful evidence for the identical SHA with both
+          # original, non-expired proof artifacts. A failed or expired run
+          # cannot satisfy the mandatory gate.
+          successful="$(jq -r --arg sha "$candidate_sha" '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha==$sha and .status=="completed" and .conclusion=="success")][0].id // empty' <<< "$runs")"
+          if [[ "$successful" =~ ^[0-9]+$ ]]; then
+            artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$successful/artifacts?per_page=100")"
+            verified="$(jq '[.artifacts[] | select(.expired==false and .size_in_bytes>0) | .name] | (index("founder-mission-test-evidence")!=null and index("runtime-supply-chain-attestation")!=null)' <<< "$artifacts")"
+            if [ "$verified" = true ]; then
+              echo "CANDIDATE_FULL_CI_ALREADY_VERIFIED sha=$candidate_sha run=$successful"
+              exit 0
+            fi
+          fi
+          # Recovery after a successful ref update but failed dispatch: an equal
+          # ref with no run still needs its mandatory CI. On automatic equality
+          # never retry a previously attempted SHA; explicit manual recovery can
+          # retry failed/expired evidence, but not a live or verified run.
+          attempted="$(jq --arg sha "$candidate_sha" '[.workflow_runs[] | select(.head_branch=="candidate/mel-clean-autonomy" and .head_sha==$sha)] | length' <<< "$runs")"
+          if [ "$already_equal" = true ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$attempted" -gt 0 ]; then
+            echo "CANDIDATE_FULL_CI_PREVIOUSLY_ATTEMPTED sha=$candidate_sha"
+            exit 0
+          fi
+          observed="$(git ls-remote origin refs/heads/candidate/mel-clean-autonomy | cut -f1)"
+          if [ "$observed" != "$candidate_sha" ]; then
+            echo "CANDIDATE_CI_SUPERSEDED expected=$candidate_sha observed=$observed"
+            exit 0
+          fi
+          # The GITHUB_TOKEN push intentionally suppresses the broad push-event
+          # fan-out. Dispatch only the one mandatory exact-SHA full candidate CI.
+          code="$(curl --silent --show-error --max-time 30 --request POST \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            --data '{"ref":"candidate/mel-clean-autonomy"}' \
+            --output /dev/null --write-out '%{http_code}' \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/full-candidate-ci.yml/dispatches")"
+          if [ "$code" != "204" ]; then
+            echo "::error::CANDIDATE_FULL_CI_DISPATCH_FAILED http=$code"
+            exit 1
+          fi
+          echo "CANDIDATE_FULL_CI_DISPATCHED exact_ref=candidate/mel-clean-autonomy expected_sha=$candidate_sha http=$code"
