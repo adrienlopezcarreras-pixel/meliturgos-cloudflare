@@ -129,11 +129,11 @@ export function pathMatches(pattern,path) {
  const re=pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[|\\{}()[\]^$+?.]/g,'\\$&')).join('');
  return new RegExp('^'+re+'$').test(path);
 }
-export function selectPlan(changed,{event='pull_request',baseRef='main'}={}) {
+export function selectPlan(changed,{event='pull_request',baseRef='main',excludeProfessor=false}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(!['pull_request','workflow_dispatch'].includes(event))throw new Error('unsupported event');
- const eligible=suites.filter(s=>event==='workflow_dispatch'?s.manual:!s.mainOnly||baseRef==='main');
+ const eligible=suites.filter(s=>(event==='workflow_dispatch'?s.manual:!s.mainOnly||baseRef==='main')&&(!excludeProfessor||s.name!=='professor-ui-audit-ci'));
  const all=event==='workflow_dispatch'||!changed.length||changed.some(p=>sharedPaths.includes(p));
  const matched=eligible.filter(s=>all||changed.some(p=>s.paths.some(g=>pathMatches(g,p))));
- return (matched.length?matched:eligible).map(s=>s.name);
+ return (matched.length||excludeProfessor?matched:eligible).map(s=>s.name);
 }

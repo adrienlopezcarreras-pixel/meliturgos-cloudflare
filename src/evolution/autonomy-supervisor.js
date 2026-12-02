@@ -137,10 +137,29 @@ function providerRecoverySweeps(job) {
   return marker?.context === providerRetryContext(job)
     && Number.isSafeInteger(marker.count) && marker.count >= 0 ? marker.count : 0;
 }
+// An infrastructure-wide failure is not proof of invalid code. Once the
+// normal recovery budget is spent, allow only sparse autonomous probes of
+// the same approved mission. Structural failures still require new context.
+function isProviderOutage(job) {
+  return String(job?.result_json?.autonomy_deferral?.code || '').split(':')[0] === 'ALL_PROVIDERS_FAILED';
+}
+function providerRecoveryAt(job) {
+  const delay = job?.result_json?.autonomy_deferral;
+  const at = Number(delay?.retry_after);
+  const count = providerRecoverySweeps(job);
+  if (!Number.isFinite(at) || at <= 0) return null;
+  if (count < MAX_PROVIDER_RECOVERY_SWEEPS) return at;
+  if (!isProviderOutage(job)) return null;
+  const observed = Number(delay?.observed_at);
+  const resumed = Number(job?.result_json?.provider_recovery_sweep?.resumed_at);
+  const base = Math.max(Number.isFinite(observed) && observed > 0 ? observed : at,
+    Number.isFinite(resumed) && resumed > 0 ? resumed : 0);
+  const backoff = Math.min(6, 2 ** Math.min(3, count - MAX_PROVIDER_RECOVERY_SWEEPS)) * 60 * 60_000;
+  return Math.max(at, base + backoff);
+}
 function providerRecoveryDue(job, now) {
-  const at = Number(job?.result_json?.autonomy_deferral?.retry_after);
-  return providerRecoverySweeps(job) < MAX_PROVIDER_RECOVERY_SWEEPS
-    && Number.isFinite(at) && at > 0 && at <= now;
+  const at = providerRecoveryAt(job);
+  return at !== null && at <= now;
 }
 
 function providerDeferralProgress(job) {
@@ -764,23 +783,22 @@ export class AutonomySupervisor {
           ...retry.result_json,
           previous_provider_deferral: previous,
           provider_recovery_sweep: { context: providerRetryContext(retry),
-            count: providerRecoverySweeps(retry) + 1, resumed_at: now },
+            count: Math.min(Number.MAX_SAFE_INTEGER, providerRecoverySweeps(retry) + 1), resumed_at: now },
           autonomy_deferral: { ...previous, attempts: 0, exhausted: false, retry_after: 0 },
         } }, { expected: retry });
         return { created: false, job: resumed, next: null, complete: false };
       }
       if (!passiveOwner && parkedProviders.length) {
-        const cooling = parkedProviders.filter(job => providerRecoverySweeps(job) < MAX_PROVIDER_RECOVERY_SWEEPS
-          && Number.isFinite(Number(job.result_json.autonomy_deferral.retry_after))
-          && Number(job.result_json.autonomy_deferral.retry_after) > now)
-          .sort((a,b)=>Number(a.result_json.autonomy_deferral.retry_after)-Number(b.result_json.autonomy_deferral.retry_after))[0];
+        const cooling = parkedProviders.filter(job => providerRecoveryAt(job) !== null && providerRecoveryAt(job) > now)
+          .sort((a,b)=>providerRecoveryAt(a)-providerRecoveryAt(b))[0];
         const blocked = cooling || parkedProviders[0];
         return { created: false, job: null, next: null, complete: false,
           external_progress: { job_id: blocked.id, status: 'DEFERRED_PROVIDER_RETRY_PENDING',
             ...providerDeferralProgress(blocked),
             reason: cooling ? 'PROVIDER_RETRY_COOLDOWN' : 'PROVIDER_EXHAUSTED_CONTEXT_REQUIRED',
-            retry_after: cooling ? Number(cooling.result_json.autonomy_deferral.retry_after) : null,
-            recovery_sweeps: providerRecoverySweeps(blocked), max_recovery_sweeps: MAX_PROVIDER_RECOVERY_SWEEPS } };
+            retry_after: cooling ? providerRecoveryAt(cooling) : null,
+            recovery_sweeps: providerRecoverySweeps(blocked),
+            max_recovery_sweeps: isProviderOutage(blocked) ? null : MAX_PROVIDER_RECOVERY_SWEEPS } };
       }
       // No runnable entry does not mean all work is verified. Paused devices,
       // unmet hard dependencies and parked jobs are still open obligations.

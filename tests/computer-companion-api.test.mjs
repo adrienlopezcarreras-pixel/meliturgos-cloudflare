@@ -1,7 +1,7 @@
 import { awaitCompanionProposalForMcp } from '../src/devices/companion-mcp-control.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { maybeHandleComputerApi, COMPUTER_API_BASE } from '../src/devices/computer-companion-api.js';
+import { maybeHandleComputerApi, COMPUTER_API_BASE, heartbeatMetadataUpdate } from '../src/devices/computer-companion-api.js';
 import { maybeHandlePermissionBroker } from '../src/security/permission-broker.js';
 import { CompanionProposalWake } from '../src/devices/companion-proposal-wake.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
@@ -1084,4 +1084,38 @@ test('queue diagnosis preserves the durable result before a claim and never cont
  assert.match(loop,/if \(-not \(Flush-CommandResult\)\) \{ Start-Sleep -Seconds 2; continue \}/);
  assert.match(companion,/\$body\.command_queue_state = \$script:CommandQueueState/);
  assert.match(loop,/COMPUTER_CLAIM_ACK_INVALID/);
+});
+
+test('heartbeat metadata patches preserve concurrent engine evidence and archive state',async()=>{
+ const DB=sqliteD1();
+ try{
+  await DB.prepare('CREATE TABLE computer_devices(id TEXT PRIMARY KEY,metadata TEXT)').run();
+  const id='pc-concurrent-heartbeats';
+  const base={supervisor_heartbeat_at:100,association_archived_at:99,remote_access_enabled:false,heartbeat_diag:{old:'must be replaced'}};
+  await DB.prepare('INSERT INTO computer_devices(id,metadata) VALUES(?,?)').bind(id,JSON.stringify(base)).run();
+  const apply=async patch=>{
+   const update=heartbeatMetadataUpdate(patch);
+   await DB.prepare(`UPDATE computer_devices SET metadata=${update.sql} WHERE id=?`).bind(...update.bindings,id).run();
+  };
+  const read=async()=>JSON.parse((await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind(id).first()).metadata);
+  const engine=heartbeatMetadataUpdate({engine_direct_heartbeat_at:101,command_queue_diag:{state:'journal_delivery_failed',received_at:101},heartbeat_diag:{source:'powershell'}});
+  const supervisor=heartbeatMetadataUpdate({supervisor_heartbeat_at:102});
+  // Both SQL expressions prepared against the same starting row. The later
+  // supervisor write must not overwrite independently published engine fields.
+  for(const update of [engine,supervisor])await DB.prepare(`UPDATE computer_devices SET metadata=${update.sql} WHERE id=?`).bind(...update.bindings,id).run();
+  const actual=await read();
+  assert.equal(actual.engine_direct_heartbeat_at,101);
+  assert.deepEqual(actual.command_queue_diag,{state:'journal_delivery_failed',received_at:101});
+  assert.equal(actual.supervisor_heartbeat_at,102);
+  assert.deepEqual(actual.heartbeat_diag,{source:'powershell'});
+  assert.equal(actual.association_archived_at,99);
+  assert.equal(actual.remote_access_enabled,false);
+  await apply({command_queue_diag:null});
+  assert.equal((await read()).command_queue_diag,null);
+  assert.throws(()=>heartbeatMetadataUpdate({association_archived_at:null}),/COMPUTER_HEARTBEAT_PATCH_INVALID/);
+  assert.throws(()=>heartbeatMetadataUpdate({'x.y':true}),/COMPUTER_HEARTBEAT_PATCH_INVALID/);
+  await DB.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind('bad JSON',id).run();
+  await apply({command_queue_diag:{state:'idle',received_at:103}});
+  assert.deepEqual(await read(),{command_queue_diag:{state:'idle',received_at:103}});
+ }finally{DB.close();}
 });

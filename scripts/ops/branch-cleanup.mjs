@@ -46,14 +46,17 @@ async function gh(path, { method = 'GET' } = {}) {
   return res.status === 204 ? null : res.json();
 }
 
-async function pages(path) {
+// Never return a partial protection inventory when the API or page budget
+// cannot establish completeness. The caller must abort planning/deletion.
+export async function pages(path, { request = gh, maxPages = 100 } = {}) {
   const all = [];
-  for (let page = 1; page <= 100; page += 1) {
-    const rows = await gh(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+  for (let page = 1; page <= maxPages; page += 1) {
+    const rows = await request(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
+    if (!Array.isArray(rows) || rows.length > 100) throw Error('Invalid branch cleanup pagination response');
     all.push(...rows);
-    if (rows.length < 100) break;
+    if (rows.length < 100) return all;
   }
-  return all;
+  throw Error('Incomplete branch cleanup inventory: pagination limit reached');
 }
 
 // Check the planned SHA again at the actual deletion boundary. Git's explicit

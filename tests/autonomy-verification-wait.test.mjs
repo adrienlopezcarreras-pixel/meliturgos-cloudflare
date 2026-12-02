@@ -282,3 +282,43 @@ for (const phase of ['implementation','bridge']) test(`ALL_PROVIDERS_FAILED yiel
   assert.equal(next.job.optional_context.roadmap_id,'MEL-FOUNDER-02');
   assert.equal((await repository.get(id)).result_json.autonomy_completion,undefined);
 });
+
+test('provider-wide outage recovers after durable sparse backoff without a new candidate SHA', async t => {
+  const {persistBridgePreparationDiagnostic}=await import('../src/evolution/autonomy-runtime-core.js');
+  const {repository,id}=await fixture(t);
+  const originalNow=Date.now;
+  let clock=originalNow();
+  const roadmap=[{id:'MEL-FOUNDER-01',title:'A',status:'IN_PROGRESS',priority:'P0'}];
+  try {
+    Date.now=()=>clock;
+    const reject=()=>persistBridgePreparationDiagnostic(repository,id,{status:'NOT_READY',code:'ALL_PROVIDERS_FAILED'});
+    await reject();
+    for(let i=1;i<=3;i++){
+      clock=(await repository.get(id)).result_json.autonomy_deferral.retry_after+1;
+      const resumed=await new AutonomySupervisor({repository,roadmap}).ensureNextJob();
+      assert.equal(resumed.job?.id,id);
+      assert.equal(resumed.job.result_json.provider_recovery_sweep.count,i);
+      await reject();
+    }
+    const before=await repository.get(id);
+    const sha=before.result_json.implementation_proposal.candidate_sha;
+    const failedAt=clock;
+    clock+=300001;
+    const waiting=await new AutonomySupervisor({repository,roadmap}).ensureNextJob();
+    assert.equal(waiting.job,null);
+    assert.equal(waiting.complete,false);
+    assert.equal(waiting.external_progress.retry_after,failedAt+3600000);
+    assert.deepEqual(await repository.get(id),before);
+    clock=waiting.external_progress.retry_after;
+    const recovered=await new AutonomySupervisor({repository,roadmap}).ensureNextJob();
+    assert.equal(recovered.job?.id,id);
+    assert.equal(recovered.job.result_json.provider_recovery_sweep.count,4);
+    assert.equal(recovered.job.result_json.implementation_proposal.candidate_sha,sha);
+    await reject();
+    clock+=300001;
+    const next=await new AutonomySupervisor({repository,roadmap}).ensureNextJob();
+    assert.equal(next.job,null);
+    assert.equal(next.external_progress.retry_after,waiting.external_progress.retry_after+7200000);
+    assert.equal((await repository.list()).length,1);
+  } finally {Date.now=originalNow;}
+});
