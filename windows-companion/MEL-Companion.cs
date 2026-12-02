@@ -1371,10 +1371,12 @@ static class MelApp
         var open = menu.Items.Add("Ouvrir MEL"); var show = menu.Items.Add("Afficher le compagnon");
         var permissions = menu.Items.Add("Autorisations");
         var centralPermissions = menu.Items.Add("Permission Center — droits centraux");
+        var webPermissions = menu.Items.Add("Permission Center — interface web");
         menu.Items.Add("-"); var quit = menu.Items.Add("Quitter MEL Companion");
         open.Click += delegate { OpenMel(); }; show.Click += delegate { ShowMain(); };
         permissions.Click += delegate { using (var form = new PermissionsForm()) form.ShowDialog(); };
-        centralPermissions.Click += delegate { OpenPermissionCenter(); };
+        centralPermissions.Click += delegate { using(var form=new BrokerPermissionsForm()) form.ShowDialog(); };
+        webPermissions.Click += delegate { OpenPermissionCenter(); };
         quit.Click += delegate { Exit(); };
         Tray.ContextMenuStrip = menu;
         Tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowMain(); };

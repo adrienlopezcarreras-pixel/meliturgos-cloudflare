@@ -49,3 +49,10 @@ test('native Permission Center binds mutations to verified identity and exact du
  assert.match(form,/VerifyGrant\(grant,owner,true\);\s*if\(LoadGrants\(\)\)/);
  assert.match(form,/GRANT_CREATED/);assert.match(form,/GRANT_REVOKED/);
 });
+
+
+test('native Permission Center is directly reachable from the Companion tray and web fallback stays separate',()=>{
+ assert.match(source,/centralPermissions\.Click \+= delegate \{ using\(var form=new BrokerPermissionsForm\(\)\) form\.ShowDialog\(\); \}/);
+ assert.match(source,/webPermissions\.Click \+= delegate \{ OpenPermissionCenter\(\); \}/);
+ assert.match(source,/central\.Click\+=delegate \{ using\(var dlg=new BrokerPermissionsForm\(\)\) dlg\.ShowDialog\(this\); \}/);
+});
