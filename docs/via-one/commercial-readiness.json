@@ -1,0 +1,210 @@
+{
+  "schema": "via.one.commercial-readiness.v1",
+  "revision": 1,
+  "product": "VIA ONE",
+  "developer_credit": "Développé par Adrien Lopez",
+  "internal_development_additional_budget_eur": 0,
+  "commercial_release_ready": false,
+  "gates": [
+    {
+      "id": "COM-01",
+      "title": "Séparation des éditions",
+      "requirement": "Builds, clés, configurations et données distinctes; aucun privilège interne accessible au client; non-régression des autorisations existantes.",
+      "acceptance": "Tests négatifs d'usurpation de profil et comparaison des packages distribués.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-02",
+      "title": "Identité et comptes",
+      "requirement": "Inscription, MFA/passkeys, récupération, révocation, isolation, sessions temporaires.",
+      "acceptance": "Tests multi-comptes, appareil inconnu, perte de facteur, récupération.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-03",
+      "title": "Sécurité des actions",
+      "requirement": "Classification par exécuteur, droits Broker et OS distincts, consentement proportionné commercial, audit, arrêt et restauration.",
+      "acceptance": "Tests réels Windows et applications; aucun contournement UAC/antivirus.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-04",
+      "title": "Distribution Windows",
+      "requirement": "Étudier EXE portable signé et MSIX selon compatibilité des moteurs; Partner Center et règles Store; signature et désinstallation.",
+      "acceptance": "Tests WACK lorsque applicable, PC propre, utilisateur standard, antivirus, signature réelle; aucune certification supposée.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-05",
+      "title": "Chaîne logicielle",
+      "requirement": "SBOM, provenance, licences tierces, scans dépendances, secrets, builds traçables, clés protégées.",
+      "acceptance": "Audit artefact final et droits de redistribution; remédiation des vulnérabilités critiques.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-06",
+      "title": "Mises à jour",
+      "requirement": "Canaux séparés, métadonnées signées, anti-rejeu persistant, staging, rollback, migration, rotation et révocation de clés.",
+      "acceptance": "Tests coupure, corruption, mauvaise cible, récupération et retour arrière réels.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-07",
+      "title": "Données personnelles",
+      "requirement": "Cartographie, finalités, base légale, minimisation, rétention, droits, contrats sous-traitants, transferts, AIPD si nécessaire.",
+      "acceptance": "Registre RGPD, politique publique, exercice des droits et vérification des contrats.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-08",
+      "title": "Incidents et vulnérabilités",
+      "requirement": "Procédure PSIRT, signalement responsable, triage, correctifs, communication, obligations CRA et RGPD applicables.",
+      "acceptance": "Exercice d'incident, contacts responsables, délais et notifications documentés.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-09",
+      "title": "IA responsable",
+      "requirement": "Cartographie des usages et rôles AI Act, transparence, limites, évaluations, contrôle humain, injections, fournisseurs et droits.",
+      "acceptance": "Analyse juridique par usage, tests adversariaux, étiquetage applicable et documentation.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-10",
+      "title": "Support",
+      "requirement": "Centre aide, tickets, file assignée, escalade, priorités, notifications, diagnostic consenti et expurgé.",
+      "acceptance": "Création et résolution de ticket réelles; accès agent limité; pas de contrôle distant implicite.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-11",
+      "title": "Maintenance et disponibilité",
+      "requirement": "Statut des services, suivi incidents, SLO mesurés, période de support et fin de vie, sauvegardes indépendantes.",
+      "acceptance": "Exercice de restauration, mesure de disponibilité et procédure EOL.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-12",
+      "title": "Contrats commerciaux",
+      "requirement": "Identifier entité vendeuse, CGV/CGU, mentions légales, licence, garanties, médiation B2C applicable, information précontractuelle.",
+      "acceptance": "Relecture spécialisée et parcours d'achat réel sans ambiguïté.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-13",
+      "title": "Abonnements et consommation",
+      "requirement": "Prix TTC/HT selon clientèle, échéances, renouvellement, quotas, consentement, résiliation, rétractation applicable, export après départ.",
+      "acceptance": "Tests souscription, changement formule, résiliation, remboursement et accès aux données.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-14",
+      "title": "Facturation et fiscalité",
+      "requirement": "Factures, avoirs, taxes, TVA/OSS selon marchés, comptabilité, rapprochement, règles de facturation électronique applicables.",
+      "acceptance": "Validation comptable et fiscale; aucun chiffre d'affaires fictif.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-15",
+      "title": "Paiements et dépôts",
+      "requirement": "Distinguer frais de service, avances et fonds tiers; PSP autorisé, authentification applicable, idempotence, litiges; éviter conservation de fonds clients.",
+      "acceptance": "Qualification réglementaire préalable, tests sandbox PSP, rapprochement et remboursement.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-16",
+      "title": "Coûts et montée en charge",
+      "requirement": "Budgets par client et mission, fournisseurs interchangeables, plafonds, mesure marge, niveaux de service, aucune dépense implicite.",
+      "acceptance": "Test de charge et économie unitaire documentés; 0 EUR additionnel avant décision.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-17",
+      "title": "Accessibilité et ergonomie",
+      "requirement": "UX commune MEL/VIA, clavier, lecteur écran, zoom, contraste; déterminer exigences légales applicables.",
+      "acceptance": "Tests utilisateurs et audit d'accessibilité selon périmètre.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-18",
+      "title": "Propriété et marque",
+      "requirement": "Développé par Adrien Lopez; conserver preuves, examiner droits et contributions IA; vérifier disponibilité du nom.",
+      "acceptance": "Audit propriété intellectuelle, attribution finale et décision de dépôt différée.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-19",
+      "title": "Documentation et marketing",
+      "requirement": "Guides versionnés, configuration requise, limitations explicites, vidéos basées sur fonctions démontrées.",
+      "acceptance": "Vérification des affirmations commerciales contre preuves de qualification.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-20",
+      "title": "Relations éditeurs",
+      "requirement": "Dossier architecture, sécurité, permissions, flux de données, APIs, SBOM, démo et tests Windows; vérifier programmes partenaires et règles de marque.",
+      "acceptance": "Dossier relu, résultats de tests et éventuelle réponse écrite; jamais de label sans accord.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-21",
+      "title": "Qualité et bêta",
+      "requirement": "Inventaire exhaustif, scénarios, tests réels Windows, isolement, performances, bêta volontaire, mesure rétention.",
+      "acceptance": "Preuves exact-HEAD par version et décision de lancement explicite.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-22",
+      "title": "Internationalisation",
+      "requirement": "Langues, localisation, fuseaux, formats, devises, marchés autorisés, règles pays et support.",
+      "acceptance": "Tests de localisation et examen juridique par marché.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-23",
+      "title": "Extensions et intégrations",
+      "requirement": "SDK, scopes, politiques d'éditeurs, OAuth, sandbox, signature, retrait, versions, supply chain.",
+      "acceptance": "Tests d'extensions malveillantes, révocation et compatibilité.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-24",
+      "title": "Administration opérateur",
+      "requirement": "Console client/support/finance séparée, RBAC, accès ponctuels et audit, zéro accès global implicite aux PC.",
+      "acceptance": "Tests d'accès agent et séparation des fonctions; revue des droits.",
+      "state": "not_qualified",
+      "evidence": []
+    },
+    {
+      "id": "COM-25",
+      "title": "Continuité et sortie",
+      "requirement": "Export, import, portabilité, sauvegardes, fermeture compte, récupération après panne, limites hors ligne.",
+      "acceptance": "Restaurer sur PC neuf et démontrer sortie sans verrouillage abusif.",
+      "state": "not_qualified",
+      "evidence": []
+    }
+  ]
+}
