@@ -4,7 +4,7 @@ import {isAcceptedRoadmapCodeJob} from '../roadmap/roadmap-code-acceptance.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
 import { runAutonomyRuntimeTick as runCoreAutonomyRuntimeTick, autonomyTickAdvanced, currentAutonomyRepository } from './autonomy-runtime-core.js';
 import { createRuntimeEvolutionLoader } from '../roadmap/evolution-storage.js';
-import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isLegacyOwnerMaxStop, shouldRestoreOwnerMax, isRollbackAutonomyPause } from './autonomy-control.js';
+import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isLegacyOwnerMaxStop, shouldRestoreOwnerMax, isRollbackAutonomyPause, ownerControlVersion } from './autonomy-control.js';
 import { AutonomySupervisor, selectActionableAutonomyJob, selectActionableAutonomyJobs, setRuntimeRoadmapRegressions, listAutonomySchedulerJobs } from './autonomy-supervisor.js';
 import { activeRoadmapRegressions } from '../roadmap/roadmap-regressions.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
@@ -1145,46 +1145,6 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
 
   validateCandidateBranches(env);
 
-  let repair = repairLane(control);
-  if (repair && repository) {
-    const yielded = await repository.get(repair.job_id);
-    const released = await releaseExhaustedRepairFocus(env?.DB, control, yielded, options.autonomyControlState || null);
-    if (released !== control) {
-      control = released;
-      repair = repairLane(control);
-      // A yielded repair focus must not retain the old job's repository filter.
-      if (!repair) repository = unscopedRepository;
-    }
-  }
-  if (control.repair_invalid || (control.repair && !repair)) return {
-    status:'REPAIR_STATE_UNPROVEN',paused:false,advanced:false,control,
-    progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,block_reason:'REPAIR_STATE_UNPROVEN'},
-  };
-  if (!repair && control.max_autonomy===true && repository) {
-    const held = (await listAutonomySchedulerJobs(repository)).find(job=>job.requested_by==='mel-autonomy'
-      && jobActivityTimestamp(job)>=epochMs && job.status==='REPAIR_REQUIRED');
-    if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
-  }
-  if (repair) {
-    let held = await repository.get(repair.job_id);
-    if (held?.status === 'FAILED' && jobActivityTimestamp(held) >= epochMs) {
-      const recovered = await recoverVerificationEvidence({ env, repository, job: held, control, deployedSha: deployedCandidateSha(env),
-        readControl: () => getAutonomyControl(env.DB, { memoryState: options.autonomyControlState || null }) });
-      if (recovered) held = recovered;
-    }
-    if (!held || jobActivityTimestamp(held)<epochMs || ['FAILED','CANCELLED','COMPLETED'].includes(held.status)) {
-      const waiting = isAcceptedRoadmapCodeJob(held) ? 'REPAIR_AWAITING_VERIFIED_DEPLOYMENT' : 'REPAIR_NEEDS_VALID_PACKAGE';
-      return {status:waiting,paused:false,advanced:false,repairing:true,control,
-        progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:repair.job_id,job_status:held?.status||null,block_reason:waiting}};
-    }
-    if (held.status==='QUEUED') {
-      const claimed=await repository.claimQueuedRepair(held.id,{expected:held});
-      if (!claimed) return {status:'REPAIR_CLAIM_NOT_AUTHORIZED',paused:false,advanced:false,repairing:true,control,
-        progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,block_reason:'REPAIR_CLAIM_NOT_AUTHORIZED'}};
-    }
-    repository=scopeRepairRepository(repository,repair.job_id);
-    options={...options,repository,onlyJobId:repair.job_id,repairOnly:true};
-  }
 
   const owner = String(options.runtimeLeaseOwner || crypto.randomUUID());
   const runtimeLeaseStore = options.runtimeLeaseStore ?? (!env?.DB ? new Map() : null);
@@ -1242,6 +1202,73 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   const invocation = new AbortController();
   const stopRenewal = keepAutonomyRuntimeLeaseAlive({ db: leaseArgs.db, owner: leaseArgs.owner, leaseMs: leaseArgs.leaseMs, memoryStore: leaseArgs.memoryStore });
   try {
+    // All mission mutations, including repair recovery/claims, must enter
+    // under the same runtime lease. Re-read persisted control after waiting.
+    if (env?.DB) {
+      const current = await getAutonomyControl(env.DB, { memoryState: options.autonomyControlState || null });
+      if (current.paused || current.updated_at !== control.updated_at
+          || ownerControlVersion(current) !== ownerControlVersion(control)) {
+        return { ok: false, status: 'AUTONOMY_CONTROL_CHANGED', paused: current.paused,
+          advanced: false, control: current,
+          progress: { advanced: false, events: [], waiting_external: true,
+            work_remaining: null, block_reason: 'AUTONOMY_CONTROL_CHANGED' } };
+      }
+      control = current;
+    }
+    const leasedRepository = env?.DB
+      ? (() => {
+        if (unscopedRepository?.db !== env.DB || typeof unscopedRepository.scopeAutonomyRuntimeWrites !== 'function') {
+          throw Object.assign(new Error('AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED'), { code: 'AUTONOMY_RUNTIME_WRITE_AUTHORITY_REQUIRED' });
+        }
+        return unscopedRepository.scopeAutonomyRuntimeWrites({
+          owner, controlVersion: ownerControlVersion(control), signal: invocation.signal,
+        });
+      })()
+      : unscopedRepository;
+    repository = repairLane(control) && leasedRepository
+      ? scopeRepairRepository(leasedRepository, repairLane(control).job_id)
+      : leasedRepository;
+    let repair = repairLane(control);
+    if (repair && repository) {
+      const yielded = await repository.get(repair.job_id);
+      const released = await releaseExhaustedRepairFocus(env?.DB, control, yielded, options.autonomyControlState || null);
+      if (released !== control) {
+        control = released;
+        repair = repairLane(control);
+        // A yielded repair focus must not retain the old job's repository filter.
+        if (!repair) repository = leasedRepository;
+      }
+    }
+    if (control.repair_invalid || (control.repair && !repair)) return {
+      status:'REPAIR_STATE_UNPROVEN',paused:false,advanced:false,control,
+      progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,block_reason:'REPAIR_STATE_UNPROVEN'},
+    };
+    if (!repair && control.max_autonomy===true && repository) {
+      const held = (await listAutonomySchedulerJobs(repository)).find(job=>job.requested_by==='mel-autonomy'
+        && jobActivityTimestamp(job)>=epochMs && job.status==='REPAIR_REQUIRED');
+      if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
+    }
+    if (repair) {
+      let held = await repository.get(repair.job_id);
+      if (held?.status === 'FAILED' && jobActivityTimestamp(held) >= epochMs) {
+        const recovered = await recoverVerificationEvidence({ env, repository, job: held, control, deployedSha: deployedCandidateSha(env),
+          readControl: () => getAutonomyControl(env.DB, { memoryState: options.autonomyControlState || null }) });
+        if (recovered) held = recovered;
+      }
+      if (!held || jobActivityTimestamp(held)<epochMs || ['FAILED','CANCELLED','COMPLETED'].includes(held.status)) {
+        const waiting = isAcceptedRoadmapCodeJob(held) ? 'REPAIR_AWAITING_VERIFIED_DEPLOYMENT' : 'REPAIR_NEEDS_VALID_PACKAGE';
+        return {status:waiting,paused:false,advanced:false,repairing:true,control,
+          progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:repair.job_id,job_status:held?.status||null,block_reason:waiting}};
+      }
+      if (held.status==='QUEUED') {
+        const claimed=await repository.claimQueuedRepair(held.id,{expected:held});
+        if (!claimed) return {status:'REPAIR_CLAIM_NOT_AUTHORIZED',paused:false,advanced:false,repairing:true,control,
+          progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,block_reason:'REPAIR_CLAIM_NOT_AUTHORIZED'}};
+      }
+      repository=scopeRepairRepository(leasedRepository,repair.job_id);
+      options={...options,repository,onlyJobId:repair.job_id,repairOnly:true};
+    }
+  
     // A tick that never answers must not hold MAX (26/10: every tick hung for
     // minutes, the job stayed QUEUED): give up after the budget and free the lease.
     // 27/10: 50 s cut every Council plan review (438 timeouts at council-teacher).
@@ -1278,7 +1305,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     const watchdog = await recordAutonomyProgressWatchdog(env?.DB || null, tick, {
       maxAutonomy: control.max_autonomy === true,
     }).catch(() => null);
-    const countermeasures = repair || tick.repairing ? [] : await applyObservedCountermeasures(env, repository, control, watchdog, tick).catch(() => []);
+    const countermeasures = invocation.signal.aborted || repair || tick.repairing ? [] : await applyObservedCountermeasures(env, repository, control, watchdog, tick).catch(() => []);
     if (watchdog?.tripped === true) {
       return {
         ...tick,
