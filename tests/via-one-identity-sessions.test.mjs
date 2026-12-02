@@ -48,7 +48,7 @@ test('invalid authentication and membership fail before insert',async t=>{
  const f=fixture(t);
  for(const proof of [null,{...f.proof,method:'legacy_founder'},{...f.proof,verified_at:1},{...f.proof,device_id:'*'}])await assert.rejects(f.service.issue(proof));
  f.deny();await assert.rejects(f.service.issue(f.proof),{code:'VIA_SESSION_MEMBERSHIP_DENIED'});
- assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM via_identity_sessions').get().n,0);
+ assert.equal(f.db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='via_identity_sessions'").get().n,0);
 });
 test('separate commercial and founder contexts, no legacy credential',async t=>{
  const f=fixture(t),a=await f.service.issue(f.proof);
