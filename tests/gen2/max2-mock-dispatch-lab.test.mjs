@@ -196,3 +196,29 @@ test('journal deletion racing next START prevents invocation',()=>fixture(async 
  const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE max2_lab_global_receipts SET'))return stmt;return {bind(...v){stmt.bind(...v);return this;},async run(){await db.prepare('DELETE FROM dev_bridge_state WHERE bridge_id=?').bind('max2-lab:mock-result:'+x.id).run();return stmt.run();}};}};
  assert.equal((await secondDispatch(race,fn)).kind,'WAIT');assert.equal(calls,0);assert.deepEqual(await q(db),{neurons:166,calls:1});
 }));
+
+import {tickMax2CanonicalAdapterLab} from '../../src/evolution/max2-canonical-adapter-lab.js';
+const canonicalDispatch=(db,fn,patch={})=>tickMax2CanonicalAdapterLab(db,snapshot,{...options,mockTransport:fn,...patch});
+test('canonical adapter receives exact model and bounded messages; one shared debit',()=>fixture(async db=>{
+ await boot(db);let calls=0;const fn=async(m,p)=>{calls++;assert.equal(m,model);assert.deepEqual(p,{messages,max_tokens:1000});return result;};
+ assert.equal((await canonicalDispatch(db,fn)).status,'RESERVED');const x=await canonicalDispatch(db,fn);
+ assert.equal(x.kind,'MEASURED_FIXTURE_SETTLED');assert.equal(x.usableOutput,true);
+ assert.equal((await canonicalDispatch(db,fn)).kind,'OBSERVED_SETTLED');assert.equal(calls,1);assert.deepEqual(await q(db),{neurons:66,calls:1});
+}));
+test('canonical adapter empty response still settles usage without qualifying output',()=>fixture(async db=>{
+ await boot(db);const fn=async()=>({response:'',usage:{prompt_tokens:1000,completion_tokens:0}});
+ assert.equal((await canonicalDispatch(db,fn)).status,'RESERVED');
+ const x=await canonicalDispatch(db,fn);assert.equal(x.kind,'MEASURED_FIXTURE_SETTLED');assert.equal(x.usableOutput,false);assert.deepEqual(await q(db),{neurons:32,calls:1});
+}));
+test('canonical adapter transport failure does not retry or charge an invented measure',()=>fixture(async db=>{
+ await boot(db);let calls=0;const fn=async()=>{calls++;throw Error('transport disconnected');};
+ assert.equal((await canonicalDispatch(db,fn)).status,'RESERVED');
+ assert.equal((await canonicalDispatch(db,fn)).code,'LAB_DISPATCH_OUTCOME_UNKNOWN');
+ assert.equal((await canonicalDispatch(db,fn)).code,'LAB_AWAITING_SYNTHETIC_RESULT');
+ assert.equal(calls,1);assert.deepEqual(await q(db),{neurons:100,calls:0});
+}));
+test('canonical adapter requires explicit fake transport and never accepts env binding',()=>fixture(async db=>{
+ await boot(db);let calls=0;
+ const x=await canonicalDispatch(db,undefined,{env:{AI:{run:async()=>{calls++;return result;}}}});
+ assert.equal(x.code,'LAB_MOCK_TRANSPORT_REQUIRED');assert.equal(calls,0);await noDebit(db);
+}));

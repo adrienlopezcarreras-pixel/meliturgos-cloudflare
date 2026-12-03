@@ -101,3 +101,6 @@ Le chat propriétaire et les tâches de fond bornées simulées utilisent les m�
 
 ## Phase 7c — identité immuable des consommateurs communs
 L'identifiant de reçu dérive du seul identifiant stable de demande; le contexte (lane, modèle, bornes, plafond) possède une empreinte distincte et immuable dans le reçu SQL. Un changement de contexte, même de coût égal, ne peut ni créer une autre réservation ni régler la première. Le planificateur utilise la mesure stricte commune au lieu du fallback historique. Trois tests supplémentaires. Schéma de base jetable uniquement, aucune migration de production. Une identité de demande fiable et le raccordement des consommateurs réels restent nécessaires.
+
+## Phase 7d — répétition du vrai adaptateur Workers AI sur transport fictif
+Le dispatch de laboratoire passe par createWorkersAIAdapter, vérifie le modèle, les messages et max_tokens exacts au point de transport, conserve le résultat brut pour le règlement unique. Une réponse vide rejetée par l'adaptateur reste comptabilisée sans qualification. Quatre tests écrits; le binding est exclusivement un double injecté, aucun env réel accepté. Aucune preuve de plafond fournisseur ni d'exécution réelle; la bascule du compteur historique et la maîtrise des appels non texte restent ouvertes.
