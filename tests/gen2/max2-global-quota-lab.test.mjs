@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
-import {installGlobalQuotaLab,reserveGlobalQuotaLab,transitionGlobalQuotaLab,readGlobalQuotaLab} from '../../src/evolution/max2-global-quota-lab.js';
+import {installGlobalQuotaLab,reserveGlobalQuotaLab,transitionGlobalQuotaLab,readGlobalQuotaLab,cancelGlobalQuotaChainLab} from '../../src/evolution/max2-global-quota-lab.js';
 const day='2026-12-03',id='a'.repeat(64),other='b'.repeat(64),proof='c'.repeat(64);
 const request={id,day,estimate:40,reserve:20,cap:100};
 const fixture=async fn=>{const db=sqliteD1();try{await installGlobalQuotaLab(db);await fn(db);}finally{db.close();}};
@@ -84,4 +84,45 @@ test('multi-hop transfer preserves remaining margin until final settlement',()=>
  assert.equal((await readGlobalQuotaLab(db,{day,cap:100})).completionMargin,15);
  expect(await successor(db,{id:third,predecessor:next,estimate:15,reserve:0}),'COMMITTED');await move(db,'START',{id:third});await move(db,'SETTLE',{id:third,actual:10,evidence:proof});
  assert.deepEqual(await readGlobalQuotaLab(db,{day,cap:100}),{kind:'OBSERVED',actualNeurons:45,heldNeurons:0,completionMargin:0,available:55,calls:3});
+}));
+
+const cancel=(db,patch={})=>cancelGlobalQuotaChainLab(db,{missionId:mission,tailId:id,day,expectedStatus:'RESERVED',evidence:proof,...patch});
+test('explicit cancellation of unstarted chain releases hold and margin atomically',()=>fixture(async db=>{
+ await reserve(db,{missionId:mission});expect(await cancel(db),'COMMITTED','CANCELLED');
+ assert.deepEqual(await readGlobalQuotaLab(db,{day,cap:100}),{kind:'OBSERVED',actualNeurons:0,heldNeurons:0,completionMargin:0,available:100,calls:0});
+ expect(await move(db,'START'),'WAIT');expect(await reserve(db,{id:next,missionId:mission}),'WAIT');
+}));
+test('settled cancellation releases only future margin, never actual cost',()=>fixture(async db=>{
+ await chainStart(db);expect(await cancel(db,{expectedStatus:'SETTLED'}),'COMMITTED','CANCELLED');
+ assert.deepEqual(await readGlobalQuotaLab(db,{day,cap:100}),{kind:'OBSERVED',actualNeurons:17,heldNeurons:0,completionMargin:0,available:83,calls:1});
+ expect(await successor(db),'WAIT');expect(await cancel(db,{expectedStatus:'SETTLED'}),'WAIT');
+ assert.equal((await row(db)).neurons,17);
+}));
+test('started or ambiguous receipt cannot be cancelled',()=>fixture(async db=>{
+ await reserve(db,{missionId:mission});await move(db,'START');expect(await cancel(db),'WAIT');
+ expect(await cancel(db,{expectedStatus:'SETTLED'}),'WAIT');assert.equal((await row(db)).neurons,40);
+ assert.equal((await readGlobalQuotaLab(db,{day,cap:100})).completionMargin,20);
+}));
+test('wrong tail, mission, day, status or missing evidence refused',()=>fixture(async db=>{
+ await chainStart(db);
+ for(const patch of [{},{tailId:next,expectedStatus:'SETTLED'},{missionId:other,expectedStatus:'SETTLED'},{day:'2026-12-04',expectedStatus:'SETTLED'},{evidence:null,expectedStatus:'SETTLED'}])expect(await cancel(db,patch),'WAIT');
+ assert.equal((await readGlobalQuotaLab(db,{day,cap:100})).completionMargin,20);
+}));
+test('old tail cannot cancel a chain with a successor',()=>fixture(async db=>{
+ await chainStart(db);await successor(db);expect(await cancel(db,{expectedStatus:'SETTLED'}),'WAIT');
+ expect(await cancel(db,{tailId:next}),'COMMITTED');assert.equal((await row(db)).neurons,17);
+}));
+test('cancellation and start compete with one successful transition',()=>fixture(async db=>{
+ await reserve(db,{missionId:mission});const rs=await Promise.all([cancel(db),move(db,'START')]);
+ assert.equal(rs.filter(x=>x.kind==='COMMITTED').length,1);
+}));
+test('cancellation and successor compete with one successful transition',()=>fixture(async db=>{
+ await chainStart(db);const rs=await Promise.all([cancel(db,{expectedStatus:'SETTLED'}),successor(db)]);
+ assert.equal(rs.filter(x=>x.kind==='COMMITTED').length,1);
+}));
+test('cancellation record cannot be removed or rewritten',()=>fixture(async db=>{
+ await reserve(db,{missionId:mission});await cancel(db);
+ await assert.rejects(async()=>db.prepare('DELETE FROM max2_lab_chain_cancellations WHERE mission_id=?').bind(mission).run());
+ await assert.rejects(async()=>db.prepare('UPDATE max2_lab_chain_cancellations SET evidence=? WHERE mission_id=?').bind(other,mission).run());
+ expect(await reserve(db,{id:next,missionId:mission}),'WAIT');
 }));

@@ -19,13 +19,21 @@ export const LAB_QUOTA_SCHEMA=[
    OR (status!='SETTLED' AND actual IS NULL AND evidence IS NULL))
  )`,
  'CREATE UNIQUE INDEX IF NOT EXISTS max2_lab_quota_single_root ON max2_lab_global_receipts(mission_id) WHERE mission_id IS NOT NULL AND predecessor IS NULL',
+ `CREATE TABLE IF NOT EXISTS max2_lab_chain_cancellations (
+  mission_id TEXT PRIMARY KEY NOT NULL, tail_id TEXT UNIQUE NOT NULL,
+  day TEXT NOT NULL, expected_status TEXT NOT NULL CHECK(expected_status IN ('RESERVED','SETTLED')),
+  evidence TEXT NOT NULL
+ )`,
  `CREATE VIEW IF NOT EXISTS max2_lab_quota_margins AS
  SELECT r.id,r.day,r.reserve FROM max2_lab_global_receipts r
  WHERE r.status IN ('RESERVED','STARTED')
  OR (r.status='SETTLED' AND r.mission_id IS NOT NULL
- AND NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts n WHERE n.predecessor=r.id))`,
+ AND NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts n WHERE n.predecessor=r.id)
+ AND NOT EXISTS(SELECT 1 FROM max2_lab_chain_cancellations c WHERE c.mission_id=r.mission_id))`,
  `CREATE TRIGGER IF NOT EXISTS max2_lab_quota_admit BEFORE INSERT ON max2_lab_global_receipts
  BEGIN
+  SELECT CASE WHEN EXISTS(SELECT 1 FROM max2_lab_chain_cancellations c WHERE c.mission_id=NEW.mission_id)
+   THEN RAISE(ABORT,'LAB_CHAIN_CANCELLED') END;
   SELECT CASE WHEN NEW.predecessor IS NOT NULL AND NOT EXISTS(
    SELECT 1 FROM max2_lab_global_receipts p WHERE p.id=NEW.predecessor
    AND p.mission_id=NEW.mission_id AND p.day=NEW.day AND p.cap=NEW.cap
@@ -49,7 +57,13 @@ export const LAB_QUOTA_SCHEMA=[
   SELECT CASE WHEN NEW.id!=OLD.id OR NEW.day!=OLD.day OR NEW.estimate!=OLD.estimate
    OR NEW.reserve!=OLD.reserve OR NEW.cap!=OLD.cap
    OR NEW.mission_id IS NOT OLD.mission_id OR NEW.predecessor IS NOT OLD.predecessor
-   OR (OLD.mission_id IS NOT NULL AND NEW.status='RELEASED')
+   OR (OLD.mission_id IS NOT NULL AND NEW.status='RELEASED' AND NOT EXISTS(
+    SELECT 1 FROM max2_lab_chain_cancellations c WHERE c.mission_id=OLD.mission_id
+     AND c.tail_id=OLD.id AND c.day=OLD.day AND c.expected_status='RESERVED'
+   ))
+   OR (NEW.status='STARTED' AND EXISTS(
+    SELECT 1 FROM max2_lab_chain_cancellations c WHERE c.mission_id=OLD.mission_id
+   ))
    OR NOT ((OLD.status='RESERVED' AND NEW.status IN ('STARTED','RELEASED'))
         OR (OLD.status='STARTED' AND NEW.status='SETTLED'))
    OR NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget WHERE day=OLD.day AND neurons>=OLD.estimate)
@@ -66,7 +80,30 @@ export const LAB_QUOTA_SCHEMA=[
    neurons=neurons-OLD.estimate+COALESCE(NEW.actual,0),
    calls=calls+CASE WHEN NEW.status='SETTLED' THEN 1 ELSE 0 END
    WHERE day=OLD.day;
- END`
+ END`,
+ `CREATE TRIGGER IF NOT EXISTS max2_lab_cancel_validate BEFORE INSERT ON max2_lab_chain_cancellations
+ BEGIN
+  SELECT CASE WHEN NOT EXISTS(
+   SELECT 1 FROM max2_lab_global_receipts r WHERE r.id=NEW.tail_id
+    AND r.mission_id=NEW.mission_id AND r.day=NEW.day AND r.status=NEW.expected_status
+    AND r.status IN ('RESERVED','SETTLED')
+    AND (r.status='RESERVED' OR r.reserve>0)
+    AND NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts n WHERE n.predecessor=r.id)
+    AND NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts n WHERE n.mission_id=r.mission_id AND n.status='STARTED')
+    AND EXISTS(SELECT 1 FROM mel_ai_neuron_budget b WHERE b.day=r.day AND b.neurons>=0
+      AND (r.status='SETTLED' OR b.neurons>=r.estimate))
+  ) THEN RAISE(ABORT,'LAB_CANCEL_UNSAFE') END;
+ END`,
+ `CREATE TRIGGER IF NOT EXISTS max2_lab_cancel_release AFTER INSERT ON max2_lab_chain_cancellations
+ WHEN NEW.expected_status='RESERVED'
+ BEGIN
+  UPDATE max2_lab_global_receipts SET status='RELEASED'
+   WHERE id=NEW.tail_id AND day=NEW.day AND mission_id=NEW.mission_id AND status='RESERVED';
+ END`,
+ `CREATE TRIGGER IF NOT EXISTS max2_lab_cancel_immutable_update BEFORE UPDATE ON max2_lab_chain_cancellations
+ BEGIN SELECT RAISE(ABORT,'LAB_CANCEL_IMMUTABLE'); END`,
+ `CREATE TRIGGER IF NOT EXISTS max2_lab_cancel_immutable_delete BEFORE DELETE ON max2_lab_chain_cancellations
+ BEGIN SELECT RAISE(ABORT,'LAB_CANCEL_IMMUTABLE'); END`
 ];
 // Deliberately explicit setup; never invoked by reserve/transition.
 export async function installGlobalQuotaLab(db){
@@ -112,4 +149,16 @@ export async function readGlobalQuotaLab(db,{day,cap}={}){
   return {kind:'OBSERVED',actualNeurons:x.neurons-x.held,heldNeurons:x.held,
    completionMargin:x.margin,available:Math.max(0,cap-x.neurons-x.margin),calls:x.calls};
  }catch{return wait('LAB_QUOTA_UNKNOWN');}
+}
+
+// Cancellation is a synthetic fixture, not an authorization. The owner,
+// permission broker and canonical mission would have to attest it separately.
+// The exact tail status prevents racing a dispatch or successor.
+export async function cancelGlobalQuotaChainLab(db,{missionId,tailId,day,expectedStatus,evidence}={}){
+ if(!digest(missionId)||!digest(tailId)||!validDay(day)||!['RESERVED','SETTLED'].includes(expectedStatus)||!digest(evidence))return wait('LAB_CANCEL_INVALID');
+ try{
+  const a=await db.prepare('INSERT INTO max2_lab_chain_cancellations(mission_id,tail_id,day,expected_status,evidence) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM max2_lab_chain_cancellations WHERE mission_id=?)')
+   .bind(missionId,tailId,day,expectedStatus,evidence,missionId).run();
+  return ack(a)?{kind:'COMMITTED',status:'CANCELLED'}:wait('LAB_CANCEL_NOT_CONFIRMED');
+ }catch{return wait('LAB_CANCEL_DENIED_OR_UNCONFIRMED');}
 }
