@@ -88,14 +88,21 @@ jobs:
             echo 'Static deployment prerequisites are incomplete; no deployment will be attempted'
           fi
       - name: Observe live PowerShell OAuth discovery (read-only evidence)
+        shell: bash
         run: |
-          echo '### Production OAuth discovery (expected disabled)' >> "$GITHUB_STEP_SUMMARY"
-          if node scripts/check-companion-powershell-discovery.mjs disabled; then
-            echo 'Both public metadata endpoints match the disabled PowerShell mode.' >> "$GITHUB_STEP_SUMMARY"
+          echo '### Production OAuth discovery (observation only)' >> "$GITHUB_STEP_SUMMARY"
+          if observation="$(node scripts/check-companion-powershell-discovery.mjs --observe)"; then
+            printf '%s\n' "$observation"
+            mode="$(printf '%s' "$observation" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s);if(p.metadata_consistent!==true||p.activation_approved!==false||p.consent_verified!==false||p.execution_verified!==false||!["disabled","auth-only","enabled"].includes(p.observed_mode))process.exit(1);process.stdout.write(p.observed_mode)})')"
+            echo "Observed metadata mode: $mode." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$mode" = enabled ]; then
+              echo '::warning::Both endpoints advertise PowerShell; authorization and execution remain unverified.'
+            fi
           else
-            echo 'Live discovery did not verify the disabled mode; deployment readiness remains unproven.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Live metadata inconsistent or unavailable; deployment readiness remains unproven.' >> "$GITHUB_STEP_SUMMARY"
             echo '::warning::Live PowerShell OAuth discovery not verified; no deployment attempted.'
           fi
+          echo 'Observation only: deployment readiness remains unproven; consent, grants and execution are not verified.' >> "$GITHUB_STEP_SUMMARY"
       - name: Syntax-check authorization Worker and consent renderer
         run: node --check src/companion-auth/index.js && node --check src/companion-auth/consent-page.js
       - name: Run OAuth bootstrap and token boundary tests
