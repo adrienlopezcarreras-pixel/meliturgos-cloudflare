@@ -26,6 +26,12 @@ function checkpointGate(f,id,day,missionId){
    gate.sql+=" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND last_seen=? AND status=? AND metadata_json=?)";
    gate.args.push(o.lastSeen,o.status,o.raw);
   }
+  if(f.runtimeLease!==undefined){
+   const l=f.runtimeLease;
+   if(!f.ownerControl||!l||typeof l.owner!=='string'||!/^[A-Za-z0-9_.:-]{1,180}$/.test(l.owner))return null;
+   gate.sql+=" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat' AND status=? AND last_seen>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))) AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-global-maintenance-fence' AND status='PAUSED')";
+   gate.args.push('LEASED:'+l.owner);
+  }
   return gate;
  }catch{return null;}
 }
