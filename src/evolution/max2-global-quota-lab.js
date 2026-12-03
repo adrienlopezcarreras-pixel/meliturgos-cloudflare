@@ -41,6 +41,12 @@ function checkpointGate(f,id,day,missionId){
    gate.sql+=" AND EXISTS(SELECT 1 FROM dev_jobs WHERE id=? AND created_at=? AND updated_at=? AND status=? AND requested_by=?"+cols.map(k=>' AND '+k+' IS ?').join('')+" AND id=("+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+"))";
    gate.args.push(j.id,j.created_at,j.updated_at,j.status,j.requested_by,...cols.map(k=>j[k]));
   }
+  if(f.providerProof!==undefined){
+   const p=f.providerProof;
+   if(!f.missionRow||!p||!uint(p.lastSeen)||!uint(p.expiresAt)||typeof p.raw!=='string'||p.raw.length>32768)return null;
+   gate.sql+=" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='VERIFIED' AND last_seen=? AND metadata_json=? AND ?>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))";
+   gate.args.push('runtime-proof:cloudflare-zero-cost',p.lastSeen,p.raw,p.expiresAt);
+  }
   return gate;
  }catch{return null;}
 }
