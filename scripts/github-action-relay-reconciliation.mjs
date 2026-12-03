@@ -97,3 +97,35 @@ export function selectRelayLogJob(jobs, runId) {
       !['success','failure','cancelled'].includes(steps[0].conclusion)) return null;
   return job.id;
 }
+
+// Assemble the recovery pipeline without any capability to re-dispatch a workflow.
+// The caller provides authenticated repository reads and the existing result writer.
+export async function reconcileRelayClaims({candidates,runs,repository,currentRunId,token,readJobs,writeReceipt,fetchImpl=fetch,now=Date.now()}={}) {
+  if (!Array.isArray(candidates) || !candidates.length) return {examined:0,recovered:0,unresolved:0};
+  const claims=candidates.slice(0,50);
+  const runIds=selectRelayLogRuns(runs,{repository,currentRunId,now});
+  const evidence=[];
+  let incomplete=false;
+  for(const runId of runIds) {
+    try {
+      const jobId=selectRelayLogJob(await readJobs(runId),runId);
+      if(!jobId) { incomplete=true; continue; }
+      const logs=await downloadRelayJobLog({repository,jobId,token,fetchImpl});
+      if(logs===null) { incomplete=true; continue; }
+      evidence.push({runId,logs});
+    } catch { incomplete=true; }
+  }
+  let recovered=0;
+  // Do not write a receipt if any selected source could not be inspected.
+  if(!incomplete) {
+    for(const claim of claims) {
+      const matches=evidence.map(({runId,logs})=>matchRelayAcceptance(claim,logs,{repository,relayRunId:runId,now})).filter(Boolean);
+      if(matches.length!==1) continue;
+      try {
+        const response=await writeReceipt({job_id:claim.id,status:'DISPATCHED',result:matches[0]});
+        if(response?.ok===true && response.job?.id===claim.id && response.job?.status==='DISPATCHED') recovered++;
+      } catch { /* Leave the claim unresolved; never re-dispatch. */ }
+    }
+  }
+  return {examined:claims.length,recovered,unresolved:claims.length-recovered,incomplete};
+}
