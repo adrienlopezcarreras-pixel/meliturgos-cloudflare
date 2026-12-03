@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns} from '../scripts/ci/linux-contracts-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs'];
-const select=(changed,opts={})=>selectPlan(changed,{files,...opts});
+const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
+const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
 test('benchmark-only and compute-only changes avoid npm installation and unrelated gates',()=>{
  const b=select(['tests/gen2/companion-benchmark-ui.test.mjs']);
  assert.deepEqual(b.families,['companion-benchmark-ui-ci']);
@@ -386,7 +387,7 @@ test('MAX2 lab files route all tracked lab tests directly without replacing lega
   assert.ok(p.tests.includes('tests/max-passive-queue-single-flight.test.mjs'));
   assert.equal(selectCampaigns(changed).linux,true);
  }
- assert.throws(()=>select(['src/evolution/max2-policy.js']),/missing MAX2 laboratory tests/);
+ assert.throws(()=>select(['src/evolution/max2-policy.js'],{files}),/missing MAX2 laboratory tests/);
  const unrelated=select(['tests/gen2/companion-benchmark-ui.test.mjs'],{files:[...files,...lab]});
  assert.ok(lab.every(t=>!unrelated.tests.includes(t)));
 });
