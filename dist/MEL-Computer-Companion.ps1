@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.35"
+$Version = "1.5.36"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -933,6 +933,60 @@ function Initialize-UiAutomation {
   $script:UiAutomationReady = $true
 }
 
+# Opaque, best-effort UIA identity; no field value or document text is included.
+function Get-SignedInputContext([IntPtr]$ExpectedForeground) {
+  try {
+    Initialize-UiAutomation
+    if ([MelNative]::GetForegroundWindow() -ne $ExpectedForeground) { return "" }
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($ExpectedForeground)
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $root -or $null -eq $focused) { return "" }
+    $current = $focused.Current
+    if ($current.ProcessId -ne $root.Current.ProcessId -or $current.IsPassword -or
+        -not $current.IsEnabled -or -not $current.HasKeyboardFocus -or
+        [string]$current.ControlType.ProgrammaticName -notin @("ControlType.Edit","ControlType.Document","ControlType.ComboBox")) { return "" }
+    $focusId = $focused.GetRuntimeId()
+    if ($null -eq $focusId -or $focusId.Length -eq 0) { return "" }
+    $title = [string]$root.Current.Name
+    if (-not $title -or (Test-SensitiveObservationText $title) -or
+        (Test-SensitiveObservationText ([string]$current.Name)) -or
+        (Test-SensitiveObservationText ([string]$current.AutomationId))) { return "" }
+    $process = (Get-Process -Id $root.Current.ProcessId -ErrorAction Stop).ProcessName
+    # Firefox tabs share an HWND. Require one selected native browser tab,
+    # even when the editor is the address bar; refuse if UIA cannot identify it.
+    if ($process -ne "firefox") { return "" }
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::AutomationIdProperty, "TabsToolbar")
+    $toolbar = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -eq $toolbar) { return "" }
+    $tabCondition = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+    $selected = @()
+    foreach ($tab in $toolbar.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCondition)) {
+      $selection = $null
+      if ($tab.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection) -and $selection.Current.IsSelected) {
+        $selected += $tab
+      }
+    }
+    if ($selected.Count -ne 1) { return "" }
+    $tabId = $selected[0].GetRuntimeId()
+    if ($null -eq $tabId -or $tabId.Length -eq 0) { return "" }
+    if ([MelNative]::GetForegroundWindow() -ne $ExpectedForeground -or
+        -not $focused.Equals([System.Windows.Automation.AutomationElement]::FocusedElement)) { return "" }
+    $material = ConvertTo-Json -Compress -InputObject @($ExpectedForeground.ToInt64().ToString(), $title, ($tabId -join ","), ($focusId -join ","))
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($material))).Replace("-","").ToLowerInvariant()) }
+    finally { $sha.Dispose() }
+  } catch { return "" }
+}
+
+function Assert-SignedInputContext([IntPtr]$ExpectedForeground,[string]$ExpectedContext) {
+  if ($ExpectedContext -cnotmatch '^[a-f0-9]{64}$' -or
+      (Get-SignedInputContext $ExpectedForeground) -cne $ExpectedContext) {
+    throw "SIGNED_PROPOSAL_INPUT_CONTEXT_CHANGED"
+  }
+}
+
 function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
   Initialize-UiAutomation
   if ([MelNative]::GetForegroundWindow() -ne $ExpectedForeground) {
@@ -1305,6 +1359,11 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         throw "SIGNED_PROPOSAL_EXPECTED_PROCESS_MISMATCH"
       }
     }
+    $inputContext = [string]$payload.expected_input_context
+    if ($payload.PSObject.Properties.Name -contains "expected_input_context") {
+      if ($action -ne "windows.input.type") { throw "SIGNED_PROPOSAL_INPUT_CONTEXT_INVALID" }
+      Assert-SignedInputContext $foreground $inputContext
+    }
     $session=Get-SignedControlGrant
     $consentReason=if($session){"single_use_action"}else{"grant_missing_or_invalid"}
     $grantTarget=if($isWindowAction){$activationWindow}else{$foreground}
@@ -1535,7 +1594,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       }
     }else{
       Assert-FocusedEditable $foreground
-      Type-Text $typedText
+      Type-Text $typedText $foreground $inputContext
     }
     $status="completed"
     $stage="completed"
@@ -1641,7 +1700,7 @@ function Poll-SignedProposalOnce([int]$WaitMs = 0) {
       if($caps.proposals_enabled -ne $true){$script:SignedProposalKey=$null;return}
     }
     if(-not $script:SignedProposalKey){$null=Get-SignedProposalKey}
-    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next?wait_ms=$WaitMs&window_binding=1" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
+    $response=Invoke-WebRequest -Uri "$Server/api/computer/v1/proposals/next?wait_ms=$WaitMs&window_binding=1&input_context_binding=1" -Method GET -Headers (Headers) -TimeoutSec 8 -UseBasicParsing
     if([int]$response.StatusCode -eq 204){return}
     if([int]$response.StatusCode -ne 200){return}
     # The server signs UTF-8 JSON. Decode the raw bytes independently of the
@@ -2153,7 +2212,7 @@ function Key-Token([string]$key) {
   }
 }
 
-function Type-Text([string]$text) {
+function Type-Text([string]$text, [IntPtr]$ExpectedForeground = [IntPtr]::Zero, [string]$ExpectedContext = "") {
   $oldData = $null
   $hadOld = $false
   try {
@@ -2161,7 +2220,9 @@ function Type-Text([string]$text) {
     $hadOld = ($null -ne $oldData)
   } catch {}
   try {
+    if ($ExpectedContext) { Assert-SignedInputContext $ExpectedForeground $ExpectedContext }
     [System.Windows.Forms.Clipboard]::SetText($text)
+    if ($ExpectedContext) { Assert-SignedInputContext $ExpectedForeground $ExpectedContext }
     [System.Windows.Forms.SendKeys]::SendWait("^v")
   } finally {
     # Restore every available clipboard format, not just plain text. Never
@@ -4567,6 +4628,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   }
   $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
   if ($null -eq $root) { throw "UI_SNAPSHOT_WINDOW_UNREADABLE" }
+  $inputContext = if ($trackForeground -and -not $elementName -and $pageOffset -lt 0) { Get-SignedInputContext $hwnd } else { "" }
   $clock = [System.Diagnostics.Stopwatch]::StartNew()
   $useful = @('Button','Edit','MenuItem','Hyperlink','ListItem','TabItem','CheckBox','RadioButton','ComboBox','TreeItem','Document','SplitButton','Slider','Spinner','DataItem','Text','HeaderItem','Menu','MenuBar','ToolBar')
   $items = New-Object System.Collections.Generic.List[object]
@@ -4711,7 +4773,9 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     $nextOffset = if ($truncated -and $index -gt $pageOffset -and $index -le 10000) { $index } else { $null }
     $pageInfo = @{ offset=$pageOffset; window_handle=$hwnd.ToInt64().ToString(); next_offset=$nextOffset }
   }
+  if ($sensitiveContentDetected -or -not $inputContext -or (Get-SignedInputContext $hwnd) -cne $inputContext) { $inputContext = "" }
   return [ordered]@{
+    input_context = $inputContext
     window_title = $title
     process = $process
     elements = $items.ToArray()
@@ -4875,7 +4939,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
         throw "UI_SNAPSHOT_DESKTOP_CHANGED"
       }
-      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; sensitive_content_detected=$snapshot.sensitive_content_detected; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows; element_page=$snapshot.element_page }
+      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; input_context=$snapshot.input_context; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; sensitive_content_detected=$snapshot.sensitive_content_detected; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows; element_page=$snapshot.element_page }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission
