@@ -926,34 +926,49 @@ async function runSelfAuditCycle(env = {}, {
   const deferredRepairs = [];
   const checkedJobs = new Map();
   const terminalStatuses = new Set(['CANCELLED','FAILED','COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED']);
-  for (const row of [...outcomeLoop.persisting, ...outcomeLoop.escalated]) {
-    const jobId = outcomeLoop.ledger[row.code]?.job_id;
+  const resolutionCandidates = new Set(outcomeLoop.resolved.map(row=>row.code));
+  for (const row of [...outcomeLoop.persisting, ...outcomeLoop.escalated, ...outcomeLoop.resolved]) {
+    const jobId = state.outcome_repairs?.[row.code]?.job_id;
+    const resolving = resolutionCandidates.has(row.code);
     let status = 'REPAIR_ID_UNAVAILABLE';
     if (jobId) {
       if (!checkedJobs.has(jobId)) {
-        let observed;
+        let observed, finishedAt = null;
         try {
           const job = deps.getDevJob ? await deps.getDevJob(jobId)
             : env?.DB ? await new D1DevJobRepository(env.DB).get(jobId) : null;
           observed = job ? clean(job.status, 80).toUpperCase() || 'REPAIR_STATUS_UNKNOWN' : 'REPAIR_JOB_NOT_FOUND';
+          finishedAt = job?.updated_at ?? null;
           // Successful delivery needs a subsequent observation; an audit that
           // began before the terminal update cannot prove an ineffective fix.
           if (['COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED'].includes(observed)) {
-            const finishedAt = job.updated_at;
             if (!Number.isSafeInteger(finishedAt) || finishedAt <= 0)
               observed = 'REPAIR_COMPLETION_TIME_UNAVAILABLE';
             else if (finishedAt >= current) observed = 'REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED';
           }
         } catch { observed = 'REPAIR_LOOKUP_UNAVAILABLE'; }
-        checkedJobs.set(jobId, observed);
+        checkedJobs.set(jobId, {status:observed,finishedAt});
       }
-      status = checkedJobs.get(jobId);
+      const observed = checkedJobs.get(jobId);
+      status = observed.status;
+      if (resolving && terminalStatuses.has(status)) {
+        if (!Number.isSafeInteger(observed.finishedAt) || observed.finishedAt <= 0)
+          status = 'REPAIR_COMPLETION_TIME_UNAVAILABLE';
+        else if (observed.finishedAt >= current) status = 'REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED';
+      }
     }
     if (!terminalStatuses.has(status)) deferredRepairs.push({ code: row.code, job_id: jobId || null, status });
   }
   const deferredCodes = new Set(deferredRepairs.map(row => row.code));
   outcomeLoop.persisting = outcomeLoop.persisting.filter(row => !deferredCodes.has(row.code));
   outcomeLoop.escalated = outcomeLoop.escalated.filter(row => !deferredCodes.has(row.code));
+  // Absence from a complete audit is not proof of completion while the
+  // linked job can still execute. Restore the exact durable entry.
+  for (const row of outcomeLoop.resolved.filter(row=>deferredCodes.has(row.code)))
+    outcomeLoop.ledger[row.code] = state.outcome_repairs[row.code];
+  outcomeLoop.resolved = outcomeLoop.resolved.filter(row=>!deferredCodes.has(row.code))
+    .map(row=>({...row, linked_job_status:checkedJobs.get(row.job_id)?.status,
+      resolution_basis:'complete_audit_after_terminal_job'}));
   const freshCodes = new Set(currentFindings.map(row=>row.code));
   const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code))];
   const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
@@ -1059,7 +1074,8 @@ async function runSelfAuditCycle(env = {}, {
     : null;
   const taskFailures = results.filter(row => row.ok !== true).map(row => ({ name: row.name, error: row.error || row.compact?.error || 'FAILED' }));
   const unresolvedFailureCount = taskFailures.length + previousStressFailures.length + recurring.length
-    + pendingSummary.filter(row=>row.needs_refresh).reduce((n,row)=>n+row.count,0);
+    + pendingSummary.filter(row=>row.needs_refresh).reduce((n,row)=>n+row.count,0)
+    + deferredRepairs.length + outcomeLoop.escalated.length;
   const auditDegraded = unresolvedFailureCount > 0;
 
   const lastRuns = { ...(state.last_runs || {}) };
