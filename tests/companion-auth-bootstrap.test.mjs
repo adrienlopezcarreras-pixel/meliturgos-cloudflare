@@ -585,3 +585,55 @@ test('PowerShell metadata observation reports the stage without granting release
   }
   await assert.rejects(observePowerShellDiscovery(async()=>({ok:false})),/DISCOVERY_HTTP_ERROR/);
 });
+
+test('resource activation binding delta admits only three exact PowerShell variables and never confers approval', async()=>{
+  const {verifyResourceStageBindingDelta}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={expectedSubject:'github%3A325292704',expectedActor:'fixture-actor',expectedOwner:'fixture-owner'};
+  const plain=(name,text)=>({name,type:'plain_text',text});
+  const baseline={success:true,result:{bindings:[
+    plain('MCP_RESOURCE_URL',melConfig.vars.MCP_RESOURCE_URL),plain('MCP_OAUTH_ISSUER',melConfig.vars.MCP_OAUTH_ISSUER),
+    plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),plain('MCP_OAUTH_OWNER_SUB',ids.expectedSubject),
+    plain('MELITURGOS_USER',ids.expectedActor),plain('MEL_PERMISSION_OWNER_ID',ids.expectedOwner),
+    plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'},
+    {name:'EXISTING_SECRET',type:'secret_text'}, {name:'EXISTING_KV',type:'kv_namespace',namespace_id:'fixture-kv'}
+  ]}};
+  const candidate=structuredClone(baseline);
+  candidate.result.bindings.push(plain('COMPANION_MCP_POWERSHELL_ENABLED','true'),
+    plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',ids.expectedSubject),
+    plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',ids.expectedOwner));
+  const proof={binding_delta_verified:true,activation_approved:false,device_grant_verified:false,secret_values_verified:false,code_identity_verified:false};
+  assert.deepEqual(verifyResourceStageBindingDelta(baseline,candidate,ids),proof);
+  const reordered=structuredClone(candidate);
+  reordered.result.bindings.reverse();
+  reordered.result.bindings=reordered.result.bindings.map(b=>Object.fromEntries(Object.entries(b).reverse()));
+  assert.deepEqual(verifyResourceStageBindingDelta(baseline,reordered,ids),proof);
+  const existing=structuredClone(baseline);
+  existing.result.bindings.push(plain('COMPANION_MCP_POWERSHELL_ENABLED','false'),
+    plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',ids.expectedSubject),
+    plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',ids.expectedOwner));
+  assert.deepEqual(verifyResourceStageBindingDelta(existing,candidate,ids),proof);
+  const edit=(name,patch)=>{const copy=structuredClone(candidate);Object.assign(copy.result.bindings.find(b=>b.name===name),patch);return copy;};
+  for(const [name,patch,code] of [
+    ['COMPANION_MCP_POWERSHELL_ENABLED',{text:'false'},'RESOURCE_CANDIDATE_MAPPING_INVALID'],
+    ['MCP_OAUTH_POWERSHELL_OWNER_SUB',{text:'wrong'},'RESOURCE_CANDIDATE_MAPPING_INVALID'],
+    ['MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',{type:'secret_text'},'RESOURCE_CANDIDATE_MAPPING_INVALID'],
+    ['MCP_OAUTH_POWERSHELL_OWNER_SUB',{extra:true},'RESOURCE_CANDIDATE_MAPPING_INVALID'],
+    ['AUTH_SERVER',{service:'other'},'RESOURCE_UNRELATED_BINDINGS_CHANGED'],
+    ['COMPANION_MCP_DESKTOP_ENABLED',{text:'false'},'RESOURCE_UNRELATED_BINDINGS_CHANGED'],
+    ['EXISTING_KV',{namespace_id:'other'},'RESOURCE_UNRELATED_BINDINGS_CHANGED'],
+    ['EXISTING_SECRET',{type:'plain_text'},'RESOURCE_UNRELATED_BINDINGS_CHANGED'],
+    ['MEL_PERMISSION_OWNER_ID',{text:'other'},'RESOURCE_UNRELATED_BINDINGS_CHANGED']
+  ])assert.throws(()=>verifyResourceStageBindingDelta(baseline,edit(name,patch),ids),new RegExp(code));
+  for(const name of ['MCP_OAUTH_POWERSHELL_OWNER_SUB','EXISTING_SECRET']){
+    const copy=structuredClone(candidate);
+    copy.result.bindings=copy.result.bindings.filter(b=>b.name!==name);
+    assert.throws(()=>verifyResourceStageBindingDelta(baseline,copy,ids),/RESOURCE_(CANDIDATE_MAPPING_INVALID|UNRELATED_BINDINGS_CHANGED)/);
+  }
+  const extra=structuredClone(candidate);extra.result.bindings.push(plain('UNEXPECTED_FLAG','true'));
+  assert.throws(()=>verifyResourceStageBindingDelta(baseline,extra,ids),/RESOURCE_UNRELATED_BINDINGS_CHANGED/);
+  const duplicate=structuredClone(candidate);duplicate.result.bindings.push(duplicate.result.bindings[0]);
+  assert.throws(()=>verifyResourceStageBindingDelta(baseline,duplicate,ids),/RESOURCE_CANDIDATE_BINDINGS_INVALID/);
+  assert.throws(()=>verifyResourceStageBindingDelta(baseline,candidate,{...ids,expectedOwner:'wrong'}),/RESOURCE_OWNER_MISMATCH/);
+  assert.doesNotMatch(JSON.stringify(proof),/fixture-|github%3A/);
+});

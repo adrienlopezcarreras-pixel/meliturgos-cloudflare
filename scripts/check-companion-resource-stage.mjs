@@ -44,6 +44,36 @@ export function verifyResourceStageSettings(settings,{expectedSubject,expectedAc
   return {resource_configuration_verified:true,resource_scope_enabled:false};
 }
 
+// Compare the binding sets of the serving baseline and an uploaded candidate.
+ // This is a read-only configuration contract, not proof of code identity,
+ // unchanged secret values, consent, grants, or authorization to activate.
+export function verifyResourceStageBindingDelta(baseline,candidate,identities) {
+  verifyResourceStageSettings(baseline,identities);
+  const expected=new Map([
+    ['COMPANION_MCP_POWERSHELL_ENABLED','true'],
+    ['MCP_OAUTH_POWERSHELL_OWNER_SUB',identities.expectedSubject],
+    ['MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',identities.expectedOwner]
+  ]);
+  if(candidate?.success!==true||!Array.isArray(candidate.result?.bindings))throw fail('RESOURCE_CANDIDATE_BINDINGS_INVALID');
+  const entries=new Map();
+  for(const entry of candidate.result.bindings){
+    if(typeof entry?.name!=='string'||entries.has(entry.name))throw fail('RESOURCE_CANDIDATE_BINDINGS_INVALID');
+    entries.set(entry.name,entry);
+  }
+  for(const [name,value] of expected){
+    const entry=entries.get(name);
+    if(entry?.type!=='plain_text'||entry.text!==value||
+      Object.keys(entry).some(key=>!['name','type','text'].includes(key)))throw fail('RESOURCE_CANDIDATE_MAPPING_INVALID');
+  }
+  // Normalize only object key order, not arrays or values. Do not log any binding.
+  const canonical=value=>Array.isArray(value)?value.map(canonical):
+    value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+  const unchanged=settings=>JSON.stringify(settings.result.bindings.filter(entry=>!expected.has(entry.name))
+    .sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(canonical));
+  if(unchanged(baseline)!==unchanged(candidate))throw fail('RESOURCE_UNRELATED_BINDINGS_CHANGED');
+  return {binding_delta_verified:true,activation_approved:false,device_grant_verified:false,secret_values_verified:false,code_identity_verified:false};
+}
+
 export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
