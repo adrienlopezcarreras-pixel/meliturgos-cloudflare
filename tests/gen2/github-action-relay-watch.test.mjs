@@ -47,6 +47,7 @@ test('real relay runner exits nonzero on rejected handover and succeeds on accep
         }
         if (u.hostname === 'api.github.com' && u.pathname === '/repos/owner/repo') return Response.json({});
         if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/heartbeat')) return Response.json({ok:true});
+        if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/reconciliation-candidates')) return Response.json({ok:true,candidates:[]});
         if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/claim')) return Response.json({job:null});
         throw Error('unexpected mock request');
       };
@@ -85,6 +86,7 @@ test('accepted dispatch with lost receipt retries only the identical receipt, ne
         if (u.hostname === 'api.github.com' && u.pathname.endsWith('/actions/runs')) return Response.json({workflow_runs:[]});
         if (u.hostname === 'api.github.com' && u.pathname === '/repos/owner/repo') return Response.json({});
         if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/heartbeat')) return Response.json({ok:true});
+        if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/reconciliation-candidates')) return Response.json({ok:true,candidates:[]});
         if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/claim')) {
           const job = claimed ? null : {id:'job-1',workflow:'test.yml',ref:'main'};
           claimed = true;
@@ -138,6 +140,7 @@ test('uncertain GitHub dispatch remains claimed and explicit rejection alone rec
         if (u.hostname === 'api.github.com' && u.pathname.endsWith('/actions/runs')) return Response.json({workflow_runs:[]});
         if (u.hostname === 'api.github.com' && u.pathname === '/repos/owner/repo') return Response.json({});
         if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/heartbeat')) return Response.json({ok:true});
+        if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/reconciliation-candidates')) return Response.json({ok:true,candidates:[]});
         if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/claim')) {
           const job = claimed ? null : {id:'job-1',workflow:'test.yml',ref:'main'};
           claimed = true;
@@ -170,4 +173,34 @@ test('uncertain GitHub dispatch remains claimed and explicit rejection alone rec
       assert.match(result.stderr,/dispatch outcome unresolved/);
     }
   }
+});
+
+test('production watcher invokes recovery after ordinary drain and preserves handover on recovery error', async()=>{
+  const {spawnSync}=await import('node:child_process');
+  const runner=new URL('../../scripts/github-action-relay-runner.mjs',import.meta.url).href;
+  const bootstrap=`
+    globalThis.fetch=async(url,init)=>{
+      const u=new URL(url);
+      if(u.hostname==='relay.invalid'){
+        if(u.pathname.endsWith('/heartbeat'))return Response.json({ok:true});
+        if(u.pathname.endsWith('/claim')){console.log('MOCK_DRAIN');return Response.json({job:null});}
+        if(u.pathname.endsWith('/reconciliation-candidates')){console.log('MOCK_RECOVERY');return Response.json({ok:false},{status:503});}
+      }
+      if(u.hostname==='api.github.com'){
+        if(u.pathname.endsWith('/dispatches')){console.log('MOCK_HANDOVER');return new Response(null,{status:204});}
+        if(u.pathname.includes('/git/ref/'))return Response.json({object:{sha:'a'.repeat(40)}});
+        if(u.pathname.endsWith('/actions/runs'))return Response.json({workflow_runs:[]});
+        if(u.pathname==='/repos/owner/repo')return Response.json({});
+      }
+      throw Error('unexpected mock request');
+    };
+    await import(${JSON.stringify(runner)});
+  `;
+  const result=spawnSync(process.execPath,['--input-type=module','-e',bootstrap],{
+    encoding:'utf8',timeout:10000,env:{MEL_RELAY_BASE_URL:'https://relay.invalid',MEL_GITHUB_OIDC_TOKEN:'mock.mock.mock',
+      GITHUB_TOKEN:'x'.repeat(32),GITHUB_REPOSITORY:'owner/repo',GITHUB_RUN_ID:'42',MEL_RELAY_WATCH_SECONDS:'1'}});
+  assert.ifError(result.error);
+  assert.equal(result.status,0,result.stderr);
+  assert.match(result.stdout,/MOCK_DRAIN[\s\S]*MOCK_RECOVERY[\s\S]*MOCK_HANDOVER/);
+  assert.match(result.stderr,/reconciliation degraded/);
 });
