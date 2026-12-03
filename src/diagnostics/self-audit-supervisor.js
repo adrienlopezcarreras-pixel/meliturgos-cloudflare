@@ -419,6 +419,21 @@ async function captureTask(name, fn) {
   }
 }
 
+// Count observations on the configured cadence, not the number of manual
+// invocations. A change of cause, unavailable sample or long gap breaks a run.
+function coordinationStreak(previous, active, observed, now, cadenceMs) {
+  if (!observed) return {streak:null,counted_at:null};
+  if (!active) return {streak:0,counted_at:null};
+  const at=previous?.observed_at;
+  const counted=previous?.counted_at ?? at;
+  const streak=previous?.streak;
+  if (!Number.isSafeInteger(streak)||streak<1||!Number.isSafeInteger(at)
+    ||!Number.isSafeInteger(counted)||counted>at||at>now||now-at>2*cadenceMs)
+    return {streak:1,counted_at:now};
+  if (now-counted<cadenceMs) return {streak:Math.min(MAX_FAILURE_STREAK,streak),counted_at:counted};
+  return {streak:Math.min(MAX_FAILURE_STREAK,streak+1),counted_at:now};
+}
+
 function updateFailureStreaks(previous = {}, results = []) {
   const next = { ...(previous || {}) };
   for (const result of results) {
@@ -741,12 +756,14 @@ async function runSelfAuditCycle(env = {}, {
       && row.total === keys.slice(1).reduce((n,key)=>n+row[key],0);
     const counts = Object.fromEntries(keys.map(key=>[key,observed?row[key]:null]));
     const contention = observed && counts.lane_candidates>1;
-    const streak = Number.isSafeInteger(queueObservation?.contention_streak)
-      && queueObservation.contention_streak>=0 ? queueObservation.contention_streak : 0;
+    const queueSeries = coordinationStreak(queueObservation?.status==='CONTENTION'
+      ? {observed_at:queueObservation.observed_at,counted_at:queueObservation.contention_counted_at,streak:queueObservation.contention_streak}
+      : null,contention,observed,current,cadence.HEARTBEAT);
     queueObservation = {
       observed_at:current, observed, ...counts,
       status:!observed?'UNMEASURED':contention?'CONTENTION':counts.deferred>0?'PROVIDER_DEFERRED':'OBSERVED',
-      contention_streak:!observed?null:contention?Math.min(MAX_FAILURE_STREAK,streak+1):0,
+      contention_streak:queueSeries.streak,
+      contention_counted_at:queueSeries.counted_at,
       execution_authorized:false,
       concurrent_execution_verified:false,
     };
@@ -764,16 +781,18 @@ async function runSelfAuditCycle(env = {}, {
       const counts = Object.fromEntries(keys.map(k=>[k,observed?row[k]:null]));
       const attention = observed && warningKeys.some(k=>counts[k]>0);
       const previous = coordinationObservation?.[key];
-      const consecutive = previous?.status === 'ATTENTION'
-        && Number.isSafeInteger(previous.observed_at) && previous.observed_at<current
-        && current-previous.observed_at<=2*cadence.HEARTBEAT
-        && Number.isSafeInteger(previous.attention_streak) && previous.attention_streak>=1;
-      const repeated = previous?.status === 'ATTENTION' && previous.observed_at===current
-        && Number.isSafeInteger(previous.attention_streak) && previous.attention_streak>=1;
+      const series=coordinationStreak(previous?.status==='ATTENTION'
+        ? {observed_at:previous.observed_at,counted_at:previous.attention_counted_at,streak:previous.attention_streak}
+        : null,attention,observed,current,cadence.HEARTBEAT);
+      const causes=Object.fromEntries(warningKeys.map(k=>{
+        const active=observed&&counts[k]>0;
+        const prior=previous?.causes?.[k];
+        const counter=coordinationStreak(prior?.active===true?prior:null,active,observed,current,cadence.HEARTBEAT);
+        return [k,{observed_at:current,active:observed?active:null,count:observed?counts[k]:null,...counter}];
+      }));
       return {observed_at:current,observed,...counts,
         status:!observed?'UNMEASURED':attention?'ATTENTION':'OBSERVED',
-        attention_streak:!observed?null:!attention?0:repeated?previous.attention_streak:
-          consecutive?Math.min(MAX_FAILURE_STREAK,previous.attention_streak+1):1,
+        attention_streak:series.streak,attention_counted_at:series.counted_at,causes,
         execution_authorized:false};
     };
     coordinationObservation = {
