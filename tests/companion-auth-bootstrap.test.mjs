@@ -750,3 +750,39 @@ test('resource runtime comparison is strict about visible metadata and never ver
     [v=>v.resources.additional_setting=true,'RESOURCE_RUNTIME_CHANGED']
   ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
 });
+
+test('resource binding inheritance pins every unchanged binding to exact baseline without copying secrets',async()=>{
+  const {planResourceStageInheritance:plan}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',expectedSubject:'github%3A325292704',expectedActor:'fixture-actor',expectedOwner:'fixture-owner'};
+  const plain=(name,text)=>({name,type:'plain_text',text});
+  const baseline={success:true,result:{id:ids.baselineVersion,bindings:[
+    plain('MCP_RESOURCE_URL',melConfig.vars.MCP_RESOURCE_URL),plain('MCP_OAUTH_ISSUER',melConfig.vars.MCP_OAUTH_ISSUER),
+    plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),plain('MCP_OAUTH_OWNER_SUB',ids.expectedSubject),
+    plain('MELITURGOS_USER',ids.expectedActor),plain('MEL_PERMISSION_OWNER_ID',ids.expectedOwner),
+    plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth'},
+    {name:'FIXTURE_SECRET',type:'secret_text',text:'must-not-copy-secret-value'},
+    {name:'FIXTURE_KV',type:'kv_namespace',namespace_id:'fixture-kv'},
+    plain('COMPANION_MCP_POWERSHELL_ENABLED','false')
+  ]}};
+  const proof=plan(baseline,ids);
+  assert.equal(proof.inheritance_plan_verified,true);
+  assert.equal(proof.secret_preservation_verified,false);
+  assert.equal(proof.activation_approved,false);
+  assert.doesNotMatch(JSON.stringify(proof),/must-not-copy-secret-value|fixture-kv|"latest"/);
+  const changes=['COMPANION_MCP_POWERSHELL_ENABLED','MCP_OAUTH_POWERSHELL_OWNER_SUB','MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID'];
+  for(const entry of baseline.result.bindings.filter(b=>!changes.includes(b.name)))
+    assert.deepEqual(proof.bindings.find(b=>b.name===entry.name),{name:entry.name,type:'inherit',version_id:ids.baselineVersion});
+  assert.equal(proof.bindings.length,baseline.result.bindings.length+2);
+  assert.deepEqual(proof.bindings.filter(b=>changes.includes(b.name)),[
+    plain(changes[0],'true'),plain(changes[2],ids.expectedOwner),plain(changes[1],ids.expectedSubject)
+  ]);
+  assert.throws(()=>plan(baseline,{...ids,baselineVersion:'latest'}),/RESOURCE_INHERITANCE_VERSION_INVALID/);
+  assert.throws(()=>plan(baseline,{...ids,baselineVersion:'22222222-2222-2222-2222-222222222222'}),/RESOURCE_INHERITANCE_VERSION_INVALID/);
+  const altered=fn=>{const copy=structuredClone(baseline);fn(copy.result.bindings);return copy;};
+  assert.throws(()=>plan(altered(b=>b.push(b[0])),ids),/RESOURCE_BINDINGS_INVALID/);
+  assert.throws(()=>plan(altered(b=>b.push({name:'OTHER',type:'inherit'})),ids),/RESOURCE_INHERITANCE_BINDING_INVALID/);
+  assert.throws(()=>plan(altered(b=>b.push({name:' OTHER',type:'plain_text',text:'x'})),ids),/RESOURCE_INHERITANCE_BINDING_INVALID/);
+  assert.throws(()=>plan(altered(b=>b.find(x=>x.name===changes[0]).text='true'),ids),/RESOURCE_POWERSHELL_NOT_DISABLED/);
+  assert.throws(()=>plan(baseline,{...ids,expectedOwner:'other'}),/RESOURCE_OWNER_MISMATCH/);
+});
