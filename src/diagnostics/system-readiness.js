@@ -1,7 +1,7 @@
 import { createGen2Runtime } from '../core/orchestrator/gen2-runtime.js';
 import { standardRegistry } from '../models/ModelRegistry.js';
 import { roadmapSummary, flattenRoadmap } from '../roadmap/master-roadmap.js';
-import { buildHealthDashboard, readSupervisionHealth } from './health-dashboard.js';
+import { buildHealthDashboard, readSupervisionHealth, readMissionQueueHealth } from './health-dashboard.js';
 import { inspectZeroCostProviderReadiness } from '../augmentio/zero-cost-readiness.js';
 import { readRuntimeObservability } from './runtime-observability.js';
 import { readCompanionSupervision } from './companion-supervision.js';
@@ -74,8 +74,8 @@ export async function getSystemReadiness({ env = {}, refreshHealth = false, fetc
   const blockers = blockersFromRoadmap();
   const selfCode = deploymentIdentity(env);
   const observability = await readRuntimeObservability({ db: env.DB });
-  const [supervision, companion] = await Promise.all([
-    readSupervisionHealth(env.DB, { env }), readCompanionSupervision(env),
+  const [supervision, companion, missionQueue] = await Promise.all([
+    readSupervisionHealth(env.DB, { env }), readCompanionSupervision(env), readMissionQueueHealth(env.DB),
   ]);
 
   const bindings = {
@@ -153,6 +153,7 @@ export async function getSystemReadiness({ env = {}, refreshHealth = false, fetc
     observability,
     supervision,
     companion,
+    missionQueue,
   });
 
   return {
