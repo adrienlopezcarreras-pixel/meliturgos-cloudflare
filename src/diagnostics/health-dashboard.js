@@ -1,3 +1,5 @@
+import { ROTATABLE_PROVIDER_EXHAUSTION_SQL, PASSIVE_QUEUED_AUTONOMY_SQL } from '../evolution/provider-exhaustion-rotation.js';
+
 const BAD_CAPABILITY_STATES = new Set(['ERROR', 'FAILED', 'FAIL', 'DOWN', 'UNHEALTHY', 'BROKEN']);
 const UNKNOWN_CAPABILITY_STATES = new Set(['UNKNOWN', 'UNTESTED', 'NOT_TESTED']);
 
@@ -43,6 +45,34 @@ export async function readSupervisionHealth(db, { now = Date.now(), env = {} } =
   } catch { return unknown('STATE_READ_UNAVAILABLE'); }
 }
 
+// Count the existing canonical queue using the same predicates as admission.
+// No jobs, payloads, permissions or execution leases are created by this read.
+export async function readMissionQueueHealth(db) {
+  const unknown = () => ({ observed: false });
+  if (!db?.prepare) return unknown();
+  try {
+    const row = await db.prepare(`WITH classified AS (
+      SELECT CASE
+        WHEN status IN ('COMPLETED','CANCELLED','FAILED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED') THEN 'terminal'
+        WHEN status='WAITING_DEPENDENCY' THEN 'dependency'
+        WHEN COALESCE(${ROTATABLE_PROVIDER_EXHAUSTION_SQL},0) THEN 'deferred'
+        WHEN COALESCE(${PASSIVE_QUEUED_AUTONOMY_SQL},0) THEN 'passive'
+        ELSE 'lane_candidate'
+      END AS kind FROM dev_jobs WHERE requested_by='mel-autonomy'
+    ) SELECT count(*) AS total,
+      count(CASE WHEN kind='terminal' THEN 1 END) AS terminal,
+      count(CASE WHEN kind='dependency' THEN 1 END) AS dependency,
+      count(CASE WHEN kind='deferred' THEN 1 END) AS deferred,
+      count(CASE WHEN kind='passive' THEN 1 END) AS passive,
+      count(CASE WHEN kind='lane_candidate' THEN 1 END) AS lane_candidates
+      FROM classified`).first();
+    const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
+    if (!row || !keys.every(key => Number.isSafeInteger(row[key]) && row[key] >= 0)
+      || row.total !== keys.slice(1).reduce((n,key)=>n+row[key],0)) return unknown();
+    return { observed: true, ...Object.fromEntries(keys.map(key=>[key,row[key]])) };
+  } catch { return unknown(); }
+}
+
 /**
  * Build a non-secret, deterministic health dashboard from the readiness
  * snapshot. This function is pure: it performs no network calls or writes.
@@ -58,6 +88,7 @@ export function buildHealthDashboard({
   observability = null,
   supervision = null,
   companion = null,
+  missionQueue = null,
   now = new Date(),
 } = {}) {
   const criticalFailures = Object.entries(critical)
@@ -234,7 +265,29 @@ export function buildHealthDashboard({
       'Aucune preuve applicative VIA indépendante disponible',
       { state:'UNVERIFIED', application_heartbeat_verified:false }));
   }
+  if (missionQueue) {
+    const observed = missionQueue.observed === true;
+    const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
+    const evidence = Object.fromEntries(keys.map(key=>[key, observed && Number.isSafeInteger(missionQueue[key]) && missionQueue[key]>=0 ? missionQueue[key] : null]));
+    const measured = observed && keys.every(key=>evidence[key]!==null)
+      && evidence.total === keys.slice(1).reduce((n,key)=>n+evidence[key],0);
+    const contention = measured && evidence.lane_candidates > 1;
+    components.push(component('max_mission_queue','File canonique MAX',
+      !measured ? 'UNKNOWN' : contention || evidence.deferred > 0 ? 'WARN' : 'OK',
+      !measured ? 'File canonique non mesurée' : contention
+        ? `${evidence.lane_candidates} missions prétendent au créneau unique; exécution concurrente non prouvée`
+        : `${evidence.passive} en attente passive, ${evidence.dependency} dépendance(s), ${evidence.deferred} report(s), ${evidence.lane_candidates} candidat(s) au créneau`,
+      {observed:measured,...evidence,contention,concurrent_execution_verified:false}));
+  }
   const alerts = [];
+  if (missionQueue) {
+    const evidence = components.find(row=>row.id==='max_mission_queue').evidence;
+    if (!evidence.observed) alerts.push({severity:'WARN',code:'MAX_QUEUE_UNMEASURED'});
+    else {
+      if (evidence.contention) alerts.push({severity:'WARN',code:'MAX_SINGLE_FLIGHT_CONTENTION',count:evidence.lane_candidates});
+      if (evidence.deferred>0) alerts.push({severity:'WARN',code:'MAX_QUEUE_PROVIDER_DEFERRED',count:evidence.deferred});
+    }
+  }
   if (companion) {
     if (companion.observed !== true || companion.state === 'UNKNOWN' || companion.state === 'UNVERIFIED')
       alerts.push({severity:'WARN',code:'COMPANION_PRESENCE_UNVERIFIED'});
