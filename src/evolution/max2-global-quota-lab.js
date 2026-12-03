@@ -4,6 +4,9 @@
 const uint=n=>Number.isSafeInteger(n)&&n>=0;
 const digest=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const validDay=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
+// The clock is an explicit synthetic fixture. A real integration must derive
+// UTC from its own trusted server clock, not a requester-controlled value.
+const clockDay=now=>uint(now)&&now<=8640000000000000?new Date(now).toISOString().slice(0,10):null;
 const wait=code=>({kind:'WAIT',code});
 const ack=x=>x?.success===true&&x?.meta?.changes===1;
 export const LAB_QUOTA_SCHEMA=[
@@ -40,6 +43,9 @@ export const LAB_QUOTA_SCHEMA=[
    AND p.status='SETTLED' AND p.reserve=NEW.estimate+NEW.reserve
    AND NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts n WHERE n.predecessor=p.id)
   ) THEN RAISE(ABORT,'LAB_QUOTA_PREDECESSOR_INVALID') END;
+  SELECT CASE WHEN EXISTS(
+   SELECT 1 FROM max2_lab_global_receipts r WHERE r.status='STARTED' AND r.day!=NEW.day
+  ) THEN RAISE(ABORT,'LAB_PREVIOUS_DAY_UNRESOLVED') END;
   SELECT CASE WHEN NEW.status!='RESERVED' OR NOT EXISTS(
    SELECT 1 FROM mel_ai_neuron_budget WHERE day=NEW.day AND neurons>=0
     AND neurons<=NEW.cap-NEW.reserve-NEW.estimate-COALESCE((
@@ -67,6 +73,9 @@ export const LAB_QUOTA_SCHEMA=[
    OR NOT ((OLD.status='RESERVED' AND NEW.status IN ('STARTED','RELEASED'))
         OR (OLD.status='STARTED' AND NEW.status='SETTLED'))
    OR NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget WHERE day=OLD.day AND neurons>=OLD.estimate)
+   OR (NEW.status='STARTED' AND EXISTS(
+    SELECT 1 FROM max2_lab_global_receipts r WHERE r.status='STARTED' AND r.day!=OLD.day
+   ))
    OR (NEW.status='STARTED' AND NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget
        WHERE day=OLD.day AND neurons<=OLD.cap-COALESCE((
         SELECT SUM(reserve) FROM max2_lab_quota_margins WHERE day=OLD.day
@@ -109,8 +118,10 @@ export const LAB_QUOTA_SCHEMA=[
 export async function installGlobalQuotaLab(db){
  for(const sql of LAB_QUOTA_SCHEMA){const a=await db.prepare(sql).run();if(a?.success!==true)throw Error('LAB_SCHEMA_UNCONFIRMED');}
 }
-export async function reserveGlobalQuotaLab(db,{id,day,estimate,reserve,cap,missionId=null,predecessor=null}={}){
+export async function reserveGlobalQuotaLab(db,{id,day,now,estimate,reserve,cap,missionId=null,predecessor=null}={}){
  if(!digest(id)||!validDay(day)||!uint(estimate)||!estimate||!uint(reserve)||!uint(cap)||!cap||!uint(estimate+reserve))return wait('LAB_REQUEST_INVALID');
+ const currentDay=clockDay(now);
+ if(!validDay(currentDay)||day!==currentDay)return wait('LAB_DAY_ROLLED_OVER');
  if((missionId!==null&&!digest(missionId))||(predecessor!==null&&(!digest(predecessor)||missionId===null||predecessor===id)))return wait('LAB_CHAIN_INVALID');
  try{
   // Seed the existing daily row without overwriting existing consumption.
@@ -121,8 +132,9 @@ export async function reserveGlobalQuotaLab(db,{id,day,estimate,reserve,cap,miss
   return ack(a)?{kind:'COMMITTED',status:'RESERVED'}:wait('LAB_RESERVATION_NOT_CONFIRMED');
  }catch{return wait('LAB_RESERVATION_DENIED_OR_UNCONFIRMED');}
 }
-export async function transitionGlobalQuotaLab(db,{id,day,currentDay,type,actual,evidence}={}){
- if(!digest(id)||!validDay(day)||!validDay(currentDay))return wait('LAB_REQUEST_INVALID');
+export async function transitionGlobalQuotaLab(db,{id,day,now,type,actual,evidence}={}){
+ const currentDay=clockDay(now);
+ if(!digest(id)||!validDay(day)||!validDay(currentDay)||day>currentDay)return wait('LAB_REQUEST_INVALID');
  if(type==='START'&&day!==currentDay)return wait('LAB_DAY_ROLLED_OVER');
  if(!['START','RELEASE','SETTLE'].includes(type))return wait('LAB_REQUEST_INVALID');
  if(type==='SETTLE'&&(!uint(actual)||!digest(evidence)))return wait('LAB_EVIDENCE_INVALID');
@@ -154,8 +166,9 @@ export async function readGlobalQuotaLab(db,{day,cap}={}){
 // Cancellation is a synthetic fixture, not an authorization. The owner,
 // permission broker and canonical mission would have to attest it separately.
 // The exact tail status prevents racing a dispatch or successor.
-export async function cancelGlobalQuotaChainLab(db,{missionId,tailId,day,expectedStatus,evidence}={}){
- if(!digest(missionId)||!digest(tailId)||!validDay(day)||!['RESERVED','SETTLED'].includes(expectedStatus)||!digest(evidence))return wait('LAB_CANCEL_INVALID');
+export async function cancelGlobalQuotaChainLab(db,{missionId,tailId,day,now,expectedStatus,evidence}={}){
+ const currentDay=clockDay(now);
+ if(!digest(missionId)||!digest(tailId)||!validDay(day)||!validDay(currentDay)||day>currentDay||!['RESERVED','SETTLED'].includes(expectedStatus)||!digest(evidence))return wait('LAB_CANCEL_INVALID');
  try{
   const a=await db.prepare('INSERT INTO max2_lab_chain_cancellations(mission_id,tail_id,day,expected_status,evidence) SELECT ?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM max2_lab_chain_cancellations WHERE mission_id=?)')
    .bind(missionId,tailId,day,expectedStatus,evidence,missionId).run();

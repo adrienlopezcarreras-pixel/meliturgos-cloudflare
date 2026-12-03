@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 import {installGlobalQuotaLab,reserveGlobalQuotaLab,transitionGlobalQuotaLab,readGlobalQuotaLab,cancelGlobalQuotaChainLab} from '../../src/evolution/max2-global-quota-lab.js';
 const day='2026-12-03',id='a'.repeat(64),other='b'.repeat(64),proof='c'.repeat(64);
-const request={id,day,estimate:40,reserve:20,cap:100};
+const now=Date.parse(day+'T09:00:00Z'), tomorrow=now+86400000;
+const request={id,day,now,estimate:40,reserve:20,cap:100};
 const fixture=async fn=>{const db=sqliteD1();try{await installGlobalQuotaLab(db);await fn(db);}finally{db.close();}};
 const reserve=(db,patch={})=>reserveGlobalQuotaLab(db,{...request,...patch});
-const move=(db,type,patch={})=>transitionGlobalQuotaLab(db,{id,day,currentDay:day,type,...patch});
+const move=(db,type,{currentDay=day,...patch}={})=>transitionGlobalQuotaLab(db,{id,day,now:Date.parse(currentDay+'T09:00:00Z'),type,...patch});
 const row=db=>db.prepare('SELECT neurons,calls FROM mel_ai_neuron_budget WHERE day=?').bind(day).first();
 const expect=(x,k,status)=>{assert.equal(x.kind,k);if(status)assert.equal(x.status,status);};
 const start=async db=>{expect(await reserve(db),'COMMITTED');expect(await move(db,'START'),'COMMITTED');};
@@ -86,7 +87,7 @@ test('multi-hop transfer preserves remaining margin until final settlement',()=>
  assert.deepEqual(await readGlobalQuotaLab(db,{day,cap:100}),{kind:'OBSERVED',actualNeurons:45,heldNeurons:0,completionMargin:0,available:55,calls:3});
 }));
 
-const cancel=(db,patch={})=>cancelGlobalQuotaChainLab(db,{missionId:mission,tailId:id,day,expectedStatus:'RESERVED',evidence:proof,...patch});
+const cancel=(db,patch={})=>cancelGlobalQuotaChainLab(db,{missionId:mission,tailId:id,day,now,expectedStatus:'RESERVED',evidence:proof,...patch});
 test('explicit cancellation of unstarted chain releases hold and margin atomically',()=>fixture(async db=>{
  await reserve(db,{missionId:mission});expect(await cancel(db),'COMMITTED','CANCELLED');
  assert.deepEqual(await readGlobalQuotaLab(db,{day,cap:100}),{kind:'OBSERVED',actualNeurons:0,heldNeurons:0,completionMargin:0,available:100,calls:0});
@@ -125,4 +126,39 @@ test('cancellation record cannot be removed or rewritten',()=>fixture(async db=>
  await assert.rejects(async()=>db.prepare('DELETE FROM max2_lab_chain_cancellations WHERE mission_id=?').bind(mission).run());
  await assert.rejects(async()=>db.prepare('UPDATE max2_lab_chain_cancellations SET evidence=? WHERE mission_id=?').bind(other,mission).run());
  expect(await reserve(db,{id:next,missionId:mission}),'WAIT');
+}));
+
+test('UTC day derives from synthetic clock, old or future reservations refused',()=>fixture(async db=>{
+ for(const patch of [{now:tomorrow},{now:now-86400000},{now:NaN},{now:undefined}])expect(await reserve(db,patch),'WAIT');
+ assert.equal(await row(db),null);
+ expect(await reserve(db,{day:'2026-12-04',now:tomorrow}),'COMMITTED');
+}));
+test('unresolved previous-day started receipt blocks new-day reservations until settled',()=>fixture(async db=>{
+ await start(db);const nextDay={id:other,day:'2026-12-04',now:tomorrow};
+ expect(await reserve(db,nextDay),'WAIT');assert.equal((await row(db)).neurons,40);
+ expect(await move(db,'SETTLE',{now:tomorrow,actual:17,evidence:proof}),'COMMITTED');
+ expect(await reserve(db,nextDay),'COMMITTED');
+ assert.equal((await row(db)).neurons,17);
+ assert.equal((await readGlobalQuotaLab(db,{day:'2026-12-04',cap:100})).heldNeurons,40);
+}));
+test('previous-day unstarted hold never starts after midnight and can be released explicitly',()=>fixture(async db=>{
+ await reserve(db);expect(await move(db,'START',{now:tomorrow}),'WAIT');
+ expect(await reserve(db,{id:other,day:'2026-12-04',now:tomorrow}),'COMMITTED');
+ expect(await move(db,'RELEASE',{now:tomorrow}),'COMMITTED');assert.equal((await row(db)).neurons,0);
+}));
+test('old chain cancelled after midnight retains historical consumption',()=>fixture(async db=>{
+ await chainStart(db);expect(await cancel(db,{expectedStatus:'SETTLED',now:tomorrow}),'COMMITTED');
+ expect(await reserve(db,{id:next,missionId:mission,predecessor:id,day:'2026-12-04',now:tomorrow,estimate:20,reserve:0}),'WAIT');
+ assert.equal((await row(db)).neurons,17);
+ assert.equal((await readGlobalQuotaLab(db,{day,cap:100})).completionMargin,0);
+}));
+test('same operation ID cannot be replayed against a new day',()=>fixture(async db=>{
+ await start(db);await move(db,'SETTLE',{actual:17,evidence:proof,now:tomorrow});
+ expect(await reserve(db,{day:'2026-12-04',now:tomorrow}),'WAIT');assert.equal((await row(db)).neurons,17);
+}));
+test('future-dated reconciliation and cancellation fail closed',()=>fixture(async db=>{
+ await reserve(db,{missionId:mission});expect(await cancel(db,{now:now-86400000}),'WAIT');
+ expect(await move(db,'START',{now:now-86400000}),'WAIT');expect(await move(db,'START'),'COMMITTED');
+ expect(await move(db,'SETTLE',{now:now-86400000,actual:17,evidence:proof}),'WAIT');
+ assert.equal((await row(db)).neurons,40);
 }));
