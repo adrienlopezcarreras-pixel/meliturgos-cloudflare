@@ -57,7 +57,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const {unstable_readConfig}=await import('wrangler');
   const config=unstable_readConfig({config:'wrangler.jsonc'});
-  proof=await readMax2CutoverEvidence({accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN,databaseId:config.d1_databases?.find(x=>x.binding==='DB')?.database_id});
+  proof=await readMax2CutoverEvidence({accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.MAX2_CLOUDFLARE_READONLY_TOKEN,databaseId:config.d1_databases?.find(x=>x.binding==='DB')?.database_id});
  }catch{proof=wait('CUTOVER_CONFIGURATION_UNAVAILABLE');}
  console.log(JSON.stringify(proof,null,2));
  if(!proof.ok)process.exitCode=1;

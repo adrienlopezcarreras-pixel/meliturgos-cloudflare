@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {readMax2CutoverEvidence} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
@@ -41,3 +42,20 @@ test('cutover diagnostic preserves owner stop and exact-SHA approval blockers',a
  assert.equal(p.ok,true);assert.equal(p.owner_control.paused,true);assert.equal(p.activation_authorized,false);
  assert.ok(p.blockers.includes('OWNER_CONTROL_NOT_RUNNING'));assert.ok(p.blockers.includes('OWNER_EXACT_SHA_APPROVAL_UNPROVEN'));
 });
+
+ test('cutover workflow uses a dedicated read-only credential and checks both actors',()=>{
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const s=readFileSync(new URL('../scripts/read-max2-cutover-evidence.mjs',import.meta.url),'utf8');
+ assert.match(w,/permissions:\n  contents: read/);
+ assert.equal((w.match(/github\.actor == github\.repository_owner && github\.triggering_actor == github\.repository_owner/g)||[]).length,2);
+ assert.equal((w.match(/ref: \$\{\{ github\.sha \}\}/g)||[]).length,2);
+ assert.match(w,/MAX2_CLOUDFLARE_READONLY_TOKEN: \$\{\{ secrets\.MAX2_CLOUDFLARE_READONLY_TOKEN \}\}/);
+ assert.match(w,/if \[ -z "\$MAX2_CLOUDFLARE_READONLY_TOKEN" \]; then/);
+ assert.doesNotMatch(w,/secrets\.CLOUDFLARE_API_TOKEN|contents: write/);
+ assert.match(s,/apiToken:process\.env\.MAX2_CLOUDFLARE_READONLY_TOKEN/);
+ assert.doesNotMatch(s,/process\.env\.CLOUDFLARE_API_TOKEN/);
+ });
+ test('missing dedicated read access fails before network observation',async()=>{
+ const p=await readMax2CutoverEvidence({...base,apiToken:'',fetchImpl:()=>assert.fail('unexpected network request')});
+ assert.equal(p.code,'CUTOVER_READ_ACCESS_UNAVAILABLE');assert.equal(p.activation_authorized,false);
+ });
