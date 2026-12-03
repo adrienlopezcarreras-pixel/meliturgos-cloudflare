@@ -1,0 +1,78 @@
+name: Companion resource stage read-only preflight
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact canonical main commit containing the reviewed preflight
+        required: true
+        type: string
+      expected_deployed_sha:
+        description: Independently verified currently serving MEL commit
+        required: true
+        type: string
+      expected_oauth_subject:
+        description: Independently verified intended OAuth subject
+        required: true
+        type: string
+      expected_mel_actor:
+        description: Independently verified intended MEL actor
+        required: true
+        type: string
+      expected_broker_owner:
+        description: Independently verified intended Broker owner
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: companion-resource-stage-readonly
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Require owner and exact canonical main
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          EXPECTED_DEPLOYED_SHA: ${{ inputs.expected_deployed_sha }}
+          OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test "$WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/companion-resource-stage-readonly.yml@refs/heads/main"
+          test "$GITHUB_ACTOR" = "$OWNER"
+          test "$TRIGGERING_ACTOR" = "$OWNER"
+          [[ "$EXPECTED_MAIN_SHA" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$EXPECTED_DEPLOYED_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0ecf47a31fe5020
+        with:
+          node-version: '22'
+      - name: Qualify read-only preflight
+        run: |
+          node --check scripts/check-companion-resource-stage.mjs
+          node --test tests/companion-auth-bootstrap.test.mjs
+      - name: Observe live resource with dedicated read-only credential
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN }}
+          EXPECTED_DEPLOYED_SHA: ${{ inputs.expected_deployed_sha }}
+          EXPECTED_OAUTH_SUBJECT: ${{ inputs.expected_oauth_subject }}
+          EXPECTED_MEL_ACTOR: ${{ inputs.expected_mel_actor }}
+          EXPECTED_BROKER_OWNER: ${{ inputs.expected_broker_owner }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo 'Dedicated read-only Cloudflare credential required; no deployment-token fallback.'
+            exit 1
+          fi
+          node scripts/check-companion-resource-stage.mjs
+          echo 'Read-only baseline observed. No resource activation, device grant or execution approved.' >> "$GITHUB_STEP_SUMMARY"
