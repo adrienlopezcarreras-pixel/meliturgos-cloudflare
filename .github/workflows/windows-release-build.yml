@@ -396,6 +396,31 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'assets/MEL-Computer-Companion.ps1'), [ref]$tokens, [ref]$errors)
           if ($errors.Count) { $errors | ForEach-Object { Write-Host $_ }; throw "ENGINE_PARSE_FAILED" }
           if ((Get-FileHash assets/MEL-Computer-Companion.ps1).Hash -ne (Get-FileHash dist/MEL-Computer-Companion.ps1).Hash) { throw "ENGINE_COPIES_DIFFER" }
+      - name: Exercise native observation privacy helpers with synthetic credentials
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: |
+          $tokens = $null; $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'assets/MEL-Computer-Companion.ps1'), [ref]$tokens, [ref]$errors)
+          if ($errors.Count) { throw 'ENGINE_PARSE_FAILED' }
+          foreach ($name in @('Protect-ObservationText','Test-SensitiveObservationText','Assert-ObservationCapturePrivacy')) {
+            $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+            if ($null -eq $fn) { throw 'PRIVACY_HELPER_MISSING' }
+            . ([scriptblock]::Create($fn.Extent.Text))
+          }
+          $synthetic = 'cfut_' + ('X' * 48)
+          if ((Protect-ObservationText $synthetic) -cne '[REDACTED]') { throw 'TOKEN_REDACTION_FAILED' }
+          if ((Protect-ObservationText ('Authorization: Bearer ' + $synthetic)) -match $synthetic) { throw 'BEARER_REDACTION_FAILED' }
+          if ((Protect-ObservationText 'Create token') -cne 'Create token') { throw 'ORDINARY_LABEL_CHANGED' }
+          if (-not (Test-SensitiveObservationText 'API Tokens | Cloudflare')) { throw 'CLOUDFLARE_SURFACE_MISSED' }
+          if (-not (Test-SensitiveObservationText 'Actions secrets - owner/repo')) { throw 'GITHUB_SURFACE_MISSED' }
+          function Get-UiSnapshot { return @{ sensitive_content_detected = $true } }
+          $blocked = $false
+          try { Assert-ObservationCapturePrivacy } catch { $blocked = $_.Exception.Message -eq 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT' }
+          if (-not $blocked) { throw 'SENSITIVE_CAPTURE_NOT_BLOCKED' }
+          function Get-UiSnapshot { return @{ sensitive_content_detected = $false } }
+          Assert-ObservationCapturePrivacy
+          Write-Host 'Native observation privacy fixtures passed (not interactive acceptance).'
       - name: Assert live Windows UIA scenario is reserved for interactive Companion acceptance
         if: needs.contract.outputs.ui == 'true'
         shell: powershell
