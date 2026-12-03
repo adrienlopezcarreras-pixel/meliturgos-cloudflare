@@ -1164,3 +1164,35 @@ test('third attempt cannot escalate before canonical termination and post-comple
   assert.ok(goals.every(goal=>!goal.includes('FINAL_REPAIR')));
   assert.equal(reads,5);
 });
+
+test('hourly supervision persists queue contention without invoking Council or admitting work', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  const bus=fakeBus();
+  let row={observed:true,total:5,terminal:1,dependency:0,deferred:0,passive:2,lane_candidates:2};
+  let admissions=0;
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:false,paused:true}),
+    readMissionQueueHealth:async()=>row,
+    enqueueDevelopment:async()=>{admissions++;return {job_id:'forbidden'};},
+  });
+  const options={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const first=await runMelSelfAuditSupervisor({}, {...options,now});
+  assert.equal(first.report.queue_observation.status,'CONTENTION');
+  assert.equal(store.state.queue_observation.contention_streak,1);
+  assert.equal(store.state.queue_observation.concurrent_execution_verified,false);
+  await runMelSelfAuditSupervisor({}, {...options,now:now+3600000});
+  assert.equal(store.state.queue_observation.contention_streak,2);
+  row={observed:false,private:'forbidden-data'};
+  await runMelSelfAuditSupervisor({}, {...options,now:now+7200000});
+  assert.equal(store.state.queue_observation.status,'UNMEASURED');
+  assert.equal(store.state.queue_observation.lane_candidates,null);
+  assert.equal(store.state.queue_observation.contention_streak,null);
+  row={observed:true,total:5,terminal:1,dependency:0,deferred:1,passive:2,lane_candidates:1};
+  await runMelSelfAuditSupervisor({}, {...options,now:now+10800000});
+  assert.equal(store.state.queue_observation.status,'PROVIDER_DEFERRED');
+  assert.equal(store.state.queue_observation.contention_streak,0);
+  assert.equal(bus.calls.filter(x=>x.id==='model.council').length,0);
+  assert.equal(admissions,0);
+  assert.doesNotMatch(JSON.stringify(store.state.queue_observation),/forbidden-data/);
+});
