@@ -8,6 +8,16 @@ const control = readFileSync(new URL('../src/devices/companion-mcp-control.js', 
 const worker = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
 const engine = readFileSync(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
 
+function assertCanonicalEngineVersion() {
+  const canonical = worker.match(/CURRENT_COMPANION_ENGINE_VERSION="(\d+\.\d+\.\d+)"/);
+  const native = engine.match(/\$Version = "(\d+\.\d+\.\d+)"/);
+  const distribution = readFileSync(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  assert.ok(canonical, 'canonical Worker engine version must exist');
+  assert.ok(native, 'native engine version must exist');
+  assert.equal(native[1], canonical[1], 'native version must match Worker');
+  assert.equal(distribution.match(/\$Version = "(\d+\.\d+\.\d+)"/)?.[1], canonical[1], 'distribution version must match Worker');
+}
+
 function extract(source, startToken, endToken) {
   const start = source.indexOf(startToken);
   const end = source.indexOf(endToken, start);
@@ -16,10 +26,9 @@ function extract(source, startToken, endToken) {
 }
 
 test('Companion heartbeat reports its real Windows session and interactive desktop status', () => {
-  assert.match(engine, /\$Version = "1\.5\.35"/);
+  assertCanonicalEngineVersion();
   assert.match(engine, /windows_session_id\s*=\s*\[int\]\[System\.Diagnostics\.Process\]::GetCurrentProcess\(\)\.SessionId/);
   assert.match(engine, /windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.35"/);
   assert.match(worker, /patch\.windows_session_id=Number\.isSafeInteger\(sessionId\)&&sessionId>=0\?sessionId:null/);
   assert.match(worker, /patch\.windows_interactive=b\.windows_interactive===true/);
 });
@@ -91,8 +100,7 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(engine, /function Assert-FocusedEditable/);
   assert.match(engine, /Type-Text \$typedText/);
   assert.match(engine, /SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE/);
-  assert.match(engine, /\$Version = "1\.5\.35"/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.35"/);
+  assertCanonicalEngineVersion();
 });
 
 test('UIA password fields never expose their value in MCP observations', () => {
@@ -292,4 +300,55 @@ test('native Express observation redacts foreground title before emitting it', (
   const express = extract(engine, 'function Get-ExpressUiSnapshot {', '\nfunction Active-Window');
   assert.match(express, /window_title = \(Protect-ObservationText \$title\.ToString\(\)\)/);
   assert.match(express, /sensitive_content_detected = \(Test-SensitiveObservationText \$title\.ToString\(\)\)/);
+});
+
+
+test('UIA element coordinates are screen centers, distinct from window geometry', () => {
+  const output = safeSnapshot({ elements: [{ i: 1, type: 'Button', name: 'Firefox', x: 116, y: 1044, w: 66, h: 72 }],
+    open_windows: [{ process: 'firefox', title: 'Browser', window_handle: '123', geometry: { x: -11, y: -11, width: 1942, height: 1030 } }] });
+  assert.equal(output.element_coordinates, 'virtual-desktop-center');
+  assert.equal(output.geometry_coordinates, 'virtual-desktop-top-left');
+  assert.equal(output.elements[0].x, 116);
+  assert.equal(output.elements[0].y, 1044);
+  assert.equal(output.elements[0].width, 66);
+  assert.deepEqual(output.open_windows[0].geometry, { x: -11, y: -11, width: 1942, height: 1030 });
+  assert.equal(safeSnapshot({}).element_coordinates, undefined);
+  const native = extract(engine, 'function Get-UiSnapshot(', '\nfunction Perform-Step');
+  assert.ok(native.includes('$rect.X + $rect.Width / 2'));
+  assert.ok(native.includes('$rect.Y + $rect.Height / 2'));
+});
+
+
+test('guarded Firefox text context is opaque and omitted on sensitive or malformed snapshots', () => {
+  const token = 'a'.repeat(64);
+  assert.equal(safeSnapshot({input_context:token}).input_context,token);
+  for(const snapshot of [
+    {input_context:'wrong'},
+    {input_context:'A'.repeat(64)},
+    {input_context:token,sensitive_content_detected:true},
+    {input_context:token,elements:[{is_password:true}]},
+  ]) assert.equal(safeSnapshot(snapshot).input_context,undefined);
+});
+
+test('guarded Firefox text context is included in signed payload and idempotency comparison, never claimed by legacy engine', () => {
+  const mcp = readFileSync(new URL('../src/devices/companion-mcp-readonly.js', import.meta.url),'utf8');
+  assert.match(mcp,/expected_input_context: \{ type: "string", pattern: "\^\[a-f0-9\]\{64\}\$"/);
+  assert.match(mcp,/Object\.hasOwn\(args, "expected_input_context"\) && \(args\.action !== "windows\.input\.type"/);
+  assert.match(control,/expected_input_context: args\.expected_input_context/);
+  assert.match(worker,/INVALID_EXPECTED_INPUT_CONTEXT/);
+  assert.match(worker,/expected_input_context:expectedContext/);
+  assert.match(worker,/expectedContext!==undefined\?"1\.5\.36"/);
+  assert.match(worker,/payload\.expected_input_context!==undefined&&\(!supportsInputContext\|\|!versionAtLeast/);
+  assert.match(engine,/input_context_binding=1/);
+  const action=extract(engine,'function Invoke-SignedProposal','function Poll-SignedProposalOnce');
+  assert.ok(action.indexOf('Assert-SignedInputContext $foreground $inputContext') < action.indexOf('Confirm-SignedAction'));
+  assert.match(action,/Type-Text \$typedText \$foreground \$inputContext/);
+  const paste=engine.slice(engine.indexOf('function Type-Text'),engine.indexOf('function Type-Text')+2500);
+  assert.ok(paste.indexOf('Assert-SignedInputContext $ExpectedForeground $ExpectedContext') < paste.indexOf('SendWait("^v")'));
+  const identity=extract(engine,'function Get-SignedInputContext','function Assert-SignedInputContext');
+  assert.match(identity,/TabsToolbar/);
+  assert.match(identity,/SelectionItemPattern/);
+  assert.match(identity,/GetRuntimeId\(\)/);
+  assert.match(identity,/\$selected\.Count -ne 1/);
+  assert.doesNotMatch(identity,/ValuePattern|DocumentRange/);
 });

@@ -262,3 +262,51 @@ test('failed mission repair PAUSE cannot be overwritten or auto-resumed by a rel
     assert.equal(isMissionRepairAutonomyPause(persisted),true);
   } finally { db.close(); }
 });
+
+// A slow runtime readiness check must not overwrite a newer rollback pause.
+test('stale automatic MAX writers cannot restore a rejected SHA over a staged rollback', async () => {
+  const db=sqliteD1();
+  try {
+    const active=await setOwnerMaxAutonomy(db,{enabled:true,paused:false,source:'owner-ui',launch_approved_sha:null});
+    const stopped=await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'release-rollback-restore',reason:'restore-predeploy-autonomy-state',launch_approved_sha:null,launch_approved_at:null,launch_gate_digest:null});
+    for (const source of ['autonomous-launch-bind','rollback-auto-resume','survival-mode']) {
+      await assert.rejects(()=>setOwnerMaxAutonomy(db,{enabled:true,paused:false,source,expected_updated_at:active.updated_at,launch_approved_sha:'a'.repeat(40)}),e=>e?.code==='AUTONOMY_CONTROL_CHANGED');
+      const current=await getAutonomyControl(db);
+      assert.equal(current.updated_at,stopped.updated_at);
+      assert.equal(current.paused,true);
+      assert.equal(current.max_autonomy,false);
+      assert.equal(current.launch_approved_sha,null);
+    }
+  } finally {db.close();}
+});
+
+test('runtime launch binding cannot overwrite rollback or owner STOP during readiness', async () => {
+  const sha='a'.repeat(40);
+  for (const stop of [
+    {source:'release-rollback-restore',reason:'restore-predeploy-autonomy-state'},
+    {source:'owner-ui',reason:'owner-stop'},
+  ]) {
+    const db=sqliteD1();
+    try {
+      await setOwnerMaxAutonomy(db,{enabled:true,paused:false,source:'owner-ui',launch_approved_sha:null});
+      let staged,readinessCalls=0;
+      await assert.rejects(()=>runAutonomyRuntimeTick({DB:db,MEL_DEPLOYED_GIT_SHA:sha},{
+        ignoreNeuronBudget:true,
+        localPcReady:async()=>({ok:false,code:'LOCAL_COMPUTE_DISABLED'}),
+        prepareLaunch:async()=>{
+          readinessCalls++;
+          staged=await setAutonomyControl(db,{...stop,paused:true,max_autonomy:false,launch_approved_sha:null});
+          return {ok:true,readiness:{launch_ready:true,candidate_sha:sha}};
+        },
+        fetchImpl:async()=>{throw Error('unexpected external fetch');},
+      }),e=>e?.code==='AUTONOMY_CONTROL_CHANGED');
+      assert.equal(readinessCalls,1);
+      const current=await getAutonomyControl(db);
+      assert.equal(current.updated_at,staged.updated_at);
+      assert.equal(current.source,stop.source);
+      assert.equal(current.paused,true);
+      assert.equal(current.max_autonomy,false);
+      assert.equal(current.launch_approved_sha,null);
+    } finally {db.close();}
+  }
+});

@@ -232,6 +232,11 @@ export async function setAutonomyControl(db, {
   const releasePause = paused === true && releaseActor;
   const rollbackPause = paused === true && source === ROLLBACK_PAUSE_SOURCE;
   const ownerActor = ['owner-ui', 'owner-ui-launch-gate', 'owner-release-command'].includes(source);
+  // The staged rollback belongs to the release workflow, not background writers.
+  // Reject before changing any persisted metadata or the remembered owner choice.
+  if (isRollbackAutonomyPause(current) && !ownerActor && source !== ROLLBACK_PAUSE_SOURCE) {
+    throw Object.assign(new Error('AUTONOMY_ROLLBACK_IN_PROGRESS'), { code: 'AUTONOMY_ROLLBACK_IN_PROGRESS', status: 409 });
+  }
   const automatic = AUTOMATIC_AUTONOMY_CONTROL_SOURCES.includes(source);
   // A release must not overwrite an owner stop. A previous rollback is not one:
   // treating it as protected cleared max_remembered on 02/11.

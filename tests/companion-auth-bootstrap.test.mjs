@@ -447,7 +447,7 @@ test('resource-stage preflight refuses malformed inputs before any network call'
 
 
 test('resource preflight correlates both live versions, exact SHA and issuer-only discovery with GET requests',async()=>{
-  const {inspectResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
+  const {inspectResourceStage,observeCanonicalResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
   const sha='a'.repeat(40),resVersion='11111111-1111-1111-1111-111111111111',authVersion='22222222-2222-2222-2222-222222222222';
   const subject='github%3A'+config.vars.GITHUB_OWNER_USER_ID,actor='fixture-actor',owner='fixture-owner';
   const resource=melConfig.vars.MCP_RESOURCE_URL,issuer=melConfig.vars.MCP_OAUTH_ISSUER;
@@ -465,7 +465,8 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
     {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'}
   ]}};
   const deployment=version_id=>({success:true,result:{deployments:[{versions:[{version_id,percentage:100}]}]}});
-  const run=async mode=>{
+  const candidateVersion='33333333-3333-3333-3333-333333333333';
+  const run=async (mode,candidate,prepareCandidate=false,canonical=false)=>{
     let authReads=0;let requests=0;
     const fetchImpl=async(url,options)=>{
       requests++;assert.ok(!options.method||options.method==='GET');assert.equal(options.redirect,'error');
@@ -477,7 +478,20 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         }
         if(url.includes('/mel-companion-auth/versions/'))return Response.json({success:true,result:{id:url.split('/').at(-1),resources:{bindings:authSettings.result.bindings,script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags}}}});
         if(url.endsWith('/meliturgos/deployments'))return Response.json(deployment(resVersion));
-        if(url.endsWith('/meliturgos/versions/'+resVersion))return Response.json({success:true,result:{id:mode==='wrong-resource-version'?authVersion:resVersion,resources:{bindings:resourceSettings.result.bindings}}});
+        if(url.includes('/workers/workers/meliturgos/versions/')&&url.endsWith('?include=modules')){
+          const id=new URL(url).pathname.split('/').at(-1);
+          if(mode==='modules-unavailable')return new Response('',{status:403});
+          return Response.json({success:true,result:{id,bindings:mode==='stateful-missing'?undefined:resourceSettings.result.bindings,main_module:'index.js',...(mode==='preparation-assets'?{assets:{config:{}},migration_tag:'fixture-migration'}:{}),modules:[
+            {name:'index.js',content_type:'application/javascript+module',content_base64:Buffer.from(mode==='modules-changed'&&id===candidateVersion?'different code':'fixture code').toString('base64')}
+          ]}});
+        }
+        if(url.endsWith('/meliturgos/versions/'+candidateVersion)){
+          const bindings=structuredClone(resourceSettings.result.bindings);
+          bindings.push(plain('COMPANION_MCP_POWERSHELL_ENABLED','true'),plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',subject),plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',owner));
+          if(mode==='candidate-drift')bindings.find(b=>b.name==='COMPANION_MCP_DESKTOP_ENABLED').text='false';
+          return Response.json({success:true,result:{id:mode==='candidate-wrong-id'?resVersion:candidateVersion,resources:{bindings,...(mode==='runtime-missing'?{}:{script_runtime:{compatibility_date:mode==='runtime-changed'?'2026-01-02':'2026-01-01',compatibility_flags:['nodejs_compat']}})}}});
+        }
+        if(url.endsWith('/meliturgos/versions/'+resVersion))return Response.json({success:true,result:{id:mode==='wrong-resource-version'?authVersion:resVersion,resources:{bindings:resourceSettings.result.bindings,script_runtime:{compatibility_date:'2026-01-01',compatibility_flags:['nodejs_compat']}}}});
       }else{
         assert.equal(new Headers(options.headers).has('authorization'),false);
         if(url.endsWith('/api/teacher/launch-readiness'))return Response.json({proof_source:'internal-exact-sha-cache',ok:true,status:'NO_GO',candidate_sha:mode==='wrong-sha'?'b'.repeat(40):sha});
@@ -486,8 +500,11 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
       }
       throw Error('unexpected fixture URL');
     };
-    const proof=await inspectResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',expectedSha:sha,
-      expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,fetchImpl});
+    const proof=canonical?await observeCanonicalResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',authTemplate:config,fetchImpl,
+      canonicalConfig:{name:'meliturgos',vars:{...melConfig.vars,MCP_OAUTH_OWNER_SUB:subject,MELITURGOS_USER:actor,
+        MEL_PERMISSION_OWNER_ID:mode==='canonical-owner-mismatch'?'other-owner':owner}}})
+      :await inspectResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',expectedSha:sha,
+      expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,candidateVersion:candidate,prepareCandidate,fetchImpl});
     assert.ok(requests>10);return proof;
   };
   const proof=await run('ok');
@@ -498,6 +515,44 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('wrong-resource-version'),/RESOURCE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
   await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+  assert.deepEqual(await run('ok',candidateVersion),{...proof,candidate_version:candidateVersion,binding_delta_verified:true,secret_values_verified:false,code_identity_verified:false,module_identity_verified:true,module_count:1,runtime_metadata_verified:true,stateful_metadata_verified:true,asset_config_verified:false,durable_namespace_identity_verified:false,durable_namespace_count:0,asset_content_verified:false,durable_data_verified:false});
+  await assert.rejects(run('candidate-drift',candidateVersion),/RESOURCE_UNRELATED_BINDINGS_CHANGED/);
+  await assert.rejects(run('runtime-missing',candidateVersion),/RESOURCE_RUNTIME_UNAVAILABLE/);
+  await assert.rejects(run('runtime-changed',candidateVersion),/RESOURCE_RUNTIME_CHANGED/);
+  await assert.rejects(run('modules-unavailable',candidateVersion),/RESOURCE_MODULES_UNAVAILABLE/);
+  await assert.rejects(run('modules-changed',candidateVersion),/RESOURCE_MODULES_CHANGED/);
+  await assert.rejects(run('stateful-missing',candidateVersion),/RESOURCE_STATEFUL_METADATA_UNAVAILABLE/);
+  await assert.rejects(run('candidate-wrong-id',candidateVersion),/RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID/);
+  await assert.rejects(run('ok',resVersion),/RESOURCE_CANDIDATE_ALREADY_SERVING/);
+  await assert.rejects(run('ok','latest'),/RESOURCE_CANDIDATE_VERSION_INVALID/);
+  await assert.rejects(run('drift',candidateVersion),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+  const preparation=await run('preparation-assets',undefined,true);
+  assert.equal(preparation.preparation_inventory_verified,true);
+  assert.equal(preparation.inheritance_plan_verified,true);
+  assert.equal(preparation.candidate_upload_ready,false);
+  assert.equal(preparation.assets_detected,true);
+  assert.equal(preparation.durable_objects_detected,true);
+  assert.ok(preparation.blockers.includes('RESOURCE_ASSET_PRESERVATION_UNPROVEN'));
+  assert.ok(preparation.blockers.includes('RESOURCE_DURABLE_OBJECT_PRESERVATION_UNPROVEN'));
+  assert.equal(preparation.activation_approved,false);
+  assert.equal(preparation.module_count,1);
+  assert.doesNotMatch(JSON.stringify(preparation),/fixture-token|fixture code|index.js|fixture-migration/);
+  await assert.rejects(run('ok',candidateVersion,true),/RESOURCE_PREPARATION_MODE_INVALID/);
+  await assert.rejects(run('modules-unavailable',undefined,true),/RESOURCE_MODULES_UNAVAILABLE/);
+  await assert.rejects(run('drift',undefined,true),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+  const observed=await run('preparation-assets',undefined,false,true);
+  assert.equal(observed.observation_only,true);
+  assert.equal(observed.canonical_identity_match,true);
+  assert.equal(observed.independent_owner_approval_verified,false);
+  assert.equal(observed.preparation_observed,true);
+  assert.equal(observed.preparation_error,null);
+  assert.equal(observed.candidate_upload_ready,false);
+  assert.equal(observed.activation_approved,false);
+  const partial=await run('modules-unavailable',undefined,false,true);
+  assert.equal(partial.preparation_observed,false);
+  assert.equal(partial.preparation_error,'RESOURCE_MODULES_UNAVAILABLE');
+  assert.equal(partial.activation_approved,false);
+  await assert.rejects(run('canonical-owner-mismatch',undefined,false,true),/RESOURCE_OWNER_MISMATCH/);
 });
 
 
@@ -547,4 +602,360 @@ test('version API normalizes only the documented calendar-date or midnight UTC c
   for(const date of ['2025-01-01T12:00:00Z','2025-01-01T00:00:00+02:00','2025-01-01-extra',null]){
     assert.throws(()=>authVersionSettings(response(date),id),/AUTH_VERSION_SETTINGS_INVALID/);
   }
+});
+
+
+test('PowerShell metadata observation reports the stage without granting release or execution', async () => {
+  const {observePowerShellDiscovery, inspectPowerShellDiscovery} = await import('../scripts/check-companion-powershell-discovery.mjs');
+  const issuer = melConfig.vars.MCP_OAUTH_ISSUER, resource = melConfig.vars.MCP_RESOURCE_URL;
+  const base = ['companion:status','companion:control'];
+  const shell = [...base,'companion:powershell'];
+  const auth = {issuer,scopes_supported:base};
+  const rp = {resource,authorization_servers:[issuer],scopes_supported:base};
+  const cases = [
+    [auth,rp,'disabled'],
+    [{...auth,scopes_supported:shell},rp,'auth-only'],
+    [{...auth,scopes_supported:shell},{...rp,scopes_supported:shell},'enabled'],
+    [auth,{...rp,scopes_supported:shell},'inconsistent'],
+    [auth,{...rp,scopes_supported:['companion:status']},'inconsistent'],
+    [{...auth,issuer:'https://wrong.test'},rp,'inconsistent'],
+    [auth,{...rp,authorization_servers:[issuer,'https://wrong.test']},'inconsistent'],
+    [auth,{...rp,scopes_supported:'companion:status'},'inconsistent'],
+  ];
+  for (const [a,r,mode] of cases) {
+    const calls = [];
+    const fetcher = async (url,options) => {
+      calls.push(url);
+      assert.equal(options.redirect,'error');
+      assert.deepEqual(options.headers,{accept:'application/json'});
+      assert.equal(options.method,undefined);
+      return {ok:true,json:async()=>url.startsWith(issuer)?a:r};
+    };
+    assert.deepEqual(await observePowerShellDiscovery(fetcher),{
+      observed_mode:mode,metadata_consistent:mode!=='inconsistent',
+      activation_approved:false,consent_verified:false,execution_verified:false,
+    });
+    assert.equal(calls.length,2);
+    await assert.rejects(inspectPowerShellDiscovery('--observe',fetcher),/INVALID_EXPECTED_MODE/);
+  }
+  await assert.rejects(observePowerShellDiscovery(async()=>({ok:false})),/DISCOVERY_HTTP_ERROR/);
+});
+
+test('resource activation binding delta admits only three exact PowerShell variables and never confers approval', async()=>{
+  const {verifyResourceStageBindingDelta}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={expectedSubject:'github%3A325292704',expectedActor:'fixture-actor',expectedOwner:'fixture-owner'};
+  const plain=(name,text)=>({name,type:'plain_text',text});
+  const baseline={success:true,result:{bindings:[
+    plain('MCP_RESOURCE_URL',melConfig.vars.MCP_RESOURCE_URL),plain('MCP_OAUTH_ISSUER',melConfig.vars.MCP_OAUTH_ISSUER),
+    plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),plain('MCP_OAUTH_OWNER_SUB',ids.expectedSubject),
+    plain('MELITURGOS_USER',ids.expectedActor),plain('MEL_PERMISSION_OWNER_ID',ids.expectedOwner),
+    plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'},
+    {name:'EXISTING_SECRET',type:'secret_text'}, {name:'EXISTING_KV',type:'kv_namespace',namespace_id:'fixture-kv'}
+  ]}};
+  const candidate=structuredClone(baseline);
+  candidate.result.bindings.push(plain('COMPANION_MCP_POWERSHELL_ENABLED','true'),
+    plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',ids.expectedSubject),
+    plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',ids.expectedOwner));
+  const proof={binding_delta_verified:true,activation_approved:false,device_grant_verified:false,secret_values_verified:false,code_identity_verified:false};
+  assert.deepEqual(verifyResourceStageBindingDelta(baseline,candidate,ids),proof);
+  const reordered=structuredClone(candidate);
+  reordered.result.bindings.reverse();
+  reordered.result.bindings=reordered.result.bindings.map(b=>Object.fromEntries(Object.entries(b).reverse()));
+  assert.deepEqual(verifyResourceStageBindingDelta(baseline,reordered,ids),proof);
+  const existing=structuredClone(baseline);
+  existing.result.bindings.push(plain('COMPANION_MCP_POWERSHELL_ENABLED','false'),
+    plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',ids.expectedSubject),
+    plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',ids.expectedOwner));
+  assert.deepEqual(verifyResourceStageBindingDelta(existing,candidate,ids),proof);
+  const edit=(name,patch)=>{const copy=structuredClone(candidate);Object.assign(copy.result.bindings.find(b=>b.name===name),patch);return copy;};
+  for(const [name,patch,code] of [
+    ['COMPANION_MCP_POWERSHELL_ENABLED',{text:'false'},'RESOURCE_CANDIDATE_MAPPING_INVALID'],
+    ['MCP_OAUTH_POWERSHELL_OWNER_SUB',{text:'wrong'},'RESOURCE_CANDIDATE_MAPPING_INVALID'],
+    ['MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',{type:'secret_text'},'RESOURCE_CANDIDATE_MAPPING_INVALID'],
+    ['MCP_OAUTH_POWERSHELL_OWNER_SUB',{extra:true},'RESOURCE_CANDIDATE_MAPPING_INVALID'],
+    ['AUTH_SERVER',{service:'other'},'RESOURCE_UNRELATED_BINDINGS_CHANGED'],
+    ['COMPANION_MCP_DESKTOP_ENABLED',{text:'false'},'RESOURCE_UNRELATED_BINDINGS_CHANGED'],
+    ['EXISTING_KV',{namespace_id:'other'},'RESOURCE_UNRELATED_BINDINGS_CHANGED'],
+    ['EXISTING_SECRET',{type:'plain_text'},'RESOURCE_UNRELATED_BINDINGS_CHANGED'],
+    ['MEL_PERMISSION_OWNER_ID',{text:'other'},'RESOURCE_UNRELATED_BINDINGS_CHANGED']
+  ])assert.throws(()=>verifyResourceStageBindingDelta(baseline,edit(name,patch),ids),new RegExp(code));
+  for(const name of ['MCP_OAUTH_POWERSHELL_OWNER_SUB','EXISTING_SECRET']){
+    const copy=structuredClone(candidate);
+    copy.result.bindings=copy.result.bindings.filter(b=>b.name!==name);
+    assert.throws(()=>verifyResourceStageBindingDelta(baseline,copy,ids),/RESOURCE_(CANDIDATE_MAPPING_INVALID|UNRELATED_BINDINGS_CHANGED)/);
+  }
+  const extra=structuredClone(candidate);extra.result.bindings.push(plain('UNEXPECTED_FLAG','true'));
+  assert.throws(()=>verifyResourceStageBindingDelta(baseline,extra,ids),/RESOURCE_UNRELATED_BINDINGS_CHANGED/);
+  const duplicate=structuredClone(candidate);duplicate.result.bindings.push(duplicate.result.bindings[0]);
+  assert.throws(()=>verifyResourceStageBindingDelta(baseline,duplicate,ids),/RESOURCE_CANDIDATE_BINDINGS_INVALID/);
+  assert.throws(()=>verifyResourceStageBindingDelta(baseline,candidate,{...ids,expectedOwner:'wrong'}),/RESOURCE_OWNER_MISMATCH/);
+  assert.doesNotMatch(JSON.stringify(proof),/fixture-|github%3A/);
+});
+
+test('resource preflight workflow accepts optional candidate UUID without granting write access',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/companion-resource-stage-readonly.yml',import.meta.url),'utf8');
+  assert.match(workflow,/expected_candidate_version:\n[^\n]+\n\s+required: false\n\s+type: string/);
+  assert.match(workflow,/EXPECTED_CANDIDATE_VERSION: \$\{\{ inputs.expected_candidate_version \}\}/);
+  assert.match(workflow,/if \[ -z "\$EXPECTED_CANDIDATE_VERSION" \]; then\n\s+unset EXPECTED_CANDIDATE_VERSION/);
+  assert.match(workflow,/Candidate version must be an exact lowercase UUID\.'\n\s+exit 1/);
+  assert.match(workflow,/permissions:\n  contents: read/);
+  assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
+  // Config filenames in trigger filters are not deployment commands.
+  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|contents:\s*write/);
+  const jobs=workflow.slice(workflow.indexOf('\njobs:'));
+  assert.ok(jobs.startsWith('\njobs:'));
+  assert.doesNotMatch(jobs,/wrangler/);
+  assert.match(workflow,/test "\$GITHUB_ACTOR" = "\$OWNER"/);
+  assert.match(workflow,/test "\$TRIGGERING_ACTOR" = "\$OWNER"/);
+  assert.match(workflow,/test "\$EXPECTED_MAIN_SHA" = "\$GITHUB_SHA"/);
+});
+
+test('resource promotion transition requires independently verified evidence and fences rollback to its own candidate', async()=>{
+  const {planResourceStageTransition:plan}=await import('../scripts/check-companion-resource-stage.mjs');
+  const expected={sha:'a'.repeat(40),resourceVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222',authVersion:'33333333-3333-3333-3333-333333333333'};
+  const observation={resourceVersion:expected.resourceVersion,authVersion:expected.authVersion,sha:expected.sha,mode:'auth-only'};
+  const proof={ownerApprovalVerified:true,bindingDeltaVerified:true,codeIdentityVerified:true,secretPreservationVerified:true,atomicVersionFenceAvailable:true,candidateVersion:expected.candidateVersion,previousVersion:expected.resourceVersion,authVersion:expected.authVersion,sha:expected.sha};
+  const run=(phase='promote',live=observation,evidence=proof)=>plan({phase,expected,observation:live,proof:evidence});
+  assert.deepEqual(run(),{action:'promote',fromVersion:expected.resourceVersion,toVersion:expected.candidateVersion,requireAtomicVersionFence:true,requirePostDeployProof:true,activation_approved:false});
+  for(const key of ['ownerApprovalVerified','bindingDeltaVerified','codeIdentityVerified','secretPreservationVerified','atomicVersionFenceAvailable','candidateVersion','previousVersion','authVersion','sha']){
+    const incomplete={...proof};delete incomplete[key];assert.equal(run('promote',observation,incomplete).action,'none',key);
+  }
+  for(const live of [{...observation,sha:'b'.repeat(40)},{...observation,mode:'enabled'},{...observation,authVersion:expected.candidateVersion},{...observation,resourceVersion:expected.candidateVersion}]){
+    assert.equal(run('promote',live).action,'none');
+  }
+  const active={...observation,resourceVersion:expected.candidateVersion,mode:'enabled'};
+  assert.equal(run('verify',active).action,'none');
+  assert.deepEqual(run('verify',active,{...proof,postDeploymentVerified:true}),{action:'complete',reason:'RESOURCE_METADATA_VERIFIED',activation_approved:false,execution_verified:false});
+  assert.equal(run('verify',{...active,mode:'auth-only'},{...proof,postDeploymentVerified:true}).action,'none');
+  assert.equal(run('recover',active).action,'none');
+  const receipt={promotionReceiptVerified:true,candidateVersion:expected.candidateVersion,previousVersion:expected.resourceVersion,sha:expected.sha};
+  assert.deepEqual(run('recover',active,receipt),{action:'restore',fromVersion:expected.candidateVersion,toVersion:expected.resourceVersion,requireAtomicVersionFence:true,requirePostRestoreProof:true,activation_approved:false});
+  assert.equal(run('recover',active,{...receipt,sha:'b'.repeat(40)}).action,'none');
+  const unrelated={...active,resourceVersion:'44444444-4444-4444-4444-444444444444'};
+  for(const phase of ['promote','verify','recover'])assert.equal(run(phase,unrelated,{...proof,...receipt,postDeploymentVerified:true}).reason,'RESOURCE_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW');
+  assert.equal(run('recover',observation,receipt).reason,'RESOURCE_BASELINE_RESTORED');
+  assert.equal(run('recover',{...observation,mode:'enabled'},receipt).reason,'RESOURCE_BASELINE_REQUIRES_REVIEW');
+  assert.throws(()=>plan({phase:'promote',expected:{...expected,sha:'main'},observation,proof}),/RESOURCE_TRANSITION_INPUT_INVALID/);
+  assert.throws(()=>plan({phase:'promote',expected:{...expected,candidateVersion:expected.resourceVersion},observation,proof}),/RESOURCE_TRANSITION_INPUT_INVALID/);
+});
+
+test('exact version module identity compares bytes, names, types and entrypoint without disclosing content',async()=>{
+  const {verifyResourceStageModules:check}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222'};
+  const module=(name,body,type='application/javascript+module')=>({name,content_type:type,content_base64:Buffer.from(body).toString('base64')});
+  const baseline={success:true,result:{id:ids.baselineVersion,main_module:'index.js',modules:[module('index.js','fixture private source'),module('helper.js','fixture helper')]}};
+  const candidate=structuredClone(baseline);candidate.result.id=ids.candidateVersion;candidate.result.modules.reverse();
+  const proof=check(baseline,candidate,ids);
+  assert.deepEqual(proof,{module_identity_verified:true,module_count:2,code_identity_verified:false,secret_values_verified:false,activation_approved:false});
+  assert.doesNotMatch(JSON.stringify(proof),/fixture|index.js|helper.js/);
+  const alter=fn=>{const c=structuredClone(candidate);fn(c.result);return c;};
+  for(const [fn,error] of [
+    [v=>v.id=ids.baselineVersion,'RESOURCE_MODULES_UNAVAILABLE'],
+    [v=>delete v.modules,'RESOURCE_MODULES_UNAVAILABLE'],
+    [v=>v.modules.push(v.modules[0]),'RESOURCE_MODULE_INVALID'],
+    [v=>v.modules[0].content_base64='???','RESOURCE_MODULE_INVALID'],
+    [v=>v.modules[0].content_base64='Zh==','RESOURCE_MODULE_INVALID'],
+    [v=>v.modules[0].content_base64=Buffer.from('different').toString('base64'),'RESOURCE_MODULES_CHANGED'],
+    [v=>v.modules[0].content_type='text/plain','RESOURCE_MODULES_CHANGED'],
+    [v=>v.modules[0].name='other.js','RESOURCE_MODULES_CHANGED'],
+    [v=>v.modules.pop(),'RESOURCE_MAIN_MODULE_INVALID'],
+    [v=>v.main_module='helper.js','RESOURCE_MODULES_CHANGED'],
+    [v=>v.main_module='missing.js','RESOURCE_MAIN_MODULE_INVALID']
+  ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
+});
+
+test('resource runtime comparison is strict about visible metadata and never verifies secrets',async()=>{
+  const {verifyResourceStageRuntime:check}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222'};
+  const baseline={success:true,result:{id:ids.baselineVersion,resources:{bindings:[],script_runtime:{compatibility_date:'2026-01-01',compatibility_flags:['nodejs_compat','global_fetch_strictly_public']},script:{handlers:['fetch']}}}};
+  const candidate=structuredClone(baseline);candidate.result.id=ids.candidateVersion;candidate.result.resources.script_runtime.compatibility_flags.reverse();
+  candidate.result.resources.bindings.push({name:'fixture',type:'plain_text',text:'not-for-output'});
+  assert.deepEqual(check(baseline,candidate,ids),{runtime_metadata_verified:true,code_identity_verified:false,secret_values_verified:false,activation_approved:false});
+  const alter=fn=>{const c=structuredClone(candidate);fn(c.result);return c;};
+  for(const [fn,error] of [
+    [v=>v.id=ids.baselineVersion,'RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>delete v.resources.script_runtime,'RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>v.resources.script_runtime.compatibility_date='2026-01-02','RESOURCE_RUNTIME_CHANGED'],
+    [v=>v.resources.script_runtime.compatibility_date='unknown','RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>delete v.resources.script_runtime.compatibility_flags,'RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>v.resources.script_runtime.compatibility_flags.push('nodejs_compat'),'RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>v.resources.script_runtime.compatibility_flags.pop(),'RESOURCE_RUNTIME_CHANGED'],
+    [v=>v.resources.script.handlers.push('scheduled'),'RESOURCE_RUNTIME_CHANGED'],
+    [v=>v.resources.additional_setting=true,'RESOURCE_RUNTIME_CHANGED']
+  ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
+});
+
+test('resource binding inheritance pins every unchanged binding to exact baseline without copying secrets',async()=>{
+  const {planResourceStageInheritance:plan}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',expectedSubject:'github%3A325292704',expectedActor:'fixture-actor',expectedOwner:'fixture-owner'};
+  const plain=(name,text)=>({name,type:'plain_text',text});
+  const baseline={success:true,result:{id:ids.baselineVersion,bindings:[
+    plain('MCP_RESOURCE_URL',melConfig.vars.MCP_RESOURCE_URL),plain('MCP_OAUTH_ISSUER',melConfig.vars.MCP_OAUTH_ISSUER),
+    plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),plain('MCP_OAUTH_OWNER_SUB',ids.expectedSubject),
+    plain('MELITURGOS_USER',ids.expectedActor),plain('MEL_PERMISSION_OWNER_ID',ids.expectedOwner),
+    plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth'},
+    {name:'FIXTURE_SECRET',type:'secret_text',text:'must-not-copy-secret-value'},
+    {name:'FIXTURE_KV',type:'kv_namespace',namespace_id:'fixture-kv'},
+    plain('COMPANION_MCP_POWERSHELL_ENABLED','false')
+  ]}};
+  const proof=plan(baseline,ids);
+  assert.equal(proof.inheritance_plan_verified,true);
+  assert.equal(proof.secret_preservation_verified,false);
+  assert.equal(proof.activation_approved,false);
+  assert.doesNotMatch(JSON.stringify(proof),/must-not-copy-secret-value|fixture-kv|"latest"/);
+  const changes=['COMPANION_MCP_POWERSHELL_ENABLED','MCP_OAUTH_POWERSHELL_OWNER_SUB','MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID'];
+  for(const entry of baseline.result.bindings.filter(b=>!changes.includes(b.name)))
+    assert.deepEqual(proof.bindings.find(b=>b.name===entry.name),{name:entry.name,type:'inherit',version_id:ids.baselineVersion});
+  assert.equal(proof.bindings.length,baseline.result.bindings.length+2);
+  assert.deepEqual(proof.bindings.filter(b=>changes.includes(b.name)),[
+    plain(changes[0],'true'),plain(changes[2],ids.expectedOwner),plain(changes[1],ids.expectedSubject)
+  ]);
+  assert.throws(()=>plan(baseline,{...ids,baselineVersion:'latest'}),/RESOURCE_INHERITANCE_VERSION_INVALID/);
+  assert.throws(()=>plan(baseline,{...ids,baselineVersion:'22222222-2222-2222-2222-222222222222'}),/RESOURCE_INHERITANCE_VERSION_INVALID/);
+  const altered=fn=>{const copy=structuredClone(baseline);fn(copy.result.bindings);return copy;};
+  assert.throws(()=>plan(altered(b=>b.push(b[0])),ids),/RESOURCE_BINDINGS_INVALID/);
+  assert.throws(()=>plan(altered(b=>b.push({name:'OTHER',type:'inherit'})),ids),/RESOURCE_INHERITANCE_BINDING_INVALID/);
+  assert.throws(()=>plan(altered(b=>b.push({name:' OTHER',type:'plain_text',text:'x'})),ids),/RESOURCE_INHERITANCE_BINDING_INVALID/);
+  assert.throws(()=>plan(altered(b=>b.find(x=>x.name===changes[0]).text='true'),ids),/RESOURCE_POWERSHELL_NOT_DISABLED/);
+  assert.throws(()=>plan(baseline,{...ids,expectedOwner:'other'}),/RESOURCE_OWNER_MISMATCH/);
+});
+
+test('preparation inventory is owner-gated, read-only and distinct from candidate inspection',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/companion-resource-stage-readonly.yml',import.meta.url),'utf8');
+  assert.match(workflow,/prepare_candidate:\n[^\n]+\n\s+required: false\n\s+type: boolean\n\s+default: false/);
+  assert.match(workflow,/PREPARE_CANDIDATE: \$\{\{ inputs.prepare_candidate \}\}/);
+  assert.match(workflow,/Preparation inventory and existing candidate inspection are distinct modes/);
+  assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
+  // Config filenames in trigger filters are not deployment commands.
+  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|contents:\s*write/);
+  const jobs=workflow.slice(workflow.indexOf('\njobs:'));
+  assert.ok(jobs.startsWith('\njobs:'));
+  assert.doesNotMatch(jobs,/wrangler/);
+});
+
+test('stateful resource identity checks assets config and exact live Durable Object namespace',async()=>{
+  const {verifyResourceStageStatefulMetadata:check}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222'};
+  const baseline={success:true,result:{id:ids.baselineVersion,
+    bindings:[{name:'ASSETS',type:'assets'},{name:'COMPANION_PROPOSAL_WAKE',type:'durable_object_namespace',class_name:'CompanionProposalWake',namespace_id:'a'.repeat(32)}],
+    assets:{config:{run_worker_first:true,not_found_handling:'none'},jwt:'fixture-sensitive-token'},
+    exports:{CompanionProposalWake:{type:'durable-object',storage:'sqlite',state:'created'},default:{type:'worker',state:'created'}}}};
+  const candidate=structuredClone(baseline);candidate.result.id=ids.candidateVersion;candidate.result.bindings.reverse();candidate.result.assets.jwt='other-token';
+  const proof=check(baseline,candidate,ids);
+  assert.deepEqual(proof,{stateful_metadata_verified:true,asset_config_verified:true,durable_namespace_identity_verified:true,durable_namespace_count:1,asset_content_verified:false,durable_data_verified:false,activation_approved:false});
+  assert.doesNotMatch(JSON.stringify(proof),/fixture-sensitive-token|other-token|CompanionProposalWake/);
+  const alter=fn=>{const c=structuredClone(candidate);fn(c.result);return c;};
+  for(const [fn,error] of [
+    [v=>delete v.bindings,'RESOURCE_STATEFUL_METADATA_UNAVAILABLE'],
+    [v=>v.bindings.push(v.bindings[0]),'RESOURCE_STATEFUL_METADATA_UNAVAILABLE'],
+    [v=>delete v.assets.config,'RESOURCE_ASSET_CONFIG_UNAVAILABLE'],
+    [v=>v.assets.config.run_worker_first=false,'RESOURCE_STATEFUL_METADATA_CHANGED'],
+    [v=>delete v.exports,'RESOURCE_DURABLE_EXPORTS_UNAVAILABLE'],
+    [v=>delete v.bindings.find(b=>b.type==='durable_object_namespace').namespace_id,'RESOURCE_DURABLE_NAMESPACE_UNAVAILABLE'],
+    [v=>v.bindings.find(b=>b.type==='durable_object_namespace').namespace_id='b'.repeat(32),'RESOURCE_STATEFUL_METADATA_CHANGED'],
+    [v=>v.bindings.find(b=>b.type==='durable_object_namespace').script_name='other-worker','RESOURCE_DURABLE_EXTERNAL_NAMESPACE_UNSUPPORTED'],
+    [v=>v.exports.CompanionProposalWake.state='deleted','RESOURCE_DURABLE_EXPORT_NOT_LIVE'],
+    [v=>v.exports.CompanionProposalWake.storage='legacy-kv','RESOURCE_STATEFUL_METADATA_CHANGED'],
+    [v=>v.exports.NewClass={type:'durable-object',storage:'sqlite',state:'created'},'RESOURCE_STATEFUL_METADATA_CHANGED']
+  ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
+});
+
+test('complete exact-version asset manifest comparison rejects subsets, changed bytes and unsafe paths',async()=>{
+  const {compareResourceAssetManifests:check}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222'};
+  const baseline={version_id:ids.baselineVersion,complete:true,manifest:{'/index.html':{hash:'a'.repeat(32),size:50},'/assets/app.js':{hash:'b'.repeat(32),size:20}}};
+  const candidate={...structuredClone(baseline),version_id:ids.candidateVersion,manifest:Object.fromEntries(Object.entries(baseline.manifest).reverse())};
+  const proof=check(baseline,candidate,ids);
+  assert.deepEqual(proof,{asset_manifest_equality_verified:true,asset_count:2,asset_manifest_provenance_verified:false,asset_content_verified:false,activation_approved:false});
+  assert.doesNotMatch(JSON.stringify(proof),/index.html|app.js/);
+  const alter=fn=>{const c=structuredClone(candidate);fn(c);return c;};
+  for(const [fn,error] of [
+    [v=>v.version_id=ids.baselineVersion,'RESOURCE_ASSET_MANIFEST_UNAVAILABLE'],
+    [v=>v.complete=false,'RESOURCE_ASSET_MANIFEST_UNAVAILABLE'],
+    [v=>v.manifest={},'RESOURCE_ASSET_MANIFEST_EMPTY'],
+    [v=>delete v.manifest['/index.html'],'RESOURCE_ASSET_MANIFEST_CHANGED'],
+    [v=>v.manifest['/new.js']={hash:'c'.repeat(32),size:1},'RESOURCE_ASSET_MANIFEST_CHANGED'],
+    [v=>v.manifest['/index.html'].hash='c'.repeat(32),'RESOURCE_ASSET_MANIFEST_CHANGED'],
+    [v=>v.manifest['/index.html'].size=51,'RESOURCE_ASSET_MANIFEST_CHANGED'],
+    [v=>v.manifest['/index.html'].hash='invalid','RESOURCE_ASSET_MANIFEST_INVALID'],
+    [v=>v.manifest['/index.html'].size=-1,'RESOURCE_ASSET_MANIFEST_INVALID'],
+    [v=>v.manifest['/../bad']={hash:'c'.repeat(32),size:1},'RESOURCE_ASSET_MANIFEST_INVALID'],
+    [v=>v.manifest['/a\\b']={hash:'c'.repeat(32),size:1},'RESOURCE_ASSET_MANIFEST_INVALID']
+  ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
+});
+
+test('release asset source inventory hashes bytes and names, never outputs paths or contents',async()=>{
+  const {inventoryAssetSource}=await import('../scripts/capture-companion-asset-source-receipt.mjs');
+  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'companion-assets-'));
+  try{
+    await assert.rejects(inventoryAssetSource(root),/ASSET_SOURCE_EMPTY/);
+    await fs.mkdir(path.join(root,'nested'));
+    await fs.writeFile(path.join(root,'nested','b.js'),'fixture-private');
+    await fs.writeFile(path.join(root,'a.html'),'abc');
+    const before=await inventoryAssetSource(root);
+    assert.deepEqual(before,await inventoryAssetSource(root));
+    assert.equal(before.source_file_count,2);
+    assert.equal(before.source_total_bytes,18);
+    assert.match(before.source_tree_sha256,/^[a-f0-9]{64}$/);
+    assert.doesNotMatch(JSON.stringify(before),/fixture-private|nested|a.html/);
+    await fs.writeFile(path.join(root,'a.html'),'abd');
+    assert.notEqual((await inventoryAssetSource(root)).source_tree_sha256,before.source_tree_sha256);
+    await fs.writeFile(path.join(root,'a.html'),'abc');
+    await fs.rename(path.join(root,'a.html'),path.join(root,'c.html'));
+    assert.notEqual((await inventoryAssetSource(root)).source_tree_sha256,before.source_tree_sha256);
+    await fs.symlink(path.join(root,'c.html'),path.join(root,'link'));
+    await assert.rejects(inventoryAssetSource(root),/ASSET_SOURCE_SYMLINK/);
+  }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+
+test('release asset receipt correlates exact source, CI attempt and live version without overclaiming uploaded assets',async()=>{
+  const {bindAssetSourceReceipt:bind}=await import('../scripts/capture-companion-asset-source-receipt.mjs');
+  const opts={expectedSha:'a'.repeat(40),runId:'1234',runAttempt:'1'};
+  const record={source_sha:opts.expectedSha,run_id:opts.runId,run_attempt:opts.runAttempt,
+    source_tree_sha256:'b'.repeat(64),source_file_count:2,source_total_bytes:18};
+  const provenance={proof_source:'live-worker-and-cloudflare-deployment',deployed_sha:opts.expectedSha,
+    cloudflare_version_id:'11111111-1111-1111-1111-111111111111',secret:'must-not-copy'};
+  const proof=bind(record,record,provenance,opts);
+  assert.equal(proof.source_inventory_stable,true);
+  assert.equal(proof.upload_manifest_verified,false);
+  assert.equal(proof.asset_content_verified,false);
+  assert.equal(proof.activation_approved,false);
+  assert.doesNotMatch(JSON.stringify(proof),/must-not-copy/);
+  for(const field of ['source_tree_sha256','source_file_count','source_total_bytes']){
+    const other={...record,[field]:field==='source_tree_sha256'?'c'.repeat(64):record[field]+1};
+    assert.throws(()=>bind(record,other,provenance,opts),/ASSET_SOURCE_CHANGED_DURING_RELEASE/);
+  }
+  assert.throws(()=>bind(record,{...record,run_attempt:'2'},provenance,opts),/ASSET_SOURCE_RECEIPT_INVALID/);
+  assert.throws(()=>bind(record,record,{...provenance,deployed_sha:'c'.repeat(40)},opts),/ASSET_SOURCE_DEPLOYMENT_UNPROVEN/);
+  assert.throws(()=>bind(record,record,{...provenance,cloudflare_version_id:'latest'},opts),/ASSET_SOURCE_DEPLOYMENT_UNPROVEN/);
+});
+
+test('canonical release captures asset source evidence without changing the existing deploy or rollback gates',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+  const capture=workflow.indexOf('name: Capture Companion release asset source inventory');
+  const deploy=workflow.indexOf('name: Deploy exact approved SHA to production');
+  const bind=workflow.indexOf('name: Bind Companion asset source inventory to observed production version');
+  const artifact=workflow.indexOf('name: Upload sanitized Companion asset source receipt');
+  assert.ok(capture>=0&&capture<deploy&&deploy<bind&&bind<artifact);
+  const lane=workflow.slice(bind,artifact);
+  assert.match(lane,/continue-on-error: true/);
+  assert.match(lane,/secrets\.COMPANION_CLOUDFLARE_READONLY_TOKEN/);
+  assert.doesNotMatch(lane,/secrets\.CLOUDFLARE_API_TOKEN|wrangler deploy/);
+  assert.match(workflow.slice(artifact),/path: companion-asset-source-receipt\.json/);
+});
+
+test('canonical observation is separate from owner dispatch and uses no deployment credential',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/companion-resource-stage-readonly.yml',import.meta.url),'utf8');
+  const start=workflow.indexOf('  canonical-observation:'),end=workflow.indexOf('  preflight:',start);
+  assert.ok(start>=0&&end>start);
+  const lane=workflow.slice(start,end);
+  assert.match(lane,/github.event_name == 'push' && github.ref == 'refs\/heads\/main'/);
+  assert.match(lane,/node scripts\/check-companion-resource-stage\.mjs --observe-canonical/);
+  assert.match(lane,/secrets\.COMPANION_CLOUDFLARE_READONLY_TOKEN/);
+  assert.doesNotMatch(lane,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
+  assert.match(workflow.slice(end),/test "\$GITHUB_ACTOR" = "\$OWNER"/);
+  assert.match(workflow.slice(end),/test "\$TRIGGERING_ACTOR" = "\$OWNER"/);
 });

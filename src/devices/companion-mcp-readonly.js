@@ -24,7 +24,7 @@ const UI_CHANGE_WAIT = {
 };
 const OBSERVE_TOOL = {
   name: "mel_observe",
-  description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and, by default, a screenshot. Set include_screenshot to false for a faster text-only observation. Observation only; does not interact.",
+  description: "Observe the currently authorized Windows Companion session. Returns UI Automation metadata and, by default, a screenshot. Element x/y are already screen-space centers in the virtual desktop; do not add half the width or height. Window and monitor geometry x/y instead denote the upper-left corner. Set include_screenshot to false for a faster text-only observation. Observation only; does not interact.",
   inputSchema: {
     type: "object",
     properties: {
@@ -55,7 +55,7 @@ const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","R
 const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one signed Windows action. For a physical click on the primary taskbar, use windows.taskbar.click with coordinates from a fresh taskbar observation and the current foreground process and window handle. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. Queue acceptance and a device receipt do not verify a visible result.",
+  description: "Request one signed Windows action. For a physical click on the primary taskbar, use windows.taskbar.click with the element's exact x/y from a fresh taskbar observation (already its center, never add half its width or height) and the current foreground process and window handle. For other visible UIA elements, use their exact x/y too. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. For guarded Firefox text entry pass expected_input_context from the latest snapshot.input_context; never reuse it after a tab or focus change. Queue acceptance and a device receipt do not verify a visible result.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -66,6 +66,7 @@ const ACT_TOOL = {
       wait_ms: { type: "integer", minimum: 0, maximum: ACTION_RECEIPT_WAIT_MS },
       expected_window: { type: "string", pattern: "^[1-9][0-9]{0,18}$", description: "Foreground window handle from the latest observation. Requires expected_process." },
       expected_process: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,64}$", description: "Process name from the latest observation. Required for activation or close and identifies the target window process. For input, identifies the expected foreground process." },
+      expected_input_context: { type: "string", pattern: "^[a-f0-9]{64}$", description: "Opaque focused Firefox tab/editor context from a fresh observation. Only for windows.input.type; requires expected_window and expected_process." },
       observe_after: { type: "boolean", description: "After completion, return a text-only observation. Defaults to false." },
       wait_for_ui_change_ms: UI_CHANGE_WAIT,
       action: { type: "string", enum: ["windows.app.open", "windows.window.activate", "windows.window.close", "windows.window.move", "windows.window.resize", "windows.input.click", "windows.taskbar.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll", "windows.input.drag", "windows.input.key", "windows.input.type"] },
@@ -198,7 +199,7 @@ function validObserve(args) {
 }
 function validAct(args) {
   const keys = ["computer_id", "idempotency_key", "action", "payload"];
-  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process", "expected_window"]) {
+  for (const optional of ["wait_ms", "observe_after", "wait_for_ui_change_ms", "expected_process", "expected_window", "expected_input_context"]) {
     if (args && Object.hasOwn(args, optional)) keys.push(optional);
   }
   if (!exactKeys(args, keys) ||
@@ -213,6 +214,7 @@ function validAct(args) {
   if (Object.hasOwn(args, "expected_window") &&
       (args.action === "windows.app.open" || !args.expected_process ||
        typeof args.expected_window !== "string" || !/^[1-9][0-9]{0,18}$/.test(args.expected_window))) return false;
+  if (Object.hasOwn(args, "expected_input_context") && (args.action !== "windows.input.type" || !args.expected_window || !/^firefox(?:\.exe)?$/i.test(args.expected_process || "") || typeof args.expected_input_context !== "string" || !/^[a-f0-9]{64}$/.test(args.expected_input_context))) return false;
   if (["windows.window.activate", "windows.window.close", "windows.window.move", "windows.window.resize"].includes(args.action)) {
     const fields = args.action === "windows.window.move" ? ["x", "y"] :
       args.action === "windows.window.resize" ? ["width", "height"] : [];

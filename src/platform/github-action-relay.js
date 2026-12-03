@@ -84,12 +84,31 @@ export class D1GitHubActionRelayStore {
       FROM github_action_relay_state WHERE id='primary'`).first();
     const lastSeenAt = Number(row?.last_seen_at || 0);
     const online = Boolean(row && String(row.status || '').toUpperCase() === 'ONLINE' && now - lastSeenAt <= onlineWithinMs);
+    const stale = await this.db.prepare(`SELECT COUNT(*) AS count FROM github_action_relay_jobs
+      WHERE status='CLAIMED' AND claimed_at<=?`).bind(now - 10 * 60 * 1000).first();
     return {
       online,
+      stale_claims: Number(stale?.count || 0),
+      stale_claim_threshold_ms: 10 * 60 * 1000,
       status: row?.status || 'OFFLINE',
       last_seen_at: lastSeenAt || null,
       metadata: parseJson(row?.metadata_json, {}),
     };
+  }
+
+  // A bounded, read-only projection: no inputs, credentials or state changes.
+  async reconciliationCandidates({ now = Date.now(), limit = 25 } = {}) {
+    await this.init();
+    const bounded = Number.isSafeInteger(limit) ? Math.max(1, Math.min(50, limit)) : 25;
+    const rows = await this.db.prepare(`SELECT id,workflow,ref,claimed_at
+      FROM github_action_relay_jobs
+      WHERE status='CLAIMED' AND claimed_at<=?
+      ORDER BY claimed_at ASC,id ASC LIMIT ?`)
+      .bind(now - 10 * 60 * 1000, bounded).all();
+    return (rows.results || []).map(row => ({
+      id: String(row.id), workflow: String(row.workflow),
+      ref: String(row.ref), claimed_at: Number(row.claimed_at),
+    }));
   }
 
   async enqueue({ workflow, ref, inputs = {}, id = `gh-relay-${crypto.randomUUID()}`, now = Date.now() } = {}) {
@@ -140,9 +159,9 @@ export class D1GitHubActionRelayStore {
       if (current.status === normalized) return current;
       throw relayError('GITHUB_RELAY_JOB_NOT_CLAIMABLE', 409);
     }
-    await this.db.prepare(`UPDATE github_action_relay_jobs SET
+    const write = await this.db.prepare(`UPDATE github_action_relay_jobs SET
       status=?,result_json=?,error=?,updated_at=?,completed_at=?
-      WHERE id=?`)
+      WHERE id=? AND status=? AND updated_at=?`)
       .bind(
         normalized,
         result == null ? null : JSON.stringify(result),
@@ -150,7 +169,12 @@ export class D1GitHubActionRelayStore {
         now,
         now,
         String(id),
+        current.status,
+        current.updated_at,
       ).run();
-    return this.get(id);
+    const latest = await this.get(id);
+    if (Number(write?.meta?.changes ?? write?.changes ?? 0) === 1) return latest;
+    if (latest?.status === normalized) return latest;
+    throw relayError('GITHUB_RELAY_JOB_NOT_CLAIMABLE', 409);
   }
 }

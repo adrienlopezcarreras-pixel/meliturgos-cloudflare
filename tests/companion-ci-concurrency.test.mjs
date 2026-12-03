@@ -46,7 +46,13 @@ test('live OAuth discovery uses the existing read-only job without claiming depl
   const end = text.indexOf('      - name:', start + 1);
   assert.ok(start >= 0 && end > start);
   const step = text.slice(start, end);
-  assert.match(step, /node scripts\/check-companion-powershell-discovery\.mjs disabled/);
+  assert.match(step, /node scripts\/check-companion-powershell-discovery\.mjs --observe/);
+  assert.doesNotMatch(step, /check-companion-powershell-discovery\.mjs (disabled|enabled|auth-only)/);
+  assert.match(step, /Observed metadata mode: \$mode/);
+  assert.match(step, /metadata_consistent!==true/);
+  for (const indicator of ['activation_approved','consent_verified','execution_verified'])
+    assert.ok(step.includes(indicator+'!==false'),indicator);
+  assert.match(step, /Both endpoints advertise PowerShell; authorization and execution remain unverified/);
   assert.match(step, /GITHUB_STEP_SUMMARY/);
   assert.match(step, /deployment readiness remains unproven/);
   assert.doesNotMatch(step, /secrets\.|wrangler|curl|Authorization:/);

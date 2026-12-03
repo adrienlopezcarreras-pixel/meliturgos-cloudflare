@@ -173,6 +173,10 @@ export function safeSnapshot(snapshot = {}) {
     })),
     ...(monitors ? { monitors } : {}),
     ...(uiEvents ? { ui_event_epoch: eventEpoch, ui_events: uiEvents } : {}),
+    // UIA elements carry the native rectangle center, not its upper-left corner.
+    // Window/monitor geometry uses an upper-left origin instead.
+    ...(safeElements.length ? { element_coordinates: "virtual-desktop-center", geometry_coordinates: "virtual-desktop-top-left" } : {}),
+    ...(!sensitiveContentDetected && typeof snapshot.input_context === "string" && /^[a-f0-9]{64}$/.test(snapshot.input_context) ? { input_context: snapshot.input_context } : {}),
     elements: safeElements,
     ...(sensitiveContentDetected ? { sensitive_content_detected: true } : {})
   };
@@ -379,7 +383,8 @@ export async function proposeCompanionActionForMcp(env, args) {
       const expected = {
         ...args.payload,
         ...(args.expected_window !== undefined ? { expected_window: args.expected_window } : {}),
-        ...(args.expected_process !== undefined ? { expected_process: args.expected_process } : {})
+        ...(args.expected_process !== undefined ? { expected_process: args.expected_process } : {}),
+        ...(args.expected_input_context !== undefined ? { expected_input_context: args.expected_input_context } : {})
       };
       const fields = Object.keys(expected);
       if (existing.action !== args.action || !original || Object.keys(original).length !== fields.length ||
@@ -402,7 +407,8 @@ export async function proposeCompanionActionForMcp(env, args) {
       action: args.action,
       payload: args.payload,
       expected_window: args.expected_window,
-      expected_process: args.expected_process
+      expected_process: args.expected_process,
+      expected_input_context: args.expected_input_context
     }, async (fields) => {
       const [nonce] = fields;
       const [reservation] = await env.DB.batch([
