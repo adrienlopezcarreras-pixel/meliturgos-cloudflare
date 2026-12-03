@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchRelayAcceptance, selectRelayLogRuns } from '../../scripts/github-action-relay-reconciliation.mjs';
+import { matchRelayAcceptance, selectRelayLogRuns, downloadRelayJobLog } from '../../scripts/github-action-relay-reconciliation.mjs';
 
 const candidate = {id:'gh-relay-test',workflow:'test.yml',ref:'main',claimed_at:1000};
 const context = {repository:'owner/repo',relayRunId:42,now:3000};
@@ -42,4 +42,36 @@ test('log source selection permits only bounded recent canonical completed relay
   assert.deepEqual(selectRelayLogRuns(runs,{repository,currentRunId:44,now,limit:1}),[43]);
   assert.deepEqual(selectRelayLogRuns(runs,{repository,currentRunId:44,now,limit:0}),[]);
   assert.equal(selectRelayLogRuns(Array.from({length:20},(_,i)=>({...base,id:i+1})),{repository,now,limit:100}).length,8);
+});
+
+test('job log download never forwards credentials to signed storage',async()=>{
+  const calls=[];
+  const log=line();
+  const result=await downloadRelayJobLog({repository:'owner/repo',jobId:42,token:'secret-test',
+    fetchImpl:async(url,init)=>{
+      calls.push({url,init});
+      if(calls.length===1)return new Response(null,{status:302,headers:{location:'https://logs.blob.core.windows.net/container/log?sig=test'}});
+      return new Response(log);
+    }});
+  assert.equal(result,log);
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].init.headers.authorization,'Bearer secret-test');
+  assert.equal(calls[0].init.redirect,'manual');
+  assert.equal(calls[1].init.headers,undefined);
+  assert.equal(calls[1].init.redirect,'error');
+});
+
+test('job log download fails closed for foreign redirect, errors and oversized response',async()=>{
+  for(const location of ['http://logs.blob.core.windows.net/a','https://evil.example/a',
+    'https://logs.blob.core.windows.net.evil.example/a','https://user@logs.blob.core.windows.net/a']) {
+    let calls=0;
+    assert.equal(await downloadRelayJobLog({repository:'owner/repo',jobId:42,token:'test',
+      fetchImpl:async()=>{calls++;return new Response(null,{status:302,headers:{location}});}}),null);
+    assert.equal(calls,1);
+  }
+  for(const response of [new Response('x',{status:503}),new Response('x',{headers:{'content-length':'2000001'}}),
+    new Response('x'.repeat(2000001)),new Response(Uint8Array.of(255))]) {
+    assert.equal(await downloadRelayJobLog({repository:'owner/repo',jobId:42,token:'test',fetchImpl:async()=>response}),null);
+  }
+  assert.equal(await downloadRelayJobLog({repository:'owner/repo',jobId:42,token:'test',fetchImpl:async()=>{throw Error('offline');}}),null);
 });
