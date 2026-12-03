@@ -478,6 +478,13 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         }
         if(url.includes('/mel-companion-auth/versions/'))return Response.json({success:true,result:{id:url.split('/').at(-1),resources:{bindings:authSettings.result.bindings,script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags}}}});
         if(url.endsWith('/meliturgos/deployments'))return Response.json(deployment(resVersion));
+        if(url.includes('/workers/workers/meliturgos/versions/')&&url.endsWith('?include=modules')){
+          const id=new URL(url).pathname.split('/').at(-1);
+          if(mode==='modules-unavailable')return new Response('',{status:403});
+          return Response.json({success:true,result:{id,main_module:'index.js',modules:[
+            {name:'index.js',content_type:'application/javascript+module',content_base64:Buffer.from(mode==='modules-changed'&&id===candidateVersion?'different code':'fixture code').toString('base64')}
+          ]}});
+        }
         if(url.endsWith('/meliturgos/versions/'+candidateVersion)){
           const bindings=structuredClone(resourceSettings.result.bindings);
           bindings.push(plain('COMPANION_MCP_POWERSHELL_ENABLED','true'),plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',subject),plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',owner));
@@ -505,8 +512,10 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('wrong-resource-version'),/RESOURCE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
   await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
-  assert.deepEqual(await run('ok',candidateVersion),{...proof,candidate_version:candidateVersion,binding_delta_verified:true,secret_values_verified:false,code_identity_verified:false});
+  assert.deepEqual(await run('ok',candidateVersion),{...proof,candidate_version:candidateVersion,binding_delta_verified:true,secret_values_verified:false,code_identity_verified:false,module_identity_verified:true,module_count:1});
   await assert.rejects(run('candidate-drift',candidateVersion),/RESOURCE_UNRELATED_BINDINGS_CHANGED/);
+  await assert.rejects(run('modules-unavailable',candidateVersion),/RESOURCE_MODULES_UNAVAILABLE/);
+  await assert.rejects(run('modules-changed',candidateVersion),/RESOURCE_MODULES_CHANGED/);
   await assert.rejects(run('candidate-wrong-id',candidateVersion),/RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('ok',resVersion),/RESOURCE_CANDIDATE_ALREADY_SERVING/);
   await assert.rejects(run('ok','latest'),/RESOURCE_CANDIDATE_VERSION_INVALID/);
@@ -692,4 +701,29 @@ test('resource promotion transition requires independently verified evidence and
   assert.equal(run('recover',{...observation,mode:'enabled'},receipt).reason,'RESOURCE_BASELINE_REQUIRES_REVIEW');
   assert.throws(()=>plan({phase:'promote',expected:{...expected,sha:'main'},observation,proof}),/RESOURCE_TRANSITION_INPUT_INVALID/);
   assert.throws(()=>plan({phase:'promote',expected:{...expected,candidateVersion:expected.resourceVersion},observation,proof}),/RESOURCE_TRANSITION_INPUT_INVALID/);
+});
+
+test('exact version module identity compares bytes, names, types and entrypoint without disclosing content',async()=>{
+  const {verifyResourceStageModules:check}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222'};
+  const module=(name,body,type='application/javascript+module')=>({name,content_type:type,content_base64:Buffer.from(body).toString('base64')});
+  const baseline={success:true,result:{id:ids.baselineVersion,main_module:'index.js',modules:[module('index.js','fixture private source'),module('helper.js','fixture helper')]}};
+  const candidate=structuredClone(baseline);candidate.result.id=ids.candidateVersion;candidate.result.modules.reverse();
+  const proof=check(baseline,candidate,ids);
+  assert.deepEqual(proof,{module_identity_verified:true,module_count:2,code_identity_verified:false,secret_values_verified:false,activation_approved:false});
+  assert.doesNotMatch(JSON.stringify(proof),/fixture|index.js|helper.js/);
+  const alter=fn=>{const c=structuredClone(candidate);fn(c.result);return c;};
+  for(const [fn,error] of [
+    [v=>v.id=ids.baselineVersion,'RESOURCE_MODULES_UNAVAILABLE'],
+    [v=>delete v.modules,'RESOURCE_MODULES_UNAVAILABLE'],
+    [v=>v.modules.push(v.modules[0]),'RESOURCE_MODULE_INVALID'],
+    [v=>v.modules[0].content_base64='???','RESOURCE_MODULE_INVALID'],
+    [v=>v.modules[0].content_base64='Zh==','RESOURCE_MODULE_INVALID'],
+    [v=>v.modules[0].content_base64=Buffer.from('different').toString('base64'),'RESOURCE_MODULES_CHANGED'],
+    [v=>v.modules[0].content_type='text/plain','RESOURCE_MODULES_CHANGED'],
+    [v=>v.modules[0].name='other.js','RESOURCE_MODULES_CHANGED'],
+    [v=>v.modules.pop(),'RESOURCE_MAIN_MODULE_INVALID'],
+    [v=>v.main_module='helper.js','RESOURCE_MODULES_CHANGED'],
+    [v=>v.main_module='missing.js','RESOURCE_MAIN_MODULE_INVALID']
+  ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
 });
