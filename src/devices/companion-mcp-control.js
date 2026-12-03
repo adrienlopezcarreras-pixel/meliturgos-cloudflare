@@ -87,19 +87,42 @@ async function getCompanionDevice(env, computerId = "") {
   throw fail(lastCode);
 }
 
-function safeSnapshot(snapshot = {}) {
+export function safeSnapshot(snapshot = {}) {
   const elements = Array.isArray(snapshot.elements) ? snapshot.elements : [];
+  let sensitiveContentDetected = false;
+  // UIA Name and AutomationId may carry plaintext credentials even on Text
+  // controls. Inspect before truncation, including beyond the output page limit.
+  const redact = value => {
+    if (typeof value !== "string") return "";
+    const redacted = value
+      .replace(/\b(?:cfut|cfat|ghp|gho|ghu|ghs|ghr|github_pat|sk_live|sk_test|sk-proj)[_-][A-Za-z0-9_-]{8,}/gi, "[REDACTED]")
+      .replace(/\bBearer[ \t]+[A-Za-z0-9._~+\/=-]{8,}/gi, "Bearer [REDACTED]")
+      .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
+      .replace(/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*/g, "[REDACTED]")
+      .replace(/((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password)\s*[:=]\s*["']?)[^\s"'<>;,]{8,}/gi, "$1[REDACTED]");
+    if (redacted !== value) sensitiveContentDetected = true;
+    return redacted;
+  };
+  const secretSurface = /\b(?:API Tokens?\s*\|\s*Cloudflare|Actions secrets(?=\s*[·-])|Your API Token|API token was successfully created|dash\.cloudflare\.com\/profile\/api-tokens|github\.com\/[^/\s]+\/[^/\s]+\/settings\/secrets)\b/i;
+  for (const element of elements) {
+    for (const value of [element?.name, element?.id, element?.value]) {
+      redact(value);
+      if (typeof value === "string" && secretSurface.test(value)) sensitiveContentDetected = true;
+    }
+    if (element?.is_password === true) sensitiveContentDetected = true;
+  }
+  if (secretSurface.test(String(snapshot.window_title || ""))) sensitiveContentDetected = true;
   const safeElements = elements.slice(0, 150).map((element) => {
-    const type = safeText(element?.type, 60);
-    const name = safeText(element?.name, 180);
-    const automationId = safeText(element?.id, 120);
+    const type = safeText(redact(element?.type), 60);
+    const name = safeText(redact(element?.name), 180);
+    const automationId = safeText(redact(element?.id), 120);
     const sensitive = element?.is_password === true || /password|passcode|mot de passe|secret|token/i.test(type + " " + name + " " + automationId);
     return {
       index: Number.isInteger(element?.i) ? element.i : null,
       type,
       name,
       value: sensitive ? null : (typeof element?.value === "string"
-        ? element.value.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 500)
+        ? redact(element.value).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ").slice(0, 500)
         : ""),
       ...(!sensitive && element?.value_truncated === true ? { value_truncated: true } : {}),
       ...(automationId && !sensitive ? { automation_id: automationId } : {}),
@@ -117,6 +140,13 @@ function safeSnapshot(snapshot = {}) {
       monitor.width > 0 && monitor.height > 0)
     .map(({ x, y, width, height, primary }) => ({ x, y, width, height, primary: primary === true })) : undefined;
   const windows = Array.isArray(snapshot.open_windows) ? snapshot.open_windows : [];
+  for (const window of windows) {
+    for (const value of [window?.title, window?.process]) {
+      redact(value);
+      if (typeof value === "string" && secretSurface.test(value)) sensitiveContentDetected = true;
+    }
+  }
+  if (snapshot.sensitive_content_detected === true) sensitiveContentDetected = true;
   const eventEpoch = snapshot.ui_event_epoch;
   const uiEvents = snapshot.observation_surface === "express" &&
     typeof eventEpoch === "string" && /^[a-f0-9]{32}$/.test(eventEpoch) &&
@@ -125,14 +155,14 @@ function safeSnapshot(snapshot = {}) {
         ["foreground", "focus"].includes(event.kind))
       .map(({ sequence, kind }) => ({ sequence, kind })) : undefined;
   return {
-    window_title: safeText(snapshot.window_title, 240),
-    process: safeText(snapshot.process, 120),
+    window_title: safeText(redact(snapshot.window_title), 240),
+    process: safeText(redact(snapshot.process), 120),
     truncated: snapshot.truncated === true,
     elapsed_ms: Number.isFinite(Number(snapshot.elapsed_ms)) ? Number(snapshot.elapsed_ms) : null,
     ...(snapshot.open_windows_truncated === true || windows.length > 15 ? { open_windows_truncated: true } : {}),
     open_windows: windows.slice(0, 15).map((window) => ({
-      process: safeText(window?.process, 100),
-      title: safeText(window?.title, 180),
+      process: safeText(redact(window?.process), 100),
+      title: safeText(redact(window?.title), 180),
       ...(typeof window?.minimized === "boolean" ? { minimized: window.minimized } : {}),
       ...(typeof window?.maximized === "boolean" ? { maximized: window.maximized } : {}),
       ...(["x", "y", "width", "height"].every(key => Number.isSafeInteger(window?.geometry?.[key]) &&
@@ -143,7 +173,8 @@ function safeSnapshot(snapshot = {}) {
     })),
     ...(monitors ? { monitors } : {}),
     ...(uiEvents ? { ui_event_epoch: eventEpoch, ui_events: uiEvents } : {}),
-    elements: safeElements
+    elements: safeElements,
+    ...(sensitiveContentDetected ? { sensitive_content_detected: true } : {})
   };
 }
 
@@ -290,6 +321,7 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
     ...(wait_for_ui_change_ms > 0 && observation_surface !== "express" ? { ui_change: ["foreground", "focus", "timeout"].includes(outputs[0].ui_change) ? outputs[0].ui_change : "unavailable" } : {})
   };
   if (!include_screenshot) return observation;
+  if (snapshot.sensitive_content_detected) throw fail("COMPANION_SCREENSHOT_SENSITIVE_CONTENT");
   if (screenshot_scope && outputs[1]?.screenshot_scope !== screenshot_scope) {
     throw fail("COMPANION_SCREENSHOT_SCOPE_UNAVAILABLE");
   }
