@@ -191,7 +191,7 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
       // Paid/bonus paths are not part of the opt-in drain contract.
       if (bonus) throw budgetError('WORKERS_AI_METER_CUTOVER_BONUS_UNSUPPORTED');
       trackedId = crypto.randomUUID();
-      const permit = await admitTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), day: budget.day });
+      const permit = await admitTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), day: budget.day, cap });
       if (permit.kind !== 'COMMITTED') throw budgetError('WORKERS_AI_METER_CUTOVER_BLOCKED');
       if (signal?.aborted) {
         await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state: 'NOT_SENT' });
@@ -205,7 +205,8 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
       if (trackedId) {
         const measured = output ? measureTextNeurons(model, output.usage) : null;
         const state = measured !== null ? 'ACCOUNTED' : 'UNRESOLVED';
-        await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state, spent });
+        const settled = await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state, spent });
+        if (output && !['COMMITTED','OBSERVED'].includes(settled.kind)) throw budgetError('WORKERS_AI_METER_SETTLEMENT_UNCONFIRMED');
       } else {
         if (bonus) await db.prepare('UPDATE mel_ai_neuron_bonus SET remaining = max(0, remaining - ?) WHERE id = ?').bind(spent, bonus.id).run().catch(() => null);
         await db.prepare('INSERT INTO mel_ai_neuron_budget (day, neurons, calls) VALUES (?, ?, 1) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1')

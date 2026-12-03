@@ -27,10 +27,10 @@ export async function initializeTrackedNeuronMeter(db,{workerSha}={}){
   return ack(x)?{kind:'COMMITTED',phase:'TRACKED_LEGACY',revision:1}:wait('METER_INIT_UNCONFIRMED');
  }catch{return wait('METER_INIT_UNCONFIRMED');}
 }
-export async function admitTrackedLegacyCall(db,{workerSha,id,now,day}={}){
- if(!sha(workerSha)||typeof id!=='string'||!/^[a-zA-Z0-9-]{1,80}$/.test(id)||!dayOf(now)||day!==dayOf(now))return wait('METER_CALL_INVALID');
+export async function admitTrackedLegacyCall(db,{workerSha,id,now,day,cap}={}){
+ if(!sha(workerSha)||typeof id!=='string'||!/^[a-zA-Z0-9-]{1,80}$/.test(id)||!dayOf(now)||day!==dayOf(now)||!uint(cap)||cap===0||cap>9000)return wait('METER_CALL_INVALID');
  try{
-  const x=await db.prepare("INSERT INTO mel_neuron_legacy_inflight(id,worker_sha,started_at,day,state) SELECT ?,?,?,?,'OPEN' WHERE EXISTS(SELECT 1 FROM mel_neuron_meter_cutover WHERE id=1 AND phase='TRACKED_LEGACY' AND worker_sha=?) ON CONFLICT(id) DO NOTHING").bind(id,workerSha,now,day,workerSha).run();
+  const x=await db.prepare("INSERT INTO mel_neuron_legacy_inflight(id,worker_sha,started_at,day,state) SELECT ?,?,?,?,'OPEN' WHERE EXISTS(SELECT 1 FROM mel_neuron_meter_cutover WHERE id=1 AND phase='TRACKED_LEGACY' AND worker_sha=?) AND NOT EXISTS(SELECT 1 FROM mel_neuron_legacy_inflight WHERE state IN ('OPEN','UNRESOLVED')) AND COALESCE((SELECT neurons FROM mel_ai_neuron_budget WHERE day=?),0)>=0 AND COALESCE((SELECT neurons FROM mel_ai_neuron_budget WHERE day=?),0)<? ON CONFLICT(id) DO NOTHING").bind(id,workerSha,now,day,workerSha,day,day,cap).run();
   return ack(x)?{kind:'COMMITTED',id}:wait('METER_ADMISSION_DENIED_OR_UNCONFIRMED');
  }catch{return wait('METER_ADMISSION_DENIED_OR_UNCONFIRMED');}
 }

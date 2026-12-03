@@ -234,7 +234,7 @@ test('legacy estimated-only accounting cannot establish tracked drain',()=>cutov
 
 test('tracked settlement acknowledgement loss cannot duplicate the canonical debit',()=>cutoverFixture(async db=>{
  const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-1';
- assert.equal((await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day})).kind,'COMMITTED');
+ assert.equal((await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day,cap:9000})).kind,'COMMITTED');
  const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE mel_neuron_legacy_inflight'))return stmt;return {bind(...v){stmt.bind(...v);return this;},async run(){await stmt.run();throw Error('ack lost');}};}};
  const o={workerSha:cutoverSha,id,now:t+1,state:'ACCOUNTED',spent:65.909};
  assert.equal((await closeTrackedLegacyCall(race,o)).kind,'OBSERVED');
@@ -245,7 +245,7 @@ test('tracked settlement acknowledgement loss cannot duplicate the canonical deb
 }));
 test('tracked debit and receipt closure roll back together on accounting failure',()=>cutoverFixture(async db=>{
  const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-2';
- await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day});
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day,cap:9000});
  await db.prepare("CREATE TRIGGER deny_debit BEFORE INSERT ON mel_ai_neuron_budget BEGIN SELECT RAISE(ABORT,'test failure'); END").run();
  const o={workerSha:cutoverSha,id,now:t+1,state:'ACCOUNTED',spent:65.909};
  assert.equal((await closeTrackedLegacyCall(db,o)).kind,'WAIT');
@@ -256,7 +256,7 @@ test('tracked debit and receipt closure roll back together on accounting failure
 }));
 test('estimated tracked debit is recorded once but unresolved status prevents cutover',()=>cutoverFixture(async db=>{
  const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-3';
- await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day});
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day,cap:9000});
  const o={workerSha:cutoverSha,id,now:t+1,state:'UNRESOLVED',spent:70};
  assert.equal((await closeTrackedLegacyCall(db,o)).kind,'COMMITTED');
  assert.equal((await closeTrackedLegacyCall(db,o)).kind,'OBSERVED');
@@ -265,7 +265,30 @@ test('estimated tracked debit is recorded once but unresolved status prevents cu
 }));
 test('not-sent tracked receipt closes without any debit',()=>cutoverFixture(async db=>{
  const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-4';
- await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day});
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day,cap:9000});
  assert.equal((await closeTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t+1,state:'NOT_SENT'})).kind,'COMMITTED');
  assert.equal((await readNeuronBudget(db,{now:t})).calls,0);assert.equal((await readNeuronCutover(db)).pending,0);
+}));
+
+test('tracked admission serializes competing calls and rechecks daily balance in SQL',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',o={workerSha:cutoverSha,now:t,day,cap:100};
+ const a=await Promise.all(['one','two'].map(id=>admitTrackedLegacyCall(db,{...o,id})));
+ assert.equal(a.filter(x=>x.kind==='COMMITTED').length,1);
+ const id=a.find(x=>x.kind==='COMMITTED').id;
+ assert.equal((await closeTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t+1,state:'ACCOUNTED',spent:100})).kind,'COMMITTED');
+ assert.equal((await admitTrackedLegacyCall(db,{...o,id:'three'})).kind,'WAIT');
+ assert.equal((await readNeuronBudget(db,{now:t})).neurons,100);
+}));
+test('tracked unresolved debit blocks further admissions across UTC days',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),o={workerSha:cutoverSha,now:t,day:'2026-12-03',cap:100,id:'one'};
+ assert.equal((await admitTrackedLegacyCall(db,o)).kind,'COMMITTED');
+ assert.equal((await closeTrackedLegacyCall(db,{workerSha:cutoverSha,id:'one',now:t+1,state:'UNRESOLVED',spent:50})).kind,'COMMITTED');
+ assert.equal((await admitTrackedLegacyCall(db,{...o,id:'two',now:t+86400000,day:'2026-12-04'})).kind,'WAIT');
+}));
+test('tracked meter never returns success after an unconfirmed accounting write',()=>cutoverFixture(async db=>{
+ const env=cutoverEnv(db,async()=>meteredResult);
+ await db.prepare("CREATE TRIGGER deny_debit BEFORE INSERT ON mel_ai_neuron_budget BEGIN SELECT RAISE(ABORT,'test failure'); END").run();
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_SETTLEMENT_UNCONFIRMED'});
+ assert.equal((await readNeuronCutover(db)).pending,1);
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
 }));

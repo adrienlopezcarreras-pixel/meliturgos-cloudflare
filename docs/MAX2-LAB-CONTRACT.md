@@ -112,3 +112,6 @@ Ajout d'un contrôleur SQL de bascule et d'une option explicite trackedCutoverSh
 
 ## Phase 7f — clôture et débit atomiques du drainage suivi
 Le reçu suivi et son débit canonique sont désormais modifiés dans une seule instruction SQL via trigger. La perte d'accusé se vérifie par relecture exacte, sans double débit. Une estimation reste comptabilisée mais UNRESOLVED bloque la transition; une opération jamais envoyée ne débite rien. Le mode opt-in refuse les bonus et un changement de journée entre lecture et admission. Quatre nouveaux tests écrits. Schéma expérimental non installé en production, aucune procédure de résolution des consommations incertaines n'est encore autorisée; aucun appel réel.
+
+## Phase 7g — admission conservatrice durant le drainage suivi
+Le mode de transition sérialise les appels suivis et refuse tout nouvel appel en présence d'un reçu OPEN ou UNRESOLVED, même après minuit. L'admission vérifie le plafond quotidien dans la même instruction SQL. Une réponse dont le règlement n'est pas confirmé n'est pas renvoyée comme réussite. Trois tests écrits. Cette sérialisation est volontairement restrictive, uniquement pour le mode de transition; elle ne réserve pas encore une borne de coût avant l'appel et ne démontre donc pas un plafond absolu. Aucun changement de production.
