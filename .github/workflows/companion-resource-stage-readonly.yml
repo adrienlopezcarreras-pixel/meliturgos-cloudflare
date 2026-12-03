@@ -27,6 +27,10 @@ on:
         description: Independently verified intended Broker owner
         required: true
         type: string
+      expected_candidate_version:
+        description: Optional exact inactive candidate version UUID (read-only binding comparison)
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -88,10 +92,17 @@ jobs:
           EXPECTED_OAUTH_SUBJECT: ${{ inputs.expected_oauth_subject }}
           EXPECTED_MEL_ACTOR: ${{ inputs.expected_mel_actor }}
           EXPECTED_BROKER_OWNER: ${{ inputs.expected_broker_owner }}
+          EXPECTED_CANDIDATE_VERSION: ${{ inputs.expected_candidate_version }}
         run: |
           set -euo pipefail
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo 'Dedicated read-only Cloudflare credential required; no deployment-token fallback.'
+            exit 1
+          fi
+          if [ -z "$EXPECTED_CANDIDATE_VERSION" ]; then
+            unset EXPECTED_CANDIDATE_VERSION
+          elif ! [[ "$EXPECTED_CANDIDATE_VERSION" =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]; then
+            echo 'Candidate version must be an exact lowercase UUID.'
             exit 1
           fi
           node scripts/check-companion-resource-stage.mjs
