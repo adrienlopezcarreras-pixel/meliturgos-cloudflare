@@ -20,7 +20,10 @@ export const LAB_QUOTA_SCHEMA=[
  BEGIN
   SELECT CASE WHEN NEW.status!='RESERVED' OR NOT EXISTS(
    SELECT 1 FROM mel_ai_neuron_budget WHERE day=NEW.day AND neurons>=0
-    AND neurons<=NEW.cap-NEW.reserve-NEW.estimate
+    AND neurons<=NEW.cap-NEW.reserve-NEW.estimate-COALESCE((
+     SELECT SUM(reserve) FROM max2_lab_global_receipts
+      WHERE day=NEW.day AND status IN ('RESERVED','STARTED')
+    ),0)
   ) THEN RAISE(ABORT,'LAB_QUOTA_INSUFFICIENT') END;
  END`,
  `CREATE TRIGGER IF NOT EXISTS max2_lab_quota_hold AFTER INSERT ON max2_lab_global_receipts
@@ -35,7 +38,10 @@ export const LAB_QUOTA_SCHEMA=[
         OR (OLD.status='STARTED' AND NEW.status='SETTLED'))
    OR NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget WHERE day=OLD.day AND neurons>=OLD.estimate)
    OR (NEW.status='STARTED' AND NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget
-       WHERE day=OLD.day AND neurons<=OLD.cap-OLD.reserve))
+       WHERE day=OLD.day AND neurons<=OLD.cap-COALESCE((
+        SELECT SUM(reserve) FROM max2_lab_global_receipts
+         WHERE day=OLD.day AND status IN ('RESERVED','STARTED')
+       ),0)))
    THEN RAISE(ABORT,'LAB_QUOTA_TRANSITION_DENIED') END;
  END`,
  `CREATE TRIGGER IF NOT EXISTS max2_lab_quota_reconcile AFTER UPDATE ON max2_lab_global_receipts
@@ -73,4 +79,21 @@ export async function transitionGlobalQuotaLab(db,{id,day,currentDay,type,actual
    .bind(to,type==='SETTLE'?actual:null,type==='SETTLE'?evidence:null,id,day,from).run();
   return ack(a)?{kind:'COMMITTED',status:to}:wait('LAB_TRANSITION_NOT_CONFIRMED');
  }catch{return wait('LAB_TRANSITION_DENIED_OR_UNCONFIRMED');}
+}
+
+// Read-only split of charged estimates, committed completion margin and actual
+// consumption. All values are from a single SQL snapshot. No implicit seed.
+export async function readGlobalQuotaLab(db,{day,cap}={}){
+ if(!validDay(day)||!uint(cap)||!cap)return wait('LAB_REQUEST_INVALID');
+ try{
+  const x=await db.prepare(`SELECT b.neurons,b.calls,
+    COALESCE(SUM(CASE WHEN r.status IN ('RESERVED','STARTED') THEN r.estimate ELSE 0 END),0) AS held,
+    COALESCE(SUM(CASE WHEN r.status IN ('RESERVED','STARTED') THEN r.reserve ELSE 0 END),0) AS margin
+    FROM mel_ai_neuron_budget b LEFT JOIN max2_lab_global_receipts r ON r.day=b.day
+    WHERE b.day=? GROUP BY b.day,b.neurons,b.calls`).bind(day).first();
+  if(!x||!Number.isFinite(x.neurons)||x.neurons<0||!uint(x.held)||!uint(x.margin)||!uint(x.calls)
+   ||x.neurons<x.held||!Number.isSafeInteger(x.held+x.margin))return wait('LAB_QUOTA_UNKNOWN');
+  return {kind:'OBSERVED',actualNeurons:x.neurons-x.held,heldNeurons:x.held,
+   completionMargin:x.margin,available:Math.max(0,cap-x.neurons-x.margin),calls:x.calls};
+ }catch{return wait('LAB_QUOTA_UNKNOWN');}
 }
