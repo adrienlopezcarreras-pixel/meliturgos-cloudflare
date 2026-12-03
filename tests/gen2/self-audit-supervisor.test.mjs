@@ -1278,3 +1278,39 @@ test('coordination counts distinct causes and does not inflate streaks on manual
   assert.equal(missing.coordination_observation.work.causes.blocked.active,null);
   assert.equal(admitted,0);
 });
+
+test('overflow markers survive exhausted bounded pending evidence and clear only on complete refresh', async()=>{
+  const now=Date.UTC(2026,9,15,12), hour=3600000;
+  const store=new MemoryStateStore(), bus=fakeBus();
+  const findings=Array.from({length:105},(_,i)=>({code:'OVERFLOW_'+i,detail:'test'}));
+  let measurement={ok:false,findings:[...findings,...findings],measurement_complete:true};
+  let admitted=0;
+  const deps=baseDeps({getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    readRepairAdmission:async()=>({available:false,reason:'REPAIR_ADMISSION_BUSY'}),
+    runDomainAudit:async()=>measurement,listDevJobs:async()=>[],probeCodeModels:async()=>[],
+    runD1Retention:async()=>({ok:true}),
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    enqueueDevelopment:async()=>{admitted++;return {job_id:'forbidden'};}});
+  const options={bus,stateStore:store,deps};
+  const run=async(at,level)=>(await runMelSelfAuditSupervisor({}, {...options,now:at,forceLevel:level,maxLevel:level})).report;
+  const first=await run(now,'WEEKLY');
+  let pending=store.state.pending_outcome_findings['domain-audit'];
+  assert.equal(pending.findings.length,100);
+  assert.equal(pending.truncated,true);
+  assert.equal(first.outcome_loop.pending_initial_findings.find(x=>x.source==='domain-audit').truncated,true);
+  // Simulate the canonical register containing each of the retained codes.
+  for(const finding of pending.findings) store.state.outcome_repairs[finding.code]={repaired_at:now,attempts:1,job_id:'known-job'};
+  await run(now+hour,'HEARTBEAT');
+  pending=store.state.pending_outcome_findings['domain-audit'];
+  assert.deepEqual(pending.findings,[]);
+  assert.equal(pending.truncated,true);
+  assert.equal(pending.needs_refresh,true);
+  measurement={ok:false,findings:[],measurement_complete:false};
+  await run(now+2*hour,'WEEKLY');
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].truncated,true);
+  measurement={ok:true,findings:[],measurement_complete:true};
+  deps.getDevJob=async()=>({status:'COMPLETED',updated_at:now});
+  await run(now+3*hour,'WEEKLY');
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+  assert.equal(admitted,0);
+});
