@@ -1080,3 +1080,37 @@ test('partial refresh preserves omitted pending findings without making them act
   assert.ok(goals.every(goal=>!goal.includes('NEW_PENDING')));
   assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
 });
+
+test('large outcome batches respect goal limits and retain unadmitted findings', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  const codes=Array.from({length:9},(_,i)=>'LONG_FINDING_'+String(i)+'_'+('a'.repeat(100)));
+  const goals=[], keys=[];
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>({ok:false,findings:codes.map(code=>({code,detail:'x'.repeat(3000)})),measurement_complete:true}),
+    enqueueDevelopment:async({goal,requestKey})=>{
+      goals.push(goal);keys.push(requestKey);
+      assert.ok(goal.length<=4000);
+      return {job_id:'bounded-'+goals.length};
+    },
+  });
+  const options={bus:fakeBus(),stateStore:store,deps};
+  const first=await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now});
+  assert.equal(first.report.outcome_loop.selected_findings,4);
+  assert.equal(first.report.outcome_loop.remaining_eligible_findings,6);
+  assert.equal(Object.keys(store.state.outcome_repairs).length,4);
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings.length,6);
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+3600000});
+  assert.equal(Object.keys(store.state.outcome_repairs).length,8);
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings.length,2);
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+7200000});
+  assert.equal(Object.keys(store.state.outcome_repairs).length,10);
+  assert.ok(store.state.outcome_repairs.CODE_MODEL_EXCLUDED_BY_ZERO_COST_PROOF);
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+  assert.equal(new Set(keys).size,3);
+  assert.ok(keys.every(key=>/^self-audit:outcome-v2:[a-f0-9]{64}$/.test(key)));
+  for(const code of codes) assert.equal(goals.filter(goal=>goal.includes(code)).length,1);
+});
