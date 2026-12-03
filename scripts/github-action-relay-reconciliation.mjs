@@ -24,3 +24,24 @@ export function matchRelayAcceptance(candidate, logs, { repository, relayRunId, 
   // Reject ambiguous multiple acceptance records, even if identical.
   return matches.length === 1 ? matches[0] : null;
 }
+
+// Restrict log retrieval to completed canonical relay runs, never arbitrary workflows.
+export function selectRelayLogRuns(runs, { repository, currentRunId, now = Date.now(), limit = 8 } = {}) {
+  if (!Array.isArray(runs) || typeof repository !== 'string' || !repository) return [];
+  const bound = Number.isSafeInteger(limit) ? Math.min(8, Math.max(0, limit)) : 8;
+  const seen = new Set();
+  return runs.filter(run => {
+    const id = run?.id;
+    const time = Date.parse(run?.created_at);
+    if (!Number.isSafeInteger(id) || id <= 0 || id === currentRunId ||
+        run.path !== '.github/workflows/github-action-relay.yml' ||
+        run.head_branch !== 'main' || run.repository?.full_name !== repository ||
+        run.head_repository?.full_name !== repository ||
+        !['schedule','workflow_dispatch'].includes(run.event) ||
+        run.status !== 'completed' || !Number.isFinite(time) || time > now ||
+        now-time > 24*60*60*1000 || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  }).sort((a,b) => Date.parse(b.created_at)-Date.parse(a.created_at) || b.id-a.id)
+    .slice(0,bound).map(run=>run.id);
+}
