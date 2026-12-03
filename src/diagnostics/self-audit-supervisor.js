@@ -976,12 +976,15 @@ async function runSelfAuditCycle(env = {}, {
     }
     const measured = Array.isArray(row?.value?.findings);
     const complete = measured && row.value.measurement_complete !== false;
+    // Deduplicate before bounding storage, without losing the overflow
+    // marker. Only a subsequent complete measurement may clear that marker.
     const fresh = measured && row.ok !== true
-      ? row.value.findings.filter(f => typeof f?.code === 'string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code))
-        .slice(0,pendingMax).map(f=>({code:clean(f.code,160),detail:clean(f.detail,1000)}))
+      ? [...new Map(row.value.findings.filter(f => typeof f?.code === 'string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code))
+        .map(f=>[f.code,{code:f.code,detail:clean(f.detail,1000)}])).values()]
       : [];
     if (complete) {
-      if (fresh.length) pending[name] = {observed_at:current,findings:fresh,needs_refresh:false};
+      if (fresh.length) pending[name] = {observed_at:current,findings:fresh.slice(0,pendingMax),needs_refresh:false,
+        truncated:fresh.length>pendingMax};
     } else if (row) {
       // A partial measurement is not a negative result for omitted codes.
       // Preserve old and new positive evidence separately from admission:
@@ -989,17 +992,18 @@ async function runSelfAuditCycle(env = {}, {
       const prior = validPrevious ? previous.findings.filter(f => typeof f?.code === 'string'
         && f.code && !Object.hasOwn(state.outcome_repairs || {}, f.code)) : [];
       const merged = [...new Map([...prior, ...fresh].map(f => [f.code, f])).values()];
-      if (merged.length) pending[name] = {
+      const truncated = (validPrevious && previous.truncated === true) || merged.length > pendingMax;
+      if (merged.length || truncated) pending[name] = {
         observed_at: validPrevious ? previous.observed_at : current,
         findings: merged.slice(0,pendingMax),
         needs_refresh:true,
-        truncated: previous?.truncated === true || merged.length > pendingMax,
+        truncated,
       };
     } else if (validPrevious) {
       const findings = previous.findings.filter(f=>typeof f?.code==='string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code)).slice(0,pendingMax);
-      if (findings.length) {
+      if (findings.length || previous.truncated === true) {
         const usable = previous.needs_refresh !== true && current-previous.observed_at < cadence.WEEKLY;
-        pending[name] = {...previous,findings,needs_refresh:!usable};
+        pending[name] = {...previous,findings,needs_refresh:!usable || (!findings.length && previous.truncated === true)};
         if (usable) pendingCarry.push(...findings);
       }
     }
@@ -1151,7 +1155,10 @@ async function runSelfAuditCycle(env = {}, {
     const admitted = new Set(developmentFindings.map(row=>row.code));
     for (const name of Object.keys(pending)) {
       pending[name].findings = pending[name].findings.filter(row=>!admitted.has(row.code));
-      if (!pending[name].findings.length) delete pending[name];
+      if (!pending[name].findings.length) {
+        if (pending[name].truncated === true) pending[name].needs_refresh = true;
+        else delete pending[name];
+      }
     }
   }
   const pendingSummary = Object.entries(pending).map(([source,row])=>({
@@ -1164,6 +1171,7 @@ async function runSelfAuditCycle(env = {}, {
   const taskFailures = results.filter(row => row.ok !== true).map(row => ({ name: row.name, error: row.error || row.compact?.error || 'FAILED' }));
   const unresolvedFailureCount = taskFailures.length + previousStressFailures.length + recurring.length
     + pendingSummary.filter(row=>row.needs_refresh).reduce((n,row)=>n+row.count,0)
+    + pendingSummary.filter(row=>row.truncated).length
     + deferredRepairs.length + outcomeLoop.escalated.length;
   const auditDegraded = unresolvedFailureCount > 0;
 
