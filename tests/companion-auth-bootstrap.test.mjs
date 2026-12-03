@@ -664,3 +664,32 @@ test('resource preflight workflow accepts optional candidate UUID without granti
   assert.match(workflow,/test "\$TRIGGERING_ACTOR" = "\$OWNER"/);
   assert.match(workflow,/test "\$EXPECTED_MAIN_SHA" = "\$GITHUB_SHA"/);
 });
+
+test('resource promotion transition requires independently verified evidence and fences rollback to its own candidate', async()=>{
+  const {planResourceStageTransition:plan}=await import('../scripts/check-companion-resource-stage.mjs');
+  const expected={sha:'a'.repeat(40),resourceVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222',authVersion:'33333333-3333-3333-3333-333333333333'};
+  const observation={resourceVersion:expected.resourceVersion,authVersion:expected.authVersion,sha:expected.sha,mode:'auth-only'};
+  const proof={ownerApprovalVerified:true,bindingDeltaVerified:true,codeIdentityVerified:true,secretPreservationVerified:true,atomicVersionFenceAvailable:true,candidateVersion:expected.candidateVersion,previousVersion:expected.resourceVersion,authVersion:expected.authVersion,sha:expected.sha};
+  const run=(phase='promote',live=observation,evidence=proof)=>plan({phase,expected,observation:live,proof:evidence});
+  assert.deepEqual(run(),{action:'promote',fromVersion:expected.resourceVersion,toVersion:expected.candidateVersion,requireAtomicVersionFence:true,requirePostDeployProof:true,activation_approved:false});
+  for(const key of ['ownerApprovalVerified','bindingDeltaVerified','codeIdentityVerified','secretPreservationVerified','atomicVersionFenceAvailable','candidateVersion','previousVersion','authVersion','sha']){
+    const incomplete={...proof};delete incomplete[key];assert.equal(run('promote',observation,incomplete).action,'none',key);
+  }
+  for(const live of [{...observation,sha:'b'.repeat(40)},{...observation,mode:'enabled'},{...observation,authVersion:expected.candidateVersion},{...observation,resourceVersion:expected.candidateVersion}]){
+    assert.equal(run('promote',live).action,'none');
+  }
+  const active={...observation,resourceVersion:expected.candidateVersion,mode:'enabled'};
+  assert.equal(run('verify',active).action,'none');
+  assert.deepEqual(run('verify',active,{...proof,postDeploymentVerified:true}),{action:'complete',reason:'RESOURCE_METADATA_VERIFIED',activation_approved:false,execution_verified:false});
+  assert.equal(run('verify',{...active,mode:'auth-only'},{...proof,postDeploymentVerified:true}).action,'none');
+  assert.equal(run('recover',active).action,'none');
+  const receipt={promotionReceiptVerified:true,candidateVersion:expected.candidateVersion,previousVersion:expected.resourceVersion,sha:expected.sha};
+  assert.deepEqual(run('recover',active,receipt),{action:'restore',fromVersion:expected.candidateVersion,toVersion:expected.resourceVersion,requireAtomicVersionFence:true,requirePostRestoreProof:true,activation_approved:false});
+  assert.equal(run('recover',active,{...receipt,sha:'b'.repeat(40)}).action,'none');
+  const unrelated={...active,resourceVersion:'44444444-4444-4444-4444-444444444444'};
+  for(const phase of ['promote','verify','recover'])assert.equal(run(phase,unrelated,{...proof,...receipt,postDeploymentVerified:true}).reason,'RESOURCE_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW');
+  assert.equal(run('recover',observation,receipt).reason,'RESOURCE_BASELINE_RESTORED');
+  assert.equal(run('recover',{...observation,mode:'enabled'},receipt).reason,'RESOURCE_BASELINE_REQUIRES_REVIEW');
+  assert.throws(()=>plan({phase:'promote',expected:{...expected,sha:'main'},observation,proof}),/RESOURCE_TRANSITION_INPUT_INVALID/);
+  assert.throws(()=>plan({phase:'promote',expected:{...expected,candidateVersion:expected.resourceVersion},observation,proof}),/RESOURCE_TRANSITION_INPUT_INVALID/);
+});
