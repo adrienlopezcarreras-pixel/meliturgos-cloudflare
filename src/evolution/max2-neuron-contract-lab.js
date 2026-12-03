@@ -1,7 +1,7 @@
 // Lab-only bridge to the existing rate table. Never calls a provider.
 // Supplied token bounds are synthetic fixtures, not a proven real tokenizer
 // or a verified provider-enforced ceiling.
-import {DEFAULT_DAILY_NEURON_CAP,BACKGROUND_NEURON_SHARE,estimateNeurons} from '../augmentio/neuron-budget.js';
+import {DEFAULT_DAILY_NEURON_CAP,BACKGROUND_NEURON_SHARE,measureTextNeurons} from '../augmentio/neuron-budget.js';
 const MODELS=new Set([
  '@cf/openai/gpt-oss-120b','@cf/openai/gpt-oss-20b',
  '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
@@ -15,7 +15,9 @@ const wait=code=>({kind:'WAIT',code});
 function cost(model,bound){
  if(!MODELS.has(model)||bound?.schema!=='mel.max2.synthetic-token-bound/v1'
   ||!uint(bound.inputTokens)||bound.inputTokens===0||!uint(bound.outputTokens)||bound.outputTokens===0)return null;
- const n=Math.ceil(estimateNeurons(model,{}, {usage:{prompt_tokens:bound.inputTokens,completion_tokens:bound.outputTokens}}));
+ const measured=measureTextNeurons(model,{prompt_tokens:bound.inputTokens,completion_tokens:bound.outputTokens});
+ if(measured===null)return null;
+ const n=Math.ceil(measured);
  return uint(n)&&n>0?n:null;
 }
 // Derive cap from the same constants as deployed meter, never from an

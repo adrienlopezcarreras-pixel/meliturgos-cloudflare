@@ -51,3 +51,24 @@ test('wrong request and conflicting usage cannot alter shared accounting',()=>fi
  assert.equal((await settleMax2SharedConsumerLab(db,o,{...sample(o),usage:{prompt_tokens:1000,completion_tokens:600}},now)).code,'LAB_CONSUMER_RESULT_CONFLICT');
  assert.equal((await q(db)).actualNeurons,66);assert.equal((await q(db)).calls,1);
 }));
+
+test('same consumer identity cannot reserve again after lane or cap changes',()=>fixture(async db=>{
+ const o=opts(1);assert.equal((await tickMax2SharedConsumerLab(db,o)).status,'RESERVED');
+ for(const changed of [{...o,lane:'background'},{...o,configuredCap:500},{...o,now:now+86400000}]){
+  assert.equal((await tickMax2SharedConsumerLab(db,changed)).code,'LAB_CONSUMER_RECEIPT_MISMATCH');
+ }
+ assert.equal((await q(db)).heldNeurons,100);
+}));
+test('same estimated cost with different token bounds cannot start or settle',()=>fixture(async db=>{
+ const o=opts(1);assert.equal((await tickMax2SharedConsumerLab(db,o)).status,'RESERVED');
+ const changed={...o,operation:{...operation,bound:{...operation.bound,inputTokens:999}}};
+ assert.equal((await tickMax2SharedConsumerLab(db,changed)).code,'LAB_CONSUMER_RECEIPT_MISMATCH');
+ assert.equal((await tickMax2SharedConsumerLab(db,o)).status,'STARTED');
+ assert.equal((await settleMax2SharedConsumerLab(db,changed,sample(o),now)).code,'LAB_CONSUMER_RECEIPT_MISMATCH');
+ assert.equal((await settleMax2SharedConsumerLab(db,o,sample(o),now)).actualNeurons,66);
+}));
+test('concurrent conflicting identities cannot both reserve',()=>fixture(async db=>{
+ const o=opts(1),changed={...o,configuredCap:500};
+ const a=await Promise.all([tickMax2SharedConsumerLab(db,o),tickMax2SharedConsumerLab(db,changed)]);
+ assert.equal(a.filter(x=>x.status==='RESERVED').length,1);assert.equal((await q(db)).heldNeurons,100);
+}));

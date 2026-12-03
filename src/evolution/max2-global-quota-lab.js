@@ -65,7 +65,8 @@ export const LAB_QUOTA_SCHEMA=[
   reserve INTEGER NOT NULL CHECK(reserve>=0), cap INTEGER NOT NULL CHECK(cap>0),
   status TEXT NOT NULL CHECK(status IN ('RESERVED','STARTED','SETTLED','RELEASED')),
   actual INTEGER, evidence TEXT,
-  mission_id TEXT, predecessor TEXT UNIQUE,
+  mission_id TEXT, predecessor TEXT UNIQUE, consumer_context TEXT,
+  CHECK(consumer_context IS NULL OR (mission_id IS NULL AND predecessor IS NULL AND length(consumer_context)=64)),
   CHECK(predecessor IS NULL OR mission_id IS NOT NULL),
   CHECK((status='SETTLED' AND actual IS NOT NULL AND actual>=0 AND evidence IS NOT NULL)
    OR (status!='SETTLED' AND actual IS NULL AND evidence IS NULL))
@@ -111,7 +112,7 @@ export const LAB_QUOTA_SCHEMA=[
  BEGIN
   SELECT CASE WHEN NEW.id!=OLD.id OR NEW.day!=OLD.day OR NEW.estimate!=OLD.estimate
    OR NEW.reserve!=OLD.reserve OR NEW.cap!=OLD.cap
-   OR NEW.mission_id IS NOT OLD.mission_id OR NEW.predecessor IS NOT OLD.predecessor
+   OR NEW.mission_id IS NOT OLD.mission_id OR NEW.predecessor IS NOT OLD.predecessor OR NEW.consumer_context IS NOT OLD.consumer_context
    OR (OLD.mission_id IS NOT NULL AND NEW.status='RELEASED' AND NOT EXISTS(
     SELECT 1 FROM max2_lab_chain_cancellations c WHERE c.mission_id=OLD.mission_id
      AND c.tail_id=OLD.id AND c.day=OLD.day AND c.expected_status='RESERVED'
@@ -167,19 +168,20 @@ export const LAB_QUOTA_SCHEMA=[
 export async function installGlobalQuotaLab(db){
  for(const sql of LAB_QUOTA_SCHEMA){const a=await db.prepare(sql).run();if(a?.success!==true)throw Error('LAB_SCHEMA_UNCONFIRMED');}
 }
-export async function reserveGlobalQuotaLab(db,{id,day,now,estimate,reserve,cap,missionId=null,predecessor=null,checkpointFence}={}){
+export async function reserveGlobalQuotaLab(db,{id,day,now,estimate,reserve,cap,missionId=null,predecessor=null,consumerContext=null,checkpointFence}={}){
  if(!digest(id)||!validDay(day)||!uint(estimate)||!estimate||!uint(reserve)||!uint(cap)||!cap||!uint(estimate+reserve))return wait('LAB_REQUEST_INVALID');
  const currentDay=clockDay(now);
  if(!validDay(currentDay)||day!==currentDay)return wait('LAB_DAY_ROLLED_OVER');
  if((missionId!==null&&!digest(missionId))||(predecessor!==null&&(!digest(predecessor)||missionId===null||predecessor===id)))return wait('LAB_CHAIN_INVALID');
+ if(consumerContext!==null&&(!digest(consumerContext)||missionId!==null||predecessor!==null))return wait('LAB_CONSUMER_CONTEXT_INVALID');
  const gate=checkpointGate(checkpointFence,id,day,missionId);
  if(!gate)return wait('LAB_CHECKPOINT_FENCE_INVALID');
  try{
   // Seed the existing daily row without overwriting existing consumption.
   const seeded=await db.prepare('INSERT INTO mel_ai_neuron_budget(day) VALUES(?) ON CONFLICT(day) DO NOTHING').bind(day).run();
   if(seeded?.success!==true)return wait('LAB_STORAGE_UNCONFIRMED');
-  const a=await db.prepare("INSERT INTO max2_lab_global_receipts(id,day,estimate,reserve,cap,status,mission_id,predecessor) SELECT ?,?,?,?,?,'RESERVED',?,? WHERE NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts WHERE id=?)"+gate.sql)
-   .bind(id,day,estimate,reserve,cap,missionId,predecessor,id,...gate.args).run();
+  const a=await db.prepare("INSERT INTO max2_lab_global_receipts(id,day,estimate,reserve,cap,status,mission_id,predecessor,consumer_context) SELECT ?,?,?,?,?,'RESERVED',?,?,? WHERE NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts WHERE id=?)"+gate.sql)
+   .bind(id,day,estimate,reserve,cap,missionId,predecessor,consumerContext,id,...gate.args).run();
   return ack(a)?{kind:'COMMITTED',status:'RESERVED'}:wait('LAB_RESERVATION_NOT_CONFIRMED');
  }catch{return wait('LAB_RESERVATION_DENIED_OR_UNCONFIRMED');}
 }

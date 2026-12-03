@@ -98,3 +98,6 @@ Le barème canonique expose measureTextNeurons: mesure stricte des compteurs de 
 
 ## Phase 7b — admission commune des consommateurs bornés
 Le chat propriétaire et les tâches de fond bornées simulées utilisent les mêmes reçus, marges et déclencheurs SQL que MAX2, sans deuxième compteur. Six tests couvrent concurrence, marge de fin de mission, règlement idempotent et blocage d'une journée suivante en présence d'un envoi non résolu. Aucun bonus ni invocation réelle. Le compteur historique n'est pas encore migré: le contrat de bornes de tous ses appels (dont média et streaming) et la stratégie de bascule atomique restent nécessaires; ne jamais activer le laboratoire en parallèle de consommateurs historiques non réservés.
+
+## Phase 7c — identité immuable des consommateurs communs
+L'identifiant de reçu dérive du seul identifiant stable de demande; le contexte (lane, modèle, bornes, plafond) possède une empreinte distincte et immuable dans le reçu SQL. Un changement de contexte, même de coût égal, ne peut ni créer une autre réservation ni régler la première. Le planificateur utilise la mesure stricte commune au lieu du fallback historique. Trois tests supplémentaires. Schéma de base jetable uniquement, aucune migration de production. Une identité de demande fiable et le raccordement des consommateurs réels restent nécessaires.
