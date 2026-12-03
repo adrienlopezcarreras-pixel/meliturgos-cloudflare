@@ -104,7 +104,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.37";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.38";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1014,6 +1014,8 @@ async function heartbeat(request,env,a){
    source:engineBeat?"powershell":"windows",
    ...(engineBeat&&["ack_mismatch","http_rejected","transport_or_local_failure"].includes(diag.receipt_failure)
     ?{receipt_failure:diag.receipt_failure}:{}),
+   ...(engineBeat&&diag.receipt_delivery==="retry_pending"&&diag.receipt_failure==="http_rejected"&&Number.isInteger(diag.receipt_http_status)&&diag.receipt_http_status>=400&&diag.receipt_http_status<=599
+    ?{receipt_http_status:diag.receipt_http_status}:{}),
    ...(engineBeat&&["acknowledged","retry_pending","expired_or_device_changed","quarantined"].includes(diag.receipt_delivery)
     ?{receipt_delivery:diag.receipt_delivery}:{}),
    ...(engineBeat&&["connected","http_fallback"].includes(diag.wake_state)?{wake_state:diag.wake_state}:{}),
