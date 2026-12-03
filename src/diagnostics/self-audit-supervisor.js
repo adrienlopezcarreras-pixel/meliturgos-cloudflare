@@ -571,7 +571,7 @@ async function maybeQueueRepair({
     '[MEL-SELF-AUDIT] Corriger une anomalie détectée automatiquement.',
     failures?.length ? `Capacités en échec runtime: ${clean(failures.map(row => row.id).join(', '),600)}.` : '',
     taskNames.length ? `Contrôles récurrents en échec: ${clean(taskNames.join(', '),400)}.` : '',
-    ...recurring.flatMap(row => (row.findings || []).map(f => `Audit hebdomadaire ${clean(f.code,160)}: ${clean(f.detail,400)}.`)),
+    ...recurring.flatMap(row => (row.findings || []).map(f => `${f.code.startsWith('SUPERVISION_COORD_') ? 'Diagnostic coordination' : 'Audit hebdomadaire'} ${clean(f.code,160)}: ${clean(f.detail,400)}.`)),
     'Inspecter les preuves, lancer Council, corriger sur branche candidate, tester, benchmarker et ne jamais déployer hors release gate.',
   ].filter(Boolean).join(' ');
 
@@ -1008,12 +1008,43 @@ async function runSelfAuditCycle(env = {}, {
       }
     }
   }
-  const outcomeLoop = measureOutcomeRepairs(state.outcome_repairs || {}, currentFindings, {
+  // Only structural anomalies qualify for a candidate diagnostic. An absent
+  // lease, blocked work, owner HALT, provider deferral and ordinary contention
+  // are not by themselves defects and must never authorize a repair.
+  const coordinationRules = [
+    {code:'SUPERVISION_COORD_WORK_UNKNOWN_STATUS',source:'work',cause:'unknown_status',
+      detail:'Etat de travail hors contrat. Diagnostiquer uniquement la cohérence du registre et le contrat de statut.'},
+    {code:'SUPERVISION_COORD_COMMAND_UNKNOWN_STATUS',source:'companion_commands',cause:'unknown_status',
+      detail:'Etat de commande hors contrat. Diagnostiquer uniquement le contrat de statut et la projection centrale.'},
+    {code:'SUPERVISION_COORD_COMMAND_ORPHAN',source:'companion_commands',cause:'active_without_device',
+      detail:'Commande active sans appareil associé. Diagnostiquer la cohérence du registre sans rejouer ni supprimer de commande.'},
+  ];
+  const previousRepairs = state.outcome_repairs || {};
+  const coordinationCodes = new Set(coordinationRules.map(rule=>rule.code));
+  const selectLedger = predicate => Object.fromEntries(Object.entries(previousRepairs).filter(([code])=>predicate(code)));
+  const outcomeLoop = measureOutcomeRepairs(selectLedger(code=>!coordinationCodes.has(code)), currentFindings, {
     // Without both audit reports, absence of a code is not proof of repair.
     measured: [...outcomeAudits].every(name => results.some(row =>
       row.name === name && Array.isArray(row.value?.findings) && row.value.measurement_complete !== false)),
     now: current,
   });
+  const coordinationFindings = [];
+  for (const rule of coordinationRules) {
+    const source = coordinationObservation?.[rule.source];
+    const sample = source?.causes?.[rule.cause];
+    const measured = due.includes('HEARTBEAT') && source?.observed === true && source.observed_at===current
+      && sample?.observed_at===current && typeof sample.active==='boolean';
+    const present = measured && sample.active===true;
+    const finding = {code:rule.code,detail:rule.detail+' Conserver STOP, autorisations, baux et moteurs existants; aucune exécution sur les appareils.'};
+    const result = measureOutcomeRepairs(selectLedger(code=>code===rule.code),present?[finding]:[],{measured,now:current});
+    Object.assign(outcomeLoop.ledger,result.ledger);
+    outcomeLoop.resolved.push(...result.resolved);
+    outcomeLoop.persisting.push(...result.persisting);
+    outcomeLoop.escalated.push(...result.escalated);
+    // Initial admission and retries require two distinct fresh cadence samples.
+    // Already linked repairs still retain positive evidence at streak one.
+    if (present && sample.streak>=2) coordinationFindings.push(finding);
+  }
   // A grace deadline does not prove a linked repair has finished. Read the
   // canonical job by ID (the bounded weekly list can omit an older job).
   const deferredRepairs = [];
@@ -1063,7 +1094,7 @@ async function runSelfAuditCycle(env = {}, {
     .map(row=>({...row, linked_job_status:checkedJobs.get(row.job_id)?.status,
       resolution_basis:'complete_audit_after_terminal_job'}));
   const freshCodes = new Set(currentFindings.map(row=>row.code));
-  const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code))];
+  const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code)), ...coordinationFindings];
   const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
   // Bound one repair's payload before Council and before durable admission.
   // Leave the remaining initial findings in the existing pending registry.
@@ -1237,6 +1268,7 @@ async function runSelfAuditCycle(env = {}, {
       eligible_findings: eligibleFindings.length,
       selected_findings: developmentFindings.length,
       remaining_eligible_findings: eligibleFindings.length-developmentFindings.length,
+      coordination_qualified_findings:coordinationFindings.map(row=>row.code),
     },
     council,
     repair,
