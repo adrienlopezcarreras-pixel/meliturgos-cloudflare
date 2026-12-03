@@ -1,3 +1,4 @@
+import { reconcileRelayClaims } from './github-action-relay-reconciliation.mjs';
 import { findStaleQueuedRuns } from './github-action-relay-stale-queue.mjs';
 
 const BASE_URL = String(process.env.MEL_RELAY_BASE_URL || 'https://meliturgos.adrien-lopezcarreras.workers.dev').replace(/\/$/, '');
@@ -219,6 +220,22 @@ async function dispatch(job) {
   };
 }
 
+async function recoverPreviousReceipts() {
+  // Preview and production share the GitHub workflow but not the D1 queue.
+  // Recovery is production-only until preview provenance is separately bound.
+  if (WATCH_SECONDS === 0) return;
+  const response = await worker('/api/internal/github-action-relay/reconciliation-candidates', {limit: 5});
+  if (!Array.isArray(response?.candidates) || !response.candidates.length) return;
+  const runs = await githubJson(`/repos/${REPOSITORY}/actions/workflows/github-action-relay.yml/runs?branch=main&status=completed&per_page=20`);
+  const summary = await reconcileRelayClaims({
+    candidates: response.candidates, runs: runs.workflow_runs, repository: REPOSITORY,
+    currentRunId: RUN_ID, token: GH_TOKEN,
+    readJobs: async runId => (await githubJson(`/repos/${REPOSITORY}/actions/runs/${runId}/jobs?per_page=100`)).jobs,
+    writeReceipt: body => worker('/api/internal/github-action-relay/result', body),
+  });
+  console.log(JSON.stringify({relay_reconciliation:true,...summary}));
+}
+
 async function main() {
   assert(OIDC_TOKEN.split('.').length === 3, 'GITHUB_ACTIONS_OIDC_TOKEN_REQUIRED');
   assert(GH_TOKEN.length >= 20, 'GITHUB_ACTION_TOKEN_REQUIRED');
@@ -314,7 +331,13 @@ async function main() {
     }
   };
   await drain();
+  // Drain ordinary work first; a failed recovery must not stop the watcher.
   const until = Date.now() + WATCH_SECONDS * 1000;
+  try {
+    await recoverPreviousReceipts();
+  } catch {
+    console.error('GitHub relay reconciliation degraded');
+  }
   let lastBeat = Date.now();
   while (WATCH_SECONDS > 0 && Date.now() + POLL_MS < until) {
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
