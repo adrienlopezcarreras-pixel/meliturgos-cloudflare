@@ -261,3 +261,8 @@ test('screenshot delivery guard detects sensitive pages even without a visible c
   assert.equal(safeSnapshot({ elements: late }).sensitive_content_detected, true);
   assert.match(control, /if \(snapshot\.sensitive_content_detected\) throw fail\("COMPANION_SCREENSHOT_SENSITIVE_CONTENT"\)/);
 });
+
+test('sensitive background window and native sensitivity flag deny screenshot delivery', () => {
+  assert.equal(safeSnapshot({window_title:'Notepad', open_windows:[{title:'Actions secrets · owner/repo', process:'firefox'}]}).sensitive_content_detected, true);
+  assert.equal(safeSnapshot({window_title:'Notepad', sensitive_content_detected:true}).sensitive_content_detected, true);
+});
