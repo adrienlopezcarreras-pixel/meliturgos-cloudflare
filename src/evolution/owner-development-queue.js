@@ -1,3 +1,4 @@
+import { deriveDevelopmentJobId } from './development-request-identity.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { prepareAutonomyTeacherRequest, validateCandidateBranches } from './autonomy-runtime.js';
 import { proposeModuleDraft, proposePluginDraft, enterModuleLabForGap } from '../capabilities/module-proposal-capability.js';
@@ -160,12 +161,6 @@ async function persistModuleLabNeed(repository, job) {
   return repository.update(job.id, { plan_json: plan });
 }
 
-async function sha256(value) {
-  const bytes = new TextEncoder().encode(String(value));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function publicJob(job, { created = false, teacher = null } = {}) {
   return {
     ok: true,
@@ -261,13 +256,7 @@ export async function enqueueSupervisedDevelopmentRequest({
     throw Object.assign(new Error('DB_BINDING_MISSING'), { code: 'DB_BINDING_MISSING', status: 503 });
   }
 
-  const ownerCompat = requester === 'owner-chat' && origin === 'owner-chat';
-  const idempotencySeed = ownerCompat
-    ? `${cleanKey(conversationId, 200)}\n${cleanKey(requestKey, 200)}\n${objective.toLowerCase()}`
-    : `${origin}\n${cleanKey(requestKey, 200)}\n${objective.toLowerCase()}`;
-  const digest = await sha256(idempotencySeed);
-  const idPrefix = ownerCompat ? 'owner-chat' : (cleanKey(origin, 48) || 'mel-autonomy');
-  const id = `${idPrefix}-${digest.slice(0, 32)}`;
+  const id = await deriveDevelopmentJobId({ requestedBy: requester, source: origin, requestKey, conversationId, goal: objective });
   const idempotencyContext = {
     source: origin,
     priority: String(priority || 'P1').slice(0, 8),

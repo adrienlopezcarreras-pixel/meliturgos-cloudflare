@@ -148,7 +148,7 @@ test('readable empty sources are measured, and healthy evidence is distinguished
       bind() { return statement; },
       async all() { return { results: [] }; },
       async first() {
-        if (sql.includes('mel_architecture_audit')) return { report_json: '{}', received_at: NOW, source_sha: 'a'.repeat(40) };
+        if (sql.includes('mel_architecture_audit')) return { report_json: JSON.stringify({schema:'mel.architecture-audit/v1',oversized:[],untested_modules:[],legacy_imported:[],duplicate_exports:[]}), received_at: NOW, source_sha: 'a'.repeat(40) };
         if (sql.includes('backup_objects')) return { last: NOW };
         return { pending: 0, pending_old: 0, expired: 0 };
       },
@@ -160,4 +160,40 @@ test('readable empty sources are measured, and healthy evidence is distinguished
   assert.equal(report.measurement_complete, true);
   assert.deepEqual(report.unmeasured_sources, []);
   assert.deepEqual(report.findings, []);
+});
+
+test('stale or malformed architecture evidence cannot establish complete measurement', async () => {
+  const valid = {schema:'mel.architecture-audit/v1',oversized:[],untested_modules:[],legacy_imported:[],duplicate_exports:[]};
+  let report = valid, received = NOW - 9 * 86400000, sha = 'a'.repeat(40);
+  const db = { prepare(sql) {
+    const statement = {
+      bind() { return statement; },
+      async all() { return { results: [] }; },
+      async first() {
+        if (sql.includes('mel_architecture_audit')) return {report_json:JSON.stringify(report),received_at:received,source_sha:sha};
+        if (sql.includes('backup_objects')) return {last:NOW};
+        return {pending:0,pending_old:0,expired:0};
+      }
+    };
+    return statement;
+  } };
+  const stale = await runDomainAudit(db,{now:NOW});
+  assert.equal(stale.measurement_complete,false);
+  assert.deepEqual(stale.unmeasured_sources,['architecture']);
+  assert.ok(stale.findings.some(row=>row.code==='ARCHITECTURE_AUDIT_STALE'));
+  received = NOW;
+  for (const invalid of [{}, {...valid, oversized:null}, {...valid, duplicate_exports:[null]}]) {
+    report = invalid;
+    const result = await runDomainAudit(db,{now:NOW});
+    assert.equal(result.measurement_complete,false);
+    assert.deepEqual(result.unmeasured_sources,['architecture']);
+  }
+  report = valid;
+  received = NOW+1000;
+  assert.equal((await runDomainAudit(db,{now:NOW})).measurement_complete,false);
+  received = NOW;
+  sha = 'invalid';
+  assert.equal((await runDomainAudit(db,{now:NOW})).measurement_complete,false);
+  sha = 'a'.repeat(40);
+  assert.equal((await runDomainAudit(db,{now:NOW})).ok,true);
 });

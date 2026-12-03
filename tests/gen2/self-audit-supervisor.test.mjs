@@ -10,6 +10,7 @@ import {
   dueSelfAuditLevels,
   persistentStressFailures,
   runMelSelfAuditSupervisor,
+  readSelfAuditRepairAdmission,
 } from '../../src/diagnostics/self-audit-supervisor.js';
 
 class MemoryStateStore {
@@ -39,6 +40,7 @@ function baseDeps(overrides = {}) {
     runCompanionSourceControlPrevalidationRuntime: async () => ({ ok: true, skipped: false, status: 'PREVALIDATED', prevalidated: 1, blocked: 0 }),
     runCompanionInfrastructurePrevalidationRuntime: async () => ({ ok: true, skipped: false, status: 'PREVALIDATED_ALL', prevalidated: 8, blocked: 0 }),
     runScheduledSystemBackup: async () => ({ ok: true, status: 'CREATED_VERIFIED', id: 'system-proof' }),
+    readRepairAdmission: async () => ({ available: true }),
     enqueueDevelopment: async () => ({ job_id: 'repair-job', status: 'WAITING_TEACHER' }),
     ...overrides,
   };
@@ -352,7 +354,7 @@ test('Council fallback never starts a correction or consumes its repair fingerpr
   assert.deepEqual(store.state.repair_fingerprints, []);
 });
 
-test('a release pause defers verified Council correction and permits a later retry', async () => {
+test('a release pause skips Council correction and permits a later retry', async () => {
   const store = new MemoryStateStore({
     schema: 'mel.self-audit-supervisor/v1',
     last_runs: { HEARTBEAT: 0, DAILY: 0, WEEKLY: Date.now(), MONTHLY: Date.now() },
@@ -371,7 +373,7 @@ test('a release pause defers verified Council correction and permits a later ret
   const first = await runMelSelfAuditSupervisor({}, {
     bus: fakeBus(), stateStore: store, forceLevel: 'DAILY', maxLevel: 'DAILY', deps,
   });
-  assert.equal(first.report.council.ok, true);
+  assert.equal(first.report.council, null);
   assert.equal(first.report.repair.reason, 'AUTONOMY_PAUSED');
   assert.equal(queued, 0);
   assert.deepEqual(store.state.repair_fingerprints, []);
@@ -861,11 +863,13 @@ test('outcome repair retains its job identity and cannot resolve on an incomplet
   const store = new MemoryStateStore();
   const now = Date.UTC(2026, 9, 1, 12);
   let domainMode = 'finding';
+  let job = {id:'repair-job',status:'CLAIMED'};
   const options = {
     bus: fakeBus(), stateStore: store, forceLevel: 'WEEKLY', maxLevel: 'WEEKLY',
     deps: baseDeps({
       getAutonomyControl: async () => ({ max_autonomy: true, paused: false }),
       queueErrorRepairs: async () => ({ ok: true, status: 'ERROR_REPAIRS_QUEUED' }),
+      getDevJob: async () => job,
       listDevJobs: async () => [],
       probeCodeModels: async () => [],
       runD1Retention: async () => ({ ok: true }),
@@ -890,9 +894,17 @@ test('outcome repair retains its job identity and cannot resolve on an incomplet
   assert.equal(partial.report.tasks['domain-audit'].measurement_complete, false);
   assert.deepEqual(partial.report.tasks['domain-audit'].unmeasured_sources, ['watch']);
   domainMode = 'healthy';
-  const third = await runMelSelfAuditSupervisor({}, { ...options, now: now + 2000 });
+  const stillActive = await runMelSelfAuditSupervisor({}, { ...options, now: now + 2000 });
+  assert.ok(stillActive.report.outcome_loop.deferred.some(row=>row.code==='TEST_DOMAIN_FINDING'&&row.status==='CLAIMED'));
+  assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id,'repair-job');
+  job = {id:'repair-job',status:'COMPLETED',updated_at:now+3000};
+  const samePass = await runMelSelfAuditSupervisor({}, { ...options, now: now + 3000 });
+  assert.ok(samePass.report.outcome_loop.deferred.some(row=>row.code==='TEST_DOMAIN_FINDING'&&row.status==='REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED'));
+  assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id,'repair-job');
+  const third = await runMelSelfAuditSupervisor({}, { ...options, now: now + 4000 });
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING, undefined);
   assert.equal(third.report.outcome_loop.resolved.find(row => row.code === 'TEST_DOMAIN_FINDING').job_id, 'repair-job');
+  assert.equal(third.report.outcome_loop.resolved.find(row => row.code === 'TEST_DOMAIN_FINDING').linked_job_status, 'COMPLETED');
 });
 
 test('expired outcome grace cannot re-admit an active or missing canonical repair', async () => {
@@ -945,4 +957,289 @@ test('expired outcome grace cannot re-admit an active or missing canonical repai
   assert.equal(admissions, 1);
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id, 'replacement-job');
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.attempts, 2);
+});
+
+test('busy or unreadable repair admission skips Council without consuming the repair fingerprint', async () => {
+  const store = new MemoryStateStore({last_runs:{},failure_streaks:{'lora-heartbeat':1},repair_fingerprints:[]});
+  const bus = fakeBus();
+  let admission = {available:false,reason:'REPAIR_ADMISSION_BUSY'}, queued=0;
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    runLoraTrainingHeartbeat:async()=>({ok:false,status:'HEARTBEAT_ERROR'}),
+    readRepairAdmission:async()=>admission,
+    enqueueDevelopment:async()=>{queued++;return {job_id:'repair'};},
+  });
+  const options={bus,stateStore:store,forceLevel:'DAILY',maxLevel:'DAILY',deps};
+  for (const reason of ['REPAIR_ADMISSION_BUSY','REPAIR_ADMISSION_UNAVAILABLE']) {
+    admission={available:false,reason};
+    const result=await runMelSelfAuditSupervisor({},options);
+    assert.equal(result.report.council,null);
+    assert.equal(result.report.repair.reason,reason);
+    assert.equal(queued,0);
+    assert.deepEqual(store.state.repair_fingerprints,[]);
+  }
+  assert.equal(bus.calls.filter(row=>row.id==='model.council').length,0);
+  admission={available:true};
+  const result=await runMelSelfAuditSupervisor({},options);
+  assert.equal(result.report.repair.queued,true);
+  assert.equal(queued,1);
+  assert.equal(bus.calls.filter(row=>row.id==='model.council').length,1);
+});
+
+test('repair admission uses the canonical lane and checks passive duplicate objectives', async () => {
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try {
+    assert.equal((await readSelfAuditRepairAdmission(db)).available,false);
+    await db.prepare('CREATE TABLE dev_jobs(id TEXT PRIMARY KEY,created_at INTEGER,status TEXT,requested_by TEXT,optional_context TEXT,result_json TEXT,candidate_branch TEXT)').run();
+    await db.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY,metadata_json TEXT)').run();
+    assert.deepEqual(await readSelfAuditRepairAdmission(db),{available:true});
+    await db.prepare("INSERT INTO dev_jobs VALUES('other',1,'QUEUED','mel-autonomy',NULL,NULL,NULL)").run();
+    assert.deepEqual(await readSelfAuditRepairAdmission(db),{available:true});
+    await db.prepare("UPDATE dev_jobs SET status='WAITING_TEACHER'").run();
+    assert.equal((await readSelfAuditRepairAdmission(db)).reason,'REPAIR_ADMISSION_BUSY');
+    await db.prepare("UPDATE dev_jobs SET status='WAITING_DEPENDENCY',optional_context=?").bind(JSON.stringify({roadmap_id:'MEL-AUDIT-01'})).run();
+    assert.equal((await readSelfAuditRepairAdmission(db)).reason,'REPAIR_ADMISSION_BUSY');
+    await db.prepare("UPDATE dev_jobs SET status='COMPLETED'").run();
+    await db.prepare("INSERT INTO dev_bridge_state VALUES('mel-autonomy-control',?)").bind(JSON.stringify({repair:{job_id:'other'}})).run();
+    assert.equal((await readSelfAuditRepairAdmission(db)).reason,'REPAIR_ADMISSION_BUSY');
+    await db.prepare("UPDATE dev_bridge_state SET metadata_json='{}'").run();
+    assert.deepEqual(await readSelfAuditRepairAdmission(db),{available:true});
+  } finally {db.close();}
+});
+
+test('unadmitted weekly finding survives an hourly pass and is admitted exactly once', async () => {
+  const store=new MemoryStateStore();
+  const now=Date.UTC(2026,9,15,12);
+  let available=false, admissions=0, measured=0;
+  const bus=fakeBus();
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    readRepairAdmission:async()=>available?{available:true}:{available:false,reason:'REPAIR_ADMISSION_BUSY'},
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>{measured++;return {ok:false,status:'DOMAIN_AUDIT_FAILED',findings:[{code:'PENDING_TEST',detail:'pending anomaly'}]};},
+    enqueueDevelopment:async({goal})=>{if(goal.includes('PENDING_TEST'))admissions++;return {job_id:'pending-repair'};},
+  });
+  const first=await runMelSelfAuditSupervisor({}, {bus,stateStore:store,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now,deps});
+  assert.equal(first.report.repair.reason,'REPAIR_ADMISSION_BUSY');
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings[0].code,'PENDING_TEST');
+  available=true;
+  const hourly={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const second=await runMelSelfAuditSupervisor({}, {...hourly,now:now+3600000});
+  assert.equal(second.report.repair.queued,true);
+  assert.equal(store.state.outcome_repairs.PENDING_TEST.job_id,'pending-repair');
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+  await runMelSelfAuditSupervisor({}, {...hourly,now:now+7200000});
+  assert.equal(admissions,1);
+  assert.equal(measured,1);
+});
+
+test('expired or failed-refresh pending observation never admits a stale repair', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  store.state.pending_outcome_findings={'domain-audit':{observed_at:now-8*86400000,findings:[{code:'STALE_TEST',detail:'old anomaly'}],needs_refresh:false}};
+  let admitted=0;
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    enqueueDevelopment:async({goal})=>{if(goal.includes('STALE_TEST'))admitted++;return {job_id:'unrelated'};},
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>({ok:false,findings:[],measurement_complete:false}),
+  });
+  const options={bus:fakeBus(),stateStore:store,deps};
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now});
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].needs_refresh,true);
+  store.state.pending_outcome_findings['domain-audit'].observed_at=now;
+  store.state.pending_outcome_findings['domain-audit'].needs_refresh=false;
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now:now+1000});
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].needs_refresh,true);
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+3600000});
+  assert.equal(admitted,0);
+  deps.runDomainAudit=async()=>({ok:true,findings:[],measurement_complete:true});
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now:now+7200000});
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+});
+
+test('partial refresh preserves omitted pending findings without making them actionable on heartbeat', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  store.state.pending_outcome_findings={'domain-audit':{
+    observed_at:now-3600000,findings:[{code:'OLD_PENDING',detail:'old evidence'}],needs_refresh:false}};
+  let available=false, goals=[];
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    readRepairAdmission:async()=>available?{available:true}:{available:false,reason:'REPAIR_ADMISSION_BUSY'},
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>({ok:false,findings:[{code:'NEW_PENDING',detail:'new positive evidence'}],measurement_complete:false}),
+    enqueueDevelopment:async({goal})=>{goals.push(goal);return {job_id:'repair'};},
+  });
+  const options={bus:fakeBus(),stateStore:store,deps};
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now});
+  const retained=store.state.pending_outcome_findings['domain-audit'];
+  assert.deepEqual(retained.findings.map(f=>f.code),['OLD_PENDING','NEW_PENDING']);
+  assert.equal(retained.needs_refresh,true);
+  assert.equal(retained.observed_at,now-3600000);
+  available=true;
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+3600000});
+  assert.ok(goals.every(goal=>!goal.includes('OLD_PENDING')&&!goal.includes('NEW_PENDING')));
+  deps.runDomainAudit=async()=>({ok:false,findings:[{code:'OLD_PENDING',detail:'confirmed'}],measurement_complete:true});
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now:now+7200000});
+  assert.ok(goals.some(goal=>goal.includes('OLD_PENDING')));
+  assert.ok(goals.every(goal=>!goal.includes('NEW_PENDING')));
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+});
+
+for (const verifiedFree of [false,true]) test('large outcome batches respect goal limits and retain unadmitted findings (verified free='+verifiedFree+')', async (t) => {
+  // The standalone proof workflow and the full Node fixture suite intentionally
+  // use different provider provenance. Exercise both, irrespective of runner.
+  const key='MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS';
+  const previous=process.env[key];
+  t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+  if(verifiedFree)process.env[key]='1';else delete process.env[key];
+  const excluded=verifiedFree?0:1;
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  const codes=Array.from({length:9},(_,i)=>'LONG_FINDING_'+String(i)+'_'+('a'.repeat(100)));
+  const goals=[], keys=[];
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>({ok:false,findings:codes.map(code=>({code,detail:'x'.repeat(3000)})),measurement_complete:true}),
+    enqueueDevelopment:async({goal,requestKey})=>{
+      goals.push(goal);keys.push(requestKey);
+      assert.ok(goal.length<=4000);
+      return {job_id:'bounded-'+goals.length};
+    },
+  });
+  const options={bus:fakeBus(),stateStore:store,deps};
+  const first=await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now});
+  assert.equal(first.report.outcome_loop.selected_findings,4);
+  assert.equal(first.report.outcome_loop.remaining_eligible_findings,5+excluded);
+  assert.equal(Object.keys(store.state.outcome_repairs).length,4);
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings.length,5+excluded);
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+3600000});
+  assert.equal(Object.keys(store.state.outcome_repairs).length,8);
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings.length,1+excluded);
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+7200000});
+  assert.equal(Object.keys(store.state.outcome_repairs).length,9+excluded);
+  assert.equal(Object.hasOwn(store.state.outcome_repairs,'CODE_MODEL_EXCLUDED_BY_ZERO_COST_PROOF'),!verifiedFree);
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+  assert.equal(new Set(keys).size,3);
+  assert.ok(keys.every(key=>/^self-audit:outcome-v2:[a-f0-9]{64}$/.test(key)));
+  for(const code of codes) assert.equal(goals.filter(goal=>goal.includes(code)).length,1);
+});
+
+test('third attempt cannot escalate before canonical termination and post-completion evidence', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  store.state.outcome_repairs={FINAL_REPAIR:{repaired_at:now-7*86400000,attempts:3,job_id:'final-job'}};
+  let job={id:'final-job',status:'CLAIMED'}, reads=0, goals=[];
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>({ok:false,findings:[{code:'FINAL_REPAIR',detail:'still present'}],measurement_complete:true}),
+    getDevJob:async id=>{assert.equal(id,'final-job');reads++;return job;},
+    enqueueDevelopment:async({goal})=>{goals.push(goal);return {job_id:'unrelated-repair'};},
+  });
+  const options={bus:fakeBus(),stateStore:store,forceLevel:'WEEKLY',maxLevel:'WEEKLY',deps};
+  for (const [index,value,reason] of [
+    [0,{id:'final-job',status:'CLAIMED'},'CLAIMED'],
+    [1,null,'REPAIR_JOB_NOT_FOUND'],
+    [2,{id:'final-job',status:'COMPLETED'},'REPAIR_COMPLETION_TIME_UNAVAILABLE'],
+    [3,{id:'final-job',status:'COMPLETED',updated_at:now+3000},'REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED'],
+  ]) {
+    job=value;
+    const result=await runMelSelfAuditSupervisor({}, {...options,now:now+index*1000});
+    assert.ok(result.report.outcome_loop.deferred.some(row=>row.code==='FINAL_REPAIR'&&row.status===reason));
+    assert.ok(!result.report.outcome_loop.escalated.some(row=>row.code==='FINAL_REPAIR'));
+    assert.equal(store.state.outcome_repairs.FINAL_REPAIR.attempts,3);
+  }
+  const result=await runMelSelfAuditSupervisor({}, {...options,now:now+4000});
+  assert.ok(result.report.outcome_loop.escalated.some(row=>row.code==='FINAL_REPAIR'&&row.attempts===3));
+  assert.ok(!result.report.outcome_loop.deferred.some(row=>row.code==='FINAL_REPAIR'));
+  assert.ok(goals.every(goal=>!goal.includes('FINAL_REPAIR')));
+  assert.equal(reads,5);
+});
+
+test('hourly supervision persists queue contention without invoking Council or admitting work', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  const bus=fakeBus();
+  let row={observed:true,total:5,terminal:1,dependency:0,deferred:0,passive:2,lane_candidates:2};
+  let admissions=0;
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:false,paused:true}),
+    readMissionQueueHealth:async()=>row,
+    enqueueDevelopment:async()=>{admissions++;return {job_id:'forbidden'};},
+  });
+  const options={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const first=await runMelSelfAuditSupervisor({}, {...options,now});
+  assert.equal(first.report.queue_observation.status,'CONTENTION');
+  assert.equal(store.state.queue_observation.contention_streak,1);
+  assert.equal(store.state.queue_observation.concurrent_execution_verified,false);
+  await runMelSelfAuditSupervisor({}, {...options,now:now+3600000});
+  assert.equal(store.state.queue_observation.contention_streak,2);
+  row={observed:false,private:'forbidden-data'};
+  await runMelSelfAuditSupervisor({}, {...options,now:now+7200000});
+  assert.equal(store.state.queue_observation.status,'UNMEASURED');
+  assert.equal(store.state.queue_observation.lane_candidates,null);
+  assert.equal(store.state.queue_observation.contention_streak,null);
+  row={observed:true,total:5,terminal:1,dependency:0,deferred:1,passive:2,lane_candidates:1};
+  await runMelSelfAuditSupervisor({}, {...options,now:now+10800000});
+  assert.equal(store.state.queue_observation.status,'PROVIDER_DEFERRED');
+  assert.equal(store.state.queue_observation.contention_streak,0);
+  assert.equal(bus.calls.filter(x=>x.id==='model.council').length,0);
+  assert.equal(admissions,0);
+  assert.doesNotMatch(JSON.stringify(store.state.queue_observation),/forbidden-data/);
+});
+
+test('hourly coordination persists independent observations without authorizing or dispatching work', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const hour=3600000;
+  const store=new MemoryStateStore();
+  const bus=fakeBus();
+  const work={observed:true,total:3,running:2,running_with_lease:1,running_without_lease:1,waiting:1,blocked:0,completed:0,unknown_status:0};
+  const commands={observed:true,total:2,pending:1,running:1,succeeded:0,failed:0,unknown_status:0,active_without_device:0,active_on_halted_device:1};
+  let coordination={work:{...work,private:'forbidden-work'},companion_commands:{...commands,private:'forbidden-command'},via:{observed:true}};
+  let admissions=0;
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:false,paused:true}),
+    readCoordinationHealth:async(_db,options)=>{assert.ok(Number.isSafeInteger(options.now));return coordination;},
+    enqueueDevelopment:async()=>{admissions++;return {job_id:'forbidden'};},
+  });
+  const options={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const run=async at=>(await runMelSelfAuditSupervisor({}, {...options,now:at})).report.coordination_observation;
+  const first=await run(now);
+  assert.equal(first.work.attention_streak,1);
+  assert.equal(first.companion_commands.attention_streak,1);
+  assert.equal(first.via.observed,false);
+  assert.equal((await run(now)).work.attention_streak,1);
+  const next=await run(now+hour);
+  assert.equal(next.work.attention_streak,2);
+  assert.equal(next.companion_commands.attention_streak,2);
+  coordination={work:{observed:false},companion_commands:commands};
+  const partial=await run(now+2*hour);
+  assert.equal(partial.work.status,'UNMEASURED');
+  assert.equal(partial.work.running_without_lease,null);
+  assert.equal(partial.work.attention_streak,null);
+  assert.equal(partial.companion_commands.attention_streak,3);
+  coordination={work:{...work,running_with_lease:2,running_without_lease:0},companion_commands:{...commands,active_on_halted_device:0}};
+  const healthy=await run(now+3*hour);
+  assert.equal(healthy.work.attention_streak,0);
+  assert.equal(healthy.companion_commands.attention_streak,0);
+  assert.equal(healthy.work.execution_authorized,false);
+  coordination={work:{...work,running_with_lease:3},companion_commands:commands};
+  const invalid=await run(now+4*hour);
+  assert.equal(invalid.work.status,'UNMEASURED');
+  assert.equal(invalid.companion_commands.attention_streak,1);
+  const gap=await run(now+8*hour);
+  assert.equal(gap.companion_commands.attention_streak,1);
+  assert.deepEqual(store.state.coordination_observation,gap);
+  assert.doesNotMatch(JSON.stringify(first),/forbidden-/);
+  assert.equal(bus.calls.filter(x=>x.id==='model.council').length,0);
+  assert.equal(admissions,0);
 });

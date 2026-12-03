@@ -290,6 +290,7 @@ test('OAuth version promotion verifies candidate and never rolls back unrelated 
       inspect:async()=>({previousVersion:current,config}),
       discovery:async()=>({ok:true}),
       upload:async()=>{actions.push('upload');if(mode==='drift')current=other;return candidate;},
+      inspectCandidate:async()=>mode==='candidate-drift'?{vars:{COMPANION_MCP_POWERSHELL_ENABLED:'true'}}:config,
       activate:async id=>{actions.push('activate:'+id);if(mode==='not-applied')throw Error('rejected');current=id;if(mode==='lost-receipt')throw Error('transport');},
       active:async()=>current,
       verify:async id=>{actions.push('verify:'+id);if(id===candidate&&mode==='concurrent'){current=other;throw Error('drift');}
@@ -303,7 +304,7 @@ test('OAuth version promotion verifies candidate and never rolls back unrelated 
     const f=fixture(mode);await assert.rejects(f.run(),/AUTH_PROMOTION_FAILED_ROLLBACK_VERIFIED/);
     assert.deepEqual(f.actions.slice(-2),['restore:'+previous,'verify:'+previous]);
   }
-  for(const [mode,error] of [['drift','AUTH_REFRESH_BASELINE_CHANGED'],['concurrent','AUTH_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW'],['not-applied','AUTH_PROMOTION_NOT_APPLIED']]){
+  for(const [mode,error] of [['candidate-drift','AUTH_CANDIDATE_SETTINGS_MISMATCH'],['drift','AUTH_REFRESH_BASELINE_CHANGED'],['concurrent','AUTH_CONCURRENT_DEPLOYMENT_MANUAL_REVIEW'],['not-applied','AUTH_PROMOTION_NOT_APPLIED']]){
     const f=fixture(mode);await assert.rejects(f.run(),new RegExp(error));assert.ok(!f.actions.some(x=>x.startsWith('restore:')));
     if(mode==='drift')assert.deepEqual(f.actions,['upload']);
   }
@@ -333,6 +334,7 @@ test('issuer-only PowerShell staging preserves baseline bindings and restores di
       stagePowerShell:true,inspect:async()=>({previousVersion:live,config:original}),
       discovery:async()=>({ok:true}),
       upload:async conf=>{assert.deepEqual(conf,enabled);assert.equal(original.vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');return candidate;},
+      inspectCandidate:async id=>{assert.equal(id,candidate);return enabled;},
       activate:async id=>{live=id;},
       active:async()=>live,
       verify:async(id,conf)=>{
@@ -395,8 +397,154 @@ test('issuer staging refuses promotion when public resource discovery drifts dur
     stagePowerShell:true,inspect:async()=>({previousVersion:previous,config}),
     discovery:async()=>{calls.push('discovery');return {ok:!drift};},
     upload:async()=>{calls.push('upload');drift=true;return candidate;},
+    inspectCandidate:async()=>({vars:{COMPANION_MCP_POWERSHELL_ENABLED:'true'}}),
     activate:async()=>calls.push('activate'),active:async()=>previous,
     verify:async()=>calls.push('verify'),restore:async()=>calls.push('restore')
   }),/AUTH_STAGE_DISCOVERY_CHANGED/);
   assert.deepEqual(calls,['discovery','upload','discovery']);
+});
+
+
+test('resource-stage preflight checks explicit identities, exact private service binding and disabled resource scope',async()=>{
+  const {verifyResourceStageSettings}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={expectedSubject:'github%3A325292704',expectedActor:'fixture-actor',expectedOwner:'fixture-owner'};
+  const plain=(name,text)=>({name,type:'plain_text',text});
+  const settings={success:true,result:{bindings:[
+    plain('MCP_RESOURCE_URL','https://meliturgos.adrien-lopezcarreras.workers.dev/mcp'),
+    plain('MCP_OAUTH_ISSUER','https://mel-companion-auth.adrien-lopezcarreras.workers.dev'),
+    plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),
+    plain('MCP_OAUTH_OWNER_SUB',ids.expectedSubject),
+    plain('MELITURGOS_USER',ids.expectedActor),plain('MEL_PERMISSION_OWNER_ID',ids.expectedOwner),
+    plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'},
+    {name:'UNRELATED_SECRET',type:'secret_text',text:'not-for-output'}
+  ]}};
+  const check=(name,value)=>{const copy=structuredClone(settings);const b=copy.result.bindings.find(b=>b.name===name);if(b)Object.assign(b,value);else copy.result.bindings.push({name,...value});return copy;};
+  assert.deepEqual(verifyResourceStageSettings(settings,ids),{resource_configuration_verified:true,resource_scope_enabled:false});
+  assert.doesNotMatch(JSON.stringify(verifyResourceStageSettings(settings,ids)),/not-for-output|fixture-owner/);
+  for(const [name,value,error] of [
+    ['AUTH_SERVER',{service:'wrong'},'RESOURCE_AUTH_BINDING_MISMATCH'],
+    ['AUTH_SERVER',{environment:'preview'},'RESOURCE_AUTH_BINDING_MISMATCH'],
+    ['MCP_OAUTH_OWNER_SUB',{text:'other'},'RESOURCE_OWNER_MISMATCH'],
+    ['MEL_PERMISSION_OWNER_ID',{text:'other'},'RESOURCE_OWNER_MISMATCH'],
+    ['MCP_OAUTH_VALIDATION_MODE',{text:'introspection'},'RESOURCE_OAUTH_CONFIGURATION_MISMATCH'],
+    ['COMPANION_MCP_DESKTOP_ENABLED',{text:'false'},'RESOURCE_EXISTING_ACCESS_NOT_PRESERVED'],
+    ['COMPANION_MCP_POWERSHELL_ENABLED',{type:'plain_text',text:'true'},'RESOURCE_POWERSHELL_NOT_DISABLED'],
+    ['MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',{type:'plain_text',text:'other'},'RESOURCE_EXISTING_MAPPING_CONFLICT'],
+    ['MCP_OAUTH_POWERSHELL_OWNER_SUB',{type:'plain_text',text:'other'},'RESOURCE_EXISTING_MAPPING_CONFLICT']
+  ])assert.throws(()=>verifyResourceStageSettings(check(name,value),ids),new RegExp(error));
+  const duplicate=structuredClone(settings);
+  duplicate.result.bindings.push(duplicate.result.bindings[0]);
+  assert.throws(()=>verifyResourceStageSettings(duplicate,ids),/RESOURCE_BINDINGS_INVALID/);
+  assert.throws(()=>verifyResourceStageSettings(settings,{...ids,expectedOwner:undefined}),/RESOURCE_EXPECTED_IDENTITY_INVALID/);
+});
+test('resource-stage preflight refuses malformed inputs before any network call',async()=>{
+  const {inspectResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
+  let calls=0;
+  await assert.rejects(inspectResourceStage({expectedSha:'main',fetchImpl:async()=>{calls++;throw Error('unexpected network');}}),/RESOURCE_PREFLIGHT_INPUT_INVALID/);
+  assert.equal(calls,0);
+});
+
+
+test('resource preflight correlates both live versions, exact SHA and issuer-only discovery with GET requests',async()=>{
+  const {inspectResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
+  const sha='a'.repeat(40),resVersion='11111111-1111-1111-1111-111111111111',authVersion='22222222-2222-2222-2222-222222222222';
+  const subject='github%3A'+config.vars.GITHUB_OWNER_USER_ID,actor='fixture-actor',owner='fixture-owner';
+  const resource=melConfig.vars.MCP_RESOURCE_URL,issuer=melConfig.vars.MCP_OAUTH_ISSUER;
+  const plain=(name,text)=>({name,type:'plain_text',text});
+  const authSettings={success:true,result:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags,bindings:[
+    plain('GITHUB_OAUTH_ENABLED','true'),plain('GITHUB_OWNER_USER_ID',config.vars.GITHUB_OWNER_USER_ID),
+    plain('GITHUB_OAUTH_REDIRECT_URI',config.vars.GITHUB_OAUTH_REDIRECT_URI),plain('GITHUB_OAUTH_CLIENT_ID','fixture-client-id'),
+    {name:'OAUTH_KV',type:'kv_namespace',namespace_id:'1234567890abcdef1234567890abcdef'},
+    {name:'GITHUB_OAUTH_CLIENT_SECRET',type:'secret_text'},plain('COMPANION_MCP_POWERSHELL_ENABLED','true')
+  ]}};
+  const resourceSettings={success:true,result:{bindings:[
+    plain('MCP_RESOURCE_URL',resource),plain('MCP_OAUTH_ISSUER',issuer),plain('MCP_OAUTH_VALIDATION_MODE','service-binding'),
+    plain('MCP_OAUTH_OWNER_SUB',subject),plain('MELITURGOS_USER',actor),plain('MEL_PERMISSION_OWNER_ID',owner),
+    plain('COMPANION_MCP_HTTP_ENABLED','true'),plain('COMPANION_MCP_DESKTOP_ENABLED','true'),
+    {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'}
+  ]}};
+  const deployment=version_id=>({success:true,result:{deployments:[{versions:[{version_id,percentage:100}]}]}});
+  const run=async mode=>{
+    let authReads=0;let requests=0;
+    const fetchImpl=async(url,options)=>{
+      requests++;assert.ok(!options.method||options.method==='GET');assert.equal(options.redirect,'error');
+      assert.ok(options.signal instanceof AbortSignal);
+      if(url.startsWith('https://api.cloudflare.com/')){
+        assert.equal(new Headers(options.headers).get('authorization'),'Bearer fixture-token');
+        if(url.endsWith('/mel-companion-auth/deployments')){
+          authReads++;return Response.json(deployment(mode==='drift'&&authReads>=3?resVersion:authVersion));
+        }
+        if(url.includes('/mel-companion-auth/versions/'))return Response.json({success:true,result:{id:url.split('/').at(-1),resources:{bindings:authSettings.result.bindings,script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags}}}});
+        if(url.endsWith('/meliturgos/deployments'))return Response.json(deployment(resVersion));
+        if(url.endsWith('/meliturgos/versions/'+resVersion))return Response.json({success:true,result:{id:mode==='wrong-resource-version'?authVersion:resVersion,resources:{bindings:resourceSettings.result.bindings}}});
+      }else{
+        assert.equal(new Headers(options.headers).has('authorization'),false);
+        if(url.endsWith('/api/teacher/launch-readiness'))return Response.json({proof_source:'internal-exact-sha-cache',ok:true,status:'NO_GO',candidate_sha:mode==='wrong-sha'?'b'.repeat(40):sha});
+        if(url.startsWith(issuer))return Response.json({issuer,scopes_supported:['companion:status','companion:control','companion:powershell']});
+        if(url.includes('/.well-known/oauth-protected-resource/'))return Response.json({resource,authorization_servers:[issuer],scopes_supported:['companion:status','companion:control',...(mode==='early-exposure'?['companion:powershell']:[])]});
+      }
+      throw Error('unexpected fixture URL');
+    };
+    const proof=await inspectResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',expectedSha:sha,
+      expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,fetchImpl});
+    assert.ok(requests>10);return proof;
+  };
+  const proof=await run('ok');
+  assert.deepEqual(proof,{ok:true,mode:'auth-only',deployed_sha:sha,resource_version:resVersion,auth_version:authVersion,
+    resource_scope_enabled:false,activation_approved:false,device_grant_verified:false});
+  assert.doesNotMatch(JSON.stringify(proof),/fixture-token|fixture-owner|fixture-client-id/);
+  await assert.rejects(run('wrong-sha'),/RESOURCE_DEPLOYED_SHA_MISMATCH/);
+  await assert.rejects(run('wrong-resource-version'),/RESOURCE_VERSION_SETTINGS_INVALID/);
+  await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
+  await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+});
+
+
+test('OAuth release reads the serving version, not the latest uploaded candidate settings', async()=>{
+  const {inspectAuthRefresh,inspectAuthVersion}=await import('../scripts/prepare-companion-auth-release.mjs');
+  const previous='11111111-1111-1111-1111-111111111111',candidate='22222222-2222-2222-2222-222222222222';
+  const binding=(name,text)=>({name,type:'plain_text',text});
+  const version=(id,flag)=>({success:true,result:{id,resources:{
+    script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags},
+    bindings:[binding('GITHUB_OAUTH_ENABLED','true'),binding('GITHUB_OWNER_USER_ID',config.vars.GITHUB_OWNER_USER_ID),
+      binding('GITHUB_OAUTH_REDIRECT_URI',config.vars.GITHUB_OAUTH_REDIRECT_URI),binding('GITHUB_OAUTH_CLIENT_ID','fixture-client-id'),
+      {name:'OAUTH_KV',type:'kv_namespace',namespace_id:'1234567890abcdef1234567890abcdef'},
+      {name:'GITHUB_OAUTH_CLIENT_SECRET',type:'secret_text'},binding('COMPANION_MCP_POWERSHELL_ENABLED',flag)]
+  }}});
+  let serving=previous;const paths=[];
+  const fetchImpl=async(url,options)=>{
+    assert.equal(options.method,'GET');assert.equal(options.redirect,'error');
+    const path=new URL(url).pathname.split('/mel-companion-auth')[1];paths.push(path);
+    if(path==='/deployments')return Response.json({success:true,result:{deployments:[{versions:[{version_id:serving,percentage:100}]}]}});
+    if(path==='/versions/'+previous)return Response.json(version(previous,'false'));
+    if(path==='/versions/'+candidate)return Response.json(version(candidate,'true'));
+    throw Error('latest settings must never be consulted');
+  };
+  const creds={accountId:'1'.repeat(32),apiToken:'fixture-token',fetchImpl};
+  const baseline=await inspectAuthRefresh(config,creds);
+  assert.equal(baseline.previousVersion,previous);
+  assert.equal(baseline.config.vars.COMPANION_MCP_POWERSHELL_ENABLED,'false');
+  assert.equal((await inspectAuthVersion(config,{...creds,versionId:candidate,expectedPowerShell:true})).vars.COMPANION_MCP_POWERSHELL_ENABLED,'true');
+  assert.deepEqual(paths,['/deployments','/versions/'+previous,'/deployments','/versions/'+candidate]);
+  serving=candidate;
+  await assert.rejects(inspectAuthRefresh(config,creds),/AUTH_POWERSHELL_ALREADY_ENABLED/);
+  assert.equal((await inspectAuthRefresh(config,{...creds,expectedPowerShell:true})).previousVersion,candidate);
+  await assert.rejects(inspectAuthVersion(config,{...creds,versionId:candidate,expectedPowerShell:true,
+    fetchImpl:async()=>Response.json(version(previous,'true'))}),/AUTH_VERSION_SETTINGS_INVALID/);
+});
+
+
+test('version API normalizes only the documented calendar-date or midnight UTC compatibility date',async()=>{
+  const {authVersionSettings}=await import('../scripts/prepare-companion-auth-release.mjs');
+  const id='11111111-1111-1111-1111-111111111111';
+  const response=date=>({success:true,result:{id,resources:{bindings:[],script_runtime:{compatibility_date:date}}}});
+  for(const date of ['2025-01-01','2025-01-01T00:00:00Z','2025-01-01T00:00:00.000Z']){
+    const parsed=authVersionSettings(response(date),id);
+    assert.equal(parsed.result.compatibility_date,'2025-01-01');
+    assert.deepEqual(parsed.result.compatibility_flags,[]);
+  }
+  for(const date of ['2025-01-01T12:00:00Z','2025-01-01T00:00:00+02:00','2025-01-01-extra',null]){
+    assert.throws(()=>authVersionSettings(response(date),id),/AUTH_VERSION_SETTINGS_INVALID/);
+  }
 });

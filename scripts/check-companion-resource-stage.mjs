@@ -1,0 +1,93 @@
+// Read-only resource activation prerequisites. Never creates a grant or changes a Worker.
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { inspectAuthRefresh } from './prepare-companion-auth-release.mjs';
+import { inspectPowerShellDiscovery } from './check-companion-powershell-discovery.mjs';
+import { stableProductionVersionId, observeProductionProvenance } from './read-production-provenance.mjs';
+
+const fail=code=>Object.assign(new Error(code),{code});
+const resource='https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+const issuer='https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
+const validId=value=>typeof value==='string' && value.length>0 && value.length<=80 &&
+  value===value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+
+export function verifyResourceStageSettings(settings,{expectedSubject,expectedActor,expectedOwner}={}) {
+  if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner)) throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
+  if(settings?.success!==true||!Array.isArray(settings.result?.bindings)) throw fail('RESOURCE_SETTINGS_UNAVAILABLE');
+  const bindings=new Map();
+  for(const entry of settings.result.bindings){
+    if(typeof entry?.name!=='string'||bindings.has(entry.name)) throw fail('RESOURCE_BINDINGS_INVALID');
+    bindings.set(entry.name,entry);
+  }
+  const read=(name,optional=false)=>{
+    if(!bindings.has(name)&&optional)return undefined;
+    const value=bindings.get(name);
+    if(value?.type!=='plain_text'||typeof value.text!=='string')throw fail('RESOURCE_REQUIRED_VARIABLE_INVALID');
+    return value.text;
+  };
+  if(read('MCP_RESOURCE_URL')!==resource||read('MCP_OAUTH_ISSUER')!==issuer||
+      read('MCP_OAUTH_VALIDATION_MODE')!=='service-binding') throw fail('RESOURCE_OAUTH_CONFIGURATION_MISMATCH');
+  const auth=bindings.get('AUTH_SERVER');
+  if(auth?.type!=='service'||auth.service!=='mel-companion-auth'||
+      (auth.environment!==undefined&&auth.environment!=='production')||
+      (auth.entrypoint!==undefined&&auth.entrypoint!==null)) throw fail('RESOURCE_AUTH_BINDING_MISMATCH');
+  if(read('MCP_OAUTH_OWNER_SUB')!==expectedSubject||
+      read('MELITURGOS_USER')!==expectedActor||
+      (read('MEL_PERMISSION_OWNER_ID',true)||expectedActor)!==expectedOwner) throw fail('RESOURCE_OWNER_MISMATCH');
+  if(read('COMPANION_MCP_HTTP_ENABLED')!=='true'||read('COMPANION_MCP_DESKTOP_ENABLED')!=='true')
+    throw fail('RESOURCE_EXISTING_ACCESS_NOT_PRESERVED');
+  const flag=read('COMPANION_MCP_POWERSHELL_ENABLED',true);
+  if(flag!==undefined&&flag!=='false')throw fail('RESOURCE_POWERSHELL_NOT_DISABLED');
+  const sub=read('MCP_OAUTH_POWERSHELL_OWNER_SUB',true);
+  const owner=read('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',true);
+  if((sub!==undefined&&sub!==expectedSubject)||(owner!==undefined&&owner!==expectedOwner))throw fail('RESOURCE_EXISTING_MAPPING_CONFLICT');
+  return {resource_configuration_verified:true,resource_scope_enabled:false};
+}
+
+export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,fetchImpl=fetch}={}){
+  if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
+  if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
+  const authOptions={accountId,apiToken,fetchImpl,expectedPowerShell:true};
+  const productionOptions={accountId,apiToken,fetchImpl};
+  const authBefore=await inspectAuthRefresh(authTemplate,authOptions);
+  if(expectedSubject!=='github%3A'+authBefore.config.vars.GITHUB_OWNER_USER_ID)throw fail('RESOURCE_ISSUER_OWNER_MISMATCH');
+  const before=await observeProductionProvenance(productionOptions);
+  if(before.deployed_sha!==expectedSha)throw fail('RESOURCE_DEPLOYED_SHA_MISMATCH');
+  const base='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/scripts/meliturgos';
+  const read=async path=>{
+    const response=await fetchImpl(base+path,{method:'GET',headers:{authorization:'Bearer '+apiToken},
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+    if(response.status!==200)throw fail('RESOURCE_API_READ_FAILED');
+    return response.json();
+  };
+  // A loaded but inactive version must never serve as the resource baseline.
+  const version=await read('/versions/'+before.cloudflare_version_id);
+  if(version?.success!==true||version.result?.id!==before.cloudflare_version_id||
+     !Array.isArray(version.result?.resources?.bindings))throw fail('RESOURCE_VERSION_SETTINGS_INVALID');
+  verifyResourceStageSettings({success:true,result:{bindings:version.result.resources.bindings}},
+    {expectedSubject,expectedActor,expectedOwner});
+  if(!(await inspectPowerShellDiscovery('auth-only',fetchImpl,{requireDesktop:true})).ok)throw fail('RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED');
+  const after=await observeProductionProvenance(productionOptions);
+  const authAfter=await inspectAuthRefresh(authTemplate,authOptions);
+  if(before.deployed_sha!==after.deployed_sha||before.cloudflare_version_id!==after.cloudflare_version_id||
+     after.cloudflare_version_id!==stableProductionVersionId(await read('/deployments'))||
+     authBefore.previousVersion!==authAfter.previousVersion||
+     JSON.stringify(authBefore.config)!==JSON.stringify(authAfter.config))throw fail('RESOURCE_PREFLIGHT_BASELINE_CHANGED');
+  return {ok:true,mode:'auth-only',deployed_sha:before.deployed_sha,
+    resource_version:before.cloudflare_version_id,auth_version:authBefore.previousVersion,
+    resource_scope_enabled:false,activation_approved:false,device_grant_verified:false};
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  try{
+    const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
+    const proof=await inspectResourceStage({authTemplate:template,accountId:process.env.CLOUDFLARE_ACCOUNT_ID,
+      apiToken:process.env.CLOUDFLARE_API_TOKEN,expectedSha:process.env.EXPECTED_DEPLOYED_SHA,
+      expectedSubject:process.env.EXPECTED_OAUTH_SUBJECT,expectedActor:process.env.EXPECTED_MEL_ACTOR,
+      expectedOwner:process.env.EXPECTED_BROKER_OWNER});
+    console.log(JSON.stringify(proof));
+  }catch(error){
+    console.error(error?.code&&/^[A-Z0-9_]+$/.test(error.code)?error.code:'RESOURCE_PREFLIGHT_FAILED');
+    process.exitCode=1;
+  }
+}

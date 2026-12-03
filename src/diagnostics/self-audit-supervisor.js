@@ -27,6 +27,8 @@ import { enqueueSupervisedDevelopmentRequest } from '../evolution/owner-developm
 import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js';
 import { SELF_AUDIT_RUNTIME_LEASE_KEY, tryAcquireAutonomyRuntimeLease, renewAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from '../evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
+import { SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
+import { readMissionQueueHealth, readCoordinationHealth } from './health-dashboard.js';
 
 export const MEL_SELF_AUDIT_STATE_ID = 'mel-self-audit-supervisor';
 export const MEL_SELF_AUDIT_LEVELS = Object.freeze(['HEARTBEAT','DAILY','WEEKLY','MONTHLY']);
@@ -480,6 +482,27 @@ async function currentSovereignty(env, maxAutonomy = false) {
   }
 }
 
+// Advisory preflight only. The canonical repository still enforces admission
+// atomically after Council; a free slot here is never an execution grant.
+export async function readSelfAuditRepairAdmission(db) {
+  if (!db?.prepare) return { available: false, reason: 'REPAIR_ADMISSION_UNAVAILABLE' };
+  try {
+    const row = await db.prepare(`SELECT
+      EXISTS (${SINGLE_FLIGHT_AUTONOMY_JOB_SQL}) AS lane_busy,
+      EXISTS (SELECT 1 FROM dev_jobs WHERE requested_by='mel-autonomy'
+        AND status NOT IN ('CANCELLED','FAILED','COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED')
+        AND json_extract(optional_context,'$.roadmap_id')='MEL-AUDIT-01') AS objective_busy,
+      EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'
+        AND CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json,'$.repair') IS NOT NULL
+          AND json_type(metadata_json,'$.repair')<>'null' ELSE 1 END) AS repair_busy`).first();
+    if (!row || !['lane_busy','objective_busy','repair_busy'].every(key => [0,1].includes(row[key])))
+      return { available: false, reason: 'REPAIR_ADMISSION_UNAVAILABLE' };
+    return row.lane_busy || row.objective_busy || row.repair_busy
+      ? { available: false, reason: 'REPAIR_ADMISSION_BUSY' }
+      : { available: true };
+  } catch { return { available: false, reason: 'REPAIR_ADMISSION_UNAVAILABLE' }; }
+}
+
 async function runCouncilRepairAnalysis(bus, context, problem) {
   if (!bus || !problem) return null;
   try {
@@ -528,12 +551,12 @@ async function maybeQueueRepair({
     return { queued: false, reason: 'MAX_AUTONOMY_REQUIRED' };
   }
   const firstCapability = failures?.[0]?.id || '';
-  const taskNames = recurring.map(row => row.name);
+  const taskNames = recurring.map(row => row.name.startsWith('outcome-audit:') ? 'outcome-audit' : clean(row.name,80));
   const goal = [
     '[MEL-SELF-AUDIT] Corriger une anomalie détectée automatiquement.',
-    failures?.length ? `Capacités en échec runtime: ${failures.map(row => row.id).join(', ')}.` : '',
-    taskNames.length ? `Contrôles récurrents en échec: ${taskNames.join(', ')}.` : '',
-    ...recurring.flatMap(row => (row.findings || []).map(f => `Audit hebdomadaire ${f.code}: ${f.detail}.`)),
+    failures?.length ? `Capacités en échec runtime: ${clean(failures.map(row => row.id).join(', '),600)}.` : '',
+    taskNames.length ? `Contrôles récurrents en échec: ${clean(taskNames.join(', '),400)}.` : '',
+    ...recurring.flatMap(row => (row.findings || []).map(f => `Audit hebdomadaire ${clean(f.code,160)}: ${clean(f.detail,400)}.`)),
     'Inspecter les preuves, lancer Council, corriger sur branche candidate, tester, benchmarker et ne jamais déployer hors release gate.',
   ].filter(Boolean).join(' ');
 
@@ -700,6 +723,75 @@ async function runSelfAuditCycle(env = {}, {
     : await readCapabilityUsageEvidence(env);
   const results = [];
 
+  // Coordination is observational: a queue can legitimately be busy or
+  // deferred. Do not send a Council repair merely because a slot is occupied.
+  // Persist the same aggregate evidence used by the dashboard on the existing
+  // hourly cadence, even when MAX is disabled. Never preserve a healthy status
+  // when the latest measurement failed.
+  let queueObservation = state.queue_observation || null;
+  let coordinationObservation = state.coordination_observation || null;
+  if (due.includes('HEARTBEAT')) {
+    await assertLease();
+    const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
+    let row;
+    try {
+      row = await (deps.readMissionQueueHealth || readMissionQueueHealth)(env.DB);
+    } catch { row = null; }
+    const observed = row?.observed === true && keys.every(key=>Number.isSafeInteger(row[key])&&row[key]>=0)
+      && row.total === keys.slice(1).reduce((n,key)=>n+row[key],0);
+    const counts = Object.fromEntries(keys.map(key=>[key,observed?row[key]:null]));
+    const contention = observed && counts.lane_candidates>1;
+    const streak = Number.isSafeInteger(queueObservation?.contention_streak)
+      && queueObservation.contention_streak>=0 ? queueObservation.contention_streak : 0;
+    queueObservation = {
+      observed_at:current, observed, ...counts,
+      status:!observed?'UNMEASURED':contention?'CONTENTION':counts.deferred>0?'PROVIDER_DEFERRED':'OBSERVED',
+      contention_streak:!observed?null:contention?Math.min(MAX_FAILURE_STREAK,streak+1):0,
+      execution_authorized:false,
+      concurrent_execution_verified:false,
+    };
+    await assertLease();
+    // Read each existing execution register independently. A missing table
+    // or inaccessible optional device is not an idle resource, nor a mandate
+    // to run repair code. Do not retain opaque data or execution credentials.
+    let coordination;
+    try {
+      coordination = await (deps.readCoordinationHealth || readCoordinationHealth)(env.DB, {now:current});
+    } catch { coordination = null; }
+    const project = (key, keys, warningKeys, consistent) => {
+      const row = coordination?.[key];
+      const observed = row?.observed === true && keys.every(k=>Number.isSafeInteger(row[k]) && row[k]>=0) && consistent(row);
+      const counts = Object.fromEntries(keys.map(k=>[k,observed?row[k]:null]));
+      const attention = observed && warningKeys.some(k=>counts[k]>0);
+      const previous = coordinationObservation?.[key];
+      const consecutive = previous?.status === 'ATTENTION'
+        && Number.isSafeInteger(previous.observed_at) && previous.observed_at<current
+        && current-previous.observed_at<=2*cadence.HEARTBEAT
+        && Number.isSafeInteger(previous.attention_streak) && previous.attention_streak>=1;
+      const repeated = previous?.status === 'ATTENTION' && previous.observed_at===current
+        && Number.isSafeInteger(previous.attention_streak) && previous.attention_streak>=1;
+      return {observed_at:current,observed,...counts,
+        status:!observed?'UNMEASURED':attention?'ATTENTION':'OBSERVED',
+        attention_streak:!observed?null:!attention?0:repeated?previous.attention_streak:
+          consecutive?Math.min(MAX_FAILURE_STREAK,previous.attention_streak+1):1,
+        execution_authorized:false};
+    };
+    coordinationObservation = {
+      work:project('work',
+        ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],
+        ['running_without_lease','blocked','unknown_status'],
+        row=>row.running===row.running_with_lease+row.running_without_lease
+          && row.total===row.running+row.waiting+row.blocked+row.completed+row.unknown_status),
+      companion_commands:project('companion_commands',
+        ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
+        ['active_without_device','active_on_halted_device','unknown_status'],
+        row=>row.total===row.pending+row.running+row.succeeded+row.failed+row.unknown_status
+          && row.active_without_device+row.active_on_halted_device<=row.pending+row.running),
+      via:{observed_at:current,observed:false,status:'UNMEASURED',execution_authorized:false},
+    };
+    await assertLease();
+  }
+
   if (due.includes('HEARTBEAT')) {
     const capabilities = bus.list();
     const counts = capabilities.reduce((acc, row) => {
@@ -845,6 +937,54 @@ async function runSelfAuditCycle(env = {}, {
     .flatMap(row => (Array.isArray(row.value?.findings) ? row.value.findings : []));
   // MEL-AUDIT-07: a repaired finding must be gone from a later audit; one
   // still present after its grace week reopens the repair with that proof.
+  // A deferred initial finding must survive the weekly -> hourly transition.
+  // Never reuse a previous observation as evidence that an admitted repair failed.
+  // A failed/incomplete refresh blocks old observations until fresh evidence.
+  const pending = {};
+  const pendingCarry = [];
+  const pendingMax = 100;
+  const previousPending = state.pending_outcome_findings || {};
+  const pendingEnabled = repairEnabled !== false;
+  for (const name of outcomeAudits) {
+    const row = results.find(item => item.name === name);
+    const previous = previousPending[name];
+    const validPrevious = previous && Array.isArray(previous.findings)
+      && Number.isSafeInteger(previous.observed_at) && previous.observed_at > 0
+      && previous.observed_at <= current;
+    if (!pendingEnabled) {
+      if (validPrevious) pending[name] = previous;
+      continue;
+    }
+    const measured = Array.isArray(row?.value?.findings);
+    const complete = measured && row.value.measurement_complete !== false;
+    const fresh = measured && row.ok !== true
+      ? row.value.findings.filter(f => typeof f?.code === 'string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code))
+        .slice(0,pendingMax).map(f=>({code:clean(f.code,160),detail:clean(f.detail,1000)}))
+      : [];
+    if (complete) {
+      if (fresh.length) pending[name] = {observed_at:current,findings:fresh,needs_refresh:false};
+    } else if (row) {
+      // A partial measurement is not a negative result for omitted codes.
+      // Preserve old and new positive evidence separately from admission:
+      // only this pass's current findings are actionable until a full refresh.
+      const prior = validPrevious ? previous.findings.filter(f => typeof f?.code === 'string'
+        && f.code && !Object.hasOwn(state.outcome_repairs || {}, f.code)) : [];
+      const merged = [...new Map([...prior, ...fresh].map(f => [f.code, f])).values()];
+      if (merged.length) pending[name] = {
+        observed_at: validPrevious ? previous.observed_at : current,
+        findings: merged.slice(0,pendingMax),
+        needs_refresh:true,
+        truncated: previous?.truncated === true || merged.length > pendingMax,
+      };
+    } else if (validPrevious) {
+      const findings = previous.findings.filter(f=>typeof f?.code==='string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code)).slice(0,pendingMax);
+      if (findings.length) {
+        const usable = previous.needs_refresh !== true && current-previous.observed_at < cadence.WEEKLY;
+        pending[name] = {...previous,findings,needs_refresh:!usable};
+        if (usable) pendingCarry.push(...findings);
+      }
+    }
+  }
   const outcomeLoop = measureOutcomeRepairs(state.outcome_repairs || {}, currentFindings, {
     // Without both audit reports, absence of a code is not proof of repair.
     measured: [...outcomeAudits].every(name => results.some(row =>
@@ -856,38 +996,80 @@ async function runSelfAuditCycle(env = {}, {
   const deferredRepairs = [];
   const checkedJobs = new Map();
   const terminalStatuses = new Set(['CANCELLED','FAILED','COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED']);
-  for (const row of outcomeLoop.persisting) {
-    const jobId = outcomeLoop.ledger[row.code]?.job_id;
+  const resolutionCandidates = new Set(outcomeLoop.resolved.map(row=>row.code));
+  for (const row of [...outcomeLoop.persisting, ...outcomeLoop.escalated, ...outcomeLoop.resolved]) {
+    const jobId = state.outcome_repairs?.[row.code]?.job_id;
+    const resolving = resolutionCandidates.has(row.code);
     let status = 'REPAIR_ID_UNAVAILABLE';
     if (jobId) {
       if (!checkedJobs.has(jobId)) {
-        let observed;
+        let observed, finishedAt = null;
         try {
           const job = deps.getDevJob ? await deps.getDevJob(jobId)
             : env?.DB ? await new D1DevJobRepository(env.DB).get(jobId) : null;
           observed = job ? clean(job.status, 80).toUpperCase() || 'REPAIR_STATUS_UNKNOWN' : 'REPAIR_JOB_NOT_FOUND';
+          finishedAt = job?.updated_at ?? null;
+          // Successful delivery needs a subsequent observation; an audit that
+          // began before the terminal update cannot prove an ineffective fix.
+          if (['COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED'].includes(observed)) {
+            if (!Number.isSafeInteger(finishedAt) || finishedAt <= 0)
+              observed = 'REPAIR_COMPLETION_TIME_UNAVAILABLE';
+            else if (finishedAt >= current) observed = 'REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED';
+          }
         } catch { observed = 'REPAIR_LOOKUP_UNAVAILABLE'; }
-        checkedJobs.set(jobId, observed);
+        checkedJobs.set(jobId, {status:observed,finishedAt});
       }
-      status = checkedJobs.get(jobId);
+      const observed = checkedJobs.get(jobId);
+      status = observed.status;
+      if (resolving && terminalStatuses.has(status)) {
+        if (!Number.isSafeInteger(observed.finishedAt) || observed.finishedAt <= 0)
+          status = 'REPAIR_COMPLETION_TIME_UNAVAILABLE';
+        else if (observed.finishedAt >= current) status = 'REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED';
+      }
     }
     if (!terminalStatuses.has(status)) deferredRepairs.push({ code: row.code, job_id: jobId || null, status });
   }
   const deferredCodes = new Set(deferredRepairs.map(row => row.code));
   outcomeLoop.persisting = outcomeLoop.persisting.filter(row => !deferredCodes.has(row.code));
-  const developmentFindings = findingsForRepair(currentFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
-  const reopenTag = outcomeLoop.persisting.length
-    ? ':reopen-' + outcomeLoop.persisting.map(row => row.code + '#' + row.attempts).sort().join(',')
+  outcomeLoop.escalated = outcomeLoop.escalated.filter(row => !deferredCodes.has(row.code));
+  // Absence from a complete audit is not proof of completion while the
+  // linked job can still execute. Restore the exact durable entry.
+  for (const row of outcomeLoop.resolved.filter(row=>deferredCodes.has(row.code)))
+    outcomeLoop.ledger[row.code] = state.outcome_repairs[row.code];
+  outcomeLoop.resolved = outcomeLoop.resolved.filter(row=>!deferredCodes.has(row.code))
+    .map(row=>({...row, linked_job_status:checkedJobs.get(row.job_id)?.status,
+      resolution_basis:'complete_audit_after_terminal_job'}));
+  const freshCodes = new Set(currentFindings.map(row=>row.code));
+  const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code))];
+  const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
+  // Bound one repair's payload before Council and before durable admission.
+  // Leave the remaining initial findings in the existing pending registry.
+  const eligibleFindings = findingsForRepair(uniqueFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
+  const developmentFindings = eligibleFindings.slice(0,4).map(row=>({...row,detail:clean(row.detail,400)}));
+  const admittedCodes = new Set(developmentFindings.map(row=>row.code));
+  const selectedReopens = outcomeLoop.persisting.filter(row=>admittedCodes.has(row.code));
+  const reopenTag = selectedReopens.length
+    ? ':reopen-' + selectedReopens.map(row => row.code + '#' + row.attempts).sort().join(',')
     : '';
   const recurring = [
     ...recurringTaskFailures(failureStreaks, 2).filter(row => !outcomeAudits.has(row.name)),
     ...(developmentFindings.length ? [{ name: 'outcome-audit:' + developmentFindings.map(row => row.code).sort().join(',') + reopenTag, streak: 1, findings: developmentFindings }] : []),
   ];
-  const fingerprint = failureFingerprint({
+  const legacyFingerprint = failureFingerprint({
     stressJobId: previousStress?.job_id || previousStress?.id || '',
     capabilityIds: previousStressFailures.map(row => row.id),
     recurring,
   });
+  // Long lists used to be clipped before request-key normalization. Distinct
+  // batches could therefore be treated as an already handled repair.
+  const fingerprint = developmentFindings.length
+    ? 'outcome-v2:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([
+        previousStress?.job_id || previousStress?.id || '',
+        [...new Set(previousStressFailures.map(row=>row.id))].sort(),
+        recurring.filter(row=>!row.findings).map(row=>row.name).sort(),
+        developmentFindings.map(row=>[row.code,selectedReopens.find(entry=>entry.code===row.code)?.attempts || 0]).sort((a,b)=>a[0].localeCompare(b[0])),
+      ]))))].map(byte=>byte.toString(16).padStart(2,'0')).join('')
+    : legacyFingerprint;
   const repairNeeded = previousStressFailures.length > 0 || recurring.length > 0;
 
   let council = null;
@@ -896,27 +1078,45 @@ async function runSelfAuditCycle(env = {}, {
   let outcomeRepairs = outcomeLoop.ledger;
   if (repairEnabled !== false && repairNeeded && fingerprint && !repairFingerprints.includes(fingerprint)) {
     await assertLease();
-    council = await runCouncilRepairAnalysis(bus, context, {
-      stress_job_id: previousStress?.job_id || previousStress?.id || null,
-      capability_failures: previousStressFailures,
-      recurring_task_failures: recurring,
-    });
-    // The owner may STOP while Council is analysing; never admit work using
-    // the stale control snapshot from the start of the audit.
-    await assertLease();
-    const repairControl = council?.ok === true ? await readControl() : control;
-    repair = council?.ok === true
-      ? await maybeQueueRepair({
-          env,
-          bus,
-          control: repairControl,
-          failures: previousStressFailures,
-          recurring,
-          fingerprint,
-          previousFingerprints: repairFingerprints,
-          enqueueDevelopment: deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest,
-        })
-      : { queued: false, reason: 'COUNCIL_INDEPENDENCE_NOT_PROVEN' };
+    const beforeCouncil = await readControl();
+    if (beforeCouncil?.paused === true) repair = { queued: false, reason: 'AUTONOMY_PAUSED' };
+    else if (beforeCouncil?.max_autonomy !== true) repair = { queued: false, reason: 'MAX_AUTONOMY_REQUIRED' };
+    else {
+      const admission = await (deps.readRepairAdmission
+        ? deps.readRepairAdmission(env?.DB)
+        : readSelfAuditRepairAdmission(env?.DB));
+      if (admission?.available !== true) repair = { queued: false, reason:
+        admission?.reason === 'REPAIR_ADMISSION_BUSY' ? 'REPAIR_ADMISSION_BUSY' : 'REPAIR_ADMISSION_UNAVAILABLE' };
+      else {
+        await assertLease();
+        const latestControl = await readControl();
+        if (latestControl?.paused === true) repair = { queued: false, reason: 'AUTONOMY_PAUSED' };
+        else if (latestControl?.max_autonomy !== true) repair = { queued: false, reason: 'MAX_AUTONOMY_REQUIRED' };
+      }
+    }
+    if (!repair) {
+      council = await runCouncilRepairAnalysis(bus, context, {
+        stress_job_id: previousStress?.job_id || previousStress?.id || null,
+        capability_failures: previousStressFailures,
+        recurring_task_failures: recurring,
+      });
+      // The owner may STOP while Council is analysing; never admit work using
+      // the stale control snapshot from the start of the audit.
+      await assertLease();
+      const repairControl = council?.ok === true ? await readControl() : control;
+      repair = council?.ok === true
+        ? await maybeQueueRepair({
+            env,
+            bus,
+            control: repairControl,
+            failures: previousStressFailures,
+            recurring,
+            fingerprint,
+            previousFingerprints: repairFingerprints,
+            enqueueDevelopment: deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest,
+          })
+        : { queued: false, reason: 'COUNCIL_INDEPENDENCE_NOT_PROVEN' };
+    }
     // A paused or unapproved handoff is not repaired. Preserve the fingerprint
     // for a future audit after release unpauses, rather than losing the retry.
     if (repair?.queued === true) {
@@ -926,11 +1126,26 @@ async function runSelfAuditCycle(env = {}, {
     }
   }
 
+  // Remove only findings actually handed to the canonical queue, never merely
+  // because a fingerprint was considered or Council was called.
+  if (pendingEnabled && repair?.queued === true) {
+    const admitted = new Set(developmentFindings.map(row=>row.code));
+    for (const name of Object.keys(pending)) {
+      pending[name].findings = pending[name].findings.filter(row=>!admitted.has(row.code));
+      if (!pending[name].findings.length) delete pending[name];
+    }
+  }
+  const pendingSummary = Object.entries(pending).map(([source,row])=>({
+    source, observed_at:row.observed_at, count:row.findings.length, needs_refresh:row.needs_refresh===true,
+    truncated:row.truncated===true,
+  }));
   const sovereignty = due.includes('MONTHLY') || due.includes('WEEKLY')
     ? await currentSovereignty(env, control?.max_autonomy === true)
     : null;
   const taskFailures = results.filter(row => row.ok !== true).map(row => ({ name: row.name, error: row.error || row.compact?.error || 'FAILED' }));
-  const unresolvedFailureCount = taskFailures.length + previousStressFailures.length + recurring.length;
+  const unresolvedFailureCount = taskFailures.length + previousStressFailures.length + recurring.length
+    + pendingSummary.filter(row=>row.needs_refresh).reduce((n,row)=>n+row.count,0)
+    + deferredRepairs.length + outcomeLoop.escalated.length;
   const auditDegraded = unresolvedFailureCount > 0;
 
   const lastRuns = { ...(state.last_runs || {}) };
@@ -969,6 +1184,8 @@ async function runSelfAuditCycle(env = {}, {
       ready_layers: Object.values(survivalLedger).filter(row => row?.ready === true).length,
       rollback_verified_layers: Object.values(survivalLedger).filter(row => row?.rollback_verified === true).length,
     },
+    queue_observation: queueObservation,
+    coordination_observation: coordinationObservation,
     task_count: results.length,
     task_failure_count: taskFailures.length,
     unresolved_failure_count: unresolvedFailureCount,
@@ -989,6 +1206,10 @@ async function runSelfAuditCycle(env = {}, {
       reopened: outcomeLoop.persisting,
       deferred: deferredRepairs,
       escalated: outcomeLoop.escalated,
+      pending_initial_findings: pendingSummary,
+      eligible_findings: eligibleFindings.length,
+      selected_findings: developmentFindings.length,
+      remaining_eligible_findings: eligibleFindings.length-developmentFindings.length,
     },
     council,
     repair,
@@ -1020,9 +1241,12 @@ async function runSelfAuditCycle(env = {}, {
     ...state,
     task_checkpoint: Object.keys(remainingCheckpoints).length ? { version: 2, tasks: remainingCheckpoints } : null,
     last_runs: lastRuns,
+    queue_observation: queueObservation,
+    coordination_observation: coordinationObservation,
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
     outcome_repairs: outcomeRepairs,
+    pending_outcome_findings: pending,
     resolved_findings: appendResolved(state.resolved_findings, outcomeLoop.resolved),
     capability_ledger: capabilityLedger,
     survival_ledger: survivalLedger,

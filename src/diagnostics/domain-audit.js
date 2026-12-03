@@ -132,9 +132,26 @@ export async function runDomainAudit(db, { now = Date.now() } = {}) {
     one('backup', 'SELECT max(created_at) AS last FROM backup_objects'),
     measure('architecture', () => readArchitectureReport(db), null),
   ]);
+  // A stale or malformed architecture report cannot prove that a previously
+  // observed defect disappeared. Keep the stale finding, but withhold the
+  // complete-measurement signal until a fresh, structurally valid report.
+  const report = architecture?.report;
+  const architectureValid = report?.schema === 'mel.architecture-audit/v1'
+    && /^[a-f0-9]{40}$/.test(String(architecture?.source_sha || ''))
+    && Number.isFinite(architecture?.received_at) && architecture.received_at > 0
+    && architecture.received_at <= now
+    && ['oversized','untested_modules','legacy_imported','duplicate_exports'].every(key => Array.isArray(report[key]))
+    && (report.new_models === undefined || Array.isArray(report.new_models))
+    && (report.ui === undefined || (report.ui?.schema === 'mel.ui-production-audit/v1' && Array.isArray(report.ui.findings)));
+  if (!architectureValid || now - architecture.received_at > 8 * DAY_MS) unmeasured.add('architecture');
+  let architectureEvidence = [];
+  if (architectureValid) {
+    try { architectureEvidence = architectureFindings(architecture, { now }); }
+    catch { unmeasured.add('architecture'); }
+  }
   const findings = [...auditChat(events, { now }), ...auditWatch(states, { now }), ...auditWork(cycles, { now }),
     ...auditCore({ errors, memory: memory || {}, sessions: sessions || {}, lastBackupAt: backup ? backup.last : undefined }, { now }),
-    ...architectureFindings(architecture, { now })];
+    ...architectureEvidence];
   const measurement_complete = unmeasured.size === 0;
   return { ok: measurement_complete && findings.length === 0,
     status: !measurement_complete ? 'DOMAIN_AUDIT_INCOMPLETE' : findings.length ? 'DOMAIN_AUDIT_FAILED' : 'DOMAIN_AUDIT_OK',

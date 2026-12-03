@@ -1,3 +1,5 @@
+import { ROTATABLE_PROVIDER_EXHAUSTION_SQL, PASSIVE_QUEUED_AUTONOMY_SQL } from '../evolution/provider-exhaustion-rotation.js';
+
 const BAD_CAPABILITY_STATES = new Set(['ERROR', 'FAILED', 'FAIL', 'DOWN', 'UNHEALTHY', 'BROKEN']);
 const UNKNOWN_CAPABILITY_STATES = new Set(['UNKNOWN', 'UNTESTED', 'NOT_TESTED']);
 
@@ -9,6 +11,129 @@ function countHealth(health, matcher) {
 
 function component(id, label, status, detail, evidence = {}) {
   return { id, label, status, detail, evidence };
+}
+
+// Read only projected fields from the existing supervisor state; no schema
+// initialization, audit execution, AI call or return of mission payloads.
+export async function readSupervisionHealth(db, { now = Date.now(), env = {} } = {}) {
+  const unknown = reason => ({ observed: false, reason });
+  if (!db?.prepare) return unknown('DB_UNAVAILABLE');
+  try {
+    const hour = 3600000;
+    const cadence = (value, fallback, min, max) => Number.isFinite(Number(value))
+      ? Math.max(min, Math.min(max, Number(value))) : fallback;
+    const weeklyCadence = cadence(env.MEL_SELF_AUDIT_WEEKLY_MS,7*24*hour,3*24*hour,14*24*hour);
+    const row = await db.prepare(`SELECT
+      json_extract(state_json,'$.last_runs.HEARTBEAT') AS heartbeat_at,
+      json_extract(state_json,'$.last_runs.WEEKLY') AS weekly_at,
+      json_type(state_json,'$.outcome_repairs') AS repair_type,
+      (SELECT count(*) FROM json_each(state_json,'$.outcome_repairs')) AS tracked_repairs,
+      json_type(state_json,'$.pending_outcome_findings') AS pending_type,
+      (SELECT count(*) FROM json_each(state_json,'$.pending_outcome_findings') AS p
+        WHERE p.type<>'object' OR p.key NOT IN ('domain-audit','development-audit')
+        OR CASE WHEN p.type='object' THEN
+          COALESCE(json_type(p.value,'$.findings'),'')<>'array'
+          OR COALESCE(json_type(p.value,'$.observed_at'),'')<>'integer'
+          OR json_extract(p.value,'$.observed_at')<=0
+          OR json_extract(p.value,'$.observed_at')>?
+          OR COALESCE(json_type(p.value,'$.needs_refresh'),'') NOT IN ('true','false')
+          ELSE 1 END) AS pending_invalid,
+      (SELECT COALESCE(sum(CASE WHEN p.type='object' THEN json_array_length(p.value,'$.findings') ELSE 0 END),0)
+        FROM json_each(state_json,'$.pending_outcome_findings') AS p) AS pending_count,
+      (SELECT COALESCE(sum(CASE WHEN p.type='object' THEN CASE WHEN
+        json_extract(p.value,'$.needs_refresh')=1 OR json_extract(p.value,'$.observed_at')<=?
+        THEN json_array_length(p.value,'$.findings') ELSE 0 END ELSE 0 END),0)
+        FROM json_each(state_json,'$.pending_outcome_findings') AS p) AS pending_refresh,
+      (SELECT count(*) FROM json_each(state_json,'$.pending_outcome_findings') AS p
+        WHERE CASE WHEN p.type='object' THEN json_extract(p.value,'$.truncated')=1 ELSE 0 END) AS pending_truncated,
+      json_extract(state_json,'$.last_report.task_failure_count') AS last_pass_failures,
+      json_extract(state_json,'$.last_report.generated_at') AS last_pass_at
+      FROM mel_self_audit_state WHERE id=?`).bind(now,now-weeklyCadence,'mel-self-audit-supervisor').first();
+    if (!row) return unknown('NO_PERSISTED_STATE');
+    const timestamp = value => Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= now ? Number(value) : null;
+    const heartbeat = timestamp(row.heartbeat_at);
+    const weekly = timestamp(row.weekly_at);
+    const heartbeatDue = !heartbeat || now - heartbeat > 2 * cadence(env.MEL_SELF_AUDIT_HEARTBEAT_MS,hour,hour/4,6*hour);
+    const weeklyDue = !weekly || now - weekly > 2 * weeklyCadence;
+    const count = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
+    const repairs = row.repair_type === 'object' ? count(row.tracked_repairs) : null;
+    const pendingMeasured = row.pending_type === 'object' && row.pending_invalid === 0
+      && Number.isSafeInteger(row.pending_count) && row.pending_count >= 0
+      && Number.isSafeInteger(row.pending_refresh) && row.pending_refresh >= 0
+      && row.pending_refresh <= row.pending_count;
+    const lastPass = typeof row.last_pass_at === 'string' ? timestamp(Date.parse(row.last_pass_at)) : null;
+    return { observed: true, heartbeat_at: heartbeat, weekly_at: weekly,
+      heartbeat_overdue: heartbeatDue, weekly_overdue: weeklyDue, tracked_repairs: repairs,
+      pending_findings: pendingMeasured ? row.pending_count : null,
+      pending_refresh: pendingMeasured ? row.pending_refresh : null,
+      pending_truncated: pendingMeasured ? row.pending_truncated > 0 : null,
+      last_pass_at: lastPass, last_pass_failures: lastPass && row.last_pass_failures != null ? count(row.last_pass_failures) : null };
+  } catch { return unknown('STATE_READ_UNAVAILABLE'); }
+}
+
+// Count the existing canonical queue using the same predicates as admission.
+// No jobs, payloads, permissions or execution leases are created by this read.
+export async function readMissionQueueHealth(db) {
+  const unknown = () => ({ observed: false });
+  if (!db?.prepare) return unknown();
+  try {
+    const row = await db.prepare(`WITH classified AS (
+      SELECT CASE
+        WHEN status IN ('COMPLETED','CANCELLED','FAILED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED') THEN 'terminal'
+        WHEN status='WAITING_DEPENDENCY' THEN 'dependency'
+        WHEN COALESCE(${ROTATABLE_PROVIDER_EXHAUSTION_SQL},0) THEN 'deferred'
+        WHEN COALESCE(${PASSIVE_QUEUED_AUTONOMY_SQL},0) THEN 'passive'
+        ELSE 'lane_candidate'
+      END AS kind FROM dev_jobs WHERE requested_by='mel-autonomy'
+    ) SELECT count(*) AS total,
+      count(CASE WHEN kind='terminal' THEN 1 END) AS terminal,
+      count(CASE WHEN kind='dependency' THEN 1 END) AS dependency,
+      count(CASE WHEN kind='deferred' THEN 1 END) AS deferred,
+      count(CASE WHEN kind='passive' THEN 1 END) AS passive,
+      count(CASE WHEN kind='lane_candidate' THEN 1 END) AS lane_candidates
+      FROM classified`).first();
+    const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
+    if (!row || !keys.every(key => Number.isSafeInteger(row[key]) && row[key] >= 0)
+      || row.total !== keys.slice(1).reduce((n,key)=>n+row[key],0)) return unknown();
+    return { observed: true, ...Object.fromEntries(keys.map(key=>[key,row[key]])) };
+  } catch { return unknown(); }
+}
+
+// Existing authoritative execution records, not another queue or scheduler.
+// Independently fail closed for each source and expose counts only.
+export async function readCoordinationHealth(db, {now=Date.now()}={}) {
+  const unknown=()=>({observed:false});
+  const read=async(sql,keys,args=[])=>{
+    if (!db?.prepare) return unknown();
+    try {
+      const row=await db.prepare(sql).bind(...args).first();
+      if (!row || !keys.every(key=>Number.isSafeInteger(row[key])&&row[key]>=0)) return unknown();
+      return {observed:true,...Object.fromEntries(keys.map(key=>[key,row[key]]))};
+    } catch {return unknown();}
+  };
+  const [work,companionCommands]=await Promise.all([
+    read(`SELECT count(*) AS total,
+      count(CASE WHEN d.status='RUNNING' THEN 1 END) AS running,
+      count(CASE WHEN d.status='RUNNING' AND l.lease_until>? THEN 1 END) AS running_with_lease,
+      count(CASE WHEN d.status='RUNNING' AND (l.lease_until IS NULL OR l.lease_until<=?) THEN 1 END) AS running_without_lease,
+      count(CASE WHEN d.status='WAITING' THEN 1 END) AS waiting,
+      count(CASE WHEN d.status='BLOCKED' THEN 1 END) AS blocked,
+      count(CASE WHEN d.status='COMPLETED' THEN 1 END) AS completed,
+      count(CASE WHEN d.status NOT IN ('RUNNING','WAITING','BLOCKED','COMPLETED') OR d.status IS NULL THEN 1 END) AS unknown_status
+      FROM work_dags d LEFT JOIN work_dag_run_leases l ON l.dag_id=d.id`,
+      ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],[now,now]),
+    read(`SELECT count(*) AS total,
+      count(CASE WHEN c.status='PENDING' THEN 1 END) AS pending,
+      count(CASE WHEN c.status='RUNNING' THEN 1 END) AS running,
+      count(CASE WHEN c.status='SUCCEEDED' THEN 1 END) AS succeeded,
+      count(CASE WHEN c.status='FAILED' THEN 1 END) AS failed,
+      count(CASE WHEN c.status NOT IN ('PENDING','RUNNING','SUCCEEDED','FAILED') OR c.status IS NULL THEN 1 END) AS unknown_status,
+      count(CASE WHEN c.status IN ('PENDING','RUNNING') AND d.id IS NULL THEN 1 END) AS active_without_device,
+      count(CASE WHEN c.status IN ('PENDING','RUNNING') AND d.halted=1 THEN 1 END) AS active_on_halted_device
+      FROM computer_commands c LEFT JOIN computer_devices d ON d.id=c.device_id`,
+      ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device']),
+  ]);
+  return {work,companion_commands:companionCommands,via:{observed:false}};
 }
 
 /**
@@ -24,6 +149,10 @@ export function buildHealthDashboard({
   models = {},
   blockers = [],
   observability = null,
+  supervision = null,
+  companion = null,
+  missionQueue = null,
+  coordination = null,
   now = new Date(),
 } = {}) {
   const criticalFailures = Object.entries(critical)
@@ -159,7 +288,116 @@ export function buildHealthDashboard({
     )] : []),
   ];
 
+  if (supervision) {
+    const observed = supervision.observed === true;
+    const pending = Number.isSafeInteger(supervision.tracked_repairs) ? supervision.tracked_repairs : null;
+    const failures = Number.isSafeInteger(supervision.last_pass_failures) ? supervision.last_pass_failures : null;
+    const overdue = supervision.heartbeat_overdue === true || supervision.weekly_overdue === true;
+    const pendingFindings = Number.isSafeInteger(supervision.pending_findings) && supervision.pending_findings >= 0 ? supervision.pending_findings : null;
+    const pendingRefresh = Number.isSafeInteger(supervision.pending_refresh) && supervision.pending_refresh >= 0 ? supervision.pending_refresh : null;
+    const status = !observed ? 'UNKNOWN' : overdue || pending === null || pending > 0 || failures === null || failures > 0
+      || pendingFindings === null || pendingFindings > 0 || pendingRefresh === null || supervision.pending_truncated === true ? 'WARN' : 'OK';
+    components.push(component('self_audit_supervision', 'Supervision autonome', status,
+      !observed ? 'État persistant non disponible' :
+        overdue ? 'Un passage de supervision est en retard ou non prouvé' :
+        pending === null ? 'Registre des réparations non mesuré' :
+        `${pending} réparation(s) suivie(s); ${failures === null ? 'dernier passage non mesuré' : failures + ' échec(s) au dernier passage'}`,
+      { observed, heartbeat_at: supervision.heartbeat_at ?? null, weekly_at: supervision.weekly_at ?? null,
+        heartbeat_overdue: observed ? supervision.heartbeat_overdue === true : null,
+        weekly_overdue: observed ? supervision.weekly_overdue === true : null,
+        tracked_repairs: pending, pending_findings: pendingFindings, pending_refresh: pendingRefresh,
+        pending_truncated: typeof supervision.pending_truncated === 'boolean' ? supervision.pending_truncated : null,
+        last_pass_failures: failures, last_pass_at: supervision.last_pass_at ?? null }));
+  }
+  if (companion) {
+    // Device presence is optional infrastructure, not an authorization or
+    // proof that VIA is running. Preserve the explicit voluntary halt.
+    const known = ['ONLINE','OFFLINE','HALTED','DEGRADED','PARTIAL','UNVERIFIED','UNKNOWN'];
+    const state = companion.observed === true && known.includes(companion.state) ? companion.state : 'UNKNOWN';
+    const countKeys = ['windows','engine_online','supervisor_only','engine_unconfirmed','offline','halted','archived','other'];
+    const counts = Object.fromEntries(countKeys.map(key => [key,
+      companion.observed === true && Number.isSafeInteger(companion.counts?.[key]) && companion.counts[key] >= 0
+        ? companion.counts[key] : null]));
+    const detail = {
+      ONLINE: 'Moteur Companion Windows observé récemment',
+      OFFLINE: 'Companion hors ligne; fonctionnement cloud indépendant',
+      HALTED: 'Arrêt volontaire de Companion; ne pas relancer',
+      DEGRADED: 'Présence partielle du moteur ou du superviseur',
+      PARTIAL: 'Échantillon tronqué; présence globale non établie',
+      UNVERIFIED: 'Aucun moteur Windows associé observé',
+      UNKNOWN: 'Données Companion indisponibles',
+    }[state];
+    components.push(component('companion_supervision','Companion',
+      state === 'ONLINE' ? 'OK' : ['UNKNOWN','UNVERIFIED'].includes(state) ? 'UNKNOWN' : 'WARN',
+      detail,{ state, observed: companion.observed === true, truncated: companion.truncated === true, counts, authorization_verified:false }));
+    components.push(component('via_supervision','VIA','UNKNOWN',
+      'Aucune preuve applicative VIA indépendante disponible',
+      { state:'UNVERIFIED', application_heartbeat_verified:false }));
+  }
+  if (missionQueue) {
+    const observed = missionQueue.observed === true;
+    const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
+    const evidence = Object.fromEntries(keys.map(key=>[key, observed && Number.isSafeInteger(missionQueue[key]) && missionQueue[key]>=0 ? missionQueue[key] : null]));
+    const measured = observed && keys.every(key=>evidence[key]!==null)
+      && evidence.total === keys.slice(1).reduce((n,key)=>n+evidence[key],0);
+    const contention = measured && evidence.lane_candidates > 1;
+    components.push(component('max_mission_queue','File canonique MAX',
+      !measured ? 'UNKNOWN' : contention || evidence.deferred > 0 ? 'WARN' : 'OK',
+      !measured ? 'File canonique non mesurée' : contention
+        ? `${evidence.lane_candidates} missions prétendent au créneau unique; exécution concurrente non prouvée`
+        : `${evidence.passive} en attente passive, ${evidence.dependency} dépendance(s), ${evidence.deferred} report(s), ${evidence.lane_candidates} candidat(s) au créneau`,
+      {observed:measured,...evidence,contention,concurrent_execution_verified:false}));
+  }
+  if (coordination) {
+    const project=(id,label,record,keys,warningKeys,detail)=>{
+      const observed=record?.observed===true && keys.every(key=>Number.isSafeInteger(record[key])&&record[key]>=0);
+      const counts=Object.fromEntries(keys.map(key=>[key,observed?record[key]:null]));
+      const warn=observed && warningKeys.some(key=>counts[key]>0);
+      components.push(component(id,label,!observed?'UNKNOWN':warn?'WARN':'OK',
+        observed?detail(counts):'Registre non mesuré',{observed,...counts,execution_authorized:false}));
+    };
+    project('mel_work_coordination','MEL Work',coordination.work,
+      ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],
+      ['running_without_lease','blocked','unknown_status'],
+      c=>`${c.running_with_lease} travail(s) avec bail actif; ${c.running_without_lease} déclaré(s) en cours sans bail actif`);
+    project('companion_command_coordination','Commandes Companion',coordination.companion_commands,
+      ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
+      ['active_without_device','active_on_halted_device','unknown_status'],
+      c=>`${c.pending} commande(s) en attente, ${c.running} déclarée(s) en cours; aucune autorisation déduite`);
+  }
   const alerts = [];
+  if (coordination) {
+    for (const [id,code] of [['mel_work_coordination','MEL_WORK_REGISTER'],['companion_command_coordination','COMPANION_COMMAND_REGISTER']]) {
+      const row=components.find(c=>c.id===id);
+      if (row.status==='UNKNOWN') alerts.push({severity:'WARN',code:code+'_UNMEASURED'});
+      else if (row.status==='WARN') alerts.push({severity:'WARN',code:code+'_ATTENTION'});
+    }
+  }
+  if (missionQueue) {
+    const evidence = components.find(row=>row.id==='max_mission_queue').evidence;
+    if (!evidence.observed) alerts.push({severity:'WARN',code:'MAX_QUEUE_UNMEASURED'});
+    else {
+      if (evidence.contention) alerts.push({severity:'WARN',code:'MAX_SINGLE_FLIGHT_CONTENTION',count:evidence.lane_candidates});
+      if (evidence.deferred>0) alerts.push({severity:'WARN',code:'MAX_QUEUE_PROVIDER_DEFERRED',count:evidence.deferred});
+    }
+  }
+  if (companion) {
+    if (companion.observed !== true || companion.state === 'UNKNOWN' || companion.state === 'UNVERIFIED')
+      alerts.push({severity:'WARN',code:'COMPANION_PRESENCE_UNVERIFIED'});
+    else if (companion.state === 'HALTED') alerts.push({severity:'INFO',code:'COMPANION_OWNER_HALTED'});
+    else if (companion.state !== 'ONLINE') alerts.push({severity:'WARN',code:'COMPANION_PRESENCE_PARTIAL'});
+    alerts.push({severity:'INFO',code:'VIA_APPLICATION_PROOF_UNAVAILABLE'});
+  }
+  if (supervision && supervision.observed !== true) alerts.push({severity:'WARN',code:'SELF_AUDIT_STATE_UNAVAILABLE'});
+  if (supervision?.observed === true) {
+    if (supervision.heartbeat_overdue || supervision.weekly_overdue) alerts.push({severity:'WARN',code:'SELF_AUDIT_CADENCE_OVERDUE'});
+    if (supervision.tracked_repairs > 0) alerts.push({severity:'WARN',code:'SELF_AUDIT_REPAIRS_TRACKED',count:supervision.tracked_repairs});
+    if (!Number.isSafeInteger(supervision.pending_findings)) alerts.push({severity:'WARN',code:'SELF_AUDIT_PENDING_UNMEASURED'});
+    else if (supervision.pending_findings>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_FINDINGS_PENDING',count:supervision.pending_findings});
+    if (supervision.pending_refresh>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_PENDING_REFRESH_REQUIRED',count:supervision.pending_refresh});
+    if (supervision.pending_truncated===true) alerts.push({severity:'WARN',code:'SELF_AUDIT_PENDING_TRUNCATED'});
+    if (supervision.last_pass_failures > 0) alerts.push({severity:'WARN',code:'SELF_AUDIT_PASS_FAILURES',count:supervision.last_pass_failures});
+  }
   if (criticalFailures.length) alerts.push({ severity: 'ERROR', code: 'CRITICAL_NOT_READY', items: criticalFailures });
   if (failedCapabilities) alerts.push({ severity: 'ERROR', code: 'CAPABILITY_FAILURES', count: failedCapabilities });
   if (missingBindings.length) alerts.push({ severity: 'WARN', code: 'MISSING_BINDINGS', items: missingBindings });
