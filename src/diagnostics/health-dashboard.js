@@ -1,5 +1,7 @@
 import { ROTATABLE_PROVIDER_EXHAUSTION_SQL, PASSIVE_QUEUED_AUTONOMY_SQL } from '../evolution/provider-exhaustion-rotation.js';
 
+import { companionFallbackAuthorized } from '../evolution/cloud-bridge-dispatch.js';
+
 const BAD_CAPABILITY_STATES = new Set(['ERROR', 'FAILED', 'FAIL', 'DOWN', 'UNHEALTHY', 'BROKEN']);
 const UNKNOWN_CAPABILITY_STATES = new Set(['UNKNOWN', 'UNTESTED', 'NOT_TESTED']);
 
@@ -115,6 +117,51 @@ export async function readMissionQueueHealth(db) {
   } catch { return unknown(); }
 }
 
+// Cloud dispatch receipts are not execution claims. Count only records whose
+// package identity matches the existing development job; never read payloads
+// into the dashboard or interpret a stale fallback as a grant.
+export async function readRoutingHealth(env={}, {now=Date.now()}={}) {
+  const unknown=()=>({observed:false,companion_fallback_configured:companionFallbackAuthorized(env)});
+  if (!env.DB?.prepare || !Number.isSafeInteger(now) || now<=0) return unknown();
+  try {
+    const row=await env.DB.prepare(`WITH receipts AS (
+      SELECT b.status,b.last_seen,
+        CASE WHEN json_valid(b.metadata_json) THEN b.metadata_json ELSE '{}' END AS meta
+      FROM dev_bridge_state b WHERE b.bridge_id LIKE 'cloud-bridge-dispatch:%'
+    ), joined AS (
+      SELECT r.status,r.last_seen,r.meta,j.id,j.status AS job_status,
+        CASE WHEN json_valid(j.result_json) THEN j.result_json ELSE '{}' END AS result
+      FROM receipts r LEFT JOIN dev_jobs j ON j.id=json_extract(r.meta,'$.job_id')
+    ), classified AS (
+      SELECT CASE
+        WHEN id IS NULL OR COALESCE(json_extract(meta,'$.package_created_at'),'')='' 
+          OR COALESCE(json_extract(meta,'$.candidate_sha'),'')=''
+          OR json_extract(meta,'$.package_created_at') IS NOT json_extract(result,'$.bridge_preparation.created_at')
+          OR json_extract(meta,'$.candidate_sha') IS NOT json_extract(result,'$.bridge_preparation.candidate_sha')
+          THEN 'unmatched'
+        WHEN job_status NOT IN ('TEACHER_APPROVED','READY_FOR_REVIEW') THEN 'inactive'
+        WHEN typeof(last_seen)<>'integer' OR last_seen<=0 OR last_seen>? OR last_seen<=? THEN 'stale'
+        WHEN status='QUEUED' THEN 'queued'
+        WHEN status='DISPATCHING' THEN 'dispatching'
+        WHEN status='CLOUD_UNAVAILABLE' THEN 'cloud_unavailable'
+        ELSE 'unknown_status' END AS kind FROM joined
+    ) SELECT count(*) AS total,
+      count(CASE WHEN kind='unmatched' THEN 1 END) AS unmatched,
+      count(CASE WHEN kind='inactive' THEN 1 END) AS inactive,
+      count(CASE WHEN kind='stale' THEN 1 END) AS stale,
+      count(CASE WHEN kind='queued' THEN 1 END) AS queued,
+      count(CASE WHEN kind='dispatching' THEN 1 END) AS dispatching,
+      count(CASE WHEN kind='cloud_unavailable' THEN 1 END) AS cloud_unavailable,
+      count(CASE WHEN kind='unknown_status' THEN 1 END) AS unknown_status
+      FROM classified`).bind(now,now-30*60000).first();
+    const keys=['total','unmatched','inactive','stale','queued','dispatching','cloud_unavailable','unknown_status'];
+    if (!row || !keys.every(k=>Number.isSafeInteger(row[k])&&row[k]>=0)
+      || row.total!==keys.slice(1).reduce((sum,k)=>sum+row[k],0)) return unknown();
+    return {observed:true,...Object.fromEntries(keys.map(k=>[k,row[k]])),
+      companion_fallback_configured:companionFallbackAuthorized(env)};
+  } catch {return unknown();}
+}
+
 // Existing authoritative execution records, not another queue or scheduler.
 // Independently fail closed for each source and expose counts only.
 export async function readCoordinationHealth(db, {now=Date.now()}={}) {
@@ -127,7 +174,7 @@ export async function readCoordinationHealth(db, {now=Date.now()}={}) {
       return {observed:true,...Object.fromEntries(keys.map(key=>[key,row[key]]))};
     } catch {return unknown();}
   };
-  const [work,companionCommands]=await Promise.all([
+  const [work,companionCommands,delegatedWork]=await Promise.all([
     read(`SELECT count(*) AS total,
       count(CASE WHEN d.status='RUNNING' THEN 1 END) AS running,
       count(CASE WHEN d.status='RUNNING' AND l.lease_until>? THEN 1 END) AS running_with_lease,
@@ -148,8 +195,42 @@ export async function readCoordinationHealth(db, {now=Date.now()}={}) {
       count(CASE WHEN c.status IN ('PENDING','RUNNING') AND d.halted=1 THEN 1 END) AS active_on_halted_device
       FROM computer_commands c LEFT JOIN computer_devices d ON d.id=c.device_id`,
       ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device']),
+    // Dedicated mel.work.v1 leases are distinct from internal Work DAG leases.
+    // These are stored on dev_jobs; an active lease is not a live grant check.
+    read(`WITH dedicated AS (
+      SELECT status,CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END AS result,
+        CASE WHEN result_json IS NOT NULL AND NOT json_valid(result_json) THEN 1 ELSE 0 END AS corrupt
+      FROM dev_jobs WHERE COALESCE(LOWER(TRIM(requested_by)),'')='mel-work'
+    ), classified AS (
+      SELECT CASE
+        WHEN status IN ('COMPLETED','FAILED','CANCELLED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED') THEN 'terminal'
+        WHEN status NOT IN ('QUEUED','CLAIMED') OR status IS NULL THEN 'other_status'
+        WHEN corrupt=1 THEN 'invalid_lease'
+        WHEN json_type(result,'$.mel_work.lease') IS NULL OR json_type(result,'$.mel_work.lease')='null' THEN 'unleased'
+        WHEN COALESCE(json_type(result,'$.mel_work.lease'),'')<>'object'
+          OR COALESCE(json_extract(result,'$.mel_work.lease.schema'),'')<>'mel.work.v1'
+          OR COALESCE(json_type(result,'$.mel_work.lease.agent_id'),'')<>'text'
+          OR length(trim(json_extract(result,'$.mel_work.lease.agent_id')))=0
+          OR COALESCE(json_type(result,'$.mel_work.lease.idempotency_key'),'')<>'text'
+          OR length(trim(json_extract(result,'$.mel_work.lease.idempotency_key')))=0
+          OR COALESCE(json_type(result,'$.mel_work.lease.issued_at'),'')<>'integer'
+          OR COALESCE(json_type(result,'$.mel_work.lease.expires_at'),'')<>'integer'
+          OR json_extract(result,'$.mel_work.lease.issued_at')<=0
+          OR json_extract(result,'$.mel_work.lease.issued_at')>?
+          OR json_extract(result,'$.mel_work.lease.expires_at')<=json_extract(result,'$.mel_work.lease.issued_at')
+          THEN 'invalid_lease'
+        WHEN json_extract(result,'$.mel_work.lease.expires_at')<=? THEN 'expired'
+        ELSE 'leased' END AS kind FROM dedicated
+    ) SELECT count(*) AS total,
+      count(CASE WHEN kind='terminal' THEN 1 END) AS terminal,
+      count(CASE WHEN kind='other_status' THEN 1 END) AS other_status,
+      count(CASE WHEN kind='unleased' THEN 1 END) AS unleased,
+      count(CASE WHEN kind='invalid_lease' THEN 1 END) AS invalid_lease,
+      count(CASE WHEN kind='expired' THEN 1 END) AS expired,
+      count(CASE WHEN kind='leased' THEN 1 END) AS leased FROM classified`,
+      ['total','terminal','other_status','unleased','invalid_lease','expired','leased'],[now,now]),
   ]);
-  return {work,companion_commands:companionCommands,via:{observed:false}};
+  return {work,companion_commands:companionCommands,delegated_work:delegatedWork,via:{observed:false}};
 }
 
 /**
@@ -169,6 +250,7 @@ export function buildHealthDashboard({
   companion = null,
   missionQueue = null,
   coordination = null,
+  routing = null,
   now = new Date(),
 } = {}) {
   const criticalFailures = Object.entries(critical)
@@ -388,10 +470,33 @@ export function buildHealthDashboard({
       ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
       ['active_without_device','active_on_halted_device','unknown_status'],
       c=>`${c.pending} commande(s) en attente, ${c.running} déclarée(s) en cours; aucune autorisation déduite`);
+    const delegatedKeys=['total','terminal','other_status','unleased','invalid_lease','expired','leased'];
+    const delegated=coordination.delegated_work;
+    const valid=delegated?.observed===true && delegatedKeys.every(k=>Number.isSafeInteger(delegated[k])&&delegated[k]>=0)
+      && delegated.total===delegatedKeys.slice(1).reduce((sum,k)=>sum+delegated[k],0);
+    project('delegated_work_coordination','Missions déléguées mel.work.v1',valid?delegated:null,
+      delegatedKeys,['invalid_lease','expired','other_status'],
+      c=>`${c.leased} bail(s) non expiré(s), ${c.expired} expiré(s), ${c.unleased} en attente de bail; autorisation non vérifiée`);
+  }
+  if (routing) {
+    const keys=['total','unmatched','inactive','stale','queued','dispatching','cloud_unavailable','unknown_status'];
+    const observed=routing.observed===true && keys.every(k=>Number.isSafeInteger(routing[k])&&routing[k]>=0)
+      && routing.total===keys.slice(1).reduce((sum,k)=>sum+routing[k],0);
+    const counts=Object.fromEntries(keys.map(k=>[k,observed?routing[k]:null]));
+    const warn=observed&&(counts.unmatched+counts.stale+counts.cloud_unavailable+counts.unknown_status>0);
+    components.push(component('cloud_routing','Routage des missions de développement',!observed?'UNKNOWN':warn?'WARN':'OK',
+      observed?`${counts.queued} reçu(s) cloud, ${counts.cloud_unavailable} indisponibilité(s) récente(s); exécution non prouvée`:'Reçus de routage non mesurés',
+      {observed,...counts,companion_fallback_configured:routing.companion_fallback_configured===true,
+        fallback_execution_authorized:false,execution_verified:false,via_execution_verified:false}));
   }
   const alerts = [];
+  if (routing) {
+    const row=components.find(c=>c.id==='cloud_routing');
+    if(row.status==='UNKNOWN')alerts.push({severity:'WARN',code:'CLOUD_ROUTING_UNMEASURED'});
+    else if(row.status==='WARN')alerts.push({severity:'WARN',code:'CLOUD_ROUTING_ATTENTION'});
+  }
   if (coordination) {
-    for (const [id,code] of [['mel_work_coordination','MEL_WORK_REGISTER'],['companion_command_coordination','COMPANION_COMMAND_REGISTER']]) {
+    for (const [id,code] of [['mel_work_coordination','MEL_WORK_REGISTER'],['companion_command_coordination','COMPANION_COMMAND_REGISTER'],['delegated_work_coordination','DELEGATED_WORK_REGISTER']]) {
       const row=components.find(c=>c.id===id);
       if (row.status==='UNKNOWN') alerts.push({severity:'WARN',code:code+'_UNMEASURED'});
       else if (row.status==='WARN') alerts.push({severity:'WARN',code:code+'_ATTENTION'});

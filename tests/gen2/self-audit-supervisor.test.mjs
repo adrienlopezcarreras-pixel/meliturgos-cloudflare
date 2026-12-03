@@ -1382,3 +1382,38 @@ test('persistent structural coordination defects enter the existing repair circu
   await run(now+11*hour);
   assert.equal(goals.length,2);
 });
+
+test('delegated work lease observations persist independently without reassigning expired work',async()=>{
+  const now=Date.UTC(2026,9,15,12),hour=3600000;
+  const store=new MemoryStateStore(),bus=fakeBus();
+  const delegated={observed:true,total:4,terminal:1,other_status:0,unleased:1,invalid_lease:0,expired:1,leased:1};
+  let coordination={work:{observed:false},companion_commands:{observed:false},delegated_work:{...delegated,private:'forbidden-lease'}};
+  let admissions=0;
+  const deps=baseDeps({getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    readCoordinationHealth:async()=>coordination,
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    enqueueDevelopment:async()=>{admissions++;return {job_id:'forbidden'};}});
+  const options={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const run=async at=>(await runMelSelfAuditSupervisor({}, {...options,now:at})).report.coordination_observation;
+  const first=await run(now);
+  assert.equal(first.work.observed,false);
+  assert.equal(first.delegated_work.causes.expired.streak,1);
+  assert.equal(first.delegated_work.execution_authorized,false);
+  assert.doesNotMatch(JSON.stringify(first),/forbidden-lease/);
+  const second=await run(now+hour);
+  assert.equal(second.delegated_work.causes.expired.streak,2);
+  assert.equal(second.delegated_work.causes.invalid_lease.streak,0);
+  assert.equal(admissions,0);
+  assert.equal(bus.calls.filter(x=>x.id==='model.council').length,0);
+  coordination={delegated_work:{...delegated,total:99}};
+  const invalid=await run(now+2*hour);
+  assert.equal(invalid.delegated_work.status,'UNMEASURED');
+  assert.equal(invalid.delegated_work.expired,null);
+  assert.equal(invalid.delegated_work.causes.expired.streak,null);
+  coordination={delegated_work:{...delegated,expired:0,leased:2}};
+  const clear=await run(now+3*hour);
+  assert.equal(clear.delegated_work.status,'OBSERVED');
+  assert.equal(clear.delegated_work.causes.expired.streak,0);
+  assert.deepEqual(store.state.coordination_observation,clear);
+  assert.equal(admissions,0);
+});

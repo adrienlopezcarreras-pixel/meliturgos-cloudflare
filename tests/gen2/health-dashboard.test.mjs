@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildHealthDashboard, readSupervisionHealth, readMissionQueueHealth, readCoordinationHealth } from '../../src/diagnostics/health-dashboard.js';
+import { buildHealthDashboard, readSupervisionHealth, readMissionQueueHealth, readCoordinationHealth, readRoutingHealth } from '../../src/diagnostics/health-dashboard.js';
 
 const NOW = '2026-09-16T10:15:00.000Z';
 
@@ -259,6 +259,38 @@ test('healthy heartbeat cannot conceal persistent audit failures or missing cade
   }finally{db.close();}
 });
 
+
+test('dedicated mel.work.v1 leases remain separate from DAGs and never prove live permission',async()=>{
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try{
+    const now=Date.parse(NOW);
+    await db.prepare('CREATE TABLE dev_jobs(id TEXT PRIMARY KEY,requested_by TEXT,status TEXT,result_json TEXT)').run();
+    const lease={schema:'mel.work.v1',agent_id:'private-agent',idempotency_key:'private-key',issued_at:now-60000,expires_at:now+60000,grant_id:'private-grant'};
+    const wrap=lease=>JSON.stringify({mel_work:{lease}});
+    const rows=[
+      ['a','mel-work','QUEUED',wrap(lease)],
+      ['b','mel-work','CLAIMED',wrap({...lease,expires_at:now})],
+      ['c','mel-work','QUEUED','{}'],
+      ['d','mel-work','QUEUED',wrap({...lease,issued_at:now+1})],
+      ['e','mel-work','COMPLETED',wrap(lease)],
+      ['f','mel-work','QUEUED','invalid JSON'],
+      ['g','mel-work','WAITING_DEPENDENCY','{}'],
+      ['h','mel-autonomy','QUEUED',wrap(lease)],
+    ];
+    for(const row of rows)await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?)').bind(...row).run();
+    const coordination=await readCoordinationHealth(db,{now});
+    assert.equal(coordination.work.observed,false);
+    assert.deepEqual(coordination.delegated_work,{observed:true,total:7,terminal:1,other_status:1,unleased:1,invalid_lease:2,expired:1,leased:1});
+    const dashboard=buildHealthDashboard(healthyInput({coordination}));
+    const component=dashboard.components.find(x=>x.id==='delegated_work_coordination');
+    assert.equal(component.status,'WARN');
+    assert.equal(component.evidence.execution_authorized,false);
+    assert.ok(dashboard.alerts.some(x=>x.code==='DELEGATED_WORK_REGISTER_ATTENTION'));
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-/);
+  }finally{db.close();}
+});
+
 test('coordination observes canonical work leases and Companion commands without exporting payloads', async()=>{
   const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
   const db=sqliteD1();
@@ -290,4 +322,38 @@ test('coordination observes canonical work leases and Companion commands without
     assert.equal(partial.work.observed,false);
     assert.equal(partial.companion_commands.observed,true);
   } finally {db.close();}
+});
+
+test('cloud routing distinguishes fresh matching receipts from stale, orphan and inactive records without granting execution',async()=>{
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try{
+    const now=Date.parse(NOW);
+    await db.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY,status TEXT,last_seen INTEGER,metadata_json TEXT)').run();
+    await db.prepare('CREATE TABLE dev_jobs(id TEXT PRIMARY KEY,status TEXT,result_json TEXT)').run();
+    const prep={created_at:NOW,candidate_sha:'a'.repeat(40)};
+    for(const id of ['a','b','c','d','e','f']){
+      await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?)').bind(id,id==='e'?'COMPLETED':'TEACHER_APPROVED',JSON.stringify({bridge_preparation:prep,private:'forbidden-payload'})).run();
+    }
+    for(const [id,status,at,sha] of [['a','QUEUED',now,prep.candidate_sha],['b','CLOUD_UNAVAILABLE',now,prep.candidate_sha],['c','DISPATCHING',now-1800000,prep.candidate_sha],['d','QUEUED',now,'other-sha'],['e','QUEUED',now,prep.candidate_sha],['missing','QUEUED',now,prep.candidate_sha],['f','DISPATCHING',now,prep.candidate_sha]])
+      await db.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').bind('cloud-bridge-dispatch:'+id,status,at,JSON.stringify({job_id:id,package_created_at:NOW,candidate_sha:sha,private:'forbidden-receipt'})).run();
+    const routing=await readRoutingHealth({DB:db,MEL_COMPANION_FALLBACK_ALLOWED:'true'},{now});
+    assert.equal(routing.observed,true);
+    assert.equal(routing.total,7);
+    assert.equal(routing.queued,1);
+    assert.equal(routing.cloud_unavailable,1);
+    assert.equal(routing.stale,1);
+    assert.equal(routing.unmatched,2);
+    assert.equal(routing.inactive,1);
+    assert.equal(routing.dispatching,1);
+    const dashboard=buildHealthDashboard(healthyInput({routing}));
+    const proof=dashboard.components.find(x=>x.id==='cloud_routing').evidence;
+    assert.equal(proof.companion_fallback_configured,true);
+    assert.equal(proof.fallback_execution_authorized,false);
+    assert.equal(proof.execution_verified,false);
+    assert.equal(proof.via_execution_verified,false);
+    assert.doesNotMatch(JSON.stringify(dashboard),/forbidden-/);
+    await db.prepare('DROP TABLE dev_jobs').run();
+    assert.equal((await readRoutingHealth({DB:db},{now})).observed,false);
+  }finally{db.close();}
 });
