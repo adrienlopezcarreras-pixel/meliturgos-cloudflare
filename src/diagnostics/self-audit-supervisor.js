@@ -550,12 +550,12 @@ async function maybeQueueRepair({
     return { queued: false, reason: 'MAX_AUTONOMY_REQUIRED' };
   }
   const firstCapability = failures?.[0]?.id || '';
-  const taskNames = recurring.map(row => row.name);
+  const taskNames = recurring.map(row => row.name.startsWith('outcome-audit:') ? 'outcome-audit' : clean(row.name,80));
   const goal = [
     '[MEL-SELF-AUDIT] Corriger une anomalie détectée automatiquement.',
-    failures?.length ? `Capacités en échec runtime: ${failures.map(row => row.id).join(', ')}.` : '',
-    taskNames.length ? `Contrôles récurrents en échec: ${taskNames.join(', ')}.` : '',
-    ...recurring.flatMap(row => (row.findings || []).map(f => `Audit hebdomadaire ${f.code}: ${f.detail}.`)),
+    failures?.length ? `Capacités en échec runtime: ${clean(failures.map(row => row.id).join(', '),600)}.` : '',
+    taskNames.length ? `Contrôles récurrents en échec: ${clean(taskNames.join(', '),400)}.` : '',
+    ...recurring.flatMap(row => (row.findings || []).map(f => `Audit hebdomadaire ${clean(f.code,160)}: ${clean(f.detail,400)}.`)),
     'Inspecter les preuves, lancer Council, corriger sur branche candidate, tester, benchmarker et ne jamais déployer hors release gate.',
   ].filter(Boolean).join(' ');
 
@@ -948,19 +948,34 @@ async function runSelfAuditCycle(env = {}, {
   const freshCodes = new Set(currentFindings.map(row=>row.code));
   const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code))];
   const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
-  const developmentFindings = findingsForRepair(uniqueFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
-  const reopenTag = outcomeLoop.persisting.length
-    ? ':reopen-' + outcomeLoop.persisting.map(row => row.code + '#' + row.attempts).sort().join(',')
+  // Bound one repair's payload before Council and before durable admission.
+  // Leave the remaining initial findings in the existing pending registry.
+  const eligibleFindings = findingsForRepair(uniqueFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
+  const developmentFindings = eligibleFindings.slice(0,4).map(row=>({...row,detail:clean(row.detail,400)}));
+  const admittedCodes = new Set(developmentFindings.map(row=>row.code));
+  const selectedReopens = outcomeLoop.persisting.filter(row=>admittedCodes.has(row.code));
+  const reopenTag = selectedReopens.length
+    ? ':reopen-' + selectedReopens.map(row => row.code + '#' + row.attempts).sort().join(',')
     : '';
   const recurring = [
     ...recurringTaskFailures(failureStreaks, 2).filter(row => !outcomeAudits.has(row.name)),
     ...(developmentFindings.length ? [{ name: 'outcome-audit:' + developmentFindings.map(row => row.code).sort().join(',') + reopenTag, streak: 1, findings: developmentFindings }] : []),
   ];
-  const fingerprint = failureFingerprint({
+  const legacyFingerprint = failureFingerprint({
     stressJobId: previousStress?.job_id || previousStress?.id || '',
     capabilityIds: previousStressFailures.map(row => row.id),
     recurring,
   });
+  // Long lists used to be clipped before request-key normalization. Distinct
+  // batches could therefore be treated as an already handled repair.
+  const fingerprint = developmentFindings.length
+    ? 'outcome-v2:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([
+        previousStress?.job_id || previousStress?.id || '',
+        [...new Set(previousStressFailures.map(row=>row.id))].sort(),
+        recurring.filter(row=>!row.findings).map(row=>row.name).sort(),
+        developmentFindings.map(row=>[row.code,selectedReopens.find(entry=>entry.code===row.code)?.attempts || 0]).sort((a,b)=>a[0].localeCompare(b[0])),
+      ]))))].map(byte=>byte.toString(16).padStart(2,'0')).join('')
+    : legacyFingerprint;
   const repairNeeded = previousStressFailures.length > 0 || recurring.length > 0;
 
   let council = null;
@@ -1095,6 +1110,9 @@ async function runSelfAuditCycle(env = {}, {
       deferred: deferredRepairs,
       escalated: outcomeLoop.escalated,
       pending_initial_findings: pendingSummary,
+      eligible_findings: eligibleFindings.length,
+      selected_findings: developmentFindings.length,
+      remaining_eligible_findings: eligibleFindings.length-developmentFindings.length,
     },
     council,
     repair,
