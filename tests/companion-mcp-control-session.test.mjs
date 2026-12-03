@@ -266,3 +266,24 @@ test('sensitive background window and native sensitivity flag deny screenshot de
   assert.equal(safeSnapshot({window_title:'Notepad', open_windows:[{title:'Actions secrets · owner/repo', process:'firefox'}]}).sensitive_content_detected, true);
   assert.equal(safeSnapshot({window_title:'Notepad', sensitive_content_detected:true}).sensitive_content_detected, true);
 });
+
+test('native UIA redacts names and IDs before emitting elements, and values before truncation', () => {
+  const snapshot = extract(engine, 'function Get-UiSnapshot(', '\nfunction Perform-Step');
+  assert.match(snapshot, /\$name = Protect-ObservationText \$rawName/);
+  assert.match(snapshot, /\$safeId = Protect-ObservationText \$rawId/);
+  assert.match(snapshot, /id = \$safeId/);
+  assert.ok(snapshot.indexOf('$value = Protect-ObservationText $value') < snapshot.indexOf('if ($value.Length -gt 500)'));
+  assert.match(snapshot, /sensitive_content_detected = \$sensitiveContentDetected/);
+  assert.match(engine, /sensitive_content_detected=\$snapshot\.sensitive_content_detected/);
+});
+
+test('native capture refuses detected sensitive content before capturing and before upload', () => {
+  for (const [start,end] of [
+    ['function Upload-Screenshot(', '\nfunction Upload-BrowserScreenshot('],
+    ['function Upload-BrowserScreenshot(', '\nfunction ']
+  ]) {
+    const source = extract(engine,start,end);
+    assert.match(source, /Assert-ObservationCapturePrivacy\s+\[byte\[\]\]\$bytes = Capture-PngBytes[^\n]*\n\s+Assert-ObservationCapturePrivacy/);
+  }
+  assert.match(engine, /throw 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT'/);
+});
