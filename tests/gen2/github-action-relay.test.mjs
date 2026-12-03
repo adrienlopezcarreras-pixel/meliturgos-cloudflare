@@ -447,3 +447,31 @@ test('relay health detects stale claims without redispatch or changing receipts'
     assert.equal((await store.health({now:600105})).stale_claims,0);
   } finally { db.close(); }
 });
+
+test('reconciliation candidates are bounded, authenticated, oldest first and read-only', async () => {
+  const db = sqliteD1();
+  try {
+    const store = new D1GitHubActionRelayStore(db);
+    const now = Date.now();
+    for (const [id, age] of [['oldest',900000],['older',800000],['fresh',1000]]) {
+      await store.enqueue({id,workflow:WORKFLOW,ref:'main',inputs:{secret:'not-exported'},now:now-age-1});
+      await store.claim({now:now-age});
+    }
+    await store.enqueue({id:'queued',workflow:WORKFLOW,ref:'main',now:now-900000});
+    const env = {DB:db,MEL_DEV_BRIDGE_TOKEN:TOKEN};
+    const request = (token,limit) => new Request('https://mel.test/api/internal/github-action-relay/reconciliation-candidates',{
+      method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({limit})
+    });
+    assert.equal((await githubActionRelayApi(request('wrong',1),env)).status,401);
+    const response = await githubActionRelayApi(request(TOKEN,1),env);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    const data = await response.json();
+    assert.deepEqual(data.candidates,[{id:'oldest',workflow:WORKFLOW,ref:'main',claimed_at:now-900000}]);
+    assert.deepEqual((await store.reconciliationCandidates({now,limit:100})).map(x=>x.id),['oldest','older']);
+    assert.equal((await store.get('oldest')).status,'CLAIMED');
+    assert.equal((await store.get('queued')).status,'QUEUED');
+    await store.complete('oldest',{status:'DISPATCHED',now});
+    assert.deepEqual((await store.reconciliationCandidates({now})).map(x=>x.id),['older']);
+  } finally { db.close(); }
+});
