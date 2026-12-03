@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchRelayAcceptance, selectRelayLogRuns, downloadRelayJobLog, selectRelayLogJob } from '../../scripts/github-action-relay-reconciliation.mjs';
+import { matchRelayAcceptance, selectRelayLogRuns, downloadRelayJobLog, selectRelayLogJob, reconcileRelayClaims } from '../../scripts/github-action-relay-reconciliation.mjs';
 
 const candidate = {id:'gh-relay-test',workflow:'test.yml',ref:'main',claimed_at:1000};
 const context = {repository:'owner/repo',relayRunId:42,now:3000};
@@ -87,4 +87,27 @@ test('only the exact completed relay job with an executed dispatch step supplies
   assert.equal(selectRelayLogJob([base,{...base,id:124}],42),null);
   assert.equal(selectRelayLogJob([{...base,steps:[...base.steps,...base.steps]}],42),null);
   assert.equal(selectRelayLogJob([base,{...base,id:124,name:'unrelated'}],42),123);
+});
+
+test('reconciliation assembles source selection, log download, proof matching and receipt writing',async()=>{
+  const now=3000;
+  const repository='owner/repo';
+  const run={id:42,path:'.github/workflows/github-action-relay.yml',head_branch:'main',
+    repository:{full_name:repository},head_repository:{full_name:repository},
+    event:'schedule',status:'completed',created_at:new Date(1000).toISOString()};
+  const job={id:123,run_id:42,name:'relay',status:'completed',steps:[
+    {name:'Heartbeat, claim and dispatch queued GitHub actions',status:'completed',conclusion:'failure'}]};
+  const writes=[];
+  const opts={candidates:[candidate,{...candidate,id:'unproven'}],runs:[run],repository,currentRunId:99,token:'test',now,
+    readJobs:async id=>{assert.equal(id,42);return [job];},
+    fetchImpl:async url=>{assert.match(url,/jobs\/123\/logs$/);return new Response(line());},
+    writeReceipt:async body=>{writes.push(body);return {ok:true,job:{id:body.job_id,status:'DISPATCHED'}};}};
+  assert.deepEqual(await reconcileRelayClaims(opts),{examined:2,recovered:1,unresolved:1,incomplete:false});
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].job_id,candidate.id);
+  assert.equal(writes[0].result.recovered_from,'relay-job-log');
+  writes.length=0;
+  assert.equal((await reconcileRelayClaims({...opts,fetchImpl:async()=>new Response(null,{status:503})})).recovered,0);
+  assert.equal(writes.length,0);
+  assert.equal((await reconcileRelayClaims({...opts,writeReceipt:async()=>({ok:true})})).recovered,0);
 });
