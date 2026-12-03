@@ -806,6 +806,12 @@ async function runSelfAuditCycle(env = {}, {
         ['active_without_device','active_on_halted_device','unknown_status'],
         row=>row.total===row.pending+row.running+row.succeeded+row.failed+row.unknown_status
           && row.active_without_device+row.active_on_halted_device<=row.pending+row.running),
+      // A delegated lease is not proof of a currently valid permission grant.
+      // Expiry is an observation, not permission to reassign or replay work.
+      delegated_work:project('delegated_work',
+        ['total','terminal','other_status','unleased','invalid_lease','expired','leased'],
+        ['invalid_lease','expired','other_status'],
+        row=>row.total===row.terminal+row.other_status+row.unleased+row.invalid_lease+row.expired+row.leased),
       via:{observed_at:current,observed:false,status:'UNMEASURED',execution_authorized:false},
     };
     await assertLease();

@@ -259,6 +259,38 @@ test('healthy heartbeat cannot conceal persistent audit failures or missing cade
   }finally{db.close();}
 });
 
+
+test('dedicated mel.work.v1 leases remain separate from DAGs and never prove live permission',async()=>{
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try{
+    const now=Date.parse(NOW);
+    await db.prepare('CREATE TABLE dev_jobs(id TEXT PRIMARY KEY,requested_by TEXT,status TEXT,result_json TEXT)').run();
+    const lease={schema:'mel.work.v1',agent_id:'private-agent',idempotency_key:'private-key',issued_at:now-60000,expires_at:now+60000,grant_id:'private-grant'};
+    const wrap=lease=>JSON.stringify({mel_work:{lease}});
+    const rows=[
+      ['a','mel-work','QUEUED',wrap(lease)],
+      ['b','mel-work','CLAIMED',wrap({...lease,expires_at:now})],
+      ['c','mel-work','QUEUED','{}'],
+      ['d','mel-work','QUEUED',wrap({...lease,issued_at:now+1})],
+      ['e','mel-work','COMPLETED',wrap(lease)],
+      ['f','mel-work','QUEUED','invalid JSON'],
+      ['g','mel-work','WAITING_DEPENDENCY','{}'],
+      ['h','mel-autonomy','QUEUED',wrap(lease)],
+    ];
+    for(const row of rows)await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?)').bind(...row).run();
+    const coordination=await readCoordinationHealth(db,{now});
+    assert.equal(coordination.work.observed,false);
+    assert.deepEqual(coordination.delegated_work,{observed:true,total:7,terminal:1,other_status:1,unleased:1,invalid_lease:2,expired:1,leased:1});
+    const dashboard=buildHealthDashboard(healthyInput({coordination}));
+    const component=dashboard.components.find(x=>x.id==='delegated_work_coordination');
+    assert.equal(component.status,'WARN');
+    assert.equal(component.evidence.execution_authorized,false);
+    assert.ok(dashboard.alerts.some(x=>x.code==='DELEGATED_WORK_REGISTER_ATTENTION'));
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-/);
+  }finally{db.close();}
+});
+
 test('coordination observes canonical work leases and Companion commands without exporting payloads', async()=>{
   const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
   const db=sqliteD1();
