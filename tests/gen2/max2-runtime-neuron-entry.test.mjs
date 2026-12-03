@@ -65,3 +65,23 @@ test('direct SQL cannot declare shared-ready while a tracked receipt remains ope
  assert.equal((await closeTrackedLegacyCall(db,{workerSha:sha,id,now:t+1,state:'NOT_SENT'})).kind,'COMMITTED');
  assert.equal((await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:2,target:'SHARED_READY'})).kind,'COMMITTED');
 }));
+
+test('removing the flag cannot reopen legacy cloud after initialization or drainage',()=>fixture(async db=>{
+ let calls=0;const AI={run:async()=>{calls++;return result;}};
+ for(const phase of ['TRACKED_LEGACY','DRAINING','SHARED_READY']){
+  for(const mode of [undefined,'LEGACY']){
+   const env=withRuntimeNeuronMeter({DB:db,AI,MEL_NEURON_METER_MODE:mode},{buildSha:sha,now:()=>t});
+   await assert.rejects(env.AI.run(model,input),{code:'METER_UNTRACKED_ADMISSION_DENIED'});
+  }
+  if(phase==='TRACKED_LEGACY')await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:1,target:'DRAINING'});
+  if(phase==='DRAINING')await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:2,target:'SHARED_READY'});
+ }
+ assert.equal(calls,0);
+}));
+test('installed but uninitialized cutover does not disable legacy cloud',async()=>{
+ const db=sqliteD1();try{
+ await installNeuronCutoverSchema(db);let calls=0;
+ const env=withRuntimeNeuronMeter({DB:db,AI:{run:async()=>{calls++;return result;}}},{now:()=>t});
+ await env.AI.run(model,input);assert.equal(calls,1);
+ }finally{db.close();}
+});

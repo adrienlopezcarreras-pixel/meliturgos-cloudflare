@@ -70,3 +70,16 @@ export async function advanceNeuronCutover(db,{workerSha,expectedRevision,target
   return ack(x)?{kind:'COMMITTED',phase:target,revision:expectedRevision+1}:wait('METER_TRANSITION_DENIED_OR_UNCONFIRMED');
  }catch{return wait('METER_TRANSITION_DENIED_OR_UNCONFIRMED');}
 }
+
+// Read-only gate for new-code Workers launched without the tracking flag.
+// No table means the migration schema has not been installed. An installed
+// but empty table allows legacy only before explicit initialization.
+// Once initialized, no flag removal can reopen legacy cloud admission.
+export async function observeUntrackedMeterAdmission(db){
+ try{
+  const table=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mel_neuron_meter_cutover'").first();
+  if(!table)return {kind:'OBSERVED_LEGACY_ALLOWED'};
+  const row=await db.prepare("SELECT id FROM mel_neuron_meter_cutover WHERE id=1").first();
+  return row?wait('METER_UNTRACKED_ADMISSION_DENIED'):{kind:'OBSERVED_LEGACY_ALLOWED'};
+ }catch{return wait('METER_UNTRACKED_STATE_UNAVAILABLE');}
+}
