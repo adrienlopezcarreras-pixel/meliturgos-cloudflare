@@ -114,3 +114,53 @@ test('accepted dispatch with lost receipt retries only the identical receipt, ne
     assert.equal(receipts[0].result.http_status,204);
   }
 });
+
+test('uncertain GitHub dispatch remains claimed and explicit rejection alone records FAILED', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const runner = new URL('../../scripts/github-action-relay-runner.mjs', import.meta.url).href;
+  for (const status of [0, 408, 500, 503, 401, 422, 429]) {
+    const bootstrap = `
+      let claimed = false;
+      globalThis.fetch = async (url, init) => {
+        const u = new URL(url);
+        if (u.hostname === 'api.github.com' && u.pathname.endsWith('/dispatches')) {
+          console.log('MOCK_DISPATCH');
+          if (${status} === 0) throw Error('mock network failure');
+          return new Response(null,{status:${status}});
+        }
+        if (u.hostname === 'api.github.com' && u.pathname.includes('/git/ref/')) return Response.json({object:{sha:'a'.repeat(40)}});
+        if (u.hostname === 'api.github.com' && u.pathname.endsWith('/actions/runs')) return Response.json({workflow_runs:[]});
+        if (u.hostname === 'api.github.com' && u.pathname === '/repos/owner/repo') return Response.json({});
+        if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/heartbeat')) return Response.json({ok:true});
+        if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/claim')) {
+          const job = claimed ? null : {id:'job-1',workflow:'test.yml',ref:'main'};
+          claimed = true;
+          return Response.json({job});
+        }
+        if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/result')) {
+          console.log('MOCK_RECEIPT '+init.body);
+          return Response.json({ok:true});
+        }
+        throw Error('unexpected mock request');
+      };
+      await import(${JSON.stringify(runner)});
+    `;
+    const result = spawnSync(process.execPath,['--input-type=module','-e',bootstrap],{
+      encoding:'utf8',timeout:10000,
+      env:{MEL_RELAY_BASE_URL:'https://relay.invalid',MEL_GITHUB_OIDC_TOKEN:'mock.mock.mock',
+        GITHUB_TOKEN:'x'.repeat(32),GITHUB_REPOSITORY:'owner/repo',GITHUB_RUN_ID:'42',MEL_RELAY_WATCH_SECONDS:'0'}
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status,2,result.stderr);
+    assert.equal((result.stdout.match(/MOCK_DISPATCH/g)||[]).length,1);
+    const receipts = result.stdout.split('\n').filter(line=>line.startsWith('MOCK_RECEIPT ')).map(line=>JSON.parse(line.slice(13)));
+    if ([401,422,429].includes(status)) {
+      assert.equal(receipts.length,1);
+      assert.equal(receipts[0].status,'FAILED');
+      assert.equal(receipts[0].result.http_status,status);
+    } else {
+      assert.equal(receipts.length,0);
+      assert.match(result.stderr,/dispatch outcome unresolved/);
+    }
+  }
+});
