@@ -127,7 +127,7 @@ export async function readCoordinationHealth(db, {now=Date.now()}={}) {
       return {observed:true,...Object.fromEntries(keys.map(key=>[key,row[key]]))};
     } catch {return unknown();}
   };
-  const [work,companionCommands]=await Promise.all([
+  const [work,companionCommands,delegatedWork]=await Promise.all([
     read(`SELECT count(*) AS total,
       count(CASE WHEN d.status='RUNNING' THEN 1 END) AS running,
       count(CASE WHEN d.status='RUNNING' AND l.lease_until>? THEN 1 END) AS running_with_lease,
@@ -148,8 +148,42 @@ export async function readCoordinationHealth(db, {now=Date.now()}={}) {
       count(CASE WHEN c.status IN ('PENDING','RUNNING') AND d.halted=1 THEN 1 END) AS active_on_halted_device
       FROM computer_commands c LEFT JOIN computer_devices d ON d.id=c.device_id`,
       ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device']),
+    // Dedicated mel.work.v1 leases are distinct from internal Work DAG leases.
+    // These are stored on dev_jobs; an active lease is not a live grant check.
+    read(`WITH dedicated AS (
+      SELECT status,CASE WHEN json_valid(result_json) THEN result_json ELSE '{}' END AS result,
+        CASE WHEN result_json IS NOT NULL AND NOT json_valid(result_json) THEN 1 ELSE 0 END AS corrupt
+      FROM dev_jobs WHERE COALESCE(LOWER(TRIM(requested_by)),'')='mel-work'
+    ), classified AS (
+      SELECT CASE
+        WHEN status IN ('COMPLETED','FAILED','CANCELLED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED') THEN 'terminal'
+        WHEN status NOT IN ('QUEUED','CLAIMED') OR status IS NULL THEN 'other_status'
+        WHEN corrupt=1 THEN 'invalid_lease'
+        WHEN json_type(result,'$.mel_work.lease') IS NULL OR json_type(result,'$.mel_work.lease')='null' THEN 'unleased'
+        WHEN COALESCE(json_type(result,'$.mel_work.lease'),'')<>'object'
+          OR COALESCE(json_extract(result,'$.mel_work.lease.schema'),'')<>'mel.work.v1'
+          OR COALESCE(json_type(result,'$.mel_work.lease.agent_id'),'')<>'text'
+          OR length(trim(json_extract(result,'$.mel_work.lease.agent_id')))=0
+          OR COALESCE(json_type(result,'$.mel_work.lease.idempotency_key'),'')<>'text'
+          OR length(trim(json_extract(result,'$.mel_work.lease.idempotency_key')))=0
+          OR COALESCE(json_type(result,'$.mel_work.lease.issued_at'),'')<>'integer'
+          OR COALESCE(json_type(result,'$.mel_work.lease.expires_at'),'')<>'integer'
+          OR json_extract(result,'$.mel_work.lease.issued_at')<=0
+          OR json_extract(result,'$.mel_work.lease.issued_at')>?
+          OR json_extract(result,'$.mel_work.lease.expires_at')<=json_extract(result,'$.mel_work.lease.issued_at')
+          THEN 'invalid_lease'
+        WHEN json_extract(result,'$.mel_work.lease.expires_at')<=? THEN 'expired'
+        ELSE 'leased' END AS kind FROM dedicated
+    ) SELECT count(*) AS total,
+      count(CASE WHEN kind='terminal' THEN 1 END) AS terminal,
+      count(CASE WHEN kind='other_status' THEN 1 END) AS other_status,
+      count(CASE WHEN kind='unleased' THEN 1 END) AS unleased,
+      count(CASE WHEN kind='invalid_lease' THEN 1 END) AS invalid_lease,
+      count(CASE WHEN kind='expired' THEN 1 END) AS expired,
+      count(CASE WHEN kind='leased' THEN 1 END) AS leased FROM classified`,
+      ['total','terminal','other_status','unleased','invalid_lease','expired','leased'],[now,now]),
   ]);
-  return {work,companion_commands:companionCommands,via:{observed:false}};
+  return {work,companion_commands:companionCommands,delegated_work:delegatedWork,via:{observed:false}};
 }
 
 /**
@@ -388,10 +422,17 @@ export function buildHealthDashboard({
       ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
       ['active_without_device','active_on_halted_device','unknown_status'],
       c=>`${c.pending} commande(s) en attente, ${c.running} déclarée(s) en cours; aucune autorisation déduite`);
+    const delegatedKeys=['total','terminal','other_status','unleased','invalid_lease','expired','leased'];
+    const delegated=coordination.delegated_work;
+    const valid=delegated?.observed===true && delegatedKeys.every(k=>Number.isSafeInteger(delegated[k])&&delegated[k]>=0)
+      && delegated.total===delegatedKeys.slice(1).reduce((sum,k)=>sum+delegated[k],0);
+    project('delegated_work_coordination','Missions déléguées mel.work.v1',valid?delegated:null,
+      delegatedKeys,['invalid_lease','expired','other_status'],
+      c=>`${c.leased} bail(s) non expiré(s), ${c.expired} expiré(s), ${c.unleased} en attente de bail; autorisation non vérifiée`);
   }
   const alerts = [];
   if (coordination) {
-    for (const [id,code] of [['mel_work_coordination','MEL_WORK_REGISTER'],['companion_command_coordination','COMPANION_COMMAND_REGISTER']]) {
+    for (const [id,code] of [['mel_work_coordination','MEL_WORK_REGISTER'],['companion_command_coordination','COMPANION_COMMAND_REGISTER'],['delegated_work_coordination','DELEGATED_WORK_REGISTER']]) {
       const row=components.find(c=>c.id===id);
       if (row.status==='UNKNOWN') alerts.push({severity:'WARN',code:code+'_UNMEASURED'});
       else if (row.status==='WARN') alerts.push({severity:'WARN',code:code+'_ATTENTION'});
