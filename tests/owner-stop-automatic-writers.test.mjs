@@ -80,3 +80,18 @@ test('initial supervised mode remains running without an owner shutdown latch', 
   assert.equal(current.status, 'RUNNING');
   assert.notEqual(current.owner_stopped, true);
 });
+
+ test('staged rollback excludes background writers and preserves release recovery', async t => {
+  const db = sqliteD1(); t.after(() => db.close());
+  await setAutonomyControl(db, { paused: false, max_autonomy: true, source: 'owner-ui' });
+  const pause = await setAutonomyControl(db, { paused: true, max_autonomy: false, source: 'release-rollback-restore', reason: 'restore-predeploy-autonomy-state', launch_approved_sha: null });
+  for (const source of ['survival-mode', 'autonomous-launch-bind', 'rollback-auto-resume', 'verified-repair-completed', 'future-automatic-writer']) {
+    await assert.rejects(setAutonomyControl(db, { paused: false, max_autonomy: true, source }), { code: 'AUTONOMY_ROLLBACK_IN_PROGRESS' });
+    const current = await getAutonomyControl(db);
+    assert.equal(current.updated_at, pause.updated_at);
+    assert.equal(current.paused, true);
+    assert.equal(current.max_remembered, true);
+  }
+  const resumed = await setAutonomyControl(db, { paused: false, max_autonomy: true, source: 'release-rollback-restore', reason: 'restore-predeploy-autonomy-state' });
+  assert.equal(resumed.max_autonomy, true);
+});

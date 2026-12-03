@@ -41,7 +41,16 @@ export async function verifyOwnerStopPolicy(env = {}) {
   const rollback = createAutonomyControlMemoryState();
   rollback.control = { ...base, source: ROLLBACK_PAUSE_SOURCE, reason: ROLLBACK_PAUSE_REASON };
   if (!shouldRestoreOwnerMax(rollback.control)) throw fail('OWNER_STOP_RUNTIME_GUARD_FAILED');
-  const restored = await setAutonomyControl(null, { paused: false, max_autonomy: true, source: 'rollback-auto-resume', memoryState: rollback });
+  // A background resume must fail while the release owns the staged pause.
+  try {
+    await setAutonomyControl(null, { paused: false, max_autonomy: true, source: 'rollback-auto-resume', memoryState: rollback });
+    throw fail('OWNER_STOP_RUNTIME_GUARD_FAILED');
+  } catch (error) {
+    if (error?.code !== 'AUTONOMY_ROLLBACK_IN_PROGRESS') throw fail('OWNER_STOP_RUNTIME_GUARD_FAILED');
+  }
+  const staged = await readAutonomyControl(null, { memoryState: rollback });
+  if (!staged.paused || staged.max_autonomy || staged.updated_at !== base.updated_at || !staged.max_remembered) throw fail('OWNER_STOP_RUNTIME_GUARD_FAILED');
+  const restored = await setAutonomyControl(null, { paused: false, max_autonomy: true, source: ROLLBACK_PAUSE_SOURCE, reason: ROLLBACK_PAUSE_REASON, memoryState: rollback });
   if (!restored.max_autonomy || restored.paused) throw fail('OWNER_STOP_RUNTIME_GUARD_FAILED');
   checks++;
 
