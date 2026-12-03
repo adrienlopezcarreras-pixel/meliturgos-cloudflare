@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matchRelayAcceptance, selectRelayLogRuns, downloadRelayJobLog } from '../../scripts/github-action-relay-reconciliation.mjs';
+import { matchRelayAcceptance, selectRelayLogRuns, downloadRelayJobLog, selectRelayLogJob } from '../../scripts/github-action-relay-reconciliation.mjs';
 
 const candidate = {id:'gh-relay-test',workflow:'test.yml',ref:'main',claimed_at:1000};
 const context = {repository:'owner/repo',relayRunId:42,now:3000};
@@ -74,4 +74,17 @@ test('job log download fails closed for foreign redirect, errors and oversized r
     assert.equal(await downloadRelayJobLog({repository:'owner/repo',jobId:42,token:'test',fetchImpl:async()=>response}),null);
   }
   assert.equal(await downloadRelayJobLog({repository:'owner/repo',jobId:42,token:'test',fetchImpl:async()=>{throw Error('offline');}}),null);
+});
+
+test('only the exact completed relay job with an executed dispatch step supplies logs',()=>{
+  const base={id:123,run_id:42,name:'relay',status:'completed',steps:[
+    {name:'Heartbeat, claim and dispatch queued GitHub actions',status:'completed',conclusion:'failure'}]};
+  assert.equal(selectRelayLogJob([base],42),123);
+  for(const changed of [{name:'other'},{run_id:43},{id:0},{status:'in_progress'},{steps:[]},
+    {steps:[{...base.steps[0],conclusion:'skipped'}]},{steps:[{...base.steps[0],status:'in_progress'}]}]){
+    assert.equal(selectRelayLogJob([{...base,...changed}],42),null);
+  }
+  assert.equal(selectRelayLogJob([base,{...base,id:124}],42),null);
+  assert.equal(selectRelayLogJob([{...base,steps:[...base.steps,...base.steps]}],42),null);
+  assert.equal(selectRelayLogJob([base,{...base,id:124,name:'unrelated'}],42),123);
 });
