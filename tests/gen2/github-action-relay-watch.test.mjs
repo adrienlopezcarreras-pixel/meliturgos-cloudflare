@@ -112,6 +112,12 @@ test('accepted dispatch with lost receipt retries only the identical receipt, ne
     assert.deepEqual(receipts[0],receipts[1]);
     assert.equal(receipts[0].status,'DISPATCHED');
     assert.equal(receipts[0].result.http_status,204);
+    const evidence = result.stdout.split('\n').filter(line=>line.startsWith('GITHUB_RELAY_ACCEPTANCE_EVIDENCE '));
+    assert.equal(evidence.length,1);
+    const proof = JSON.parse(evidence[0].slice('GITHUB_RELAY_ACCEPTANCE_EVIDENCE '.length));
+    assert.deepEqual(proof,{job_id:'job-1',repository:'owner/repo',workflow:'test.yml',ref:'main',
+      relay_run_id:42,dispatched_at:receipts[0].result.dispatched_at,http_status:204});
+    assert.ok(result.stdout.indexOf(evidence[0]) < result.stdout.indexOf('MOCK_RECEIPT '));
   }
 });
 
@@ -154,6 +160,7 @@ test('uncertain GitHub dispatch remains claimed and explicit rejection alone rec
     assert.equal(result.status,2,result.stderr);
     assert.equal((result.stdout.match(/MOCK_DISPATCH/g)||[]).length,1);
     const receipts = result.stdout.split('\n').filter(line=>line.startsWith('MOCK_RECEIPT ')).map(line=>JSON.parse(line.slice(13)));
+    assert.doesNotMatch(result.stdout, /GITHUB_RELAY_ACCEPTANCE_EVIDENCE/);
     if ([401,422,429].includes(status)) {
       assert.equal(receipts.length,1);
       assert.equal(receipts[0].status,'FAILED');
