@@ -118,7 +118,7 @@ test('accepted dispatch with lost receipt retries only the identical receipt, ne
     assert.equal(evidence.length,1);
     const proof = JSON.parse(evidence[0].slice('GITHUB_RELAY_ACCEPTANCE_EVIDENCE '.length));
     assert.deepEqual(proof,{job_id:'job-1',repository:'owner/repo',workflow:'test.yml',ref:'main',
-      relay_run_id:42,dispatched_at:receipts[0].result.dispatched_at,http_status:204});
+      worker_origin:'https://relay.invalid',relay_run_id:42,dispatched_at:receipts[0].result.dispatched_at,http_status:204});
     assert.ok(result.stdout.indexOf(evidence[0]) < result.stdout.indexOf('MOCK_RECEIPT '));
   }
 });
@@ -181,7 +181,7 @@ test('production watcher invokes recovery after ordinary drain and preserves han
   const bootstrap=`
     globalThis.fetch=async(url,init)=>{
       const u=new URL(url);
-      if(u.hostname==='relay.invalid'){
+      if(u.hostname==='meliturgos.adrien-lopezcarreras.workers.dev'){
         if(u.pathname.endsWith('/heartbeat'))return Response.json({ok:true});
         if(u.pathname.endsWith('/claim')){console.log('MOCK_DRAIN');return Response.json({job:null});}
         if(u.pathname.endsWith('/reconciliation-candidates')){console.log('MOCK_RECOVERY');return Response.json({ok:false},{status:503});}
@@ -197,7 +197,7 @@ test('production watcher invokes recovery after ordinary drain and preserves han
     await import(${JSON.stringify(runner)});
   `;
   const result=spawnSync(process.execPath,['--input-type=module','-e',bootstrap],{
-    encoding:'utf8',timeout:10000,env:{MEL_RELAY_BASE_URL:'https://relay.invalid',MEL_GITHUB_OIDC_TOKEN:'mock.mock.mock',
+    encoding:'utf8',timeout:10000,env:{MEL_RELAY_BASE_URL:'https://meliturgos.adrien-lopezcarreras.workers.dev',MEL_GITHUB_OIDC_TOKEN:'mock.mock.mock',
       GITHUB_TOKEN:'x'.repeat(32),GITHUB_REPOSITORY:'owner/repo',GITHUB_RUN_ID:'42',MEL_RELAY_WATCH_SECONDS:'1'}});
   assert.ifError(result.error);
   assert.equal(result.status,0,result.stderr);
