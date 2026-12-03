@@ -27,6 +27,7 @@ import { enqueueSupervisedDevelopmentRequest } from '../evolution/owner-developm
 import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js';
 import { SELF_AUDIT_RUNTIME_LEASE_KEY, tryAcquireAutonomyRuntimeLease, renewAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from '../evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
+import { SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
 
 export const MEL_SELF_AUDIT_STATE_ID = 'mel-self-audit-supervisor';
 export const MEL_SELF_AUDIT_LEVELS = Object.freeze(['HEARTBEAT','DAILY','WEEKLY','MONTHLY']);
@@ -480,6 +481,27 @@ async function currentSovereignty(env, maxAutonomy = false) {
   }
 }
 
+// Advisory preflight only. The canonical repository still enforces admission
+// atomically after Council; a free slot here is never an execution grant.
+export async function readSelfAuditRepairAdmission(db) {
+  if (!db?.prepare) return { available: false, reason: 'REPAIR_ADMISSION_UNAVAILABLE' };
+  try {
+    const row = await db.prepare(`SELECT
+      EXISTS (${SINGLE_FLIGHT_AUTONOMY_JOB_SQL}) AS lane_busy,
+      EXISTS (SELECT 1 FROM dev_jobs WHERE requested_by='mel-autonomy'
+        AND status NOT IN ('CANCELLED','FAILED','COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED')
+        AND json_extract(optional_context,'$.roadmap_id')='MEL-AUDIT-01') AS objective_busy,
+      EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control'
+        AND CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json,'$.repair') IS NOT NULL
+          AND json_type(metadata_json,'$.repair')<>'null' ELSE 1 END) AS repair_busy`).first();
+    if (!row || !['lane_busy','objective_busy','repair_busy'].every(key => [0,1].includes(row[key])))
+      return { available: false, reason: 'REPAIR_ADMISSION_UNAVAILABLE' };
+    return row.lane_busy || row.objective_busy || row.repair_busy
+      ? { available: false, reason: 'REPAIR_ADMISSION_BUSY' }
+      : { available: true };
+  } catch { return { available: false, reason: 'REPAIR_ADMISSION_UNAVAILABLE' }; }
+}
+
 async function runCouncilRepairAnalysis(bus, context, problem) {
   if (!bus || !problem) return null;
   try {
@@ -896,27 +918,45 @@ async function runSelfAuditCycle(env = {}, {
   let outcomeRepairs = outcomeLoop.ledger;
   if (repairEnabled !== false && repairNeeded && fingerprint && !repairFingerprints.includes(fingerprint)) {
     await assertLease();
-    council = await runCouncilRepairAnalysis(bus, context, {
-      stress_job_id: previousStress?.job_id || previousStress?.id || null,
-      capability_failures: previousStressFailures,
-      recurring_task_failures: recurring,
-    });
-    // The owner may STOP while Council is analysing; never admit work using
-    // the stale control snapshot from the start of the audit.
-    await assertLease();
-    const repairControl = council?.ok === true ? await readControl() : control;
-    repair = council?.ok === true
-      ? await maybeQueueRepair({
-          env,
-          bus,
-          control: repairControl,
-          failures: previousStressFailures,
-          recurring,
-          fingerprint,
-          previousFingerprints: repairFingerprints,
-          enqueueDevelopment: deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest,
-        })
-      : { queued: false, reason: 'COUNCIL_INDEPENDENCE_NOT_PROVEN' };
+    const beforeCouncil = await readControl();
+    if (beforeCouncil?.paused === true) repair = { queued: false, reason: 'AUTONOMY_PAUSED' };
+    else if (beforeCouncil?.max_autonomy !== true) repair = { queued: false, reason: 'MAX_AUTONOMY_REQUIRED' };
+    else {
+      const admission = await (deps.readRepairAdmission
+        ? deps.readRepairAdmission(env?.DB)
+        : readSelfAuditRepairAdmission(env?.DB));
+      if (admission?.available !== true) repair = { queued: false, reason:
+        admission?.reason === 'REPAIR_ADMISSION_BUSY' ? 'REPAIR_ADMISSION_BUSY' : 'REPAIR_ADMISSION_UNAVAILABLE' };
+      else {
+        await assertLease();
+        const latestControl = await readControl();
+        if (latestControl?.paused === true) repair = { queued: false, reason: 'AUTONOMY_PAUSED' };
+        else if (latestControl?.max_autonomy !== true) repair = { queued: false, reason: 'MAX_AUTONOMY_REQUIRED' };
+      }
+    }
+    if (!repair) {
+      council = await runCouncilRepairAnalysis(bus, context, {
+        stress_job_id: previousStress?.job_id || previousStress?.id || null,
+        capability_failures: previousStressFailures,
+        recurring_task_failures: recurring,
+      });
+      // The owner may STOP while Council is analysing; never admit work using
+      // the stale control snapshot from the start of the audit.
+      await assertLease();
+      const repairControl = council?.ok === true ? await readControl() : control;
+      repair = council?.ok === true
+        ? await maybeQueueRepair({
+            env,
+            bus,
+            control: repairControl,
+            failures: previousStressFailures,
+            recurring,
+            fingerprint,
+            previousFingerprints: repairFingerprints,
+            enqueueDevelopment: deps.enqueueDevelopment || enqueueSupervisedDevelopmentRequest,
+          })
+        : { queued: false, reason: 'COUNCIL_INDEPENDENCE_NOT_PROVEN' };
+    }
     // A paused or unapproved handoff is not repaired. Preserve the fingerprint
     // for a future audit after release unpauses, rather than losing the retry.
     if (repair?.queued === true) {
