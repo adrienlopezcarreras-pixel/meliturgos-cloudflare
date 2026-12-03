@@ -1114,3 +1114,36 @@ test('large outcome batches respect goal limits and retain unadmitted findings',
   assert.ok(keys.every(key=>/^self-audit:outcome-v2:[a-f0-9]{64}$/.test(key)));
   for(const code of codes) assert.equal(goals.filter(goal=>goal.includes(code)).length,1);
 });
+
+test('third attempt cannot escalate before canonical termination and post-completion evidence', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  store.state.outcome_repairs={FINAL_REPAIR:{repaired_at:now-7*86400000,attempts:3,job_id:'final-job'}};
+  let job={id:'final-job',status:'CLAIMED'}, reads=0, goals=[];
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>({ok:false,findings:[{code:'FINAL_REPAIR',detail:'still present'}],measurement_complete:true}),
+    getDevJob:async id=>{assert.equal(id,'final-job');reads++;return job;},
+    enqueueDevelopment:async({goal})=>{goals.push(goal);return {job_id:'unrelated-repair'};},
+  });
+  const options={bus:fakeBus(),stateStore:store,forceLevel:'WEEKLY',maxLevel:'WEEKLY',deps};
+  for (const [index,value,reason] of [
+    [0,{id:'final-job',status:'CLAIMED'},'CLAIMED'],
+    [1,null,'REPAIR_JOB_NOT_FOUND'],
+    [2,{id:'final-job',status:'COMPLETED'},'REPAIR_COMPLETION_TIME_UNAVAILABLE'],
+    [3,{id:'final-job',status:'COMPLETED',updated_at:now+3000},'REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED'],
+  ]) {
+    job=value;
+    const result=await runMelSelfAuditSupervisor({}, {...options,now:now+index*1000});
+    assert.ok(result.report.outcome_loop.deferred.some(row=>row.code==='FINAL_REPAIR'&&row.status===reason));
+    assert.ok(!result.report.outcome_loop.escalated.some(row=>row.code==='FINAL_REPAIR'));
+    assert.equal(store.state.outcome_repairs.FINAL_REPAIR.attempts,3);
+  }
+  const result=await runMelSelfAuditSupervisor({}, {...options,now:now+4000});
+  assert.ok(result.report.outcome_loop.escalated.some(row=>row.code==='FINAL_REPAIR'&&row.attempts===3));
+  assert.ok(!result.report.outcome_loop.deferred.some(row=>row.code==='FINAL_REPAIR'));
+  assert.ok(goals.every(goal=>!goal.includes('FINAL_REPAIR')));
+  assert.equal(reads,5);
+});
