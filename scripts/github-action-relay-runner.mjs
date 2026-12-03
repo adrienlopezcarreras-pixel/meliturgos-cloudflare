@@ -254,8 +254,10 @@ async function main() {
       const job = claim?.job || null;
       if (!job) break;
       processed += 1;
+      let acceptedReceipt = null;
       try {
         const result = await dispatch(job);
+        acceptedReceipt = result;
         await worker('/api/internal/github-action-relay/result', {
           job_id: job.id,
           status: 'DISPATCHED',
@@ -264,6 +266,21 @@ async function main() {
         dispatched += 1;
         console.log(`GitHub relay dispatched ${job.id} -> ${job.workflow}@${job.ref}`);
       } catch (error) {
+        if (acceptedReceipt) {
+          // GitHub accepted the dispatch; never turn a lost receipt into a failed dispatch.
+          // Re-submit only the same receipt, not the external operation.
+          try {
+            await worker('/api/internal/github-action-relay/result', {
+              job_id: job.id, status: 'DISPATCHED', result: acceptedReceipt,
+            });
+            dispatched += 1;
+            console.log(`GitHub relay recovered receipt ${job.id}`);
+          } catch {
+            failed += 1;
+            console.error(`GitHub relay receipt unresolved ${job.id}`);
+          }
+          continue;
+        }
         failed += 1;
         await worker('/api/internal/github-action-relay/result', {
           job_id: job.id,
