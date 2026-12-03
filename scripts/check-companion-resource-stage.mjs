@@ -207,10 +207,53 @@ export function planResourceStageInheritance(baseline,{baselineVersion,expectedS
     secret_preservation_verified:false,activation_approved:false};
 }
 
-export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,fetchImpl=fetch}={}){
+// Read-only preparation inventory. A binding plan is not a complete upload body.
+// In particular, assets and Durable Object state require separate preservation evidence.
+export function summarizeResourceStagePreparation(version,betaVersion,identities){
+  const id=identities?.baselineVersion;
+  if(version?.success!==true||version.result?.id!==id||!Array.isArray(version.result?.resources?.bindings)||
+     betaVersion?.success!==true||betaVersion.result?.id!==id)
+    throw fail('RESOURCE_PREPARATION_VERSION_INVALID');
+  const resources=version.result.resources,meta=betaVersion.result;
+  const inheritance=planResourceStageInheritance({success:true,result:{id,bindings:resources.bindings}},identities);
+  if(!meta.main_module||!Array.isArray(meta.modules)||!meta.modules.length||
+     !meta.modules.some(module=>module?.name===meta.main_module&&typeof module.content_base64==='string'&&module.content_base64.length>0))
+    throw fail('RESOURCE_MODULES_UNAVAILABLE');
+  const names=new Set();
+  for(const module of meta.modules){
+    if(typeof module?.name!=='string'||!module.name||names.has(module.name)||
+       typeof module.content_type!=='string'||!module.content_type||
+       typeof module.content_base64!=='string'||
+       !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(module.content_base64)||
+       Buffer.from(module.content_base64,'base64').toString('base64')!==module.content_base64)
+      throw fail('RESOURCE_MODULE_INVALID');
+    names.add(module.name);
+  }
+  const runtime=resources.script_runtime;
+  if(!runtime||typeof runtime.compatibility_date!=='string'||
+     !/^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T00:00:00(?:[.]000)?Z)?$/.test(runtime.compatibility_date)||
+     !Array.isArray(runtime.compatibility_flags)||runtime.compatibility_flags.some(flag=>typeof flag!=='string'||!flag)||
+     new Set(runtime.compatibility_flags).size!==runtime.compatibility_flags.length)
+    throw fail('RESOURCE_RUNTIME_UNAVAILABLE');
+  const assets=!!(meta.assets||resources.assets||resources.bindings.some(b=>b.type==='assets'));
+  const durable=!!(meta.migration_tag||meta.migrations||meta.durable_object_migration_status||
+    resources.bindings.some(b=>b.type==='durable_object_namespace'));
+  // Missing metadata is not evidence that these features are absent.
+  const blockers=['RESOURCE_UPLOAD_CONTRACT_NOT_QUALIFIED','RESOURCE_ATOMIC_PROMOTION_FENCE_UNPROVEN'];
+  if(assets)blockers.push('RESOURCE_ASSET_PRESERVATION_UNPROVEN');
+  if(durable)blockers.push('RESOURCE_DURABLE_OBJECT_PRESERVATION_UNPROVEN');
+  return {preparation_inventory_verified:true,inheritance_plan_verified:true,
+    inherited_binding_count:inheritance.bindings.filter(b=>b.type==='inherit').length,
+    replaced_binding_count:3,module_count:names.size,assets_detected:assets,durable_objects_detected:durable,
+    candidate_upload_ready:false,blockers,secret_values_verified:false,secret_preservation_verified:false,
+    code_identity_verified:false,activation_approved:false};
+}
+
+export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,prepareCandidate=false,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
   if(candidateVersion!==undefined&&!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(candidateVersion||''))throw fail('RESOURCE_CANDIDATE_VERSION_INVALID');
+  if(typeof prepareCandidate!=='boolean'||(prepareCandidate&&candidateVersion!==undefined))throw fail('RESOURCE_PREPARATION_MODE_INVALID');
   const authOptions={accountId,apiToken,fetchImpl,expectedPowerShell:true};
   const productionOptions={accountId,apiToken,fetchImpl};
   const authBefore=await inspectAuthRefresh(authTemplate,authOptions);
@@ -230,7 +273,16 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
      !Array.isArray(version.result?.resources?.bindings))throw fail('RESOURCE_VERSION_SETTINGS_INVALID');
   verifyResourceStageSettings({success:true,result:{bindings:version.result.resources.bindings}},
     {expectedSubject,expectedActor,expectedOwner});
-  let candidateProof;
+  const moduleBase='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/workers/meliturgos/versions/';
+  const readModules=async id=>{
+    const response=await fetchImpl(moduleBase+id+'?include=modules',{method:'GET',headers:{authorization:'Bearer '+apiToken},
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+    if(response.status!==200)throw fail('RESOURCE_MODULES_UNAVAILABLE');
+    return response.json();
+  };
+  let candidateProof,preparationProof;
+  if(prepareCandidate)preparationProof=summarizeResourceStagePreparation(version,await readModules(before.cloudflare_version_id),
+    {baselineVersion:before.cloudflare_version_id,expectedSubject,expectedActor,expectedOwner});
   if(candidateVersion!==undefined){
     if(candidateVersion===before.cloudflare_version_id)throw fail('RESOURCE_CANDIDATE_ALREADY_SERVING');
     const uploaded=await read('/versions/'+candidateVersion);
@@ -240,13 +292,7 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
       {success:true,result:{bindings:uploaded.result.resources.bindings}},{expectedSubject,expectedActor,expectedOwner});
     candidateProof={...candidateProof,...verifyResourceStageRuntime(version,uploaded,
       {baselineVersion:before.cloudflare_version_id,candidateVersion})};
-    const moduleBase='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/workers/meliturgos/versions/';
-    const readModules=async id=>{
-      const response=await fetchImpl(moduleBase+id+'?include=modules',{method:'GET',headers:{authorization:'Bearer '+apiToken},
-        redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
-      if(response.status!==200)throw fail('RESOURCE_MODULES_UNAVAILABLE');
-      return response.json();
-    };
+
     const baselineModules=await readModules(before.cloudflare_version_id);
     const candidateModules=await readModules(candidateVersion);
     candidateProof={...candidateProof,...verifyResourceStageModules(baselineModules,candidateModules,
@@ -262,16 +308,19 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
   return {ok:true,mode:'auth-only',deployed_sha:before.deployed_sha,
     resource_version:before.cloudflare_version_id,auth_version:authBefore.previousVersion,
     resource_scope_enabled:false,activation_approved:false,device_grant_verified:false,
-    ...(candidateProof?{candidate_version:candidateVersion,...candidateProof}: {})};
+    ...(candidateProof?{candidate_version:candidateVersion,...candidateProof}: {}),
+    ...(preparationProof||{})};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{
     const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
+    const preparation=process.env.PREPARE_CANDIDATE||'false';
+    if(!['true','false'].includes(preparation))throw fail('RESOURCE_PREPARATION_MODE_INVALID');
     const proof=await inspectResourceStage({authTemplate:template,accountId:process.env.CLOUDFLARE_ACCOUNT_ID,
       apiToken:process.env.CLOUDFLARE_API_TOKEN,expectedSha:process.env.EXPECTED_DEPLOYED_SHA,
       expectedSubject:process.env.EXPECTED_OAUTH_SUBJECT,expectedActor:process.env.EXPECTED_MEL_ACTOR,
-      expectedOwner:process.env.EXPECTED_BROKER_OWNER,candidateVersion:process.env.EXPECTED_CANDIDATE_VERSION});
+      expectedOwner:process.env.EXPECTED_BROKER_OWNER,candidateVersion:process.env.EXPECTED_CANDIDATE_VERSION,prepareCandidate:preparation==='true'});
     console.log(JSON.stringify(proof));
   }catch(error){
     console.error(error?.code&&/^[A-Z0-9_]+$/.test(error.code)?error.code:'RESOURCE_PREFLIGHT_FAILED');
