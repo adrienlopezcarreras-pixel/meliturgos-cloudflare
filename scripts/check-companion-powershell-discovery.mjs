@@ -26,7 +26,7 @@ export function checkPowerShellDiscovery(auth, protectedResource, expected = 'di
   return { ok: errors.length === 0, expected, errors };
 }
 
-export async function inspectPowerShellDiscovery(expected = 'disabled', fetcher = globalThis.fetch, options = {}) {
+async function readDiscovery(fetcher) {
   async function get(url) {
     const response = await fetcher(url, { redirect: 'error', signal: AbortSignal.timeout(10000), headers: { accept: 'application/json' } });
     if (!response.ok) throw new Error('DISCOVERY_HTTP_ERROR');
@@ -36,14 +36,39 @@ export async function inspectPowerShellDiscovery(expected = 'disabled', fetcher 
     get(issuer + '/.well-known/oauth-authorization-server'),
     get(new URL(resource).origin + '/.well-known/oauth-protected-resource/mcp')
   ]);
+  return { auth, protectedResource };
+}
+
+export async function inspectPowerShellDiscovery(expected = 'disabled', fetcher = globalThis.fetch, options = {}) {
+  const { auth, protectedResource } = await readDiscovery(fetcher);
   return checkPowerShellDiscovery(auth, protectedResource, expected, options);
+}
+
+// Diagnostic only. Never substitute this observation for an expected-mode release gate.
+export async function observePowerShellDiscovery(fetcher = globalThis.fetch) {
+  const { auth, protectedResource } = await readDiscovery(fetcher);
+  const matches = ['disabled', 'auth-only', 'enabled'].filter(mode =>
+    checkPowerShellDiscovery(auth, protectedResource, mode, { requireDesktop: true }).ok);
+  return {
+    observed_mode: matches.length === 1 ? matches[0] : 'inconsistent',
+    metadata_consistent: matches.length === 1,
+    activation_approved: false,
+    consent_verified: false,
+    execution_verified: false,
+  };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const result = await inspectPowerShellDiscovery(process.argv[2] || 'disabled');
-    console.log(JSON.stringify(result));
-    if (!result.ok) process.exitCode = 1;
+    if (process.argv[2] === '--observe') {
+      const observation = await observePowerShellDiscovery();
+      console.log(JSON.stringify(observation));
+      if (!observation.metadata_consistent) process.exitCode = 1;
+    } else {
+      const result = await inspectPowerShellDiscovery(process.argv[2] || 'disabled');
+      console.log(JSON.stringify(result));
+      if (!result.ok) process.exitCode = 1;
+    }
   } catch {
     // Never print response bodies, credentials, or environment contents.
     console.error('COMPANION_POWERSHELL_DISCOVERY_CHECK_FAILED');

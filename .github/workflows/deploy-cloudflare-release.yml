@@ -919,6 +919,12 @@ jobs:
           NODE
           rm -f production-secret-names.json
 
+      - name: Capture Companion release asset source inventory
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: node scripts/capture-companion-asset-source-receipt.mjs capture companion-asset-source-before.json
+
       - name: Deploy exact approved SHA to production
         shell: bash
         run: |
@@ -1365,6 +1371,26 @@ jobs:
           name: sovereignty-production-proof-${{ env.EXPECTED_SHA }}
           path: production-sovereignty-proof.json
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Bind Companion asset source inventory to observed production version
+        if: success()
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/capture-companion-asset-source-receipt.mjs bind companion-asset-source-before.json
+
+      - name: Upload sanitized Companion asset source receipt
+        if: success()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: companion-asset-source-receipt-${{ env.EXPECTED_SHA }}-${{ github.run_attempt }}
+          path: companion-asset-source-receipt.json
+          if-no-files-found: warn
           retention-days: 14
 
       - name: Read durable MAX choice after verified production proofs

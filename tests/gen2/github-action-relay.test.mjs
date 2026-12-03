@@ -374,3 +374,104 @@ test('relay runner publishes repository metadata and recent Actions runs with ea
   assert.match(source,/snapshot_at/);
   assert.match(source,/\/api\/internal\/github-action-relay\/heartbeat/);
 });
+
+test('relay terminal result cannot overwrite a concurrent winner', async () => {
+  const db = sqliteD1();
+  try {
+    const winner = new D1GitHubActionRelayStore(db);
+    const loser = new D1GitHubActionRelayStore(db);
+    const queued = await winner.enqueue({workflow: WORKFLOW, ref:'main', now:100});
+    await winner.claim({now:101});
+    const originalGet = loser.get.bind(loser);
+    let injected = false;
+    loser.get = async id => {
+      const row = await originalGet(id);
+      if (!injected) {
+        injected = true;
+        await winner.complete(id, {status:'DISPATCHED', result:{accepted:true,http_status:204}, now:102});
+      }
+      return row;
+    };
+    await assert.rejects(() => loser.complete(queued.id, {status:'FAILED', error:'late failure', now:103}),
+      error => error.code === 'GITHUB_RELAY_JOB_NOT_CLAIMABLE' && error.status === 409);
+    const row = await winner.get(queued.id);
+    assert.equal(row.status,'DISPATCHED');
+    assert.equal(row.result.http_status,204);
+    assert.equal(row.completed_at,102);
+    const replay = await winner.complete(queued.id,{status:'DISPATCHED',result:{accepted:false},now:104});
+    assert.deepEqual(replay,row);
+  } finally { db.close(); }
+});
+
+test('relay concurrent same-status completion preserves the first receipt', async () => {
+  const db = sqliteD1();
+  try {
+    const first = new D1GitHubActionRelayStore(db);
+    const second = new D1GitHubActionRelayStore(db);
+    const job = await first.enqueue({workflow:WORKFLOW,ref:'main',now:100});
+    await first.claim({now:101});
+    const get = second.get.bind(second);
+    let injected = false;
+    second.get = async id => {
+      const row = await get(id);
+      if (!injected) {
+        injected = true;
+        await first.complete(id,{status:'DISPATCHED',result:{receipt:'first'},now:102});
+      }
+      return row;
+    };
+    const result = await second.complete(job.id,{status:'DISPATCHED',result:{receipt:'second'},now:103});
+    assert.equal(result.result.receipt,'first');
+    assert.equal(result.completed_at,102);
+  } finally { db.close(); }
+});
+
+test('relay health detects stale claims without redispatch or changing receipts', async () => {
+  const db = sqliteD1();
+  try {
+    const store = new D1GitHubActionRelayStore(db);
+    const old = await store.enqueue({workflow:WORKFLOW,ref:'main',now:100});
+    await store.claim({now:101});
+    const fresh = await store.enqueue({workflow:WORKFLOW,ref:'main',now:600000});
+    await store.claim({now:600001});
+    const queued = await store.enqueue({workflow:WORKFLOW,ref:'main',now:600002});
+    const health = await store.heartbeat({now:600101});
+    assert.equal(health.online,true);
+    assert.equal(health.stale_claims,1);
+    assert.equal(health.stale_claim_threshold_ms,600000);
+    assert.equal((await store.get(old.id)).status,'CLAIMED');
+    assert.equal((await store.get(fresh.id)).status,'CLAIMED');
+    assert.equal((await store.claim({now:600102})).id,queued.id);
+    assert.equal(await store.claim({now:600103}),null);
+    await store.complete(old.id,{status:'DISPATCHED',result:{accepted:true},now:600104});
+    assert.equal((await store.health({now:600105})).stale_claims,0);
+  } finally { db.close(); }
+});
+
+test('reconciliation candidates are bounded, authenticated, oldest first and read-only', async () => {
+  const db = sqliteD1();
+  try {
+    const store = new D1GitHubActionRelayStore(db);
+    const now = Date.now();
+    for (const [id, age] of [['oldest',900000],['older',800000],['fresh',1000]]) {
+      await store.enqueue({id,workflow:WORKFLOW,ref:'main',inputs:{secret:'not-exported'},now:now-age-1});
+      await store.claim({now:now-age});
+    }
+    await store.enqueue({id:'queued',workflow:WORKFLOW,ref:'main',now:now-900000});
+    const env = {DB:db,MEL_DEV_BRIDGE_TOKEN:TOKEN};
+    const request = (token,limit) => new Request('https://mel.test/api/internal/github-action-relay/reconciliation-candidates',{
+      method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({limit})
+    });
+    assert.equal((await githubActionRelayApi(request('wrong',1),env)).status,401);
+    const response = await githubActionRelayApi(request(TOKEN,1),env);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    const data = await response.json();
+    assert.deepEqual(data.candidates,[{id:'oldest',workflow:WORKFLOW,ref:'main',claimed_at:now-900000}]);
+    assert.deepEqual((await store.reconciliationCandidates({now,limit:100})).map(x=>x.id),['oldest','older']);
+    assert.equal((await store.get('oldest')).status,'CLAIMED');
+    assert.equal((await store.get('queued')).status,'QUEUED');
+    await store.complete('oldest',{status:'DISPATCHED',now});
+    assert.deepEqual((await store.reconciliationCandidates({now})).map(x=>x.id),['older']);
+  } finally { db.close(); }
+});

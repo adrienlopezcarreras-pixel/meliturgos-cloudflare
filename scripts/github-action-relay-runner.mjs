@@ -204,6 +204,7 @@ async function dispatch(job) {
     throw Object.assign(new Error('GITHUB_RELAY_DISPATCH_FAILED'), {
       code: 'GITHUB_RELAY_DISPATCH_FAILED',
       status: response.status,
+      retryAfter: response.headers.get('retry-after'),
     });
   }
   return {
@@ -253,8 +254,17 @@ async function main() {
       const job = claim?.job || null;
       if (!job) break;
       processed += 1;
+      let acceptedReceipt = null;
       try {
         const result = await dispatch(job);
+        acceptedReceipt = result;
+        // GitHub retains runner logs independently of the D1 result write.
+        // Emit only bounded correlation metadata, never inputs or credentials.
+        console.log('GITHUB_RELAY_ACCEPTANCE_EVIDENCE ' + JSON.stringify({
+          job_id: job.id, repository: result.repository, workflow: result.workflow,
+          ref: result.ref, relay_run_id: result.relay_run_id,
+          dispatched_at: result.dispatched_at, http_status: result.http_status,
+        }));
         await worker('/api/internal/github-action-relay/result', {
           job_id: job.id,
           status: 'DISPATCHED',
@@ -263,7 +273,30 @@ async function main() {
         dispatched += 1;
         console.log(`GitHub relay dispatched ${job.id} -> ${job.workflow}@${job.ref}`);
       } catch (error) {
+        if (acceptedReceipt) {
+          // GitHub accepted the dispatch; never turn a lost receipt into a failed dispatch.
+          // Re-submit only the same receipt, not the external operation.
+          try {
+            await worker('/api/internal/github-action-relay/result', {
+              job_id: job.id, status: 'DISPATCHED', result: acceptedReceipt,
+            });
+            dispatched += 1;
+            console.log(`GitHub relay recovered receipt ${job.id}`);
+          } catch {
+            failed += 1;
+            console.error(`GitHub relay receipt unresolved ${job.id}`);
+          }
+          continue;
+        }
         failed += 1;
+        // Only explicit rejection statuses establish that no dispatch was accepted.
+        // Leave ambiguous outcomes CLAIMED for durable investigation, not FAILED.
+        const rejected = error?.code === 'GITHUB_RELAY_DISPATCH_FAILED' &&
+          [400, 401, 403, 404, 422, 429].includes(error?.status);
+        if (!rejected) {
+          console.error(`GitHub relay dispatch outcome unresolved ${job.id}`);
+          continue;
+        }
         await worker('/api/internal/github-action-relay/result', {
           job_id: job.id,
           status: 'FAILED',
@@ -297,9 +330,24 @@ async function main() {
   }
   if (WATCH_SECONDS > 0) {
     // Hand over to the next watcher (workflow_dispatch from GITHUB_TOKEN is allowed).
-    await dispatch({ workflow: 'github-action-relay.yml', ref: 'main', inputs: { target: 'production' } })
+    const handover = async () => {
+      try {
+        return await dispatch({ workflow: 'github-action-relay.yml', ref: 'main', inputs: { target: 'production' } });
+      } catch (error) {
+        // Retry only an explicit rate-limit rejection with a short, valid delay.
+        // Never repeat a timeout or 5xx: the dispatch may already have been accepted.
+        const delay = error?.retryAfter;
+        if (error?.status !== 429 || typeof delay !== 'string' || !/^\d{1,2}$/.test(delay) || Number(delay) > 30) throw error;
+        await new Promise(resolve => setTimeout(resolve, Number(delay) * 1000));
+        return dispatch({ workflow: 'github-action-relay.yml', ref: 'main', inputs: { target: 'production' } });
+      }
+    };
+    await handover()
       .then(() => console.log('GitHub relay handed over to the next watcher'))
-      .catch(error => console.error(`GitHub relay handover failed: ${String(error?.code || error?.message || error)}`));
+      .catch(error => {
+        console.error(`GitHub relay handover failed: ${String(error?.code || error?.message || error)}`);
+        throw error;
+      });
   }
 
   console.log(JSON.stringify({ ok: failed === 0, processed, dispatched, failed, relay_run_id: RUN_ID || null }));

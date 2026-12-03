@@ -1,5 +1,12 @@
 name: Companion resource stage read-only preflight
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/companion-resource-stage-readonly.yml'
+      - 'scripts/check-companion-resource-stage.mjs'
+      - 'wrangler.jsonc'
+      - 'wrangler.companion-auth.jsonc'
   pull_request:
     paths:
       - '.github/workflows/companion-resource-stage-readonly.yml'
@@ -27,6 +34,15 @@ on:
         description: Independently verified intended Broker owner
         required: true
         type: string
+      expected_candidate_version:
+        description: Optional exact inactive candidate version UUID (read-only binding comparison)
+        required: false
+        type: string
+      prepare_candidate:
+        description: Read-only inventory of candidate preparation requirements (no upload)
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -47,6 +63,38 @@ jobs:
       - run: |
           node --check scripts/check-companion-resource-stage.mjs
           node --test tests/companion-auth-bootstrap.test.mjs
+  canonical-observation:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Observe canonical resource without owner approval or deployment
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo '::warning::Dedicated read-only Cloudflare credential unavailable. No deployment-token fallback.'
+            echo 'Canonical resource observation unavailable: dedicated credential missing.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if node scripts/check-companion-resource-stage.mjs --observe-canonical; then
+            echo 'Canonical read-only observation completed. No independent owner approval or execution verified.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '::warning::Canonical resource observation failed; activation remains unproven.'
+            echo 'Canonical observation failed. Inspect sanitized error; no mutation attempted.' >> "$GITHUB_STEP_SUMMARY"
+          fi
   preflight:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -88,10 +136,22 @@ jobs:
           EXPECTED_OAUTH_SUBJECT: ${{ inputs.expected_oauth_subject }}
           EXPECTED_MEL_ACTOR: ${{ inputs.expected_mel_actor }}
           EXPECTED_BROKER_OWNER: ${{ inputs.expected_broker_owner }}
+          EXPECTED_CANDIDATE_VERSION: ${{ inputs.expected_candidate_version }}
+          PREPARE_CANDIDATE: ${{ inputs.prepare_candidate }}
         run: |
           set -euo pipefail
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo 'Dedicated read-only Cloudflare credential required; no deployment-token fallback.'
+            exit 1
+          fi
+          if [ -z "$EXPECTED_CANDIDATE_VERSION" ]; then
+            unset EXPECTED_CANDIDATE_VERSION
+          elif ! [[ "$EXPECTED_CANDIDATE_VERSION" =~ ^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$ ]]; then
+            echo 'Candidate version must be an exact lowercase UUID.'
+            exit 1
+          fi
+          if [ "$PREPARE_CANDIDATE" = true ] && [ -n "${EXPECTED_CANDIDATE_VERSION:-}" ]; then
+            echo 'Preparation inventory and existing candidate inspection are distinct modes.'
             exit 1
           fi
           node scripts/check-companion-resource-stage.mjs
