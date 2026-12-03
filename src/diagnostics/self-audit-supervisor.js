@@ -926,7 +926,7 @@ async function runSelfAuditCycle(env = {}, {
   const deferredRepairs = [];
   const checkedJobs = new Map();
   const terminalStatuses = new Set(['CANCELLED','FAILED','COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED']);
-  for (const row of outcomeLoop.persisting) {
+  for (const row of [...outcomeLoop.persisting, ...outcomeLoop.escalated]) {
     const jobId = outcomeLoop.ledger[row.code]?.job_id;
     let status = 'REPAIR_ID_UNAVAILABLE';
     if (jobId) {
@@ -936,6 +936,14 @@ async function runSelfAuditCycle(env = {}, {
           const job = deps.getDevJob ? await deps.getDevJob(jobId)
             : env?.DB ? await new D1DevJobRepository(env.DB).get(jobId) : null;
           observed = job ? clean(job.status, 80).toUpperCase() || 'REPAIR_STATUS_UNKNOWN' : 'REPAIR_JOB_NOT_FOUND';
+          // Successful delivery needs a subsequent observation; an audit that
+          // began before the terminal update cannot prove an ineffective fix.
+          if (['COMPLETED','DONE','DONE_VERIFIED','VERIFIED','ACCEPTED'].includes(observed)) {
+            const finishedAt = job.updated_at;
+            if (!Number.isSafeInteger(finishedAt) || finishedAt <= 0)
+              observed = 'REPAIR_COMPLETION_TIME_UNAVAILABLE';
+            else if (finishedAt >= current) observed = 'REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED';
+          }
         } catch { observed = 'REPAIR_LOOKUP_UNAVAILABLE'; }
         checkedJobs.set(jobId, observed);
       }
@@ -945,6 +953,7 @@ async function runSelfAuditCycle(env = {}, {
   }
   const deferredCodes = new Set(deferredRepairs.map(row => row.code));
   outcomeLoop.persisting = outcomeLoop.persisting.filter(row => !deferredCodes.has(row.code));
+  outcomeLoop.escalated = outcomeLoop.escalated.filter(row => !deferredCodes.has(row.code));
   const freshCodes = new Set(currentFindings.map(row=>row.code));
   const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code))];
   const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
