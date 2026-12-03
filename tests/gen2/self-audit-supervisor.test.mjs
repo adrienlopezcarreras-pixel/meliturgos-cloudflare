@@ -1243,3 +1243,38 @@ test('hourly coordination persists independent observations without authorizing 
   assert.equal(bus.calls.filter(x=>x.id==='model.council').length,0);
   assert.equal(admissions,0);
 });
+
+test('coordination counts distinct causes and does not inflate streaks on manual repeats', async()=>{
+  const now=Date.UTC(2026,9,15,12), hour=3600000;
+  const store=new MemoryStateStore(), bus=fakeBus();
+  const work={observed:true,total:2,running:1,running_with_lease:0,running_without_lease:1,waiting:1,blocked:0,completed:0,unknown_status:0};
+  const commands={observed:true,total:1,pending:1,running:0,succeeded:0,failed:0,unknown_status:0,active_without_device:0,active_on_halted_device:1};
+  let coordination={work,companion_commands:commands};
+  const queue={observed:true,total:2,terminal:0,dependency:0,deferred:0,passive:0,lane_candidates:2};
+  let admitted=0;
+  const deps=baseDeps({getAutonomyControl:async()=>({max_autonomy:false,paused:true}),
+    readCoordinationHealth:async()=>coordination,readMissionQueueHealth:async()=>queue,
+    enqueueDevelopment:async()=>{admitted++;return {job_id:'forbidden'};}});
+  const options={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const run=async at=>(await runMelSelfAuditSupervisor({}, {...options,now:at})).report;
+  const first=await run(now);
+  assert.equal(first.coordination_observation.work.causes.running_without_lease.streak,1);
+  assert.equal(first.queue_observation.contention_streak,1);
+  const repeat=await run(now+1000);
+  assert.equal(repeat.queue_observation.contention_streak,1);
+  assert.equal(repeat.coordination_observation.work.causes.running_without_lease.streak,1);
+  coordination={work:{...work,running:0,running_without_lease:0,blocked:1},companion_commands:commands};
+  const changed=await run(now+hour);
+  assert.equal(changed.queue_observation.contention_streak,2);
+  assert.equal(changed.coordination_observation.work.causes.running_without_lease.streak,0);
+  assert.equal(changed.coordination_observation.work.causes.blocked.streak,1);
+  assert.equal(changed.coordination_observation.companion_commands.causes.active_on_halted_device.streak,2);
+  const gap=await run(now+5*hour);
+  assert.equal(gap.queue_observation.contention_streak,1);
+  assert.equal(gap.coordination_observation.work.causes.blocked.streak,1);
+  coordination={work:{observed:false},companion_commands:commands};
+  const missing=await run(now+6*hour);
+  assert.equal(missing.coordination_observation.work.causes.blocked.streak,null);
+  assert.equal(missing.coordination_observation.work.causes.blocked.active,null);
+  assert.equal(admitted,0);
+});
