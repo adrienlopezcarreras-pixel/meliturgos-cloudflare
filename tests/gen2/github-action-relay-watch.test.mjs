@@ -21,3 +21,45 @@ test('handover rejection reaches the top-level failure handler instead of report
   assert.ok(handover.includes('throw error;'));
   assert.match(runner, /main\(\)\.catch\(error => \{[\s\S]*?process\.exit\(1\)/);
 });
+
+test('real relay runner exits nonzero on rejected handover and succeeds on accepted handover', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const runner = new URL('../../scripts/github-action-relay-runner.mjs', import.meta.url).href;
+  for (const status of [204, 503]) {
+    const bootstrap = `
+      globalThis.fetch = async (url, init) => {
+        const u = new URL(url);
+        if (u.hostname === 'api.github.com' && u.pathname.endsWith('/dispatches')) {
+          const body = JSON.parse(init.body);
+          if (body.ref !== 'main' || body.inputs.target !== 'production') throw Error('unexpected dispatch');
+          console.log('MOCK_HANDOVER');
+          return new Response(null, {status: ${status}});
+        }
+        if (u.hostname === 'api.github.com' && u.pathname.includes('/git/ref/')) {
+          return Response.json({object:{sha:'a'.repeat(40)}});
+        }
+        if (u.hostname === 'api.github.com' && u.pathname.endsWith('/actions/runs')) {
+          return Response.json({workflow_runs:[]});
+        }
+        if (u.hostname === 'api.github.com' && u.pathname === '/repos/owner/repo') return Response.json({});
+        if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/heartbeat')) return Response.json({ok:true});
+        if (u.hostname === 'relay.invalid' && u.pathname.endsWith('/claim')) return Response.json({job:null});
+        throw Error('unexpected mock request');
+      };
+      await import(${JSON.stringify(runner)});
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', bootstrap], {
+      encoding: 'utf8', timeout: 10000,
+      env: { MEL_RELAY_BASE_URL:'https://relay.invalid', MEL_GITHUB_OIDC_TOKEN:'mock.mock.mock',
+        GITHUB_TOKEN:'x'.repeat(32), GITHUB_REPOSITORY:'owner/repo', GITHUB_RUN_ID:'42', MEL_RELAY_WATCH_SECONDS:'1' },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status === 204 ? 0 : 1, result.stderr);
+    assert.equal((result.stdout.match(/MOCK_HANDOVER/g) || []).length, 1);
+    if (status === 204) assert.match(result.stdout, /handed over to the next watcher/);
+    else {
+      assert.match(result.stderr, /GITHUB_RELAY_DISPATCH_FAILED/);
+      assert.doesNotMatch(result.stdout, /"ok":true/);
+    }
+  }
+});
