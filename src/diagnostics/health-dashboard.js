@@ -99,6 +99,43 @@ export async function readMissionQueueHealth(db) {
   } catch { return unknown(); }
 }
 
+// Existing authoritative execution records, not another queue or scheduler.
+// Independently fail closed for each source and expose counts only.
+export async function readCoordinationHealth(db, {now=Date.now()}={}) {
+  const unknown=()=>({observed:false});
+  const read=async(sql,keys,args=[])=>{
+    if (!db?.prepare) return unknown();
+    try {
+      const row=await db.prepare(sql).bind(...args).first();
+      if (!row || !keys.every(key=>Number.isSafeInteger(row[key])&&row[key]>=0)) return unknown();
+      return {observed:true,...Object.fromEntries(keys.map(key=>[key,row[key]]))};
+    } catch {return unknown();}
+  };
+  const [work,companionCommands]=await Promise.all([
+    read(`SELECT count(*) AS total,
+      count(CASE WHEN d.status='RUNNING' THEN 1 END) AS running,
+      count(CASE WHEN d.status='RUNNING' AND l.lease_until>? THEN 1 END) AS running_with_lease,
+      count(CASE WHEN d.status='RUNNING' AND (l.lease_until IS NULL OR l.lease_until<=?) THEN 1 END) AS running_without_lease,
+      count(CASE WHEN d.status='WAITING' THEN 1 END) AS waiting,
+      count(CASE WHEN d.status='BLOCKED' THEN 1 END) AS blocked,
+      count(CASE WHEN d.status='COMPLETED' THEN 1 END) AS completed,
+      count(CASE WHEN d.status NOT IN ('RUNNING','WAITING','BLOCKED','COMPLETED') OR d.status IS NULL THEN 1 END) AS unknown_status
+      FROM work_dags d LEFT JOIN work_dag_run_leases l ON l.dag_id=d.id`,
+      ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],[now,now]),
+    read(`SELECT count(*) AS total,
+      count(CASE WHEN c.status='PENDING' THEN 1 END) AS pending,
+      count(CASE WHEN c.status='RUNNING' THEN 1 END) AS running,
+      count(CASE WHEN c.status='SUCCEEDED' THEN 1 END) AS succeeded,
+      count(CASE WHEN c.status='FAILED' THEN 1 END) AS failed,
+      count(CASE WHEN c.status NOT IN ('PENDING','RUNNING','SUCCEEDED','FAILED') OR c.status IS NULL THEN 1 END) AS unknown_status,
+      count(CASE WHEN c.status IN ('PENDING','RUNNING') AND d.id IS NULL THEN 1 END) AS active_without_device,
+      count(CASE WHEN c.status IN ('PENDING','RUNNING') AND d.halted=1 THEN 1 END) AS active_on_halted_device
+      FROM computer_commands c LEFT JOIN computer_devices d ON d.id=c.device_id`,
+      ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device']),
+  ]);
+  return {work,companion_commands:companionCommands,via:{observed:false}};
+}
+
 /**
  * Build a non-secret, deterministic health dashboard from the readiness
  * snapshot. This function is pure: it performs no network calls or writes.
@@ -115,6 +152,7 @@ export function buildHealthDashboard({
   supervision = null,
   companion = null,
   missionQueue = null,
+  coordination = null,
   now = new Date(),
 } = {}) {
   const criticalFailures = Object.entries(critical)
@@ -310,7 +348,31 @@ export function buildHealthDashboard({
         : `${evidence.passive} en attente passive, ${evidence.dependency} dépendance(s), ${evidence.deferred} report(s), ${evidence.lane_candidates} candidat(s) au créneau`,
       {observed:measured,...evidence,contention,concurrent_execution_verified:false}));
   }
+  if (coordination) {
+    const project=(id,label,record,keys,warningKeys,detail)=>{
+      const observed=record?.observed===true && keys.every(key=>Number.isSafeInteger(record[key])&&record[key]>=0);
+      const counts=Object.fromEntries(keys.map(key=>[key,observed?record[key]:null]));
+      const warn=observed && warningKeys.some(key=>counts[key]>0);
+      components.push(component(id,label,!observed?'UNKNOWN':warn?'WARN':'OK',
+        observed?detail(counts):'Registre non mesuré',{observed,...counts,execution_authorized:false}));
+    };
+    project('mel_work_coordination','MEL Work',coordination.work,
+      ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],
+      ['running_without_lease','blocked','unknown_status'],
+      c=>`${c.running_with_lease} travail(s) avec bail actif; ${c.running_without_lease} déclaré(s) en cours sans bail actif`);
+    project('companion_command_coordination','Commandes Companion',coordination.companion_commands,
+      ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
+      ['active_without_device','active_on_halted_device','unknown_status'],
+      c=>`${c.pending} commande(s) en attente, ${c.running} déclarée(s) en cours; aucune autorisation déduite`);
+  }
   const alerts = [];
+  if (coordination) {
+    for (const [id,code] of [['mel_work_coordination','MEL_WORK_REGISTER'],['companion_command_coordination','COMPANION_COMMAND_REGISTER']]) {
+      const row=components.find(c=>c.id===id);
+      if (row.status==='UNKNOWN') alerts.push({severity:'WARN',code:code+'_UNMEASURED'});
+      else if (row.status==='WARN') alerts.push({severity:'WARN',code:code+'_ATTENTION'});
+    }
+  }
   if (missionQueue) {
     const evidence = components.find(row=>row.id==='max_mission_queue').evidence;
     if (!evidence.observed) alerts.push({severity:'WARN',code:'MAX_QUEUE_UNMEASURED'});
