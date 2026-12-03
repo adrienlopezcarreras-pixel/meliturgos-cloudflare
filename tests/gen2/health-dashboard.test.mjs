@@ -189,3 +189,37 @@ test('missing queue data is not an empty healthy queue', async () => {
   assert.equal(dashboard.components.find(x=>x.id==='max_mission_queue').status,'UNKNOWN');
   assert.ok(dashboard.alerts.some(x=>x.code==='MAX_QUEUE_UNMEASURED'));
 });
+
+test('dashboard counts deferred findings and expiry without leaking their content', async () => {
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try {
+    const now=Date.parse(NOW);
+    await db.prepare('CREATE TABLE mel_self_audit_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL)').run();
+    const state={last_runs:{HEARTBEAT:now,WEEKLY:now},outcome_repairs:{},
+      pending_outcome_findings:{
+        'domain-audit':{observed_at:now-1000,needs_refresh:false,findings:[{code:'private-anomaly',detail:'private-detail'}]},
+        'development-audit':{observed_at:now-8*86400000,needs_refresh:false,truncated:true,findings:[{code:'private-old'}]},
+      },last_report:{generated_at:NOW,task_failure_count:0}};
+    await db.prepare('INSERT INTO mel_self_audit_state VALUES(?,?)').bind('mel-self-audit-supervisor',JSON.stringify(state)).run();
+    const supervision=await readSupervisionHealth(db,{now});
+    assert.equal(supervision.pending_findings,2);
+    assert.equal(supervision.pending_refresh,1);
+    assert.equal(supervision.pending_truncated,true);
+    const dashboard=buildHealthDashboard(healthyInput({supervision}));
+    assert.equal(dashboard.state,'WARN');
+    assert.ok(dashboard.alerts.some(x=>x.code==='SELF_AUDIT_FINDINGS_PENDING'&&x.count===2));
+    assert.ok(dashboard.alerts.some(x=>x.code==='SELF_AUDIT_PENDING_REFRESH_REQUIRED'&&x.count===1));
+    assert.ok(dashboard.alerts.some(x=>x.code==='SELF_AUDIT_PENDING_TRUNCATED'));
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-/);
+    state.pending_outcome_findings={};
+    await db.prepare('UPDATE mel_self_audit_state SET state_json=?').bind(JSON.stringify(state)).run();
+    assert.equal((await readSupervisionHealth(db,{now})).pending_findings,0);
+    delete state.pending_outcome_findings;
+    await db.prepare('UPDATE mel_self_audit_state SET state_json=?').bind(JSON.stringify(state)).run();
+    assert.equal((await readSupervisionHealth(db,{now})).pending_findings,null);
+    state.pending_outcome_findings={'domain-audit':{observed_at:now+1,needs_refresh:false,findings:[]}};
+    await db.prepare('UPDATE mel_self_audit_state SET state_json=?').bind(JSON.stringify(state)).run();
+    assert.equal((await readSupervisionHealth(db,{now})).pending_findings,null);
+  } finally {db.close();}
+});
