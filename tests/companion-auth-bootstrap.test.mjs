@@ -650,3 +650,17 @@ test('resource activation binding delta admits only three exact PowerShell varia
   assert.throws(()=>verifyResourceStageBindingDelta(baseline,candidate,{...ids,expectedOwner:'wrong'}),/RESOURCE_OWNER_MISMATCH/);
   assert.doesNotMatch(JSON.stringify(proof),/fixture-|github%3A/);
 });
+
+test('resource preflight workflow accepts optional candidate UUID without granting write access',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/companion-resource-stage-readonly.yml',import.meta.url),'utf8');
+  assert.match(workflow,/expected_candidate_version:\n[^\n]+\n\s+required: false\n\s+type: string/);
+  assert.match(workflow,/EXPECTED_CANDIDATE_VERSION: \$\{\{ inputs.expected_candidate_version \}\}/);
+  assert.match(workflow,/if \[ -z "\$EXPECTED_CANDIDATE_VERSION" \]; then\n\s+unset EXPECTED_CANDIDATE_VERSION/);
+  assert.match(workflow,/Candidate version must be an exact lowercase UUID\.'\n\s+exit 1/);
+  assert.match(workflow,/permissions:\n  contents: read/);
+  assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
+  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
+  assert.match(workflow,/test "\$GITHUB_ACTOR" = "\$OWNER"/);
+  assert.match(workflow,/test "\$TRIGGERING_ACTOR" = "\$OWNER"/);
+  assert.match(workflow,/test "\$EXPECTED_MAIN_SHA" = "\$GITHUB_SHA"/);
+});
