@@ -117,6 +117,8 @@ test('orphan legacy receipts block untracked cloud and explicit initialization',
  for(const state of ['OPEN','ACCOUNTED','NOT_SENT','UNRESOLVED']){
   const db=sqliteD1();try{
    await installNeuronCutoverSchema(db);
+   // Model a damaged pre-guard database, not an accepted runtime insertion.
+   await db.prepare('DROP TRIGGER mel_neuron_cutover_guard_call_insert').run();
    const spent=['ACCOUNTED','UNRESOLVED'].includes(state)?1:null;
    await db.prepare("INSERT INTO mel_neuron_legacy_inflight(id,worker_sha,started_at,day,state,finished_at,spent) VALUES(?,?,?,?,?,?,?)").bind('orphan',sha,t,'2026-12-03',state,state==='OPEN'?null:t+1,spent).run();
    let calls=0;const env=withRuntimeNeuronMeter({DB:db,AI:{run:async()=>{calls++;return result;}}},{now:()=>t});
@@ -126,4 +128,36 @@ test('orphan legacy receipts block untracked cloud and explicit initialization',
    assert.equal(calls,0);assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
   }finally{db.close();}
  }
+});
+
+
+test('direct SQL cannot replace the initialized meter or bypass the drain phase',()=>fixture(async db=>{
+ const replace=()=>db.prepare("INSERT OR REPLACE INTO mel_neuron_meter_cutover(id,phase,revision,worker_sha) VALUES(1,'TRACKED_LEGACY',1,?)").bind(sha).run();
+ await assert.rejects(replace(),/METER_STATE_INSERT_DENIED/);
+ await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:1,target:'DRAINING'});
+ await assert.rejects(replace(),/METER_STATE_INSERT_DENIED/);
+ assert.equal((await readNeuronCutover(db)).phase,'DRAINING');
+}));
+test('direct SQL cannot forge, replace or admit receipts outside tracked admission',()=>fixture(async db=>{
+ const insert=(id,workerSha=sha,state='OPEN',replace=false)=>db.prepare("INSERT "+(replace?"OR REPLACE ":"")+"INTO mel_neuron_legacy_inflight(id,worker_sha,started_at,day,state,finished_at,spent) VALUES(?,?,?,?,?,?,?)").bind(id,workerSha,t,'2026-12-03',state,state==='OPEN'?null:t+1,state==='ACCOUNTED'?1:null).run();
+ await assert.rejects(insert('fake',sha,'ACCOUNTED'),/METER_CALL_INSERT_DENIED/);
+ await assert.rejects(insert('wrong-sha','b'.repeat(40)),/METER_CALL_INSERT_DENIED/);
+ await admitTrackedLegacyCall(db,{workerSha:sha,id:'one',now:t,day:'2026-12-03',cap:9000});
+ await assert.rejects(insert('one',sha,'OPEN',true),/METER_CALL_INSERT_DENIED/);
+ await assert.rejects(insert('two'),/METER_CALL_INSERT_DENIED/);
+ await assert.rejects(db.prepare("UPDATE mel_neuron_legacy_inflight SET state='NOT_SENT',finished_at=? WHERE id='one'").bind(t-1).run(),/METER_CALL_TIME_DENIED/);
+ assert.equal((await closeTrackedLegacyCall(db,{workerSha:sha,id:'one',now:t+1,state:'ACCOUNTED',spent:5})).kind,'COMMITTED');
+ await assert.rejects(insert('one',sha,'OPEN',true),/METER_CALL_INSERT_DENIED/);
+ assert.equal((await readNeuronBudget(db,{now:t})).neurons,5);
+ await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:1,target:'DRAINING'});
+ await assert.rejects(insert('three'),/METER_CALL_INSERT_DENIED/);
+ assert.equal((await readNeuronCutover(db)).pending,0);
+}));
+test('direct state initialization rejects preexisting orphan receipts',async()=>{
+ const db=sqliteD1();try{
+  await installNeuronCutoverSchema(db);
+  await db.prepare('DROP TRIGGER mel_neuron_cutover_guard_call_insert').run();
+  await db.prepare("INSERT INTO mel_neuron_legacy_inflight(id,worker_sha,started_at,day,state) VALUES(?,?,?,?, 'OPEN')").bind('orphan',sha,t,'2026-12-03').run();
+  await assert.rejects(db.prepare("INSERT INTO mel_neuron_meter_cutover(id,phase,revision,worker_sha) VALUES(1,'TRACKED_LEGACY',1,?)").bind(sha).run(),/METER_STATE_INSERT_DENIED/);
+ }finally{db.close();}
 });

@@ -142,3 +142,6 @@ Si la table de bascule existe sans ligne de contrôle, le diagnostic exige un re
 
 ## Phase 7n — cohérence de l'admission historique avant initialisation
 La garde du runtime refuse désormais un schéma partiel ou un registre contenant des reçus sans contrôle initialisé; l'initialisation explicite ne peut pas adopter des reçus orphelins (condition dans la même instruction SQL). Le mode historique reste compatible avec une absence complète de schéma ou un schéma complet et vide. Deux nouveaux tests SQLite couvrent les deux tables partielles et les quatre états de reçu, sans invocation ni débit. Cette garde ne supprime pas la fenêtre entre lecture et appel des anciens binaires; preuve indépendante de drainage toujours nécessaire. Aucun déploiement.
+
+## Phase 7o — garde SQL des insertions et remplacements
+Trois triggers distincts empêchent la réinitialisation par INSERT OR REPLACE, l'insertion directe de reçus terminaux ou concurrents, les reçus hors phase/SHA et les clôtures antérieures à l'admission. La création de contrôle refuse également les reçus orphelins. Les tests de données corrompues retirent explicitement la garde dans une base jetable. Trois nouveaux tests SQLite écrits. Les triggers ne protègent pas contre un administrateur capable de modifier le schéma et ne démontrent pas le drainage des anciens Workers. Aucune migration réelle.
