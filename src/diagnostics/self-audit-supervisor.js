@@ -28,6 +28,7 @@ import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js
 import { SELF_AUDIT_RUNTIME_LEASE_KEY, tryAcquireAutonomyRuntimeLease, renewAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from '../evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 import { SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
+import { readMissionQueueHealth } from './health-dashboard.js';
 
 export const MEL_SELF_AUDIT_STATE_ID = 'mel-self-audit-supervisor';
 export const MEL_SELF_AUDIT_LEVELS = Object.freeze(['HEARTBEAT','DAILY','WEEKLY','MONTHLY']);
@@ -722,6 +723,35 @@ async function runSelfAuditCycle(env = {}, {
     : await readCapabilityUsageEvidence(env);
   const results = [];
 
+  // Coordination is observational: a queue can legitimately be busy or
+  // deferred. Do not send a Council repair merely because a slot is occupied.
+  // Persist the same aggregate evidence used by the dashboard on the existing
+  // hourly cadence, even when MAX is disabled. Never preserve a healthy status
+  // when the latest measurement failed.
+  let queueObservation = state.queue_observation || null;
+  if (due.includes('HEARTBEAT')) {
+    await assertLease();
+    const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
+    let row;
+    try {
+      row = await (deps.readMissionQueueHealth || readMissionQueueHealth)(env.DB);
+    } catch { row = null; }
+    const observed = row?.observed === true && keys.every(key=>Number.isSafeInteger(row[key])&&row[key]>=0)
+      && row.total === keys.slice(1).reduce((n,key)=>n+row[key],0);
+    const counts = Object.fromEntries(keys.map(key=>[key,observed?row[key]:null]));
+    const contention = observed && counts.lane_candidates>1;
+    const streak = Number.isSafeInteger(queueObservation?.contention_streak)
+      && queueObservation.contention_streak>=0 ? queueObservation.contention_streak : 0;
+    queueObservation = {
+      observed_at:current, observed, ...counts,
+      status:!observed?'UNMEASURED':contention?'CONTENTION':counts.deferred>0?'PROVIDER_DEFERRED':'OBSERVED',
+      contention_streak:!observed?null:contention?Math.min(MAX_FAILURE_STREAK,streak+1):0,
+      execution_authorized:false,
+      concurrent_execution_verified:false,
+    };
+    await assertLease();
+  }
+
   if (due.includes('HEARTBEAT')) {
     const capabilities = bus.list();
     const counts = capabilities.reduce((acc, row) => {
@@ -1114,6 +1144,7 @@ async function runSelfAuditCycle(env = {}, {
       ready_layers: Object.values(survivalLedger).filter(row => row?.ready === true).length,
       rollback_verified_layers: Object.values(survivalLedger).filter(row => row?.rollback_verified === true).length,
     },
+    queue_observation: queueObservation,
     task_count: results.length,
     task_failure_count: taskFailures.length,
     unresolved_failure_count: unresolvedFailureCount,
@@ -1169,6 +1200,7 @@ async function runSelfAuditCycle(env = {}, {
     ...state,
     task_checkpoint: Object.keys(remainingCheckpoints).length ? { version: 2, tasks: remainingCheckpoints } : null,
     last_runs: lastRuns,
+    queue_observation: queueObservation,
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
     outcome_repairs: outcomeRepairs,
