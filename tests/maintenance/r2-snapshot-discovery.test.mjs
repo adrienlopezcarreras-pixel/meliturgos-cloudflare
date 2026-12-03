@@ -42,13 +42,12 @@ test('selects the newest encrypted snapshot across paginated read-only R2 listin
   assert.equal(reqs.every(i=>i.headers.authorization==='Bearer '+apiToken),true);
 });
 
-test('ignores nonencrypted data, improper paths, huge objects and invalid dates', async () => {
+test('ignores nonencrypted data, improper paths, empty objects and invalid dates', async () => {
   const rows=[
     entry('valid','2026-11-03T10:00:00Z'),
     {key:'secrets/master.key',size:100,last_modified:'2026-11-03T10:00:00Z'},
     {key:'backups/system/../../private.enc.json',size:100,last_modified:'2026-11-03T10:00:00Z'},
     {key:'backups/system/incomplete.enc.json',size:0,last_modified:'2026-11-03T10:00:00Z'},
-    entry('huge','2026-11-03T22:00:00Z',513*1024*1024),
     entry('date-invalid','invalid'),
   ];
   const key=await discoverLatestEncryptedSnapshotKey({...options,fetchImpl:async()=>page(rows)});
@@ -158,8 +157,10 @@ test('auto restore checks decrypted snapshot age, not just the R2 object modific
   const {readFileSync}=await import('node:fs');
   const runner=readFileSync(new URL('../../release-tools/predeploy-backup-refresh/isolated-restore-runner.mjs',import.meta.url),'utf8');
   assert.match(runner,/const autoSelected=!key/);
-  assert.match(runner,/if\(autoSelected\)requireFreshDecryptedSnapshot\(snapshot\)/);
-  assert.ok(runner.indexOf('requireFreshDecryptedSnapshot(snapshot)')<runner.indexOf("stage='RESTORE'"));
+  assert.match(runner,/restoreEncryptedSystemSnapshot\(\{reader,key,autoSelected,/);
+  const pipeline=readFileSync(new URL('../../release-tools/predeploy-backup-refresh/restore-encrypted-system.mjs',import.meta.url),'utf8');
+  assert.match(pipeline,/if\(autoSelected\)requireFreshDecryptedSnapshot\(snapshot\)/);
+  assert.ok(pipeline.indexOf('requireFreshDecryptedSnapshot(snapshot)')<pipeline.indexOf("stage('RESTORE')"));
 });
 
 test('optional truncation flag with a valid cursor continues until explicit completion',async()=>{
@@ -181,4 +182,12 @@ test('absent or contradictory pagination remains fail closed with content-free d
     [{is_truncated:false,cursor:'next'},'ISOLATED_R2_LIST_PAGINATION_CONTRADICTORY'],
     [{cursor:''},'ISOLATED_R2_LIST_TRUNCATION_UNCONFIRMED'],
   ])await assert.rejects(discoverLatestEncryptedSnapshotKey({...options,fetchImpl:async()=>new Response(JSON.stringify({success:true,result:[],result_info:info}))}),e=>e.code===code&&e.message===code);
+});
+
+test('newest snapshot above old memory cap is selected; over-limit newest never falls back',async()=>{
+ const recent=entry('large','2026-11-03T21:00:00Z',513*1024*1024);
+ const older=entry('older','2026-11-03T20:00:00Z');
+ assert.equal(await discoverLatestEncryptedSnapshotKey({...options,fetchImpl:async()=>page([older,recent])}),recent.key);
+ const over=entry('over','2026-11-03T21:30:00Z',4*1024**3+1);
+ await assert.rejects(discoverLatestEncryptedSnapshotKey({...options,fetchImpl:async()=>page([older,recent,over])}),/ISOLATED_R2_SNAPSHOT_SIZE_LIMIT/);
 });
