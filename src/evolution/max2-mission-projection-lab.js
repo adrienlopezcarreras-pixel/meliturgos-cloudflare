@@ -23,18 +23,18 @@ function identity(p,s){
 const keyOf=(p,s)=>JSON.stringify([p.jobId,p.authorizedSha,s.phase,s.requestDigest]);
 const same=(a,b)=>Object.keys(b).every(k=>a?.[k]===b[k]);
 
-export function projectMax2SyntheticMission(plan,proofs,ledger){
+// Shared verifier accepts only a caller-verified receipt lookup; no authority.
+export function verifyMax2SyntheticProofPrefix(plan,proofs,findReceipt){
  if(!validPlan(plan))return wait('MISSION_PLAN_INVALID');
  if(!Array.isArray(proofs)||proofs.length>4)return wait('PROOF_PREFIX_INVALID');
- const usage=inspectReservationLedger(ledger);
- if(!usage)return wait('LEDGER_INVALID');
+ if(typeof findReceipt!=='function')return wait('RECEIPT_LOOKUP_INVALID');
  let previous=plan.inputDigest,planDigest=null,candidateSha=null,spent=0;
  for(let i=0;i<proofs.length;i++){
   const s=plan.steps[i],p=proofs[i];
   if(p?.schema!=='mel.max2.synthetic-phase-proof/v1'||!same(p,identity(plan,s))
     ||p.inputDigest!==previous||!digest(p.outputDigest)||!digest(p.evidenceDigest)||p.passed!==true)return wait('PHASE_PROOF_INVALID');
   if(s.execution==='cloud'){
-   const receipt=ledger.receipts.find(e=>e.key===keyOf(plan,s));
+   const receipt=findReceipt(s);
    if(!receipt||receipt.status!=='SETTLED'||!same(receipt,identity(plan,s))
     ||receipt.estimate!==s.estimate||receipt.completionReserve!==reserveAfter(plan,i)
     ||receipt.evidenceDigest!==p.evidenceDigest)return wait('SETTLED_RECEIPT_REQUIRED');
@@ -52,6 +52,15 @@ export function projectMax2SyntheticMission(plan,proofs,ledger){
   }
   previous=p.outputDigest;
  }
+ return {kind:'VERIFIED_PREFIX',previous,candidateSha,spent};
+}
+
+export function projectMax2SyntheticMission(plan,proofs,ledger){
+ const usage=inspectReservationLedger(ledger);
+ if(!usage)return wait('LEDGER_INVALID');
+ const verified=verifyMax2SyntheticProofPrefix(plan,proofs,s=>ledger.receipts.find(e=>e.key===keyOf(plan,s)));
+ if(verified.kind!=='VERIFIED_PREFIX')return verified;
+ const {previous,candidateSha,spent}=verified;
  if(proofs.length===4){
   // Synthetic evidence only. Never return a production job status.
   return {kind:'SYNTHETIC_MISSION_QUALIFIED',jobId:plan.jobId,candidateSha,actualNeurons:spent,proofCount:4};
