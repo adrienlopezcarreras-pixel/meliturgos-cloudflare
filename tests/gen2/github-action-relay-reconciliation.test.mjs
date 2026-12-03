@@ -111,3 +111,20 @@ test('reconciliation assembles source selection, log download, proof matching an
   assert.equal(writes.length,0);
   assert.equal((await reconcileRelayClaims({...opts,writeReceipt:async()=>({ok:true})})).recovered,0);
 });
+
+
+test('reconciliation refuses a unique match when another canonical run has ambiguous evidence',async()=>{
+  const {repository,workerOrigin,now}=context;
+  const baseRun={path:'.github/workflows/github-action-relay.yml',head_branch:'main',repository:{full_name:repository},head_repository:{full_name:repository},event:'schedule',status:'completed',created_at:new Date(1000).toISOString()};
+  const runs=[{...baseRun,id:42},{...baseRun,id:43}];
+  const other=line().replace('"relay_run_id":42','"relay_run_id":43');
+  assert.notEqual(other,line());
+  for(const ambiguous of [[other,other].join('\n'),other.replace('"http_status":204','"http_status":500')]) {
+    let writes=0;
+    const result=await reconcileRelayClaims({candidates:[candidate],runs,repository,workerOrigin,currentRunId:99,token:'test',now,
+      readJobs:async id=>[{id:id+100,run_id:id,name:'relay',status:'completed',steps:[{name:'Heartbeat, claim and dispatch queued GitHub actions',status:'completed',conclusion:'success'}]}],
+      fetchImpl:async url=>new Response(url.includes('/143/')?ambiguous:line()),
+      writeReceipt:async()=>{writes++;return {ok:true,job:{id:candidate.id,status:'DISPATCHED'}};}});
+    assert.equal(result.recovered,0);assert.equal(result.unresolved,1);assert.equal(writes,0);
+  }
+});

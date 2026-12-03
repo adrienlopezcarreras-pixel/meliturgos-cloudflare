@@ -1,8 +1,8 @@
 // Parse only evidence from a trusted relay job log supplied by the caller.
 // This helper does not fetch logs, dispatch work, or mutate D1.
-export function matchRelayAcceptance(candidate, logs, { repository, relayRunId, workerOrigin, now = Date.now() } = {}) {
+function inspectRelayAcceptance(candidate, logs, { repository, relayRunId, workerOrigin, now = Date.now() } = {}) {
   if (!candidate?.id || !repository || typeof workerOrigin !== 'string' || !workerOrigin || !Number.isSafeInteger(relayRunId) || relayRunId <= 0 ||
-      !Number.isFinite(candidate.claimed_at) || typeof logs !== 'string' || logs.length > 2000000) return null;
+      !Number.isFinite(candidate.claimed_at) || typeof logs !== 'string' || logs.length > 2000000) return {ambiguous:true,match:null};
   const prefix = 'GITHUB_RELAY_ACCEPTANCE_EVIDENCE ';
   const matches = [];
   for (const line of logs.split(/\r?\n/)) {
@@ -16,13 +16,17 @@ export function matchRelayAcceptance(candidate, logs, { repository, relayRunId, 
     if (proof.worker_origin !== workerOrigin || proof.repository !== repository || proof.relay_run_id !== relayRunId ||
         proof.workflow !== candidate.workflow || proof.ref !== candidate.ref ||
         proof.http_status !== 204 || !Number.isFinite(time) ||
-        time < candidate.claimed_at || time > now) return null;
+        time < candidate.claimed_at || time > now) return {ambiguous:true,match:null};
     matches.push({accepted:true,http_status:204,repository,workflow:candidate.workflow,
       ref:candidate.ref,relay_run_id:relayRunId,dispatched_at:proof.dispatched_at,
       transport:'github-actions-oidc-worker',recovered_from:'relay-job-log'});
   }
   // Reject ambiguous multiple acceptance records, even if identical.
-  return matches.length === 1 ? matches[0] : null;
+  return {ambiguous:matches.length>1,match:matches.length===1?matches[0]:null};
+}
+
+export function matchRelayAcceptance(candidate,logs,context) {
+  return inspectRelayAcceptance(candidate,logs,context).match;
 }
 
 // Restrict log retrieval to completed canonical relay runs, never arbitrary workflows.
@@ -119,7 +123,9 @@ export async function reconcileRelayClaims({candidates,runs,repository,currentRu
   // Do not write a receipt if any selected source could not be inspected.
   if(!incomplete) {
     for(const claim of claims) {
-      const matches=evidence.map(({runId,logs})=>matchRelayAcceptance(claim,logs,{repository,relayRunId:runId,workerOrigin,now})).filter(Boolean);
+      const inspected=evidence.map(({runId,logs})=>inspectRelayAcceptance(claim,logs,{repository,relayRunId:runId,workerOrigin,now}));
+      if(inspected.some(result=>result.ambiguous)) continue;
+      const matches=inspected.map(result=>result.match).filter(Boolean);
       if(matches.length!==1) continue;
       try {
         const response=await writeReceipt({job_id:claim.id,status:'DISPATCHED',result:matches[0]});
