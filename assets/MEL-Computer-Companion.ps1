@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.36"
+$Version = "1.5.37"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1006,6 +1006,35 @@ function Assert-FocusedEditable([IntPtr]$ExpectedForeground) {
   }
 }
 
+# Local identity for Firefox paste only. Never read or return a field value,
+# clipboard text, hash, length, or sensitive UI metadata to the server.
+function Get-SignedFirefoxPasteTarget([IntPtr]$Foreground) {
+  try {
+    Initialize-UiAutomation
+    if ([MelNative]::GetForegroundWindow() -ne $Foreground) { return "" }
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($Foreground)
+    $focus = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($null -eq $root -or $null -eq $focus) { return "" }
+    $current = $focus.Current
+    if ($current.ProcessId -ne $root.Current.ProcessId -or
+        -not $current.IsEnabled -or -not $current.HasKeyboardFocus -or
+        [string]$current.ControlType.ProgrammaticName -notin @("ControlType.Edit","ControlType.ComboBox")) { return "" }
+    $pattern = $null
+    if ($focus.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and $pattern.Current.IsReadOnly) { return "" }
+    $runtimeId = $focus.GetRuntimeId()
+    if ($null -eq $runtimeId -or $runtimeId.Length -eq 0 -or
+        [MelNative]::GetForegroundWindow() -ne $Foreground -or
+        -not $focus.Equals([System.Windows.Automation.AutomationElement]::FocusedElement)) { return "" }
+    return (ConvertTo-Json -Compress -InputObject @($Foreground.ToInt64().ToString(),[string]$root.Current.Name,($runtimeId -join ",")))
+  } catch { return "" }
+}
+
+function Assert-SignedFirefoxPasteTarget([IntPtr]$Foreground,[string]$Target) {
+  if (-not $Target -or (Get-SignedFirefoxPasteTarget $Foreground) -cne $Target) {
+    throw "SIGNED_PROPOSAL_PASTE_TARGET_CHANGED"
+  }
+}
+
 function Get-SignedControlGrant([switch]$Extended) {
   try {
     $grant=Get-Content -Raw -Encoding UTF8 -LiteralPath $SignedControlGrantPath -ErrorAction Stop | ConvertFrom-Json
@@ -1359,6 +1388,12 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         throw "SIGNED_PROPOSAL_EXPECTED_PROCESS_MISMATCH"
       }
     }
+    $guardedPaste = $action -eq "windows.input.key" -and $keyName -eq "CTRL+V" -and $expectedProcess -eq "firefox"
+    $pasteTarget = ""
+    if ($guardedPaste) {
+      $pasteTarget = Get-SignedFirefoxPasteTarget $foreground
+      if (-not $pasteTarget) { throw "SIGNED_PROPOSAL_PASTE_TARGET_UNAVAILABLE" }
+    }
     $inputContext = [string]$payload.expected_input_context
     if ($payload.PSObject.Properties.Name -contains "expected_input_context") {
       if ($action -ne "windows.input.type") { throw "SIGNED_PROPOSAL_INPUT_CONTEXT_INVALID" }
@@ -1590,6 +1625,20 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         }
         $localVerification="unconfirmed"
       }else{
+        if ($guardedPaste) {
+          Assert-SignedFirefoxPasteTarget $foreground $pasteTarget
+          $clipboardSequence = [MelNative]::GetClipboardSequenceNumber()
+          try { $hasClipboardText = [System.Windows.Forms.Clipboard]::ContainsText() }
+          catch { throw "SIGNED_PROPOSAL_PASTE_CLIPBOARD_UNAVAILABLE" }
+          if (-not $hasClipboardText) { throw "SIGNED_PROPOSAL_PASTE_CLIPBOARD_NO_TEXT" }
+          Assert-LocalRemoteAccess
+          Assert-SignedFirefoxPasteTarget $foreground $pasteTarget
+          if ($clipboardSequence -eq 0 -or [MelNative]::GetClipboardSequenceNumber() -ne $clipboardSequence) {
+            throw "SIGNED_PROPOSAL_PASTE_CLIPBOARD_CHANGED"
+          }
+          # A stable target and text availability are not evidence of insertion.
+          $localVerification = "unconfirmed"
+        }
         [System.Windows.Forms.SendKeys]::SendWait($send)
       }
     }else{
@@ -1599,7 +1648,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     $status="completed"
     $stage="completed"
     if($isTaskbarClick){$localVerification="unconfirmed"}
-    if(-not $isWindowAction -and -not $isTaskbarClick -and -not $isAltTab -and [string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
+    if(-not $guardedPaste -and -not $isWindowAction -and -not $isTaskbarClick -and -not $isAltTab -and [string]$payload.expected_process -cmatch '^[A-Za-z0-9_.-]{1,64}$'){
       $localVerification="unconfirmed"
       try {
         $clock=[System.Diagnostics.Stopwatch]::StartNew()
