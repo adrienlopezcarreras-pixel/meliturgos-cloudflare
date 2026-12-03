@@ -249,6 +249,58 @@ export function summarizeResourceStagePreparation(version,betaVersion,identities
     code_identity_verified:false,activation_approved:false};
 }
 
+// Compare visible stateful resource identity from the exact beta version reads.
+// This does not inspect stored data, asset bytes or execute a migration.
+export function verifyResourceStageStatefulMetadata(baseline,candidate,{baselineVersion,candidateVersion}={}){
+  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  if(!uuid.test(baselineVersion||'')||!uuid.test(candidateVersion||'')||baselineVersion===candidateVersion)
+    throw fail('RESOURCE_STATEFUL_VERSION_INVALID');
+  const canonical=value=>Array.isArray(value)?value.map(canonical):
+    value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+  const read=(response,id)=>{
+    const value=response?.result;
+    if(response?.success!==true||value?.id!==id||!Array.isArray(value.bindings))
+      throw fail('RESOURCE_STATEFUL_METADATA_UNAVAILABLE');
+    const names=new Set();
+    for(const entry of value.bindings){
+      if(typeof entry?.name!=='string'||!entry.name||names.has(entry.name))
+        throw fail('RESOURCE_STATEFUL_METADATA_UNAVAILABLE');
+      names.add(entry.name);
+    }
+    const assets=value.bindings.some(b=>b.type==='assets'||b.name==='ASSETS');
+    if(assets&&(!value.assets?.config||typeof value.assets.config!=='object'||Array.isArray(value.assets.config)))
+      throw fail('RESOURCE_ASSET_CONFIG_UNAVAILABLE');
+    const objects=value.bindings.filter(b=>b.type==='durable_object_namespace');
+    if(objects.length&&(!value.exports||typeof value.exports!=='object'||Array.isArray(value.exports)))
+      throw fail('RESOURCE_DURABLE_EXPORTS_UNAVAILABLE');
+    for(const binding of objects){
+      if(typeof binding.class_name!=='string'||!binding.class_name||
+         typeof binding.namespace_id!=='string'||!/^[a-f0-9]{32}$/i.test(binding.namespace_id))
+        throw fail('RESOURCE_DURABLE_NAMESPACE_UNAVAILABLE');
+      // This contract is deliberately limited to local Durable Objects.
+      if(binding.script_name&&binding.script_name!=='meliturgos')
+        throw fail('RESOURCE_DURABLE_EXTERNAL_NAMESPACE_UNSUPPORTED');
+      const exported=value.exports?.[binding.class_name];
+      if(exported?.type!=='durable-object'||!['sqlite','legacy-kv'].includes(exported.storage)||
+         (exported.state!==undefined&&exported.state!=='created'))
+        throw fail('RESOURCE_DURABLE_EXPORT_NOT_LIVE');
+    }
+    for(const exported of Object.values(value.exports||{})){
+      if(!exported||!['durable-object','worker'].includes(exported.type)||
+         (exported.state!==undefined&&exported.state!=='created'))
+        throw fail('RESOURCE_DURABLE_EXPORT_NOT_LIVE');
+    }
+    return {assets,assetConfig:value.assets?.config??null,
+      objects:objects.sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0),
+      exports:value.exports??null};
+  };
+  const a=read(baseline,baselineVersion),b=read(candidate,candidateVersion);
+  if(JSON.stringify(canonical(a))!==JSON.stringify(canonical(b)))throw fail('RESOURCE_STATEFUL_METADATA_CHANGED');
+  return {stateful_metadata_verified:true,asset_config_verified:a.assets,
+    durable_namespace_identity_verified:a.objects.length>0,durable_namespace_count:a.objects.length,
+    asset_content_verified:false,durable_data_verified:false,activation_approved:false};
+}
+
 export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,prepareCandidate=false,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
@@ -296,6 +348,8 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
     const baselineModules=await readModules(before.cloudflare_version_id);
     const candidateModules=await readModules(candidateVersion);
     candidateProof={...candidateProof,...verifyResourceStageModules(baselineModules,candidateModules,
+      {baselineVersion:before.cloudflare_version_id,candidateVersion})};
+    candidateProof={...candidateProof,...verifyResourceStageStatefulMetadata(baselineModules,candidateModules,
       {baselineVersion:before.cloudflare_version_id,candidateVersion})};
   }
   if(!(await inspectPowerShellDiscovery('auth-only',fetchImpl,{requireDesktop:true})).ok)throw fail('RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED');
