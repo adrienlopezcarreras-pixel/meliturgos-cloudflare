@@ -627,3 +627,26 @@ test('extended desktop actions remain locally scoped to the target app allowlist
   assert.match(policy, /Test-SignedPowerShellTerminal -WindowTitle/);
   assert.match(policy, /terminal_not_exclusively_powershell/);
 });
+
+
+test('Firefox paste binds local focus across authorization, checks clipboard presence and never claims insertion', () => {
+  const helper = asset.slice(asset.indexOf('function Get-SignedFirefoxPasteTarget'),asset.indexOf('function Get-SignedControlGrant'));
+  assert.match(helper,/HasKeyboardFocus/);
+  assert.match(helper,/IsReadOnly/);
+  assert.match(helper,/GetRuntimeId/);
+  assert.doesNotMatch(helper,/GetText\(|\.Current\.Value|GetDataObject\(|Write-Output|Write-Host/);
+  const action=asset.slice(asset.indexOf('function Invoke-SignedProposal'),asset.indexOf('function Poll-SignedProposalOnce'));
+  const target=action.indexOf('$pasteTarget = Get-SignedFirefoxPasteTarget');
+  const auth=action.indexOf('/proposals/control-state?request_id=');
+  const clipboard=action.indexOf('[System.Windows.Forms.Clipboard]::ContainsText()');
+  const send=action.indexOf('SendWait($send)');
+  assert.ok(target>=0&&target<auth&&auth<clipboard&&clipboard<send);
+  assert.match(action,/\$guardedPaste = .*"CTRL\+V".*"firefox"/);
+  const guard=action.slice(action.indexOf('if ($guardedPaste) {',auth),send);
+  assert.match(guard,/SIGNED_PROPOSAL_PASTE_CLIPBOARD_NO_TEXT/);
+  assert.match(guard,/SIGNED_PROPOSAL_PASTE_CLIPBOARD_CHANGED/);
+  assert.equal((guard.match(/Assert-SignedFirefoxPasteTarget/g)||[]).length,2);
+  assert.doesNotMatch(guard,/Clipboard\]::GetText|Clipboard\]::GetDataObject|SetClipboard|SetText\(/);
+  assert.match(guard,/\$localVerification = "unconfirmed"/);
+  assert.match(action,/if\(-not \$guardedPaste -and -not \$isWindowAction/);
+});
