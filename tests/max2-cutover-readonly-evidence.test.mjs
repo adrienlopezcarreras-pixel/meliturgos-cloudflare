@@ -4,16 +4,17 @@ import {readFileSync} from 'node:fs';
 import {readMax2CutoverEvidence} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
-function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha}={}){
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0}={}){
  let versionReads=0,stateReads=0,ownerReads=0;
  return async(url,init)=>{
   if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
   if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
   assert.ok(url.endsWith('/query'));const {sql}=JSON.parse(init.body);assert.match(sql,/^(SELECT|WITH control)/);
   let rows;
-  if(sql.includes('sqlite_master'))rows=absent?[]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
+  if(sql.includes('sqlite_master'))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
+  else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
   else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
-  else{stateReads++;rows=[{phase,revision:3,worker_sha:sha,open_count:0,unresolved_count:0}];}
+  else{stateReads++;rows=uninitialized?[]:[{phase,revision:stateChanged&&stateReads>1?4:3,worker_sha:sha,open_count:openCount,unresolved_count:unresolvedCount}];}
   return Response.json({success:true,result:[{success:true,meta:{rows_written:writes},results:rows}]});
  };
 }
@@ -59,3 +60,27 @@ test('cutover diagnostic preserves owner stop and exact-SHA approval blockers',a
  const p=await readMax2CutoverEvidence({...base,apiToken:'',fetchImpl:()=>assert.fail('unexpected network request')});
  assert.equal(p.code,'CUTOVER_READ_ACCESS_UNAVAILABLE');assert.equal(p.activation_authorized,false);
  });
+
+
+test('uninitialized cutover requires an empty receipt registry',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({uninitialized:true})});
+ assert.equal(p.ok,true);assert.equal(p.cutover.phase,'NOT_INITIALIZED');assert.equal(p.activation_authorized,false);
+ for(const [receiptCount,code] of [[1,'CUTOVER_ORPHAN_RECEIPTS'],[10,'CUTOVER_ORPHAN_RECEIPTS'],[-1,'CUTOVER_STATE_INVALID'],['0','CUTOVER_STATE_INVALID']]){
+  const rejected=await readMax2CutoverEvidence({...base,fetchImpl:transport({uninitialized:true,receiptCount})});
+  assert.equal(rejected.ok,false);assert.equal(rejected.code,code);assert.equal(rejected.activation_authorized,false);
+ }
+});
+test('partial cutover schema fails closed',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({partialSchema:true})});
+ assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_SCHEMA_INCOMPLETE');assert.equal(p.activation_authorized,false);
+});
+test('cutover state revision changes invalidate the observation',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({stateChanged:true})});
+ assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_OBSERVATION_CHANGED');assert.equal(p.activation_authorized,false);
+});
+test('pending and unresolved receipts remain explicit blockers',async()=>{
+ for(const counts of [{openCount:2},{unresolvedCount:1}]){
+  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({...counts,phase:'DRAINING'})});
+  assert.equal(p.ok,true);assert.ok(p.blockers.includes('UNRESOLVED_TRACKED_CALLS'));assert.ok(p.blockers.includes('TRACKED_DRAIN_NOT_COMPLETE'));assert.equal(p.activation_authorized,false);
+ }
+});

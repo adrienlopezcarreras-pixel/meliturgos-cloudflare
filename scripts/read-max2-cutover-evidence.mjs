@@ -27,7 +27,12 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(names.length===0)return {phase:'SCHEMA_ABSENT'};
   if(names.length!==2||!names.includes('mel_neuron_meter_cutover')||!names.includes('mel_neuron_legacy_inflight'))throw Error('CUTOVER_SCHEMA_INCOMPLETE');
   const rows=await select(STATE_SQL);
-  if(rows.length===0)return {phase:'NOT_INITIALIZED'};
+  if(rows.length===0){
+   const counts=await select("SELECT COUNT(*) AS receipt_count FROM mel_neuron_legacy_inflight");
+   if(counts.length!==1||!uint(counts[0]?.receipt_count))throw Error('CUTOVER_STATE_INVALID');
+   if(counts[0].receipt_count!==0)throw Error('CUTOVER_ORPHAN_RECEIPTS');
+   return {phase:'NOT_INITIALIZED'};
+  }
   const r=rows[0];
   if(rows.length!==1||!['TRACKED_LEGACY','DRAINING','SHARED_READY'].includes(r.phase)||!uint(r.revision)||r.revision<1||!sha(r.worker_sha)||!uint(r.open_count)||!uint(r.unresolved_count))throw Error('CUTOVER_STATE_INVALID');
   return {phase:r.phase,revision:r.revision,worker_sha:r.worker_sha,open_count:r.open_count,unresolved_count:r.unresolved_count};
@@ -50,7 +55,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(control.paused||!control.max_autonomy)blockers.push('OWNER_CONTROL_NOT_RUNNING');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
   return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
- }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
+ }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let proof;
