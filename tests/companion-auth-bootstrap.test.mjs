@@ -466,7 +466,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   ]}};
   const deployment=version_id=>({success:true,result:{deployments:[{versions:[{version_id,percentage:100}]}]}});
   const candidateVersion='33333333-3333-3333-3333-333333333333';
-  const run=async (mode,candidate)=>{
+  const run=async (mode,candidate,prepareCandidate=false)=>{
     let authReads=0;let requests=0;
     const fetchImpl=async(url,options)=>{
       requests++;assert.ok(!options.method||options.method==='GET');assert.equal(options.redirect,'error');
@@ -481,7 +481,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         if(url.includes('/workers/workers/meliturgos/versions/')&&url.endsWith('?include=modules')){
           const id=new URL(url).pathname.split('/').at(-1);
           if(mode==='modules-unavailable')return new Response('',{status:403});
-          return Response.json({success:true,result:{id,main_module:'index.js',modules:[
+          return Response.json({success:true,result:{id,main_module:'index.js',...(mode==='preparation-assets'?{assets:{config:{}},migration_tag:'fixture-migration'}:{}),modules:[
             {name:'index.js',content_type:'application/javascript+module',content_base64:Buffer.from(mode==='modules-changed'&&id===candidateVersion?'different code':'fixture code').toString('base64')}
           ]}});
         }
@@ -501,7 +501,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
       throw Error('unexpected fixture URL');
     };
     const proof=await inspectResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',expectedSha:sha,
-      expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,candidateVersion:candidate,fetchImpl});
+      expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,candidateVersion:candidate,prepareCandidate,fetchImpl});
     assert.ok(requests>10);return proof;
   };
   const proof=await run('ok');
@@ -522,6 +522,20 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('ok',resVersion),/RESOURCE_CANDIDATE_ALREADY_SERVING/);
   await assert.rejects(run('ok','latest'),/RESOURCE_CANDIDATE_VERSION_INVALID/);
   await assert.rejects(run('drift',candidateVersion),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+  const preparation=await run('preparation-assets',undefined,true);
+  assert.equal(preparation.preparation_inventory_verified,true);
+  assert.equal(preparation.inheritance_plan_verified,true);
+  assert.equal(preparation.candidate_upload_ready,false);
+  assert.equal(preparation.assets_detected,true);
+  assert.equal(preparation.durable_objects_detected,true);
+  assert.ok(preparation.blockers.includes('RESOURCE_ASSET_PRESERVATION_UNPROVEN'));
+  assert.ok(preparation.blockers.includes('RESOURCE_DURABLE_OBJECT_PRESERVATION_UNPROVEN'));
+  assert.equal(preparation.activation_approved,false);
+  assert.equal(preparation.module_count,1);
+  assert.doesNotMatch(JSON.stringify(preparation),/fixture-token|fixture code|index.js|fixture-migration/);
+  await assert.rejects(run('ok',candidateVersion,true),/RESOURCE_PREPARATION_MODE_INVALID/);
+  await assert.rejects(run('modules-unavailable',undefined,true),/RESOURCE_MODULES_UNAVAILABLE/);
+  await assert.rejects(run('drift',undefined,true),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
 });
 
 
@@ -785,4 +799,13 @@ test('resource binding inheritance pins every unchanged binding to exact baselin
   assert.throws(()=>plan(altered(b=>b.push({name:' OTHER',type:'plain_text',text:'x'})),ids),/RESOURCE_INHERITANCE_BINDING_INVALID/);
   assert.throws(()=>plan(altered(b=>b.find(x=>x.name===changes[0]).text='true'),ids),/RESOURCE_POWERSHELL_NOT_DISABLED/);
   assert.throws(()=>plan(baseline,{...ids,expectedOwner:'other'}),/RESOURCE_OWNER_MISMATCH/);
+});
+
+test('preparation inventory is owner-gated, read-only and distinct from candidate inspection',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/companion-resource-stage-readonly.yml',import.meta.url),'utf8');
+  assert.match(workflow,/prepare_candidate:\n[^\n]+\n\s+required: false\n\s+type: boolean\n\s+default: false/);
+  assert.match(workflow,/PREPARE_CANDIDATE: \$\{\{ inputs.prepare_candidate \}\}/);
+  assert.match(workflow,/Preparation inventory and existing candidate inspection are distinct modes/);
+  assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
+  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
 });
