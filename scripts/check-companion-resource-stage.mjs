@@ -397,9 +397,52 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
     ...(preparationProof||{})};
 }
 
+// Diagnostic only: canonical configuration is not independent owner approval.
+// Observe the live SHA, compare owner identities against checked-out main, then
+// run the existing read-only gates. Never use this result as an activation grant.
+export async function observeCanonicalResourceStage({accountId,apiToken,canonicalConfig,authTemplate,fetchImpl=fetch}={}){
+  const vars=canonicalConfig?.vars;
+  if(canonicalConfig?.name!=='meliturgos'||!validId(vars?.MCP_OAUTH_OWNER_SUB)||
+     !validId(vars?.MELITURGOS_USER)||vars.MCP_RESOURCE_URL!==resource||
+     vars.MCP_OAUTH_ISSUER!==issuer||vars.MCP_OAUTH_VALIDATION_MODE!=='service-binding'||
+     (vars.MEL_PERMISSION_OWNER_ID!==undefined&&!validId(vars.MEL_PERMISSION_OWNER_ID)))
+    throw fail('RESOURCE_CANONICAL_CONFIG_INVALID');
+  const observed=await observeProductionProvenance({accountId,apiToken,fetchImpl});
+  const options={accountId,apiToken,authTemplate,fetchImpl,expectedSha:observed.deployed_sha,
+    expectedSubject:vars.MCP_OAUTH_OWNER_SUB,expectedActor:vars.MELITURGOS_USER,
+    expectedOwner:vars.MEL_PERMISSION_OWNER_ID??vars.MELITURGOS_USER};
+  const baseline=await inspectResourceStage(options);
+  if(baseline.resource_version!==observed.cloudflare_version_id)throw fail('RESOURCE_CANONICAL_BASELINE_CHANGED');
+  let preparation=null,preparationError=null;
+  try{
+    preparation=await inspectResourceStage({...options,prepareCandidate:true});
+    if(preparation.resource_version!==baseline.resource_version||preparation.auth_version!==baseline.auth_version)
+      throw fail('RESOURCE_CANONICAL_BASELINE_CHANGED');
+  }catch(error){
+    preparation=null;
+    preparationError=error?.code&&/^[A-Z0-9_]+$/.test(error.code)?error.code:'RESOURCE_PREPARATION_OBSERVATION_FAILED';
+  }
+  // Recheck the baseline even when the optional beta API is unavailable.
+  const final=await inspectResourceStage(options);
+  if(final.resource_version!==baseline.resource_version||final.auth_version!==baseline.auth_version)
+    throw fail('RESOURCE_CANONICAL_BASELINE_CHANGED');
+  return {...final,...(preparation||{}),observation_only:true,canonical_identity_match:true,
+    independent_owner_approval_verified:false,preparation_observed:!!preparation,
+    preparation_error:preparationError,candidate_upload_ready:false,activation_approved:false,
+    device_grant_verified:false,consent_verified:false,execution_verified:false};
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{
     const template=JSON.parse(readFileSync(new URL('../wrangler.companion-auth.jsonc',import.meta.url),'utf8'));
+    if(process.argv[2]==='--observe-canonical'){
+      if(process.argv.length!==3)throw fail('RESOURCE_CANONICAL_CONFIG_INVALID');
+      const canonicalConfig=JSON.parse(readFileSync(new URL('../wrangler.jsonc',import.meta.url),'utf8'));
+      const proof=await observeCanonicalResourceStage({canonicalConfig,authTemplate:template,
+        accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN});
+      console.log(JSON.stringify(proof));
+    }else{
+    if(process.argv.length!==2)throw fail('RESOURCE_PREPARATION_MODE_INVALID');
     const preparation=process.env.PREPARE_CANDIDATE||'false';
     if(!['true','false'].includes(preparation))throw fail('RESOURCE_PREPARATION_MODE_INVALID');
     const proof=await inspectResourceStage({authTemplate:template,accountId:process.env.CLOUDFLARE_ACCOUNT_ID,
@@ -407,6 +450,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
       expectedSubject:process.env.EXPECTED_OAUTH_SUBJECT,expectedActor:process.env.EXPECTED_MEL_ACTOR,
       expectedOwner:process.env.EXPECTED_BROKER_OWNER,candidateVersion:process.env.EXPECTED_CANDIDATE_VERSION,prepareCandidate:preparation==='true'});
     console.log(JSON.stringify(proof));
+    }
   }catch(error){
     console.error(error?.code&&/^[A-Z0-9_]+$/.test(error.code)?error.code:'RESOURCE_PREFLIGHT_FAILED');
     process.exitCode=1;
