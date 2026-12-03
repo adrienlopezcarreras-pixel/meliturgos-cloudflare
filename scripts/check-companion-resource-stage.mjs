@@ -168,13 +168,13 @@ export function verifyResourceStageRuntime(baseline,candidate,{baselineVersion,c
     const value=response?.result,resources=value?.resources;
     const runtime=resources?.script_runtime;
     if(response?.success!==true||value?.id!==id||!runtime||typeof runtime!=='object'||Array.isArray(runtime)||
-       typeof runtime.compatibility_date!=='string'||!/^\\d{4}-\\d{2}-\\d{2}$/.test(runtime.compatibility_date)||
+       typeof runtime.compatibility_date!=='string'||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T00:00:00(?:[.]000)?Z)?$/.test(runtime.compatibility_date)||
        !Array.isArray(runtime.compatibility_flags)||runtime.compatibility_flags.some(flag=>typeof flag!=='string'||!flag)||
        new Set(runtime.compatibility_flags).size!==runtime.compatibility_flags.length)
       throw fail('RESOURCE_RUNTIME_UNAVAILABLE');
     // Preserve all visible resource settings, including unknown fields.
     const {bindings,...rest}=resources;
-    return canonical({...rest,script_runtime:{...runtime,compatibility_flags:[...runtime.compatibility_flags].sort()}});
+    return canonical({...rest,script_runtime:{...runtime,compatibility_date:runtime.compatibility_date.slice(0,10),compatibility_flags:[...runtime.compatibility_flags].sort()}});
   };
   if(JSON.stringify(read(baseline,baselineVersion))!==JSON.stringify(read(candidate,candidateVersion)))
     throw fail('RESOURCE_RUNTIME_CHANGED');
