@@ -45,3 +45,41 @@ export function selectRelayLogRuns(runs, { repository, currentRunId, now = Date.
   }).sort((a,b) => Date.parse(b.created_at)-Date.parse(a.created_at) || b.id-a.id)
     .slice(0,bound).map(run=>run.id);
 }
+
+// Download one already-selected job log. Never forward the credential to storage.
+// A single HTTPS redirect to GitHub's known log storage is permitted.
+export async function downloadRelayJobLog({repository,jobId,token,fetchImpl=fetch}={}) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository || '') ||
+      !Number.isSafeInteger(jobId) || jobId<=0 || typeof token!=='string' || !token) return null;
+  try {
+    const signal=AbortSignal.timeout(20000);
+    let response=await fetchImpl('https://api.github.com/repos/'+repository+'/actions/jobs/'+jobId+'/logs',{
+      headers:{authorization:'Bearer '+token,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28'},
+      redirect:'manual',signal
+    });
+    if ([301,302,303,307,308].includes(response.status)) {
+      const location=new URL(response.headers.get('location') || '');
+      if (location.protocol!=='https:' || location.username || location.password || location.port ||
+          !(/^[a-z0-9-]+\.blob\.core\.windows\.net$/.test(location.hostname) ||
+            location.hostname==='actions.githubusercontent.com' ||
+            location.hostname.endsWith('.actions.githubusercontent.com'))) return null;
+      response=await fetchImpl(location.href,{redirect:'error',signal});
+    }
+    if (response.status!==200 || !response.body) return null;
+    const max=2000000;
+    if (Number(response.headers.get('content-length'))>max) return null;
+    const reader=response.body.getReader();
+    const decoder=new TextDecoder('utf-8',{fatal:true});
+    let size=0, logs='';
+    try {
+      while(true) {
+        const {done,value}=await reader.read();
+        if(done) break;
+        size+=value.byteLength;
+        if(size>max) return null;
+        logs+=decoder.decode(value,{stream:true});
+      }
+      return logs+decoder.decode();
+    } finally { await reader.cancel().catch(()=>{}); }
+  } catch { return null; }
+}
