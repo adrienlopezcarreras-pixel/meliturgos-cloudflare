@@ -83,3 +83,17 @@ export async function downloadRelayJobLog({repository,jobId,token,fetchImpl=fetc
     } finally { await reader.cancel().catch(()=>{}); }
   } catch { return null; }
 }
+
+// Only the canonical relay job in the selected run may supply acceptance evidence.
+export function selectRelayLogJob(jobs, runId) {
+  if (!Array.isArray(jobs) || !Number.isSafeInteger(runId) || runId <= 0) return null;
+  const matches = jobs.filter(job => job?.name === 'relay' && job.run_id === runId);
+  if (matches.length !== 1) return null;
+  const job = matches[0];
+  if (!Number.isSafeInteger(job.id) || job.id <= 0 || job.status !== 'completed' ||
+      !Array.isArray(job.steps)) return null;
+  const steps = job.steps.filter(step => step?.name === 'Heartbeat, claim and dispatch queued GitHub actions');
+  if (steps.length !== 1 || steps[0].status !== 'completed' ||
+      !['success','failure','cancelled'].includes(steps[0].conclusion)) return null;
+  return job.id;
+}
