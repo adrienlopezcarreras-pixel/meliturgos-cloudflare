@@ -154,7 +154,7 @@ async function answerOnPc(env, inputs) {
   return { response: local.text, model: local.model || 'pc:qwen3:8b', local: true, provider: 'local-pc' };
 }
 
-export function withNeuronBudget(env, { now = () => Date.now(), background = false, localRun = answerOnPc, trackedCutoverSha = null } = {}) {
+export function withNeuronBudget(env, { now = () => Date.now(), background = false, localRun = answerOnPc, trackedCutoverSha = null, untrackedAdmission = null } = {}) {
   const ai = env?.AI;
   if (!ai || ai.__melNeuronBudget || !env?.DB) return env;
   const db = env.DB;
@@ -197,6 +197,13 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
         await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state: 'NOT_SENT' });
         signal.throwIfAborted();
       }
+    }
+    // Admission refusal must occur outside the accounting finally block.
+    // Local routing has already completed; no provider call has been made.
+    if (!trackedId && untrackedAdmission !== null) {
+      const proof = await untrackedAdmission(db);
+      if (proof?.kind !== 'OBSERVED_LEGACY_ALLOWED') throw budgetError(proof?.code || 'METER_UNTRACKED_STATE_UNAVAILABLE');
+      signal?.throwIfAborted();
     }
     let output;
     try { output = await ai.run(model, requestInputs, options); }

@@ -77,6 +77,7 @@ test('removing the flag cannot reopen legacy cloud after initialization or drain
   if(phase==='DRAINING')await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:2,target:'SHARED_READY'});
  }
  assert.equal(calls,0);
+ const budget=await readNeuronBudget(db,{now:t});assert.equal(budget.calls,0);assert.equal(budget.neurons,0);
 }));
 test('installed but uninitialized cutover does not disable legacy cloud',async()=>{
  const db=sqliteD1();try{
@@ -85,3 +86,18 @@ test('installed but uninitialized cutover does not disable legacy cloud',async()
  await env.AI.run(model,input);assert.equal(calls,1);
  }finally{db.close();}
 });
+
+test('untracked guard read failure does not invoke or debit cloud',async()=>{
+ const db=sqliteD1();try{
+ let calls=0;
+ const unavailable={prepare(sql){if(sql.includes('sqlite_master'))throw Error('catalog unavailable');return db.prepare(sql);}};
+ const env=withRuntimeNeuronMeter({DB:unavailable,AI:{run:async()=>{calls++;return result;}}},{now:()=>t});
+ await assert.rejects(env.AI.run(model,input),{code:'METER_UNTRACKED_STATE_UNAVAILABLE'});
+ assert.equal(calls,0);const budget=await readNeuronBudget(db,{now:t});assert.equal(budget.calls,0);assert.equal(budget.neurons,0);
+ }finally{db.close();}
+});
+test('local PC remains available when untracked cloud admission is blocked',()=>fixture(async db=>{
+ let calls=0;const env=withRuntimeNeuronMeter({DB:db,AI:{run:async()=>{calls++;return result;}}},{now:()=>t,localRun:async()=>({response:'local',local:true})});
+ const answer=await env.AI.run(model,{messages:[{role:'user',content:'fixture'}]});
+ assert.equal(answer.response,'local');assert.equal(calls,0);assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
+}));
