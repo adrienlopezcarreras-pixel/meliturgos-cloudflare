@@ -104,7 +104,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.35";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.36";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1583,9 +1583,13 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  if(expectedWindow!==undefined&&(action==="windows.app.open"||expected===undefined||
     typeof expectedWindow!=="string"||!/^[1-9][0-9]{0,18}$/.test(expectedWindow)))
   return json({ok:false,code:"INVALID_EXPECTED_WINDOW"},400);
+ const expectedContext=b.expected_input_context;
+ if(expectedContext!==undefined&&(action!=="windows.input.type"||expectedWindow===undefined||!/^firefox(?:\.exe)?$/i.test(expected||"")||typeof expectedContext!=="string"||!/^[a-f0-9]{64}$/.test(expectedContext)))
+  return json({ok:false,code:"INVALID_EXPECTED_INPUT_CONTEXT"},400);
  const encoded=JSON.stringify({...payload,
    ...(expected===undefined?{}:{expected_process:expected}),
-   ...(expectedWindow===undefined?{}:{expected_window:expectedWindow})});
+   ...(expectedWindow===undefined?{}:{expected_window:expectedWindow}),
+   ...(expectedContext===undefined?{}:{expected_input_context:expectedContext})});
  if(new TextEncoder().encode(encoded).byteLength>20000)return json({ok:false,code:"PROPOSAL_TOO_LARGE"},413);
  const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();
  const device=normalizeDevice(row);
@@ -1596,7 +1600,7 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  if(expectedWindow!==undefined||isWindowAction){
   const engineSeen=Number(device.metadata?.engine_direct_heartbeat_at);
   const now=Date.now();
-  if(!versionAtLeast(device.metadata?.engine_version,isGeometryAction?"1.5.27":isAltTab?"1.5.26":isTaskbarClick?"1.5.25":"1.5.22")||
+  if(!versionAtLeast(device.metadata?.engine_version,expectedContext!==undefined?"1.5.36":isGeometryAction?"1.5.27":isAltTab?"1.5.26":isTaskbarClick?"1.5.25":"1.5.22")||
      !Number.isSafeInteger(engineSeen)||engineSeen<=0||engineSeen>now||now-engineSeen>=35_000)
    return json({ok:false,code:"COMPANION_EXPECTED_WINDOW_UNSUPPORTED"},409);
  }
@@ -1624,7 +1628,7 @@ export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal,
  if(body?.ok!==true||body.status!=="QUEUED")throw new Error("SIGNED_PROPOSAL_REJECTED");
  return {request_id:body.request_id,status:body.status};
 }
-async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=false){
+async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=false,supportsInputContext=false){
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  await proposalTables(env);
@@ -1647,6 +1651,8 @@ async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=fa
  const payload=parse(row.payload_json,{});
  // Older motors could ignore expected_window on otherwise supported actions.
  if(!supportsWindowBinding&&(["windows.window.activate","windows.window.close","windows.window.move","windows.window.resize"].includes(row.action)||payload.expected_window!==undefined))
+  return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
+ if(payload.expected_input_context!==undefined&&(!supportsInputContext||!versionAtLeast(a.device.metadata?.engine_version,"1.5.36")))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  // Sign first so a signing failure leaves the proposal eligible for claim.
  const body={schema:PROPOSAL_SCHEMA,computer_id:a.device.id,nonce:row.nonce,issued_at:row.issued_at,action:row.action,payload};
@@ -1776,7 +1782,7 @@ export async function maybeHandleComputerApi(request,env){
   const rawWait=url.searchParams.get("wait_ms");
   if(rawWait!==null&&(!/^\d{1,4}$/.test(rawWait)||Number(rawWait)>1200))
    return json({ok:false,code:"INVALID_PROPOSAL_WAIT"},400);
-  return deviceNextProposal(env,a,Number(rawWait||0),request.signal,url.searchParams.get("window_binding")==="1");
+  return deviceNextProposal(env,a,Number(rawWait||0),request.signal,url.searchParams.get("window_binding")==="1",url.searchParams.get("input_context_binding")==="1");
  }
  if(url.pathname===COMPUTER_ROUTES.proposalControlState&&request.method==="GET"){
   return deviceProposalState(env,a,url);
