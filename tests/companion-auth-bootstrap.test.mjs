@@ -548,3 +548,40 @@ test('version API normalizes only the documented calendar-date or midnight UTC c
     assert.throws(()=>authVersionSettings(response(date),id),/AUTH_VERSION_SETTINGS_INVALID/);
   }
 });
+
+
+test('PowerShell metadata observation reports the stage without granting release or execution', async () => {
+  const {observePowerShellDiscovery, inspectPowerShellDiscovery} = await import('../scripts/check-companion-powershell-discovery.mjs');
+  const issuer = melConfig.vars.MCP_OAUTH_ISSUER, resource = melConfig.vars.MCP_RESOURCE_URL;
+  const base = ['companion:status','companion:control'];
+  const shell = [...base,'companion:powershell'];
+  const auth = {issuer,scopes_supported:base};
+  const rp = {resource,authorization_servers:[issuer],scopes_supported:base};
+  const cases = [
+    [auth,rp,'disabled'],
+    [{...auth,scopes_supported:shell},rp,'auth-only'],
+    [{...auth,scopes_supported:shell},{...rp,scopes_supported:shell},'enabled'],
+    [auth,{...rp,scopes_supported:shell},'inconsistent'],
+    [auth,{...rp,scopes_supported:['companion:status']},'inconsistent'],
+    [{...auth,issuer:'https://wrong.test'},rp,'inconsistent'],
+    [auth,{...rp,authorization_servers:[issuer,'https://wrong.test']},'inconsistent'],
+    [auth,{...rp,scopes_supported:'companion:status'},'inconsistent'],
+  ];
+  for (const [a,r,mode] of cases) {
+    const calls = [];
+    const fetcher = async (url,options) => {
+      calls.push(url);
+      assert.equal(options.redirect,'error');
+      assert.deepEqual(options.headers,{accept:'application/json'});
+      assert.equal(options.method,undefined);
+      return {ok:true,json:async()=>url.startsWith(issuer)?a:r};
+    };
+    assert.deepEqual(await observePowerShellDiscovery(fetcher),{
+      observed_mode:mode,metadata_consistent:mode!=='inconsistent',
+      activation_approved:false,consent_verified:false,execution_verified:false,
+    });
+    assert.equal(calls.length,2);
+    await assert.rejects(inspectPowerShellDiscovery('--observe',fetcher),/INVALID_EXPECTED_MODE/);
+  }
+  await assert.rejects(observePowerShellDiscovery(async()=>({ok:false})),/DISCOVERY_HTTP_ERROR/);
+});
