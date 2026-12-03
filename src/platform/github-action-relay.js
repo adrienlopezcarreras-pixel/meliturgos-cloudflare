@@ -140,9 +140,9 @@ export class D1GitHubActionRelayStore {
       if (current.status === normalized) return current;
       throw relayError('GITHUB_RELAY_JOB_NOT_CLAIMABLE', 409);
     }
-    await this.db.prepare(`UPDATE github_action_relay_jobs SET
+    const write = await this.db.prepare(`UPDATE github_action_relay_jobs SET
       status=?,result_json=?,error=?,updated_at=?,completed_at=?
-      WHERE id=?`)
+      WHERE id=? AND status=? AND updated_at=?`)
       .bind(
         normalized,
         result == null ? null : JSON.stringify(result),
@@ -150,7 +150,12 @@ export class D1GitHubActionRelayStore {
         now,
         now,
         String(id),
+        current.status,
+        current.updated_at,
       ).run();
-    return this.get(id);
+    const latest = await this.get(id);
+    if (Number(write?.meta?.changes ?? write?.changes ?? 0) === 1) return latest;
+    if (latest?.status === normalized) return latest;
+    throw relayError('GITHUB_RELAY_JOB_NOT_CLAIMABLE', 409);
   }
 }
