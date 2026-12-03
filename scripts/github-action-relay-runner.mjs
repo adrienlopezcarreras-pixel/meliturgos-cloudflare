@@ -282,6 +282,14 @@ async function main() {
           continue;
         }
         failed += 1;
+        // Only explicit rejection statuses establish that no dispatch was accepted.
+        // Leave ambiguous outcomes CLAIMED for durable investigation, not FAILED.
+        const rejected = error?.code === 'GITHUB_RELAY_DISPATCH_FAILED' &&
+          [400, 401, 403, 404, 422, 429].includes(error?.status);
+        if (!rejected) {
+          console.error(`GitHub relay dispatch outcome unresolved ${job.id}`);
+          continue;
+        }
         await worker('/api/internal/github-action-relay/result', {
           job_id: job.id,
           status: 'FAILED',
