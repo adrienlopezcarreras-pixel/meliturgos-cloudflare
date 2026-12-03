@@ -308,8 +308,8 @@ test('GitHub relay PR checks cannot queue behind the live production watcher',()
  const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
  const legacy=read('github-action-relay'),entry=read('linux-contracts-ci');
  const f=families.find(x=>x.name==='github-action-relay');assert.ok(f);
- assert.equal(f.paths.length,13);
- assert.deepEqual(f.tests,['tests/gen2/github-actions-oidc.test.mjs','tests/gen2/github-action-relay.test.mjs','tests/gen2/github-action-relay-watch.test.mjs','tests/gen2/platform-control-capabilities.test.mjs']);
+ assert.equal(f.paths.length,15);
+ assert.deepEqual(f.tests,['tests/gen2/github-actions-oidc.test.mjs','tests/gen2/github-action-relay.test.mjs','tests/gen2/github-action-relay-watch.test.mjs','tests/gen2/github-action-relay-reconciliation.test.mjs','tests/gen2/platform-control-capabilities.test.mjs']);
  for(const path of f.paths){
   assert.ok(entry.includes("      - '"+path+"'"),path);
   const plan=select([path]);assert.ok(plan.families.includes(f.name),path);
