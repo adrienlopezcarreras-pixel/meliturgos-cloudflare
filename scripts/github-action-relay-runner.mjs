@@ -223,13 +223,13 @@ async function dispatch(job) {
 async function recoverPreviousReceipts() {
   // Preview and production share the GitHub workflow but not the D1 queue.
   // Recovery is production-only until preview provenance is separately bound.
-  if (WATCH_SECONDS === 0) return;
+  if (WATCH_SECONDS === 0 || BASE_URL !== 'https://meliturgos.adrien-lopezcarreras.workers.dev') return;
   const response = await worker('/api/internal/github-action-relay/reconciliation-candidates', {limit: 5});
   if (!Array.isArray(response?.candidates) || !response.candidates.length) return;
   const runs = await githubJson(`/repos/${REPOSITORY}/actions/workflows/github-action-relay.yml/runs?branch=main&status=completed&per_page=20`);
   const summary = await reconcileRelayClaims({
     candidates: response.candidates, runs: runs.workflow_runs, repository: REPOSITORY,
-    currentRunId: RUN_ID, token: GH_TOKEN,
+    currentRunId: RUN_ID, workerOrigin: BASE_URL, token: GH_TOKEN,
     readJobs: async runId => (await githubJson(`/repos/${REPOSITORY}/actions/runs/${runId}/jobs?per_page=100`)).jobs,
     writeReceipt: body => worker('/api/internal/github-action-relay/result', body),
   });
@@ -278,7 +278,7 @@ async function main() {
         // GitHub retains runner logs independently of the D1 result write.
         // Emit only bounded correlation metadata, never inputs or credentials.
         console.log('GITHUB_RELAY_ACCEPTANCE_EVIDENCE ' + JSON.stringify({
-          job_id: job.id, repository: result.repository, workflow: result.workflow,
+          job_id: job.id, repository: result.repository, workflow: result.workflow, worker_origin: BASE_URL,
           ref: result.ref, relay_run_id: result.relay_run_id,
           dispatched_at: result.dispatched_at, http_status: result.http_status,
         }));
