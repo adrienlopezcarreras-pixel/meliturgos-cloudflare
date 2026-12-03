@@ -20,7 +20,8 @@ async function setup(fn,{start=true}={}){
   if(start)assert.equal((await transitionGlobalQuotaLab(db,{id:req.id,day,now,type:'START'})).status,'STARTED');
   const fixture={schema:'mel.max2.mock-workers-result/v1',model,requestDigest:cloudPlan[0].requestDigest,result:{response:'mock output',usage:{prompt_tokens:1000,completion_tokens:500,total_tokens:1500}}};
   const tick=(patch={})=>reconcileMax2MeasuredFixtureLab(db,s,{cloudPlan,configuredCap:400,stepIndex:0,messages,fixture,now,...patch});
-  const budget=()=>db.prepare('SELECT neurons,calls FROM mel_ai_neuron_budget WHERE day=?').bind(day).first();
+  // node:sqlite returns null-prototype rows; normalize only the row container.
+  const budget=async()=>{const row=await db.prepare('SELECT neurons,calls FROM mel_ai_neuron_budget WHERE day=?').bind(day).first();assert.ok(row,'budget row must exist');return {...row};};
   await fn({db,tick,fixture,budget,req});
  }finally{db.close();}
 }
