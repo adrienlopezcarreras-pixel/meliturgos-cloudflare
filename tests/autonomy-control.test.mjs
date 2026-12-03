@@ -262,3 +262,20 @@ test('failed mission repair PAUSE cannot be overwritten or auto-resumed by a rel
     assert.equal(isMissionRepairAutonomyPause(persisted),true);
   } finally { db.close(); }
 });
+
+// A slow runtime readiness check must not overwrite a newer rollback pause.
+test('stale automatic MAX writers cannot restore a rejected SHA over a staged rollback', async () => {
+  const db=sqliteD1();
+  try {
+    const active=await setOwnerMaxAutonomy(db,{enabled:true,paused:false,source:'owner-ui',launch_approved_sha:null});
+    const stopped=await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'release-rollback-restore',reason:'restore-predeploy-autonomy-state',launch_approved_sha:null,launch_approved_at:null,launch_gate_digest:null});
+    for (const source of ['autonomous-launch-bind','rollback-auto-resume','survival-mode']) {
+      await assert.rejects(()=>setOwnerMaxAutonomy(db,{enabled:true,paused:false,source,expected_updated_at:active.updated_at,launch_approved_sha:'a'.repeat(40)}),e=>e?.code==='AUTONOMY_CONTROL_CHANGED');
+      const current=await getAutonomyControl(db);
+      assert.equal(current.updated_at,stopped.updated_at);
+      assert.equal(current.paused,true);
+      assert.equal(current.max_autonomy,false);
+      assert.equal(current.launch_approved_sha,null);
+    }
+  } finally {db.close();}
+});
