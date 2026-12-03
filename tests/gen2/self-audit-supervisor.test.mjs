@@ -997,3 +997,56 @@ test('repair admission uses the canonical lane and checks passive duplicate obje
     assert.deepEqual(await readSelfAuditRepairAdmission(db),{available:true});
   } finally {db.close();}
 });
+
+test('unadmitted weekly finding survives an hourly pass and is admitted exactly once', async () => {
+  const store=new MemoryStateStore();
+  const now=Date.UTC(2026,9,15,12);
+  let available=false, admissions=0, measured=0;
+  const bus=fakeBus();
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    readRepairAdmission:async()=>available?{available:true}:{available:false,reason:'REPAIR_ADMISSION_BUSY'},
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>{measured++;return {ok:false,status:'DOMAIN_AUDIT_FAILED',findings:[{code:'PENDING_TEST',detail:'pending anomaly'}]};},
+    enqueueDevelopment:async({goal})=>{if(goal.includes('PENDING_TEST'))admissions++;return {job_id:'pending-repair'};},
+  });
+  const first=await runMelSelfAuditSupervisor({}, {bus,stateStore:store,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now,deps});
+  assert.equal(first.report.repair.reason,'REPAIR_ADMISSION_BUSY');
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings[0].code,'PENDING_TEST');
+  available=true;
+  const hourly={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const second=await runMelSelfAuditSupervisor({}, {...hourly,now:now+3600000});
+  assert.equal(second.report.repair.queued,true);
+  assert.equal(store.state.outcome_repairs.PENDING_TEST.job_id,'pending-repair');
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+  await runMelSelfAuditSupervisor({}, {...hourly,now:now+7200000});
+  assert.equal(admissions,1);
+  assert.equal(measured,1);
+});
+
+test('expired or failed-refresh pending observation never admits a stale repair', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  store.state.pending_outcome_findings={'domain-audit':{observed_at:now-8*86400000,findings:[{code:'STALE_TEST',detail:'old anomaly'}],needs_refresh:false}};
+  let admitted=0;
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    enqueueDevelopment:async({goal})=>{if(goal.includes('STALE_TEST'))admitted++;return {job_id:'unrelated'};},
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>({ok:false,findings:[],measurement_complete:false}),
+  });
+  const options={bus:fakeBus(),stateStore:store,deps};
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now});
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].needs_refresh,true);
+  store.state.pending_outcome_findings['domain-audit'].observed_at=now;
+  store.state.pending_outcome_findings['domain-audit'].needs_refresh=false;
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now:now+1000});
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].needs_refresh,true);
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+3600000});
+  assert.equal(admitted,0);
+  deps.runDomainAudit=async()=>({ok:true,findings:[],measurement_complete:true});
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now:now+7200000});
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+});
