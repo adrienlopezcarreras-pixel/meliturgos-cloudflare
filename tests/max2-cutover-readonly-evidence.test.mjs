@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {readMax2CutoverEvidence} from '../scripts/read-max2-cutover-evidence.mjs';
+const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0}={}){
+ let versionReads=0,stateReads=0,ownerReads=0;
+ return async(url,init)=>{
+  if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
+  if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
+  assert.ok(url.endsWith('/query'));const {sql}=JSON.parse(init.body);assert.match(sql,/^(SELECT|WITH control)/);
+  let rows;
+  if(sql.includes('sqlite_master'))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
+  else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
+  else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
+  else{stateReads++;rows=uninitialized?[]:[{phase,revision:stateChanged&&stateReads>1?4:3,worker_sha:sha,open_count:openCount,unresolved_count:unresolvedCount}];}
+  return Response.json({success:true,result:[{success:true,meta:{rows_written:writes},results:rows}]});
+ };
+}
+test('read-only cutover report never grants activation even at shared-ready',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
+ assert.equal(p.ok,true);assert.equal(p.cutover.phase,'SHARED_READY');assert.equal(p.activation_authorized,false);assert.equal(p.rows_written,0);
+ assert.ok(p.blockers.includes('INDEPENDENT_OLD_WORKER_DRAIN_PROOF_REQUIRED'));
+});
+test('read-only cutover report identifies absent schema without creating it',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({absent:true})});
+ assert.equal(p.ok,true);assert.equal(p.cutover.phase,'SCHEMA_ABSENT');assert.equal(p.activation_authorized,false);
+});
+test('read-only cutover report refuses changing deployment or nonzero writes',async()=>{
+ for(const opts of [{changed:true},{writes:1}]){
+  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport(opts)});
+  assert.equal(p.ok,false);assert.equal(p.activation_authorized,false);
+ }
+});
+
+test('cutover diagnostic refuses a change of owner revision during observation',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({ownerChanged:true})});
+ assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_OWNER_CONTROL_CHANGED');assert.equal(p.activation_authorized,false);
+});
+test('cutover diagnostic preserves owner stop and exact-SHA approval blockers',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({paused:true,approvedSha:'b'.repeat(40)})});
+ assert.equal(p.ok,true);assert.equal(p.owner_control.paused,true);assert.equal(p.activation_authorized,false);
+ assert.ok(p.blockers.includes('OWNER_CONTROL_NOT_RUNNING'));assert.ok(p.blockers.includes('OWNER_EXACT_SHA_APPROVAL_UNPROVEN'));
+});
+
+ test('cutover workflow uses a dedicated read-only credential and checks both actors',()=>{
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const s=readFileSync(new URL('../scripts/read-max2-cutover-evidence.mjs',import.meta.url),'utf8');
+ assert.match(w,/permissions:\n  contents: read/);
+ assert.equal((w.match(/github\.actor == github\.repository_owner && github\.triggering_actor == github\.repository_owner/g)||[]).length,2);
+ assert.equal((w.match(/ref: \$\{\{ github\.sha \}\}/g)||[]).length,2);
+ assert.match(w,/MAX2_CLOUDFLARE_READONLY_TOKEN: \$\{\{ secrets\.MAX2_CLOUDFLARE_READONLY_TOKEN \}\}/);
+ assert.match(w,/if \[ -z "\$MAX2_CLOUDFLARE_READONLY_TOKEN" \]; then/);
+ assert.doesNotMatch(w,/secrets\.CLOUDFLARE_API_TOKEN|contents: write/);
+ assert.match(s,/apiToken:process\.env\.MAX2_CLOUDFLARE_READONLY_TOKEN/);
+ assert.doesNotMatch(s,/process\.env\.CLOUDFLARE_API_TOKEN/);
+ });
+ test('missing dedicated read access fails before network observation',async()=>{
+ const p=await readMax2CutoverEvidence({...base,apiToken:'',fetchImpl:()=>assert.fail('unexpected network request')});
+ assert.equal(p.code,'CUTOVER_READ_ACCESS_UNAVAILABLE');assert.equal(p.activation_authorized,false);
+ });
+
+
+test('uninitialized cutover requires an empty receipt registry',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({uninitialized:true})});
+ assert.equal(p.ok,true);assert.equal(p.cutover.phase,'NOT_INITIALIZED');assert.equal(p.activation_authorized,false);
+ for(const [receiptCount,code] of [[1,'CUTOVER_ORPHAN_RECEIPTS'],[10,'CUTOVER_ORPHAN_RECEIPTS'],[-1,'CUTOVER_STATE_INVALID'],['0','CUTOVER_STATE_INVALID']]){
+  const rejected=await readMax2CutoverEvidence({...base,fetchImpl:transport({uninitialized:true,receiptCount})});
+  assert.equal(rejected.ok,false);assert.equal(rejected.code,code);assert.equal(rejected.activation_authorized,false);
+ }
+});
+test('partial cutover schema fails closed',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({partialSchema:true})});
+ assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_SCHEMA_INCOMPLETE');assert.equal(p.activation_authorized,false);
+});
+test('cutover state revision changes invalidate the observation',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({stateChanged:true})});
+ assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_OBSERVATION_CHANGED');assert.equal(p.activation_authorized,false);
+});
+test('pending and unresolved receipts remain explicit blockers',async()=>{
+ for(const counts of [{openCount:2},{unresolvedCount:1}]){
+  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({...counts,phase:'DRAINING'})});
+  assert.equal(p.ok,true);assert.ok(p.blockers.includes('UNRESOLVED_TRACKED_CALLS'));assert.ok(p.blockers.includes('TRACKED_DRAIN_NOT_COMPLETE'));assert.equal(p.activation_authorized,false);
+ }
+});
+
+
+test('PR contract checks exact head without credentials or live observation',()=>{
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ assert.match(w,/^  pull_request:/m);
+ const job=w.split('  pr-contract:\n')[1].split('  contract:\n')[0];
+ assert.ok(job.includes("github.event_name == 'pull_request'"));
+ assert.ok(job.includes('github.event.pull_request.head.sha'));
+ assert.ok(job.includes('node --test tests/max2-cutover-readonly-evidence.test.mjs'));
+ assert.doesNotMatch(job,/secrets\.|npm ci|read-max2-cutover-evidence\.mjs/);
+ assert.equal((w.match(/github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/g)||[]).length,2);
+});

@@ -1,0 +1,82 @@
+name: MAX2 cutover read-only evidence
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/max2-cutover-readonly-evidence.yml'
+      - 'scripts/read-max2-cutover-evidence.mjs'
+      - 'scripts/read-production-provenance.mjs'
+      - 'scripts/read-autonomy-d1-evidence.mjs'
+      - 'tests/max2-cutover-readonly-evidence.test.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: max2-cutover-readonly-evidence
+  cancel-in-progress: false
+
+jobs:
+  pr-contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - run: node --test tests/max2-cutover-readonly-evidence.test.mjs
+  contract:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - run: node --test tests/max2-cutover-readonly-evidence.test.mjs
+  observe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Observe production identity and tracked meter state without mutation
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MAX2_CLOUDFLARE_READONLY_TOKEN: ${{ secrets.MAX2_CLOUDFLARE_READONLY_TOKEN }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          if [ -z "$MAX2_CLOUDFLARE_READONLY_TOKEN" ]; then
+            echo 'Dedicated read-only Workers and D1 credential required; no deployment-token fallback.'
+            exit 1
+          fi
+          node scripts/read-max2-cutover-evidence.mjs | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
+      - name: Retain sanitized observation
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: max2-cutover-readonly-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/max2-cutover-readonly-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
