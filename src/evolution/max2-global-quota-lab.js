@@ -47,6 +47,14 @@ function checkpointGate(f,id,day,missionId){
    gate.sql+=" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='VERIFIED' AND last_seen=? AND metadata_json=? AND ?>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)))";
    gate.args.push('runtime-proof:cloudflare-zero-cost',p.lastSeen,p.raw,p.expiresAt);
   }
+  if(f.journals!==undefined){
+   if(!Array.isArray(f.journals)||f.journals.length!==c.revision-1)return null;
+   for(const j of f.journals){
+    if(!j||!digest(j.id)||typeof j.raw!=='string'||j.raw.length>262144)return null;
+    gate.sql+=" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='MAX2_LAB_MOCK_RESULT' AND metadata_json=?)";
+    gate.args.push('max2-lab:mock-result:'+j.id,j.raw);
+   }
+  }
   return gate;
  }catch{return null;}
 }

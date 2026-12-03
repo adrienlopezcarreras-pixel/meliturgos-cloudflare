@@ -159,3 +159,40 @@ test('read-only evidence lookup cannot settle a journal after storage interrupti
  assert.equal((await readMax2MockDispatchEvidenceLab(db,snapshot,options)).code,'LAB_MEASURED_NOT_SETTLED');
  assert.deepEqual(await q(db),{neurons:100,calls:0});
 }));
+
+const strictOpts={...options,messagesByStep:[messages,messages]};
+const appendMeasured=(db,proof)=>appendMax2SharedCheckpointLab(db,snapshot,strictOpts,{expectedRevision:1,proof});
+const secondSnapshot={...snapshot,operation:{...snapshot.operation,phase:'IMPLEMENT',requestDigest:cloudPlan[1].requestDigest}};
+const secondDispatch=(db,fn)=>tickMax2MockDispatchLab(db,secondSnapshot,{...strictOpts,stepIndex:1,mockInvoke:fn});
+test('strict checkpoint rejects overrun before advancing proof prefix',()=>fixture(async db=>{
+ const x=await completed(db,{response:'too large',usage:{prompt_tokens:1000,completion_tokens:2000}});
+ assert.equal((await appendMeasured(db,measuredProof(x))).code,'LAB_MEASURED_PROOF_OUTPUT_UNUSABLE');
+ assert.equal((await cp(db)).state.revision,1);
+}));
+test('strict dispatch refuses legacy checkpoint with forged plan output',()=>fixture(async db=>{
+ const x=await completed(db);
+ assert.equal((await add(db,1,measuredProof(x,{outputDigest:dg(99)}))).kind,'COMMITTED');
+ let calls=0;assert.equal((await secondDispatch(db,async()=>{calls++;return result;})).code,'LAB_MEASURED_PROOF_DIGEST_MISMATCH');assert.equal(calls,0);
+}));
+test('valid measured checkpoint allows next phase and exact second receipt',()=>fixture(async db=>{
+ const x=await completed(db);assert.equal((await appendMeasured(db,measuredProof(x))).kind,'COMMITTED');
+ let calls=0;const fn=async()=>{calls++;return result;};
+ assert.equal((await secondDispatch(db,fn)).status,'RESERVED');const y=await secondDispatch(db,fn);
+ assert.equal(y.kind,'MEASURED_FIXTURE_SETTLED');assert.equal(calls,1);assert.deepEqual(await q(db),{neurons:132,calls:2});
+}));
+test('journal deletion racing checkpoint append prevents CAS',()=>fixture(async db=>{
+ const x=await completed(db);
+ const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE dev_bridge_state SET last_seen='))return stmt;return {bind(...v){stmt.bind(...v);return this;},async run(){await db.prepare('DELETE FROM dev_bridge_state WHERE bridge_id=?').bind('max2-lab:mock-result:'+x.id).run();return stmt.run();}};}};
+ assert.equal((await appendMeasured(race,measuredProof(x))).kind,'WAIT');assert.equal((await cp(db)).state.revision,1);
+}));
+test('journal deletion racing next reservation prevents debit',()=>fixture(async db=>{
+ const x=await completed(db);assert.equal((await appendMeasured(db,measuredProof(x))).kind,'COMMITTED');
+ const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('INSERT INTO max2_lab_global_receipts'))return stmt;return {bind(...v){stmt.bind(...v);return this;},async run(){await db.prepare('DELETE FROM dev_bridge_state WHERE bridge_id=?').bind('max2-lab:mock-result:'+x.id).run();return stmt.run();}};}};
+ let calls=0;assert.equal((await secondDispatch(race,async()=>{calls++;return result;})).kind,'WAIT');assert.equal(calls,0);assert.deepEqual(await q(db),{neurons:66,calls:1});
+}));
+test('journal deletion racing next START prevents invocation',()=>fixture(async db=>{
+ const x=await completed(db);assert.equal((await appendMeasured(db,measuredProof(x))).kind,'COMMITTED');
+ let calls=0;const fn=async()=>{calls++;return result;};assert.equal((await secondDispatch(db,fn)).status,'RESERVED');
+ const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE max2_lab_global_receipts SET'))return stmt;return {bind(...v){stmt.bind(...v);return this;},async run(){await db.prepare('DELETE FROM dev_bridge_state WHERE bridge_id=?').bind('max2-lab:mock-result:'+x.id).run();return stmt.run();}};}};
+ assert.equal((await secondDispatch(race,fn)).kind,'WAIT');assert.equal(calls,0);assert.deepEqual(await q(db),{neurons:166,calls:1});
+}));

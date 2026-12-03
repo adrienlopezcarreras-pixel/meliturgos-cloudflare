@@ -89,3 +89,6 @@ Seul le gagnant du CAS START peut invoquer le double de test. Le résultat brut 
 
 ## Phase 6l — distinction preuve comptable / qualification mesurée
 La projection stricte en lecture seule revalide chaque preuve cloud contre le journal exact, les messages d'origine, le reçu réglé, les condensats de sortie et de consommation, et l'utilisabilité dans les bornes. Un dépassement ou une réponse vide reste comptabilisé sans devenir un succès. Six tests supplémentaires; aucun appel réel. Cette projection reste une API de laboratoire: pas encore imposée à toutes les entrées de checkpoint/dispatch historiques, aucune preuve métier ou de production.
+
+## Phase 6m — qualification mesurée obligatoire sur le dispatch composé
+Le dispatch de laboratoire impose désormais la projection mesurée du préfixe avant toute nouvelle réservation ou START. Le checkpoint en mode mesuré et la réservation/START comparent atomiquement les octets du journal de chaque preuve cloud déjà acceptée. Les entrées unitaires historiques restent synthétiques et ne sont pas un chemin de production. Six tests supplémentaires couvrent dépassement, faux condensat, deux phases et suppression concurrente du journal. Aucun appel réseau ni changement de production.

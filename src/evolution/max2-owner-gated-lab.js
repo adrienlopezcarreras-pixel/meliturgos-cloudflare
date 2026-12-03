@@ -26,11 +26,11 @@ export async function observeMax2OwnerControlLab(db,{runningSha,expectedOwnerVer
   return {kind:'OBSERVED_OWNER_CONTROL',control,fence:{lastSeen:row.last_seen,status:row.status,raw:row.metadata_json}};
  }catch{return wait('LAB_OWNER_CONTROL_UNAVAILABLE');}
 }
-export async function tickMax2OwnerGatedLab(db,s,{plan,cloudPlan,configuredCap,stepIndex,expectedOwnerVersion,runtimeLease,missionRow,providerProof}={}){
+export async function tickMax2OwnerGatedLab(db,s,{plan,cloudPlan,configuredCap,stepIndex,expectedOwnerVersion,runtimeLease,missionRow,providerProof,messagesByStep}={}){
  const x=await observeMax2OwnerControlLab(db,{runningSha:s?.runningSha,expectedOwnerVersion,jobId:s?.canonicalJob?.id});
  if(x.kind!=='OBSERVED_OWNER_CONTROL')return x;
  const observed={...s,control:x.control};
- const p=await readMax2SharedCheckpointFenceLab(db,observed,{plan,cloudPlan,configuredCap},stepIndex);
+ const p=await readMax2SharedCheckpointFenceLab(db,observed,{plan,cloudPlan,configuredCap,messagesByStep,now:observed.now},stepIndex);
  if(p.kind!=='SYNTHETIC_CHECKPOINT_FENCE')return p;
  return tickMax2SharedQuotaLab(db,observed,{plan:cloudPlan,configuredCap,stepIndex,checkpointFence:{...p.fence,ownerControl:x.fence,runtimeLease,missionRow,providerProof}});
 }

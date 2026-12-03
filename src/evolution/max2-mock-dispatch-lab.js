@@ -21,7 +21,8 @@ async function recover(db,s,o,c,observeOnly=false){
  if(r.status!==status||typeof r.metadata_json!=='string'||r.metadata_json.length>262144)return wait('LAB_DISPATCH_JOURNAL_INVALID');
  const j=JSON.parse(r.metadata_json);
  if(j?.schema!=='mel.max2.mock-journal/v1'||j.id!==c.req.id||j.missionId!==c.req.missionId||j.day!==c.req.day||j.fixture?.requestDigest!==c.digest)return wait('LAB_DISPATCH_JOURNAL_INVALID');
- return reconcileMax2MeasuredFixtureLab(db,s,{...o,fixture:j.fixture,observeOnly});
+ const result=await reconcileMax2MeasuredFixtureLab(db,s,{...o,fixture:j.fixture,observeOnly});
+ return observeOnly&&result.kind==='OBSERVED_SETTLED'?{...result,journalFence:{id:c.req.id,raw:r.metadata_json}}:result;
 }
 export async function recoverMax2MockDispatchLab(db,s,opts={}){
  try{
@@ -38,7 +39,9 @@ export async function tickMax2MockDispatchLab(db,s,{mockInvoke,...opts}={}){
   const recovered=await recover(db,snapshot,o,c);
   if(recovered)return recovered;
   if(typeof mockInvoke!=='function')return wait('LAB_MOCK_BINDING_UNAVAILABLE');
-  const a=await tickMax2ProviderGatedLab(db,snapshot,o);
+  const messagesByStep=o.messagesByStep??(o.stepIndex===0?[o.messages,null]:null);
+  if(!Array.isArray(messagesByStep)||messagesByStep.length!==2)return wait('LAB_MEASURED_PROOF_CONTEXT_INVALID');
+  const a=await tickMax2ProviderGatedLab(db,snapshot,{...o,messagesByStep});
   if(a.kind!=='COMMITTED'||a.status!=='STARTED')return a;
   if(a.id!==c.req.id||a.missionId!==c.req.missionId)return wait('LAB_DISPATCH_RECEIPT_MISMATCH');
   // Only the winner of the irreversible START transition enters this block.
