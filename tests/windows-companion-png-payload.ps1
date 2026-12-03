@@ -34,6 +34,18 @@ if ($start -lt 0) { throw 'COMPANION_UPLOAD_HANDLER_MISSING' }
 $end = $source.IndexOf('function Key-Token(', $start)
 if ($end -le $start) { throw 'COMPANION_UPLOAD_HANDLER_INVALID' }
 . ([ScriptBlock]::Create($source.Substring($start, $end - $start)))
+# Exercise the real privacy guard as well, using a synthetic snapshot provider.
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw 'COMPANION_ENGINE_PARSE_FAILED' }
+$guard = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-ObservationCapturePrivacy' }, $true)
+if ($null -eq $guard) { throw 'COMPANION_PRIVACY_GUARD_MISSING' }
+. ([ScriptBlock]::Create($guard.Extent.Text))
+$script:sensitiveSnapshot = $false
+$script:sensitiveDuringCapture = $false
+$script:captureCalls = 0
+function Get-UiSnapshot { return @{ sensitive_content_detected = $script:sensitiveSnapshot } }
+
 $Server = 'https://mel.test'
 $script:accessAllowed = $true
 $script:revokeDuringCapture = $true
@@ -44,6 +56,8 @@ function Assert-LocalRemoteAccess {
 }
 function Capture-PngBytes {
   [byte[]]$testPng = @(137,80,78,71,13,10,26,10,0,0,0,0)
+  $script:captureCalls++
+  if ($script:sensitiveDuringCapture) { $script:sensitiveSnapshot = $true }
   if ($script:revokeDuringCapture) { $script:accessAllowed = $false }
   return ,$testPng
 }
@@ -70,3 +84,30 @@ $script:revokeDuringCapture = $false
 $result = Upload-Screenshot 'approved-command'
 if ($script:uploadCalls -ne 1 -or -not $result.key) { throw 'COMPANION_AUTHORIZED_CAPTURE_NOT_SENT' }
 Write-Host 'COMPANION_SCREENSHOT_LIVE_REVOCATION_OK'
+
+# A known sensitive surface must block capture and an intervening sensitivity
+# change must block upload, while a normal capture still uploads exactly once.
+$script:uploadCalls = 0
+$script:captureCalls = 0
+$script:sensitiveSnapshot = $true
+try {
+  [void](Upload-Screenshot 'sensitive-before')
+  throw 'COMPANION_SENSITIVE_CAPTURE_NOT_BLOCKED'
+} catch {
+  if ($_.Exception.Message -ne 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT') { throw }
+}
+if ($script:captureCalls -ne 0 -or $script:uploadCalls -ne 0) { throw 'COMPANION_SENSITIVE_CAPTURE_PERFORMED' }
+$script:sensitiveSnapshot = $false
+$script:sensitiveDuringCapture = $true
+try {
+  [void](Upload-Screenshot 'sensitive-after')
+  throw 'COMPANION_SENSITIVE_UPLOAD_NOT_BLOCKED'
+} catch {
+  if ($_.Exception.Message -ne 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT') { throw }
+}
+if ($script:captureCalls -ne 1 -or $script:uploadCalls -ne 0) { throw 'COMPANION_SENSITIVE_CAPTURE_SENT_HTTP' }
+$script:sensitiveSnapshot = $false
+$script:sensitiveDuringCapture = $false
+$result = Upload-Screenshot 'normal-after-privacy-check'
+if ($script:captureCalls -ne 2 -or $script:uploadCalls -ne 1 -or -not $result.key) { throw 'COMPANION_NORMAL_CAPTURE_NOT_SENT' }
+Write-Host 'COMPANION_SCREENSHOT_PRIVACY_BOUNDARY_OK'
