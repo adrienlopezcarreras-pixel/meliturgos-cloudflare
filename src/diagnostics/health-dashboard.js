@@ -26,6 +26,13 @@ export async function readSupervisionHealth(db, { now = Date.now(), env = {} } =
     const row = await db.prepare(`SELECT
       json_extract(state_json,'$.last_runs.HEARTBEAT') AS heartbeat_at,
       json_extract(state_json,'$.last_runs.WEEKLY') AS weekly_at,
+      json_extract(state_json,'$.last_runs.DAILY') AS daily_at,
+      json_extract(state_json,'$.last_runs.MONTHLY') AS monthly_at,
+      json_type(state_json,'$.failure_streaks') AS streak_type,
+      (SELECT count(*) FROM json_each(state_json,'$.failure_streaks') WHERE type<>'integer' OR value<0 OR value>100) AS streak_invalid,
+      (SELECT count(*) FROM json_each(state_json,'$.failure_streaks') WHERE type='integer' AND value>0) AS persistent_failures,
+      (SELECT count(*) FROM json_each(state_json,'$.failure_streaks') WHERE type='integer' AND value>=2) AS recurring_failures,
+      json_extract(state_json,'$.last_report.unresolved_failure_count') AS last_unresolved,
       json_type(state_json,'$.outcome_repairs') AS repair_type,
       (SELECT count(*) FROM json_each(state_json,'$.outcome_repairs')) AS tracked_repairs,
       json_type(state_json,'$.pending_outcome_findings') AS pending_type,
@@ -53,6 +60,11 @@ export async function readSupervisionHealth(db, { now = Date.now(), env = {} } =
     const timestamp = value => Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= now ? Number(value) : null;
     const heartbeat = timestamp(row.heartbeat_at);
     const weekly = timestamp(row.weekly_at);
+    const daily = timestamp(row.daily_at);
+    const monthly = timestamp(row.monthly_at);
+    const dailyDue = !daily || now-daily > 2*cadence(env.MEL_SELF_AUDIT_DAILY_MS,7*24*hour,6*hour,14*24*hour);
+    const monthlyDue = !monthly || now-monthly > 2*cadence(env.MEL_SELF_AUDIT_MONTHLY_MS,30*24*hour,14*24*hour,60*24*hour);
+    const streakMeasured = row.streak_type==='object' && row.streak_invalid===0;
     const heartbeatDue = !heartbeat || now - heartbeat > 2 * cadence(env.MEL_SELF_AUDIT_HEARTBEAT_MS,hour,hour/4,6*hour);
     const weeklyDue = !weekly || now - weekly > 2 * weeklyCadence;
     const count = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
@@ -62,7 +74,11 @@ export async function readSupervisionHealth(db, { now = Date.now(), env = {} } =
       && Number.isSafeInteger(row.pending_refresh) && row.pending_refresh >= 0
       && row.pending_refresh <= row.pending_count;
     const lastPass = typeof row.last_pass_at === 'string' ? timestamp(Date.parse(row.last_pass_at)) : null;
-    return { observed: true, heartbeat_at: heartbeat, weekly_at: weekly,
+    return { observed: true, heartbeat_at: heartbeat, weekly_at: weekly, daily_at:daily, monthly_at:monthly,
+      daily_overdue:dailyDue, monthly_overdue:monthlyDue,
+      persistent_failures:streakMeasured ? row.persistent_failures : null,
+      recurring_failures:streakMeasured ? row.recurring_failures : null,
+      last_unresolved:lastPass && row.last_unresolved!=null ? count(row.last_unresolved) : null,
       heartbeat_overdue: heartbeatDue, weekly_overdue: weeklyDue, tracked_repairs: repairs,
       pending_findings: pendingMeasured ? row.pending_count : null,
       pending_refresh: pendingMeasured ? row.pending_refresh : null,
@@ -99,6 +115,43 @@ export async function readMissionQueueHealth(db) {
   } catch { return unknown(); }
 }
 
+// Existing authoritative execution records, not another queue or scheduler.
+// Independently fail closed for each source and expose counts only.
+export async function readCoordinationHealth(db, {now=Date.now()}={}) {
+  const unknown=()=>({observed:false});
+  const read=async(sql,keys,args=[])=>{
+    if (!db?.prepare) return unknown();
+    try {
+      const row=await db.prepare(sql).bind(...args).first();
+      if (!row || !keys.every(key=>Number.isSafeInteger(row[key])&&row[key]>=0)) return unknown();
+      return {observed:true,...Object.fromEntries(keys.map(key=>[key,row[key]]))};
+    } catch {return unknown();}
+  };
+  const [work,companionCommands]=await Promise.all([
+    read(`SELECT count(*) AS total,
+      count(CASE WHEN d.status='RUNNING' THEN 1 END) AS running,
+      count(CASE WHEN d.status='RUNNING' AND l.lease_until>? THEN 1 END) AS running_with_lease,
+      count(CASE WHEN d.status='RUNNING' AND (l.lease_until IS NULL OR l.lease_until<=?) THEN 1 END) AS running_without_lease,
+      count(CASE WHEN d.status='WAITING' THEN 1 END) AS waiting,
+      count(CASE WHEN d.status='BLOCKED' THEN 1 END) AS blocked,
+      count(CASE WHEN d.status='COMPLETED' THEN 1 END) AS completed,
+      count(CASE WHEN d.status NOT IN ('RUNNING','WAITING','BLOCKED','COMPLETED') OR d.status IS NULL THEN 1 END) AS unknown_status
+      FROM work_dags d LEFT JOIN work_dag_run_leases l ON l.dag_id=d.id`,
+      ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],[now,now]),
+    read(`SELECT count(*) AS total,
+      count(CASE WHEN c.status='PENDING' THEN 1 END) AS pending,
+      count(CASE WHEN c.status='RUNNING' THEN 1 END) AS running,
+      count(CASE WHEN c.status='SUCCEEDED' THEN 1 END) AS succeeded,
+      count(CASE WHEN c.status='FAILED' THEN 1 END) AS failed,
+      count(CASE WHEN c.status NOT IN ('PENDING','RUNNING','SUCCEEDED','FAILED') OR c.status IS NULL THEN 1 END) AS unknown_status,
+      count(CASE WHEN c.status IN ('PENDING','RUNNING') AND d.id IS NULL THEN 1 END) AS active_without_device,
+      count(CASE WHEN c.status IN ('PENDING','RUNNING') AND d.halted=1 THEN 1 END) AS active_on_halted_device
+      FROM computer_commands c LEFT JOIN computer_devices d ON d.id=c.device_id`,
+      ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device']),
+  ]);
+  return {work,companion_commands:companionCommands,via:{observed:false}};
+}
+
 /**
  * Build a non-secret, deterministic health dashboard from the readiness
  * snapshot. This function is pure: it performs no network calls or writes.
@@ -115,6 +168,7 @@ export function buildHealthDashboard({
   supervision = null,
   companion = null,
   missionQueue = null,
+  coordination = null,
   now = new Date(),
 } = {}) {
   const criticalFailures = Object.entries(critical)
@@ -254,11 +308,16 @@ export function buildHealthDashboard({
     const observed = supervision.observed === true;
     const pending = Number.isSafeInteger(supervision.tracked_repairs) ? supervision.tracked_repairs : null;
     const failures = Number.isSafeInteger(supervision.last_pass_failures) ? supervision.last_pass_failures : null;
-    const overdue = supervision.heartbeat_overdue === true || supervision.weekly_overdue === true;
+    const overdue = ['heartbeat','daily','weekly','monthly'].some(k=>supervision[k+'_overdue']===true);
+    const validCount = value=>Number.isSafeInteger(value)&&value>=0?value:null;
+    const persistent = validCount(supervision.persistent_failures);
+    const recurring = validCount(supervision.recurring_failures);
+    const unresolved = validCount(supervision.last_unresolved);
     const pendingFindings = Number.isSafeInteger(supervision.pending_findings) && supervision.pending_findings >= 0 ? supervision.pending_findings : null;
     const pendingRefresh = Number.isSafeInteger(supervision.pending_refresh) && supervision.pending_refresh >= 0 ? supervision.pending_refresh : null;
     const status = !observed ? 'UNKNOWN' : overdue || pending === null || pending > 0 || failures === null || failures > 0
-      || pendingFindings === null || pendingFindings > 0 || pendingRefresh === null || supervision.pending_truncated === true ? 'WARN' : 'OK';
+      || pendingFindings === null || pendingFindings > 0 || pendingRefresh === null || supervision.pending_truncated === true
+      || persistent===null || persistent>0 || recurring===null || unresolved===null || unresolved>0 ? 'WARN' : 'OK';
     components.push(component('self_audit_supervision', 'Supervision autonome', status,
       !observed ? 'État persistant non disponible' :
         overdue ? 'Un passage de supervision est en retard ou non prouvé' :
@@ -267,6 +326,9 @@ export function buildHealthDashboard({
       { observed, heartbeat_at: supervision.heartbeat_at ?? null, weekly_at: supervision.weekly_at ?? null,
         heartbeat_overdue: observed ? supervision.heartbeat_overdue === true : null,
         weekly_overdue: observed ? supervision.weekly_overdue === true : null,
+        daily_at:supervision.daily_at??null, monthly_at:supervision.monthly_at??null,
+        daily_overdue:observed?supervision.daily_overdue??null:null, monthly_overdue:observed?supervision.monthly_overdue??null:null,
+        persistent_failures:persistent, recurring_failures:recurring, last_unresolved:unresolved,
         tracked_repairs: pending, pending_findings: pendingFindings, pending_refresh: pendingRefresh,
         pending_truncated: typeof supervision.pending_truncated === 'boolean' ? supervision.pending_truncated : null,
         last_pass_failures: failures, last_pass_at: supervision.last_pass_at ?? null }));
@@ -310,7 +372,31 @@ export function buildHealthDashboard({
         : `${evidence.passive} en attente passive, ${evidence.dependency} dépendance(s), ${evidence.deferred} report(s), ${evidence.lane_candidates} candidat(s) au créneau`,
       {observed:measured,...evidence,contention,concurrent_execution_verified:false}));
   }
+  if (coordination) {
+    const project=(id,label,record,keys,warningKeys,detail)=>{
+      const observed=record?.observed===true && keys.every(key=>Number.isSafeInteger(record[key])&&record[key]>=0);
+      const counts=Object.fromEntries(keys.map(key=>[key,observed?record[key]:null]));
+      const warn=observed && warningKeys.some(key=>counts[key]>0);
+      components.push(component(id,label,!observed?'UNKNOWN':warn?'WARN':'OK',
+        observed?detail(counts):'Registre non mesuré',{observed,...counts,execution_authorized:false}));
+    };
+    project('mel_work_coordination','MEL Work',coordination.work,
+      ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],
+      ['running_without_lease','blocked','unknown_status'],
+      c=>`${c.running_with_lease} travail(s) avec bail actif; ${c.running_without_lease} déclaré(s) en cours sans bail actif`);
+    project('companion_command_coordination','Commandes Companion',coordination.companion_commands,
+      ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
+      ['active_without_device','active_on_halted_device','unknown_status'],
+      c=>`${c.pending} commande(s) en attente, ${c.running} déclarée(s) en cours; aucune autorisation déduite`);
+  }
   const alerts = [];
+  if (coordination) {
+    for (const [id,code] of [['mel_work_coordination','MEL_WORK_REGISTER'],['companion_command_coordination','COMPANION_COMMAND_REGISTER']]) {
+      const row=components.find(c=>c.id===id);
+      if (row.status==='UNKNOWN') alerts.push({severity:'WARN',code:code+'_UNMEASURED'});
+      else if (row.status==='WARN') alerts.push({severity:'WARN',code:code+'_ATTENTION'});
+    }
+  }
   if (missionQueue) {
     const evidence = components.find(row=>row.id==='max_mission_queue').evidence;
     if (!evidence.observed) alerts.push({severity:'WARN',code:'MAX_QUEUE_UNMEASURED'});
@@ -328,7 +414,11 @@ export function buildHealthDashboard({
   }
   if (supervision && supervision.observed !== true) alerts.push({severity:'WARN',code:'SELF_AUDIT_STATE_UNAVAILABLE'});
   if (supervision?.observed === true) {
-    if (supervision.heartbeat_overdue || supervision.weekly_overdue) alerts.push({severity:'WARN',code:'SELF_AUDIT_CADENCE_OVERDUE'});
+    if (['heartbeat','daily','weekly','monthly'].some(k=>supervision[k+'_overdue']===true)) alerts.push({severity:'WARN',code:'SELF_AUDIT_CADENCE_OVERDUE'});
+    if (!Number.isSafeInteger(supervision.persistent_failures)) alerts.push({severity:'WARN',code:'SELF_AUDIT_FAILURE_STREAKS_UNMEASURED'});
+    else if (supervision.persistent_failures>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_PERSISTENT_FAILURES',count:supervision.persistent_failures});
+    if (supervision.recurring_failures>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_RECURRING_FAILURES',count:supervision.recurring_failures});
+    if (supervision.last_unresolved>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_UNRESOLVED_FAILURES',count:supervision.last_unresolved});
     if (supervision.tracked_repairs > 0) alerts.push({severity:'WARN',code:'SELF_AUDIT_REPAIRS_TRACKED',count:supervision.tracked_repairs});
     if (!Number.isSafeInteger(supervision.pending_findings)) alerts.push({severity:'WARN',code:'SELF_AUDIT_PENDING_UNMEASURED'});
     else if (supervision.pending_findings>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_FINDINGS_PENDING',count:supervision.pending_findings});

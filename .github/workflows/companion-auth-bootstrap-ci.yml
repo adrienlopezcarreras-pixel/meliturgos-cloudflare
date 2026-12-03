@@ -14,6 +14,8 @@ on:
       - 'scripts/check-companion-auth-deploy.mjs'
       - 'scripts/check-companion-powershell-discovery.mjs'
       - 'scripts/check-companion-resource-stage.mjs'
+      - 'scripts/verify-production-companion-mcp.mjs'
+      - 'tests/release-weekly-heavy-proofs.test.mjs'
       - 'scripts/prepare-companion-auth-release.mjs'
       - 'scripts/read-production-provenance.mjs'
       - 'package.json'
@@ -43,6 +45,8 @@ on:
       - 'scripts/check-companion-auth-deploy.mjs'
       - 'scripts/check-companion-powershell-discovery.mjs'
       - 'scripts/check-companion-resource-stage.mjs'
+      - 'scripts/verify-production-companion-mcp.mjs'
+      - 'tests/release-weekly-heavy-proofs.test.mjs'
       - 'scripts/prepare-companion-auth-release.mjs'
       - 'scripts/read-production-provenance.mjs'
       - 'tests/companion-auth-bootstrap.test.mjs'
@@ -96,6 +100,8 @@ jobs:
         run: node --check src/companion-auth/index.js && node --check src/companion-auth/consent-page.js
       - name: Run OAuth bootstrap and token boundary tests
         run: node --test tests/companion-auth-github-json.test.mjs tests/companion-auth-github-client-id.test.mjs tests/companion-auth-github-pkce.test.mjs tests/companion-auth-consent-scopes.test.mjs tests/companion-auth-github-ready.test.mjs tests/companion-auth-github-authorize.test.mjs tests/companion-auth-github-exchange.test.mjs tests/companion-auth-github-owner.test.mjs tests/companion-auth-consent-page.test.mjs tests/companion-auth-bootstrap.test.mjs tests/companion-mcp-cloudflare-oauth.test.mjs tests/companion-mcp-oauth.test.mjs tests/companion-ci-concurrency.test.mjs
+      - name: Verify release Companion scope and rollback contracts
+        run: node --test tests/release-weekly-heavy-proofs.test.mjs
       - name: Verify Cloudflare OAuth dependency and Worker bundle
         run: |
           npm ci

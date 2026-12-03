@@ -57,3 +57,36 @@ test('ordinary production releases retain Companion HTTP and desktop access', ()
   assert.match(release, /--var "COMPANION_MCP_HTTP_ENABLED:true"/);
   assert.match(wf.slice(verification, rollback), /verify-production-companion-mcp\.mjs "\$EXPECTED_COMPANION_DESKTOP"/);
 });
+
+
+test('production Companion probe independently verifies the PowerShell scope and rejects unapproved exposure', async () => {
+  const { verifyProductionCompanionMcp } = await import('../scripts/verify-production-companion-mcp.mjs');
+  const resource = 'https://meliturgos.adrien-lopezcarreras.workers.dev/mcp';
+  const metadataUrl = new URL('/.well-known/oauth-protected-resource/mcp',resource).href;
+  const issuer = 'https://mel-companion-auth.adrien-lopezcarreras.workers.dev';
+  const status = 'companion:status', desktop = 'companion:control', powerShell = 'companion:powershell';
+  let calls = [];
+  const mock = (scopes, challengeStatus = 401) => async (url,options) => {
+    calls.push(url);
+    assert.equal(options.redirect,'error');
+    assert.ok(options.signal instanceof AbortSignal);
+    if(url===metadataUrl) return Response.json({resource,authorization_servers:[issuer],scopes_supported:scopes});
+    assert.equal(url,resource);
+    assert.equal(options.method,'POST');
+    assert.equal(JSON.parse(options.body).method,'tools/list');
+    assert.equal(new Headers(options.headers).has('authorization'),false);
+    return new Response(null,{status:challengeStatus,headers:{'www-authenticate':'Bearer resource_metadata="'+metadataUrl+'"'}});
+  };
+  await verifyProductionCompanionMcp({desktop:true,request:mock([status,desktop])});
+  assert.deepEqual(calls,[metadataUrl,resource]);
+  calls=[];
+  await assert.rejects(verifyProductionCompanionMcp({desktop:true,request:mock([status,desktop,powerShell])}),/COMPANION_METADATA_MISMATCH/);
+  assert.deepEqual(calls,[metadataUrl]);
+  await assert.rejects(verifyProductionCompanionMcp({desktop:true,powerShell:true,request:mock([status,desktop])}),/COMPANION_METADATA_MISMATCH/);
+  await verifyProductionCompanionMcp({desktop:true,powerShell:true,request:mock([status,desktop,powerShell])});
+  await verifyProductionCompanionMcp({desktop:false,powerShell:false,request:mock([status])});
+  await assert.rejects(verifyProductionCompanionMcp({desktop:true,powerShell:true,request:mock([status,desktop,powerShell],200)}),/COMPANION_BEARER_CHALLENGE_MISMATCH/);
+  calls=[];
+  await assert.rejects(verifyProductionCompanionMcp({desktop:true,powerShell:'true',request:mock([status,desktop,powerShell])}),/COMPANION_SCOPE_MODE_INVALID/);
+  assert.deepEqual(calls,[]);
+});
