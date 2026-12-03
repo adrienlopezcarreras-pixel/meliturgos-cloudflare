@@ -192,3 +192,42 @@ test('strict measurement and historical estimation remain distinct when usage is
   assert.equal(measureTextNeurons(model, undefined), null);
   assert.ok(estimateNeurons(model, { prompt: 'x'.repeat(4000), max_tokens: 100 }) > 0);
 });
+
+import {installNeuronCutoverSchema,initializeTrackedNeuronMeter,readNeuronCutover,advanceNeuronCutover} from '../src/augmentio/neuron-cutover.js';
+const cutoverSha='a'.repeat(40);
+async function cutoverFixture(fn) {
+ const db=sqliteD1();try{
+  await installNeuronCutoverSchema(db);assert.equal((await initializeTrackedNeuronMeter(db,{workerSha:cutoverSha})).kind,'COMMITTED');await fn(db);
+ }finally{db.close();}
+}
+const cutoverEnv=(db,run,sha=cutoverSha)=>withNeuronBudget({DB:db,AI:{run}}, {trackedCutoverSha:sha});
+const cloudInput={neuron_reserve:true,messages:[{role:'user',content:'fixture'}]};
+const meteredResult={response:'ok',usage:{prompt_tokens:1000,completion_tokens:500}};
+const drain=db=>advanceNeuronCutover(db,{workerSha:cutoverSha,expectedRevision:1,target:'DRAINING'});
+const ready=db=>advanceNeuronCutover(db,{workerSha:cutoverSha,expectedRevision:2,target:'SHARED_READY'});
+test('tracked legacy invocation drains before shared-ready and refuses all new cloud calls',()=>cutoverFixture(async db=>{
+ let calls=0,release,entered;
+ const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ const env=cutoverEnv(db,async()=>{calls++;entered();await gate;return meteredResult;});
+ const running=env.AI.run(model,cloudInput);await started;
+ assert.equal((await readNeuronCutover(db)).pending,1);
+ assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
+ release();await running;assert.equal((await readNeuronCutover(db)).pending,0);
+ assert.equal((await ready(db)).phase,'SHARED_READY');assert.equal(calls,1);
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
+}));
+test('tracked meter rejects wrong worker SHA without calling provider',()=>cutoverFixture(async db=>{
+ let calls=0;const env=cutoverEnv(db,async()=>{calls++;return meteredResult;},'b'.repeat(40));
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
+ assert.equal(calls,0);assert.equal((await readNeuronCutover(db)).pending,0);
+}));
+test('ambiguous legacy response prevents shared-ready without auto-expiry',()=>cutoverFixture(async db=>{
+ const env=cutoverEnv(db,async()=>{throw Error('transport disconnected');});
+ await assert.rejects(env.AI.run(model,cloudInput),/transport disconnected/);
+ assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');assert.equal((await readNeuronCutover(db)).pending,1);
+}));
+test('legacy estimated-only accounting cannot establish tracked drain',()=>cutoverFixture(async db=>{
+ const env=cutoverEnv(db,async()=>({response:'no measured usage'}));await env.AI.run(model,cloudInput);
+ assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');assert.equal((await readNeuronCutover(db)).pending,1);
+}));

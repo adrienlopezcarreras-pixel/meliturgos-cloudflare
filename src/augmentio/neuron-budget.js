@@ -6,6 +6,7 @@
 // Text the owner's PC can answer is not metered. The PC does not replace MEL.
 
 import { pcCanHandle } from '../models/pc-neuron-policy.js';
+import {admitTrackedLegacyCall,closeTrackedLegacyCall} from './neuron-cutover.js';
 
 export const DEFAULT_DAILY_NEURON_CAP = 9000;
 // Background work (crons: MAX, mentor, watches) may only use this share of the
@@ -153,7 +154,7 @@ async function answerOnPc(env, inputs) {
   return { response: local.text, model: local.model || 'pc:qwen3:8b', local: true, provider: 'local-pc' };
 }
 
-export function withNeuronBudget(env, { now = () => Date.now(), background = false, localRun = answerOnPc } = {}) {
+export function withNeuronBudget(env, { now = () => Date.now(), background = false, localRun = answerOnPc, trackedCutoverSha = null } = {}) {
   const ai = env?.AI;
   if (!ai || ai.__melNeuronBudget || !env?.DB) return env;
   const db = env.DB;
@@ -183,13 +184,35 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
       throw budgetError('WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED', `${Math.round(budget.neurons)}/${cap}`);
     }
     signal?.throwIfAborted();
+    // Staged deployment option, not enabled by current production entrypoint.
+    // A durable OPEN receipt precedes every tracked cloud invocation.
+    let trackedId = null;
+    if (trackedCutoverSha !== null) {
+      trackedId = crypto.randomUUID();
+      const permit = await admitTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now() });
+      if (permit.kind !== 'COMMITTED') throw budgetError('WORKERS_AI_METER_CUTOVER_BLOCKED');
+      if (signal?.aborted) {
+        await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state: 'NOT_SENT' });
+        signal.throwIfAborted();
+      }
+    }
     let output;
     try { output = await ai.run(model, requestInputs, options); }
     finally {
       const spent = estimateNeurons(model, requestInputs, output);
-      if (bonus) await db.prepare('UPDATE mel_ai_neuron_bonus SET remaining = max(0, remaining - ?) WHERE id = ?').bind(spent, bonus.id).run().catch(() => null);
-      await db.prepare('INSERT INTO mel_ai_neuron_budget (day, neurons, calls) VALUES (?, ?, 1) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1')
+      let bonusConfirmed = true;
+      if (bonus) {
+        const debit = await db.prepare('UPDATE mel_ai_neuron_bonus SET remaining = max(0, remaining - ?) WHERE id = ?').bind(spent, bonus.id).run().catch(() => null);
+        bonusConfirmed = debit?.success === true && debit?.meta?.changes === 1;
+      }
+      const debit = await db.prepare('INSERT INTO mel_ai_neuron_budget (day, neurons, calls) VALUES (?, ?, 1) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1')
         .bind(budget.day, spent).run().catch(() => null);
+      // A transport exception or estimated/malformed usage does not establish
+      // authoritative completion for cutover. Retain the OPEN receipt.
+      if (trackedId && output && measureTextNeurons(model, output.usage) !== null &&
+          bonusConfirmed && debit?.success === true && debit?.meta?.changes === 1) {
+        await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state: 'ACCOUNTED' });
+      }
     }
     return output;
   };
