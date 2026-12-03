@@ -188,8 +188,10 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
     // A durable OPEN receipt precedes every tracked cloud invocation.
     let trackedId = null;
     if (trackedCutoverSha !== null) {
+      // Paid/bonus paths are not part of the opt-in drain contract.
+      if (bonus) throw budgetError('WORKERS_AI_METER_CUTOVER_BONUS_UNSUPPORTED');
       trackedId = crypto.randomUUID();
-      const permit = await admitTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now() });
+      const permit = await admitTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), day: budget.day });
       if (permit.kind !== 'COMMITTED') throw budgetError('WORKERS_AI_METER_CUTOVER_BLOCKED');
       if (signal?.aborted) {
         await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state: 'NOT_SENT' });
@@ -200,18 +202,14 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
     try { output = await ai.run(model, requestInputs, options); }
     finally {
       const spent = estimateNeurons(model, requestInputs, output);
-      let bonusConfirmed = true;
-      if (bonus) {
-        const debit = await db.prepare('UPDATE mel_ai_neuron_bonus SET remaining = max(0, remaining - ?) WHERE id = ?').bind(spent, bonus.id).run().catch(() => null);
-        bonusConfirmed = debit?.success === true && debit?.meta?.changes === 1;
-      }
-      const debit = await db.prepare('INSERT INTO mel_ai_neuron_budget (day, neurons, calls) VALUES (?, ?, 1) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1')
-        .bind(budget.day, spent).run().catch(() => null);
-      // A transport exception or estimated/malformed usage does not establish
-      // authoritative completion for cutover. Retain the OPEN receipt.
-      if (trackedId && output && measureTextNeurons(model, output.usage) !== null &&
-          bonusConfirmed && debit?.success === true && debit?.meta?.changes === 1) {
-        await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state: 'ACCOUNTED' });
+      if (trackedId) {
+        const measured = output ? measureTextNeurons(model, output.usage) : null;
+        const state = measured !== null ? 'ACCOUNTED' : 'UNRESOLVED';
+        await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state, spent });
+      } else {
+        if (bonus) await db.prepare('UPDATE mel_ai_neuron_bonus SET remaining = max(0, remaining - ?) WHERE id = ?').bind(spent, bonus.id).run().catch(() => null);
+        await db.prepare('INSERT INTO mel_ai_neuron_budget (day, neurons, calls) VALUES (?, ?, 1) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1')
+          .bind(budget.day, spent).run().catch(() => null);
       }
     }
     return output;

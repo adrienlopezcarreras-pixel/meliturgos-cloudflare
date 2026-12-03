@@ -6,10 +6,13 @@ const ack=x=>x?.success===true&&x?.meta?.changes===1;
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const uint=x=>Number.isSafeInteger(x)&&x>=0;
 const wait=code=>({kind:'WAIT',code});
+const dayOf=now=>uint(now)&&now<=8640000000000000?new Date(now).toISOString().slice(0,10):null;
 export const NEURON_CUTOVER_SCHEMA=[
+ "CREATE TABLE IF NOT EXISTS mel_ai_neuron_budget (day TEXT PRIMARY KEY, neurons REAL NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0)",
  "CREATE TABLE IF NOT EXISTS mel_neuron_meter_cutover (id INTEGER PRIMARY KEY CHECK(id=1), phase TEXT NOT NULL CHECK(phase IN ('TRACKED_LEGACY','DRAINING','SHARED_READY')), revision INTEGER NOT NULL CHECK(revision>=1), worker_sha TEXT NOT NULL)",
- "CREATE TABLE IF NOT EXISTS mel_neuron_legacy_inflight (id TEXT PRIMARY KEY, worker_sha TEXT NOT NULL, started_at INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('OPEN','ACCOUNTED','NOT_SENT')), finished_at INTEGER)",
- "CREATE TRIGGER IF NOT EXISTS mel_neuron_cutover_immutable_calls BEFORE UPDATE ON mel_neuron_legacy_inflight BEGIN SELECT CASE WHEN NEW.id!=OLD.id OR NEW.worker_sha!=OLD.worker_sha OR NEW.started_at!=OLD.started_at OR OLD.state!='OPEN' OR NEW.state NOT IN ('ACCOUNTED','NOT_SENT') OR NEW.finished_at IS NULL THEN RAISE(ABORT,'METER_CALL_TRANSITION_DENIED') END; END",
+ "CREATE TABLE IF NOT EXISTS mel_neuron_legacy_inflight (id TEXT PRIMARY KEY, worker_sha TEXT NOT NULL, started_at INTEGER NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('OPEN','ACCOUNTED','NOT_SENT','UNRESOLVED')), finished_at INTEGER, spent REAL, CHECK((state IN ('ACCOUNTED','UNRESOLVED') AND spent IS NOT NULL AND spent>=0) OR (state IN ('OPEN','NOT_SENT') AND spent IS NULL)))",
+ "CREATE TRIGGER IF NOT EXISTS mel_neuron_cutover_immutable_calls BEFORE UPDATE ON mel_neuron_legacy_inflight BEGIN SELECT CASE WHEN NEW.id!=OLD.id OR NEW.worker_sha!=OLD.worker_sha OR NEW.started_at!=OLD.started_at OR NEW.day!=OLD.day OR OLD.state!='OPEN' OR NEW.state NOT IN ('ACCOUNTED','NOT_SENT','UNRESOLVED') OR NEW.finished_at IS NULL THEN RAISE(ABORT,'METER_CALL_TRANSITION_DENIED') END; END",
+ "CREATE TRIGGER IF NOT EXISTS mel_neuron_cutover_debit AFTER UPDATE ON mel_neuron_legacy_inflight WHEN NEW.state IN ('ACCOUNTED','UNRESOLVED') BEGIN INSERT INTO mel_ai_neuron_budget(day,neurons,calls) VALUES(NEW.day,NEW.spent,1) ON CONFLICT(day) DO UPDATE SET neurons=neurons+excluded.neurons,calls=calls+1; END",
  "CREATE TRIGGER IF NOT EXISTS mel_neuron_cutover_no_delete BEFORE DELETE ON mel_neuron_legacy_inflight BEGIN SELECT RAISE(ABORT,'METER_CALL_DELETE_DENIED'); END"
 ];
 export async function installNeuronCutoverSchema(db){
@@ -24,25 +27,31 @@ export async function initializeTrackedNeuronMeter(db,{workerSha}={}){
   return ack(x)?{kind:'COMMITTED',phase:'TRACKED_LEGACY',revision:1}:wait('METER_INIT_UNCONFIRMED');
  }catch{return wait('METER_INIT_UNCONFIRMED');}
 }
-export async function admitTrackedLegacyCall(db,{workerSha,id,now}={}){
- if(!sha(workerSha)||typeof id!=='string'||!/^[a-zA-Z0-9-]{1,80}$/.test(id)||!uint(now))return wait('METER_CALL_INVALID');
+export async function admitTrackedLegacyCall(db,{workerSha,id,now,day}={}){
+ if(!sha(workerSha)||typeof id!=='string'||!/^[a-zA-Z0-9-]{1,80}$/.test(id)||!dayOf(now)||day!==dayOf(now))return wait('METER_CALL_INVALID');
  try{
-  const x=await db.prepare("INSERT INTO mel_neuron_legacy_inflight(id,worker_sha,started_at,state) SELECT ?,?,?,'OPEN' WHERE EXISTS(SELECT 1 FROM mel_neuron_meter_cutover WHERE id=1 AND phase='TRACKED_LEGACY' AND worker_sha=?) ON CONFLICT(id) DO NOTHING").bind(id,workerSha,now,workerSha).run();
+  const x=await db.prepare("INSERT INTO mel_neuron_legacy_inflight(id,worker_sha,started_at,day,state) SELECT ?,?,?,?,'OPEN' WHERE EXISTS(SELECT 1 FROM mel_neuron_meter_cutover WHERE id=1 AND phase='TRACKED_LEGACY' AND worker_sha=?) ON CONFLICT(id) DO NOTHING").bind(id,workerSha,now,day,workerSha).run();
   return ack(x)?{kind:'COMMITTED',id}:wait('METER_ADMISSION_DENIED_OR_UNCONFIRMED');
  }catch{return wait('METER_ADMISSION_DENIED_OR_UNCONFIRMED');}
 }
-// Caller must have confirmed canonical accounting, or know that it never
-// invoked the binding. Uncertain writes remain OPEN; never expire by timer.
-export async function closeTrackedLegacyCall(db,{workerSha,id,now,state}={}){
- if(!sha(workerSha)||typeof id!=='string'||!uint(now)||!['ACCOUNTED','NOT_SENT'].includes(state))return wait('METER_CALL_INVALID');
+// A single SQL statement closes the receipt and debits the budget through
+// the trigger. Ambiguous usage remains UNRESOLVED even when estimated.
+// Exact replay observes the immutable receipt instead of charging again.
+export async function closeTrackedLegacyCall(db,{workerSha,id,now,state,spent=null}={}){
+ if(!sha(workerSha)||typeof id!=='string'||!uint(now)||!['ACCOUNTED','NOT_SENT','UNRESOLVED'].includes(state)
+   ||(state==='NOT_SENT'?spent!==null:(!Number.isFinite(spent)||spent<0||spent>Number.MAX_SAFE_INTEGER)))return wait('METER_CALL_INVALID');
  try{
-  const x=await db.prepare("UPDATE mel_neuron_legacy_inflight SET state=?,finished_at=? WHERE id=? AND worker_sha=? AND state='OPEN' AND started_at<=?").bind(state,now,id,workerSha,now).run();
-  return ack(x)?{kind:'COMMITTED',state}:wait('METER_CLOSE_UNCONFIRMED');
+  const x=await db.prepare("UPDATE mel_neuron_legacy_inflight SET state=?,finished_at=?,spent=? WHERE id=? AND worker_sha=? AND state='OPEN' AND started_at<=?").bind(state,now,spent,id,workerSha,now).run();
+  if(ack(x))return {kind:'COMMITTED',state};
+ }catch{/* read back exact receipt; a failed acknowledgement may have committed */}
+ try{
+  const row=await db.prepare("SELECT state,spent,finished_at FROM mel_neuron_legacy_inflight WHERE id=? AND worker_sha=?").bind(id,workerSha).first();
+  return row?.state===state&&row.spent===spent&&uint(row.finished_at)?{kind:'OBSERVED',state}:wait('METER_CLOSE_UNCONFIRMED');
  }catch{return wait('METER_CLOSE_UNCONFIRMED');}
 }
 export async function readNeuronCutover(db){
  try{
-  const row=await db.prepare("SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='OPEN') AS pending FROM mel_neuron_meter_cutover WHERE id=1").first();
+  const row=await db.prepare("SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state IN ('OPEN','UNRESOLVED')) AS pending FROM mel_neuron_meter_cutover WHERE id=1").first();
   if(!row||!sha(row.worker_sha)||!uint(row.revision)||!uint(row.pending)||!['TRACKED_LEGACY','DRAINING','SHARED_READY'].includes(row.phase))return wait('METER_STATE_UNKNOWN');
   return {kind:'OBSERVED',phase:row.phase,revision:row.revision,workerSha:row.worker_sha,pending:row.pending};
  }catch{return wait('METER_STATE_UNKNOWN');}
@@ -54,7 +63,7 @@ export async function advanceNeuronCutover(db,{workerSha,expectedRevision,target
  if(!sha(workerSha)||!uint(expectedRevision)||expectedRevision<1||!['DRAINING','SHARED_READY'].includes(target))return wait('METER_TRANSITION_INVALID');
  const from=target==='DRAINING'?'TRACKED_LEGACY':'DRAINING';
  try{
-  const x=await db.prepare("UPDATE mel_neuron_meter_cutover SET phase=?,revision=revision+1 WHERE id=1 AND phase=? AND revision=? AND worker_sha=?"+(target==='SHARED_READY'?" AND NOT EXISTS(SELECT 1 FROM mel_neuron_legacy_inflight WHERE state='OPEN')":"")).bind(target,from,expectedRevision,workerSha).run();
+  const x=await db.prepare("UPDATE mel_neuron_meter_cutover SET phase=?,revision=revision+1 WHERE id=1 AND phase=? AND revision=? AND worker_sha=?"+(target==='SHARED_READY'?" AND NOT EXISTS(SELECT 1 FROM mel_neuron_legacy_inflight WHERE state IN ('OPEN','UNRESOLVED'))":"")).bind(target,from,expectedRevision,workerSha).run();
   return ack(x)?{kind:'COMMITTED',phase:target,revision:expectedRevision+1}:wait('METER_TRANSITION_DENIED_OR_UNCONFIRMED');
  }catch{return wait('METER_TRANSITION_DENIED_OR_UNCONFIRMED');}
 }

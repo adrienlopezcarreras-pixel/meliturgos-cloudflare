@@ -193,7 +193,7 @@ test('strict measurement and historical estimation remain distinct when usage is
   assert.ok(estimateNeurons(model, { prompt: 'x'.repeat(4000), max_tokens: 100 }) > 0);
 });
 
-import {installNeuronCutoverSchema,initializeTrackedNeuronMeter,readNeuronCutover,advanceNeuronCutover} from '../src/augmentio/neuron-cutover.js';
+import {installNeuronCutoverSchema,initializeTrackedNeuronMeter,readNeuronCutover,advanceNeuronCutover,admitTrackedLegacyCall,closeTrackedLegacyCall} from '../src/augmentio/neuron-cutover.js';
 const cutoverSha='a'.repeat(40);
 async function cutoverFixture(fn) {
  const db=sqliteD1();try{
@@ -230,4 +230,42 @@ test('ambiguous legacy response prevents shared-ready without auto-expiry',()=>c
 test('legacy estimated-only accounting cannot establish tracked drain',()=>cutoverFixture(async db=>{
  const env=cutoverEnv(db,async()=>({response:'no measured usage'}));await env.AI.run(model,cloudInput);
  assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');assert.equal((await readNeuronCutover(db)).pending,1);
+}));
+
+test('tracked settlement acknowledgement loss cannot duplicate the canonical debit',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-1';
+ assert.equal((await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day})).kind,'COMMITTED');
+ const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE mel_neuron_legacy_inflight'))return stmt;return {bind(...v){stmt.bind(...v);return this;},async run(){await stmt.run();throw Error('ack lost');}};}};
+ const o={workerSha:cutoverSha,id,now:t+1,state:'ACCOUNTED',spent:65.909};
+ assert.equal((await closeTrackedLegacyCall(race,o)).kind,'OBSERVED');
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'OBSERVED');
+ assert.equal((await closeTrackedLegacyCall(db,{...o,spent:66})).kind,'WAIT');
+ assert.equal((await readNeuronBudget(db,{now:t})).neurons,65.909);
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,1);
+}));
+test('tracked debit and receipt closure roll back together on accounting failure',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-2';
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day});
+ await db.prepare("CREATE TRIGGER deny_debit BEFORE INSERT ON mel_ai_neuron_budget BEGIN SELECT RAISE(ABORT,'test failure'); END").run();
+ const o={workerSha:cutoverSha,id,now:t+1,state:'ACCOUNTED',spent:65.909};
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'WAIT');
+ assert.equal((await readNeuronCutover(db)).pending,1);assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
+ await db.prepare('DROP TRIGGER deny_debit').run();
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'COMMITTED');
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,1);assert.equal((await readNeuronCutover(db)).pending,0);
+}));
+test('estimated tracked debit is recorded once but unresolved status prevents cutover',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-3';
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day});
+ const o={workerSha:cutoverSha,id,now:t+1,state:'UNRESOLVED',spent:70};
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'COMMITTED');
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'OBSERVED');
+ assert.equal((await readNeuronBudget(db,{now:t})).neurons,70);
+ assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');
+}));
+test('not-sent tracked receipt closes without any debit',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-4';
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day});
+ assert.equal((await closeTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t+1,state:'NOT_SENT'})).kind,'COMMITTED');
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,0);assert.equal((await readNeuronCutover(db)).pending,0);
 }));
