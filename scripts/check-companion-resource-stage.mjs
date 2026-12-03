@@ -74,9 +74,10 @@ export function verifyResourceStageBindingDelta(baseline,candidate,identities) {
   return {binding_delta_verified:true,activation_approved:false,device_grant_verified:false,secret_values_verified:false,code_identity_verified:false};
 }
 
-export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,fetchImpl=fetch}={}){
+export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
+  if(candidateVersion!==undefined&&!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(candidateVersion||''))throw fail('RESOURCE_CANDIDATE_VERSION_INVALID');
   const authOptions={accountId,apiToken,fetchImpl,expectedPowerShell:true};
   const productionOptions={accountId,apiToken,fetchImpl};
   const authBefore=await inspectAuthRefresh(authTemplate,authOptions);
@@ -96,6 +97,15 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
      !Array.isArray(version.result?.resources?.bindings))throw fail('RESOURCE_VERSION_SETTINGS_INVALID');
   verifyResourceStageSettings({success:true,result:{bindings:version.result.resources.bindings}},
     {expectedSubject,expectedActor,expectedOwner});
+  let candidateProof;
+  if(candidateVersion!==undefined){
+    if(candidateVersion===before.cloudflare_version_id)throw fail('RESOURCE_CANDIDATE_ALREADY_SERVING');
+    const uploaded=await read('/versions/'+candidateVersion);
+    if(uploaded?.success!==true||uploaded.result?.id!==candidateVersion||!Array.isArray(uploaded.result?.resources?.bindings))
+      throw fail('RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID');
+    candidateProof=verifyResourceStageBindingDelta({success:true,result:{bindings:version.result.resources.bindings}},
+      {success:true,result:{bindings:uploaded.result.resources.bindings}},{expectedSubject,expectedActor,expectedOwner});
+  }
   if(!(await inspectPowerShellDiscovery('auth-only',fetchImpl,{requireDesktop:true})).ok)throw fail('RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED');
   const after=await observeProductionProvenance(productionOptions);
   const authAfter=await inspectAuthRefresh(authTemplate,authOptions);
@@ -105,7 +115,8 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
      JSON.stringify(authBefore.config)!==JSON.stringify(authAfter.config))throw fail('RESOURCE_PREFLIGHT_BASELINE_CHANGED');
   return {ok:true,mode:'auth-only',deployed_sha:before.deployed_sha,
     resource_version:before.cloudflare_version_id,auth_version:authBefore.previousVersion,
-    resource_scope_enabled:false,activation_approved:false,device_grant_verified:false};
+    resource_scope_enabled:false,activation_approved:false,device_grant_verified:false,
+    ...(candidateProof?{candidate_version:candidateVersion,...candidateProof}: {})};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
@@ -114,7 +125,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const proof=await inspectResourceStage({authTemplate:template,accountId:process.env.CLOUDFLARE_ACCOUNT_ID,
       apiToken:process.env.CLOUDFLARE_API_TOKEN,expectedSha:process.env.EXPECTED_DEPLOYED_SHA,
       expectedSubject:process.env.EXPECTED_OAUTH_SUBJECT,expectedActor:process.env.EXPECTED_MEL_ACTOR,
-      expectedOwner:process.env.EXPECTED_BROKER_OWNER});
+      expectedOwner:process.env.EXPECTED_BROKER_OWNER,candidateVersion:process.env.EXPECTED_CANDIDATE_VERSION});
     console.log(JSON.stringify(proof));
   }catch(error){
     console.error(error?.code&&/^[A-Z0-9_]+$/.test(error.code)?error.code:'RESOURCE_PREFLIGHT_FAILED');
