@@ -894,10 +894,18 @@ async function runSelfAuditCycle(env = {}, {
     if (complete) {
       if (fresh.length) pending[name] = {observed_at:current,findings:fresh,needs_refresh:false};
     } else if (row) {
-      // Preserve older evidence for diagnosis, but do not admit it after an
-      // unsuccessful refresh. Current positive findings remain actionable now.
-      if (fresh.length) pending[name] = {observed_at:current,findings:fresh,needs_refresh:false};
-      else if (validPrevious) pending[name] = {...previous,needs_refresh:true};
+      // A partial measurement is not a negative result for omitted codes.
+      // Preserve old and new positive evidence separately from admission:
+      // only this pass's current findings are actionable until a full refresh.
+      const prior = validPrevious ? previous.findings.filter(f => typeof f?.code === 'string'
+        && f.code && !Object.hasOwn(state.outcome_repairs || {}, f.code)) : [];
+      const merged = [...new Map([...prior, ...fresh].map(f => [f.code, f])).values()];
+      if (merged.length) pending[name] = {
+        observed_at: validPrevious ? previous.observed_at : current,
+        findings: merged.slice(0,pendingMax),
+        needs_refresh:true,
+        truncated: previous?.truncated === true || merged.length > pendingMax,
+      };
     } else if (validPrevious) {
       const findings = previous.findings.filter(f=>typeof f?.code==='string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code)).slice(0,pendingMax);
       if (findings.length) {
@@ -1020,6 +1028,7 @@ async function runSelfAuditCycle(env = {}, {
   }
   const pendingSummary = Object.entries(pending).map(([source,row])=>({
     source, observed_at:row.observed_at, count:row.findings.length, needs_refresh:row.needs_refresh===true,
+    truncated:row.truncated===true,
   }));
   const sovereignty = due.includes('MONTHLY') || due.includes('WEEKLY')
     ? await currentSovereignty(env, control?.max_autonomy === true)
