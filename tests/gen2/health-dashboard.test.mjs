@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildHealthDashboard, readSupervisionHealth } from '../../src/diagnostics/health-dashboard.js';
+import { buildHealthDashboard, readSupervisionHealth, readMissionQueueHealth } from '../../src/diagnostics/health-dashboard.js';
 
 const NOW = '2026-09-16T10:15:00.000Z';
 
@@ -153,4 +153,39 @@ test('shared dashboard respects a voluntary Companion halt without declaring a c
     assert.equal(result.components.find(row=>row.id==='via_supervision').status,'UNKNOWN');
     if(state==='HALTED') assert.ok(result.alerts.some(row=>row.code==='COMPANION_OWNER_HALTED'&&row.severity==='INFO'));
   }
+});
+
+test('mission queue aggregates canonical admission predicates without exposing payloads', async () => {
+  const { sqliteD1 } = await import('../helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  try {
+    await db.prepare('CREATE TABLE dev_jobs(id TEXT PRIMARY KEY,requested_by TEXT,status TEXT,result_json TEXT,candidate_branch TEXT)').run();
+    const rows = [
+      ['private-terminal','mel-autonomy','COMPLETED',null],
+      ['private-dependency','mel-autonomy','WAITING_DEPENDENCY',null],
+      ['private-passive','mel-autonomy','QUEUED',null],
+      ['private-deferred','mel-autonomy','TEACHER_APPROVED',{autonomy_deferral:{phase:'bridge',attempts:1,max_attempts:3,code:'BRIDGE_PREPARATION_KILLED'}}],
+      ['private-teacher','mel-autonomy','QUEUED',{teacher_bridge:{status:'WAITING_TEACHER'}}],
+      ['private-running','mel-autonomy','CLAIMED',null],
+      ['private-owner','owner-chat','CLAIMED',null],
+    ];
+    for (const [id,requester,status,result] of rows)
+      await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,NULL)').bind(id,requester,status,result===null?null:JSON.stringify(result)).run();
+    const missionQueue=await readMissionQueueHealth(db);
+    assert.deepEqual(missionQueue,{observed:true,total:6,terminal:1,dependency:1,deferred:1,passive:1,lane_candidates:2});
+    const dashboard=buildHealthDashboard(healthyInput({missionQueue}));
+    assert.ok(dashboard.alerts.some(x=>x.code==='MAX_SINGLE_FLIGHT_CONTENTION'&&x.count===2));
+    assert.equal(dashboard.components.find(x=>x.id==='max_mission_queue').evidence.concurrent_execution_verified,false);
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-/);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM dev_jobs').first()).n,7);
+    await db.prepare("UPDATE dev_jobs SET result_json='invalid' WHERE id='private-teacher'").run();
+    assert.equal((await readMissionQueueHealth(db)).observed,false);
+  } finally { db.close(); }
+});
+
+test('missing queue data is not an empty healthy queue', async () => {
+  const missionQueue=await readMissionQueueHealth(null);
+  const dashboard=buildHealthDashboard(healthyInput({missionQueue}));
+  assert.equal(dashboard.components.find(x=>x.id==='max_mission_queue').status,'UNKNOWN');
+  assert.ok(dashboard.alerts.some(x=>x.code==='MAX_QUEUE_UNMEASURED'));
 });
