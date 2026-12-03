@@ -84,8 +84,12 @@ export class D1GitHubActionRelayStore {
       FROM github_action_relay_state WHERE id='primary'`).first();
     const lastSeenAt = Number(row?.last_seen_at || 0);
     const online = Boolean(row && String(row.status || '').toUpperCase() === 'ONLINE' && now - lastSeenAt <= onlineWithinMs);
+    const stale = await this.db.prepare(`SELECT COUNT(*) AS count FROM github_action_relay_jobs
+      WHERE status='CLAIMED' AND claimed_at<=?`).bind(now - 10 * 60 * 1000).first();
     return {
       online,
+      stale_claims: Number(stale?.count || 0),
+      stale_claim_threshold_ms: 10 * 60 * 1000,
       status: row?.status || 'OFFLINE',
       last_seen_at: lastSeenAt || null,
       metadata: parseJson(row?.metadata_json, {}),
