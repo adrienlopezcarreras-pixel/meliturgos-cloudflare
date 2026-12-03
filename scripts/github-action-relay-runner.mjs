@@ -299,7 +299,10 @@ async function main() {
     // Hand over to the next watcher (workflow_dispatch from GITHUB_TOKEN is allowed).
     await dispatch({ workflow: 'github-action-relay.yml', ref: 'main', inputs: { target: 'production' } })
       .then(() => console.log('GitHub relay handed over to the next watcher'))
-      .catch(error => console.error(`GitHub relay handover failed: ${String(error?.code || error?.message || error)}`));
+      .catch(error => {
+        console.error(`GitHub relay handover failed: ${String(error?.code || error?.message || error)}`);
+        throw error;
+      });
   }
 
   console.log(JSON.stringify({ ok: failed === 0, processed, dispatched, failed, relay_run_id: RUN_ID || null }));
