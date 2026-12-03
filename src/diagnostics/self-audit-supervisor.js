@@ -28,7 +28,7 @@ import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js
 import { SELF_AUDIT_RUNTIME_LEASE_KEY, tryAcquireAutonomyRuntimeLease, renewAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from '../evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 import { SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
-import { readMissionQueueHealth } from './health-dashboard.js';
+import { readMissionQueueHealth, readCoordinationHealth } from './health-dashboard.js';
 
 export const MEL_SELF_AUDIT_STATE_ID = 'mel-self-audit-supervisor';
 export const MEL_SELF_AUDIT_LEVELS = Object.freeze(['HEARTBEAT','DAILY','WEEKLY','MONTHLY']);
@@ -729,6 +729,7 @@ async function runSelfAuditCycle(env = {}, {
   // hourly cadence, even when MAX is disabled. Never preserve a healthy status
   // when the latest measurement failed.
   let queueObservation = state.queue_observation || null;
+  let coordinationObservation = state.coordination_observation || null;
   if (due.includes('HEARTBEAT')) {
     await assertLease();
     const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
@@ -748,6 +749,45 @@ async function runSelfAuditCycle(env = {}, {
       contention_streak:!observed?null:contention?Math.min(MAX_FAILURE_STREAK,streak+1):0,
       execution_authorized:false,
       concurrent_execution_verified:false,
+    };
+    await assertLease();
+    // Read each existing execution register independently. A missing table
+    // or inaccessible optional device is not an idle resource, nor a mandate
+    // to run repair code. Do not retain opaque data or execution credentials.
+    let coordination;
+    try {
+      coordination = await (deps.readCoordinationHealth || readCoordinationHealth)(env.DB, {now:current});
+    } catch { coordination = null; }
+    const project = (key, keys, warningKeys, consistent) => {
+      const row = coordination?.[key];
+      const observed = row?.observed === true && keys.every(k=>Number.isSafeInteger(row[k]) && row[k]>=0) && consistent(row);
+      const counts = Object.fromEntries(keys.map(k=>[k,observed?row[k]:null]));
+      const attention = observed && warningKeys.some(k=>counts[k]>0);
+      const previous = coordinationObservation?.[key];
+      const consecutive = previous?.status === 'ATTENTION'
+        && Number.isSafeInteger(previous.observed_at) && previous.observed_at<current
+        && current-previous.observed_at<=2*cadence.HEARTBEAT
+        && Number.isSafeInteger(previous.attention_streak) && previous.attention_streak>=1;
+      const repeated = previous?.status === 'ATTENTION' && previous.observed_at===current
+        && Number.isSafeInteger(previous.attention_streak) && previous.attention_streak>=1;
+      return {observed_at:current,observed,...counts,
+        status:!observed?'UNMEASURED':attention?'ATTENTION':'OBSERVED',
+        attention_streak:!observed?null:!attention?0:repeated?previous.attention_streak:
+          consecutive?Math.min(MAX_FAILURE_STREAK,previous.attention_streak+1):1,
+        execution_authorized:false};
+    };
+    coordinationObservation = {
+      work:project('work',
+        ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],
+        ['running_without_lease','blocked','unknown_status'],
+        row=>row.running===row.running_with_lease+row.running_without_lease
+          && row.total===row.running+row.waiting+row.blocked+row.completed+row.unknown_status),
+      companion_commands:project('companion_commands',
+        ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
+        ['active_without_device','active_on_halted_device','unknown_status'],
+        row=>row.total===row.pending+row.running+row.succeeded+row.failed+row.unknown_status
+          && row.active_without_device+row.active_on_halted_device<=row.pending+row.running),
+      via:{observed_at:current,observed:false,status:'UNMEASURED',execution_authorized:false},
     };
     await assertLease();
   }
@@ -1145,6 +1185,7 @@ async function runSelfAuditCycle(env = {}, {
       rollback_verified_layers: Object.values(survivalLedger).filter(row => row?.rollback_verified === true).length,
     },
     queue_observation: queueObservation,
+    coordination_observation: coordinationObservation,
     task_count: results.length,
     task_failure_count: taskFailures.length,
     unresolved_failure_count: unresolvedFailureCount,
@@ -1201,6 +1242,7 @@ async function runSelfAuditCycle(env = {}, {
     task_checkpoint: Object.keys(remainingCheckpoints).length ? { version: 2, tasks: remainingCheckpoints } : null,
     last_runs: lastRuns,
     queue_observation: queueObservation,
+    coordination_observation: coordinationObservation,
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
     outcome_repairs: outcomeRepairs,
