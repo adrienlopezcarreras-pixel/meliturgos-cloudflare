@@ -8,6 +8,16 @@ const control = readFileSync(new URL('../src/devices/companion-mcp-control.js', 
 const worker = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
 const engine = readFileSync(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
 
+function assertCanonicalEngineVersion() {
+  const canonical = worker.match(/CURRENT_COMPANION_ENGINE_VERSION="(\d+\.\d+\.\d+)"/);
+  const native = engine.match(/\$Version = "(\d+\.\d+\.\d+)"/);
+  const distribution = readFileSync(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
+  assert.ok(canonical, 'canonical Worker engine version must exist');
+  assert.ok(native, 'native engine version must exist');
+  assert.equal(native[1], canonical[1], 'native version must match Worker');
+  assert.equal(distribution.match(/\$Version = "(\d+\.\d+\.\d+)"/)?.[1], canonical[1], 'distribution version must match Worker');
+}
+
 function extract(source, startToken, endToken) {
   const start = source.indexOf(startToken);
   const end = source.indexOf(endToken, start);
@@ -16,10 +26,9 @@ function extract(source, startToken, endToken) {
 }
 
 test('Companion heartbeat reports its real Windows session and interactive desktop status', () => {
-  assert.match(engine, /\$Version = "1\.5\.36"/);
+  assertCanonicalEngineVersion();
   assert.match(engine, /windows_session_id\s*=\s*\[int\]\[System\.Diagnostics\.Process\]::GetCurrentProcess\(\)\.SessionId/);
   assert.match(engine, /windows_interactive\s*=\s*\(-not \$Headless -and \[Environment\]::UserInteractive\)/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.36"/);
   assert.match(worker, /patch\.windows_session_id=Number\.isSafeInteger\(sessionId\)&&sessionId>=0\?sessionId:null/);
   assert.match(worker, /patch\.windows_interactive=b\.windows_interactive===true/);
 });
@@ -91,8 +100,7 @@ test('signed text entry is bounded, Unicode-safe, confirmed locally and requires
   assert.match(engine, /function Assert-FocusedEditable/);
   assert.match(engine, /Type-Text \$typedText/);
   assert.match(engine, /SIGNED_PROPOSAL_FOCUSED_CONTROL_NOT_EDITABLE/);
-  assert.match(engine, /\$Version = "1\.5\.35"/);
-  assert.match(worker, /CURRENT_COMPANION_ENGINE_VERSION="1\.5\.35"/);
+  assertCanonicalEngineVersion();
 });
 
 test('UIA password fields never expose their value in MCP observations', () => {
