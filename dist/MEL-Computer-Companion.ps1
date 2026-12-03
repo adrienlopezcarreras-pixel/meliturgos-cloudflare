@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.37"
+$Version = "1.5.38"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1728,11 +1728,20 @@ function Flush-SignedProposalReceipt {
     $script:SignedReceiptRetryAt = [DateTime]::MinValue
     $script:SignedReceiptDeliveryState = "acknowledged"
     $script:SignedReceiptFailure = $null
+    $script:SignedReceiptHttpStatus = $null
     return $true
   } catch {
     $script:SignedReceiptDeliveryState = "retry_pending"
     $script:SignedReceiptFailure = if ($_.Exception.Message -ceq "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID") { "ack_mismatch" }
       elseif ($_.Exception.Response) { "http_rejected" } else { "transport_or_local_failure" }
+    # Report only a bounded numeric HTTP status, never headers, body or exception text.
+    $script:SignedReceiptHttpStatus = $null
+    if ($script:SignedReceiptFailure -eq "http_rejected") {
+      try {
+        $httpStatus = [int]$_.Exception.Response.StatusCode
+        if ($httpStatus -ge 400 -and $httpStatus -le 599) { $script:SignedReceiptHttpStatus = $httpStatus }
+      } catch { $script:SignedReceiptHttpStatus = $null }
+    }
     Write-Warning "SIGNED_PROPOSAL_RECEIPT_DELIVERY_UNCONFIRMED"
     return $false
   }
@@ -2082,7 +2091,12 @@ function Send-Heartbeat {
   $diag.wake_state = if ($script:ProposalWakeSocket.State -eq [System.Net.WebSockets.WebSocketState]::Open) { "connected" } else { "http_fallback" }
   $diag.wake_failure = $script:ProposalWakeLastFailure
   $diag.receipt_delivery = $script:SignedReceiptDeliveryState
-  if ($script:SignedReceiptDeliveryState -eq "retry_pending") { $diag.receipt_failure = $script:SignedReceiptFailure }
+  if ($script:SignedReceiptDeliveryState -eq "retry_pending") {
+    $diag.receipt_failure = $script:SignedReceiptFailure
+    if ($script:SignedReceiptFailure -eq "http_rejected" -and $script:SignedReceiptHttpStatus -ge 400 -and $script:SignedReceiptHttpStatus -le 599) {
+      $diag.receipt_http_status = $script:SignedReceiptHttpStatus
+    }
+  }
   $body.local_control_grant = if($body.remote_access_enabled -ne $true){"inactive"}
     elseif(Get-SignedControlGrant -Extended){"active"}
     elseif(Get-SignedControlGrant){"legacy"}
