@@ -104,3 +104,5 @@ L'identifiant de reçu dérive du seul identifiant stable de demande; le context
 
 ## Phase 7d — répétition du vrai adaptateur Workers AI sur transport fictif
 Le dispatch de laboratoire passe par createWorkersAIAdapter, vérifie le modèle, les messages et max_tokens exacts au point de transport, conserve le résultat brut pour le règlement unique. Une réponse vide rejetée par l'adaptateur reste comptabilisée sans qualification. Quatre tests écrits; le binding est exclusivement un double injecté, aucun env réel accepté. Aucune preuve de plafond fournisseur ni d'exécution réelle; la bascule du compteur historique et la maîtrise des appels non texte restent ouvertes.
+
+Correctif préalable 7d : la limite de configuration de l'adaptateur (1 à 8192 tokens de sortie) est validée sur les deux étapes avant toute réservation, sur une copie du contexte. Il ne s'agit pas d'une preuve de limite de facturation fournisseur. Un test de non-débit supplémentaire.

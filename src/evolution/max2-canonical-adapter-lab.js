@@ -6,7 +6,12 @@ import {tickMax2MockDispatchLab} from './max2-mock-dispatch-lab.js';
 const wait=code=>({kind:'WAIT',code});
 export async function tickMax2CanonicalAdapterLab(db,s,{mockTransport,...opts}={}){
  if(typeof mockTransport!=='function')return wait('LAB_MOCK_TRANSPORT_REQUIRED');
- return tickMax2MockDispatchLab(db,s,{...opts,mockInvoke:async(model,payload)=>{
+ // Reject unsupported adapter bounds before acquiring a reservation or START.
+ // Clone before validation so the inspected plan cannot change in flight.
+ let safeOpts;
+ try{safeOpts=structuredClone(opts);}catch{return wait('LAB_ADAPTER_CONTEXT_INVALID');}
+ if(!Array.isArray(safeOpts.cloudPlan)||safeOpts.cloudPlan.length!==2||!safeOpts.cloudPlan.every(step=>Number.isSafeInteger(step?.bound?.outputTokens)&&step.bound.outputTokens>=1&&step.bound.outputTokens<=8192))return wait('LAB_ADAPTER_OUTPUT_LIMIT_INVALID');
+ return tickMax2MockDispatchLab(db,s,{...safeOpts,mockInvoke:async(model,payload)=>{
   const input=structuredClone(payload);
   if(!Number.isSafeInteger(input.max_tokens)||input.max_tokens<1||input.max_tokens>8192)throw Error('LAB_ADAPTER_OUTPUT_LIMIT_INVALID');
   let captured,received=false,attempted=false;

@@ -222,3 +222,12 @@ test('canonical adapter requires explicit fake transport and never accepts env b
  const x=await canonicalDispatch(db,undefined,{env:{AI:{run:async()=>{calls++;return result;}}}});
  assert.equal(x.code,'LAB_MOCK_TRANSPORT_REQUIRED');assert.equal(calls,0);await noDebit(db);
 }));
+
+test('canonical adapter rejects unsupported output bounds before reserving or starting',()=>fixture(async db=>{
+ await boot(db);let calls=0;const fn=async()=>{calls++;return result;};
+ for(const i of [0,1]){
+  const invalid=cloudPlan.map((p,j)=>j===i?{...p,bound:{...p.bound,outputTokens:8193}}:p);
+  assert.equal((await canonicalDispatch(db,fn,{cloudPlan:invalid})).code,'LAB_ADAPTER_OUTPUT_LIMIT_INVALID');
+ }
+ assert.equal(calls,0);await noDebit(db);
+}));
