@@ -83,3 +83,24 @@ test('a published prepared snapshot follows later edits without replaying its ol
  assert.equal(fs.readFileSync(path.join(root,'prepared','PENDING.json'),'utf8'),pending,'an unproven pending proposal stays conflicted');
  assert.deepEqual(rebasePreparedPackages(root),[],'refresh is idempotent');
 });
+
+test('refreshing a delivered regression alone preserves the delivered code and never replays old test assertions',t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'mel-delivered-regression-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const code='src/outcome.js', regression='tests/outcome.test.mjs';
+ const deliveredCode='export const result = true;\n', deliveredTest='assert.equal(result, true);\n';
+ const refreshedTest='assert.equal(result, true);\nassert.ok(evidence);\n';
+ const originals={[code]:deliveredCode,[regression]:deliveredTest};
+ for(const [file,content] of Object.entries(originals)){fs.mkdirSync(path.join(root,path.dirname(file)),{recursive:true});fs.writeFileSync(path.join(root,file),content);}
+ fs.mkdirSync(path.join(root,'prepared'));
+ const snapshot={roadmap_id:'MEL-AUDIT-07',summary:'fixture only',tests:['node --test'],changes:Object.entries(originals).map(([file,content])=>({path:file,base_sha256:sha('old '+file),content}))};
+ const pkgPath=path.join(root,'prepared','MEL-AUDIT-07.json');fs.writeFileSync(pkgPath,JSON.stringify(snapshot));
+ fs.writeFileSync(path.join(root,regression),refreshedTest);
+ assert.deepEqual(rebasePreparedPackages(root,{readCommitted:file=>originals[file]}),['prepared/MEL-AUDIT-07.json']);
+ const next=JSON.parse(fs.readFileSync(pkgPath,'utf8'));
+ assert.deepEqual(next.changes[0],snapshot.changes[0]);
+ assert.deepEqual(next.changes[1],{path:regression,base_sha256:sha(refreshedTest),content:refreshedTest});
+ assert.equal(next.summary,snapshot.summary);assert.deepEqual(next.tests,snapshot.tests);
+ assert.equal(fs.readFileSync(path.join(root,regression),'utf8'),refreshedTest);
+ assert.deepEqual(rebasePreparedPackages(root,{readCommitted:file=>originals[file]}),[]);
+});
