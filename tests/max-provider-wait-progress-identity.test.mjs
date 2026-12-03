@@ -85,11 +85,24 @@ test('fresh non-exhausted Council failure is a bounded transport retry with the 
   assert.equal(providerWaitBlockReason({ ...progress, block_reason: 'DEFERRED_PROVIDER_RETRY_PENDING' }), 'DEFERRED_PROVIDER_RETRY_PENDING');
 });
 
- test('resource admission blockers stay observable without granting retry or execution', () => {
-  for (const reason of ['AI_BUDGET_EXHAUSTED', 'LOCAL_COMPUTE_DISABLED']) {
+test('resource admission blockers stay observable without granting retry or execution', () => {
+  for (const reason of ['AI_BUDGET_EXHAUSTED', 'AI_DAILY_NEURON_BUDGET_EXHAUSTED', 'LOCAL_COMPUTE_DISABLED']) {
     const progress = { waiting_external: true, job_id: 'held-repair', block_reason: reason, provider_wait_reason: reason };
     assert.deepEqual(providerWaitProofFields(progress), { provider_wait_reason: reason });
     assert.equal(providerWaitBlockReason(progress), reason);
     assert.deepEqual(providerWaitProofFields({ ...progress, waiting_external: false }), {});
+  }
+});
+
+test('real runtime resource block overrides stale Council retry metadata and cannot dispatch a retry', () => {
+  for (const reason of ['AI_BUDGET_EXHAUSTED', 'AI_DAILY_NEURON_BUDGET_EXHAUSTED', 'LOCAL_COMPUTE_DISABLED']) {
+    const runtime = {waiting_external:true, job_id:'held-repair', block_reason:reason};
+    const stale = {provider_wait_phase:'council', provider_retry_after:1796212000000,
+      provider_wait_attempts:1, provider_wait_max_attempts:3};
+    for (const progress of [runtime, {...runtime,...stale,provider_wait_reason:reason},
+      {...runtime,...stale,provider_wait_reason:'COUNCIL_INSUFFICIENT_RESPONSES'}]) {
+      assert.deepEqual(providerWaitProofFields(progress), {provider_wait_reason:reason});
+      assert.equal(providerWaitBlockReason(progress),reason);
+    }
   }
 });
