@@ -14,3 +14,10 @@ test('the relay keeps watching the queue and hands over, since GitHub schedules 
   assert.match(workflow, /MEL_RELAY_WATCH_SECONDS: .*'3000'.*'0'/);
   assert.match(workflow, /group: github-action-relay\n  cancel-in-progress: false/);
 });
+
+test('handover rejection reaches the top-level failure handler instead of reporting success', async () => {
+  const runner = await readFile(new URL('../../scripts/github-action-relay-runner.mjs', import.meta.url), 'utf8');
+  const handover = runner.slice(runner.indexOf('// Hand over to the next watcher'), runner.indexOf('console.log(JSON.stringify({ ok: failed'));
+  assert.ok(handover.includes('throw error;'));
+  assert.match(runner, /main\(\)\.catch\(error => \{[\s\S]*?process\.exit\(1\)/);
+});
