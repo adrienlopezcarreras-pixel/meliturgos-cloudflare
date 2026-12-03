@@ -13,16 +13,30 @@ export const LAB_QUOTA_SCHEMA=[
   reserve INTEGER NOT NULL CHECK(reserve>=0), cap INTEGER NOT NULL CHECK(cap>0),
   status TEXT NOT NULL CHECK(status IN ('RESERVED','STARTED','SETTLED','RELEASED')),
   actual INTEGER, evidence TEXT,
+  mission_id TEXT, predecessor TEXT UNIQUE,
+  CHECK(predecessor IS NULL OR mission_id IS NOT NULL),
   CHECK((status='SETTLED' AND actual IS NOT NULL AND actual>=0 AND evidence IS NOT NULL)
    OR (status!='SETTLED' AND actual IS NULL AND evidence IS NULL))
  )`,
+ 'CREATE UNIQUE INDEX IF NOT EXISTS max2_lab_quota_single_root ON max2_lab_global_receipts(mission_id) WHERE mission_id IS NOT NULL AND predecessor IS NULL',
+ `CREATE VIEW IF NOT EXISTS max2_lab_quota_margins AS
+ SELECT r.id,r.day,r.reserve FROM max2_lab_global_receipts r
+ WHERE r.status IN ('RESERVED','STARTED')
+ OR (r.status='SETTLED' AND r.mission_id IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts n WHERE n.predecessor=r.id))`,
  `CREATE TRIGGER IF NOT EXISTS max2_lab_quota_admit BEFORE INSERT ON max2_lab_global_receipts
  BEGIN
+  SELECT CASE WHEN NEW.predecessor IS NOT NULL AND NOT EXISTS(
+   SELECT 1 FROM max2_lab_global_receipts p WHERE p.id=NEW.predecessor
+   AND p.mission_id=NEW.mission_id AND p.day=NEW.day AND p.cap=NEW.cap
+   AND p.status='SETTLED' AND p.reserve=NEW.estimate+NEW.reserve
+   AND NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts n WHERE n.predecessor=p.id)
+  ) THEN RAISE(ABORT,'LAB_QUOTA_PREDECESSOR_INVALID') END;
   SELECT CASE WHEN NEW.status!='RESERVED' OR NOT EXISTS(
    SELECT 1 FROM mel_ai_neuron_budget WHERE day=NEW.day AND neurons>=0
     AND neurons<=NEW.cap-NEW.reserve-NEW.estimate-COALESCE((
-     SELECT SUM(reserve) FROM max2_lab_global_receipts
-      WHERE day=NEW.day AND status IN ('RESERVED','STARTED')
+     SELECT SUM(reserve) FROM max2_lab_quota_margins
+      WHERE day=NEW.day AND (NEW.predecessor IS NULL OR id!=NEW.predecessor)
     ),0)
   ) THEN RAISE(ABORT,'LAB_QUOTA_INSUFFICIENT') END;
  END`,
@@ -34,13 +48,14 @@ export const LAB_QUOTA_SCHEMA=[
  BEGIN
   SELECT CASE WHEN NEW.id!=OLD.id OR NEW.day!=OLD.day OR NEW.estimate!=OLD.estimate
    OR NEW.reserve!=OLD.reserve OR NEW.cap!=OLD.cap
+   OR NEW.mission_id IS NOT OLD.mission_id OR NEW.predecessor IS NOT OLD.predecessor
+   OR (OLD.mission_id IS NOT NULL AND NEW.status='RELEASED')
    OR NOT ((OLD.status='RESERVED' AND NEW.status IN ('STARTED','RELEASED'))
         OR (OLD.status='STARTED' AND NEW.status='SETTLED'))
    OR NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget WHERE day=OLD.day AND neurons>=OLD.estimate)
    OR (NEW.status='STARTED' AND NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget
        WHERE day=OLD.day AND neurons<=OLD.cap-COALESCE((
-        SELECT SUM(reserve) FROM max2_lab_global_receipts
-         WHERE day=OLD.day AND status IN ('RESERVED','STARTED')
+        SELECT SUM(reserve) FROM max2_lab_quota_margins WHERE day=OLD.day
        ),0)))
    THEN RAISE(ABORT,'LAB_QUOTA_TRANSITION_DENIED') END;
  END`,
@@ -57,14 +72,15 @@ export const LAB_QUOTA_SCHEMA=[
 export async function installGlobalQuotaLab(db){
  for(const sql of LAB_QUOTA_SCHEMA){const a=await db.prepare(sql).run();if(a?.success!==true)throw Error('LAB_SCHEMA_UNCONFIRMED');}
 }
-export async function reserveGlobalQuotaLab(db,{id,day,estimate,reserve,cap}={}){
+export async function reserveGlobalQuotaLab(db,{id,day,estimate,reserve,cap,missionId=null,predecessor=null}={}){
  if(!digest(id)||!validDay(day)||!uint(estimate)||!estimate||!uint(reserve)||!uint(cap)||!cap||!uint(estimate+reserve))return wait('LAB_REQUEST_INVALID');
+ if((missionId!==null&&!digest(missionId))||(predecessor!==null&&(!digest(predecessor)||missionId===null||predecessor===id)))return wait('LAB_CHAIN_INVALID');
  try{
   // Seed the existing daily row without overwriting existing consumption.
   const seeded=await db.prepare('INSERT INTO mel_ai_neuron_budget(day) VALUES(?) ON CONFLICT(day) DO NOTHING').bind(day).run();
   if(seeded?.success!==true)return wait('LAB_STORAGE_UNCONFIRMED');
-  const a=await db.prepare("INSERT INTO max2_lab_global_receipts(id,day,estimate,reserve,cap,status) SELECT ?,?,?,?,?,'RESERVED' WHERE NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts WHERE id=?)")
-   .bind(id,day,estimate,reserve,cap,id).run();
+  const a=await db.prepare("INSERT INTO max2_lab_global_receipts(id,day,estimate,reserve,cap,status,mission_id,predecessor) SELECT ?,?,?,?,?,'RESERVED',?,? WHERE NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts WHERE id=?)")
+   .bind(id,day,estimate,reserve,cap,missionId,predecessor,id).run();
   return ack(a)?{kind:'COMMITTED',status:'RESERVED'}:wait('LAB_RESERVATION_NOT_CONFIRMED');
  }catch{return wait('LAB_RESERVATION_DENIED_OR_UNCONFIRMED');}
 }
@@ -88,7 +104,7 @@ export async function readGlobalQuotaLab(db,{day,cap}={}){
  try{
   const x=await db.prepare(`SELECT b.neurons,b.calls,
     COALESCE(SUM(CASE WHEN r.status IN ('RESERVED','STARTED') THEN r.estimate ELSE 0 END),0) AS held,
-    COALESCE(SUM(CASE WHEN r.status IN ('RESERVED','STARTED') THEN r.reserve ELSE 0 END),0) AS margin
+    COALESCE((SELECT SUM(m.reserve) FROM max2_lab_quota_margins m WHERE m.day=b.day),0) AS margin
     FROM mel_ai_neuron_budget b LEFT JOIN max2_lab_global_receipts r ON r.day=b.day
     WHERE b.day=? GROUP BY b.day,b.neurons,b.calls`).bind(day).first();
   if(!x||!Number.isFinite(x.neurons)||x.neurons<0||!uint(x.held)||!uint(x.margin)||!uint(x.calls)

@@ -47,3 +47,41 @@ test('absent day and inconsistent counter remain unknown',()=>fixture(async db=>
  await reserve(db);await db.prepare('UPDATE mel_ai_neuron_budget SET neurons=10 WHERE day=?').bind(day).run();
  expect(await readGlobalQuotaLab(db,{day,cap:100}),'WAIT');
 }));
+
+const mission='d'.repeat(64),next='e'.repeat(64),third='f'.repeat(64);
+const chainStart=async db=>{expect(await reserve(db,{missionId:mission}),'COMMITTED');expect(await move(db,'START'),'COMMITTED');expect(await move(db,'SETTLE',{actual:17,evidence:proof}),'COMMITTED');};
+const successor=(db,patch={})=>reserve(db,{id:next,missionId:mission,predecessor:id,estimate:20,reserve:0,...patch});
+test('settled chain retains its completion margin between ticks',()=>fixture(async db=>{
+ await chainStart(db);assert.deepEqual(await readGlobalQuotaLab(db,{day,cap:100}),{kind:'OBSERVED',actualNeurons:17,heldNeurons:0,completionMargin:20,available:63,calls:1});
+ expect(await reserve(db,{id:other,estimate:64,reserve:0}),'WAIT');expect(await reserve(db,{id:other,estimate:63,reserve:0}),'COMMITTED');
+ expect(await successor(db),'COMMITTED');assert.equal((await row(db)).neurons,100);
+ expect(await move(db,'START',{id:next}),'COMMITTED');expect(await move(db,'SETTLE',{id:next,actual:15,evidence:proof}),'COMMITTED');
+ assert.deepEqual(await readGlobalQuotaLab(db,{day,cap:100}),{kind:'OBSERVED',actualNeurons:32,heldNeurons:63,completionMargin:0,available:5,calls:2});
+}));
+test('competing successor cannot take same predecessor margin twice',()=>fixture(async db=>{
+ await chainStart(db);const rs=await Promise.all([successor(db),successor(db,{id:third})]);assert.equal(rs.filter(x=>x.kind==='COMMITTED').length,1);assert.equal((await row(db)).neurons,37);
+}));
+test('successor must match mission, day, cap and exact planned margin',()=>fixture(async db=>{
+ await chainStart(db);
+ for(const patch of [{missionId:other},{day:'2026-12-04'},{cap:101},{estimate:19},{estimate:21},{reserve:1},{predecessor:third}])expect(await successor(db,patch),'WAIT');
+ assert.equal((await row(db)).neurons,17);assert.equal((await readGlobalQuotaLab(db,{day,cap:100})).completionMargin,20);
+}));
+test('unsettled predecessor cannot transfer margin',()=>fixture(async db=>{
+ await reserve(db,{missionId:mission});expect(await successor(db),'WAIT');await move(db,'START');expect(await successor(db),'WAIT');
+}));
+test('same mission cannot create a second root',()=>fixture(async db=>{
+ await chainStart(db);expect(await reserve(db,{id:next,missionId:mission}),'WAIT');assert.equal((await row(db)).neurons,17);
+}));
+test('chain cannot release margin implicitly or roll over',()=>fixture(async db=>{
+ await reserve(db,{missionId:mission});expect(await move(db,'RELEASE'),'WAIT');assert.equal((await row(db)).neurons,40);
+ expect(await move(db,'START',{currentDay:'2026-12-04'}),'WAIT');
+ expect(await move(db,'START'),'COMMITTED');expect(await move(db,'SETTLE',{actual:17,evidence:proof,currentDay:'2026-12-04'}),'COMMITTED');
+ expect(await successor(db,{day:'2026-12-04'}),'WAIT');
+}));
+test('multi-hop transfer preserves remaining margin until final settlement',()=>fixture(async db=>{
+ expect(await reserve(db,{missionId:mission,estimate:20,reserve:40}),'COMMITTED');await move(db,'START');await move(db,'SETTLE',{actual:15,evidence:proof});
+ expect(await successor(db,{estimate:25,reserve:15}),'COMMITTED');await move(db,'START',{id:next});await move(db,'SETTLE',{id:next,actual:20,evidence:proof});
+ assert.equal((await readGlobalQuotaLab(db,{day,cap:100})).completionMargin,15);
+ expect(await successor(db,{id:third,predecessor:next,estimate:15,reserve:0}),'COMMITTED');await move(db,'START',{id:third});await move(db,'SETTLE',{id:third,actual:10,evidence:proof});
+ assert.deepEqual(await readGlobalQuotaLab(db,{day,cap:100}),{kind:'OBSERVED',actualNeurons:45,heldNeurons:0,completionMargin:0,available:55,calls:3});
+}));
