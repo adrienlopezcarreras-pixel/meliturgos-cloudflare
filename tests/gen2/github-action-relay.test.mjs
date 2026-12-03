@@ -425,3 +425,25 @@ test('relay concurrent same-status completion preserves the first receipt', asyn
     assert.equal(result.completed_at,102);
   } finally { db.close(); }
 });
+
+test('relay health detects stale claims without redispatch or changing receipts', async () => {
+  const db = sqliteD1();
+  try {
+    const store = new D1GitHubActionRelayStore(db);
+    const old = await store.enqueue({workflow:WORKFLOW,ref:'main',now:100});
+    await store.claim({now:101});
+    const fresh = await store.enqueue({workflow:WORKFLOW,ref:'main',now:600000});
+    await store.claim({now:600001});
+    const queued = await store.enqueue({workflow:WORKFLOW,ref:'main',now:600002});
+    const health = await store.heartbeat({now:600101});
+    assert.equal(health.online,true);
+    assert.equal(health.stale_claims,1);
+    assert.equal(health.stale_claim_threshold_ms,600000);
+    assert.equal((await store.get(old.id)).status,'CLAIMED');
+    assert.equal((await store.get(fresh.id)).status,'CLAIMED');
+    assert.equal((await store.claim({now:600102})).id,queued.id);
+    assert.equal(await store.claim({now:600103}),null);
+    await store.complete(old.id,{status:'DISPATCHED',result:{accepted:true},now:600104});
+    assert.equal((await store.health({now:600105})).stale_claims,0);
+  } finally { db.close(); }
+});
