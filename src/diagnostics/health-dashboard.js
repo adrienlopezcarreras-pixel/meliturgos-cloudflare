@@ -26,6 +26,13 @@ export async function readSupervisionHealth(db, { now = Date.now(), env = {} } =
     const row = await db.prepare(`SELECT
       json_extract(state_json,'$.last_runs.HEARTBEAT') AS heartbeat_at,
       json_extract(state_json,'$.last_runs.WEEKLY') AS weekly_at,
+      json_extract(state_json,'$.last_runs.DAILY') AS daily_at,
+      json_extract(state_json,'$.last_runs.MONTHLY') AS monthly_at,
+      json_type(state_json,'$.failure_streaks') AS streak_type,
+      (SELECT count(*) FROM json_each(state_json,'$.failure_streaks') WHERE type<>'integer' OR value<0 OR value>100) AS streak_invalid,
+      (SELECT count(*) FROM json_each(state_json,'$.failure_streaks') WHERE type='integer' AND value>0) AS persistent_failures,
+      (SELECT count(*) FROM json_each(state_json,'$.failure_streaks') WHERE type='integer' AND value>=2) AS recurring_failures,
+      json_extract(state_json,'$.last_report.unresolved_failure_count') AS last_unresolved,
       json_type(state_json,'$.outcome_repairs') AS repair_type,
       (SELECT count(*) FROM json_each(state_json,'$.outcome_repairs')) AS tracked_repairs,
       json_type(state_json,'$.pending_outcome_findings') AS pending_type,
@@ -53,6 +60,11 @@ export async function readSupervisionHealth(db, { now = Date.now(), env = {} } =
     const timestamp = value => Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= now ? Number(value) : null;
     const heartbeat = timestamp(row.heartbeat_at);
     const weekly = timestamp(row.weekly_at);
+    const daily = timestamp(row.daily_at);
+    const monthly = timestamp(row.monthly_at);
+    const dailyDue = !daily || now-daily > 2*cadence(env.MEL_SELF_AUDIT_DAILY_MS,7*24*hour,6*hour,14*24*hour);
+    const monthlyDue = !monthly || now-monthly > 2*cadence(env.MEL_SELF_AUDIT_MONTHLY_MS,30*24*hour,14*24*hour,60*24*hour);
+    const streakMeasured = row.streak_type==='object' && row.streak_invalid===0;
     const heartbeatDue = !heartbeat || now - heartbeat > 2 * cadence(env.MEL_SELF_AUDIT_HEARTBEAT_MS,hour,hour/4,6*hour);
     const weeklyDue = !weekly || now - weekly > 2 * weeklyCadence;
     const count = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
@@ -62,7 +74,11 @@ export async function readSupervisionHealth(db, { now = Date.now(), env = {} } =
       && Number.isSafeInteger(row.pending_refresh) && row.pending_refresh >= 0
       && row.pending_refresh <= row.pending_count;
     const lastPass = typeof row.last_pass_at === 'string' ? timestamp(Date.parse(row.last_pass_at)) : null;
-    return { observed: true, heartbeat_at: heartbeat, weekly_at: weekly,
+    return { observed: true, heartbeat_at: heartbeat, weekly_at: weekly, daily_at:daily, monthly_at:monthly,
+      daily_overdue:dailyDue, monthly_overdue:monthlyDue,
+      persistent_failures:streakMeasured ? row.persistent_failures : null,
+      recurring_failures:streakMeasured ? row.recurring_failures : null,
+      last_unresolved:lastPass && row.last_unresolved!=null ? count(row.last_unresolved) : null,
       heartbeat_overdue: heartbeatDue, weekly_overdue: weeklyDue, tracked_repairs: repairs,
       pending_findings: pendingMeasured ? row.pending_count : null,
       pending_refresh: pendingMeasured ? row.pending_refresh : null,
@@ -292,11 +308,16 @@ export function buildHealthDashboard({
     const observed = supervision.observed === true;
     const pending = Number.isSafeInteger(supervision.tracked_repairs) ? supervision.tracked_repairs : null;
     const failures = Number.isSafeInteger(supervision.last_pass_failures) ? supervision.last_pass_failures : null;
-    const overdue = supervision.heartbeat_overdue === true || supervision.weekly_overdue === true;
+    const overdue = ['heartbeat','daily','weekly','monthly'].some(k=>supervision[k+'_overdue']===true);
+    const validCount = value=>Number.isSafeInteger(value)&&value>=0?value:null;
+    const persistent = validCount(supervision.persistent_failures);
+    const recurring = validCount(supervision.recurring_failures);
+    const unresolved = validCount(supervision.last_unresolved);
     const pendingFindings = Number.isSafeInteger(supervision.pending_findings) && supervision.pending_findings >= 0 ? supervision.pending_findings : null;
     const pendingRefresh = Number.isSafeInteger(supervision.pending_refresh) && supervision.pending_refresh >= 0 ? supervision.pending_refresh : null;
     const status = !observed ? 'UNKNOWN' : overdue || pending === null || pending > 0 || failures === null || failures > 0
-      || pendingFindings === null || pendingFindings > 0 || pendingRefresh === null || supervision.pending_truncated === true ? 'WARN' : 'OK';
+      || pendingFindings === null || pendingFindings > 0 || pendingRefresh === null || supervision.pending_truncated === true
+      || persistent===null || persistent>0 || recurring===null || unresolved===null || unresolved>0 ? 'WARN' : 'OK';
     components.push(component('self_audit_supervision', 'Supervision autonome', status,
       !observed ? 'État persistant non disponible' :
         overdue ? 'Un passage de supervision est en retard ou non prouvé' :
@@ -305,6 +326,9 @@ export function buildHealthDashboard({
       { observed, heartbeat_at: supervision.heartbeat_at ?? null, weekly_at: supervision.weekly_at ?? null,
         heartbeat_overdue: observed ? supervision.heartbeat_overdue === true : null,
         weekly_overdue: observed ? supervision.weekly_overdue === true : null,
+        daily_at:supervision.daily_at??null, monthly_at:supervision.monthly_at??null,
+        daily_overdue:observed?supervision.daily_overdue??null:null, monthly_overdue:observed?supervision.monthly_overdue??null:null,
+        persistent_failures:persistent, recurring_failures:recurring, last_unresolved:unresolved,
         tracked_repairs: pending, pending_findings: pendingFindings, pending_refresh: pendingRefresh,
         pending_truncated: typeof supervision.pending_truncated === 'boolean' ? supervision.pending_truncated : null,
         last_pass_failures: failures, last_pass_at: supervision.last_pass_at ?? null }));
@@ -390,7 +414,11 @@ export function buildHealthDashboard({
   }
   if (supervision && supervision.observed !== true) alerts.push({severity:'WARN',code:'SELF_AUDIT_STATE_UNAVAILABLE'});
   if (supervision?.observed === true) {
-    if (supervision.heartbeat_overdue || supervision.weekly_overdue) alerts.push({severity:'WARN',code:'SELF_AUDIT_CADENCE_OVERDUE'});
+    if (['heartbeat','daily','weekly','monthly'].some(k=>supervision[k+'_overdue']===true)) alerts.push({severity:'WARN',code:'SELF_AUDIT_CADENCE_OVERDUE'});
+    if (!Number.isSafeInteger(supervision.persistent_failures)) alerts.push({severity:'WARN',code:'SELF_AUDIT_FAILURE_STREAKS_UNMEASURED'});
+    else if (supervision.persistent_failures>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_PERSISTENT_FAILURES',count:supervision.persistent_failures});
+    if (supervision.recurring_failures>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_RECURRING_FAILURES',count:supervision.recurring_failures});
+    if (supervision.last_unresolved>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_UNRESOLVED_FAILURES',count:supervision.last_unresolved});
     if (supervision.tracked_repairs > 0) alerts.push({severity:'WARN',code:'SELF_AUDIT_REPAIRS_TRACKED',count:supervision.tracked_repairs});
     if (!Number.isSafeInteger(supervision.pending_findings)) alerts.push({severity:'WARN',code:'SELF_AUDIT_PENDING_UNMEASURED'});
     else if (supervision.pending_findings>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_FINDINGS_PENDING',count:supervision.pending_findings});
