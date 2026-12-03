@@ -108,6 +108,11 @@ export function githubActionRelayApi(request, env) {
       return Response.json({ ok: true, job }, { headers: { 'cache-control': 'no-store' } });
     }
 
+    if (url.pathname === '/api/internal/github-action-relay/reconciliation-candidates' && request.method === 'POST') {
+      const candidates = await store.reconciliationCandidates({ limit: body?.limit });
+      return Response.json({ ok: true, candidates }, { headers: { 'cache-control': 'no-store' } });
+    }
+
     if (url.pathname === '/api/internal/github-action-relay/result' && request.method === 'POST') {
       const job = await store.complete(body?.job_id, {
         status: body?.status,

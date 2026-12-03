@@ -96,6 +96,21 @@ export class D1GitHubActionRelayStore {
     };
   }
 
+  // A bounded, read-only projection: no inputs, credentials or state changes.
+  async reconciliationCandidates({ now = Date.now(), limit = 25 } = {}) {
+    await this.init();
+    const bounded = Number.isSafeInteger(limit) ? Math.max(1, Math.min(50, limit)) : 25;
+    const rows = await this.db.prepare(`SELECT id,workflow,ref,claimed_at
+      FROM github_action_relay_jobs
+      WHERE status='CLAIMED' AND claimed_at<=?
+      ORDER BY claimed_at ASC,id ASC LIMIT ?`)
+      .bind(now - 10 * 60 * 1000, bounded).all();
+    return (rows.results || []).map(row => ({
+      id: String(row.id), workflow: String(row.workflow),
+      ref: String(row.ref), claimed_at: Number(row.claimed_at),
+    }));
+  }
+
   async enqueue({ workflow, ref, inputs = {}, id = `gh-relay-${crypto.randomUUID()}`, now = Date.now() } = {}) {
     await this.init();
     await this.db.prepare(`INSERT INTO github_action_relay_jobs
