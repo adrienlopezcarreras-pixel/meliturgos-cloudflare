@@ -1321,13 +1321,13 @@ test('persistent structural coordination defects enter the existing repair circu
   const work={observed:true,total:2,running:1,running_with_lease:0,running_without_lease:1,waiting:0,blocked:1,completed:0,unknown_status:0};
   const commands={observed:true,total:2,pending:2,running:0,succeeded:0,failed:0,unknown_status:0,active_without_device:1,active_on_halted_device:1};
   let coordination={work,companion_commands:commands},paused=false,busy=false;
-  let job={status:'RUNNING'},goals=[];
+  let job={status:'RUNNING'},goals=[],keys=[];
   const deps=baseDeps({getAutonomyControl:async()=>({max_autonomy:true,paused}),
     readCoordinationHealth:async()=>coordination,
     readRepairAdmission:async()=>busy?{available:false,reason:'REPAIR_ADMISSION_BUSY'}:{available:true},
     queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
     getDevJob:async()=>job,
-    enqueueDevelopment:async({goal})=>{goals.push(goal);return {job_id:'coordination-repair'};}});
+    enqueueDevelopment:async({goal,requestKey})=>{goals.push(goal);keys.push(requestKey);return {job_id:goals.length===1?'coordination-repair':'coordination-repair-2'};}});
   const options={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
   const run=async at=>(await runMelSelfAuditSupervisor({}, {...options,now:at})).report;
   const code='SUPERVISION_COORD_COMMAND_ORPHAN';
@@ -1364,4 +1364,21 @@ test('persistent structural coordination defects enter the existing repair circu
   assert.ok(resolved.outcome_loop.resolved.some(row=>row.code===code&&row.linked_job_status==='COMPLETED'));
   assert.equal(store.state.outcome_repairs[code],undefined);
   assert.equal(goals.length,1);
+  assert.equal(store.state.coordination_repair_episodes[code],now+7*hour);
+  // Even after resolution history rotates away, a new episode gets a new
+  // request key, while repeats during the same repair remain deduplicated.
+  store.state.resolved_findings=[];
+  coordination={work,companion_commands:commands};
+  await run(now+8*hour);
+  assert.equal(goals.length,1);
+  busy=true;
+  await run(now+9*hour);
+  assert.equal(goals.length,1);
+  busy=false;
+  await run(now+10*hour);
+  assert.equal(goals.length,2);
+  assert.notEqual(keys[0],keys[1]);
+  assert.equal(store.state.outcome_repairs[code].job_id,'coordination-repair-2');
+  await run(now+11*hour);
+  assert.equal(goals.length,2);
 });
