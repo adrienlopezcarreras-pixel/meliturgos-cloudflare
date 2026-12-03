@@ -1093,6 +1093,19 @@ async function runSelfAuditCycle(env = {}, {
   outcomeLoop.resolved = outcomeLoop.resolved.filter(row=>!deferredCodes.has(row.code))
     .map(row=>({...row, linked_job_status:checkedJobs.get(row.job_id)?.status,
       resolution_basis:'complete_audit_after_terminal_job'}));
+  // A confirmed resolution ends an episode. A later recurrence must not
+  // replay the old completed mission, even after bounded history is pruned.
+  // Persist only the three known coordination codes; seed older states from
+  // their retained resolution history when upgrading.
+  const coordinationEpisodes = {};
+  for (const code of coordinationCodes) {
+    const saved = state.coordination_repair_episodes?.[code];
+    const latest = [...(Array.isArray(state.resolved_findings)?state.resolved_findings:[]), ...outcomeLoop.resolved]
+      .filter(row=>row?.code===code && Number.isSafeInteger(row.resolved_at) && row.resolved_at>0 && row.resolved_at<=current)
+      .reduce((max,row)=>Math.max(max,row.resolved_at),0);
+    const previous = Number.isSafeInteger(saved)&&saved>0&&saved<=current?saved:0;
+    coordinationEpisodes[code]=Math.max(previous,latest);
+  }
   const freshCodes = new Set(currentFindings.map(row=>row.code));
   const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code)), ...coordinationFindings];
   const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
@@ -1121,7 +1134,12 @@ async function runSelfAuditCycle(env = {}, {
         previousStress?.job_id || previousStress?.id || '',
         [...new Set(previousStressFailures.map(row=>row.id))].sort(),
         recurring.filter(row=>!row.findings).map(row=>row.name).sort(),
-        developmentFindings.map(row=>[row.code,selectedReopens.find(entry=>entry.code===row.code)?.attempts || 0]).sort((a,b)=>a[0].localeCompare(b[0])),
+        developmentFindings.map(row=>{
+          const identity=[row.code,selectedReopens.find(entry=>entry.code===row.code)?.attempts || 0];
+          // Preserve existing fingerprints for first episodes and all weekly findings.
+          if (coordinationEpisodes[row.code]>0) identity.push(coordinationEpisodes[row.code]);
+          return identity;
+        }).sort((a,b)=>a[0].localeCompare(b[0])),
       ]))))].map(byte=>byte.toString(16).padStart(2,'0')).join('')
     : legacyFingerprint;
   const repairNeeded = previousStressFailures.length > 0 || recurring.length > 0;
@@ -1305,6 +1323,7 @@ async function runSelfAuditCycle(env = {}, {
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
     outcome_repairs: outcomeRepairs,
+    coordination_repair_episodes: coordinationEpisodes,
     pending_outcome_findings: pending,
     resolved_findings: appendResolved(state.resolved_findings, outcomeLoop.resolved),
     capability_ledger: capabilityLedger,
