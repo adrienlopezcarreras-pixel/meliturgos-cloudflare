@@ -5,12 +5,16 @@ on:
     paths:
       - '.github/workflows/companion-resource-stage-readonly.yml'
       - 'scripts/check-companion-resource-stage.mjs'
+      - 'scripts/read-production-provenance.mjs'
+      - 'tests/production-sha-provenance.test.mjs'
       - 'wrangler.jsonc'
       - 'wrangler.companion-auth.jsonc'
   pull_request:
     paths:
       - '.github/workflows/companion-resource-stage-readonly.yml'
       - 'scripts/check-companion-resource-stage.mjs'
+      - 'scripts/read-production-provenance.mjs'
+      - 'tests/production-sha-provenance.test.mjs'
       - 'tests/companion-auth-bootstrap.test.mjs'
   workflow_dispatch:
     inputs:
@@ -62,7 +66,7 @@ jobs:
           node-version: '24'
       - run: |
           node --check scripts/check-companion-resource-stage.mjs
-          node --test tests/companion-auth-bootstrap.test.mjs
+          node --test tests/companion-auth-bootstrap.test.mjs tests/production-sha-provenance.test.mjs
   canonical-observation:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
@@ -127,7 +131,7 @@ jobs:
       - name: Qualify read-only preflight
         run: |
           node --check scripts/check-companion-resource-stage.mjs
-          node --test tests/companion-auth-bootstrap.test.mjs
+          node --test tests/companion-auth-bootstrap.test.mjs tests/production-sha-provenance.test.mjs
       - name: Observe live resource with dedicated read-only credential
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
