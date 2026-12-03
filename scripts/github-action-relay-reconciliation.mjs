@@ -1,7 +1,7 @@
 // Parse only evidence from a trusted relay job log supplied by the caller.
 // This helper does not fetch logs, dispatch work, or mutate D1.
-export function matchRelayAcceptance(candidate, logs, { repository, relayRunId, now = Date.now() } = {}) {
-  if (!candidate?.id || !repository || !Number.isSafeInteger(relayRunId) || relayRunId <= 0 ||
+export function matchRelayAcceptance(candidate, logs, { repository, relayRunId, workerOrigin, now = Date.now() } = {}) {
+  if (!candidate?.id || !repository || typeof workerOrigin !== 'string' || !workerOrigin || !Number.isSafeInteger(relayRunId) || relayRunId <= 0 ||
       !Number.isFinite(candidate.claimed_at) || typeof logs !== 'string' || logs.length > 2000000) return null;
   const prefix = 'GITHUB_RELAY_ACCEPTANCE_EVIDENCE ';
   const matches = [];
@@ -13,7 +13,7 @@ export function matchRelayAcceptance(candidate, logs, { repository, relayRunId, 
     try { proof = JSON.parse(clean.slice(prefix.length)); } catch { continue; }
     if (!proof || proof.job_id !== candidate.id) continue;
     const time = Date.parse(proof.dispatched_at);
-    if (proof.repository !== repository || proof.relay_run_id !== relayRunId ||
+    if (proof.worker_origin !== workerOrigin || proof.repository !== repository || proof.relay_run_id !== relayRunId ||
         proof.workflow !== candidate.workflow || proof.ref !== candidate.ref ||
         proof.http_status !== 204 || !Number.isFinite(time) ||
         time < candidate.claimed_at || time > now) return null;
@@ -100,7 +100,7 @@ export function selectRelayLogJob(jobs, runId) {
 
 // Assemble the recovery pipeline without any capability to re-dispatch a workflow.
 // The caller provides authenticated repository reads and the existing result writer.
-export async function reconcileRelayClaims({candidates,runs,repository,currentRunId,token,readJobs,writeReceipt,fetchImpl=fetch,now=Date.now()}={}) {
+export async function reconcileRelayClaims({candidates,runs,repository,currentRunId,workerOrigin,token,readJobs,writeReceipt,fetchImpl=fetch,now=Date.now()}={}) {
   if (!Array.isArray(candidates) || !candidates.length) return {examined:0,recovered:0,unresolved:0};
   const claims=candidates.slice(0,50);
   const runIds=selectRelayLogRuns(runs,{repository,currentRunId,now});
@@ -119,7 +119,7 @@ export async function reconcileRelayClaims({candidates,runs,repository,currentRu
   // Do not write a receipt if any selected source could not be inspected.
   if(!incomplete) {
     for(const claim of claims) {
-      const matches=evidence.map(({runId,logs})=>matchRelayAcceptance(claim,logs,{repository,relayRunId:runId,now})).filter(Boolean);
+      const matches=evidence.map(({runId,logs})=>matchRelayAcceptance(claim,logs,{repository,relayRunId:runId,workerOrigin,now})).filter(Boolean);
       if(matches.length!==1) continue;
       try {
         const response=await writeReceipt({job_id:claim.id,status:'DISPATCHED',result:matches[0]});
