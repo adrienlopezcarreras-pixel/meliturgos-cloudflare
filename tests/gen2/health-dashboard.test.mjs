@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildHealthDashboard, readSupervisionHealth } from '../../src/diagnostics/health-dashboard.js';
+import { buildHealthDashboard, readSupervisionHealth, readMissionQueueHealth } from '../../src/diagnostics/health-dashboard.js';
 
 const NOW = '2026-09-16T10:15:00.000Z';
 
@@ -153,4 +153,73 @@ test('shared dashboard respects a voluntary Companion halt without declaring a c
     assert.equal(result.components.find(row=>row.id==='via_supervision').status,'UNKNOWN');
     if(state==='HALTED') assert.ok(result.alerts.some(row=>row.code==='COMPANION_OWNER_HALTED'&&row.severity==='INFO'));
   }
+});
+
+test('mission queue aggregates canonical admission predicates without exposing payloads', async () => {
+  const { sqliteD1 } = await import('../helpers/sqlite-d1.mjs');
+  const db = sqliteD1();
+  try {
+    await db.prepare('CREATE TABLE dev_jobs(id TEXT PRIMARY KEY,requested_by TEXT,status TEXT,result_json TEXT,candidate_branch TEXT)').run();
+    const rows = [
+      ['private-terminal','mel-autonomy','COMPLETED',null],
+      ['private-dependency','mel-autonomy','WAITING_DEPENDENCY',null],
+      ['private-passive','mel-autonomy','QUEUED',null],
+      ['private-deferred','mel-autonomy','TEACHER_APPROVED',{autonomy_deferral:{phase:'bridge',attempts:1,max_attempts:3,code:'BRIDGE_PREPARATION_KILLED'}}],
+      ['private-teacher','mel-autonomy','QUEUED',{teacher_bridge:{status:'WAITING_TEACHER'}}],
+      ['private-running','mel-autonomy','CLAIMED',null],
+      ['private-owner','owner-chat','CLAIMED',null],
+    ];
+    for (const [id,requester,status,result] of rows)
+      await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,NULL)').bind(id,requester,status,result===null?null:JSON.stringify(result)).run();
+    const missionQueue=await readMissionQueueHealth(db);
+    assert.deepEqual(missionQueue,{observed:true,total:6,terminal:1,dependency:1,deferred:1,passive:1,lane_candidates:2});
+    const dashboard=buildHealthDashboard(healthyInput({missionQueue}));
+    assert.ok(dashboard.alerts.some(x=>x.code==='MAX_SINGLE_FLIGHT_CONTENTION'&&x.count===2));
+    assert.equal(dashboard.components.find(x=>x.id==='max_mission_queue').evidence.concurrent_execution_verified,false);
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-/);
+    assert.equal((await db.prepare('SELECT count(*) AS n FROM dev_jobs').first()).n,7);
+    await db.prepare("UPDATE dev_jobs SET result_json='invalid' WHERE id='private-teacher'").run();
+    assert.equal((await readMissionQueueHealth(db)).observed,false);
+  } finally { db.close(); }
+});
+
+test('missing queue data is not an empty healthy queue', async () => {
+  const missionQueue=await readMissionQueueHealth(null);
+  const dashboard=buildHealthDashboard(healthyInput({missionQueue}));
+  assert.equal(dashboard.components.find(x=>x.id==='max_mission_queue').status,'UNKNOWN');
+  assert.ok(dashboard.alerts.some(x=>x.code==='MAX_QUEUE_UNMEASURED'));
+});
+
+test('dashboard counts deferred findings and expiry without leaking their content', async () => {
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try {
+    const now=Date.parse(NOW);
+    await db.prepare('CREATE TABLE mel_self_audit_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL)').run();
+    const state={last_runs:{HEARTBEAT:now,WEEKLY:now},outcome_repairs:{},
+      pending_outcome_findings:{
+        'domain-audit':{observed_at:now-1000,needs_refresh:false,findings:[{code:'private-anomaly',detail:'private-detail'}]},
+        'development-audit':{observed_at:now-8*86400000,needs_refresh:false,truncated:true,findings:[{code:'private-old'}]},
+      },last_report:{generated_at:NOW,task_failure_count:0}};
+    await db.prepare('INSERT INTO mel_self_audit_state VALUES(?,?)').bind('mel-self-audit-supervisor',JSON.stringify(state)).run();
+    const supervision=await readSupervisionHealth(db,{now});
+    assert.equal(supervision.pending_findings,2);
+    assert.equal(supervision.pending_refresh,1);
+    assert.equal(supervision.pending_truncated,true);
+    const dashboard=buildHealthDashboard(healthyInput({supervision}));
+    assert.equal(dashboard.state,'WARN');
+    assert.ok(dashboard.alerts.some(x=>x.code==='SELF_AUDIT_FINDINGS_PENDING'&&x.count===2));
+    assert.ok(dashboard.alerts.some(x=>x.code==='SELF_AUDIT_PENDING_REFRESH_REQUIRED'&&x.count===1));
+    assert.ok(dashboard.alerts.some(x=>x.code==='SELF_AUDIT_PENDING_TRUNCATED'));
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-/);
+    state.pending_outcome_findings={};
+    await db.prepare('UPDATE mel_self_audit_state SET state_json=?').bind(JSON.stringify(state)).run();
+    assert.equal((await readSupervisionHealth(db,{now})).pending_findings,0);
+    delete state.pending_outcome_findings;
+    await db.prepare('UPDATE mel_self_audit_state SET state_json=?').bind(JSON.stringify(state)).run();
+    assert.equal((await readSupervisionHealth(db,{now})).pending_findings,null);
+    state.pending_outcome_findings={'domain-audit':{observed_at:now+1,needs_refresh:false,findings:[]}};
+    await db.prepare('UPDATE mel_self_audit_state SET state_json=?').bind(JSON.stringify(state)).run();
+    assert.equal((await readSupervisionHealth(db,{now})).pending_findings,null);
+  } finally {db.close();}
 });

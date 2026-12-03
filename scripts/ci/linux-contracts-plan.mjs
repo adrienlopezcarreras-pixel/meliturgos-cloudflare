@@ -687,6 +687,7 @@ export const families = [
 {
   "name": "mel-autonomy-contracts-ci",
   "paths": [
+    "tests/gen2/max2-*.test.mjs",
     ".github/workflows/evolution-ledger-ci.yml",
     ".github/workflows/max-cloud-readiness-ci.yml",
     ".github/workflows/mel-autonomy-contracts-ci.yml",
@@ -1105,6 +1106,14 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
    install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
    check ||= !!f.check;security ||= !!f.security;
   } else throw Error('unhandled family '+f.name);
+ }
+ // MAX2 laboratory contracts must run directly, not just as a side effect
+ // of a later full regression. Use the exact checkout inventory.
+ const max2Changed=changed.some(p=>/^src\/evolution\/max2-.*\.js$|^tests\/gen2\/max2-.*\.test\.mjs$/.test(p));
+ if(max2Changed||all) {
+  const max2Tests=files.filter(p=>/^tests\/gen2\/max2-[^/]+\.test\.mjs$/.test(p));
+  if(max2Changed&&!max2Tests.length)throw Error('missing MAX2 laboratory tests');
+  for(const t of max2Tests)tests.add(t);
  }
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);

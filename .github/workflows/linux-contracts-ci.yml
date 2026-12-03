@@ -187,6 +187,7 @@ on:
       - 'src/evaluation/capability-watch-runtime.js'
       - 'src/evaluation/ecosystem-discovery-planner.js'
       - 'src/evolution/**'
+      - 'tests/gen2/max2-*.test.mjs'
       - 'src/evolution/autonomy-activity.js'
       - 'src/evolution/autonomy-api.js'
       - 'src/evolution/autonomy-bridge-preparer.js'
