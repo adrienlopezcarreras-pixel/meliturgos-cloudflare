@@ -1,7 +1,7 @@
 // Disposable SQL lab: account for a mocked Workers AI response using actual
 // usage fields, never an estimated fallback. Does NOT dispatch any provider.
 // A real trusted invocation boundary must replace this fixture input.
-import {estimateNeurons} from '../augmentio/neuron-budget.js';
+import {measureTextNeurons} from '../augmentio/neuron-budget.js';
 import {extractWorkersAIText} from '../augmentio/workers-ai-adapter.js';
 import {deriveMax2SharedQuotaLabContext} from './max2-shared-quota-tick-lab.js';
 import {transitionGlobalQuotaLab} from './max2-global-quota-lab.js';
@@ -33,9 +33,10 @@ export async function reconcileMax2MeasuredFixtureLab(db,s,{cloudPlan,configured
   if(typeof raw!=='string'||raw.length>262144)return wait('LAB_MEASURED_RESULT_INVALID');
   const u=result.usage;
   if(!uint(u?.prompt_tokens)||u.prompt_tokens===0||!uint(u?.completion_tokens)||!uint(u.prompt_tokens+u.completion_tokens)||(u.total_tokens!==undefined&&u.total_tokens!==u.prompt_tokens+u.completion_tokens))return wait('LAB_MEASURED_USAGE_UNKNOWN');
-  // Force the canonical rate function to use reported counts. For a genuine
-  // zero completion count its legacy fallback sees an empty response (0).
-  const actual=Math.ceil(estimateNeurons(step.model,{}, {usage:{prompt_tokens:u.prompt_tokens,completion_tokens:u.completion_tokens},response:''}));
+  // Shared strict measurement; never enter historical estimate fallbacks.
+  const measured=measureTextNeurons(step.model,u);
+  if(measured===null)return wait('LAB_MEASURED_COST_UNKNOWN');
+  const actual=Math.ceil(measured);
   if(!uint(actual)||actual===0)return wait('LAB_MEASURED_COST_UNKNOWN');
   const ctx=await deriveMax2SharedQuotaLabContext(snapshot,{plan,configuredCap});
   if(ctx.kind!=='SYNTHETIC_CONTEXT')return ctx;

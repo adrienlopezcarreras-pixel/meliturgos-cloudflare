@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { withNeuronBudget, estimateNeurons, readNeuronBudget } from '../src/augmentio/neuron-budget.js';
+import { withNeuronBudget, estimateNeurons, readNeuronBudget, measureTextNeurons } from '../src/augmentio/neuron-budget.js';
 
 const model = '@cf/openai/gpt-oss-120b';
 function aiFake(calls) {
@@ -151,4 +151,44 @@ test('Moondream vision uses provider token metrics instead of base64 length', ()
     answer: 'Un cercle bleu.',
     metrics: { input_tokens: 1000, output_tokens: 100 },
   }), (1000 * 27273 + 100 * 90909) / 1e6);
+});
+
+test('reported zero completion is measured without substituting response length', () => {
+  const usage = { prompt_tokens: 1000, completion_tokens: 0, total_tokens: 1000 };
+  assert.equal(measureTextNeurons(model, usage), 31.818);
+  assert.equal(estimateNeurons(model, { max_tokens: 8192 }, { response: 'x'.repeat(4000), usage }), 31.818);
+});
+
+test('strict shared measurement refuses unknown model and malformed usage', () => {
+  const valid = { prompt_tokens: 1000, completion_tokens: 500 };
+  assert.equal(measureTextNeurons('@cf/unknown/model', valid), null);
+  assert.equal(measureTextNeurons('constructor', valid), null);
+  for (const usage of [null, [], {}, { ...valid, prompt_tokens: '1000' },
+      { ...valid, completion_tokens: -1 }, { ...valid, total_tokens: 1 },
+      { ...valid, completion_tokens: 0.1 }, { ...valid, prompt_tokens: Number.MAX_SAFE_INTEGER }]) {
+    assert.equal(measureTextNeurons(model, usage), null);
+  }
+  assert.equal(measureTextNeurons(model, valid), 65.909);
+});
+
+test('legacy metered binding uses reported zero output rather than estimating response text', async () => {
+  const db = sqliteD1();
+  try {
+    const t = Date.parse('2026-12-03T10:00:00Z');
+    let calls = 0;
+    const env = withNeuronBudget({ DB: db, AI: { run: async () => {
+      calls++;
+      return { response: 'x'.repeat(4000), usage: { prompt_tokens: 1000, completion_tokens: 0 } };
+    } } }, { now: () => t });
+    await env.AI.run(model, { neuron_reserve: true, messages: [{ role: 'user', content: 'fixture' }] });
+    const budget = await readNeuronBudget(db, { now: t });
+    assert.equal(budget.neurons, 31.818);
+    assert.equal(budget.calls, 1);
+    assert.equal(calls, 1);
+  } finally { db.close(); }
+});
+
+test('strict measurement and historical estimation remain distinct when usage is absent', () => {
+  assert.equal(measureTextNeurons(model, undefined), null);
+  assert.ok(estimateNeurons(model, { prompt: 'x'.repeat(4000), max_tokens: 100 }) > 0);
 });

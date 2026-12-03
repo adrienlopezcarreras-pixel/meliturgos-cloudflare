@@ -40,6 +40,21 @@ const FLAT_RATES = [
 const utcDay = now => new Date(now).toISOString().slice(0, 10);
 const chars = value => (typeof value === 'string' ? value.length : JSON.stringify(value ?? '').length);
 
+// Strict provider-reported text usage. No character fallback, no coercion,
+// no unknown-model tariff. Shared by the historical meter and MAX2.
+// This measures reported usage, not an independent Cloudflare billing receipt.
+export function measureTextNeurons(model, usage) {
+  if (typeof model !== 'string' || !Object.hasOwn(TEXT_RATES, model)
+      || !usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
+  const input = usage.prompt_tokens, output = usage.completion_tokens;
+  if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(output) || output < 0
+      || !Number.isSafeInteger(input + output)
+      || (usage.total_tokens !== undefined && usage.total_tokens !== input + output)) return null;
+  const [rateIn, rateOut] = TEXT_RATES[model];
+  const spent = (input * rateIn + output * rateOut) / 1e6;
+  return Number.isFinite(spent) && spent > 0 && spent <= Number.MAX_SAFE_INTEGER ? spent : null;
+}
+
 export function estimateNeurons(model, inputs = {}, output) {
   const id = String(model || '');
   const flat = FLAT_RATES.find(([pattern]) => pattern.test(id));
@@ -54,6 +69,8 @@ export function estimateNeurons(model, inputs = {}, output) {
   }
   const [rateIn, rateOut] = TEXT_RATES[id] || UNKNOWN_TEXT_RATE;
   const usage = output && typeof output === 'object' && !(output instanceof ReadableStream) ? output.usage : null;
+  const measured = measureTextNeurons(id, usage);
+  if (measured !== null) return measured;
   const promptTokens = Number(usage?.prompt_tokens) || Math.ceil(chars(inputs?.messages ?? inputs?.prompt ?? inputs?.input ?? inputs) / 4);
   // Streams carry no usage: charge the requested ceiling.
   const completionTokens = Number(usage?.completion_tokens)
