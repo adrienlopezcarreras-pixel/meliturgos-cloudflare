@@ -201,7 +201,8 @@ export function createDefaultCapabilityBus({ audit, env, repository, branch, tok
       && result.unique_model_count===2 && result.consensus.status==='CONTRADICTORY'
       && result.consensus.inferred_consensus===false && result.synthesis?.status==='COMPLETE'
       && critiques===2 && syntheses===1 && rejected===1
-      && !calls.some(row=>row.id==='council-proof-paid')
+      && [a,b].every(provider=>calls.filter(row=>row.id===provider.id && row.purpose==='model-council-independent-critique').length===1)
+      && calls.every(row=>[a.id,b.id].includes(row.id) && ['model-council-independent-critique','model-council-synthesis'].includes(row.purpose))
       && result.critiques.every(row=>row.cost?.allowed===true);
     if(!ok)throw Object.assign(new Error('GEN2_05_COUNCIL_CONTRACT_FAILED'),{code:'GEN2_05_COUNCIL_CONTRACT_FAILED'});
     return {ok:true,critiques,syntheses,rejected};
