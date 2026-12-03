@@ -2079,7 +2079,9 @@ function Upload-Screenshot([string]$commandId, [switch]$ForegroundOnly) {
     $windowBounds = [System.Drawing.Rectangle]::FromLTRB($rect.Left, $rect.Top, $rect.Right, $rect.Bottom)
     $bounds = [System.Drawing.Rectangle]::Intersect($bounds, $windowBounds)
   }
+  Assert-ObservationCapturePrivacy
   [byte[]]$bytes = Capture-PngBytes $bounds -Compact
+  Assert-ObservationCapturePrivacy
   if ($ForegroundOnly -and [MelNative]::GetForegroundWindow() -ne $window) {
     throw "SCREENSHOT_FOREGROUND_CHANGED"
   }
@@ -2103,7 +2105,9 @@ function Upload-BrowserScreenshot([string]$commandId, [System.Drawing.Rectangle]
   Assert-LocalRemoteAccess
   # Revalidate the exact approved browser before reading any screen pixels.
   if ([MelNative]::GetForegroundWindow() -ne $window -or (Assert-ForegroundBrowser) -ne $browser) { throw "BROWSER_CAPTURE_FOCUS_CHANGED" }
+  Assert-ObservationCapturePrivacy
   [byte[]]$bytes = Capture-PngBytes $bounds
+  Assert-ObservationCapturePrivacy
   # Fail closed if another app takes focus while the pixels are being captured.
   if ([MelNative]::GetForegroundWindow() -ne $window -or (Assert-ForegroundBrowser) -ne $browser) { throw "BROWSER_CAPTURE_FOCUS_CHANGED" }
   if ($bytes.Length -lt 8 -or $bytes.Length -gt (5 * 1024 * 1024)) { throw "SCREENSHOT_BINARY_PAYLOAD_INVALID" }
@@ -4528,6 +4532,30 @@ function Test-UiMenuVisible($element,$rect) {
   return $false
 }
 
+# UIA Name, Value and AutomationId are untrusted plaintext, even on Text controls.
+function Protect-ObservationText([string]$Text) {
+  $safe = [regex]::Replace($Text, '(?i)\b(?:cfut|cfat|ghp|gho|ghu|ghs|ghr|github_pat|sk_live|sk_test|sk-proj)[_-][A-Za-z0-9_-]{8,}', '[REDACTED]')
+  $safe = [regex]::Replace($safe, '(?i)\bBearer[ \t]+[A-Za-z0-9._~+/=-]{8,}', 'Bearer [REDACTED]')
+  $safe = [regex]::Replace($safe, '\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b', '[REDACTED]')
+  $safe = [regex]::Replace($safe, '-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*', '[REDACTED]')
+  $safe = [regex]::Replace($safe, '(?i)((?:api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret|password)\s*[:=]\s*["'']?)[^\s"''<>;,]{8,}', '$1[REDACTED]')
+  return $safe
+}
+
+function Test-SensitiveObservationText([string]$Text) {
+  return ((Protect-ObservationText $Text) -cne $Text -or
+    $Text -match '(?i)\b(?:API Tokens?\s*\|\s*Cloudflare|Actions secrets(?=\s*[·-])|Your API Token|API token was successfully created|dash\.cloudflare\.com/profile/api-tokens|github\.com/[^/\s]+/[^/\s]+/settings/secrets)\b')
+}
+
+function Assert-ObservationCapturePrivacy {
+  # Inspect immediately before capture and again before upload. This is a
+  # conservative guard for recognized surfaces, not OCR or universal DLP.
+  $snapshot = Get-UiSnapshot
+  if ($snapshot.sensitive_content_detected -eq $true) {
+    throw 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT'
+  }
+}
+
 function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150, [int]$budgetMs = 4000, [string]$elementName = "", [int]$pageOffset = -1, [string]$pageWindow = "") {
   Initialize-UiAutomation
   $trackForeground = $hwnd -eq [IntPtr]::Zero
@@ -4541,8 +4569,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   $clock = [System.Diagnostics.Stopwatch]::StartNew()
   $useful = @('Button','Edit','MenuItem','Hyperlink','ListItem','TabItem','CheckBox','RadioButton','ComboBox','TreeItem','Document','SplitButton','Slider','Spinner','DataItem','Text','HeaderItem','Menu','MenuBar','ToolBar')
   $items = New-Object System.Collections.Generic.List[object]
-  $snapshotErrors = New-Object System.Collections.Generic.List[string]
-  $observed = New-Object System.Collections.Generic.List[string]
+  $sensitiveContentDetected = $false
   $condition = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)
   if ($elementName) {
@@ -4581,9 +4608,12 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     try {
       $cur = $el.Current
       $type = ([string]$cur.ControlType.ProgrammaticName) -replace '^ControlType\.', ''
-      if ($observed.Count -lt 12) { $observed.Add(([string]$cur.ControlType.ProgrammaticName) + ':' + ([string]$cur.Name)) }
       $rect = $cur.BoundingRectangle
-      $name = [string]$cur.Name
+      $rawName = [string]$cur.Name
+      $rawId = [string]$cur.AutomationId
+      if ($cur.IsPassword -or (Test-SensitiveObservationText $rawName) -or (Test-SensitiveObservationText $rawId)) { $sensitiveContentDetected = $true }
+      $name = Protect-ObservationText $rawName
+      $safeId = Protect-ObservationText $rawId
       if ($name.Length -gt 120) { $name = $name.Substring(0, 120) }
       $visible = (-not $cur.IsOffscreen) -and (-not $rect.IsEmpty) -and $rect.Width -gt 1 -and $rect.Height -gt 1 -and
         $rect.Right -gt $virtual.Left -and $rect.Bottom -gt $virtual.Top -and
@@ -4614,13 +4644,16 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
               if ([string]$editValue.Current.Value -ceq '') { $value='' }
             } catch {}
           }
+          if (Test-SensitiveObservationText $value) { $sensitiveContentDetected = $true }
+          $value = Protect-ObservationText $value
+          if ($rawName -match '(?i)password|passcode|mot de passe|secret|token' -or $rawId -match '(?i)password|passcode|mot de passe|secret|token') { $value = ''; $sensitiveContentDetected = $true }
           if ($value.Length -gt 500) { $value = $value.Substring(0, 500); $valueTruncated = $true }
         }
         $items.Add([ordered]@{
           i = $items.Count + 1
           type = $type
           name = $name
-          id = [string]$cur.AutomationId
+          id = $safeId
           x = [int]($rect.X + $rect.Width / 2)
           y = [int]($rect.Y + $rect.Height / 2)
           w = [int]$rect.Width
@@ -4633,7 +4666,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
         })
       }
     } catch {
-      if ($snapshotErrors.Count -lt 5) { $snapshotErrors.Add([string]$_.Exception.Message) }
+      # Never retain raw UIA exception messages, which can include control text.
     }
   }
   if ($trackForeground -and [MelNative]::GetForegroundWindow() -ne $hwnd) {
@@ -4648,6 +4681,8 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
   try {
     $title = [string]$root.Current.Name
     $process = [string](Get-Process -Id $root.Current.ProcessId -ErrorAction Stop).ProcessName
+    if (Test-SensitiveObservationText $title) { $sensitiveContentDetected = $true }
+    $title = Protect-ObservationText $title
   } catch {}
   $windows = @()
   try {
@@ -4659,7 +4694,8 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
       $listedTitle = New-Object System.Text.StringBuilder 181
       if ($listedProcess -and [MelNative]::GetWindowText($listedWindow,$listedTitle,$listedTitle.Capacity) -gt 0) {
         $windowRect=New-Object MelNative+RECT
-        $entry=[ordered]@{ process=[string]$listedProcess.ProcessName; title=$listedTitle.ToString();
+        if (Test-SensitiveObservationText $listedTitle.ToString()) { $sensitiveContentDetected = $true }
+        $entry=[ordered]@{ process=[string]$listedProcess.ProcessName; title=(Protect-ObservationText $listedTitle.ToString());
           window_handle=$listedWindow.ToInt64().ToString(); foreground=($listedWindow -eq [MelNative]::GetForegroundWindow())
           minimized=[MelNative]::IsIconic($listedWindow); maximized=[MelNative]::IsZoomed($listedWindow) }
         if([MelNative]::GetWindowRect($listedWindow,[ref]$windowRect)){
@@ -4678,6 +4714,7 @@ function Get-UiSnapshot([IntPtr]$hwnd = [IntPtr]::Zero, [int]$maxElements = 150,
     window_title = $title
     process = $process
     elements = $items.ToArray()
+    sensitive_content_detected = $sensitiveContentDetected
     truncated = $truncated
     elapsed_ms = [int]$clock.ElapsedMilliseconds
     element_page = $pageInfo
@@ -4837,7 +4874,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
       if ($surface -ceq "desktop" -and [MelNative]::FindDesktopIconView() -ne $rootWindow) {
         throw "UI_SNAPSHOT_DESKTOP_CHANGED"
       }
-      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows; element_page=$snapshot.element_page }
+      return @{ action=$action; observation_surface=$surface; element_name=$elementName; ui_change=$uiChange; window_title=$snapshot.window_title; process=$snapshot.process; elements=$snapshot.elements; sensitive_content_detected=$snapshot.sensitive_content_detected; truncated=$snapshot.truncated; elapsed_ms=$snapshot.elapsed_ms; open_windows_truncated=$snapshot.open_windows_truncated; open_windows=$snapshot.open_windows; element_page=$snapshot.element_page }
     }
     "screen.capture" {
       Assert-UnattendedCapturePermission
