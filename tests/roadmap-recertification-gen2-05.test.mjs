@@ -21,6 +21,17 @@ test('GEN2-05 auxiliary diagnostic is isolated and cannot certify live roadmap',
   assert.equal(externalCalls,0);
 });
 
+test('GEN2-05 keeps exactly one registration and repeatable isolated execution',async()=>{
+  let externalCalls=0;
+  const bus=createDefaultCapabilityBus({env:{AI:{async run(){externalCalls++;throw Error('EXTERNAL_AI_MUST_NOT_BE_CALLED');}}}});
+  assert.equal(bus.list().filter(row=>row.id===CAPABILITY).length,1);
+  const expected={ok:true,critiques:2,syntheses:1,rejected:1};
+  for(const requestId of ['gen2-05-repeat-one','gen2-05-repeat-two']) {
+    assert.deepEqual(await bus.execute(CAPABILITY,{}, {owner:'mel-autonomy',permissions:[],requestId}),expected);
+  }
+  assert.equal(externalCalls,0);
+});
+
 test('GEN2-05 recipe remains auxiliary, not a certification of the parent',()=>{
   const contract=proofRecipeContract('ROADMAP-PROOF-GEN2-05');
   assert.equal(contract.mode,'IMPLEMENT');
