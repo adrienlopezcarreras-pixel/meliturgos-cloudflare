@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 import {withRuntimeNeuronMeter} from '../../src/augmentio/neuron-meter-entry.js';
-import {installNeuronCutoverSchema,initializeTrackedNeuronMeter,advanceNeuronCutover,readNeuronCutover} from '../../src/augmentio/neuron-cutover.js';
+import {installNeuronCutoverSchema,initializeTrackedNeuronMeter,advanceNeuronCutover,readNeuronCutover,admitTrackedLegacyCall,closeTrackedLegacyCall} from '../../src/augmentio/neuron-cutover.js';
 import {readNeuronBudget} from '../../src/augmentio/neuron-budget.js';
 const sha='a'.repeat(40),t=Date.parse('2026-12-03T10:00:00Z'),model='@cf/openai/gpt-oss-120b';
 const input={neuron_reserve:true,messages:[{role:'user',content:'fixture'}]};
@@ -36,4 +36,32 @@ test('HTTP and scheduled consumer entry share the same tracked drain fence',()=>
  assert.equal((await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:1,target:'DRAINING'})).kind,'COMMITTED');
  for(const env of [http,cron])await assert.rejects(env.AI.run(model,input),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
  assert.equal(calls,2);assert.equal((await readNeuronBudget(db,{now:t})).calls,2);
+}));
+
+import {withLearnedRuntime} from '../../src/learning-entry.js';
+test('learned runtime preserves tracked meter admission and charges once',()=>fixture(async db=>{
+ let calls=0;const raw={DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',AI:{run:async(_model,payload)=>{calls++;assert.ok(payload.max_tokens>0);return result;}}};
+ const tracked=withRuntimeNeuronMeter(raw,{buildSha:sha,now:()=>t});
+ const learned=withLearnedRuntime(tracked);
+ await learned.AI.run(model,input);
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,1);
+ assert.equal((await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:1,target:'DRAINING'})).kind,'COMMITTED');
+ await assert.rejects(learned.AI.run(model,input),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
+ assert.equal(calls,1);
+}));
+test('SQL cutover cannot skip drainage or regress to historical mode',()=>fixture(async db=>{
+ await assert.rejects(db.prepare("UPDATE mel_neuron_meter_cutover SET phase='SHARED_READY',revision=2 WHERE id=1").run(),/METER_PHASE_TRANSITION_DENIED/);
+ assert.equal((await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:1,target:'DRAINING'})).kind,'COMMITTED');
+ await assert.rejects(db.prepare("UPDATE mel_neuron_meter_cutover SET phase='TRACKED_LEGACY',revision=3 WHERE id=1").run(),/METER_PHASE_TRANSITION_DENIED/);
+ await assert.rejects(db.prepare("DELETE FROM mel_neuron_meter_cutover WHERE id=1").run(),/METER_STATE_DELETE_DENIED/);
+ assert.equal((await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:2,target:'SHARED_READY'})).kind,'COMMITTED');
+ await assert.rejects(db.prepare("UPDATE mel_neuron_meter_cutover SET phase='DRAINING',revision=4 WHERE id=1").run(),/METER_PHASE_TRANSITION_DENIED/);
+}));
+test('direct SQL cannot declare shared-ready while a tracked receipt remains open',()=>fixture(async db=>{
+ const id='open-receipt';
+ assert.equal((await admitTrackedLegacyCall(db,{workerSha:sha,id,now:t,day:'2026-12-03',cap:9000})).kind,'COMMITTED');
+ assert.equal((await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:1,target:'DRAINING'})).kind,'COMMITTED');
+ await assert.rejects(db.prepare("UPDATE mel_neuron_meter_cutover SET phase='SHARED_READY',revision=3 WHERE id=1").run(),/METER_PHASE_TRANSITION_DENIED/);
+ assert.equal((await closeTrackedLegacyCall(db,{workerSha:sha,id,now:t+1,state:'NOT_SENT'})).kind,'COMMITTED');
+ assert.equal((await advanceNeuronCutover(db,{workerSha:sha,expectedRevision:2,target:'SHARED_READY'})).kind,'COMMITTED');
 }));
