@@ -1314,3 +1314,54 @@ test('overflow markers survive exhausted bounded pending evidence and clear only
   assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
   assert.equal(admitted,0);
 });
+
+test('persistent structural coordination defects enter the existing repair circuit, not owner stops or normal blocks', async()=>{
+  const now=Date.UTC(2026,9,15,12), hour=3600000;
+  const store=new MemoryStateStore(),bus=fakeBus();
+  const work={observed:true,total:2,running:1,running_with_lease:0,running_without_lease:1,waiting:0,blocked:1,completed:0,unknown_status:0};
+  const commands={observed:true,total:2,pending:2,running:0,succeeded:0,failed:0,unknown_status:0,active_without_device:1,active_on_halted_device:1};
+  let coordination={work,companion_commands:commands},paused=false,busy=false;
+  let job={status:'RUNNING'},goals=[];
+  const deps=baseDeps({getAutonomyControl:async()=>({max_autonomy:true,paused}),
+    readCoordinationHealth:async()=>coordination,
+    readRepairAdmission:async()=>busy?{available:false,reason:'REPAIR_ADMISSION_BUSY'}:{available:true},
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    getDevJob:async()=>job,
+    enqueueDevelopment:async({goal})=>{goals.push(goal);return {job_id:'coordination-repair'};}});
+  const options={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const run=async at=>(await runMelSelfAuditSupervisor({}, {...options,now:at})).report;
+  const code='SUPERVISION_COORD_COMMAND_ORPHAN';
+  const first=await run(now);
+  assert.deepEqual(first.outcome_loop.coordination_qualified_findings,[]);
+  assert.equal(goals.length,0);
+  paused=true;
+  const second=await run(now+hour);
+  assert.deepEqual(second.outcome_loop.coordination_qualified_findings,[code]);
+  assert.equal(second.repair.reason,'AUTONOMY_PAUSED');
+  assert.equal(goals.length,0);
+  paused=false;busy=true;
+  const third=await run(now+2*hour);
+  assert.equal(third.repair.reason,'REPAIR_ADMISSION_BUSY');
+  assert.equal(goals.length,0);
+  busy=false;
+  await run(now+3*hour);
+  assert.equal(goals.length,1);
+  assert.ok(goals[0].includes(code));
+  assert.ok(!goals[0].includes('active_on_halted_device')&&!goals[0].includes('running_without_lease'));
+  assert.ok(goals[0].includes('aucune exécution sur les appareils'));
+  assert.equal(store.state.outcome_repairs[code].job_id,'coordination-repair');
+  await run(now+4*hour);
+  assert.equal(goals.length,1);
+  coordination={work,companion_commands:{observed:false}};
+  await run(now+5*hour);
+  assert.ok(store.state.outcome_repairs[code]);
+  coordination={work,companion_commands:{...commands,active_without_device:0}};
+  const stillActive=await run(now+6*hour);
+  assert.ok(stillActive.outcome_loop.deferred.some(row=>row.code===code&&row.status==='RUNNING'));
+  assert.ok(store.state.outcome_repairs[code]);
+  job={status:'COMPLETED',updated_at:now+6*hour};
+  const resolved=await run(now+7*hour);
+  assert.ok(resolved.outcome_loop.resolved.some(row=>row.code===code&&row.linked_job_status==='COMPLETED'));
+  assert.equal(store.state.outcome_repairs[code],undefined);
+  assert.equal(goals.length,1);
+});
