@@ -28,7 +28,7 @@ import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js
 import { SELF_AUDIT_RUNTIME_LEASE_KEY, tryAcquireAutonomyRuntimeLease, renewAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from '../evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 import { SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
-import { readMissionQueueHealth } from './health-dashboard.js';
+import { readMissionQueueHealth, readCoordinationHealth } from './health-dashboard.js';
 
 export const MEL_SELF_AUDIT_STATE_ID = 'mel-self-audit-supervisor';
 export const MEL_SELF_AUDIT_LEVELS = Object.freeze(['HEARTBEAT','DAILY','WEEKLY','MONTHLY']);
@@ -419,6 +419,21 @@ async function captureTask(name, fn) {
   }
 }
 
+// Count observations on the configured cadence, not the number of manual
+// invocations. A change of cause, unavailable sample or long gap breaks a run.
+function coordinationStreak(previous, active, observed, now, cadenceMs) {
+  if (!observed) return {streak:null,counted_at:null};
+  if (!active) return {streak:0,counted_at:null};
+  const at=previous?.observed_at;
+  const counted=previous?.counted_at ?? at;
+  const streak=previous?.streak;
+  if (!Number.isSafeInteger(streak)||streak<1||!Number.isSafeInteger(at)
+    ||!Number.isSafeInteger(counted)||counted>at||at>now||now-at>2*cadenceMs)
+    return {streak:1,counted_at:now};
+  if (now-counted<cadenceMs) return {streak:Math.min(MAX_FAILURE_STREAK,streak),counted_at:counted};
+  return {streak:Math.min(MAX_FAILURE_STREAK,streak+1),counted_at:now};
+}
+
 function updateFailureStreaks(previous = {}, results = []) {
   const next = { ...(previous || {}) };
   for (const result of results) {
@@ -729,6 +744,7 @@ async function runSelfAuditCycle(env = {}, {
   // hourly cadence, even when MAX is disabled. Never preserve a healthy status
   // when the latest measurement failed.
   let queueObservation = state.queue_observation || null;
+  let coordinationObservation = state.coordination_observation || null;
   if (due.includes('HEARTBEAT')) {
     await assertLease();
     const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
@@ -740,14 +756,57 @@ async function runSelfAuditCycle(env = {}, {
       && row.total === keys.slice(1).reduce((n,key)=>n+row[key],0);
     const counts = Object.fromEntries(keys.map(key=>[key,observed?row[key]:null]));
     const contention = observed && counts.lane_candidates>1;
-    const streak = Number.isSafeInteger(queueObservation?.contention_streak)
-      && queueObservation.contention_streak>=0 ? queueObservation.contention_streak : 0;
+    const queueSeries = coordinationStreak(queueObservation?.status==='CONTENTION'
+      ? {observed_at:queueObservation.observed_at,counted_at:queueObservation.contention_counted_at,streak:queueObservation.contention_streak}
+      : null,contention,observed,current,cadence.HEARTBEAT);
     queueObservation = {
       observed_at:current, observed, ...counts,
       status:!observed?'UNMEASURED':contention?'CONTENTION':counts.deferred>0?'PROVIDER_DEFERRED':'OBSERVED',
-      contention_streak:!observed?null:contention?Math.min(MAX_FAILURE_STREAK,streak+1):0,
+      contention_streak:queueSeries.streak,
+      contention_counted_at:queueSeries.counted_at,
       execution_authorized:false,
       concurrent_execution_verified:false,
+    };
+    await assertLease();
+    // Read each existing execution register independently. A missing table
+    // or inaccessible optional device is not an idle resource, nor a mandate
+    // to run repair code. Do not retain opaque data or execution credentials.
+    let coordination;
+    try {
+      coordination = await (deps.readCoordinationHealth || readCoordinationHealth)(env.DB, {now:current});
+    } catch { coordination = null; }
+    const project = (key, keys, warningKeys, consistent) => {
+      const row = coordination?.[key];
+      const observed = row?.observed === true && keys.every(k=>Number.isSafeInteger(row[k]) && row[k]>=0) && consistent(row);
+      const counts = Object.fromEntries(keys.map(k=>[k,observed?row[k]:null]));
+      const attention = observed && warningKeys.some(k=>counts[k]>0);
+      const previous = coordinationObservation?.[key];
+      const series=coordinationStreak(previous?.status==='ATTENTION'
+        ? {observed_at:previous.observed_at,counted_at:previous.attention_counted_at,streak:previous.attention_streak}
+        : null,attention,observed,current,cadence.HEARTBEAT);
+      const causes=Object.fromEntries(warningKeys.map(k=>{
+        const active=observed&&counts[k]>0;
+        const prior=previous?.causes?.[k];
+        const counter=coordinationStreak(prior?.active===true?prior:null,active,observed,current,cadence.HEARTBEAT);
+        return [k,{observed_at:current,active:observed?active:null,count:observed?counts[k]:null,...counter}];
+      }));
+      return {observed_at:current,observed,...counts,
+        status:!observed?'UNMEASURED':attention?'ATTENTION':'OBSERVED',
+        attention_streak:series.streak,attention_counted_at:series.counted_at,causes,
+        execution_authorized:false};
+    };
+    coordinationObservation = {
+      work:project('work',
+        ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],
+        ['running_without_lease','blocked','unknown_status'],
+        row=>row.running===row.running_with_lease+row.running_without_lease
+          && row.total===row.running+row.waiting+row.blocked+row.completed+row.unknown_status),
+      companion_commands:project('companion_commands',
+        ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
+        ['active_without_device','active_on_halted_device','unknown_status'],
+        row=>row.total===row.pending+row.running+row.succeeded+row.failed+row.unknown_status
+          && row.active_without_device+row.active_on_halted_device<=row.pending+row.running),
+      via:{observed_at:current,observed:false,status:'UNMEASURED',execution_authorized:false},
     };
     await assertLease();
   }
@@ -1145,6 +1204,7 @@ async function runSelfAuditCycle(env = {}, {
       rollback_verified_layers: Object.values(survivalLedger).filter(row => row?.rollback_verified === true).length,
     },
     queue_observation: queueObservation,
+    coordination_observation: coordinationObservation,
     task_count: results.length,
     task_failure_count: taskFailures.length,
     unresolved_failure_count: unresolvedFailureCount,
@@ -1201,6 +1261,7 @@ async function runSelfAuditCycle(env = {}, {
     task_checkpoint: Object.keys(remainingCheckpoints).length ? { version: 2, tasks: remainingCheckpoints } : null,
     last_runs: lastRuns,
     queue_observation: queueObservation,
+    coordination_observation: coordinationObservation,
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
     outcome_repairs: outcomeRepairs,
