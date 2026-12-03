@@ -258,6 +258,13 @@ async function main() {
       try {
         const result = await dispatch(job);
         acceptedReceipt = result;
+        // GitHub retains runner logs independently of the D1 result write.
+        // Emit only bounded correlation metadata, never inputs or credentials.
+        console.log('GITHUB_RELAY_ACCEPTANCE_EVIDENCE ' + JSON.stringify({
+          job_id: job.id, repository: result.repository, workflow: result.workflow,
+          ref: result.ref, relay_run_id: result.relay_run_id,
+          dispatched_at: result.dispatched_at, http_status: result.http_status,
+        }));
         await worker('/api/internal/github-action-relay/result', {
           job_id: job.id,
           status: 'DISPATCHED',
