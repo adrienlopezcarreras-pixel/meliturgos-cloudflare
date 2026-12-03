@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { withNeuronBudget, estimateNeurons, readNeuronBudget } from '../src/augmentio/neuron-budget.js';
+import { withNeuronBudget, estimateNeurons, readNeuronBudget, measureTextNeurons } from '../src/augmentio/neuron-budget.js';
 
 const model = '@cf/openai/gpt-oss-120b';
 function aiFake(calls) {
@@ -152,3 +152,143 @@ test('Moondream vision uses provider token metrics instead of base64 length', ()
     metrics: { input_tokens: 1000, output_tokens: 100 },
   }), (1000 * 27273 + 100 * 90909) / 1e6);
 });
+
+test('reported zero completion is measured without substituting response length', () => {
+  const usage = { prompt_tokens: 1000, completion_tokens: 0, total_tokens: 1000 };
+  assert.equal(measureTextNeurons(model, usage), 31.818);
+  assert.equal(estimateNeurons(model, { max_tokens: 8192 }, { response: 'x'.repeat(4000), usage }), 31.818);
+});
+
+test('strict shared measurement refuses unknown model and malformed usage', () => {
+  const valid = { prompt_tokens: 1000, completion_tokens: 500 };
+  assert.equal(measureTextNeurons('@cf/unknown/model', valid), null);
+  assert.equal(measureTextNeurons('constructor', valid), null);
+  for (const usage of [null, [], {}, { ...valid, prompt_tokens: '1000' },
+      { ...valid, completion_tokens: -1 }, { ...valid, total_tokens: 1 },
+      { ...valid, completion_tokens: 0.1 }, { ...valid, prompt_tokens: Number.MAX_SAFE_INTEGER }]) {
+    assert.equal(measureTextNeurons(model, usage), null);
+  }
+  assert.equal(measureTextNeurons(model, valid), 65.909);
+});
+
+test('legacy metered binding uses reported zero output rather than estimating response text', async () => {
+  const db = sqliteD1();
+  try {
+    const t = Date.parse('2026-12-03T10:00:00Z');
+    let calls = 0;
+    const env = withNeuronBudget({ DB: db, AI: { run: async () => {
+      calls++;
+      return { response: 'x'.repeat(4000), usage: { prompt_tokens: 1000, completion_tokens: 0 } };
+    } } }, { now: () => t });
+    await env.AI.run(model, { neuron_reserve: true, messages: [{ role: 'user', content: 'fixture' }] });
+    const budget = await readNeuronBudget(db, { now: t });
+    assert.equal(budget.neurons, 31.818);
+    assert.equal(budget.calls, 1);
+    assert.equal(calls, 1);
+  } finally { db.close(); }
+});
+
+test('strict measurement and historical estimation remain distinct when usage is absent', () => {
+  assert.equal(measureTextNeurons(model, undefined), null);
+  assert.ok(estimateNeurons(model, { prompt: 'x'.repeat(4000), max_tokens: 100 }) > 0);
+});
+
+import {installNeuronCutoverSchema,initializeTrackedNeuronMeter,readNeuronCutover,advanceNeuronCutover,admitTrackedLegacyCall,closeTrackedLegacyCall} from '../src/augmentio/neuron-cutover.js';
+const cutoverSha='a'.repeat(40);
+async function cutoverFixture(fn) {
+ const db=sqliteD1();try{
+  await installNeuronCutoverSchema(db);assert.equal((await initializeTrackedNeuronMeter(db,{workerSha:cutoverSha})).kind,'COMMITTED');await fn(db);
+ }finally{db.close();}
+}
+const cutoverEnv=(db,run,sha=cutoverSha)=>withNeuronBudget({DB:db,AI:{run}}, {trackedCutoverSha:sha});
+const cloudInput={neuron_reserve:true,messages:[{role:'user',content:'fixture'}]};
+const meteredResult={response:'ok',usage:{prompt_tokens:1000,completion_tokens:500}};
+const drain=db=>advanceNeuronCutover(db,{workerSha:cutoverSha,expectedRevision:1,target:'DRAINING'});
+const ready=db=>advanceNeuronCutover(db,{workerSha:cutoverSha,expectedRevision:2,target:'SHARED_READY'});
+test('tracked legacy invocation drains before shared-ready and refuses all new cloud calls',()=>cutoverFixture(async db=>{
+ let calls=0,release,entered;
+ const started=new Promise(resolve=>entered=resolve),gate=new Promise(resolve=>release=resolve);
+ const env=cutoverEnv(db,async()=>{calls++;entered();await gate;return meteredResult;});
+ const running=env.AI.run(model,cloudInput);await started;
+ assert.equal((await readNeuronCutover(db)).pending,1);
+ assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
+ release();await running;assert.equal((await readNeuronCutover(db)).pending,0);
+ assert.equal((await ready(db)).phase,'SHARED_READY');assert.equal(calls,1);
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
+}));
+test('tracked meter rejects wrong worker SHA without calling provider',()=>cutoverFixture(async db=>{
+ let calls=0;const env=cutoverEnv(db,async()=>{calls++;return meteredResult;},'b'.repeat(40));
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
+ assert.equal(calls,0);assert.equal((await readNeuronCutover(db)).pending,0);
+}));
+test('ambiguous legacy response prevents shared-ready without auto-expiry',()=>cutoverFixture(async db=>{
+ const env=cutoverEnv(db,async()=>{throw Error('transport disconnected');});
+ await assert.rejects(env.AI.run(model,cloudInput),/transport disconnected/);
+ assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');assert.equal((await readNeuronCutover(db)).pending,1);
+}));
+test('legacy estimated-only accounting cannot establish tracked drain',()=>cutoverFixture(async db=>{
+ const env=cutoverEnv(db,async()=>({response:'no measured usage'}));await env.AI.run(model,cloudInput);
+ assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');assert.equal((await readNeuronCutover(db)).pending,1);
+}));
+
+test('tracked settlement acknowledgement loss cannot duplicate the canonical debit',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-1';
+ assert.equal((await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day,cap:9000})).kind,'COMMITTED');
+ const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE mel_neuron_legacy_inflight'))return stmt;return {bind(...v){stmt.bind(...v);return this;},async run(){await stmt.run();throw Error('ack lost');}};}};
+ const o={workerSha:cutoverSha,id,now:t+1,state:'ACCOUNTED',spent:65.909};
+ assert.equal((await closeTrackedLegacyCall(race,o)).kind,'OBSERVED');
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'OBSERVED');
+ assert.equal((await closeTrackedLegacyCall(db,{...o,spent:66})).kind,'WAIT');
+ assert.equal((await readNeuronBudget(db,{now:t})).neurons,65.909);
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,1);
+}));
+test('tracked debit and receipt closure roll back together on accounting failure',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-2';
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day,cap:9000});
+ await db.prepare("CREATE TRIGGER deny_debit BEFORE INSERT ON mel_ai_neuron_budget BEGIN SELECT RAISE(ABORT,'test failure'); END").run();
+ const o={workerSha:cutoverSha,id,now:t+1,state:'ACCOUNTED',spent:65.909};
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'WAIT');
+ assert.equal((await readNeuronCutover(db)).pending,1);assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
+ await db.prepare('DROP TRIGGER deny_debit').run();
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'COMMITTED');
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,1);assert.equal((await readNeuronCutover(db)).pending,0);
+}));
+test('estimated tracked debit is recorded once but unresolved status prevents cutover',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-3';
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day,cap:9000});
+ const o={workerSha:cutoverSha,id,now:t+1,state:'UNRESOLVED',spent:70};
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'COMMITTED');
+ assert.equal((await closeTrackedLegacyCall(db,o)).kind,'OBSERVED');
+ assert.equal((await readNeuronBudget(db,{now:t})).neurons,70);
+ assert.equal((await drain(db)).kind,'COMMITTED');assert.equal((await ready(db)).kind,'WAIT');
+}));
+test('not-sent tracked receipt closes without any debit',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',id='receipt-4';
+ await admitTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t,day,cap:9000});
+ assert.equal((await closeTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t+1,state:'NOT_SENT'})).kind,'COMMITTED');
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,0);assert.equal((await readNeuronCutover(db)).pending,0);
+}));
+
+test('tracked admission serializes competing calls and rechecks daily balance in SQL',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03',o={workerSha:cutoverSha,now:t,day,cap:100};
+ const a=await Promise.all(['one','two'].map(id=>admitTrackedLegacyCall(db,{...o,id})));
+ assert.equal(a.filter(x=>x.kind==='COMMITTED').length,1);
+ const id=a.find(x=>x.kind==='COMMITTED').id;
+ assert.equal((await closeTrackedLegacyCall(db,{workerSha:cutoverSha,id,now:t+1,state:'ACCOUNTED',spent:100})).kind,'COMMITTED');
+ assert.equal((await admitTrackedLegacyCall(db,{...o,id:'three'})).kind,'WAIT');
+ assert.equal((await readNeuronBudget(db,{now:t})).neurons,100);
+}));
+test('tracked unresolved debit blocks further admissions across UTC days',()=>cutoverFixture(async db=>{
+ const t=Date.parse('2026-12-03T10:00:00Z'),o={workerSha:cutoverSha,now:t,day:'2026-12-03',cap:100,id:'one'};
+ assert.equal((await admitTrackedLegacyCall(db,o)).kind,'COMMITTED');
+ assert.equal((await closeTrackedLegacyCall(db,{workerSha:cutoverSha,id:'one',now:t+1,state:'UNRESOLVED',spent:50})).kind,'COMMITTED');
+ assert.equal((await admitTrackedLegacyCall(db,{...o,id:'two',now:t+86400000,day:'2026-12-04'})).kind,'WAIT');
+}));
+test('tracked meter never returns success after an unconfirmed accounting write',()=>cutoverFixture(async db=>{
+ const env=cutoverEnv(db,async()=>meteredResult);
+ await db.prepare("CREATE TRIGGER deny_debit BEFORE INSERT ON mel_ai_neuron_budget BEGIN SELECT RAISE(ABORT,'test failure'); END").run();
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_SETTLEMENT_UNCONFIRMED'});
+ assert.equal((await readNeuronCutover(db)).pending,1);
+ await assert.rejects(env.AI.run(model,cloudInput),{code:'WORKERS_AI_METER_CUTOVER_BLOCKED'});
+}));

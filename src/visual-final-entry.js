@@ -1,7 +1,7 @@
 import app from './preview-auth-entry.js';
 import { rejectCrossSiteMutation } from './core/security.js';
 import { withStoredZeroCostProofs, requestZeroCostProofRefresh } from './augmentio/zero-cost-proof-store.js';
-import { withNeuronBudget } from './augmentio/neuron-budget.js';
+import { withRuntimeNeuronMeter } from './augmentio/neuron-meter-entry.js';
 import { errorCodeOf, recordError } from './diagnostics/error-ledger.js';
 
 // Crons run MAX, mentor and watches: they get the background share only.
@@ -110,7 +110,7 @@ export default {
     const crossSiteDenied = rejectCrossSiteMutation(request);
     if (crossSiteDenied) return hardenResponseHeaders(crossSiteDenied);
     env = await withStoredZeroCostProofs(env);
-    env = withNeuronBudget(env);
+    env = withRuntimeNeuronMeter(env);
     // Canonical pages now own their visuals directly. Keep the exported
     // finalizer as a compatibility/audit helper, but do not parse and rebuild
     // every HTML response in the deployed hot path.
@@ -125,7 +125,7 @@ export default {
   },
   async scheduled(controller, env, ctx) {
     env = await withStoredZeroCostProofs(env);
-    env = withNeuronBudget(env, BACKGROUND_AI_BUDGET);
+    env = withRuntimeNeuronMeter(env, BACKGROUND_AI_BUDGET);
     // Refresh evidence while MAX is paused too; provider authorization stays
     // fail-closed until the existing privileged workflow publishes a new proof.
     await requestZeroCostProofRefresh(env).catch(() => null);

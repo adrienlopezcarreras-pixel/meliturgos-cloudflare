@@ -6,6 +6,7 @@
 // Text the owner's PC can answer is not metered. The PC does not replace MEL.
 
 import { pcCanHandle } from '../models/pc-neuron-policy.js';
+import {admitTrackedLegacyCall,closeTrackedLegacyCall} from './neuron-cutover.js';
 
 export const DEFAULT_DAILY_NEURON_CAP = 9000;
 // Background work (crons: MAX, mentor, watches) may only use this share of the
@@ -40,6 +41,21 @@ const FLAT_RATES = [
 const utcDay = now => new Date(now).toISOString().slice(0, 10);
 const chars = value => (typeof value === 'string' ? value.length : JSON.stringify(value ?? '').length);
 
+// Strict provider-reported text usage. No character fallback, no coercion,
+// no unknown-model tariff. Shared by the historical meter and MAX2.
+// This measures reported usage, not an independent Cloudflare billing receipt.
+export function measureTextNeurons(model, usage) {
+  if (typeof model !== 'string' || !Object.hasOwn(TEXT_RATES, model)
+      || !usage || typeof usage !== 'object' || Array.isArray(usage)) return null;
+  const input = usage.prompt_tokens, output = usage.completion_tokens;
+  if (!Number.isSafeInteger(input) || input <= 0 || !Number.isSafeInteger(output) || output < 0
+      || !Number.isSafeInteger(input + output)
+      || (usage.total_tokens !== undefined && usage.total_tokens !== input + output)) return null;
+  const [rateIn, rateOut] = TEXT_RATES[model];
+  const spent = (input * rateIn + output * rateOut) / 1e6;
+  return Number.isFinite(spent) && spent > 0 && spent <= Number.MAX_SAFE_INTEGER ? spent : null;
+}
+
 export function estimateNeurons(model, inputs = {}, output) {
   const id = String(model || '');
   const flat = FLAT_RATES.find(([pattern]) => pattern.test(id));
@@ -54,6 +70,8 @@ export function estimateNeurons(model, inputs = {}, output) {
   }
   const [rateIn, rateOut] = TEXT_RATES[id] || UNKNOWN_TEXT_RATE;
   const usage = output && typeof output === 'object' && !(output instanceof ReadableStream) ? output.usage : null;
+  const measured = measureTextNeurons(id, usage);
+  if (measured !== null) return measured;
   const promptTokens = Number(usage?.prompt_tokens) || Math.ceil(chars(inputs?.messages ?? inputs?.prompt ?? inputs?.input ?? inputs) / 4);
   // Streams carry no usage: charge the requested ceiling.
   const completionTokens = Number(usage?.completion_tokens)
@@ -136,7 +154,7 @@ async function answerOnPc(env, inputs) {
   return { response: local.text, model: local.model || 'pc:qwen3:8b', local: true, provider: 'local-pc' };
 }
 
-export function withNeuronBudget(env, { now = () => Date.now(), background = false, localRun = answerOnPc } = {}) {
+export function withNeuronBudget(env, { now = () => Date.now(), background = false, localRun = answerOnPc, trackedCutoverSha = null, untrackedAdmission = null } = {}) {
   const ai = env?.AI;
   if (!ai || ai.__melNeuronBudget || !env?.DB) return env;
   const db = env.DB;
@@ -166,13 +184,41 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
       throw budgetError('WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED', `${Math.round(budget.neurons)}/${cap}`);
     }
     signal?.throwIfAborted();
+    // Staged deployment option, not enabled by current production entrypoint.
+    // A durable OPEN receipt precedes every tracked cloud invocation.
+    let trackedId = null;
+    if (trackedCutoverSha !== null) {
+      // Paid/bonus paths are not part of the opt-in drain contract.
+      if (bonus) throw budgetError('WORKERS_AI_METER_CUTOVER_BONUS_UNSUPPORTED');
+      trackedId = crypto.randomUUID();
+      const permit = await admitTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), day: budget.day, cap });
+      if (permit.kind !== 'COMMITTED') throw budgetError('WORKERS_AI_METER_CUTOVER_BLOCKED');
+      if (signal?.aborted) {
+        await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state: 'NOT_SENT' });
+        signal.throwIfAborted();
+      }
+    }
+    // Admission refusal must occur outside the accounting finally block.
+    // Local routing has already completed; no provider call has been made.
+    if (!trackedId && untrackedAdmission !== null) {
+      const proof = await untrackedAdmission(db);
+      if (proof?.kind !== 'OBSERVED_LEGACY_ALLOWED') throw budgetError(proof?.code || 'METER_UNTRACKED_STATE_UNAVAILABLE');
+      signal?.throwIfAborted();
+    }
     let output;
     try { output = await ai.run(model, requestInputs, options); }
     finally {
       const spent = estimateNeurons(model, requestInputs, output);
-      if (bonus) await db.prepare('UPDATE mel_ai_neuron_bonus SET remaining = max(0, remaining - ?) WHERE id = ?').bind(spent, bonus.id).run().catch(() => null);
-      await db.prepare('INSERT INTO mel_ai_neuron_budget (day, neurons, calls) VALUES (?, ?, 1) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1')
-        .bind(budget.day, spent).run().catch(() => null);
+      if (trackedId) {
+        const measured = output ? measureTextNeurons(model, output.usage) : null;
+        const state = measured !== null ? 'ACCOUNTED' : 'UNRESOLVED';
+        const settled = await closeTrackedLegacyCall(db, { workerSha: trackedCutoverSha, id: trackedId, now: now(), state, spent });
+        if (output && !['COMMITTED','OBSERVED'].includes(settled.kind)) throw budgetError('WORKERS_AI_METER_SETTLEMENT_UNCONFIRMED');
+      } else {
+        if (bonus) await db.prepare('UPDATE mel_ai_neuron_bonus SET remaining = max(0, remaining - ?) WHERE id = ?').bind(spent, bonus.id).run().catch(() => null);
+        await db.prepare('INSERT INTO mel_ai_neuron_budget (day, neurons, calls) VALUES (?, ?, 1) ON CONFLICT(day) DO UPDATE SET neurons = neurons + excluded.neurons, calls = calls + 1')
+          .bind(budget.day, spent).run().catch(() => null);
+      }
     }
     return output;
   };
