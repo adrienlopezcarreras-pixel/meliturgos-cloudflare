@@ -1,3 +1,4 @@
+import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
 // DISPOSABLE DATABASE LAB ONLY. Not imported by the runtime. No provider
 // invocation, no bonus grants, no migration of production. The canonical
 // neurons column includes outstanding reservations in this experiment.
@@ -31,6 +32,14 @@ function checkpointGate(f,id,day,missionId){
    if(!f.ownerControl||!l||typeof l.owner!=='string'||!/^[A-Za-z0-9_.:-]{1,180}$/.test(l.owner))return null;
    gate.sql+=" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat' AND status=? AND last_seen>(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))) AND NOT EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-global-maintenance-fence' AND status='PAUSED')";
    gate.args.push('LEASED:'+l.owner);
+  }
+  if(f.missionRow!==undefined){
+   const j=f.missionRow;
+   if(!f.runtimeLease||!j||typeof j.id!=='string'||j.id!==c.plan?.jobId||j.updated_at!==c.plan?.jobRevision||!uint(j.created_at)||!uint(j.updated_at)||typeof j.status!=='string'||j.requested_by!=='mel-autonomy')return null;
+   const cols=['goal','optional_context','plan_json','files_json','patch_json','tests_json','result_json','candidate_branch','approval_status','error'];
+   if(cols.some(k=>j[k]!==null&&(typeof j[k]!=='string'||j[k].length>262144)))return null;
+   gate.sql+=" AND EXISTS(SELECT 1 FROM dev_jobs WHERE id=? AND created_at=? AND updated_at=? AND status=? AND requested_by=?"+cols.map(k=>' AND '+k+' IS ?').join('')+" AND id=("+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+"))";
+   gate.args.push(j.id,j.created_at,j.updated_at,j.status,j.requested_by,...cols.map(k=>j[k]));
   }
   return gate;
  }catch{return null;}
