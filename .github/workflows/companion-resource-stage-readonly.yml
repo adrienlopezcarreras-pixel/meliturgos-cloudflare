@@ -1,5 +1,10 @@
 name: Companion resource stage read-only preflight
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/companion-resource-stage-readonly.yml'
+      - 'scripts/check-companion-resource-stage.mjs'
+      - 'tests/companion-auth-bootstrap.test.mjs'
   workflow_dispatch:
     inputs:
       expected_main_sha:
@@ -28,7 +33,22 @@ concurrency:
   group: companion-resource-stage-readonly
   cancel-in-progress: false
 jobs:
+  contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0ecf47a31fe5020
+        with:
+          node-version: '24'
+      - run: |
+          node --check scripts/check-companion-resource-stage.mjs
+          node --test tests/companion-auth-bootstrap.test.mjs
   preflight:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -55,7 +75,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0ecf47a31fe5020
         with:
-          node-version: '22'
+          node-version: '24'
       - name: Qualify read-only preflight
         run: |
           node --check scripts/check-companion-resource-stage.mjs
