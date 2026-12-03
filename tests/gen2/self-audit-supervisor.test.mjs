@@ -1050,3 +1050,33 @@ test('expired or failed-refresh pending observation never admits a stale repair'
   await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now:now+7200000});
   assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
 });
+
+test('partial refresh preserves omitted pending findings without making them actionable on heartbeat', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  store.state.pending_outcome_findings={'domain-audit':{
+    observed_at:now-3600000,findings:[{code:'OLD_PENDING',detail:'old evidence'}],needs_refresh:false}};
+  let available=false, goals=[];
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    readRepairAdmission:async()=>available?{available:true}:{available:false,reason:'REPAIR_ADMISSION_BUSY'},
+    queueErrorRepairs:async()=>({ok:true,status:'ERROR_REPAIRS_QUEUED'}),
+    listDevJobs:async()=>[],probeCodeModels:async()=>[],runD1Retention:async()=>({ok:true}),
+    runDomainAudit:async()=>({ok:false,findings:[{code:'NEW_PENDING',detail:'new positive evidence'}],measurement_complete:false}),
+    enqueueDevelopment:async({goal})=>{goals.push(goal);return {job_id:'repair'};},
+  });
+  const options={bus:fakeBus(),stateStore:store,deps};
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now});
+  const retained=store.state.pending_outcome_findings['domain-audit'];
+  assert.deepEqual(retained.findings.map(f=>f.code),['OLD_PENDING','NEW_PENDING']);
+  assert.equal(retained.needs_refresh,true);
+  assert.equal(retained.observed_at,now-3600000);
+  available=true;
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+3600000});
+  assert.ok(goals.every(goal=>!goal.includes('OLD_PENDING')&&!goal.includes('NEW_PENDING')));
+  deps.runDomainAudit=async()=>({ok:false,findings:[{code:'OLD_PENDING',detail:'confirmed'}],measurement_complete:true});
+  await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now:now+7200000});
+  assert.ok(goals.some(goal=>goal.includes('OLD_PENDING')));
+  assert.ok(goals.every(goal=>!goal.includes('NEW_PENDING')));
+  assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
+});
