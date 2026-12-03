@@ -44,7 +44,9 @@ test('after MAX_ATTEMPTS ineffective repairs the finding is escalated, not loope
 
 test('the self-audit supervisor measures, reopens and persists the loop', async () => {
   const source = await readFile('src/diagnostics/self-audit-supervisor.js', 'utf8');
-  assert.match(source, /measureOutcomeRepairs\(state\.outcome_repairs/);
+  assert.match(source, /measureOutcomeRepairs\(selectLedger\(code=>!coordinationCodes\.has\(code\)\), currentFindings/);
+  assert.match(source, /measureOutcomeRepairs\(selectLedger\(code=>code===rule\.code\),present\?\[finding\]:\[\],\{measured,now:current\}\)/);
+  assert.match(source, /Object\.assign\(outcomeLoop\.ledger,result\.ledger\)/);
   assert.match(source, /':reopen-'/);
   assert.match(source, /outcome_repairs: outcomeRepairs/);
   assert.match(source, /outcome_loop: \{/);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { observeCompanionForMcp, observationFailureCode } from '../src/devices/companion-mcp-control.js';
+import { observeCompanionForMcp, observationFailureCode, safeSnapshot } from '../src/devices/companion-mcp-control.js';
 
 const control = readFileSync(new URL('../src/devices/companion-mcp-control.js', import.meta.url), 'utf8');
 const worker = readFileSync(new URL('../src/devices/computer-companion-api.js', import.meta.url), 'utf8');
@@ -225,4 +225,65 @@ test('observation timeout preserves only consistent, safe queue diagnostics', ()
     assert.ok(!observationFailureCode(command).includes(secret));
   }
   assert.match(control, /if \(command\?\.ok !== true\) throw fail\(observationFailureCode\(command\)\)/);
+});
+
+test('observation redacts credential-shaped text labels, values, identifiers and titles', () => {
+  const token = 'cfut_' + 'X'.repeat(48);
+  const github = 'ghp_' + 'Y'.repeat(36);
+  const bearer = 'Z'.repeat(32);
+  const result = safeSnapshot({
+    window_title: 'API Tokens | Cloudflare',
+    open_windows: [{ process: 'firefox', title: token }],
+    elements: [
+      { i: 1, type: 'Text', name: token },
+      { i: 2, type: 'Text', name: 'Authorization: Bearer ' + bearer },
+      { i: 3, type: 'Edit', name: 'ordinary editor', id: github, value: token },
+      { i: 4, type: 'Button', name: 'Create token' },
+      { i: 5, type: 'Edit', name: 'Login', value: 'ordinary text' }
+    ]
+  });
+  const serialized = JSON.stringify(result);
+  for (const secret of [token, github, bearer]) assert.ok(!serialized.includes(secret));
+  assert.equal(result.elements[0].name, '[REDACTED]');
+  assert.equal(result.elements[1].name, 'Authorization: Bearer [REDACTED]');
+  assert.equal(result.elements[3].name, 'Create token');
+  assert.equal(result.elements[4].value, 'ordinary text');
+  assert.equal(result.sensitive_content_detected, true);
+});
+
+test('screenshot delivery guard detects sensitive pages even without a visible credential', () => {
+  for (const window_title of ['API Tokens | Cloudflare', 'Actions secrets · owner/repo']) {
+    assert.equal(safeSnapshot({ window_title }).sensitive_content_detected, true);
+  }
+  assert.equal(safeSnapshot({ window_title: 'Notepad', elements: [{type: 'Text', name: 'ordinary content'}] }).sensitive_content_detected, undefined);
+  const late = Array.from({length: 151}, () => ({type: 'Text', name: 'ordinary content'}));
+  late[150].name = 'cfut_' + 'Q'.repeat(40);
+  assert.equal(safeSnapshot({ elements: late }).sensitive_content_detected, true);
+  assert.match(control, /if \(snapshot\.sensitive_content_detected\) throw fail\("COMPANION_SCREENSHOT_SENSITIVE_CONTENT"\)/);
+});
+
+test('sensitive background window and native sensitivity flag deny screenshot delivery', () => {
+  assert.equal(safeSnapshot({window_title:'Notepad', open_windows:[{title:'Actions secrets · owner/repo', process:'firefox'}]}).sensitive_content_detected, true);
+  assert.equal(safeSnapshot({window_title:'Notepad', sensitive_content_detected:true}).sensitive_content_detected, true);
+});
+
+test('native UIA redacts names and IDs before emitting elements, and values before truncation', () => {
+  const snapshot = extract(engine, 'function Get-UiSnapshot(', '\nfunction Perform-Step');
+  assert.match(snapshot, /\$name = Protect-ObservationText \$rawName/);
+  assert.match(snapshot, /\$safeId = Protect-ObservationText \$rawId/);
+  assert.match(snapshot, /id = \$safeId/);
+  assert.ok(snapshot.indexOf('$value = Protect-ObservationText $value') < snapshot.indexOf('if ($value.Length -gt 500)'));
+  assert.match(snapshot, /sensitive_content_detected = \$sensitiveContentDetected/);
+  assert.match(engine, /sensitive_content_detected=\$snapshot\.sensitive_content_detected/);
+});
+
+test('native capture refuses detected sensitive content before capturing and before upload', () => {
+  for (const [start,end] of [
+    ['function Upload-Screenshot(', '\nfunction Upload-BrowserScreenshot('],
+    ['function Upload-BrowserScreenshot(', '\nfunction ']
+  ]) {
+    const source = extract(engine,start,end);
+    assert.match(source, /Assert-ObservationCapturePrivacy\s+\[byte\[\]\]\$bytes = Capture-PngBytes[^\n]*\n\s+Assert-ObservationCapturePrivacy/);
+  }
+  assert.match(engine, /throw 'COMPANION_SCREENSHOT_SENSITIVE_CONTENT'/);
 });

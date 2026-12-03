@@ -28,7 +28,7 @@ import { evaluateCouncilReleaseProof } from '../models/model-council-evidence.js
 import { SELF_AUDIT_RUNTIME_LEASE_KEY, tryAcquireAutonomyRuntimeLease, renewAutonomyRuntimeLease, releaseAutonomyRuntimeLease, keepAutonomyRuntimeLeaseAlive } from '../evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 import { SINGLE_FLIGHT_AUTONOMY_JOB_SQL } from '../evolution/provider-exhaustion-rotation.js';
-import { readMissionQueueHealth } from './health-dashboard.js';
+import { readMissionQueueHealth, readCoordinationHealth } from './health-dashboard.js';
 
 export const MEL_SELF_AUDIT_STATE_ID = 'mel-self-audit-supervisor';
 export const MEL_SELF_AUDIT_LEVELS = Object.freeze(['HEARTBEAT','DAILY','WEEKLY','MONTHLY']);
@@ -419,6 +419,21 @@ async function captureTask(name, fn) {
   }
 }
 
+// Count observations on the configured cadence, not the number of manual
+// invocations. A change of cause, unavailable sample or long gap breaks a run.
+function coordinationStreak(previous, active, observed, now, cadenceMs) {
+  if (!observed) return {streak:null,counted_at:null};
+  if (!active) return {streak:0,counted_at:null};
+  const at=previous?.observed_at;
+  const counted=previous?.counted_at ?? at;
+  const streak=previous?.streak;
+  if (!Number.isSafeInteger(streak)||streak<1||!Number.isSafeInteger(at)
+    ||!Number.isSafeInteger(counted)||counted>at||at>now||now-at>2*cadenceMs)
+    return {streak:1,counted_at:now};
+  if (now-counted<cadenceMs) return {streak:Math.min(MAX_FAILURE_STREAK,streak),counted_at:counted};
+  return {streak:Math.min(MAX_FAILURE_STREAK,streak+1),counted_at:now};
+}
+
 function updateFailureStreaks(previous = {}, results = []) {
   const next = { ...(previous || {}) };
   for (const result of results) {
@@ -556,7 +571,7 @@ async function maybeQueueRepair({
     '[MEL-SELF-AUDIT] Corriger une anomalie détectée automatiquement.',
     failures?.length ? `Capacités en échec runtime: ${clean(failures.map(row => row.id).join(', '),600)}.` : '',
     taskNames.length ? `Contrôles récurrents en échec: ${clean(taskNames.join(', '),400)}.` : '',
-    ...recurring.flatMap(row => (row.findings || []).map(f => `Audit hebdomadaire ${clean(f.code,160)}: ${clean(f.detail,400)}.`)),
+    ...recurring.flatMap(row => (row.findings || []).map(f => `${f.code.startsWith('SUPERVISION_COORD_') ? 'Diagnostic coordination' : 'Audit hebdomadaire'} ${clean(f.code,160)}: ${clean(f.detail,400)}.`)),
     'Inspecter les preuves, lancer Council, corriger sur branche candidate, tester, benchmarker et ne jamais déployer hors release gate.',
   ].filter(Boolean).join(' ');
 
@@ -729,6 +744,7 @@ async function runSelfAuditCycle(env = {}, {
   // hourly cadence, even when MAX is disabled. Never preserve a healthy status
   // when the latest measurement failed.
   let queueObservation = state.queue_observation || null;
+  let coordinationObservation = state.coordination_observation || null;
   if (due.includes('HEARTBEAT')) {
     await assertLease();
     const keys = ['total','terminal','dependency','deferred','passive','lane_candidates'];
@@ -740,14 +756,57 @@ async function runSelfAuditCycle(env = {}, {
       && row.total === keys.slice(1).reduce((n,key)=>n+row[key],0);
     const counts = Object.fromEntries(keys.map(key=>[key,observed?row[key]:null]));
     const contention = observed && counts.lane_candidates>1;
-    const streak = Number.isSafeInteger(queueObservation?.contention_streak)
-      && queueObservation.contention_streak>=0 ? queueObservation.contention_streak : 0;
+    const queueSeries = coordinationStreak(queueObservation?.status==='CONTENTION'
+      ? {observed_at:queueObservation.observed_at,counted_at:queueObservation.contention_counted_at,streak:queueObservation.contention_streak}
+      : null,contention,observed,current,cadence.HEARTBEAT);
     queueObservation = {
       observed_at:current, observed, ...counts,
       status:!observed?'UNMEASURED':contention?'CONTENTION':counts.deferred>0?'PROVIDER_DEFERRED':'OBSERVED',
-      contention_streak:!observed?null:contention?Math.min(MAX_FAILURE_STREAK,streak+1):0,
+      contention_streak:queueSeries.streak,
+      contention_counted_at:queueSeries.counted_at,
       execution_authorized:false,
       concurrent_execution_verified:false,
+    };
+    await assertLease();
+    // Read each existing execution register independently. A missing table
+    // or inaccessible optional device is not an idle resource, nor a mandate
+    // to run repair code. Do not retain opaque data or execution credentials.
+    let coordination;
+    try {
+      coordination = await (deps.readCoordinationHealth || readCoordinationHealth)(env.DB, {now:current});
+    } catch { coordination = null; }
+    const project = (key, keys, warningKeys, consistent) => {
+      const row = coordination?.[key];
+      const observed = row?.observed === true && keys.every(k=>Number.isSafeInteger(row[k]) && row[k]>=0) && consistent(row);
+      const counts = Object.fromEntries(keys.map(k=>[k,observed?row[k]:null]));
+      const attention = observed && warningKeys.some(k=>counts[k]>0);
+      const previous = coordinationObservation?.[key];
+      const series=coordinationStreak(previous?.status==='ATTENTION'
+        ? {observed_at:previous.observed_at,counted_at:previous.attention_counted_at,streak:previous.attention_streak}
+        : null,attention,observed,current,cadence.HEARTBEAT);
+      const causes=Object.fromEntries(warningKeys.map(k=>{
+        const active=observed&&counts[k]>0;
+        const prior=previous?.causes?.[k];
+        const counter=coordinationStreak(prior?.active===true?prior:null,active,observed,current,cadence.HEARTBEAT);
+        return [k,{observed_at:current,active:observed?active:null,count:observed?counts[k]:null,...counter}];
+      }));
+      return {observed_at:current,observed,...counts,
+        status:!observed?'UNMEASURED':attention?'ATTENTION':'OBSERVED',
+        attention_streak:series.streak,attention_counted_at:series.counted_at,causes,
+        execution_authorized:false};
+    };
+    coordinationObservation = {
+      work:project('work',
+        ['total','running','running_with_lease','running_without_lease','waiting','blocked','completed','unknown_status'],
+        ['running_without_lease','blocked','unknown_status'],
+        row=>row.running===row.running_with_lease+row.running_without_lease
+          && row.total===row.running+row.waiting+row.blocked+row.completed+row.unknown_status),
+      companion_commands:project('companion_commands',
+        ['total','pending','running','succeeded','failed','unknown_status','active_without_device','active_on_halted_device'],
+        ['active_without_device','active_on_halted_device','unknown_status'],
+        row=>row.total===row.pending+row.running+row.succeeded+row.failed+row.unknown_status
+          && row.active_without_device+row.active_on_halted_device<=row.pending+row.running),
+      via:{observed_at:current,observed:false,status:'UNMEASURED',execution_authorized:false},
     };
     await assertLease();
   }
@@ -917,12 +976,15 @@ async function runSelfAuditCycle(env = {}, {
     }
     const measured = Array.isArray(row?.value?.findings);
     const complete = measured && row.value.measurement_complete !== false;
+    // Deduplicate before bounding storage, without losing the overflow
+    // marker. Only a subsequent complete measurement may clear that marker.
     const fresh = measured && row.ok !== true
-      ? row.value.findings.filter(f => typeof f?.code === 'string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code))
-        .slice(0,pendingMax).map(f=>({code:clean(f.code,160),detail:clean(f.detail,1000)}))
+      ? [...new Map(row.value.findings.filter(f => typeof f?.code === 'string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code))
+        .map(f=>[f.code,{code:f.code,detail:clean(f.detail,1000)}])).values()]
       : [];
     if (complete) {
-      if (fresh.length) pending[name] = {observed_at:current,findings:fresh,needs_refresh:false};
+      if (fresh.length) pending[name] = {observed_at:current,findings:fresh.slice(0,pendingMax),needs_refresh:false,
+        truncated:fresh.length>pendingMax};
     } else if (row) {
       // A partial measurement is not a negative result for omitted codes.
       // Preserve old and new positive evidence separately from admission:
@@ -930,27 +992,59 @@ async function runSelfAuditCycle(env = {}, {
       const prior = validPrevious ? previous.findings.filter(f => typeof f?.code === 'string'
         && f.code && !Object.hasOwn(state.outcome_repairs || {}, f.code)) : [];
       const merged = [...new Map([...prior, ...fresh].map(f => [f.code, f])).values()];
-      if (merged.length) pending[name] = {
+      const truncated = (validPrevious && previous.truncated === true) || merged.length > pendingMax;
+      if (merged.length || truncated) pending[name] = {
         observed_at: validPrevious ? previous.observed_at : current,
         findings: merged.slice(0,pendingMax),
         needs_refresh:true,
-        truncated: previous?.truncated === true || merged.length > pendingMax,
+        truncated,
       };
     } else if (validPrevious) {
       const findings = previous.findings.filter(f=>typeof f?.code==='string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code)).slice(0,pendingMax);
-      if (findings.length) {
+      if (findings.length || previous.truncated === true) {
         const usable = previous.needs_refresh !== true && current-previous.observed_at < cadence.WEEKLY;
-        pending[name] = {...previous,findings,needs_refresh:!usable};
+        pending[name] = {...previous,findings,needs_refresh:!usable || (!findings.length && previous.truncated === true)};
         if (usable) pendingCarry.push(...findings);
       }
     }
   }
-  const outcomeLoop = measureOutcomeRepairs(state.outcome_repairs || {}, currentFindings, {
+  // Only structural anomalies qualify for a candidate diagnostic. An absent
+  // lease, blocked work, owner HALT, provider deferral and ordinary contention
+  // are not by themselves defects and must never authorize a repair.
+  const coordinationRules = [
+    {code:'SUPERVISION_COORD_WORK_UNKNOWN_STATUS',source:'work',cause:'unknown_status',
+      detail:'Etat de travail hors contrat. Diagnostiquer uniquement la cohérence du registre et le contrat de statut.'},
+    {code:'SUPERVISION_COORD_COMMAND_UNKNOWN_STATUS',source:'companion_commands',cause:'unknown_status',
+      detail:'Etat de commande hors contrat. Diagnostiquer uniquement le contrat de statut et la projection centrale.'},
+    {code:'SUPERVISION_COORD_COMMAND_ORPHAN',source:'companion_commands',cause:'active_without_device',
+      detail:'Commande active sans appareil associé. Diagnostiquer la cohérence du registre sans rejouer ni supprimer de commande.'},
+  ];
+  const previousRepairs = state.outcome_repairs || {};
+  const coordinationCodes = new Set(coordinationRules.map(rule=>rule.code));
+  const selectLedger = predicate => Object.fromEntries(Object.entries(previousRepairs).filter(([code])=>predicate(code)));
+  const outcomeLoop = measureOutcomeRepairs(selectLedger(code=>!coordinationCodes.has(code)), currentFindings, {
     // Without both audit reports, absence of a code is not proof of repair.
     measured: [...outcomeAudits].every(name => results.some(row =>
       row.name === name && Array.isArray(row.value?.findings) && row.value.measurement_complete !== false)),
     now: current,
   });
+  const coordinationFindings = [];
+  for (const rule of coordinationRules) {
+    const source = coordinationObservation?.[rule.source];
+    const sample = source?.causes?.[rule.cause];
+    const measured = due.includes('HEARTBEAT') && source?.observed === true && source.observed_at===current
+      && sample?.observed_at===current && typeof sample.active==='boolean';
+    const present = measured && sample.active===true;
+    const finding = {code:rule.code,detail:rule.detail+' Conserver STOP, autorisations, baux et moteurs existants; aucune exécution sur les appareils.'};
+    const result = measureOutcomeRepairs(selectLedger(code=>code===rule.code),present?[finding]:[],{measured,now:current});
+    Object.assign(outcomeLoop.ledger,result.ledger);
+    outcomeLoop.resolved.push(...result.resolved);
+    outcomeLoop.persisting.push(...result.persisting);
+    outcomeLoop.escalated.push(...result.escalated);
+    // Initial admission and retries require two distinct fresh cadence samples.
+    // Already linked repairs still retain positive evidence at streak one.
+    if (present && sample.streak>=2) coordinationFindings.push(finding);
+  }
   // A grace deadline does not prove a linked repair has finished. Read the
   // canonical job by ID (the bounded weekly list can omit an older job).
   const deferredRepairs = [];
@@ -1000,7 +1094,7 @@ async function runSelfAuditCycle(env = {}, {
     .map(row=>({...row, linked_job_status:checkedJobs.get(row.job_id)?.status,
       resolution_basis:'complete_audit_after_terminal_job'}));
   const freshCodes = new Set(currentFindings.map(row=>row.code));
-  const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code))];
+  const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code)), ...coordinationFindings];
   const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
   // Bound one repair's payload before Council and before durable admission.
   // Leave the remaining initial findings in the existing pending registry.
@@ -1092,7 +1186,10 @@ async function runSelfAuditCycle(env = {}, {
     const admitted = new Set(developmentFindings.map(row=>row.code));
     for (const name of Object.keys(pending)) {
       pending[name].findings = pending[name].findings.filter(row=>!admitted.has(row.code));
-      if (!pending[name].findings.length) delete pending[name];
+      if (!pending[name].findings.length) {
+        if (pending[name].truncated === true) pending[name].needs_refresh = true;
+        else delete pending[name];
+      }
     }
   }
   const pendingSummary = Object.entries(pending).map(([source,row])=>({
@@ -1105,6 +1202,7 @@ async function runSelfAuditCycle(env = {}, {
   const taskFailures = results.filter(row => row.ok !== true).map(row => ({ name: row.name, error: row.error || row.compact?.error || 'FAILED' }));
   const unresolvedFailureCount = taskFailures.length + previousStressFailures.length + recurring.length
     + pendingSummary.filter(row=>row.needs_refresh).reduce((n,row)=>n+row.count,0)
+    + pendingSummary.filter(row=>row.truncated).length
     + deferredRepairs.length + outcomeLoop.escalated.length;
   const auditDegraded = unresolvedFailureCount > 0;
 
@@ -1145,6 +1243,7 @@ async function runSelfAuditCycle(env = {}, {
       rollback_verified_layers: Object.values(survivalLedger).filter(row => row?.rollback_verified === true).length,
     },
     queue_observation: queueObservation,
+    coordination_observation: coordinationObservation,
     task_count: results.length,
     task_failure_count: taskFailures.length,
     unresolved_failure_count: unresolvedFailureCount,
@@ -1169,6 +1268,7 @@ async function runSelfAuditCycle(env = {}, {
       eligible_findings: eligibleFindings.length,
       selected_findings: developmentFindings.length,
       remaining_eligible_findings: eligibleFindings.length-developmentFindings.length,
+      coordination_qualified_findings:coordinationFindings.map(row=>row.code),
     },
     council,
     repair,
@@ -1201,6 +1301,7 @@ async function runSelfAuditCycle(env = {}, {
     task_checkpoint: Object.keys(remainingCheckpoints).length ? { version: 2, tasks: remainingCheckpoints } : null,
     last_runs: lastRuns,
     queue_observation: queueObservation,
+    coordination_observation: coordinationObservation,
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
     outcome_repairs: outcomeRepairs,
