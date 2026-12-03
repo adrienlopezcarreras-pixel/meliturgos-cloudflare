@@ -34,22 +34,45 @@ export function stableProductionVersionId(body) {
 export async function observeProductionProvenance({ accountId, apiToken, fetchImpl = fetch } = {}) {
   if (!/^[0-9a-f]{32}$/i.test(String(accountId || '')) || !apiToken) throw fail('PRODUCTION_OBSERVATION_CREDENTIALS_MISSING');
   const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/meliturgos/deployments`;
-  async function read(target, headers = {}) {
+  // Reject malformed bearer credentials before making any network request.
+  // Never emit the credential, headers, response body or exception message.
+  if (typeof apiToken !== 'string' || !/^[A-Za-z0-9._~+\/-]+=*$/.test(apiToken))
+    throw fail('PRODUCTION_OBSERVATION_CREDENTIAL_FORMAT_INVALID');
+  async function read(target, source, headers = {}) {
+    let lastFailure = 'TRANSPORT_FAILED';
     for (let attempt = 0; attempt < 2; attempt++) {
+      let response;
       try {
-        const response = await fetchImpl(target, { method: 'GET', headers, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20_000) });
-        return { status: response.status, body: await response.json() };
-      } catch { /* bounded transport retry; no error payload is disclosed */ }
+        response = await fetchImpl(target, { method: 'GET', headers, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20_000) });
+      } catch (error) {
+        const cause = error?.cause?.code || error?.code;
+        lastFailure = error?.name === 'TimeoutError' || cause === 'UND_ERR_CONNECT_TIMEOUT' ? 'TIMEOUT'
+          : ['ENOTFOUND','EAI_AGAIN'].includes(cause) ? 'DNS_FAILED'
+          : ['UND_ERR_INVALID_ARG','ERR_INVALID_CHAR','ERR_INVALID_ARG_VALUE'].includes(cause) ? 'REQUEST_INVALID'
+          : ['ECONNRESET','ECONNREFUSED','UND_ERR_SOCKET'].includes(cause) ? 'CONNECTION_FAILED'
+          : 'TRANSPORT_FAILED';
+        continue;
+      }
+      const status = response.status;
+      if (status === 401 || status === 403) throw fail('PRODUCTION_' + source + '_ACCESS_DENIED');
+      if (status === 429) throw fail('PRODUCTION_' + source + '_RATE_LIMITED');
+      if (status === 404) throw fail('PRODUCTION_' + source + '_NOT_FOUND');
+      if (status !== 200 && !(source === 'IDENTITY' && status === 503))
+        throw fail('PRODUCTION_' + source + '_HTTP_STATUS_UNEXPECTED');
+      try {
+        return { status, body: await response.json() };
+      } catch {
+        lastFailure = 'RESPONSE_NOT_JSON';
+      }
     }
-    throw fail('PRODUCTION_OBSERVATION_TRANSPORT_FAILED');
+    throw fail('PRODUCTION_' + source + '_' + lastFailure);
   }
   async function version() {
-    const result = await read(url, { authorization: `Bearer ${apiToken}` });
-    if (result.status !== 200) throw fail('PRODUCTION_VERSION_READ_FAILED');
+    const result = await read(url, 'CLOUDFLARE', { authorization: 'Bearer ' + apiToken });
     return stableProductionVersionId(result.body);
   }
   async function identity() {
-    const result = await read(PRODUCTION + '/api/teacher/launch-readiness');
+    const result = await read(PRODUCTION + '/api/teacher/launch-readiness', 'IDENTITY');
     return servedProductionSha(result.status, result.body);
   }
   const beforeVersion = await version();

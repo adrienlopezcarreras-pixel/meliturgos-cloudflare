@@ -59,3 +59,43 @@ test('observation uses only read-only production and Cloudflare calls, and refus
   versionReads = 0; changing = true;
   await assert.rejects(observeProductionProvenance(args), /PRODUCTION_OBSERVATION_CHANGED/);
 });
+
+
+test('provenance reports malformed credentials before making network calls',async()=>{
+  const {observeProductionProvenance:observe}=await import('../scripts/read-production-provenance.mjs');
+  for(const apiToken of ['wrong token','wrong\nvalue','https://github.com/x','é','\tprivate']){
+    let calls=0;
+    await assert.rejects(observe({accountId:'a'.repeat(32),apiToken,fetchImpl:async()=>{calls++;}}),
+      {code:'PRODUCTION_OBSERVATION_CREDENTIAL_FORMAT_INVALID'});
+    assert.equal(calls,0);
+  }
+});
+
+test('provenance distinguishes HTTP denials, non-JSON and network failures without leaking credentials',async()=>{
+  const {observeProductionProvenance:observe}=await import('../scripts/read-production-provenance.mjs');
+  const cases=[
+    [()=>new Response('private response',{status:401}),'ACCESS_DENIED',1],
+    [()=>new Response('private response',{status:403}),'ACCESS_DENIED',1],
+    [()=>new Response('private response',{status:429}),'RATE_LIMITED',1],
+    [()=>new Response('private response',{status:404}),'NOT_FOUND',1],
+    [()=>new Response('private response',{status:500}),'HTTP_STATUS_UNEXPECTED',1],
+    [()=>new Response('private response',{status:200}),'RESPONSE_NOT_JSON',2],
+    [()=>{throw Object.assign(new Error('private response'),{cause:{code:'ENOTFOUND'}});},'DNS_FAILED',2],
+    [()=>{throw Object.assign(new Error('private response'),{name:'TimeoutError'});},'TIMEOUT',2],
+    [()=>{throw Object.assign(new Error('private response'),{cause:{code:'UND_ERR_INVALID_ARG'}});},'REQUEST_INVALID',2],
+    [()=>{throw Object.assign(new Error('private response'),{cause:{code:'ECONNRESET'}});},'CONNECTION_FAILED',2],
+    [()=>{throw new Error('private response');},'TRANSPORT_FAILED',2],
+  ];
+  for(const [reply,code,expectedCalls] of cases){
+    let calls=0;
+    await assert.rejects(observe({accountId:'a'.repeat(32),apiToken:'private-token',fetchImpl:async(url,options)=>{
+      calls++;assert.equal(options.method,'GET');assert.equal(options.redirect,'error');return reply();
+    }}),error=>error.code==='PRODUCTION_CLOUDFLARE_'+code&&!error.message.includes('private'));
+    assert.equal(calls,expectedCalls);
+  }
+  await assert.rejects(observe({accountId:'a'.repeat(32),apiToken:'private-token',fetchImpl:async(url,options)=>{
+    if(url.includes('api.cloudflare.com'))return Response.json(deployment(VERSION));
+    assert.equal(options.headers.authorization,undefined);
+    return new Response('private response',{status:403});
+  }}),{code:'PRODUCTION_IDENTITY_ACCESS_DENIED'});
+});
