@@ -103,7 +103,7 @@ export function safeSnapshot(snapshot = {}) {
     if (redacted !== value) sensitiveContentDetected = true;
     return redacted;
   };
-  const secretSurface = /\b(?:API Tokens?\s*\|\s*Cloudflare|Actions secrets\s*[·-]|Your API Token|API token was successfully created|dash\.cloudflare\.com\/profile\/api-tokens|github\.com\/[^/\s]+\/[^/\s]+\/settings\/secrets)\b/i;
+  const secretSurface = /\b(?:API Tokens?\s*\|\s*Cloudflare|Actions secrets(?=\s*[·-])|Your API Token|API token was successfully created|dash\.cloudflare\.com\/profile\/api-tokens|github\.com\/[^/\s]+\/[^/\s]+\/settings\/secrets)\b/i;
   for (const element of elements) {
     for (const value of [element?.name, element?.id, element?.value]) {
       redact(value);
@@ -113,7 +113,7 @@ export function safeSnapshot(snapshot = {}) {
   }
   if (secretSurface.test(String(snapshot.window_title || ""))) sensitiveContentDetected = true;
   const safeElements = elements.slice(0, 150).map((element) => {
-    const type = safeText(element?.type, 60);
+    const type = safeText(redact(element?.type), 60);
     const name = safeText(redact(element?.name), 180);
     const automationId = safeText(redact(element?.id), 120);
     const sensitive = element?.is_password === true || /password|passcode|mot de passe|secret|token/i.test(type + " " + name + " " + automationId);
@@ -140,6 +140,13 @@ export function safeSnapshot(snapshot = {}) {
       monitor.width > 0 && monitor.height > 0)
     .map(({ x, y, width, height, primary }) => ({ x, y, width, height, primary: primary === true })) : undefined;
   const windows = Array.isArray(snapshot.open_windows) ? snapshot.open_windows : [];
+  for (const window of windows) {
+    for (const value of [window?.title, window?.process]) {
+      redact(value);
+      if (typeof value === "string" && secretSurface.test(value)) sensitiveContentDetected = true;
+    }
+  }
+  if (snapshot.sensitive_content_detected === true) sensitiveContentDetected = true;
   const eventEpoch = snapshot.ui_event_epoch;
   const uiEvents = snapshot.observation_surface === "express" &&
     typeof eventEpoch === "string" && /^[a-f0-9]{32}$/.test(eventEpoch) &&
@@ -149,12 +156,12 @@ export function safeSnapshot(snapshot = {}) {
       .map(({ sequence, kind }) => ({ sequence, kind })) : undefined;
   return {
     window_title: safeText(redact(snapshot.window_title), 240),
-    process: safeText(snapshot.process, 120),
+    process: safeText(redact(snapshot.process), 120),
     truncated: snapshot.truncated === true,
     elapsed_ms: Number.isFinite(Number(snapshot.elapsed_ms)) ? Number(snapshot.elapsed_ms) : null,
     ...(snapshot.open_windows_truncated === true || windows.length > 15 ? { open_windows_truncated: true } : {}),
     open_windows: windows.slice(0, 15).map((window) => ({
-      process: safeText(window?.process, 100),
+      process: safeText(redact(window?.process), 100),
       title: safeText(redact(window?.title), 180),
       ...(typeof window?.minimized === "boolean" ? { minimized: window.minimized } : {}),
       ...(typeof window?.maximized === "boolean" ? { maximized: window.maximized } : {}),
