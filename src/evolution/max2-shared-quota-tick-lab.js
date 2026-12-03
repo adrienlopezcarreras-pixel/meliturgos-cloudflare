@@ -33,7 +33,7 @@ export async function deriveMax2SharedQuotaLabContext(s,{plan,configuredCap}={})
  }catch{return wait('LAB_DIGEST_UNAVAILABLE');}
 }
 
-export async function tickMax2SharedQuotaLab(db,s,{plan,stepIndex,configuredCap}={}){
+export async function tickMax2SharedQuotaLab(db,s,{plan,stepIndex,configuredCap,checkpointFence}={}){
  const op=s?.operation;
  if(!uint(stepIndex)||stepIndex>1||op?.phase!==phases[stepIndex]||op.requestDigest!==plan?.[stepIndex]?.requestDigest||op.execution!=='cloud')return wait('LAB_PLAN_CONTEXT_INVALID');
  const ctx=await deriveMax2SharedQuotaLabContext(s,{plan,configuredCap});
@@ -41,6 +41,7 @@ export async function tickMax2SharedQuotaLab(db,s,{plan,stepIndex,configuredCap}
  const {missionId,requests}=ctx,request=i=>requests[i],ids=requests.map(r=>r.id),day=requests[0].day;
  try{
   const req=request(stepIndex),cur=await row(db,req.id);
+  if(checkpointFence!==undefined&&(!checkpointFence||checkpointFence.id!==req.id||checkpointFence.missionId!==missionId||checkpointFence.day!==day))return wait('LAB_CHECKPOINT_FENCE_INVALID');
   if(cur!==null&&!same(cur,req))return wait('LAB_RECEIPT_CONTEXT_CHANGED');
   let previous=null;
   if(stepIndex>0){
@@ -60,7 +61,7 @@ export async function tickMax2SharedQuotaLab(db,s,{plan,stepIndex,configuredCap}
   const proposal=proposeFromObservedMax2State({...s,backgroundCap:req.cap,budget:{day,cap:req.cap,neurons:charged},
    operation:{...op,stepEstimate:req.estimate,completionReserve:req.reserve}});
   if(proposal.kind!=='PROPOSE_CLOUD_STEP')return wait(proposal.reason||'LAB_CLOUD_NOT_PROPOSED');
-  const result=cur?await transitionGlobalQuotaLab(db,{id:req.id,day,now:s.now,type:'START'}):await reserveGlobalQuotaLab(db,req);
+  const result=cur?await transitionGlobalQuotaLab(db,{id:req.id,day,now:s.now,type:'START',checkpointFence}):await reserveGlobalQuotaLab(db,{...req,checkpointFence});
   // COMMITTED STARTED is only a synthetic receipt, never an actual send.
   return result.kind==='COMMITTED'?{...result,id:req.id,missionId}:result;
  }catch{return wait('LAB_STORAGE_OR_DIGEST_UNAVAILABLE');}

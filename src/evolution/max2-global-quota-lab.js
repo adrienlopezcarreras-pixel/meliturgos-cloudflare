@@ -9,6 +9,19 @@ const validDay=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isF
 const clockDay=now=>uint(now)&&now<=8640000000000000?new Date(now).toISOString().slice(0,10):null;
 const wait=code=>({kind:'WAIT',code});
 const ack=x=>x?.success===true&&x?.meta?.changes===1;
+// Optional exact checkpoint fence for the composed synthetic engine.
+// Other isolated quota fixtures retain their original unguarded API.
+function checkpointGate(f,id,day,missionId){
+ if(f===undefined)return {sql:'',args:[]};
+ if(!f||!digest(f.missionId)||f.id!==id||f.day!==day||(missionId!==undefined&&f.missionId!==missionId)
+    ||!uint(f.lastSeen)||typeof f.raw!=='string'||f.raw.length>65536)return null;
+ try{
+  const c=JSON.parse(f.raw);
+  if(c?.schema!=='mel.max2.shared-checkpoint/v1'||c.day!==day||c.missionId!==f.missionId
+     ||![1,2].includes(c.revision)||!Array.isArray(c.proofs)||c.proofs.length!==c.revision)return null;
+  return {sql:" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='MAX2_LAB_SHARED_CHECKPOINT' AND last_seen=? AND metadata_json=?)",args:['max2-lab:shared-proof:'+f.missionId,f.lastSeen,f.raw]};
+ }catch{return null;}
+}
 export const LAB_QUOTA_SCHEMA=[
  'CREATE TABLE IF NOT EXISTS mel_ai_neuron_budget (day TEXT PRIMARY KEY, neurons REAL NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0)',
  `CREATE TABLE IF NOT EXISTS max2_lab_global_receipts (
@@ -118,30 +131,34 @@ export const LAB_QUOTA_SCHEMA=[
 export async function installGlobalQuotaLab(db){
  for(const sql of LAB_QUOTA_SCHEMA){const a=await db.prepare(sql).run();if(a?.success!==true)throw Error('LAB_SCHEMA_UNCONFIRMED');}
 }
-export async function reserveGlobalQuotaLab(db,{id,day,now,estimate,reserve,cap,missionId=null,predecessor=null}={}){
+export async function reserveGlobalQuotaLab(db,{id,day,now,estimate,reserve,cap,missionId=null,predecessor=null,checkpointFence}={}){
  if(!digest(id)||!validDay(day)||!uint(estimate)||!estimate||!uint(reserve)||!uint(cap)||!cap||!uint(estimate+reserve))return wait('LAB_REQUEST_INVALID');
  const currentDay=clockDay(now);
  if(!validDay(currentDay)||day!==currentDay)return wait('LAB_DAY_ROLLED_OVER');
  if((missionId!==null&&!digest(missionId))||(predecessor!==null&&(!digest(predecessor)||missionId===null||predecessor===id)))return wait('LAB_CHAIN_INVALID');
+ const gate=checkpointGate(checkpointFence,id,day,missionId);
+ if(!gate)return wait('LAB_CHECKPOINT_FENCE_INVALID');
  try{
   // Seed the existing daily row without overwriting existing consumption.
   const seeded=await db.prepare('INSERT INTO mel_ai_neuron_budget(day) VALUES(?) ON CONFLICT(day) DO NOTHING').bind(day).run();
   if(seeded?.success!==true)return wait('LAB_STORAGE_UNCONFIRMED');
-  const a=await db.prepare("INSERT INTO max2_lab_global_receipts(id,day,estimate,reserve,cap,status,mission_id,predecessor) SELECT ?,?,?,?,?,'RESERVED',?,? WHERE NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts WHERE id=?)")
-   .bind(id,day,estimate,reserve,cap,missionId,predecessor,id).run();
+  const a=await db.prepare("INSERT INTO max2_lab_global_receipts(id,day,estimate,reserve,cap,status,mission_id,predecessor) SELECT ?,?,?,?,?,'RESERVED',?,? WHERE NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts WHERE id=?)"+gate.sql)
+   .bind(id,day,estimate,reserve,cap,missionId,predecessor,id,...gate.args).run();
   return ack(a)?{kind:'COMMITTED',status:'RESERVED'}:wait('LAB_RESERVATION_NOT_CONFIRMED');
  }catch{return wait('LAB_RESERVATION_DENIED_OR_UNCONFIRMED');}
 }
-export async function transitionGlobalQuotaLab(db,{id,day,now,type,actual,evidence}={}){
+export async function transitionGlobalQuotaLab(db,{id,day,now,type,actual,evidence,checkpointFence}={}){
  const currentDay=clockDay(now);
  if(!digest(id)||!validDay(day)||!validDay(currentDay)||day>currentDay)return wait('LAB_REQUEST_INVALID');
  if(type==='START'&&day!==currentDay)return wait('LAB_DAY_ROLLED_OVER');
  if(!['START','RELEASE','SETTLE'].includes(type))return wait('LAB_REQUEST_INVALID');
  if(type==='SETTLE'&&(!uint(actual)||!digest(evidence)))return wait('LAB_EVIDENCE_INVALID');
+ const gate=checkpointGate(checkpointFence,id,day);
+ if(!gate||checkpointFence!==undefined&&type!=='START')return wait('LAB_CHECKPOINT_FENCE_INVALID');
  const from=type==='SETTLE'?'STARTED':'RESERVED',to={START:'STARTED',RELEASE:'RELEASED',SETTLE:'SETTLED'}[type];
  try{
-  const a=await db.prepare('UPDATE max2_lab_global_receipts SET status=?,actual=?,evidence=? WHERE id=? AND day=? AND status=?')
-   .bind(to,type==='SETTLE'?actual:null,type==='SETTLE'?evidence:null,id,day,from).run();
+  const a=await db.prepare('UPDATE max2_lab_global_receipts SET status=?,actual=?,evidence=? WHERE id=? AND day=? AND status=?'+(checkpointFence===undefined?'':' AND mission_id=?')+gate.sql)
+   .bind(to,type==='SETTLE'?actual:null,type==='SETTLE'?evidence:null,id,day,from,...(checkpointFence===undefined?[]:[checkpointFence.missionId]),...gate.args).run();
   return ack(a)?{kind:'COMMITTED',status:to}:wait('LAB_TRANSITION_NOT_CONFIRMED');
  }catch{return wait('LAB_TRANSITION_DENIED_OR_UNCONFIRMED');}
 }

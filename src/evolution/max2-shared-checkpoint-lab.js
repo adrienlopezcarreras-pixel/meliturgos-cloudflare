@@ -86,3 +86,15 @@ export async function appendMax2SharedCheckpointLab(db,s,opts={},command={}){
   return ack(x)?{kind:'COMMITTED',revision:proofs.length,projection}:wait('SHARED_CHECKPOINT_CAS_NOT_CONFIRMED');
  }catch{return wait('SHARED_CHECKPOINT_WRITE_UNCONFIRMED');}
 }
+
+// Reads and verifies the entire durable prefix, then exposes exact bytes for
+// the SQL compare-and-swap on the next quota reservation or start.
+export async function readMax2SharedCheckpointFenceLab(db,s,opts={},stepIndex){
+ if(![0,1].includes(stepIndex))return wait('LAB_CHECKPOINT_STEP_INVALID');
+ const c=await context(db,s,opts);if(c.kind!=='SYNTHETIC_CONTEXT')return c;
+ const o=await observe(db,s,opts,c);
+ if(o.kind!=='OBSERVED')return o.kind==='ABSENT'?wait('SHARED_CHECKPOINT_MISSING'):o;
+ const expected=stepIndex+1,phase=c.plan.steps[expected].phase;
+ if(o.state.revision!==expected||o.projection.nextPhase!==phase)return wait('LAB_CHECKPOINT_PREDECESSOR_REQUIRED');
+ return {kind:'SYNTHETIC_CHECKPOINT_FENCE',fence:{id:c.requests[stepIndex].id,missionId:c.missionId,day:c.day,lastSeen:o.row.last_seen,raw:o.row.metadata_json}};
+}
