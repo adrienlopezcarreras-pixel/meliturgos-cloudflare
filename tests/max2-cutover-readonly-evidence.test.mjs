@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readMax2CutoverEvidence} from '../scripts/read-max2-cutover-evidence.mjs';
+const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false}={}){
+ let versionReads=0,stateReads=0;
+ return async(url,init)=>{
+  if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
+  if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
+  assert.ok(url.endsWith('/query'));const {sql}=JSON.parse(init.body);assert.match(sql,/^(SELECT|WITH control)/);
+  let rows;
+  if(sql.includes('sqlite_master'))rows=absent?[]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
+  else if(sql.includes('WITH control'))rows=[{pause_class:'RUNNING',paused:0,max_autonomy:1,max_remembered:1,owner_control_version:1,control_version:1,launch_approved_sha:sha}];
+  else{stateReads++;rows=[{phase,revision:3,worker_sha:sha,open_count:0,unresolved_count:0}];}
+  return Response.json({success:true,result:[{success:true,meta:{rows_written:writes},results:rows}]});
+ };
+}
+test('read-only cutover report never grants activation even at shared-ready',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
+ assert.equal(p.ok,true);assert.equal(p.cutover.phase,'SHARED_READY');assert.equal(p.activation_authorized,false);assert.equal(p.rows_written,0);
+ assert.ok(p.blockers.includes('INDEPENDENT_OLD_WORKER_DRAIN_PROOF_REQUIRED'));
+});
+test('read-only cutover report identifies absent schema without creating it',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({absent:true})});
+ assert.equal(p.ok,true);assert.equal(p.cutover.phase,'SCHEMA_ABSENT');assert.equal(p.activation_authorized,false);
+});
+test('read-only cutover report refuses changing deployment or nonzero writes',async()=>{
+ for(const opts of [{changed:true},{writes:1}]){
+  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport(opts)});
+  assert.equal(p.ok,false);assert.equal(p.activation_authorized,false);
+ }
+});
