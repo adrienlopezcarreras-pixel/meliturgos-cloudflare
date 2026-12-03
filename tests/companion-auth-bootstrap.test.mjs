@@ -489,9 +489,9 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
           const bindings=structuredClone(resourceSettings.result.bindings);
           bindings.push(plain('COMPANION_MCP_POWERSHELL_ENABLED','true'),plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',subject),plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',owner));
           if(mode==='candidate-drift')bindings.find(b=>b.name==='COMPANION_MCP_DESKTOP_ENABLED').text='false';
-          return Response.json({success:true,result:{id:mode==='candidate-wrong-id'?resVersion:candidateVersion,resources:{bindings}}});
+          return Response.json({success:true,result:{id:mode==='candidate-wrong-id'?resVersion:candidateVersion,resources:{bindings,...(mode==='runtime-missing'?{}:{script_runtime:{compatibility_date:mode==='runtime-changed'?'2026-01-02':'2026-01-01',compatibility_flags:['nodejs_compat']}})}}});
         }
-        if(url.endsWith('/meliturgos/versions/'+resVersion))return Response.json({success:true,result:{id:mode==='wrong-resource-version'?authVersion:resVersion,resources:{bindings:resourceSettings.result.bindings}}});
+        if(url.endsWith('/meliturgos/versions/'+resVersion))return Response.json({success:true,result:{id:mode==='wrong-resource-version'?authVersion:resVersion,resources:{bindings:resourceSettings.result.bindings,script_runtime:{compatibility_date:'2026-01-01',compatibility_flags:['nodejs_compat']}}}});
       }else{
         assert.equal(new Headers(options.headers).has('authorization'),false);
         if(url.endsWith('/api/teacher/launch-readiness'))return Response.json({proof_source:'internal-exact-sha-cache',ok:true,status:'NO_GO',candidate_sha:mode==='wrong-sha'?'b'.repeat(40):sha});
@@ -512,8 +512,10 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('wrong-resource-version'),/RESOURCE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
   await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
-  assert.deepEqual(await run('ok',candidateVersion),{...proof,candidate_version:candidateVersion,binding_delta_verified:true,secret_values_verified:false,code_identity_verified:false,module_identity_verified:true,module_count:1});
+  assert.deepEqual(await run('ok',candidateVersion),{...proof,candidate_version:candidateVersion,binding_delta_verified:true,secret_values_verified:false,code_identity_verified:false,module_identity_verified:true,module_count:1,runtime_metadata_verified:true});
   await assert.rejects(run('candidate-drift',candidateVersion),/RESOURCE_UNRELATED_BINDINGS_CHANGED/);
+  await assert.rejects(run('runtime-missing',candidateVersion),/RESOURCE_RUNTIME_UNAVAILABLE/);
+  await assert.rejects(run('runtime-changed',candidateVersion),/RESOURCE_RUNTIME_CHANGED/);
   await assert.rejects(run('modules-unavailable',candidateVersion),/RESOURCE_MODULES_UNAVAILABLE/);
   await assert.rejects(run('modules-changed',candidateVersion),/RESOURCE_MODULES_CHANGED/);
   await assert.rejects(run('candidate-wrong-id',candidateVersion),/RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID/);
@@ -725,5 +727,26 @@ test('exact version module identity compares bytes, names, types and entrypoint 
     [v=>v.modules.pop(),'RESOURCE_MAIN_MODULE_INVALID'],
     [v=>v.main_module='helper.js','RESOURCE_MODULES_CHANGED'],
     [v=>v.main_module='missing.js','RESOURCE_MAIN_MODULE_INVALID']
+  ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
+});
+
+test('resource runtime comparison is strict about visible metadata and never verifies secrets',async()=>{
+  const {verifyResourceStageRuntime:check}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222'};
+  const baseline={success:true,result:{id:ids.baselineVersion,resources:{bindings:[],script_runtime:{compatibility_date:'2026-01-01',compatibility_flags:['nodejs_compat','global_fetch_strictly_public']},script:{handlers:['fetch']}}}};
+  const candidate=structuredClone(baseline);candidate.result.id=ids.candidateVersion;candidate.result.resources.script_runtime.compatibility_flags.reverse();
+  candidate.result.resources.bindings.push({name:'fixture',type:'plain_text',text:'not-for-output'});
+  assert.deepEqual(check(baseline,candidate,ids),{runtime_metadata_verified:true,code_identity_verified:false,secret_values_verified:false,activation_approved:false});
+  const alter=fn=>{const c=structuredClone(candidate);fn(c.result);return c;};
+  for(const [fn,error] of [
+    [v=>v.id=ids.baselineVersion,'RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>delete v.resources.script_runtime,'RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>v.resources.script_runtime.compatibility_date='2026-01-02','RESOURCE_RUNTIME_CHANGED'],
+    [v=>v.resources.script_runtime.compatibility_date='unknown','RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>delete v.resources.script_runtime.compatibility_flags,'RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>v.resources.script_runtime.compatibility_flags.push('nodejs_compat'),'RESOURCE_RUNTIME_UNAVAILABLE'],
+    [v=>v.resources.script_runtime.compatibility_flags.pop(),'RESOURCE_RUNTIME_CHANGED'],
+    [v=>v.resources.script.handlers.push('scheduled'),'RESOURCE_RUNTIME_CHANGED'],
+    [v=>v.resources.additional_setting=true,'RESOURCE_RUNTIME_CHANGED']
   ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
 });
