@@ -155,6 +155,32 @@ export function verifyResourceStageModules(baseline,candidate,{baselineVersion,c
     code_identity_verified:false,secret_values_verified:false,activation_approved:false};
 }
 
+// Compare the runtime metadata of exact immutable versions, excluding bindings
+// (checked independently). Unknown or unavailable runtime metadata fails closed.
+// Secret binding presence does not prove preservation of secret values.
+export function verifyResourceStageRuntime(baseline,candidate,{baselineVersion,candidateVersion}={}){
+  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  if(!uuid.test(baselineVersion||'')||!uuid.test(candidateVersion||'')||baselineVersion===candidateVersion)
+    throw fail('RESOURCE_RUNTIME_VERSION_INVALID');
+  const canonical=value=>Array.isArray(value)?value.map(canonical):
+    value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+  const read=(response,id)=>{
+    const value=response?.result,resources=value?.resources;
+    const runtime=resources?.script_runtime;
+    if(response?.success!==true||value?.id!==id||!runtime||typeof runtime!=='object'||Array.isArray(runtime)||
+       typeof runtime.compatibility_date!=='string'||!/^\\d{4}-\\d{2}-\\d{2}$/.test(runtime.compatibility_date)||
+       !Array.isArray(runtime.compatibility_flags)||runtime.compatibility_flags.some(flag=>typeof flag!=='string'||!flag)||
+       new Set(runtime.compatibility_flags).size!==runtime.compatibility_flags.length)
+      throw fail('RESOURCE_RUNTIME_UNAVAILABLE');
+    // Preserve all visible resource settings, including unknown fields.
+    const {bindings,...rest}=resources;
+    return canonical({...rest,script_runtime:{...runtime,compatibility_flags:[...runtime.compatibility_flags].sort()}});
+  };
+  if(JSON.stringify(read(baseline,baselineVersion))!==JSON.stringify(read(candidate,candidateVersion)))
+    throw fail('RESOURCE_RUNTIME_CHANGED');
+  return {runtime_metadata_verified:true,code_identity_verified:false,secret_values_verified:false,activation_approved:false};
+}
+
 export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
@@ -186,6 +212,8 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
       throw fail('RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID');
     candidateProof=verifyResourceStageBindingDelta({success:true,result:{bindings:version.result.resources.bindings}},
       {success:true,result:{bindings:uploaded.result.resources.bindings}},{expectedSubject,expectedActor,expectedOwner});
+    candidateProof={...candidateProof,...verifyResourceStageRuntime(version,uploaded,
+      {baselineVersion:before.cloudflare_version_id,candidateVersion})};
     const moduleBase='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/workers/meliturgos/versions/';
     const readModules=async id=>{
       const response=await fetchImpl(moduleBase+id+'?include=modules',{method:'GET',headers:{authorization:'Bearer '+apiToken},
