@@ -447,7 +447,7 @@ test('resource-stage preflight refuses malformed inputs before any network call'
 
 
 test('resource preflight correlates both live versions, exact SHA and issuer-only discovery with GET requests',async()=>{
-  const {inspectResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
+  const {inspectResourceStage,observeCanonicalResourceStage}=await import('../scripts/check-companion-resource-stage.mjs');
   const sha='a'.repeat(40),resVersion='11111111-1111-1111-1111-111111111111',authVersion='22222222-2222-2222-2222-222222222222';
   const subject='github%3A'+config.vars.GITHUB_OWNER_USER_ID,actor='fixture-actor',owner='fixture-owner';
   const resource=melConfig.vars.MCP_RESOURCE_URL,issuer=melConfig.vars.MCP_OAUTH_ISSUER;
@@ -466,7 +466,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   ]}};
   const deployment=version_id=>({success:true,result:{deployments:[{versions:[{version_id,percentage:100}]}]}});
   const candidateVersion='33333333-3333-3333-3333-333333333333';
-  const run=async (mode,candidate,prepareCandidate=false)=>{
+  const run=async (mode,candidate,prepareCandidate=false,canonical=false)=>{
     let authReads=0;let requests=0;
     const fetchImpl=async(url,options)=>{
       requests++;assert.ok(!options.method||options.method==='GET');assert.equal(options.redirect,'error');
@@ -500,7 +500,10 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
       }
       throw Error('unexpected fixture URL');
     };
-    const proof=await inspectResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',expectedSha:sha,
+    const proof=canonical?await observeCanonicalResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',authTemplate:config,fetchImpl,
+      canonicalConfig:{name:'meliturgos',vars:{...melConfig.vars,MCP_OAUTH_OWNER_SUB:subject,MELITURGOS_USER:actor,
+        MEL_PERMISSION_OWNER_ID:mode==='canonical-owner-mismatch'?'other-owner':owner}}})
+      :await inspectResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',expectedSha:sha,
       expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,candidateVersion:candidate,prepareCandidate,fetchImpl});
     assert.ok(requests>10);return proof;
   };
@@ -537,6 +540,19 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('ok',candidateVersion,true),/RESOURCE_PREPARATION_MODE_INVALID/);
   await assert.rejects(run('modules-unavailable',undefined,true),/RESOURCE_MODULES_UNAVAILABLE/);
   await assert.rejects(run('drift',undefined,true),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+  const observed=await run('preparation-assets',undefined,false,true);
+  assert.equal(observed.observation_only,true);
+  assert.equal(observed.canonical_identity_match,true);
+  assert.equal(observed.independent_owner_approval_verified,false);
+  assert.equal(observed.preparation_observed,true);
+  assert.equal(observed.preparation_error,null);
+  assert.equal(observed.candidate_upload_ready,false);
+  assert.equal(observed.activation_approved,false);
+  const partial=await run('modules-unavailable',undefined,false,true);
+  assert.equal(partial.preparation_observed,false);
+  assert.equal(partial.preparation_error,'RESOURCE_MODULES_UNAVAILABLE');
+  assert.equal(partial.activation_approved,false);
+  await assert.rejects(run('canonical-owner-mismatch',undefined,false,true),/RESOURCE_OWNER_MISMATCH/);
 });
 
 
@@ -685,7 +701,11 @@ test('resource preflight workflow accepts optional candidate UUID without granti
   assert.match(workflow,/Candidate version must be an exact lowercase UUID\.'\n\s+exit 1/);
   assert.match(workflow,/permissions:\n  contents: read/);
   assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
-  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
+  // Config filenames in trigger filters are not deployment commands.
+  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|contents:\s*write/);
+  const jobs=workflow.slice(workflow.indexOf('\njobs:'));
+  assert.ok(jobs.startsWith('\njobs:'));
+  assert.doesNotMatch(jobs,/wrangler/);
   assert.match(workflow,/test "\$GITHUB_ACTOR" = "\$OWNER"/);
   assert.match(workflow,/test "\$TRIGGERING_ACTOR" = "\$OWNER"/);
   assert.match(workflow,/test "\$EXPECTED_MAIN_SHA" = "\$GITHUB_SHA"/);
@@ -808,7 +828,11 @@ test('preparation inventory is owner-gated, read-only and distinct from candidat
   assert.match(workflow,/PREPARE_CANDIDATE: \$\{\{ inputs.prepare_candidate \}\}/);
   assert.match(workflow,/Preparation inventory and existing candidate inspection are distinct modes/);
   assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
-  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
+  // Config filenames in trigger filters are not deployment commands.
+  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|contents:\s*write/);
+  const jobs=workflow.slice(workflow.indexOf('\njobs:'));
+  assert.ok(jobs.startsWith('\njobs:'));
+  assert.doesNotMatch(jobs,/wrangler/);
 });
 
 test('stateful resource identity checks assets config and exact live Durable Object namespace',async()=>{
@@ -921,4 +945,17 @@ test('canonical release captures asset source evidence without changing the exis
   assert.match(lane,/secrets\.COMPANION_CLOUDFLARE_READONLY_TOKEN/);
   assert.doesNotMatch(lane,/secrets\.CLOUDFLARE_API_TOKEN|wrangler deploy/);
   assert.match(workflow.slice(artifact),/path: companion-asset-source-receipt\.json/);
+});
+
+test('canonical observation is separate from owner dispatch and uses no deployment credential',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/companion-resource-stage-readonly.yml',import.meta.url),'utf8');
+  const start=workflow.indexOf('  canonical-observation:'),end=workflow.indexOf('  preflight:',start);
+  assert.ok(start>=0&&end>start);
+  const lane=workflow.slice(start,end);
+  assert.match(lane,/github.event_name == 'push' && github.ref == 'refs\/heads\/main'/);
+  assert.match(lane,/node scripts\/check-companion-resource-stage\.mjs --observe-canonical/);
+  assert.match(lane,/secrets\.COMPANION_CLOUDFLARE_READONLY_TOKEN/);
+  assert.doesNotMatch(lane,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
+  assert.match(workflow.slice(end),/test "\$GITHUB_ACTOR" = "\$OWNER"/);
+  assert.match(workflow.slice(end),/test "\$TRIGGERING_ACTOR" = "\$OWNER"/);
 });
