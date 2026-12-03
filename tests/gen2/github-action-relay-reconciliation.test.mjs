@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { matchRelayAcceptance, selectRelayLogRuns, downloadRelayJobLog, selectRelayLogJob, reconcileRelayClaims } from '../../scripts/github-action-relay-reconciliation.mjs';
 
 const candidate = {id:'gh-relay-test',workflow:'test.yml',ref:'main',claimed_at:1000};
-const context = {repository:'owner/repo',relayRunId:42,now:3000};
+const context = {repository:'owner/repo',relayRunId:42,workerOrigin:'https://relay.invalid',now:3000};
 const proof = {job_id:candidate.id,workflow:candidate.workflow,ref:candidate.ref,
-  repository:context.repository,relay_run_id:42,http_status:204,dispatched_at:new Date(2000).toISOString()};
+  repository:context.repository,worker_origin:context.workerOrigin,relay_run_id:42,http_status:204,dispatched_at:new Date(2000).toISOString()};
 const line = (overrides={}) => 'GITHUB_RELAY_ACCEPTANCE_EVIDENCE '+JSON.stringify({...proof,...overrides});
 
 test('one exact acceptance proof matches a stale claim', () => {
@@ -16,7 +16,7 @@ test('one exact acceptance proof matches a stale claim', () => {
 });
 
 test('acceptance matcher refuses mismatches, duplicates and malformed evidence', () => {
-  for (const override of [{job_id:'other'},{repository:'other/repo'},{relay_run_id:43},
+  for (const override of [{job_id:'other'},{repository:'other/repo'},{worker_origin:'https://preview.invalid'},{worker_origin:undefined},{relay_run_id:43},
     {workflow:'other.yml'},{ref:'other'},{http_status:503},{dispatched_at:'invalid'},
     {dispatched_at:new Date(999).toISOString()},{dispatched_at:new Date(3001).toISOString()}]) {
     assert.equal(matchRelayAcceptance(candidate,line(override),context),null);
@@ -98,7 +98,7 @@ test('reconciliation assembles source selection, log download, proof matching an
   const job={id:123,run_id:42,name:'relay',status:'completed',steps:[
     {name:'Heartbeat, claim and dispatch queued GitHub actions',status:'completed',conclusion:'failure'}]};
   const writes=[];
-  const opts={candidates:[candidate,{...candidate,id:'unproven'}],runs:[run],repository,currentRunId:99,token:'test',now,
+  const opts={candidates:[candidate,{...candidate,id:'unproven'}],runs:[run],repository,currentRunId:99,workerOrigin:context.workerOrigin,token:'test',now,
     readJobs:async id=>{assert.equal(id,42);return [job];},
     fetchImpl:async url=>{assert.match(url,/jobs\/123\/logs$/);return new Response(line());},
     writeReceipt:async body=>{writes.push(body);return {ok:true,job:{id:body.job_id,status:'DISPATCHED'}};}};
@@ -110,4 +110,21 @@ test('reconciliation assembles source selection, log download, proof matching an
   assert.equal((await reconcileRelayClaims({...opts,fetchImpl:async()=>new Response(null,{status:503})})).recovered,0);
   assert.equal(writes.length,0);
   assert.equal((await reconcileRelayClaims({...opts,writeReceipt:async()=>({ok:true})})).recovered,0);
+});
+
+
+test('reconciliation refuses a unique match when another canonical run has ambiguous evidence',async()=>{
+  const {repository,workerOrigin,now}=context;
+  const baseRun={path:'.github/workflows/github-action-relay.yml',head_branch:'main',repository:{full_name:repository},head_repository:{full_name:repository},event:'schedule',status:'completed',created_at:new Date(1000).toISOString()};
+  const runs=[{...baseRun,id:42},{...baseRun,id:43}];
+  const other=line().replace('"relay_run_id":42','"relay_run_id":43');
+  assert.notEqual(other,line());
+  for(const ambiguous of [[other,other].join('\n'),other.replace('"http_status":204','"http_status":500')]) {
+    let writes=0;
+    const result=await reconcileRelayClaims({candidates:[candidate],runs,repository,workerOrigin,currentRunId:99,token:'test',now,
+      readJobs:async id=>[{id:id+100,run_id:id,name:'relay',status:'completed',steps:[{name:'Heartbeat, claim and dispatch queued GitHub actions',status:'completed',conclusion:'success'}]}],
+      fetchImpl:async url=>new Response(url.includes('/143/')?ambiguous:line()),
+      writeReceipt:async()=>{writes++;return {ok:true,job:{id:candidate.id,status:'DISPATCHED'}};}});
+    assert.equal(result.recovered,0);assert.equal(result.unresolved,1);assert.equal(writes,0);
+  }
 });
