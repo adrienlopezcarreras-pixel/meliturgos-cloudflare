@@ -1046,6 +1046,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
           paused: false,
           source: 'rollback-auto-resume',
           reason: 'MAX_RESTORED_AFTER_ROLLBACK',
+          expected_updated_at: control.updated_at,
           memoryState: options.autonomyControlState || null,
         });
         return maxControlProof(control);
@@ -1063,6 +1064,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
           paused: false,
           source: 'survival-mode',
           reason: 'owner-silent-one-year',
+          expected_updated_at: control.updated_at,
           memoryState: options.autonomyControlState || null,
         });
         return maxControlProof(control);
@@ -1147,6 +1149,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
         paused: false,
         source: 'autonomous-launch-bind',
         reason: 'deployed-sha-self-approval',
+        expected_updated_at: control.updated_at,
         launch_approved_sha: candidate,
         launch_approved_at: prepared.readiness.evaluated_at || new Date().toISOString(),
         launch_gate_digest: prepared.readiness.gate_digest,
