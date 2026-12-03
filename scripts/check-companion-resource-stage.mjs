@@ -181,6 +181,32 @@ export function verifyResourceStageRuntime(baseline,candidate,{baselineVersion,c
   return {runtime_metadata_verified:true,code_identity_verified:false,secret_values_verified:false,activation_approved:false};
 }
 
+// Build only the binding portion of a future beta Versions API request.
+// Never copy a secret value, use "latest", or silently omit existing bindings.
+// Cloudflare's exact-version inheritance is not a proof of a successful upload.
+export function planResourceStageInheritance(baseline,{baselineVersion,expectedSubject,expectedActor,expectedOwner}={}){
+  if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(baselineVersion||'')||
+    baseline?.result?.id!==baselineVersion)throw fail('RESOURCE_INHERITANCE_VERSION_INVALID');
+  const bindings=baseline.result.bindings;
+  verifyResourceStageSettings(baseline,{expectedSubject,expectedActor,expectedOwner});
+  const changes=new Map([
+    ['COMPANION_MCP_POWERSHELL_ENABLED','true'],
+    ['MCP_OAUTH_POWERSHELL_OWNER_SUB',expectedSubject],
+    ['MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',expectedOwner]
+  ]);
+  const inherited=[];
+  for(const entry of bindings){
+    if(!entry.name||entry.name!==entry.name.trim()||/[\x00-\x1f\x7f]/.test(entry.name)||
+       typeof entry.type!=='string'||!entry.type||entry.type==='inherit')
+      throw fail('RESOURCE_INHERITANCE_BINDING_INVALID');
+    if(!changes.has(entry.name))inherited.push({name:entry.name,type:'inherit',version_id:baselineVersion});
+  }
+  const replacements=Array.from(changes,([name,text])=>({name,type:'plain_text',text}));
+  return {bindings:[...inherited,...replacements].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0),
+    baseline_version:baselineVersion,inheritance_plan_verified:true,secret_values_verified:false,
+    secret_preservation_verified:false,activation_approved:false};
+}
+
 export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
