@@ -25,8 +25,12 @@ export function providerWaitProgressIdentity(job, externalProgress) {
 // Only bounded, typed wait metadata may cross the authenticated bootstrap
 // boundary. A transport diagnostic must not expose arbitrary provider text
 // or turn an absent retry into an executable instruction.
+const RESOURCE_ADMISSION_REASONS = new Set([
+  'AI_BUDGET_EXHAUSTED', 'AI_DAILY_NEURON_BUDGET_EXHAUSTED', 'LOCAL_COMPUTE_DISABLED',
+]);
 const SAFE_PROVIDER_WAIT_REASONS = new Set([
   'PROVIDER_EXHAUSTED_CONTEXT_REQUIRED', 'PROVIDER_RETRY_COOLDOWN',
+  ...RESOURCE_ADMISSION_REASONS,
   'WORKERS_AI_BINDING_UNAVAILABLE', 'NO_ZERO_COST_PROVIDER_AVAILABLE',
   'MENTOR_NO_ZERO_COST_CODE_PROVIDER', 'NO_ELIGIBLE_PROVIDER', 'MODEL_UNAVAILABLE',
   'ALL_PROVIDERS_FAILED', 'MENTOR_PROVIDER_TIMEOUT', 'MENTOR_NO_VALID_CODE_PROPOSAL',
@@ -40,7 +44,13 @@ const SAFE_PROVIDER_WAIT_REASONS = new Set([
 
 export function providerWaitProofFields(progress) {
   if (progress?.waiting_external !== true) return {};
+  // Runtime resource admission emits block_reason without provider metadata.
+  // It is authoritative over any stale transport retry fields.
+  if (RESOURCE_ADMISSION_REASONS.has(progress.block_reason)) {
+    return { provider_wait_reason: progress.block_reason };
+  }
   const reason = progress.provider_wait_reason;
+  if (RESOURCE_ADMISSION_REASONS.has(reason)) return { provider_wait_reason: reason };
   const { job_id: ignored, ...fields } = providerWaitProgressIdentity(null, {
     reason: SAFE_PROVIDER_WAIT_REASONS.has(reason) ? reason : null,
     retry_after: Number.isSafeInteger(progress.provider_retry_after) ? progress.provider_retry_after : null,
