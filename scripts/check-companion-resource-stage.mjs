@@ -117,6 +117,44 @@ export function planResourceStageTransition({phase,expected,observation,proof}={
     requireAtomicVersionFence:true,requirePostDeployProof:true,activation_approved:false};
 }
 
+// Compare the executable modules returned for two exact Worker version IDs.
+ // Cloudflare beta version GET with include=modules omits secret values.
+ // This proves module equality only, not assets, runtime settings or secret values.
+export function verifyResourceStageModules(baseline,candidate,{baselineVersion,candidateVersion}={}){
+  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  if(!uuid.test(baselineVersion||'')||!uuid.test(candidateVersion||'')||baselineVersion===candidateVersion)
+    throw fail('RESOURCE_MODULE_VERSION_INVALID');
+  const read=(response,id)=>{
+    const value=response?.result;
+    if(response?.success!==true||value?.id!==id||typeof value.main_module!=='string'||
+      !Array.isArray(value.modules)||value.modules.length===0)
+      throw fail('RESOURCE_MODULES_UNAVAILABLE');
+    const modules=new Map();
+    for(const entry of value.modules){
+      if(typeof entry?.name!=='string'||!entry.name||modules.has(entry.name)||
+        typeof entry.content_type!=='string'||!entry.content_type||
+        typeof entry.content_base64!=='string'||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(entry.content_base64))
+        throw fail('RESOURCE_MODULE_INVALID');
+      const bytes=Buffer.from(entry.content_base64,'base64');
+      if(bytes.toString('base64')!==entry.content_base64)throw fail('RESOURCE_MODULE_INVALID');
+      modules.set(entry.name,{type:entry.content_type,bytes});
+    }
+    if(!modules.has(value.main_module)||modules.get(value.main_module).bytes.length===0)
+      throw fail('RESOURCE_MAIN_MODULE_INVALID');
+    return {main:value.main_module,modules};
+  };
+  const a=read(baseline,baselineVersion),b=read(candidate,candidateVersion);
+  if(a.main!==b.main||a.modules.size!==b.modules.size)throw fail('RESOURCE_MODULES_CHANGED');
+  for(const [name,module] of a.modules){
+    const other=b.modules.get(name);
+    if(!other||module.type!==other.type||!module.bytes.equals(other.bytes))
+      throw fail('RESOURCE_MODULES_CHANGED');
+  }
+  return {module_identity_verified:true,module_count:a.modules.size,
+    code_identity_verified:false,secret_values_verified:false,activation_approved:false};
+}
+
 export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
