@@ -861,3 +861,64 @@ test('complete exact-version asset manifest comparison rejects subsets, changed 
     [v=>v.manifest['/a\\b']={hash:'c'.repeat(32),size:1},'RESOURCE_ASSET_MANIFEST_INVALID']
   ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
 });
+
+test('release asset source inventory hashes bytes and names, never outputs paths or contents',async()=>{
+  const {inventoryAssetSource}=await import('../scripts/capture-companion-asset-source-receipt.mjs');
+  const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'companion-assets-'));
+  try{
+    await assert.rejects(inventoryAssetSource(root),/ASSET_SOURCE_EMPTY/);
+    await fs.mkdir(path.join(root,'nested'));
+    await fs.writeFile(path.join(root,'nested','b.js'),'fixture-private');
+    await fs.writeFile(path.join(root,'a.html'),'abc');
+    const before=await inventoryAssetSource(root);
+    assert.deepEqual(before,await inventoryAssetSource(root));
+    assert.equal(before.source_file_count,2);
+    assert.equal(before.source_total_bytes,18);
+    assert.match(before.source_tree_sha256,/^[a-f0-9]{64}$/);
+    assert.doesNotMatch(JSON.stringify(before),/fixture-private|nested|a.html/);
+    await fs.writeFile(path.join(root,'a.html'),'abd');
+    assert.notEqual((await inventoryAssetSource(root)).source_tree_sha256,before.source_tree_sha256);
+    await fs.writeFile(path.join(root,'a.html'),'abc');
+    await fs.rename(path.join(root,'a.html'),path.join(root,'c.html'));
+    assert.notEqual((await inventoryAssetSource(root)).source_tree_sha256,before.source_tree_sha256);
+    await fs.symlink(path.join(root,'c.html'),path.join(root,'link'));
+    await assert.rejects(inventoryAssetSource(root),/ASSET_SOURCE_SYMLINK/);
+  }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+
+test('release asset receipt correlates exact source, CI attempt and live version without overclaiming uploaded assets',async()=>{
+  const {bindAssetSourceReceipt:bind}=await import('../scripts/capture-companion-asset-source-receipt.mjs');
+  const opts={expectedSha:'a'.repeat(40),runId:'1234',runAttempt:'1'};
+  const record={source_sha:opts.expectedSha,run_id:opts.runId,run_attempt:opts.runAttempt,
+    source_tree_sha256:'b'.repeat(64),source_file_count:2,source_total_bytes:18};
+  const provenance={proof_source:'live-worker-and-cloudflare-deployment',deployed_sha:opts.expectedSha,
+    cloudflare_version_id:'11111111-1111-1111-1111-111111111111',secret:'must-not-copy'};
+  const proof=bind(record,record,provenance,opts);
+  assert.equal(proof.source_inventory_stable,true);
+  assert.equal(proof.upload_manifest_verified,false);
+  assert.equal(proof.asset_content_verified,false);
+  assert.equal(proof.activation_approved,false);
+  assert.doesNotMatch(JSON.stringify(proof),/must-not-copy/);
+  for(const field of ['source_tree_sha256','source_file_count','source_total_bytes']){
+    const other={...record,[field]:field==='source_tree_sha256'?'c'.repeat(64):record[field]+1};
+    assert.throws(()=>bind(record,other,provenance,opts),/ASSET_SOURCE_CHANGED_DURING_RELEASE/);
+  }
+  assert.throws(()=>bind(record,{...record,run_attempt:'2'},provenance,opts),/ASSET_SOURCE_RECEIPT_INVALID/);
+  assert.throws(()=>bind(record,record,{...provenance,deployed_sha:'c'.repeat(40)},opts),/ASSET_SOURCE_DEPLOYMENT_UNPROVEN/);
+  assert.throws(()=>bind(record,record,{...provenance,cloudflare_version_id:'latest'},opts),/ASSET_SOURCE_DEPLOYMENT_UNPROVEN/);
+});
+
+test('canonical release captures asset source evidence without changing the existing deploy or rollback gates',()=>{
+  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+  const capture=workflow.indexOf('name: Capture Companion release asset source inventory');
+  const deploy=workflow.indexOf('name: Deploy exact approved SHA to production');
+  const bind=workflow.indexOf('name: Bind Companion asset source inventory to observed production version');
+  const artifact=workflow.indexOf('name: Upload sanitized Companion asset source receipt');
+  assert.ok(capture>=0&&capture<deploy&&deploy<bind&&bind<artifact);
+  const lane=workflow.slice(bind,artifact);
+  assert.match(lane,/continue-on-error: true/);
+  assert.match(lane,/secrets\.COMPANION_CLOUDFLARE_READONLY_TOKEN/);
+  assert.doesNotMatch(lane,/secrets\.CLOUDFLARE_API_TOKEN|wrangler deploy/);
+  assert.match(workflow.slice(artifact),/path: companion-asset-source-receipt\.json/);
+});
