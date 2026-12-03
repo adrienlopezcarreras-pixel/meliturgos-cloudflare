@@ -10,6 +10,7 @@ import {
   dueSelfAuditLevels,
   persistentStressFailures,
   runMelSelfAuditSupervisor,
+  readSelfAuditRepairAdmission,
 } from '../../src/diagnostics/self-audit-supervisor.js';
 
 class MemoryStateStore {
@@ -39,6 +40,7 @@ function baseDeps(overrides = {}) {
     runCompanionSourceControlPrevalidationRuntime: async () => ({ ok: true, skipped: false, status: 'PREVALIDATED', prevalidated: 1, blocked: 0 }),
     runCompanionInfrastructurePrevalidationRuntime: async () => ({ ok: true, skipped: false, status: 'PREVALIDATED_ALL', prevalidated: 8, blocked: 0 }),
     runScheduledSystemBackup: async () => ({ ok: true, status: 'CREATED_VERIFIED', id: 'system-proof' }),
+    readRepairAdmission: async () => ({ available: true }),
     enqueueDevelopment: async () => ({ job_id: 'repair-job', status: 'WAITING_TEACHER' }),
     ...overrides,
   };
@@ -352,7 +354,7 @@ test('Council fallback never starts a correction or consumes its repair fingerpr
   assert.deepEqual(store.state.repair_fingerprints, []);
 });
 
-test('a release pause defers verified Council correction and permits a later retry', async () => {
+test('a release pause skips Council correction and permits a later retry', async () => {
   const store = new MemoryStateStore({
     schema: 'mel.self-audit-supervisor/v1',
     last_runs: { HEARTBEAT: 0, DAILY: 0, WEEKLY: Date.now(), MONTHLY: Date.now() },
@@ -371,7 +373,7 @@ test('a release pause defers verified Council correction and permits a later ret
   const first = await runMelSelfAuditSupervisor({}, {
     bus: fakeBus(), stateStore: store, forceLevel: 'DAILY', maxLevel: 'DAILY', deps,
   });
-  assert.equal(first.report.council.ok, true);
+  assert.equal(first.report.council, null);
   assert.equal(first.report.repair.reason, 'AUTONOMY_PAUSED');
   assert.equal(queued, 0);
   assert.deepEqual(store.state.repair_fingerprints, []);
@@ -945,4 +947,53 @@ test('expired outcome grace cannot re-admit an active or missing canonical repai
   assert.equal(admissions, 1);
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id, 'replacement-job');
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.attempts, 2);
+});
+
+test('busy or unreadable repair admission skips Council without consuming the repair fingerprint', async () => {
+  const store = new MemoryStateStore({last_runs:{},failure_streaks:{'lora-heartbeat':1},repair_fingerprints:[]});
+  const bus = fakeBus();
+  let admission = {available:false,reason:'REPAIR_ADMISSION_BUSY'}, queued=0;
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:true,paused:false}),
+    runLoraTrainingHeartbeat:async()=>({ok:false,status:'HEARTBEAT_ERROR'}),
+    readRepairAdmission:async()=>admission,
+    enqueueDevelopment:async()=>{queued++;return {job_id:'repair'};},
+  });
+  const options={bus,stateStore:store,forceLevel:'DAILY',maxLevel:'DAILY',deps};
+  for (const reason of ['REPAIR_ADMISSION_BUSY','REPAIR_ADMISSION_UNAVAILABLE']) {
+    admission={available:false,reason};
+    const result=await runMelSelfAuditSupervisor({},options);
+    assert.equal(result.report.council,null);
+    assert.equal(result.report.repair.reason,reason);
+    assert.equal(queued,0);
+    assert.deepEqual(store.state.repair_fingerprints,[]);
+  }
+  assert.equal(bus.calls.filter(row=>row.id==='model.council').length,0);
+  admission={available:true};
+  const result=await runMelSelfAuditSupervisor({},options);
+  assert.equal(result.report.repair.queued,true);
+  assert.equal(queued,1);
+  assert.equal(bus.calls.filter(row=>row.id==='model.council').length,1);
+});
+
+test('repair admission uses the canonical lane and checks passive duplicate objectives', async () => {
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try {
+    assert.equal((await readSelfAuditRepairAdmission(db)).available,false);
+    await db.prepare('CREATE TABLE dev_jobs(id TEXT PRIMARY KEY,created_at INTEGER,status TEXT,requested_by TEXT,optional_context TEXT,result_json TEXT,candidate_branch TEXT)').run();
+    await db.prepare('CREATE TABLE dev_bridge_state(bridge_id TEXT PRIMARY KEY,metadata_json TEXT)').run();
+    assert.deepEqual(await readSelfAuditRepairAdmission(db),{available:true});
+    await db.prepare("INSERT INTO dev_jobs VALUES('other',1,'QUEUED','mel-autonomy',NULL,NULL,NULL)").run();
+    assert.deepEqual(await readSelfAuditRepairAdmission(db),{available:true});
+    await db.prepare("UPDATE dev_jobs SET status='WAITING_TEACHER'").run();
+    assert.equal((await readSelfAuditRepairAdmission(db)).reason,'REPAIR_ADMISSION_BUSY');
+    await db.prepare("UPDATE dev_jobs SET status='WAITING_DEPENDENCY',optional_context=?").bind(JSON.stringify({roadmap_id:'MEL-AUDIT-01'})).run();
+    assert.equal((await readSelfAuditRepairAdmission(db)).reason,'REPAIR_ADMISSION_BUSY');
+    await db.prepare("UPDATE dev_jobs SET status='COMPLETED'").run();
+    await db.prepare("INSERT INTO dev_bridge_state VALUES('mel-autonomy-control',?)").bind(JSON.stringify({repair:{job_id:'other'}})).run();
+    assert.equal((await readSelfAuditRepairAdmission(db)).reason,'REPAIR_ADMISSION_BUSY');
+    await db.prepare("UPDATE dev_bridge_state SET metadata_json='{}'").run();
+    assert.deepEqual(await readSelfAuditRepairAdmission(db),{available:true});
+  } finally {db.close();}
 });
