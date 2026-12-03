@@ -204,6 +204,7 @@ async function dispatch(job) {
     throw Object.assign(new Error('GITHUB_RELAY_DISPATCH_FAILED'), {
       code: 'GITHUB_RELAY_DISPATCH_FAILED',
       status: response.status,
+      retryAfter: response.headers.get('retry-after'),
     });
   }
   return {
@@ -297,7 +298,19 @@ async function main() {
   }
   if (WATCH_SECONDS > 0) {
     // Hand over to the next watcher (workflow_dispatch from GITHUB_TOKEN is allowed).
-    await dispatch({ workflow: 'github-action-relay.yml', ref: 'main', inputs: { target: 'production' } })
+    const handover = async () => {
+      try {
+        return await dispatch({ workflow: 'github-action-relay.yml', ref: 'main', inputs: { target: 'production' } });
+      } catch (error) {
+        // Retry only an explicit rate-limit rejection with a short, valid delay.
+        // Never repeat a timeout or 5xx: the dispatch may already have been accepted.
+        const delay = error?.retryAfter;
+        if (error?.status !== 429 || typeof delay !== 'string' || !/^\d{1,2}$/.test(delay) || Number(delay) > 30) throw error;
+        await new Promise(resolve => setTimeout(resolve, Number(delay) * 1000));
+        return dispatch({ workflow: 'github-action-relay.yml', ref: 'main', inputs: { target: 'production' } });
+      }
+    };
+    await handover()
       .then(() => console.log('GitHub relay handed over to the next watcher'))
       .catch(error => {
         console.error(`GitHub relay handover failed: ${String(error?.code || error?.message || error)}`);

@@ -25,15 +25,19 @@ test('handover rejection reaches the top-level failure handler instead of report
 test('real relay runner exits nonzero on rejected handover and succeeds on accepted handover', async () => {
   const { spawnSync } = await import('node:child_process');
   const runner = new URL('../../scripts/github-action-relay-runner.mjs', import.meta.url).href;
-  for (const status of [204, 503]) {
+  for (const scenario of [{statuses:[204], exit:0}, {statuses:[503], exit:1}, {statuses:[429,204], exit:0}, {statuses:[429,429], exit:1}, {statuses:[429], exit:1, retryAfter:'90'}, {statuses:[429], exit:1, retryAfter:null}, {statuses:[0], exit:1}]) {
     const bootstrap = `
+      const statuses = ${JSON.stringify(scenario.statuses)};
       globalThis.fetch = async (url, init) => {
         const u = new URL(url);
         if (u.hostname === 'api.github.com' && u.pathname.endsWith('/dispatches')) {
           const body = JSON.parse(init.body);
           if (body.ref !== 'main' || body.inputs.target !== 'production') throw Error('unexpected dispatch');
           console.log('MOCK_HANDOVER');
-          return new Response(null, {status: ${status}});
+          const status = statuses.shift();
+          if (status === 0) throw Error('mock network failure');
+          const retryAfter = ${JSON.stringify(scenario.retryAfter === undefined ? '0' : scenario.retryAfter)};
+          return new Response(null, {status, headers: status === 429 && retryAfter !== null ? {'retry-after': retryAfter} : {}});
         }
         if (u.hostname === 'api.github.com' && u.pathname.includes('/git/ref/')) {
           return Response.json({object:{sha:'a'.repeat(40)}});
@@ -54,11 +58,11 @@ test('real relay runner exits nonzero on rejected handover and succeeds on accep
         GITHUB_TOKEN:'x'.repeat(32), GITHUB_REPOSITORY:'owner/repo', GITHUB_RUN_ID:'42', MEL_RELAY_WATCH_SECONDS:'1' },
     });
     assert.ifError(result.error);
-    assert.equal(result.status, status === 204 ? 0 : 1, result.stderr);
-    assert.equal((result.stdout.match(/MOCK_HANDOVER/g) || []).length, 1);
-    if (status === 204) assert.match(result.stdout, /handed over to the next watcher/);
+    assert.equal(result.status, scenario.exit, result.stderr);
+    assert.equal((result.stdout.match(/MOCK_HANDOVER/g) || []).length, scenario.statuses.length);
+    if (scenario.exit === 0) assert.match(result.stdout, /handed over to the next watcher/);
     else {
-      assert.match(result.stderr, /GITHUB_RELAY_DISPATCH_FAILED/);
+      assert.match(result.stderr, /GITHUB_RELAY_DISPATCH_FAILED|mock network failure/);
       assert.doesNotMatch(result.stdout, /"ok":true/);
     }
   }
