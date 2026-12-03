@@ -837,3 +837,27 @@ test('stateful resource identity checks assets config and exact live Durable Obj
     [v=>v.exports.NewClass={type:'durable-object',storage:'sqlite',state:'created'},'RESOURCE_STATEFUL_METADATA_CHANGED']
   ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
 });
+
+test('complete exact-version asset manifest comparison rejects subsets, changed bytes and unsafe paths',async()=>{
+  const {compareResourceAssetManifests:check}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222'};
+  const baseline={version_id:ids.baselineVersion,complete:true,manifest:{'/index.html':{hash:'a'.repeat(32),size:50},'/assets/app.js':{hash:'b'.repeat(32),size:20}}};
+  const candidate={...structuredClone(baseline),version_id:ids.candidateVersion,manifest:Object.fromEntries(Object.entries(baseline.manifest).reverse())};
+  const proof=check(baseline,candidate,ids);
+  assert.deepEqual(proof,{asset_manifest_equality_verified:true,asset_count:2,asset_manifest_provenance_verified:false,asset_content_verified:false,activation_approved:false});
+  assert.doesNotMatch(JSON.stringify(proof),/index.html|app.js/);
+  const alter=fn=>{const c=structuredClone(candidate);fn(c);return c;};
+  for(const [fn,error] of [
+    [v=>v.version_id=ids.baselineVersion,'RESOURCE_ASSET_MANIFEST_UNAVAILABLE'],
+    [v=>v.complete=false,'RESOURCE_ASSET_MANIFEST_UNAVAILABLE'],
+    [v=>v.manifest={},'RESOURCE_ASSET_MANIFEST_EMPTY'],
+    [v=>delete v.manifest['/index.html'],'RESOURCE_ASSET_MANIFEST_CHANGED'],
+    [v=>v.manifest['/new.js']={hash:'c'.repeat(32),size:1},'RESOURCE_ASSET_MANIFEST_CHANGED'],
+    [v=>v.manifest['/index.html'].hash='c'.repeat(32),'RESOURCE_ASSET_MANIFEST_CHANGED'],
+    [v=>v.manifest['/index.html'].size=51,'RESOURCE_ASSET_MANIFEST_CHANGED'],
+    [v=>v.manifest['/index.html'].hash='invalid','RESOURCE_ASSET_MANIFEST_INVALID'],
+    [v=>v.manifest['/index.html'].size=-1,'RESOURCE_ASSET_MANIFEST_INVALID'],
+    [v=>v.manifest['/../bad']={hash:'c'.repeat(32),size:1},'RESOURCE_ASSET_MANIFEST_INVALID'],
+    [v=>v.manifest['/a\\b']={hash:'c'.repeat(32),size:1},'RESOURCE_ASSET_MANIFEST_INVALID']
+  ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
+});

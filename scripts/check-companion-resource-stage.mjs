@@ -301,6 +301,37 @@ export function verifyResourceStageStatefulMetadata(baseline,candidate,{baseline
     asset_content_verified:false,durable_data_verified:false,activation_approved:false};
 }
 
+// Compare complete manifests supplied by an independently authenticated
+// version-specific source. This helper does not establish their provenance.
+// Never substitute keep_assets, a JWT, or a subset of sampled HTTP responses.
+export function compareResourceAssetManifests(baseline,candidate,{baselineVersion,candidateVersion}={}){
+  const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  if(!uuid.test(baselineVersion||'')||!uuid.test(candidateVersion||'')||baselineVersion===candidateVersion)
+    throw fail('RESOURCE_ASSET_VERSION_INVALID');
+  const read=(record,id)=>{
+    if(record?.version_id!==id||record.complete!==true||!record.manifest||
+       typeof record.manifest!=='object'||Array.isArray(record.manifest))
+      throw fail('RESOURCE_ASSET_MANIFEST_UNAVAILABLE');
+    const entries=Object.entries(record.manifest);
+    if(!entries.length)throw fail('RESOURCE_ASSET_MANIFEST_EMPTY');
+    for(const [path,entry] of entries){
+      if(!path.startsWith('/')||path==='/'||path.includes('\\')||/[?#]/.test(path)||
+         path.split('/').slice(1).some(segment=>!segment||segment==='.'||segment==='..')||
+         [...path].some(ch=>ch.charCodeAt(0)<32||ch.charCodeAt(0)===127)||
+         !entry||typeof entry!=='object'||Array.isArray(entry)||
+         Object.keys(entry).some(k=>!['hash','size'].includes(k))||
+         typeof entry.hash!=='string'||!/^[a-f0-9]{32}$/.test(entry.hash)||
+         !Number.isSafeInteger(entry.size)||entry.size<0)
+        throw fail('RESOURCE_ASSET_MANIFEST_INVALID');
+    }
+    return entries.sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,entry])=>[path,entry.hash,entry.size]);
+  };
+  const a=read(baseline,baselineVersion),b=read(candidate,candidateVersion);
+  if(JSON.stringify(a)!==JSON.stringify(b))throw fail('RESOURCE_ASSET_MANIFEST_CHANGED');
+  return {asset_manifest_equality_verified:true,asset_count:a.length,
+    asset_manifest_provenance_verified:false,asset_content_verified:false,activation_approved:false};
+}
+
 export async function inspectResourceStage({accountId,apiToken,expectedSha,expectedSubject,expectedActor,expectedOwner,authTemplate,candidateVersion,prepareCandidate=false,fetchImpl=fetch}={}){
   if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{40}$/.test(expectedSha||''))throw fail('RESOURCE_PREFLIGHT_INPUT_INVALID');
   if(!validId(expectedSubject)||!validId(expectedActor)||!validId(expectedOwner))throw fail('RESOURCE_EXPECTED_IDENTITY_INVALID');
