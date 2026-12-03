@@ -374,3 +374,54 @@ test('relay runner publishes repository metadata and recent Actions runs with ea
   assert.match(source,/snapshot_at/);
   assert.match(source,/\/api\/internal\/github-action-relay\/heartbeat/);
 });
+
+test('relay terminal result cannot overwrite a concurrent winner', async () => {
+  const db = sqliteD1();
+  try {
+    const winner = new D1GitHubActionRelayStore(db);
+    const loser = new D1GitHubActionRelayStore(db);
+    const queued = await winner.enqueue({workflow: WORKFLOW, ref:'main', now:100});
+    await winner.claim({now:101});
+    const originalGet = loser.get.bind(loser);
+    let injected = false;
+    loser.get = async id => {
+      const row = await originalGet(id);
+      if (!injected) {
+        injected = true;
+        await winner.complete(id, {status:'DISPATCHED', result:{accepted:true,http_status:204}, now:102});
+      }
+      return row;
+    };
+    await assert.rejects(() => loser.complete(queued.id, {status:'FAILED', error:'late failure', now:103}),
+      error => error.code === 'GITHUB_RELAY_JOB_NOT_CLAIMABLE' && error.status === 409);
+    const row = await winner.get(queued.id);
+    assert.equal(row.status,'DISPATCHED');
+    assert.equal(row.result.http_status,204);
+    assert.equal(row.completed_at,102);
+    const replay = await winner.complete(queued.id,{status:'DISPATCHED',result:{accepted:false},now:104});
+    assert.deepEqual(replay,row);
+  } finally { db.close(); }
+});
+
+test('relay concurrent same-status completion preserves the first receipt', async () => {
+  const db = sqliteD1();
+  try {
+    const first = new D1GitHubActionRelayStore(db);
+    const second = new D1GitHubActionRelayStore(db);
+    const job = await first.enqueue({workflow:WORKFLOW,ref:'main',now:100});
+    await first.claim({now:101});
+    const get = second.get.bind(second);
+    let injected = false;
+    second.get = async id => {
+      const row = await get(id);
+      if (!injected) {
+        injected = true;
+        await first.complete(id,{status:'DISPATCHED',result:{receipt:'first'},now:102});
+      }
+      return row;
+    };
+    const result = await second.complete(job.id,{status:'DISPATCHED',result:{receipt:'second'},now:103});
+    assert.equal(result.result.receipt,'first');
+    assert.equal(result.completed_at,102);
+  } finally { db.close(); }
+});
