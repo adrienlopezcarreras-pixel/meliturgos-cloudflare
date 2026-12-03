@@ -948,6 +948,8 @@ export const families = [
     "src/router.js",
     "tests/gen2/github-action-relay-watch.test.mjs",
     "scripts/github-action-relay-stale-queue.mjs",
+    "scripts/github-action-relay-reconciliation.mjs",
+    "tests/gen2/github-action-relay-reconciliation.test.mjs",
     "tests/gen2/github-action-relay-stale-queue.test.mjs",
     "tests/gen2/github-action-relay.test.mjs",
     "src/security/github-actions-oidc.js",
@@ -960,6 +962,7 @@ export const families = [
     "tests/gen2/github-actions-oidc.test.mjs",
     "tests/gen2/github-action-relay.test.mjs",
     "tests/gen2/github-action-relay-watch.test.mjs",
+    "tests/gen2/github-action-relay-reconciliation.test.mjs",
     "tests/gen2/platform-control-capabilities.test.mjs"
   ],
   "install": true,
