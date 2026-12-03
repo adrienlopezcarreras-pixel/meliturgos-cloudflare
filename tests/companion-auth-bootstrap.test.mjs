@@ -701,7 +701,11 @@ test('resource preflight workflow accepts optional candidate UUID without granti
   assert.match(workflow,/Candidate version must be an exact lowercase UUID\.'\n\s+exit 1/);
   assert.match(workflow,/permissions:\n  contents: read/);
   assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
-  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
+  // Config filenames in trigger filters are not deployment commands.
+  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|contents:\s*write/);
+  const jobs=workflow.slice(workflow.indexOf('\njobs:'));
+  assert.ok(jobs.startsWith('\njobs:'));
+  assert.doesNotMatch(jobs,/wrangler/);
   assert.match(workflow,/test "\$GITHUB_ACTOR" = "\$OWNER"/);
   assert.match(workflow,/test "\$TRIGGERING_ACTOR" = "\$OWNER"/);
   assert.match(workflow,/test "\$EXPECTED_MAIN_SHA" = "\$GITHUB_SHA"/);
@@ -824,7 +828,11 @@ test('preparation inventory is owner-gated, read-only and distinct from candidat
   assert.match(workflow,/PREPARE_CANDIDATE: \$\{\{ inputs.prepare_candidate \}\}/);
   assert.match(workflow,/Preparation inventory and existing candidate inspection are distinct modes/);
   assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
-  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
+  // Config filenames in trigger filters are not deployment commands.
+  assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|contents:\s*write/);
+  const jobs=workflow.slice(workflow.indexOf('\njobs:'));
+  assert.ok(jobs.startsWith('\njobs:'));
+  assert.doesNotMatch(jobs,/wrangler/);
 });
 
 test('stateful resource identity checks assets config and exact live Durable Object namespace',async()=>{
