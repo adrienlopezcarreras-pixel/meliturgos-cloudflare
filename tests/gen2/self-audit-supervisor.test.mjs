@@ -1091,7 +1091,14 @@ test('partial refresh preserves omitted pending findings without making them act
   assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
 });
 
-test('large outcome batches respect goal limits and retain unadmitted findings', async () => {
+for (const verifiedFree of [false,true]) test('large outcome batches respect goal limits and retain unadmitted findings (verified free='+verifiedFree+')', async (t) => {
+  // The standalone proof workflow and the full Node fixture suite intentionally
+  // use different provider provenance. Exercise both, irrespective of runner.
+  const key='MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS';
+  const previous=process.env[key];
+  t.after(()=>{if(previous===undefined)delete process.env[key];else process.env[key]=previous;});
+  if(verifiedFree)process.env[key]='1';else delete process.env[key];
+  const excluded=verifiedFree?0:1;
   const now=Date.UTC(2026,9,15,12);
   const store=new MemoryStateStore();
   const codes=Array.from({length:9},(_,i)=>'LONG_FINDING_'+String(i)+'_'+('a'.repeat(100)));
@@ -1110,15 +1117,15 @@ test('large outcome batches respect goal limits and retain unadmitted findings',
   const options={bus:fakeBus(),stateStore:store,deps};
   const first=await runMelSelfAuditSupervisor({}, {...options,forceLevel:'WEEKLY',maxLevel:'WEEKLY',now});
   assert.equal(first.report.outcome_loop.selected_findings,4);
-  assert.equal(first.report.outcome_loop.remaining_eligible_findings,6);
+  assert.equal(first.report.outcome_loop.remaining_eligible_findings,5+excluded);
   assert.equal(Object.keys(store.state.outcome_repairs).length,4);
-  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings.length,6);
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings.length,5+excluded);
   await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+3600000});
   assert.equal(Object.keys(store.state.outcome_repairs).length,8);
-  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings.length,2);
+  assert.equal(store.state.pending_outcome_findings['domain-audit'].findings.length,1+excluded);
   await runMelSelfAuditSupervisor({}, {...options,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',now:now+7200000});
-  assert.equal(Object.keys(store.state.outcome_repairs).length,10);
-  assert.ok(store.state.outcome_repairs.CODE_MODEL_EXCLUDED_BY_ZERO_COST_PROOF);
+  assert.equal(Object.keys(store.state.outcome_repairs).length,9+excluded);
+  assert.equal(Object.hasOwn(store.state.outcome_repairs,'CODE_MODEL_EXCLUDED_BY_ZERO_COST_PROOF'),!verifiedFree);
   assert.equal(store.state.pending_outcome_findings['domain-audit'],undefined);
   assert.equal(new Set(keys).size,3);
   assert.ok(keys.every(key=>/^self-audit:outcome-v2:[a-f0-9]{64}$/.test(key)));
@@ -1156,4 +1163,36 @@ test('third attempt cannot escalate before canonical termination and post-comple
   assert.ok(!result.report.outcome_loop.deferred.some(row=>row.code==='FINAL_REPAIR'));
   assert.ok(goals.every(goal=>!goal.includes('FINAL_REPAIR')));
   assert.equal(reads,5);
+});
+
+test('hourly supervision persists queue contention without invoking Council or admitting work', async () => {
+  const now=Date.UTC(2026,9,15,12);
+  const store=new MemoryStateStore();
+  const bus=fakeBus();
+  let row={observed:true,total:5,terminal:1,dependency:0,deferred:0,passive:2,lane_candidates:2};
+  let admissions=0;
+  const deps=baseDeps({
+    getAutonomyControl:async()=>({max_autonomy:false,paused:true}),
+    readMissionQueueHealth:async()=>row,
+    enqueueDevelopment:async()=>{admissions++;return {job_id:'forbidden'};},
+  });
+  const options={bus,stateStore:store,forceLevel:'HEARTBEAT',maxLevel:'HEARTBEAT',deps};
+  const first=await runMelSelfAuditSupervisor({}, {...options,now});
+  assert.equal(first.report.queue_observation.status,'CONTENTION');
+  assert.equal(store.state.queue_observation.contention_streak,1);
+  assert.equal(store.state.queue_observation.concurrent_execution_verified,false);
+  await runMelSelfAuditSupervisor({}, {...options,now:now+3600000});
+  assert.equal(store.state.queue_observation.contention_streak,2);
+  row={observed:false,private:'forbidden-data'};
+  await runMelSelfAuditSupervisor({}, {...options,now:now+7200000});
+  assert.equal(store.state.queue_observation.status,'UNMEASURED');
+  assert.equal(store.state.queue_observation.lane_candidates,null);
+  assert.equal(store.state.queue_observation.contention_streak,null);
+  row={observed:true,total:5,terminal:1,dependency:0,deferred:1,passive:2,lane_candidates:1};
+  await runMelSelfAuditSupervisor({}, {...options,now:now+10800000});
+  assert.equal(store.state.queue_observation.status,'PROVIDER_DEFERRED');
+  assert.equal(store.state.queue_observation.contention_streak,0);
+  assert.equal(bus.calls.filter(x=>x.id==='model.council').length,0);
+  assert.equal(admissions,0);
+  assert.doesNotMatch(JSON.stringify(store.state.queue_observation),/forbidden-data/);
 });
