@@ -1,0 +1,76 @@
+// DISPOSABLE DATABASE LAB ONLY. Not imported by the runtime. No provider
+// invocation, no bonus grants, no migration of production. The canonical
+// neurons column includes outstanding reservations in this experiment.
+const uint=n=>Number.isSafeInteger(n)&&n>=0;
+const digest=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
+const validDay=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
+const wait=code=>({kind:'WAIT',code});
+const ack=x=>x?.success===true&&x?.meta?.changes===1;
+export const LAB_QUOTA_SCHEMA=[
+ 'CREATE TABLE IF NOT EXISTS mel_ai_neuron_budget (day TEXT PRIMARY KEY, neurons REAL NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, refused INTEGER NOT NULL DEFAULT 0)',
+ `CREATE TABLE IF NOT EXISTS max2_lab_global_receipts (
+  id TEXT PRIMARY KEY, day TEXT NOT NULL, estimate INTEGER NOT NULL CHECK(estimate>0),
+  reserve INTEGER NOT NULL CHECK(reserve>=0), cap INTEGER NOT NULL CHECK(cap>0),
+  status TEXT NOT NULL CHECK(status IN ('RESERVED','STARTED','SETTLED','RELEASED')),
+  actual INTEGER, evidence TEXT,
+  CHECK((status='SETTLED' AND actual IS NOT NULL AND actual>=0 AND evidence IS NOT NULL)
+   OR (status!='SETTLED' AND actual IS NULL AND evidence IS NULL))
+ )`,
+ `CREATE TRIGGER IF NOT EXISTS max2_lab_quota_admit BEFORE INSERT ON max2_lab_global_receipts
+ BEGIN
+  SELECT CASE WHEN NEW.status!='RESERVED' OR NOT EXISTS(
+   SELECT 1 FROM mel_ai_neuron_budget WHERE day=NEW.day AND neurons>=0
+    AND neurons<=NEW.cap-NEW.reserve-NEW.estimate
+  ) THEN RAISE(ABORT,'LAB_QUOTA_INSUFFICIENT') END;
+ END`,
+ `CREATE TRIGGER IF NOT EXISTS max2_lab_quota_hold AFTER INSERT ON max2_lab_global_receipts
+ BEGIN
+  UPDATE mel_ai_neuron_budget SET neurons=neurons+NEW.estimate WHERE day=NEW.day;
+ END`,
+ `CREATE TRIGGER IF NOT EXISTS max2_lab_quota_transition BEFORE UPDATE ON max2_lab_global_receipts
+ BEGIN
+  SELECT CASE WHEN NEW.id!=OLD.id OR NEW.day!=OLD.day OR NEW.estimate!=OLD.estimate
+   OR NEW.reserve!=OLD.reserve OR NEW.cap!=OLD.cap
+   OR NOT ((OLD.status='RESERVED' AND NEW.status IN ('STARTED','RELEASED'))
+        OR (OLD.status='STARTED' AND NEW.status='SETTLED'))
+   OR NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget WHERE day=OLD.day AND neurons>=OLD.estimate)
+   OR (NEW.status='STARTED' AND NOT EXISTS(SELECT 1 FROM mel_ai_neuron_budget
+       WHERE day=OLD.day AND neurons<=OLD.cap-OLD.reserve))
+   THEN RAISE(ABORT,'LAB_QUOTA_TRANSITION_DENIED') END;
+ END`,
+ `CREATE TRIGGER IF NOT EXISTS max2_lab_quota_reconcile AFTER UPDATE ON max2_lab_global_receipts
+ WHEN NEW.status IN ('SETTLED','RELEASED')
+ BEGIN
+  UPDATE mel_ai_neuron_budget SET
+   neurons=neurons-OLD.estimate+COALESCE(NEW.actual,0),
+   calls=calls+CASE WHEN NEW.status='SETTLED' THEN 1 ELSE 0 END
+   WHERE day=OLD.day;
+ END`
+];
+// Deliberately explicit setup; never invoked by reserve/transition.
+export async function installGlobalQuotaLab(db){
+ for(const sql of LAB_QUOTA_SCHEMA){const a=await db.prepare(sql).run();if(a?.success!==true)throw Error('LAB_SCHEMA_UNCONFIRMED');}
+}
+export async function reserveGlobalQuotaLab(db,{id,day,estimate,reserve,cap}={}){
+ if(!digest(id)||!validDay(day)||!uint(estimate)||!estimate||!uint(reserve)||!uint(cap)||!cap||!uint(estimate+reserve))return wait('LAB_REQUEST_INVALID');
+ try{
+  // Seed the existing daily row without overwriting existing consumption.
+  const seeded=await db.prepare('INSERT INTO mel_ai_neuron_budget(day) VALUES(?) ON CONFLICT(day) DO NOTHING').bind(day).run();
+  if(seeded?.success!==true)return wait('LAB_STORAGE_UNCONFIRMED');
+  const a=await db.prepare("INSERT INTO max2_lab_global_receipts(id,day,estimate,reserve,cap,status) SELECT ?,?,?,?,?,'RESERVED' WHERE NOT EXISTS(SELECT 1 FROM max2_lab_global_receipts WHERE id=?)")
+   .bind(id,day,estimate,reserve,cap,id).run();
+  return ack(a)?{kind:'COMMITTED',status:'RESERVED'}:wait('LAB_RESERVATION_NOT_CONFIRMED');
+ }catch{return wait('LAB_RESERVATION_DENIED_OR_UNCONFIRMED');}
+}
+export async function transitionGlobalQuotaLab(db,{id,day,currentDay,type,actual,evidence}={}){
+ if(!digest(id)||!validDay(day)||!validDay(currentDay))return wait('LAB_REQUEST_INVALID');
+ if(type==='START'&&day!==currentDay)return wait('LAB_DAY_ROLLED_OVER');
+ if(!['START','RELEASE','SETTLE'].includes(type))return wait('LAB_REQUEST_INVALID');
+ if(type==='SETTLE'&&(!uint(actual)||!digest(evidence)))return wait('LAB_EVIDENCE_INVALID');
+ const from=type==='SETTLE'?'STARTED':'RESERVED',to={START:'STARTED',RELEASE:'RELEASED',SETTLE:'SETTLED'}[type];
+ try{
+  const a=await db.prepare('UPDATE max2_lab_global_receipts SET status=?,actual=?,evidence=? WHERE id=? AND day=? AND status=?')
+   .bind(to,type==='SETTLE'?actual:null,type==='SETTLE'?evidence:null,id,day,from).run();
+  return ack(a)?{kind:'COMMITTED',status:to}:wait('LAB_TRANSITION_NOT_CONFIRMED');
+ }catch{return wait('LAB_TRANSITION_DENIED_OR_UNCONFIRMED');}
+}
