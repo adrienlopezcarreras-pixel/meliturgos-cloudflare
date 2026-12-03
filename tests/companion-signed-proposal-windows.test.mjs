@@ -650,3 +650,17 @@ test('Firefox paste binds local focus across authorization, checks clipboard pre
   assert.match(guard,/\$localVerification = "unconfirmed"/);
   assert.match(action,/if\(-not \$guardedPaste -and -not \$isWindowAction/);
 });
+
+
+test('receipt HTTP diagnostics remain numeric, bounded and do not alter receipt delivery', () => {
+  const start = asset.indexOf('function Flush-SignedProposalReceipt');
+  const end = asset.indexOf('function Poll-SignedProposalOnce', start);
+  const flush = asset.slice(start, end);
+  assert.match(flush, /\$httpStatus = \[int\]\$_\.Exception\.Response\.StatusCode/);
+  assert.match(flush, /\$httpStatus -ge 400 -and \$httpStatus -le 599/);
+  assert.match(flush, /\$script:SignedReceiptHttpStatus = \$null/);
+  assert.match(flush, /SIGNED_PROPOSAL_RECEIPT_DELIVERY_UNCONFIRMED/);
+  assert.doesNotMatch(flush, /ErrorDetails|GetResponseStream/);
+  assert.match(asset, /\$diag\.receipt_http_status = \$script:SignedReceiptHttpStatus/);
+  assert.equal(asset, packaged);
+});
