@@ -11,6 +11,7 @@ import {
   decodeBackupEncryptionKey,
 } from '../../src/backup/encrypted-backup-storage.js';
 import { writeVerifiedEncryptedBackupFile } from './stream-encrypted-envelope.mjs';
+import { digestCanonicalSnapshot } from './canonical-digest.mjs';
 import { inspectRestoreCandidate } from '../../src/backup/restore-service.js';
 import { APP_VERSION, DB_SCHEMA_VERSION } from '../../src/core/config.js';
 import { exportD1 } from './d1-export.mjs';
@@ -389,7 +390,7 @@ async function createBackup() {
   };
 
   try {
-    const service = createVerifiedBackupService({ sources, storage, now: () => now });
+    const service = createVerifiedBackupService({ sources, storage, now: () => now, canonicalDigest: digestCanonicalSnapshot });
     reportProgress('verified-backup:start');
     const created = await service.create({ id }, { requestId: `predeploy-runner:${now}` });
     reportProgress('verified-backup:complete');

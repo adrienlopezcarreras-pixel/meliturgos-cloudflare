@@ -73,6 +73,13 @@ function validatePatrimonyExport(value) {
   return { ok: true, tables };
 }
 
+// Compare sorted canonical rows individually; never serialize an entire table into one string.
+function sameCanonicalRows(previous, next) {
+  const left = previous.map(stableStringify).sort();
+  const right = next.map(stableStringify).sort();
+  return left.every((row, index) => row === right[index]);
+}
+
 /** Compare complete patrimony data and schema without depending on export order or writing production. */
 export function comparePatrimonyExports(before, after) {
   const left = validatePatrimonyExport(before);
@@ -93,7 +100,7 @@ export function comparePatrimonyExports(before, after) {
     const next = nextTable.rows;
     const same = previousTable.schema === nextTable.schema
       && previous.length === next.length
-      && stableStringify(previous.map(stableStringify).sort()) === stableStringify(next.map(stableStringify).sort());
+      && sameCanonicalRows(previous, next);
     if (!same) identical = false;
     tables[name] = { before: previous.length, after: next.length, same };
   }

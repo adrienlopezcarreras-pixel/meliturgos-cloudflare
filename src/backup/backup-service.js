@@ -17,7 +17,7 @@ export const createBackupService = adapters => port('backup/backup-service', met
  * network/storage side effects and writes only after the complete snapshot has
  * passed its own integrity verification.
  */
-export function createVerifiedBackupService({ sources = {}, storage, now = () => new Date().toISOString() } = {}) {
+export function createVerifiedBackupService({ sources = {}, storage, now = () => new Date().toISOString(), canonicalDigest = defaultCanonicalDigest } = {}) {
   const sourceEntries = Object.entries(sources)
     .filter(([, exporter]) => typeof exporter === 'function')
     .sort(([left], [right]) => left.localeCompare(right));
@@ -41,15 +41,9 @@ export function createVerifiedBackupService({ sources = {}, storage, now = () =>
       for (const [name, payload] of exportedRows) exported[name] = payload;
 
       const entries = [];
-      const canonicalByName = new Map();
       for (const [name, payload] of Object.entries(exported)) {
-        const canonical = stableStringify(payload);
-        canonicalByName.set(name, canonical);
-        entries.push({
-          name,
-          sha256: await sha256Hex(canonical),
-          bytes: new TextEncoder().encode(canonical).byteLength,
-        });
+        const { sha256, bytes } = await canonicalDigest(payload);
+        entries.push({ name, sha256, bytes });
       }
 
       const body = {
@@ -64,11 +58,10 @@ export function createVerifiedBackupService({ sources = {}, storage, now = () =>
           partialSnapshotsForbidden: true,
         },
       };
-      const bodyCanonical = stableStringify(body);
-      const integritySha256 = await sha256Hex(bodyCanonical);
+      const { sha256: integritySha256 } = await canonicalDigest(body);
       const id = String(input.id || `snapshot-${createdAt.replace(/[^0-9]/g, '').slice(0, 14)}-${integritySha256.slice(0, 12)}`);
       const snapshot = { id, ...body, integritySha256 };
-      const verification = await verifySnapshotInternal(snapshot, { canonicalByName, bodyCanonical });
+      const verification = await verifySnapshotInternal(snapshot, { canonicalDigest });
 
       if (!verification.ok) {
         throw new DomainError(`BACKUP_SELF_VERIFICATION_FAILED:${verification.code}`, 500);
@@ -88,7 +81,7 @@ export function createVerifiedBackupService({ sources = {}, storage, now = () =>
     async verify(input = {}, context = {}) {
       const snapshot = input.snapshot || (input.id ? await storage.get(String(input.id), context) : null);
       if (!snapshot) return { ok: false, code: 'SNAPSHOT_NOT_FOUND' };
-      return verifySnapshot(snapshot);
+      return verifySnapshotInternal(snapshot, { canonicalDigest });
     },
 
     async list(input = {}, context = {}) {
@@ -106,7 +99,7 @@ export async function verifySnapshot(snapshot) {
   return verifySnapshotInternal(snapshot);
 }
 
-async function verifySnapshotInternal(snapshot, { canonicalByName = null, bodyCanonical = null } = {}) {
+async function verifySnapshotInternal(snapshot, { canonicalDigest = defaultCanonicalDigest } = {}) {
   if (!snapshot || snapshot.schema !== VERIFIED_SNAPSHOT_SCHEMA) {
     return { ok: false, code: 'SNAPSHOT_SCHEMA_INVALID' };
   }
@@ -124,9 +117,7 @@ async function verifySnapshotInternal(snapshot, { canonicalByName = null, bodyCa
   }
 
   for (const entry of snapshot.entries) {
-    const canonical = canonicalByName?.get(entry.name) ?? stableStringify(snapshot.exports[entry.name]);
-    const actual = await sha256Hex(canonical);
-    const bytes = new TextEncoder().encode(canonical).byteLength;
+    const { sha256: actual, bytes } = await canonicalDigest(snapshot.exports[entry.name]);
     if (actual !== entry.sha256 || bytes !== entry.bytes) {
       return {
         ok: false,
@@ -139,7 +130,7 @@ async function verifySnapshotInternal(snapshot, { canonicalByName = null, bodyCa
   }
 
   const { id, integritySha256, ...body } = snapshot;
-  const actual = await sha256Hex(bodyCanonical ?? stableStringify(body));
+  const { sha256: actual } = await canonicalDigest(body);
   if (actual !== integritySha256) {
     return { ok: false, code: 'SNAPSHOT_INTEGRITY_MISMATCH', expected: integritySha256, actual };
   }
@@ -157,8 +148,8 @@ function sameArray(left, right) {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-async function sha256Hex(text) {
-  const bytes = new TextEncoder().encode(text);
+async function defaultCanonicalDigest(value) {
+  const bytes = new TextEncoder().encode(stableStringify(value));
   const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  return { sha256: [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join(''), bytes: bytes.byteLength };
 }
