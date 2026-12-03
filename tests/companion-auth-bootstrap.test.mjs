@@ -465,7 +465,8 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
     {name:'AUTH_SERVER',type:'service',service:'mel-companion-auth',environment:'production'}
   ]}};
   const deployment=version_id=>({success:true,result:{deployments:[{versions:[{version_id,percentage:100}]}]}});
-  const run=async mode=>{
+  const candidateVersion='33333333-3333-3333-3333-333333333333';
+  const run=async (mode,candidate)=>{
     let authReads=0;let requests=0;
     const fetchImpl=async(url,options)=>{
       requests++;assert.ok(!options.method||options.method==='GET');assert.equal(options.redirect,'error');
@@ -477,6 +478,12 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         }
         if(url.includes('/mel-companion-auth/versions/'))return Response.json({success:true,result:{id:url.split('/').at(-1),resources:{bindings:authSettings.result.bindings,script_runtime:{compatibility_date:config.compatibility_date,compatibility_flags:config.compatibility_flags}}}});
         if(url.endsWith('/meliturgos/deployments'))return Response.json(deployment(resVersion));
+        if(url.endsWith('/meliturgos/versions/'+candidateVersion)){
+          const bindings=structuredClone(resourceSettings.result.bindings);
+          bindings.push(plain('COMPANION_MCP_POWERSHELL_ENABLED','true'),plain('MCP_OAUTH_POWERSHELL_OWNER_SUB',subject),plain('MCP_OAUTH_POWERSHELL_BROKER_OWNER_ID',owner));
+          if(mode==='candidate-drift')bindings.find(b=>b.name==='COMPANION_MCP_DESKTOP_ENABLED').text='false';
+          return Response.json({success:true,result:{id:mode==='candidate-wrong-id'?resVersion:candidateVersion,resources:{bindings}}});
+        }
         if(url.endsWith('/meliturgos/versions/'+resVersion))return Response.json({success:true,result:{id:mode==='wrong-resource-version'?authVersion:resVersion,resources:{bindings:resourceSettings.result.bindings}}});
       }else{
         assert.equal(new Headers(options.headers).has('authorization'),false);
@@ -487,7 +494,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
       throw Error('unexpected fixture URL');
     };
     const proof=await inspectResourceStage({accountId:'1'.repeat(32),apiToken:'fixture-token',expectedSha:sha,
-      expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,fetchImpl});
+      expectedSubject:subject,expectedActor:actor,expectedOwner:owner,authTemplate:config,candidateVersion:candidate,fetchImpl});
     assert.ok(requests>10);return proof;
   };
   const proof=await run('ok');
@@ -498,6 +505,12 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('wrong-resource-version'),/RESOURCE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
   await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
+  assert.deepEqual(await run('ok',candidateVersion),{...proof,candidate_version:candidateVersion,binding_delta_verified:true,secret_values_verified:false,code_identity_verified:false});
+  await assert.rejects(run('candidate-drift',candidateVersion),/RESOURCE_UNRELATED_BINDINGS_CHANGED/);
+  await assert.rejects(run('candidate-wrong-id',candidateVersion),/RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID/);
+  await assert.rejects(run('ok',resVersion),/RESOURCE_CANDIDATE_ALREADY_SERVING/);
+  await assert.rejects(run('ok','latest'),/RESOURCE_CANDIDATE_VERSION_INVALID/);
+  await assert.rejects(run('drift',candidateVersion),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
 });
 
 
