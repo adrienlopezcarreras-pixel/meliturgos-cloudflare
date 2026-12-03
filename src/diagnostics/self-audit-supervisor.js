@@ -867,6 +867,46 @@ async function runSelfAuditCycle(env = {}, {
     .flatMap(row => (Array.isArray(row.value?.findings) ? row.value.findings : []));
   // MEL-AUDIT-07: a repaired finding must be gone from a later audit; one
   // still present after its grace week reopens the repair with that proof.
+  // A deferred initial finding must survive the weekly -> hourly transition.
+  // Never reuse a previous observation as evidence that an admitted repair failed.
+  // A failed/incomplete refresh blocks old observations until fresh evidence.
+  const pending = {};
+  const pendingCarry = [];
+  const pendingMax = 100;
+  const previousPending = state.pending_outcome_findings || {};
+  const pendingEnabled = repairEnabled !== false;
+  for (const name of outcomeAudits) {
+    const row = results.find(item => item.name === name);
+    const previous = previousPending[name];
+    const validPrevious = previous && Array.isArray(previous.findings)
+      && Number.isSafeInteger(previous.observed_at) && previous.observed_at > 0
+      && previous.observed_at <= current;
+    if (!pendingEnabled) {
+      if (validPrevious) pending[name] = previous;
+      continue;
+    }
+    const measured = Array.isArray(row?.value?.findings);
+    const complete = measured && row.value.measurement_complete !== false;
+    const fresh = measured && row.ok !== true
+      ? row.value.findings.filter(f => typeof f?.code === 'string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code))
+        .slice(0,pendingMax).map(f=>({code:clean(f.code,160),detail:clean(f.detail,1000)}))
+      : [];
+    if (complete) {
+      if (fresh.length) pending[name] = {observed_at:current,findings:fresh,needs_refresh:false};
+    } else if (row) {
+      // Preserve older evidence for diagnosis, but do not admit it after an
+      // unsuccessful refresh. Current positive findings remain actionable now.
+      if (fresh.length) pending[name] = {observed_at:current,findings:fresh,needs_refresh:false};
+      else if (validPrevious) pending[name] = {...previous,needs_refresh:true};
+    } else if (validPrevious) {
+      const findings = previous.findings.filter(f=>typeof f?.code==='string' && f.code && !Object.hasOwn(state.outcome_repairs || {},f.code)).slice(0,pendingMax);
+      if (findings.length) {
+        const usable = previous.needs_refresh !== true && current-previous.observed_at < cadence.WEEKLY;
+        pending[name] = {...previous,findings,needs_refresh:!usable};
+        if (usable) pendingCarry.push(...findings);
+      }
+    }
+  }
   const outcomeLoop = measureOutcomeRepairs(state.outcome_repairs || {}, currentFindings, {
     // Without both audit reports, absence of a code is not proof of repair.
     measured: [...outcomeAudits].every(name => results.some(row =>
@@ -897,7 +937,10 @@ async function runSelfAuditCycle(env = {}, {
   }
   const deferredCodes = new Set(deferredRepairs.map(row => row.code));
   outcomeLoop.persisting = outcomeLoop.persisting.filter(row => !deferredCodes.has(row.code));
-  const developmentFindings = findingsForRepair(currentFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
+  const freshCodes = new Set(currentFindings.map(row=>row.code));
+  const actionableFindings = [...currentFindings, ...pendingCarry.filter(row=>!freshCodes.has(row.code))];
+  const uniqueFindings = [...new Map(actionableFindings.map(row=>[row.code,row])).values()];
+  const developmentFindings = findingsForRepair(uniqueFindings.filter(row => !deferredCodes.has(row.code)), outcomeLoop);
   const reopenTag = outcomeLoop.persisting.length
     ? ':reopen-' + outcomeLoop.persisting.map(row => row.code + '#' + row.attempts).sort().join(',')
     : '';
@@ -966,11 +1009,24 @@ async function runSelfAuditCycle(env = {}, {
     }
   }
 
+  // Remove only findings actually handed to the canonical queue, never merely
+  // because a fingerprint was considered or Council was called.
+  if (pendingEnabled && repair?.queued === true) {
+    const admitted = new Set(developmentFindings.map(row=>row.code));
+    for (const name of Object.keys(pending)) {
+      pending[name].findings = pending[name].findings.filter(row=>!admitted.has(row.code));
+      if (!pending[name].findings.length) delete pending[name];
+    }
+  }
+  const pendingSummary = Object.entries(pending).map(([source,row])=>({
+    source, observed_at:row.observed_at, count:row.findings.length, needs_refresh:row.needs_refresh===true,
+  }));
   const sovereignty = due.includes('MONTHLY') || due.includes('WEEKLY')
     ? await currentSovereignty(env, control?.max_autonomy === true)
     : null;
   const taskFailures = results.filter(row => row.ok !== true).map(row => ({ name: row.name, error: row.error || row.compact?.error || 'FAILED' }));
-  const unresolvedFailureCount = taskFailures.length + previousStressFailures.length + recurring.length;
+  const unresolvedFailureCount = taskFailures.length + previousStressFailures.length + recurring.length
+    + pendingSummary.filter(row=>row.needs_refresh).reduce((n,row)=>n+row.count,0);
   const auditDegraded = unresolvedFailureCount > 0;
 
   const lastRuns = { ...(state.last_runs || {}) };
@@ -1029,6 +1085,7 @@ async function runSelfAuditCycle(env = {}, {
       reopened: outcomeLoop.persisting,
       deferred: deferredRepairs,
       escalated: outcomeLoop.escalated,
+      pending_initial_findings: pendingSummary,
     },
     council,
     repair,
@@ -1063,6 +1120,7 @@ async function runSelfAuditCycle(env = {}, {
     failure_streaks: failureStreaks,
     repair_fingerprints: repairFingerprints,
     outcome_repairs: outcomeRepairs,
+    pending_outcome_findings: pending,
     resolved_findings: appendResolved(state.resolved_findings, outcomeLoop.resolved),
     capability_ledger: capabilityLedger,
     survival_ledger: survivalLedger,
