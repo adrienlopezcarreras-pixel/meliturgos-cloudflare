@@ -186,6 +186,17 @@ export async function inspectResourceStage({accountId,apiToken,expectedSha,expec
       throw fail('RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID');
     candidateProof=verifyResourceStageBindingDelta({success:true,result:{bindings:version.result.resources.bindings}},
       {success:true,result:{bindings:uploaded.result.resources.bindings}},{expectedSubject,expectedActor,expectedOwner});
+    const moduleBase='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/workers/meliturgos/versions/';
+    const readModules=async id=>{
+      const response=await fetchImpl(moduleBase+id+'?include=modules',{method:'GET',headers:{authorization:'Bearer '+apiToken},
+        redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+      if(response.status!==200)throw fail('RESOURCE_MODULES_UNAVAILABLE');
+      return response.json();
+    };
+    const baselineModules=await readModules(before.cloudflare_version_id);
+    const candidateModules=await readModules(candidateVersion);
+    candidateProof={...candidateProof,...verifyResourceStageModules(baselineModules,candidateModules,
+      {baselineVersion:before.cloudflare_version_id,candidateVersion})};
   }
   if(!(await inspectPowerShellDiscovery('auth-only',fetchImpl,{requireDesktop:true})).ok)throw fail('RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED');
   const after=await observeProductionProvenance(productionOptions);
