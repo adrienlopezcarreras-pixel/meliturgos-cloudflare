@@ -84,3 +84,12 @@ test('fresh non-exhausted Council failure is a bounded transport retry with the 
   }
   assert.equal(providerWaitBlockReason({ ...progress, block_reason: 'DEFERRED_PROVIDER_RETRY_PENDING' }), 'DEFERRED_PROVIDER_RETRY_PENDING');
 });
+
+ test('resource admission blockers stay observable without granting retry or execution', () => {
+  for (const reason of ['AI_BUDGET_EXHAUSTED', 'LOCAL_COMPUTE_DISABLED']) {
+    const progress = { waiting_external: true, job_id: 'held-repair', block_reason: reason, provider_wait_reason: reason };
+    assert.deepEqual(providerWaitProofFields(progress), { provider_wait_reason: reason });
+    assert.equal(providerWaitBlockReason(progress), reason);
+    assert.deepEqual(providerWaitProofFields({ ...progress, waiting_external: false }), {});
+  }
+});
