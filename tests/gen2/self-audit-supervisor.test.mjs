@@ -863,11 +863,13 @@ test('outcome repair retains its job identity and cannot resolve on an incomplet
   const store = new MemoryStateStore();
   const now = Date.UTC(2026, 9, 1, 12);
   let domainMode = 'finding';
+  let job = {id:'repair-job',status:'CLAIMED'};
   const options = {
     bus: fakeBus(), stateStore: store, forceLevel: 'WEEKLY', maxLevel: 'WEEKLY',
     deps: baseDeps({
       getAutonomyControl: async () => ({ max_autonomy: true, paused: false }),
       queueErrorRepairs: async () => ({ ok: true, status: 'ERROR_REPAIRS_QUEUED' }),
+      getDevJob: async () => job,
       listDevJobs: async () => [],
       probeCodeModels: async () => [],
       runD1Retention: async () => ({ ok: true }),
@@ -892,9 +894,17 @@ test('outcome repair retains its job identity and cannot resolve on an incomplet
   assert.equal(partial.report.tasks['domain-audit'].measurement_complete, false);
   assert.deepEqual(partial.report.tasks['domain-audit'].unmeasured_sources, ['watch']);
   domainMode = 'healthy';
-  const third = await runMelSelfAuditSupervisor({}, { ...options, now: now + 2000 });
+  const stillActive = await runMelSelfAuditSupervisor({}, { ...options, now: now + 2000 });
+  assert.ok(stillActive.report.outcome_loop.deferred.some(row=>row.code==='TEST_DOMAIN_FINDING'&&row.status==='CLAIMED'));
+  assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id,'repair-job');
+  job = {id:'repair-job',status:'COMPLETED',updated_at:now+3000};
+  const samePass = await runMelSelfAuditSupervisor({}, { ...options, now: now + 3000 });
+  assert.ok(samePass.report.outcome_loop.deferred.some(row=>row.code==='TEST_DOMAIN_FINDING'&&row.status==='REPAIR_POST_COMPLETION_MEASUREMENT_REQUIRED'));
+  assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING.job_id,'repair-job');
+  const third = await runMelSelfAuditSupervisor({}, { ...options, now: now + 4000 });
   assert.equal(store.state.outcome_repairs.TEST_DOMAIN_FINDING, undefined);
   assert.equal(third.report.outcome_loop.resolved.find(row => row.code === 'TEST_DOMAIN_FINDING').job_id, 'repair-job');
+  assert.equal(third.report.outcome_loop.resolved.find(row => row.code === 'TEST_DOMAIN_FINDING').linked_job_status, 'COMPLETED');
 });
 
 test('expired outcome grace cannot re-admit an active or missing canonical repair', async () => {
