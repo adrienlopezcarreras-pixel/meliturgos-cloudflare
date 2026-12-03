@@ -84,3 +84,15 @@ test('pending and unresolved receipts remain explicit blockers',async()=>{
   assert.equal(p.ok,true);assert.ok(p.blockers.includes('UNRESOLVED_TRACKED_CALLS'));assert.ok(p.blockers.includes('TRACKED_DRAIN_NOT_COMPLETE'));assert.equal(p.activation_authorized,false);
  }
 });
+
+
+test('PR contract checks exact head without credentials or live observation',()=>{
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ assert.match(w,/^  pull_request:/m);
+ const job=w.split('  pr-contract:\n')[1].split('  contract:\n')[0];
+ assert.ok(job.includes("github.event_name == 'pull_request'"));
+ assert.ok(job.includes('github.event.pull_request.head.sha'));
+ assert.ok(job.includes('node --test tests/max2-cutover-readonly-evidence.test.mjs'));
+ assert.doesNotMatch(job,/secrets\.|npm ci|read-max2-cutover-evidence\.mjs/);
+ assert.equal((w.match(/github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/g)||[]).length,2);
+});
