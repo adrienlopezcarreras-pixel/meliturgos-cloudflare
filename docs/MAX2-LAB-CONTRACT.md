@@ -139,3 +139,6 @@ Correctif de moindre privilège 7l : le diagnostic exige désormais `MAX2_CLOUDF
 
 ## Phase 7m — refus des reçus orphelins dans le diagnostic
 Si la table de bascule existe sans ligne de contrôle, le diagnostic exige un registre de reçus entièrement vide avant de rapporter NOT_INITIALIZED. Des reçus orphelins ou un compteur invalide invalident l'observation. Quatre nouveaux tests couvrent aussi le schéma partiel, la révision changeante et les appels ouverts/incertains. Les lectures restent des observations, non une preuve atomique de drainage ni une autorisation de lancement. Aucun appel de production ni changement de configuration.
+
+## Phase 7n — cohérence de l'admission historique avant initialisation
+La garde du runtime refuse désormais un schéma partiel ou un registre contenant des reçus sans contrôle initialisé; l'initialisation explicite ne peut pas adopter des reçus orphelins (condition dans la même instruction SQL). Le mode historique reste compatible avec une absence complète de schéma ou un schéma complet et vide. Deux nouveaux tests SQLite couvrent les deux tables partielles et les quatre états de reçu, sans invocation ni débit. Cette garde ne supprime pas la fenêtre entre lecture et appel des anciens binaires; preuve indépendante de drainage toujours nécessaire. Aucun déploiement.

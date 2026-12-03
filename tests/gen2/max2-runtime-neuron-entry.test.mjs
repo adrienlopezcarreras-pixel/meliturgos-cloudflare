@@ -101,3 +101,29 @@ test('local PC remains available when untracked cloud admission is blocked',()=>
  const answer=await env.AI.run(model,{messages:[{role:'user',content:'fixture'}]});
  assert.equal(answer.response,'local');assert.equal(calls,0);assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
 }));
+
+
+test('partial cutover schema cannot reopen untracked cloud or debit it',async()=>{
+ for(const table of ['mel_neuron_meter_cutover','mel_neuron_legacy_inflight']){
+  const db=sqliteD1();try{
+   await db.prepare('CREATE TABLE '+table+' (id INTEGER PRIMARY KEY)').run();
+   let calls=0;const env=withRuntimeNeuronMeter({DB:db,AI:{run:async()=>{calls++;return result;}}},{now:()=>t});
+   await assert.rejects(env.AI.run(model,input),{code:'METER_UNTRACKED_STATE_UNAVAILABLE'});
+   assert.equal(calls,0);assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
+  }finally{db.close();}
+ }
+});
+test('orphan legacy receipts block untracked cloud and explicit initialization',async()=>{
+ for(const state of ['OPEN','ACCOUNTED','NOT_SENT','UNRESOLVED']){
+  const db=sqliteD1();try{
+   await installNeuronCutoverSchema(db);
+   const spent=['ACCOUNTED','UNRESOLVED'].includes(state)?1:null;
+   await db.prepare("INSERT INTO mel_neuron_legacy_inflight(id,worker_sha,started_at,day,state,finished_at,spent) VALUES(?,?,?,?,?,?,?)").bind('orphan',sha,t,'2026-12-03',state,state==='OPEN'?null:t+1,spent).run();
+   let calls=0;const env=withRuntimeNeuronMeter({DB:db,AI:{run:async()=>{calls++;return result;}}},{now:()=>t});
+   await assert.rejects(env.AI.run(model,input),{code:'METER_UNTRACKED_ADMISSION_DENIED'});
+   assert.equal((await initializeTrackedNeuronMeter(db,{workerSha:sha})).kind,'WAIT');
+   assert.equal((await readNeuronCutover(db)).kind,'WAIT');
+   assert.equal(calls,0);assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
+  }finally{db.close();}
+ }
+});

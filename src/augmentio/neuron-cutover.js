@@ -26,7 +26,7 @@ export async function installNeuronCutoverSchema(db){
 export async function initializeTrackedNeuronMeter(db,{workerSha}={}){
  if(!sha(workerSha))return wait('METER_SHA_INVALID');
  try{
-  const x=await db.prepare("INSERT INTO mel_neuron_meter_cutover(id,phase,revision,worker_sha) VALUES(1,'TRACKED_LEGACY',1,?) ON CONFLICT(id) DO NOTHING").bind(workerSha).run();
+  const x=await db.prepare("INSERT INTO mel_neuron_meter_cutover(id,phase,revision,worker_sha) SELECT 1,'TRACKED_LEGACY',1,? WHERE NOT EXISTS(SELECT 1 FROM mel_neuron_legacy_inflight) ON CONFLICT(id) DO NOTHING").bind(workerSha).run();
   return ack(x)?{kind:'COMMITTED',phase:'TRACKED_LEGACY',revision:1}:wait('METER_INIT_UNCONFIRMED');
  }catch{return wait('METER_INIT_UNCONFIRMED');}
 }
@@ -72,14 +72,17 @@ export async function advanceNeuronCutover(db,{workerSha,expectedRevision,target
 }
 
 // Read-only gate for new-code Workers launched without the tracking flag.
-// No table means the migration schema has not been installed. An installed
-// but empty table allows legacy only before explicit initialization.
+// No cutover tables means the migration schema has not been installed.
+// A complete, empty schema allows legacy only before explicit initialization.
+// Partial schemas or orphan receipts cannot reopen admission.
 // Once initialized, no flag removal can reopen legacy cloud admission.
 export async function observeUntrackedMeterAdmission(db){
  try{
-  const table=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='mel_neuron_meter_cutover'").first();
-  if(!table)return {kind:'OBSERVED_LEGACY_ALLOWED'};
-  const row=await db.prepare("SELECT id FROM mel_neuron_meter_cutover WHERE id=1").first();
-  return row?wait('METER_UNTRACKED_ADMISSION_DENIED'):{kind:'OBSERVED_LEGACY_ALLOWED'};
+  const catalog=await db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('mel_neuron_meter_cutover','mel_neuron_legacy_inflight')").first();
+  if(catalog?.n===0)return {kind:'OBSERVED_LEGACY_ALLOWED'};
+  if(catalog?.n!==2)return wait('METER_UNTRACKED_STATE_UNAVAILABLE');
+  const row=await db.prepare("SELECT (SELECT COUNT(*) FROM mel_neuron_meter_cutover) AS controls,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight) AS receipts").first();
+  if(!uint(row?.controls)||!uint(row?.receipts)||row.controls>1)return wait('METER_UNTRACKED_STATE_UNAVAILABLE');
+  return row.controls===0&&row.receipts===0?{kind:'OBSERVED_LEGACY_ALLOWED'}:wait('METER_UNTRACKED_ADMISSION_DENIED');
  }catch{return wait('METER_UNTRACKED_STATE_UNAVAILABLE');}
 }
