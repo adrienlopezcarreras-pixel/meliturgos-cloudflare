@@ -1,7 +1,7 @@
 import { awaitCompanionProposalForMcp } from '../src/devices/companion-mcp-control.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { maybeHandleComputerApi, COMPUTER_API_BASE, heartbeatMetadataUpdate, submitPowerShellForMcp, lookupPowerShellForMcp } from '../src/devices/computer-companion-api.js';
+import { maybeHandleComputerApi, COMPUTER_API_BASE, CURRENT_COMPANION_ENGINE_VERSION, heartbeatMetadataUpdate, submitPowerShellForMcp, lookupPowerShellForMcp } from '../src/devices/computer-companion-api.js';
 import { maybeHandlePermissionBroker } from '../src/security/permission-broker.js';
 import { CompanionProposalWake } from '../src/devices/companion-proposal-wake.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
@@ -399,7 +399,7 @@ test('Windows Companion preserves interactive desktop geometry and engine self-r
   assert.match(desktop,/CompanionRunning/);
   assert.match(desktop,/StartBackgroundSupervisor/);
   assert.match(desktop,/System\.Threading\.Timer/);
-  assert.match(companion,/\$Version = "1\.5\.35"/);
+  assert.equal(companion.match(/\$Version = "(\d+\.\d+\.\d+)"/)?.[1],CURRENT_COMPANION_ENGINE_VERSION);
   // Heartbeat must report the current on-disk owner switch, not a cached startup flag.
   assert.match(companion,/remote_access_enabled\s*=\s*\$remoteEnabled/);
   assert.match(companion,/try \{ Assert-LocalRemoteAccess; \$remoteEnabled = \$true \} catch \{\}/);
