@@ -6,6 +6,7 @@ const schema='mel.max2.cutover-readonly.v1';
 const wait=code=>({ok:false,schema,code,activation_authorized:false});
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const uint=x=>Number.isSafeInteger(x)&&x>=0;
+const ownerSnapshot=x=>({paused:x.paused,max_autonomy:x.max_autonomy,pause_class:x.pause_class,control_version:x.control_version,owner_control_version:x.owner_control_version,launch_approved_sha:x.launch_approved_sha});
 const CATALOG_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ('mel_neuron_meter_cutover','mel_neuron_legacy_inflight') ORDER BY name";
 const STATE_SQL="SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='OPEN') AS open_count,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='UNRESOLVED') AS unresolved_count FROM mel_neuron_meter_cutover WHERE id=1";
 export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fetchImpl=fetch}={}){
@@ -37,13 +38,18 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const control=await readAutonomyD1Evidence({...access,databaseId});
   if(!control.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   const second=await snapshot();
+  const controlAfter=await readAutonomyD1Evidence({...access,databaseId});
+  if(!controlAfter.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
+  if(JSON.stringify(ownerSnapshot(control))!==JSON.stringify(ownerSnapshot(controlAfter)))return wait('CUTOVER_OWNER_CONTROL_CHANGED');
   const after=await observeProductionProvenance(access);
   if(before.deployed_sha!==after.deployed_sha||before.cloudflare_version_id!==after.cloudflare_version_id||JSON.stringify(first)!==JSON.stringify(second))return wait('CUTOVER_OBSERVATION_CHANGED');
   const blockers=['INDEPENDENT_OLD_WORKER_DRAIN_PROOF_REQUIRED','SHARED_RUNTIME_NOT_ACTIVATED'];
   if(first.phase!=='SHARED_READY')blockers.push('TRACKED_DRAIN_NOT_COMPLETE');
   if(first.worker_sha&&first.worker_sha!==after.deployed_sha)blockers.push('CUTOVER_WORKER_SHA_MISMATCH');
   if(first.open_count||first.unresolved_count)blockers.push('UNRESOLVED_TRACKED_CALLS');
-  return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:{paused:control.paused,pause_class:control.pause_class,owner_control_version:control.owner_control_version},rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  if(control.paused||!control.max_autonomy)blockers.push('OWNER_CONTROL_NOT_RUNNING');
+  if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
+  return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
  }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
