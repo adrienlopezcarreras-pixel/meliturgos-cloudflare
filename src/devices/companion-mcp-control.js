@@ -173,6 +173,9 @@ export function safeSnapshot(snapshot = {}) {
     })),
     ...(monitors ? { monitors } : {}),
     ...(uiEvents ? { ui_event_epoch: eventEpoch, ui_events: uiEvents } : {}),
+    // UIA elements carry the native rectangle center, not its upper-left corner.
+    // Window/monitor geometry uses an upper-left origin instead.
+    ...(safeElements.length ? { element_coordinates: "virtual-desktop-center", geometry_coordinates: "virtual-desktop-top-left" } : {}),
     elements: safeElements,
     ...(sensitiveContentDetected ? { sensitive_content_detected: true } : {})
   };

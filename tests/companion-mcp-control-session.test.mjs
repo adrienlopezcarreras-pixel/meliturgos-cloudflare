@@ -293,3 +293,19 @@ test('native Express observation redacts foreground title before emitting it', (
   assert.match(express, /window_title = \(Protect-ObservationText \$title\.ToString\(\)\)/);
   assert.match(express, /sensitive_content_detected = \(Test-SensitiveObservationText \$title\.ToString\(\)\)/);
 });
+
+
+test('UIA element coordinates are screen centers, distinct from window geometry', () => {
+  const output = safeSnapshot({ elements: [{ i: 1, type: 'Button', name: 'Firefox', x: 116, y: 1044, w: 66, h: 72 }],
+    open_windows: [{ process: 'firefox', title: 'Browser', window_handle: '123', geometry: { x: -11, y: -11, width: 1942, height: 1030 } }] });
+  assert.equal(output.element_coordinates, 'virtual-desktop-center');
+  assert.equal(output.geometry_coordinates, 'virtual-desktop-top-left');
+  assert.equal(output.elements[0].x, 116);
+  assert.equal(output.elements[0].y, 1044);
+  assert.equal(output.elements[0].width, 66);
+  assert.deepEqual(output.open_windows[0].geometry, { x: -11, y: -11, width: 1942, height: 1030 });
+  assert.equal(safeSnapshot({}).element_coordinates, undefined);
+  const native = extract(engine, 'function Get-UiSnapshot(', '\nfunction Perform-Step');
+  assert.ok(native.includes('$rect.X + $rect.Width / 2'));
+  assert.ok(native.includes('$rect.Y + $rect.Height / 2'));
+});
