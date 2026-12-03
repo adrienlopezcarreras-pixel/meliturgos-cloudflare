@@ -15,13 +15,13 @@ async function context(s,o){
  if(ctx.kind!=='SYNTHETIC_CONTEXT')return null;
  return {req:ctx.requests[o.stepIndex],step,digest};
 }
-async function recover(db,s,o,c){
+async function recover(db,s,o,c,observeOnly=false){
  const r=await db.prepare('SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind(key(c.req.id)).first();
  if(!r)return null;
  if(r.status!==status||typeof r.metadata_json!=='string'||r.metadata_json.length>262144)return wait('LAB_DISPATCH_JOURNAL_INVALID');
  const j=JSON.parse(r.metadata_json);
  if(j?.schema!=='mel.max2.mock-journal/v1'||j.id!==c.req.id||j.missionId!==c.req.missionId||j.day!==c.req.day||j.fixture?.requestDigest!==c.digest)return wait('LAB_DISPATCH_JOURNAL_INVALID');
- return reconcileMax2MeasuredFixtureLab(db,s,{...o,fixture:j.fixture});
+ return reconcileMax2MeasuredFixtureLab(db,s,{...o,fixture:j.fixture,observeOnly});
 }
 export async function recoverMax2MockDispatchLab(db,s,opts={}){
  try{
@@ -53,4 +53,13 @@ export async function tickMax2MockDispatchLab(db,s,{mockInvoke,...opts}={}){
   if(x?.success!==true||x?.meta?.changes!==1)return wait('LAB_DISPATCH_JOURNAL_UNCONFIRMED');
   return await recover(db,snapshot,o,c)||wait('LAB_DISPATCH_RESULT_UNKNOWN');
  }catch{return wait('LAB_DISPATCH_UNCONFIRMED');}
+}
+
+ // Strictly passive evidence lookup: never settles a STARTED receipt.
+export async function readMax2MockDispatchEvidenceLab(db,s,opts={}){
+ try{
+  const snapshot=structuredClone(s),o=structuredClone(opts),c=await context(snapshot,o);
+  if(!c)return wait('LAB_DISPATCH_CONTEXT_INVALID');
+  return await recover(db,snapshot,o,c,true)||wait('LAB_DISPATCH_RESULT_UNKNOWN');
+ }catch{return wait('LAB_DISPATCH_RECOVERY_UNAVAILABLE');}
 }

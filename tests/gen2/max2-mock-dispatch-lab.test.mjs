@@ -121,3 +121,41 @@ test('malformed durable journal blocks recovery and new invocation',()=>fixture(
  assert.equal((await dispatch(db,fn)).code,'LAB_DISPATCH_JOURNAL_INVALID');assert.equal(calls,0);
  assert.deepEqual(await q(db),{neurons:100,calls:0});
 }));
+
+import {readMax2MeasuredMissionProofLab} from '../../src/evolution/max2-measured-mission-proof-lab.js';
+import {readMax2MockDispatchEvidenceLab} from '../../src/evolution/max2-mock-dispatch-lab.js';
+const measuredProof=(x,patch={})=>({...proofs[1],outputDigest:x.outputDigest,evidenceDigest:x.evidenceDigest,...patch});
+const qualify=(db,pr,patch={})=>readMax2MeasuredMissionProofLab(db,snapshot,{...options,proofs:pr,messagesByStep:[messages,messages],...patch});
+const completed=async(db,res=result)=>{await boot(db);const fn=async()=>res;assert.equal((await dispatch(db,fn)).status,'RESERVED');const x=await dispatch(db,fn);assert.equal(x.kind,'MEASURED_FIXTURE_SETTLED');return x;};
+test('measured prefix requires exact journal-backed output and receipt',()=>fixture(async db=>{
+ const x=await completed(db);
+ assert.equal((await qualify(db,[proofs[0],measuredProof(x)])).kind,'MEASURED_LAB_PREFIX_VERIFIED');
+ assert.deepEqual(await q(db),{neurons:66,calls:1});
+}));
+test('settled bound overrun is billed but cannot qualify',()=>fixture(async db=>{
+ const x=await completed(db,{response:'too large',usage:{prompt_tokens:1000,completion_tokens:2000}});
+ assert.equal((await qualify(db,[proofs[0],measuredProof(x)])).code,'LAB_MEASURED_PROOF_OUTPUT_UNUSABLE');
+ assert.deepEqual(await q(db),{neurons:169,calls:1});
+}));
+test('empty answer is billed but cannot qualify',()=>fixture(async db=>{
+ const x=await completed(db,{response:'',usage:{prompt_tokens:1000,completion_tokens:0}});
+ assert.equal((await qualify(db,[proofs[0],measuredProof(x)])).code,'LAB_MEASURED_PROOF_OUTPUT_UNUSABLE');
+ assert.deepEqual(await q(db),{neurons:32,calls:1});
+}));
+test('forged output digest with correct accounting evidence cannot qualify',()=>fixture(async db=>{
+ const x=await completed(db);
+ assert.equal((await qualify(db,[proofs[0],measuredProof(x,{outputDigest:dg(99)})])).code,'LAB_MEASURED_PROOF_DIGEST_MISMATCH');
+}));
+test('missing journal or different messages cannot qualify a settled receipt',()=>fixture(async db=>{
+ const x=await completed(db);
+ assert.equal((await qualify(db,[proofs[0],measuredProof(x)],{messagesByStep:[[{role:'user',content:'other'}],messages]})).code,'LAB_MEASURED_PROOF_RESULT_REQUIRED');
+ await db.prepare('DELETE FROM dev_bridge_state WHERE bridge_id=?').bind('max2-lab:mock-result:'+x.id).run();
+ assert.equal((await qualify(db,[proofs[0],measuredProof(x)])).code,'LAB_MEASURED_PROOF_RESULT_REQUIRED');
+}));
+test('read-only evidence lookup cannot settle a journal after storage interruption',()=>fixture(async db=>{
+ await boot(db);const fn=async()=>result;const a=await dispatch(db,fn);assert.equal(a.status,'RESERVED');
+ const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE max2_lab_global_receipts SET'))return stmt;return {bind(...v){stmt.bind(...v);this.to=v[0];return this;},async run(){if(this.to==='SETTLED')throw Error('interrupted');return stmt.run();}};}};
+ assert.equal((await dispatch(race,fn)).kind,'WAIT');
+ assert.equal((await readMax2MockDispatchEvidenceLab(db,snapshot,options)).code,'LAB_MEASURED_NOT_SETTLED');
+ assert.deepEqual(await q(db),{neurons:100,calls:0});
+}));

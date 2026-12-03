@@ -20,7 +20,7 @@ export async function max2MeasuredFixtureRequestDigest(step,messages){
  if(JSON.stringify(normalized).length>262144)return null;
  return hash(['max2-lab-measured-request-v1',step.phase,step.model,step.bound.inputTokens,step.bound.outputTokens,normalized]);
 }
-export async function reconcileMax2MeasuredFixtureLab(db,s,{cloudPlan,configuredCap,stepIndex,messages,fixture,now}={}){
+export async function reconcileMax2MeasuredFixtureLab(db,s,{cloudPlan,configuredCap,stepIndex,messages,fixture,now,observeOnly=false}={}){
  if(![0,1].includes(stepIndex)||!uint(now)||!db?.prepare)return wait('LAB_MEASURED_CONTEXT_INVALID');
  try{
   // Copy before asynchronous work: digest, cost and settlement use one input.
@@ -48,6 +48,7 @@ export async function reconcileMax2MeasuredFixtureLab(db,s,{cloudPlan,configured
   const payload={id:req.id,actualNeurons:actual,evidenceDigest:evidence,outputDigest,withinBounds,usableOutput:withinBounds&&typeof text==='string'&&text.trim().length>0};
   if(row.status==='SETTLED')return row.actual===actual&&row.evidence===evidence?{kind:'OBSERVED_SETTLED',...payload}:wait('LAB_MEASURED_RESULT_CONFLICT');
   if(row.status!=='STARTED')return wait('LAB_MEASURED_NOT_STARTED');
+  if(observeOnly===true)return wait('LAB_MEASURED_NOT_SETTLED');
   // Account even if the answer is unusable or the bound was breached; never
   // hide consumption. No authorization required to settle already sent work.
   const x=await transitionGlobalQuotaLab(db,{id:req.id,day:req.day,now,type:'SETTLE',actual,evidence});
