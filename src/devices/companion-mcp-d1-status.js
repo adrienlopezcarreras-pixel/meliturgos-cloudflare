@@ -34,6 +34,8 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.heartbeat_diag.receipt_failure') END AS receipt_failure
       , CASE WHEN platform = 'windows' AND json_valid(metadata)
+        THEN json_extract(metadata, '$.heartbeat_diag.receipt_http_status') END AS receipt_http_status
+      , CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.command_queue_diag.state') END AS command_queue_state
       , CASE WHEN platform = 'windows' AND json_valid(metadata)
         THEN json_extract(metadata, '$.command_queue_diag.received_at') END AS command_queue_seen
@@ -99,7 +101,9 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         ? { receipt_delivery: row.receipt_delivery,
           ...(row.receipt_delivery === "retry_pending" &&
             ["ack_mismatch", "http_rejected", "transport_or_local_failure"].includes(row.receipt_failure)
-            ? { receipt_failure: row.receipt_failure } : {}) } : {}),
+            ? { receipt_failure: row.receipt_failure,
+                ...(row.receipt_failure === "http_rejected" && Number.isInteger(row.receipt_http_status) && row.receipt_http_status >= 400 && row.receipt_http_status <= 599
+                  ? { receipt_http_status: row.receipt_http_status } : {}) } : {}) } : {}),
       ...(online && freshEngine && Number(row?.halted) !== 1 && ["active", "legacy", "inactive"].includes(row?.local_control_grant)
         ? { local_control_grant: row.local_control_grant } : {}),
       ...(online && freshEngine && ["connected", "http_fallback"].includes(row?.wake_state)
