@@ -481,7 +481,7 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
         if(url.includes('/workers/workers/meliturgos/versions/')&&url.endsWith('?include=modules')){
           const id=new URL(url).pathname.split('/').at(-1);
           if(mode==='modules-unavailable')return new Response('',{status:403});
-          return Response.json({success:true,result:{id,main_module:'index.js',...(mode==='preparation-assets'?{assets:{config:{}},migration_tag:'fixture-migration'}:{}),modules:[
+          return Response.json({success:true,result:{id,bindings:mode==='stateful-missing'?undefined:resourceSettings.result.bindings,main_module:'index.js',...(mode==='preparation-assets'?{assets:{config:{}},migration_tag:'fixture-migration'}:{}),modules:[
             {name:'index.js',content_type:'application/javascript+module',content_base64:Buffer.from(mode==='modules-changed'&&id===candidateVersion?'different code':'fixture code').toString('base64')}
           ]}});
         }
@@ -512,12 +512,13 @@ test('resource preflight correlates both live versions, exact SHA and issuer-onl
   await assert.rejects(run('wrong-resource-version'),/RESOURCE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('early-exposure'),/RESOURCE_ISSUER_ONLY_DISCOVERY_FAILED/);
   await assert.rejects(run('drift'),/RESOURCE_PREFLIGHT_BASELINE_CHANGED/);
-  assert.deepEqual(await run('ok',candidateVersion),{...proof,candidate_version:candidateVersion,binding_delta_verified:true,secret_values_verified:false,code_identity_verified:false,module_identity_verified:true,module_count:1,runtime_metadata_verified:true});
+  assert.deepEqual(await run('ok',candidateVersion),{...proof,candidate_version:candidateVersion,binding_delta_verified:true,secret_values_verified:false,code_identity_verified:false,module_identity_verified:true,module_count:1,runtime_metadata_verified:true,stateful_metadata_verified:true,asset_config_verified:false,durable_namespace_identity_verified:false,durable_namespace_count:0,asset_content_verified:false,durable_data_verified:false});
   await assert.rejects(run('candidate-drift',candidateVersion),/RESOURCE_UNRELATED_BINDINGS_CHANGED/);
   await assert.rejects(run('runtime-missing',candidateVersion),/RESOURCE_RUNTIME_UNAVAILABLE/);
   await assert.rejects(run('runtime-changed',candidateVersion),/RESOURCE_RUNTIME_CHANGED/);
   await assert.rejects(run('modules-unavailable',candidateVersion),/RESOURCE_MODULES_UNAVAILABLE/);
   await assert.rejects(run('modules-changed',candidateVersion),/RESOURCE_MODULES_CHANGED/);
+  await assert.rejects(run('stateful-missing',candidateVersion),/RESOURCE_STATEFUL_METADATA_UNAVAILABLE/);
   await assert.rejects(run('candidate-wrong-id',candidateVersion),/RESOURCE_CANDIDATE_VERSION_SETTINGS_INVALID/);
   await assert.rejects(run('ok',resVersion),/RESOURCE_CANDIDATE_ALREADY_SERVING/);
   await assert.rejects(run('ok','latest'),/RESOURCE_CANDIDATE_VERSION_INVALID/);
@@ -808,4 +809,31 @@ test('preparation inventory is owner-gated, read-only and distinct from candidat
   assert.match(workflow,/Preparation inventory and existing candidate inspection are distinct modes/);
   assert.match(workflow,/CLOUDFLARE_API_TOKEN: \$\{\{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN \}\}/);
   assert.doesNotMatch(workflow,/secrets\.CLOUDFLARE_API_TOKEN|wrangler|contents: write/);
+});
+
+test('stateful resource identity checks assets config and exact live Durable Object namespace',async()=>{
+  const {verifyResourceStageStatefulMetadata:check}=await import('../scripts/check-companion-resource-stage.mjs');
+  const ids={baselineVersion:'11111111-1111-1111-1111-111111111111',candidateVersion:'22222222-2222-2222-2222-222222222222'};
+  const baseline={success:true,result:{id:ids.baselineVersion,
+    bindings:[{name:'ASSETS',type:'assets'},{name:'COMPANION_PROPOSAL_WAKE',type:'durable_object_namespace',class_name:'CompanionProposalWake',namespace_id:'a'.repeat(32)}],
+    assets:{config:{run_worker_first:true,not_found_handling:'none'},jwt:'fixture-sensitive-token'},
+    exports:{CompanionProposalWake:{type:'durable-object',storage:'sqlite',state:'created'},default:{type:'worker',state:'created'}}}};
+  const candidate=structuredClone(baseline);candidate.result.id=ids.candidateVersion;candidate.result.bindings.reverse();candidate.result.assets.jwt='other-token';
+  const proof=check(baseline,candidate,ids);
+  assert.deepEqual(proof,{stateful_metadata_verified:true,asset_config_verified:true,durable_namespace_identity_verified:true,durable_namespace_count:1,asset_content_verified:false,durable_data_verified:false,activation_approved:false});
+  assert.doesNotMatch(JSON.stringify(proof),/fixture-sensitive-token|other-token|CompanionProposalWake/);
+  const alter=fn=>{const c=structuredClone(candidate);fn(c.result);return c;};
+  for(const [fn,error] of [
+    [v=>delete v.bindings,'RESOURCE_STATEFUL_METADATA_UNAVAILABLE'],
+    [v=>v.bindings.push(v.bindings[0]),'RESOURCE_STATEFUL_METADATA_UNAVAILABLE'],
+    [v=>delete v.assets.config,'RESOURCE_ASSET_CONFIG_UNAVAILABLE'],
+    [v=>v.assets.config.run_worker_first=false,'RESOURCE_STATEFUL_METADATA_CHANGED'],
+    [v=>delete v.exports,'RESOURCE_DURABLE_EXPORTS_UNAVAILABLE'],
+    [v=>delete v.bindings.find(b=>b.type==='durable_object_namespace').namespace_id,'RESOURCE_DURABLE_NAMESPACE_UNAVAILABLE'],
+    [v=>v.bindings.find(b=>b.type==='durable_object_namespace').namespace_id='b'.repeat(32),'RESOURCE_STATEFUL_METADATA_CHANGED'],
+    [v=>v.bindings.find(b=>b.type==='durable_object_namespace').script_name='other-worker','RESOURCE_DURABLE_EXTERNAL_NAMESPACE_UNSUPPORTED'],
+    [v=>v.exports.CompanionProposalWake.state='deleted','RESOURCE_DURABLE_EXPORT_NOT_LIVE'],
+    [v=>v.exports.CompanionProposalWake.storage='legacy-kv','RESOURCE_STATEFUL_METADATA_CHANGED'],
+    [v=>v.exports.NewClass={type:'durable-object',storage:'sqlite',state:'created'},'RESOURCE_STATEFUL_METADATA_CHANGED']
+  ])assert.throws(()=>check(baseline,alter(fn),ids),new RegExp(error));
 });
