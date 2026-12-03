@@ -19,28 +19,54 @@ export async function readSupervisionHealth(db, { now = Date.now(), env = {} } =
   const unknown = reason => ({ observed: false, reason });
   if (!db?.prepare) return unknown('DB_UNAVAILABLE');
   try {
+    const hour = 3600000;
+    const cadence = (value, fallback, min, max) => Number.isFinite(Number(value))
+      ? Math.max(min, Math.min(max, Number(value))) : fallback;
+    const weeklyCadence = cadence(env.MEL_SELF_AUDIT_WEEKLY_MS,7*24*hour,3*24*hour,14*24*hour);
     const row = await db.prepare(`SELECT
       json_extract(state_json,'$.last_runs.HEARTBEAT') AS heartbeat_at,
       json_extract(state_json,'$.last_runs.WEEKLY') AS weekly_at,
       json_type(state_json,'$.outcome_repairs') AS repair_type,
       (SELECT count(*) FROM json_each(state_json,'$.outcome_repairs')) AS tracked_repairs,
+      json_type(state_json,'$.pending_outcome_findings') AS pending_type,
+      (SELECT count(*) FROM json_each(state_json,'$.pending_outcome_findings') AS p
+        WHERE p.type<>'object' OR p.key NOT IN ('domain-audit','development-audit')
+        OR CASE WHEN p.type='object' THEN
+          COALESCE(json_type(p.value,'$.findings'),'')<>'array'
+          OR COALESCE(json_type(p.value,'$.observed_at'),'')<>'integer'
+          OR json_extract(p.value,'$.observed_at')<=0
+          OR json_extract(p.value,'$.observed_at')>?
+          OR COALESCE(json_type(p.value,'$.needs_refresh'),'') NOT IN ('true','false')
+          ELSE 1 END) AS pending_invalid,
+      (SELECT COALESCE(sum(CASE WHEN p.type='object' THEN json_array_length(p.value,'$.findings') ELSE 0 END),0)
+        FROM json_each(state_json,'$.pending_outcome_findings') AS p) AS pending_count,
+      (SELECT COALESCE(sum(CASE WHEN p.type='object' THEN CASE WHEN
+        json_extract(p.value,'$.needs_refresh')=1 OR json_extract(p.value,'$.observed_at')<=?
+        THEN json_array_length(p.value,'$.findings') ELSE 0 END ELSE 0 END),0)
+        FROM json_each(state_json,'$.pending_outcome_findings') AS p) AS pending_refresh,
+      (SELECT count(*) FROM json_each(state_json,'$.pending_outcome_findings') AS p
+        WHERE CASE WHEN p.type='object' THEN json_extract(p.value,'$.truncated')=1 ELSE 0 END) AS pending_truncated,
       json_extract(state_json,'$.last_report.task_failure_count') AS last_pass_failures,
       json_extract(state_json,'$.last_report.generated_at') AS last_pass_at
-      FROM mel_self_audit_state WHERE id=?`).bind('mel-self-audit-supervisor').first();
+      FROM mel_self_audit_state WHERE id=?`).bind(now,now-weeklyCadence,'mel-self-audit-supervisor').first();
     if (!row) return unknown('NO_PERSISTED_STATE');
     const timestamp = value => Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= now ? Number(value) : null;
-    const cadence = (value, fallback, min, max) => Number.isFinite(Number(value))
-      ? Math.max(min, Math.min(max, Number(value))) : fallback;
-    const hour = 3600000;
     const heartbeat = timestamp(row.heartbeat_at);
     const weekly = timestamp(row.weekly_at);
     const heartbeatDue = !heartbeat || now - heartbeat > 2 * cadence(env.MEL_SELF_AUDIT_HEARTBEAT_MS,hour,hour/4,6*hour);
-    const weeklyDue = !weekly || now - weekly > 2 * cadence(env.MEL_SELF_AUDIT_WEEKLY_MS,7*24*hour,3*24*hour,14*24*hour);
+    const weeklyDue = !weekly || now - weekly > 2 * weeklyCadence;
     const count = value => Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
     const repairs = row.repair_type === 'object' ? count(row.tracked_repairs) : null;
+    const pendingMeasured = row.pending_type === 'object' && row.pending_invalid === 0
+      && Number.isSafeInteger(row.pending_count) && row.pending_count >= 0
+      && Number.isSafeInteger(row.pending_refresh) && row.pending_refresh >= 0
+      && row.pending_refresh <= row.pending_count;
     const lastPass = typeof row.last_pass_at === 'string' ? timestamp(Date.parse(row.last_pass_at)) : null;
     return { observed: true, heartbeat_at: heartbeat, weekly_at: weekly,
       heartbeat_overdue: heartbeatDue, weekly_overdue: weeklyDue, tracked_repairs: repairs,
+      pending_findings: pendingMeasured ? row.pending_count : null,
+      pending_refresh: pendingMeasured ? row.pending_refresh : null,
+      pending_truncated: pendingMeasured ? row.pending_truncated > 0 : null,
       last_pass_at: lastPass, last_pass_failures: lastPass && row.last_pass_failures != null ? count(row.last_pass_failures) : null };
   } catch { return unknown('STATE_READ_UNAVAILABLE'); }
 }
@@ -229,7 +255,10 @@ export function buildHealthDashboard({
     const pending = Number.isSafeInteger(supervision.tracked_repairs) ? supervision.tracked_repairs : null;
     const failures = Number.isSafeInteger(supervision.last_pass_failures) ? supervision.last_pass_failures : null;
     const overdue = supervision.heartbeat_overdue === true || supervision.weekly_overdue === true;
-    const status = !observed ? 'UNKNOWN' : overdue || pending === null || pending > 0 || failures === null || failures > 0 ? 'WARN' : 'OK';
+    const pendingFindings = Number.isSafeInteger(supervision.pending_findings) && supervision.pending_findings >= 0 ? supervision.pending_findings : null;
+    const pendingRefresh = Number.isSafeInteger(supervision.pending_refresh) && supervision.pending_refresh >= 0 ? supervision.pending_refresh : null;
+    const status = !observed ? 'UNKNOWN' : overdue || pending === null || pending > 0 || failures === null || failures > 0
+      || pendingFindings === null || pendingFindings > 0 || pendingRefresh === null || supervision.pending_truncated === true ? 'WARN' : 'OK';
     components.push(component('self_audit_supervision', 'Supervision autonome', status,
       !observed ? 'État persistant non disponible' :
         overdue ? 'Un passage de supervision est en retard ou non prouvé' :
@@ -238,7 +267,9 @@ export function buildHealthDashboard({
       { observed, heartbeat_at: supervision.heartbeat_at ?? null, weekly_at: supervision.weekly_at ?? null,
         heartbeat_overdue: observed ? supervision.heartbeat_overdue === true : null,
         weekly_overdue: observed ? supervision.weekly_overdue === true : null,
-        tracked_repairs: pending, last_pass_failures: failures, last_pass_at: supervision.last_pass_at ?? null }));
+        tracked_repairs: pending, pending_findings: pendingFindings, pending_refresh: pendingRefresh,
+        pending_truncated: typeof supervision.pending_truncated === 'boolean' ? supervision.pending_truncated : null,
+        last_pass_failures: failures, last_pass_at: supervision.last_pass_at ?? null }));
   }
   if (companion) {
     // Device presence is optional infrastructure, not an authorization or
@@ -299,6 +330,10 @@ export function buildHealthDashboard({
   if (supervision?.observed === true) {
     if (supervision.heartbeat_overdue || supervision.weekly_overdue) alerts.push({severity:'WARN',code:'SELF_AUDIT_CADENCE_OVERDUE'});
     if (supervision.tracked_repairs > 0) alerts.push({severity:'WARN',code:'SELF_AUDIT_REPAIRS_TRACKED',count:supervision.tracked_repairs});
+    if (!Number.isSafeInteger(supervision.pending_findings)) alerts.push({severity:'WARN',code:'SELF_AUDIT_PENDING_UNMEASURED'});
+    else if (supervision.pending_findings>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_FINDINGS_PENDING',count:supervision.pending_findings});
+    if (supervision.pending_refresh>0) alerts.push({severity:'WARN',code:'SELF_AUDIT_PENDING_REFRESH_REQUIRED',count:supervision.pending_refresh});
+    if (supervision.pending_truncated===true) alerts.push({severity:'WARN',code:'SELF_AUDIT_PENDING_TRUNCATED'});
     if (supervision.last_pass_failures > 0) alerts.push({severity:'WARN',code:'SELF_AUDIT_PASS_FAILURES',count:supervision.last_pass_failures});
   }
   if (criticalFailures.length) alerts.push({ severity: 'ERROR', code: 'CRITICAL_NOT_READY', items: criticalFailures });
