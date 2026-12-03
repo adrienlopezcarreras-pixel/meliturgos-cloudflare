@@ -223,3 +223,38 @@ test('dashboard counts deferred findings and expiry without leaking their conten
     assert.equal((await readSupervisionHealth(db,{now})).pending_findings,null);
   } finally {db.close();}
 });
+
+test('healthy heartbeat cannot conceal persistent audit failures or missing cadence evidence', async()=>{
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try{
+    const now=Date.parse(NOW);
+    await db.prepare('CREATE TABLE mel_self_audit_state(id TEXT PRIMARY KEY,state_json TEXT NOT NULL)').run();
+    const state={last_runs:{HEARTBEAT:now,DAILY:now-8*86400000,WEEKLY:now,MONTHLY:now-61*86400000},
+      failure_streaks:{'private-monthly-task':3,'private-daily-task':1,heartbeat:0},
+      outcome_repairs:{},pending_outcome_findings:{},
+      last_report:{generated_at:NOW,task_failure_count:0,unresolved_failure_count:2}};
+    await db.prepare('INSERT INTO mel_self_audit_state VALUES(?,?)').bind('mel-self-audit-supervisor',JSON.stringify(state)).run();
+    const supervision=await readSupervisionHealth(db,{now});
+    assert.equal(supervision.daily_overdue,false); // actual DAILY default is weekly
+    assert.equal(supervision.monthly_overdue,true);
+    assert.equal(supervision.persistent_failures,2);
+    assert.equal(supervision.recurring_failures,1);
+    const dashboard=buildHealthDashboard(healthyInput({supervision}));
+    assert.equal(dashboard.state,'WARN');
+    assert.ok(dashboard.alerts.some(x=>x.code==='SELF_AUDIT_PERSISTENT_FAILURES'&&x.count===2));
+    assert.ok(dashboard.alerts.some(x=>x.code==='SELF_AUDIT_UNRESOLVED_FAILURES'&&x.count===2));
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-/);
+    const custom=await readSupervisionHealth(db,{now,env:{MEL_SELF_AUDIT_DAILY_MS:86400000}});
+    assert.equal(custom.daily_overdue,true);
+    state.failure_streaks={'invalid':-1};
+    await db.prepare('UPDATE mel_self_audit_state SET state_json=?').bind(JSON.stringify(state)).run();
+    assert.equal((await readSupervisionHealth(db,{now})).persistent_failures,null);
+    state.failure_streaks={};
+    state.last_runs.DAILY=now;state.last_runs.MONTHLY=now;
+    state.last_report.unresolved_failure_count=0;
+    await db.prepare('UPDATE mel_self_audit_state SET state_json=?').bind(JSON.stringify(state)).run();
+    const clear=await readSupervisionHealth(db,{now});
+    assert.equal(buildHealthDashboard(healthyInput({supervision:clear})).components.find(x=>x.id==='self_audit_supervision').status,'OK');
+  }finally{db.close();}
+});
