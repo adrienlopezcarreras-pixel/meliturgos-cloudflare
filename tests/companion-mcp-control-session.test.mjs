@@ -309,3 +309,38 @@ test('UIA element coordinates are screen centers, distinct from window geometry'
   assert.ok(native.includes('$rect.X + $rect.Width / 2'));
   assert.ok(native.includes('$rect.Y + $rect.Height / 2'));
 });
+
+
+test('guarded Firefox text context is opaque and omitted on sensitive or malformed snapshots', () => {
+  const token = 'a'.repeat(64);
+  assert.equal(safeSnapshot({input_context:token}).input_context,token);
+  for(const snapshot of [
+    {input_context:'wrong'},
+    {input_context:'A'.repeat(64)},
+    {input_context:token,sensitive_content_detected:true},
+    {input_context:token,elements:[{is_password:true}]},
+  ]) assert.equal(safeSnapshot(snapshot).input_context,undefined);
+});
+
+test('guarded Firefox text context is included in signed payload and idempotency comparison, never claimed by legacy engine', () => {
+  const mcp = readFileSync(new URL('../src/devices/companion-mcp-readonly.js', import.meta.url),'utf8');
+  assert.match(mcp,/expected_input_context: \{ type: "string", pattern: "\^\[a-f0-9\]\{64\}\$"/);
+  assert.match(mcp,/Object\.hasOwn\(args, "expected_input_context"\) && \(args\.action !== "windows\.input\.type"/);
+  assert.match(control,/expected_input_context: args\.expected_input_context/);
+  assert.match(worker,/INVALID_EXPECTED_INPUT_CONTEXT/);
+  assert.match(worker,/expected_input_context:expectedContext/);
+  assert.match(worker,/expectedContext!==undefined\?"1\.5\.36"/);
+  assert.match(worker,/payload\.expected_input_context!==undefined&&\(!supportsInputContext\|\|!versionAtLeast/);
+  assert.match(engine,/input_context_binding=1/);
+  const action=extract(engine,'function Invoke-SignedProposal','function Poll-SignedProposalOnce');
+  assert.ok(action.indexOf('Assert-SignedInputContext $foreground $inputContext') < action.indexOf('Confirm-SignedAction'));
+  assert.match(action,/Type-Text \$typedText \$foreground \$inputContext/);
+  const paste=engine.slice(engine.indexOf('function Type-Text'),engine.indexOf('function Type-Text')+2500);
+  assert.ok(paste.indexOf('Assert-SignedInputContext $ExpectedForeground $ExpectedContext') < paste.indexOf('SendWait("^v")'));
+  const identity=extract(engine,'function Get-SignedInputContext','function Assert-SignedInputContext');
+  assert.match(identity,/TabsToolbar/);
+  assert.match(identity,/SelectionItemPattern/);
+  assert.match(identity,/GetRuntimeId\(\)/);
+  assert.match(identity,/\$selected\.Count -ne 1/);
+  assert.doesNotMatch(identity,/ValuePattern|DocumentRange/);
+});
