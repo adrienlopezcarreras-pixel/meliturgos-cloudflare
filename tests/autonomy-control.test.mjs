@@ -279,3 +279,34 @@ test('stale automatic MAX writers cannot restore a rejected SHA over a staged ro
     }
   } finally {db.close();}
 });
+
+test('runtime launch binding cannot overwrite rollback or owner STOP during readiness', async () => {
+  const sha='a'.repeat(40);
+  for (const stop of [
+    {source:'release-rollback-restore',reason:'restore-predeploy-autonomy-state'},
+    {source:'owner-ui',reason:'owner-stop'},
+  ]) {
+    const db=sqliteD1();
+    try {
+      await setOwnerMaxAutonomy(db,{enabled:true,paused:false,source:'owner-ui',launch_approved_sha:null});
+      let staged,readinessCalls=0;
+      await assert.rejects(()=>runAutonomyRuntimeTick({DB:db,MEL_DEPLOYED_GIT_SHA:sha},{
+        ignoreNeuronBudget:true,
+        localPcReady:async()=>({ok:false,code:'LOCAL_COMPUTE_DISABLED'}),
+        prepareLaunch:async()=>{
+          readinessCalls++;
+          staged=await setAutonomyControl(db,{...stop,paused:true,max_autonomy:false,launch_approved_sha:null});
+          return {ok:true,readiness:{launch_ready:true,candidate_sha:sha}};
+        },
+        fetchImpl:async()=>{throw Error('unexpected external fetch');},
+      }),e=>e?.code==='AUTONOMY_CONTROL_CHANGED');
+      assert.equal(readinessCalls,1);
+      const current=await getAutonomyControl(db);
+      assert.equal(current.updated_at,staged.updated_at);
+      assert.equal(current.source,stop.source);
+      assert.equal(current.paused,true);
+      assert.equal(current.max_autonomy,false);
+      assert.equal(current.launch_approved_sha,null);
+    } finally {db.close();}
+  }
+});
