@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildHealthDashboard, readSupervisionHealth, readMissionQueueHealth } from '../../src/diagnostics/health-dashboard.js';
+import { buildHealthDashboard, readSupervisionHealth, readMissionQueueHealth, readCoordinationHealth } from '../../src/diagnostics/health-dashboard.js';
 
 const NOW = '2026-09-16T10:15:00.000Z';
 
@@ -257,4 +257,37 @@ test('healthy heartbeat cannot conceal persistent audit failures or missing cade
     const clear=await readSupervisionHealth(db,{now});
     assert.equal(buildHealthDashboard(healthyInput({supervision:clear})).components.find(x=>x.id==='self_audit_supervision').status,'OK');
   }finally{db.close();}
+});
+
+test('coordination observes canonical work leases and Companion commands without exporting payloads', async()=>{
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const db=sqliteD1();
+  try {
+    const now=Date.parse(NOW);
+    await db.prepare('CREATE TABLE work_dags(id TEXT PRIMARY KEY,status TEXT,record_json TEXT)').run();
+    await db.prepare('CREATE TABLE work_dag_run_leases(dag_id TEXT PRIMARY KEY,lease_until INTEGER,lease_token TEXT)').run();
+    await db.prepare('CREATE TABLE computer_devices(id TEXT PRIMARY KEY,halted INTEGER)').run();
+    await db.prepare('CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,status TEXT,plan_json TEXT)').run();
+    for(const [id,status] of [['a','RUNNING'],['b','RUNNING'],['c','RUNNING'],['d','WAITING'],['e','COMPLETED']])
+      await db.prepare('INSERT INTO work_dags VALUES(?,?,?)').bind(id,status,'private-work').run();
+    await db.prepare('INSERT INTO work_dag_run_leases VALUES(?,?,?)').bind('a',now+1000,'private-lease').run();
+    await db.prepare('INSERT INTO work_dag_run_leases VALUES(?,?,?)').bind('b',now,'private-expired').run();
+    await db.prepare("INSERT INTO computer_devices VALUES('active',0),('halted',1)").run();
+    for(const [id,device,status] of [['a','active','RUNNING'],['b','halted','PENDING'],['c','missing','RUNNING'],['d','active','SUCCEEDED']])
+      await db.prepare('INSERT INTO computer_commands VALUES(?,?,?,?)').bind(id,device,status,'private-command').run();
+    const coordination=await readCoordinationHealth(db,{now});
+    assert.equal(coordination.work.running_with_lease,1);
+    assert.equal(coordination.work.running_without_lease,2);
+    assert.equal(coordination.companion_commands.active_on_halted_device,1);
+    assert.equal(coordination.companion_commands.active_without_device,1);
+    assert.equal(coordination.via.observed,false);
+    const dashboard=buildHealthDashboard(healthyInput({coordination}));
+    assert.ok(dashboard.alerts.some(x=>x.code==='MEL_WORK_REGISTER_ATTENTION'));
+    assert.ok(dashboard.alerts.some(x=>x.code==='COMPANION_COMMAND_REGISTER_ATTENTION'));
+    assert.doesNotMatch(JSON.stringify(dashboard),/private-/);
+    await db.prepare('DROP TABLE work_dag_run_leases').run();
+    const partial=await readCoordinationHealth(db,{now});
+    assert.equal(partial.work.observed,false);
+    assert.equal(partial.companion_commands.observed,true);
+  } finally {db.close();}
 });
