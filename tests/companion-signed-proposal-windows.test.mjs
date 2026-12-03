@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {CURRENT_COMPANION_ENGINE_VERSION} from '../src/devices/computer-companion-api.js';
 
 const asset = await readFile(new URL('../assets/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
 const packaged = await readFile(new URL('../dist/MEL-Computer-Companion.ps1', import.meta.url), 'utf8');
 
 test('signed proposal Windows engine and release payload are byte-identical', () => {
   assert.equal(asset, packaged);
-  assert.match(asset, /\$Version = "1\.5\.34"/);
+  assert.equal(asset.match(/\$Version = "(\d+\.\d+\.\d+)"/)?.[1], CURRENT_COMPANION_ENGINE_VERSION);
 });
 
 test('signed proposal polling is fail-closed and capability-gated', () => {

@@ -99,6 +99,9 @@ test('local sovereignty whitelist and PowerShell companion expose only bounded l
   assert.equal(isLocalSovereigntyAction('sovereignty.ai.invoke'),true);
   assert.equal(isLocalSovereigntyAction('sovereignty.ai.shell'),false);
 
+  const server=await readFile(new URL('../../src/devices/computer-companion-api.js',import.meta.url),'utf8');
+  const expectedVersion=server.match(/export const CURRENT_COMPANION_ENGINE_VERSION="(\d+\.\d+\.\d+)";/)?.[1];
+  assert.ok(expectedVersion,'server must declare the canonical Companion engine version');
   for(const rel of [
     '../../assets/MEL-Computer-Companion.ps1',
     '../../dist/MEL-Computer-Companion.ps1',
@@ -118,7 +121,7 @@ test('local sovereignty whitelist and PowerShell companion expose only bounded l
     assert.match(source,/WaitForExit\(300000\)/);
     assert.match(source,/WaitForExit\(720000\)/);
     assert.match(source,/SOVEREIGNTY_AI_LOCAL_BOOTSTRAP_FAILED/);
-    assert.match(source,/\$Version = "1\.5\.34"/);
+    assert.equal(source.match(/\$Version = "(\d+\.\d+\.\d+)"/)?.[1],expectedVersion);
     assert.match(source,/mel\.local-ai-bootstrap\/v2/);
     assert.match(source,/engine_version = \$Version/);
     assert.match(source,/process_id = \$PID/);
