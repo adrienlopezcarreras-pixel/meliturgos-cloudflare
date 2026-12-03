@@ -19,7 +19,14 @@ function checkpointGate(f,id,day,missionId){
   const c=JSON.parse(f.raw);
   if(c?.schema!=='mel.max2.shared-checkpoint/v1'||c.day!==day||c.missionId!==f.missionId
      ||![1,2].includes(c.revision)||!Array.isArray(c.proofs)||c.proofs.length!==c.revision)return null;
-  return {sql:" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='MAX2_LAB_SHARED_CHECKPOINT' AND last_seen=? AND metadata_json=?)",args:['max2-lab:shared-proof:'+f.missionId,f.lastSeen,f.raw]};
+  const gate={sql:" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status='MAX2_LAB_SHARED_CHECKPOINT' AND last_seen=? AND metadata_json=?)",args:['max2-lab:shared-proof:'+f.missionId,f.lastSeen,f.raw]};
+  if(f.ownerControl!==undefined){
+   const o=f.ownerControl;
+   if(!o||!uint(o.lastSeen)||!['RUNNING','MAX_AUTONOMY'].includes(o.status)||typeof o.raw!=='string'||o.raw.length>65536)return null;
+   gate.sql+=" AND EXISTS(SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND last_seen=? AND status=? AND metadata_json=?)";
+   gate.args.push(o.lastSeen,o.status,o.raw);
+  }
+  return gate;
  }catch{return null;}
 }
 export const LAB_QUOTA_SCHEMA=[
