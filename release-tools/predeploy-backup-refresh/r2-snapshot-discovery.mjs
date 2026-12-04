@@ -3,6 +3,7 @@
 // restoration proof: the isolated restore runner must decrypt and verify bytes.
 export const ENCRYPTED_SNAPSHOT_KEY = /^backups\/system\/[A-Za-z0-9._-]+\.enc\.json$/;
 const MAX_LIST_BYTES = 2 * 1024 * 1024;
+export const MAX_ENCRYPTED_SNAPSHOT_BYTES = 4 * 1024 ** 3;
 // Same default freshness window as the release-backup gate; a historical
 // manual restore may still supply an exact object key explicitly.
 export const DEFAULT_AUTO_RESTORE_MAX_AGE_MS = 26 * 60 * 60 * 1000;
@@ -84,17 +85,18 @@ export async function discoverLatestEncryptedSnapshotKey({
       const modified = Date.parse(String(row?.last_modified || ''));
       if (typeof key !== 'string' || !ENCRYPTED_SNAPSHOT_KEY.test(key)
           || !Number.isInteger(row?.size) || row.size <= 0
-          || row.size > 512 * 1024 * 1024 || !Number.isFinite(modified)
+          || !Number.isSafeInteger(row.size) || !Number.isFinite(modified)
           || modified > now + 5 * 60_000) continue;
       if (!best || modified > best.modified
           || (modified === best.modified && key > best.key))
-        best = {key, modified};
+        best = {key, modified, size:row.size};
     }
     const info = data.result_info;
     if (info.is_truncated !== true) {
       if (!best) fail('ISOLATED_R2_SNAPSHOT_NOT_FOUND');
       if (best.modified < now - maxAgeMs || best.modified > now)
         fail('ISOLATED_R2_SNAPSHOT_STALE');
+      if(best.size>MAX_ENCRYPTED_SNAPSHOT_BYTES)fail('ISOLATED_R2_SNAPSHOT_SIZE_LIMIT');
       return best.key;
     }
     const next = String(info.cursor || '');

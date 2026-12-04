@@ -43,3 +43,46 @@ test('zero-byte objects remain real empty data, distinct from missing objects',a
  const reader=createR2BackupReader({...credentials,fetchImpl:async()=>new Response(null,{headers:{'content-length':'0'}})});
  assert.deepEqual(await reader.getBytes('backups/system/empty',{maxBytes:0}),Buffer.alloc(0));
 });
+
+import { readFile, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+test('private file download hashes exact bytes and removes file after consumer',async()=>{
+ const bytes=Buffer.from([0,255,42,1]);let path;
+ const reader=createR2BackupReader({...credentials,fetchImpl:async()=>new Response(new ReadableStream({start(c){c.enqueue(bytes.subarray(0,2));c.enqueue(bytes.subarray(2));c.close();}}),{headers:{'content-length':'4'}})});
+ const value=await reader.withDownloadedFile('backups/system/a.enc.json',{maxBytes:1024*1024*1024,async consume(result){
+  path=result.filePath;assert.equal(result.bytes,4);
+  assert.equal(result.sha256,createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual(await readFile(path),bytes);
+  if(process.platform!=='win32')assert.equal((await stat(path)).mode&0o777,0o600);
+  return 'verified';
+ }});
+ assert.equal(value,'verified');await assert.rejects(stat(path),{code:'ENOENT'});
+});
+test('file reader never exposes truncated or oversized payload to consumer',async()=>{
+ for(const [headers,limit,code] of [[{'content-length':'4'},5,'BODY_LENGTH_MISMATCH'],[{},2,'READ_BUDGET_EXCEEDED']]){
+  let consumed=false;
+  const reader=createR2BackupReader({...credentials,fetchImpl:async()=>new Response('abc',{headers})});
+  await assert.rejects(reader.withDownloadedFile('backups/system/x',{maxBytes:limit,consume(){consumed=true;}}),new RegExp(code));
+  assert.equal(consumed,false);
+ }
+});
+test('failed file consumer is not retried and private data is cleaned',async()=>{
+ let path,calls=0;
+ const reader=createR2BackupReader({...credentials,fetchImpl:async()=>{calls++;return new Response('abc');}});
+ await assert.rejects(reader.withDownloadedFile('backups/system/x',{maxBytes:3,consume(result){path=result.filePath;throw Error('fixture failure');}}),/fixture failure/);
+ assert.equal(calls,1);await assert.rejects(stat(path),{code:'ENOENT'});
+});
+test('stream failure retries from byte zero rather than appending partial data',async()=>{
+ let calls=0;
+ const reader=createR2BackupReader({...credentials,sleep:async()=>{},fetchImpl:async()=>++calls===1?new Response(new ReadableStream({start(c){c.enqueue(new Uint8Array([9]));},pull(c){c.error(Error('transport'));}})):new Response('ok')});
+ const value=await reader.withDownloadedFile('backups/system/x',{maxBytes:8,async consume({filePath}){return (await readFile(filePath)).toString();}});
+ assert.equal(value,'ok');assert.equal(calls,2);
+});
+test('large file path has an explicit independent hard limit and preserves missing result',async()=>{
+ let calls=0;
+ const reader=createR2BackupReader({...credentials,fetchImpl:async()=>{calls++;return new Response(null,{status:404});}});
+ await assert.rejects(reader.withDownloadedFile('backups/system/x',{maxBytes:4*1024**3+1,consume(){}}),/READ_BUDGET_INVALID/);
+ assert.equal(calls,0);
+ assert.equal(await reader.withDownloadedFile('backups/system/x',{maxBytes:1024**3,consume(){throw Error('not called');}}),null);
+ assert.equal(calls,1);
+});

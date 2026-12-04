@@ -95,8 +95,8 @@ export function createVerifiedBackupService({ sources = {}, storage, now = () =>
   return createBackupService(adapters);
 }
 
-export async function verifySnapshot(snapshot) {
-  return verifySnapshotInternal(snapshot);
+export async function verifySnapshot(snapshot, options = {}) {
+  return verifySnapshotInternal(snapshot, options);
 }
 
 async function verifySnapshotInternal(snapshot, { canonicalDigest = defaultCanonicalDigest } = {}) {
