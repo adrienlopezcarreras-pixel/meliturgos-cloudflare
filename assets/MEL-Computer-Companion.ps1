@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.38"
+$Version = "1.5.39"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -445,6 +445,7 @@ $script:ProposalWakeSocket = $null
 $script:ProposalWakeTask = $null
 $script:ProposalWakeRetryAt = [DateTime]::MinValue
 $script:ProposalWakeLastFailure = $null
+$script:ProposalWakePhase = "connect"
 $script:ProposalWakeBuffer = New-Object 'byte[]' 64
 
 function Close-ProposalWake {
@@ -453,6 +454,34 @@ function Close-ProposalWake {
   }
   $script:ProposalWakeSocket = $null
   $script:ProposalWakeTask = $null
+}
+
+# Only fixed classifications leave the device; never serialize exception text,
+# request headers, URLs, credentials or response content.
+function Get-ProposalWakeFailure([System.Exception]$ErrorObject,[string]$Phase) {
+  $protocolFailure = $false
+  $current = $ErrorObject
+  for ($depth = 0; $null -ne $current -and $depth -lt 8; $depth++) {
+    if ($current -is [System.Net.WebException]) {
+      switch ([string]$current.Status) {
+        "NameResolutionFailure" { return "wake_dns_failure" }
+        "ProxyNameResolutionFailure" { return "wake_dns_failure" }
+        "TrustFailure" { return "wake_tls_failure" }
+        "SecureChannelFailure" { return "wake_tls_failure" }
+        "ProtocolError" { return "wake_http_rejected" }
+        "Timeout" { if ($Phase -eq "connect") { return "connect_timeout" } }
+        "ConnectFailure" { return "wake_network_failure" }
+      }
+    }
+    if ($current -is [System.Security.Authentication.AuthenticationException]) { return "wake_tls_failure" }
+    if ($current -is [System.Net.WebSockets.WebSocketException]) {
+      if ([string]$current.WebSocketErrorCode -in @("NotAWebSocket","UnsupportedProtocol","HeaderError","UnsupportedVersion")) { $protocolFailure = $true }
+    }
+    $current = $current.InnerException
+  }
+  if ($protocolFailure) { return "wake_protocol_error" }
+  if ($Phase -eq "receive") { return "wake_receive_failure" }
+  return "wake_connect_failure"
 }
 
 function Wait-ProposalWake([int]$DelayMs) {
@@ -465,6 +494,7 @@ function Wait-ProposalWake([int]$DelayMs) {
         $uri = [UriBuilder]::new("$Server/api/computer/v1/proposals/wake")
         if ($uri.Scheme -eq "https") {
           $uri.Scheme = "wss"
+          $script:ProposalWakePhase = "connect"
           $script:ProposalWakeSocket = [System.Net.WebSockets.ClientWebSocket]::new()
           foreach ($header in (Headers).GetEnumerator()) {
             $script:ProposalWakeSocket.Options.SetRequestHeader($header.Key, $header.Value)
@@ -474,6 +504,10 @@ function Wait-ProposalWake([int]$DelayMs) {
       }
       if ($null -ne $script:ProposalWakeTask -and $script:ProposalWakeTask.IsCompleted) {
         $result = $script:ProposalWakeTask.GetAwaiter().GetResult() -as [System.Net.WebSockets.WebSocketReceiveResult]
+        if ($script:ProposalWakePhase -eq "connect") {
+          $script:ProposalWakeLastFailure = $null
+          $script:ProposalWakePhase = "receive"
+        }
         if ($result -and $result.MessageType -ne [System.Net.WebSockets.WebSocketMessageType]::Text) {
           $script:ProposalWakeLastFailure = "socket_closed"
           Close-ProposalWake
@@ -491,7 +525,7 @@ function Wait-ProposalWake([int]$DelayMs) {
         Close-ProposalWake
       }
     } catch {
-      $script:ProposalWakeLastFailure = "transport_failure"
+      $script:ProposalWakeLastFailure = Get-ProposalWakeFailure $_.Exception $script:ProposalWakePhase
       Close-ProposalWake
     }
     if (-not $Headless) { [System.Windows.Forms.Application]::DoEvents() }
