@@ -434,11 +434,17 @@ export function discoveryJobProvenanceMismatch(item, job) {
   if (!job) return false;
   const context = job.optional_context || {};
   if (job.requested_by && job.requested_by !== 'mel-autonomy') return true;
-  if (context.source && context.source !== 'ecosystem-watch') return true;
-  if (context.roadmap_id && context.roadmap_id !== 'GEN2-42') return true;
-  const key = String(item?.fingerprint || '').trim().replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0, 180);
-  return Boolean(key && [context.request_key, context.discovery_evidence?.fingerprint]
-    .some(value => value && value !== key));
+  // Older watch records intentionally referenced roadmap contracts. Preserve
+  // those (including accepted passive duplicates), and fail closed for sparse
+  // legacy metadata. A different origin AND named roadmap is affirmative
+  // evidence that the slot holder is a foreign mission, not this discovery.
+  if (context.source && context.source !== 'ecosystem-watch' && context.roadmap_id
+      && context.roadmap_id !== 'GEN2-42') return true;
+  const key = String(item?.fingerprint || '').trim().replace(/[^a-zA-Z0-9._:-]+/g, '-');
+  return Boolean(key && (
+    (context.request_key && context.request_key !== key.slice(0, 200))
+    || (context.discovery_evidence?.fingerprint && context.discovery_evidence.fingerprint !== key.slice(0, 180))
+  ));
 }
 
 export function markEcosystemDiscoveryHandoff(ledger = {}, fingerprint, handoff = {}, now = Date.now()) {
@@ -604,6 +610,9 @@ export function reconcileEcosystemDiscoveryHandoffs(ledger = {}, jobs = [], now 
     const job = byId.get(jobId);
     if (!job) return item;
     if (discoveryJobProvenanceMismatch(item, job)) {
+      // Do not reopen historical owner cancellations or Teacher rejections.
+      if (item.handoff.closed === true && ['CANCELLED', 'REJECTED'].includes(String(item.handoff.status).toUpperCase())) return item;
+      if (item.handoff.closed === true && item.handoff.terminal_reason === 'TEACHER_REJECT') return item;
       // Detach only the erroneous ledger reference. Do not modify the other
       // mission, create a Teacher receipt or claim that this discovery passed.
       changed = true;
