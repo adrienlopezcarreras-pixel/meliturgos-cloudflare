@@ -335,8 +335,14 @@ async function main() {
   const until = Date.now() + WATCH_SECONDS * 1000;
   try {
     await recoverPreviousReceipts();
-  } catch {
-    console.error('GitHub relay reconciliation degraded');
+  } catch (error) {
+    // Report bounded, non-secret diagnostics instead of an indistinguishable failure.
+    const rawCode = String(error?.code || '');
+    const code = /^[A-Z][A-Z0-9_]{0,79}$/.test(rawCode) ? rawCode : 'GITHUB_RELAY_RECONCILIATION_UNEXPECTED';
+    const status = Number(error?.status);
+    console.error('GitHub relay reconciliation degraded ' + JSON.stringify({
+      code, http_status: Number.isInteger(status) && status >= 100 && status <= 599 ? status : null,
+    }));
   }
   let lastBeat = Date.now();
   while (WATCH_SECONDS > 0 && Date.now() + POLL_MS < until) {
