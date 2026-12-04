@@ -506,8 +506,9 @@ export class D1DevJobRepository {
 
   async createIfAbsent(input) {
     if (!input?.id) throw Object.assign(new Error('ID_REQUIRED'), { code: 'ID_REQUIRED' });
-    // Both supervision ledgers need their own canonical admission receipt.
-    const exactRepair = ['error-ledger', 'self-audit-supervisor'].includes(input?.optional_context?.source);
+    // Supervision and discovery ledgers require their own canonical admission receipt.
+    // Never return a different single-flight mission as an ecosystem discovery job.
+    const exactRepair = ['error-ledger', 'self-audit-supervisor', 'ecosystem-watch'].includes(input?.optional_context?.source);
     await this.init();
     if (!this.db) {
       const existing = this.memory.get(input.id);
