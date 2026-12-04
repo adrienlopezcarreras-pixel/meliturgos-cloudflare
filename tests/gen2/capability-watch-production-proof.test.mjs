@@ -675,3 +675,66 @@ test('GEN2-42 release does not resume a QUEUED job with an incomplete Council pr
     assert.equal(result.ledger.items[0].handoff.status,'QUEUED');
   }
 });
+
+
+test('GEN2-42 reconciles foreign repair references without mutating jobs or fabricating completion', async () => {
+  const DB = sqliteD1();
+  try {
+    await migrate(DB);
+    const ledger = { items: [
+      { fingerprint: 'capability:distinct', handoff: { job_id: 'foreign', status: 'REPAIR_REQUIRED', teacher_request_id: 'foreign-teacher', teacher_verdict: 'APPROVE_PLAN', candidate_sha: 'a'.repeat(40), ci_run_id: 42, closed: false } },
+    ] };
+    const job = { id: 'foreign', requested_by: 'mel-autonomy', status: 'REPAIR_REQUIRED', optional_context: { source: 'autonomy-supervisor', roadmap_id: 'ROADMAP-PROOF-GEN2-05' }, result_json: { teacher_bridge: { request: { request_id: 'foreign-teacher' } } } };
+    const before = structuredClone(job);
+    await DB.prepare('INSERT INTO capability_watch_state(id,state_json,updated_at) VALUES(?,?,?)').bind('ecosystem-discoveries-canonical', JSON.stringify(ledger), 1).run();
+    const options = { developmentRepository: { async get(id) { return id === job.id ? job : null; } },
+      resumeTeacherRequest: async () => { throw new Error('MUST_NOT_RESUME'); },
+      mirrorTeacherRequest: async () => { throw new Error('MUST_NOT_MIRROR'); } };
+    const proof = await proveEcosystemTeacherHandoff({ DB }, options);
+    assert.equal(proof.status, 'GEN2_42_TEACHER_HANDOFF_IDLE_VERIFIED');
+    assert.equal(proof.teacher_proven_handoff_count, 0);
+    assert.equal(proof.released_retryable_failure_count, 1);
+    assert.equal(proof.production_activation_allowed, false);
+    assert.equal(proof.auto_approval_allowed, false);
+    const stored = JSON.parse((await DB.prepare('SELECT state_json FROM capability_watch_state WHERE id=?').bind('ecosystem-discoveries-canonical').first()).state_json);
+    const handoff = stored.items[0].handoff;
+    assert.equal(handoff.status, 'FAILED');
+    assert.equal(handoff.retryable, true);
+    assert.equal(handoff.closed, false);
+    assert.equal(handoff.job_id, null);
+    assert.equal(handoff.teacher_request_id, null);
+    assert.equal(handoff.teacher_verdict, null);
+    assert.equal(handoff.candidate_sha, null);
+    assert.equal(handoff.ci_run_id, null);
+    assert.equal(handoff.completion_verified, false);
+    assert.deepEqual(job, before);
+    const second = await reconcileDiscoveryJobs({ DB }, stored, { repository: options.developmentRepository });
+    assert.equal(second.changed, false);
+  } finally { DB.close(); }
+});
+
+test('GEN2-42 never resumes another discovery key, and a genuine repair still blocks release', async () => {
+  const DB = sqliteD1();
+  try {
+    await migrate(DB);
+    const ledger = { items: [
+      { fingerprint: 'capability:wrong', handoff: { job_id: 'other', status: 'COUNCIL_COMPLETE', closed: false } },
+      { fingerprint: 'capability:right', handoff: { job_id: 'right', status: 'REPAIR_REQUIRED', teacher_request_id: 'right-teacher', closed: false } },
+    ] };
+    const jobs = {
+      other: { id: 'other', requested_by: 'mel-autonomy', status: 'COUNCIL_COMPLETE', optional_context: { source: 'ecosystem-watch', roadmap_id: 'GEN2-42', request_key: 'capability:other' } },
+      right: { id: 'right', requested_by: 'mel-autonomy', status: 'REPAIR_REQUIRED', optional_context: { source: 'ecosystem-watch', roadmap_id: 'GEN2-42', request_key: 'capability:right' }, result_json: { teacher_bridge: { request: { request_id: 'right-teacher' } } } },
+    };
+    await DB.prepare('INSERT INTO capability_watch_state(id,state_json,updated_at) VALUES(?,?,?)').bind('ecosystem-discoveries-canonical', JSON.stringify(ledger), 1).run();
+    let resumes = 0;
+    const proof = await proveEcosystemTeacherHandoff({ DB }, {
+      developmentRepository: { async get(id) { return jobs[id] || null; } },
+      resumeTeacherRequest: async () => { resumes++; throw new Error('MUST_NOT_RESUME'); },
+    });
+    assert.equal(resumes, 0);
+    assert.equal(proof.ok, false);
+    assert.equal(proof.status, 'GEN2_42_TEACHER_HANDOFF_NOT_READY');
+    assert.equal(proof.blocked_repair_required_handoff_count, 1);
+    assert.equal(proof.released_retryable_failure_count, 1);
+  } finally { DB.close(); }
+});
