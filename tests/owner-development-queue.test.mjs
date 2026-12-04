@@ -417,3 +417,31 @@ test('deferred development still validates the canonical candidate branch before
   assert.equal((await f.repository.list()).length,0);
   assert.equal(waiting.length,0);
 });
+
+
+test('ecosystem-watch admission never aliases a foreign single-flight repair in memory or D1', async () => {
+  const { sqliteD1 } = await import('./helpers/sqlite-d1.mjs');
+  for (const DB of [null, sqliteD1()]) {
+    try {
+      const repository = new D1DevJobRepository(DB, { memoryStore: new Map() });
+      const held = await repository.create({
+        id: 'foreign-gen2-05',
+        requested_by: 'mel-autonomy',
+        goal: 'Repair an existing roadmap contract',
+        optional_context: { source: 'autonomy-supervisor', roadmap_id: 'ROADMAP-PROOF-GEN2-05' },
+      });
+      await repository.update(held.id, { status: 'REPAIR_REQUIRED' });
+      const before = await repository.get(held.id);
+      const discovery = {
+        id: 'discovery-gen2-42',
+        requested_by: 'mel-autonomy',
+        goal: 'Evaluate a distinct sourced discovery',
+        optional_context: { source: 'ecosystem-watch', roadmap_id: 'GEN2-42', request_key: 'capability:distinct' },
+      };
+      await assert.rejects(() => repository.createIfAbsent(discovery),
+        error => error?.code === 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE');
+      assert.deepEqual(await repository.get(held.id), before);
+      assert.equal(await repository.get(discovery.id), null);
+    } finally { DB?.close(); }
+  }
+});
