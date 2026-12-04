@@ -22,6 +22,40 @@ test('site responses receive baseline browser security headers', async () => {
   assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 
+test('hardening preserves the Cloudflare WebSocket upgrade and security headers', () => {
+  // Node's Fetch Response cannot construct a 101. Model the Workers-only
+  // constructor contract, including its requirement for the actual socket.
+  const NativeResponse = globalThis.Response;
+  class WorkerResponse extends NativeResponse {
+    constructor(body, init = {}) {
+      super(body, { ...init, status: init.status === 101 ? 200 : init.status });
+      this.upgraded = init.status === 101;
+      if (this.upgraded) {
+        assert.equal(body, null);
+        assert.ok(init.webSocket, '101 requires the original WebSocket');
+        this.webSocket = init.webSocket;
+      }
+    }
+    get status() { return this.upgraded ? 101 : super.status; }
+  }
+  const socket = Object.freeze({ testSocket: true });
+  try {
+    globalThis.Response = WorkerResponse;
+    const original = new Response(null, {
+      status: 101, webSocket: socket, headers: { upgrade: 'websocket' },
+    });
+    const result = hardenResponseHeaders(original);
+    assert.equal(result.status, 101);
+    assert.equal(result.webSocket, socket);
+    assert.equal(result.headers.get('upgrade'), 'websocket');
+    assert.equal(result.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(result.headers.get('x-frame-options'), 'DENY');
+    assert.ok(result.headers.get('content-security-policy'));
+  } finally {
+    globalThis.Response = NativeResponse;
+  }
+});
+
 test('normal mode has a document heading and explicit names for composer/file controls', async () => {
   const html = await (await normalPage({ env:{}, request:new Request('https://audit.local/'), params:{} })).text();
   assert.match(html, /<h1 class="sr-only">MEL — assistant personnel<\/h1>/);
