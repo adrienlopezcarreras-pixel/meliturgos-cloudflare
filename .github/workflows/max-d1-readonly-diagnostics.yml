@@ -35,7 +35,11 @@ jobs:
         run: |
           node --check scripts/read-gen2-42-handoff-diagnostics.mjs
           node --test tests/gen2-42-readonly-handoff-diagnostics.test.mjs
+      # Manual production diagnostics are read-only, not a release qualification.
+      # Keep the focused SQL/privacy tests and runtime security gate on every run.
+      # Full regression remains mandatory on code changes and in full-candidate-ci.
       - name: Syntax and comprehensive regression suite
+        if: github.event_name != 'workflow_dispatch'
         run: |
           npm run check
           npm test
