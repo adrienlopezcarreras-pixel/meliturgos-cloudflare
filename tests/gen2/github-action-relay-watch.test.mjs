@@ -203,4 +203,5 @@ test('production watcher invokes recovery after ordinary drain and preserves han
   assert.equal(result.status,0,result.stderr);
   assert.match(result.stdout,/MOCK_DRAIN[\s\S]*MOCK_RECOVERY[\s\S]*MOCK_HANDOVER/);
   assert.match(result.stderr,/reconciliation degraded/);
+  assert.match(result.stderr,/"code":"GITHUB_RELAY_WORKER_REQUEST_FAILED","http_status":503/);
 });
