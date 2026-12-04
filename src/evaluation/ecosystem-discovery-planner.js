@@ -418,12 +418,27 @@ export function markEcosystemDiscoveryOwnerDecision(ledger = {}, fingerprint, de
   return { ...ledger, updated_at: now, items };
 }
 
-// A failed CAS before any job/Teacher link is an admission retry, not a
+// A failed admission before any job/Teacher link is a retry, not a
 // delivered mission or an occupied execution slot. All other failures retain
 // their existing retry/approval policy.
 function retryableAdmissionConflict(handoff) {
-  return handoff?.status === 'FAILED' && handoff?.code === 'JOB_UPDATE_CONFLICT'
+  return handoff?.status === 'FAILED'
+    && ['JOB_UPDATE_CONFLICT', 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE'].includes(handoff?.code)
     && !String(handoff?.job_id || '').trim() && !String(handoff?.teacher_request_id || '').trim();
+}
+
+// Legacy single-flight admission could return a different active mission.
+// Reject explicit provenance conflicts, while retaining historical records
+// that predate request-key metadata. A missing job is not evidence of conflict.
+export function discoveryJobProvenanceMismatch(item, job) {
+  if (!job) return false;
+  const context = job.optional_context || {};
+  if (job.requested_by && job.requested_by !== 'mel-autonomy') return true;
+  if (context.source && context.source !== 'ecosystem-watch') return true;
+  if (context.roadmap_id && context.roadmap_id !== 'GEN2-42') return true;
+  const key = String(item?.fingerprint || '').trim().replace(/[^a-zA-Z0-9._:-]+/g, '-').slice(0, 180);
+  return Boolean(key && [context.request_key, context.discovery_evidence?.fingerprint]
+    .some(value => value && value !== key));
 }
 
 export function markEcosystemDiscoveryHandoff(ledger = {}, fingerprint, handoff = {}, now = Date.now()) {
@@ -588,6 +603,19 @@ export function reconcileEcosystemDiscoveryHandoffs(ledger = {}, jobs = [], now 
     }
     const job = byId.get(jobId);
     if (!job) return item;
+    if (discoveryJobProvenanceMismatch(item, job)) {
+      // Detach only the erroneous ledger reference. Do not modify the other
+      // mission, create a Teacher receipt or claim that this discovery passed.
+      changed = true;
+      return { ...item, handoff: {
+        ...item.handoff, status: 'FAILED', code: 'AUTONOMY_OBJECTIVE_ALREADY_ACTIVE',
+        job_id: null, teacher_request_id: null, teacher_verdict: null,
+        candidate_sha: null, ci_run_id: null, accepted_job_id: null,
+        job_updated_at: null, completion_verified: false, closed: false,
+        created: false, retryable: true, terminal_reason: 'ADMISSION_CONFLICT_RETRY_PENDING',
+        reconciled_at: now,
+      } };
+    }
     const next = jobHandoffSnapshot(job, item.handoff, now);
     const delivered = accepted.get(job.optional_context?.roadmap_id);
     // A passive duplicate is not a new capability delivery. Reuse only the
