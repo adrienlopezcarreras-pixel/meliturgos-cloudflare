@@ -119,3 +119,36 @@ test('consumer enforces the shared per-object byte budget before downloading any
  await assert.rejects(proveSystemSnapshotRestore(large,{get:async()=>{reads++;return null;}}),/ISOLATED_RESTORE_BUDGET_EXCEEDED/);
  assert.equal(reads,0);
 });
+
+test('encrypted pipeline restores real SQLite and R2 bytes through read-only transport',async()=>{
+ const {snapshot,data}=await fixture();
+ const {createBackupEncryptionCodec}=await import('../../src/backup/encrypted-backup-storage.js');
+ const {createR2BackupReader}=await import('../../release-tools/predeploy-backup-refresh/r2-reader.mjs');
+ const {restoreEncryptedSystemSnapshot}=await import('../../release-tools/predeploy-backup-refresh/restore-encrypted-system.mjs');
+ const keyBytes=new Uint8Array(32).fill(5),keyId='fixture-key';
+ const key='backups/system/'+snapshot.id+'.enc.json';
+ const envelope=await createBackupEncryptionCodec({keyBytes,keyId}).seal(snapshot);
+ let reads=0,stages=[];
+ const reader=createR2BackupReader({accountId:'a'.repeat(32),apiToken:'fixture-token',fetchImpl:async(url,init)=>{
+  assert.equal(init.method,'GET');reads++;
+  return url.endsWith('/'+key)?new Response(JSON.stringify(envelope)):new Response(data);
+ }});
+ const result=await restoreEncryptedSystemSnapshot({reader,key,keyBytes,keyId,stage:s=>stages.push(s)});
+ assert.equal(result.ok,true);assert.equal(result.database.row_count,3);assert.equal(result.r2.object_count,1);
+ assert.equal(result.production_written,false);assert.equal(result.cleanup_authorized,false);
+ assert.equal(reads,2);assert.deepEqual(stages,['DOWNLOAD','DECRYPT','PARSE','FRESHNESS','RESTORE']);
+});
+test('encrypted pipeline refuses a mismatched object key or failed authentication before R2 byte restore',async()=>{
+ const {snapshot}=await fixture();
+ const {createBackupEncryptionCodec}=await import('../../src/backup/encrypted-backup-storage.js');
+ const {createR2BackupReader}=await import('../../release-tools/predeploy-backup-refresh/r2-reader.mjs');
+ const {restoreEncryptedSystemSnapshot}=await import('../../release-tools/predeploy-backup-refresh/restore-encrypted-system.mjs');
+ const keyBytes=new Uint8Array(32).fill(5),keyId='fixture-key';
+ const envelope=await createBackupEncryptionCodec({keyBytes,keyId}).seal(snapshot);
+ let reads=0;
+ const reader=createR2BackupReader({accountId:'a'.repeat(32),apiToken:'fixture-token',fetchImpl:async()=>{reads++;return new Response(JSON.stringify(envelope));}});
+ await assert.rejects(restoreEncryptedSystemSnapshot({reader,key:'backups/system/wrong.enc.json',keyBytes,keyId}),/KEY_BINDING_MISMATCH/);
+ assert.equal(reads,1);
+ await assert.rejects(restoreEncryptedSystemSnapshot({reader,key:'backups/system/'+snapshot.id+'.enc.json',keyBytes:new Uint8Array(32),keyId}),/GCM_AUTHENTICATION_FAILED/);
+ assert.equal(reads,2);
+});

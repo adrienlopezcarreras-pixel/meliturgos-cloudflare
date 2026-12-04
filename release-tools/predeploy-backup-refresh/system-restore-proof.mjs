@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { verifySnapshot } from '../../src/backup/backup-service.js';
+import { digestCanonicalSnapshot } from './canonical-digest.mjs';
 import { inspectRestoreCandidate } from '../../src/backup/restore-service.js';
 import { restoreR2ObjectBytes, R2_BYTE_BACKUP_SCHEMA } from '../../src/backup/r2-byte-backup.js';
 import { proveD1SnapshotRestore } from './d1-restore-proof.mjs';
@@ -12,7 +13,7 @@ const fail=(code,diagnostic)=>{throw Object.assign(new Error(code),{code,...(dia
 // Source exposes GET only. Target paths are generated locally, never supplied by
 // a snapshot. No Cloudflare target, activation, SQL remote execution or deletion.
 export async function proveSystemSnapshotRestore(snapshot, source, {maxBytes=MAX_R2_SNAPSHOT_BYTES,maxObjects=MAX_R2_SNAPSHOT_OBJECTS}={}) {
-  const integrity=await verifySnapshot(snapshot);
+  const integrity=await verifySnapshot(snapshot,{canonicalDigest:digestCanonicalSnapshot});
   if (integrity.ok!==true) fail('ISOLATED_SNAPSHOT_INTEGRITY_FAILED');
   if (inspectRestoreCandidate(snapshot,{integrity}).ok!==true) fail('ISOLATED_SNAPSHOT_INVALID');
   const manifest=snapshot.exports.r2_objects;
@@ -57,7 +58,7 @@ export async function proveSystemSnapshotRestore(snapshot, source, {maxBytes=MAX
 
 // Only internal identifiers, never provider messages, paths, object keys or data.
 export function isolatedRestoreFailure(error, stage) {
-  const stages=['CONFIGURATION','DISCOVER','DOWNLOAD','DECRYPT','FRESHNESS','RESTORE'];
+  const stages=['CONFIGURATION','DISCOVER','DOWNLOAD','DECRYPT','PARSE','FRESHNESS','RESTORE'];
   const candidate=String(error?.code || error?.message || '');
   const code=/^(?:ISOLATED|BACKUP|SNAPSHOT|RESTORE)_[A-Z0-9_]{1,80}$/.test(candidate)
     ? candidate : ['ERR_STRING_TOO_LONG','ERR_OUT_OF_RANGE'].includes(candidate)
