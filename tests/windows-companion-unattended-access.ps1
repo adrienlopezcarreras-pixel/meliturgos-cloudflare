@@ -258,3 +258,26 @@ if ([regex]::Matches($execSource,'Assert-LocalPowerShellOptIn').Count -lt 3) { t
 Write-Host 'COMPANION_DIRECT_POWERSHELL_OPT_IN_AND_REVOCATION_OK'
 
 exit 0
+
+
+# Exercise the exact production classifier under Windows PowerShell, without
+# opening sockets, using credentials or touching the live engine.
+$wakeStart = $source.IndexOf('function Get-ProposalWakeFailure(')
+$wakeEnd = $source.IndexOf('function Wait-ProposalWake(', $wakeStart)
+if ($wakeStart -lt 0 -or $wakeEnd -le $wakeStart) { throw 'WAKE_CLASSIFIER_MISSING' }
+. ([ScriptBlock]::Create($source.Substring($wakeStart,$wakeEnd-$wakeStart)))
+$wakeCases = @(
+  @{error=[System.Net.WebException]::new('private fixture',[System.Net.WebExceptionStatus]::NameResolutionFailure); phase='connect'; expected='wake_dns_failure'},
+  @{error=[System.Net.WebException]::new('private fixture',[System.Net.WebExceptionStatus]::TrustFailure); phase='connect'; expected='wake_tls_failure'},
+  @{error=[System.Net.WebException]::new('private fixture',[System.Net.WebExceptionStatus]::ProtocolError); phase='connect'; expected='wake_http_rejected'},
+  @{error=[System.Net.WebException]::new('private fixture',[System.Net.WebExceptionStatus]::ConnectFailure); phase='connect'; expected='wake_network_failure'},
+  @{error=[System.Net.WebException]::new('private fixture',[System.Net.WebExceptionStatus]::Timeout); phase='connect'; expected='connect_timeout'},
+  @{error=[System.Net.WebSockets.WebSocketException]::new([System.Net.WebSockets.WebSocketError]::NotAWebSocket); phase='connect'; expected='wake_protocol_error'},
+  @{error=[System.Exception]::new('private fixture'); phase='receive'; expected='wake_receive_failure'},
+  @{error=[System.Exception]::new('private fixture'); phase='connect'; expected='wake_connect_failure'},
+  @{error=[System.Exception]::new('private wrapper',[System.Security.Authentication.AuthenticationException]::new('private fixture')); phase='connect'; expected='wake_tls_failure'}
+)
+foreach ($case in $wakeCases) {
+  if ((Get-ProposalWakeFailure $case.error $case.phase) -cne $case.expected) { throw "WAKE_CLASSIFIER_WRONG:$($case.expected)" }
+}
+Write-Host 'COMPANION_WAKE_CLASSIFIER_OK'

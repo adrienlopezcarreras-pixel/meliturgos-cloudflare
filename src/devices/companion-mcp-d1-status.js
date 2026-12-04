@@ -108,7 +108,7 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
         ? { local_control_grant: row.local_control_grant } : {}),
       ...(online && freshEngine && ["connected", "http_fallback"].includes(row?.wake_state)
         ? { wake_state: row.wake_state,
-          ...(["socket_closed", "connect_timeout", "transport_failure"].includes(row.wake_failure)
+          ...(["socket_closed", "connect_timeout", "transport_failure", "wake_dns_failure", "wake_tls_failure", "wake_http_rejected", "wake_network_failure", "wake_protocol_error", "wake_receive_failure", "wake_connect_failure"].includes(row.wake_failure)
             ? { wake_failure: row.wake_failure } : {}) } : {}),
       ...(row?.platform === "windows" && online && freshSupervisor &&
         typeof row?.supervisor_version === "string" && /^\d{1,5}(?:\.\d{1,5}){2,3}$/.test(row.supervisor_version)

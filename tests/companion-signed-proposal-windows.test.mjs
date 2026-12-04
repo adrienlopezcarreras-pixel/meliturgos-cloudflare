@@ -664,3 +664,18 @@ test('receipt HTTP diagnostics remain numeric, bounded and do not alter receipt 
   assert.match(asset, /\$diag\.receipt_http_status = \$script:SignedReceiptHttpStatus/);
   assert.equal(asset, packaged);
 });
+
+
+test('wake diagnostics classify only fixed failure codes without changing HTTP fallback', () => {
+  const start = asset.indexOf('function Get-ProposalWakeFailure(');
+  const end = asset.indexOf('function Invoke-MelJson', start);
+  assert.ok(start >= 0 && end > start);
+  const wake = asset.slice(start, end);
+  assert.match(wake, /Get-ProposalWakeFailure \$_\.Exception \$script:ProposalWakePhase/);
+  assert.match(wake, /\$script:ProposalWakePhase = "receive"/);
+  assert.match(wake, /ConnectAsync/);
+  assert.match(wake, /ReceiveAsync/);
+  assert.doesNotMatch(wake, /\.Exception\.Message|\.Response\.GetResponseStream|\.InnerException\.Message/);
+  for (const code of ['wake_dns_failure','wake_tls_failure','wake_http_rejected','wake_network_failure','wake_protocol_error','wake_receive_failure','wake_connect_failure']) assert.ok(wake.includes(code));
+  assert.equal(asset, packaged);
+});
