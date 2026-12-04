@@ -6,7 +6,7 @@ import {
   ECOSYSTEM_WATCH_TARGETS,
   getEcosystemWatchCatalog,
 } from './ecosystem-watch-catalog.js';
-import { planEcosystemDiscoveries, mergeEcosystemDiscoveryLedger, selectEcosystemDiscoveryCandidate, buildEcosystemDiscoveryCandidate, markEcosystemDiscoveryOwnerDecision, markEcosystemDiscoveryHandoff, reconcileEcosystemDiscoveryHandoffs, explainDiscovery } from './ecosystem-discovery-planner.js';
+import { planEcosystemDiscoveries, mergeEcosystemDiscoveryLedger, selectEcosystemDiscoveryCandidate, buildEcosystemDiscoveryCandidate, markEcosystemDiscoveryOwnerDecision, markEcosystemDiscoveryHandoff, reconcileEcosystemDiscoveryHandoffs, discoveryJobProvenanceMismatch, explainDiscovery } from './ecosystem-discovery-planner.js';
 import { workGapDiscoveries } from '../revenue/work-improvement.js';
 import { enqueueSupervisedDevelopmentRequest } from '../evolution/owner-development-queue.js';
 import { prepareAutonomyTeacherRequest } from '../evolution/autonomy-runtime.js';
@@ -156,6 +156,7 @@ export async function reconcileDiscoveryJobs(env, ledger, {
       && acceptedRevisions.has(job.optional_context?.roadmap_id)))
     .filter(job => job?.requested_by === 'mel-autonomy')
     .filter(job => String(job?.optional_context?.source || '') === 'ecosystem-watch')
+    .filter(job => (ledger?.items || []).some(item => item?.handoff?.job_id === job.id && !discoveryJobProvenanceMismatch(item, job)))
     .filter(job => {
       const status = String(job?.status || '').toUpperCase();
       if (status === 'COUNCIL_COMPLETE') return resumeQueued || resumeCouncilComplete;
