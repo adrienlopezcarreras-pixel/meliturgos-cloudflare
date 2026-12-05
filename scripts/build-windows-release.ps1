@@ -54,9 +54,21 @@ if ($FinalizeExternalSigning) {
   )
   if (-not ($filesToVerify | Where-Object { $_.Name -ceq 'MEL-Companion.exe' })) { throw "WINDOWS_EXTERNAL_SIGN_COMPANION_EXE_MISSING" }
   if (-not ($filesToVerify | Where-Object { $_.Extension -eq '.ps1' })) { throw "WINDOWS_EXTERNAL_SIGN_PS1_MISSING" }
+  # A valid signature alone is insufficient if an external signer accidentally
+  # mixes certificates across the release. All signed assets must have the
+  # same nonempty signer thumbprint; trust/identity still require release review.
+  $releaseSignerThumbprint = $null
   foreach ($file in $filesToVerify) {
     $sig = Get-AuthenticodeSignature -FilePath $file.FullName
     if ($sig.Status -ne 'Valid') { throw "WINDOWS_EXTERNAL_SIGN_INVALID:$($file.Name):$($sig.Status)" }
+    if ($null -eq $sig.SignerCertificate -or [string]::IsNullOrWhiteSpace($sig.SignerCertificate.Thumbprint)) {
+      throw "WINDOWS_EXTERNAL_SIGN_SIGNER_MISSING:$($file.Name)"
+    }
+    $thumbprint = $sig.SignerCertificate.Thumbprint.ToUpperInvariant()
+    if ($null -eq $releaseSignerThumbprint) { $releaseSignerThumbprint = $thumbprint }
+    elseif ($releaseSignerThumbprint -cne $thumbprint) {
+      throw "WINDOWS_EXTERNAL_SIGN_SIGNER_MISMATCH:$($file.Name)"
+    }
   }
 } else {
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
