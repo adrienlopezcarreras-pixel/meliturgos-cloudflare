@@ -641,11 +641,14 @@ async function pipedreamJson(fetcher, url, init, code) {
 
 export async function pipedreamAccessToken(config, options = {}) {
   const fetcher = options.fetcher || fetch;
-  const projectId = clean(config?.project_id, 300);
-  const environment = config?.environment === 'development' ? 'development' : 'production';
+  const environment = configuredPipedreamEnvironment(config);
   const body = await pipedreamJson(fetcher, 'https://api.pipedream.com/v1/oauth/token', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'x-pd-environment': environment,
+    },
     body: JSON.stringify({
       grant_type: 'client_credentials',
       client_id: clean(config?.client_id, 1000),
