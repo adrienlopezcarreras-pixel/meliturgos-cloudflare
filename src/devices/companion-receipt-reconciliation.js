@@ -63,7 +63,7 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
    if(typeof status==='string' && status.startsWith('REPORTED_')){
     if(reportedNativeStatus(status)!==receipt.status) reasons.push('RECEIPT_STATUS_MISMATCH');
     const persistedWindow=reportedWindowVerification(status);
-    if(persistedWindow!==null && persistedWindow!==receipt.local_verification)
+    if(persistedWindow!== (receipt.local_verification??null))
      reasons.push('WINDOW_VERIFICATION_MISMATCH');
    }
    if(receipt.status==='queued') reasons.push('QUEUED_ACK_NOT_TERMINAL');
