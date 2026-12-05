@@ -108,7 +108,7 @@ test('read-only report validates bridge handoff shape but never exposes the stor
  const result_json={
   private_goal:'PRIVATE_GOAL',
   mentor_proposal_checkpoint:{mentor:{selected:{text:'PRIVATE_PLAN_TEXT'}}},
-  teacher_bridge:{status:'ANSWERED',request:{request_id:requestId},review:{verdict:'APPROVE_PLAN',development_allowed:true}},
+  teacher_bridge:{status:'ANSWERED',request:{request_id:requestId,candidate:{branch:'candidate/mel-clean-autonomy'}},review:{request_id:requestId,verdict:'APPROVE_PLAN',development_allowed:true}},
   implementation_proposal:{status:'READY',schema:'mel.approved-implementation-proposal',version:2,teacher_request_id:requestId,
    candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,production_touched:false,candidate_write_performed:false,
    inspected_files:[{path:'src/source.js',sha:'c'.repeat(40)}]},
