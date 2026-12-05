@@ -20,6 +20,7 @@ test('proposal provenance is unique, identity-matched and immutable',()=>{
   assert.equal(insert('pc-1','01').changes,1);
   assert.throws(()=>insert('pc-1','01'),/UNIQUE constraint failed/);
   assert.throws(()=>db.prepare("UPDATE companion_mission_proposal_bindings SET mission_id='02'").run(),/COMPANION_BINDING_IMMUTABLE/);
+  assert.throws(()=>db.prepare('DELETE FROM companion_mission_proposal_bindings').run(),/COMPANION_BINDING_DELETE_FORBIDDEN/);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM companion_mission_proposal_bindings').get().n,1);
  }finally{db.close();}
 });
