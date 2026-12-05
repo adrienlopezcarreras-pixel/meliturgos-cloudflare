@@ -56,7 +56,7 @@ test('expired and revoked leases remain auditable without blocking a new owner',
   try {
     insertLease(db, { state: 'EXPIRED', releasedAt: 1_800_000_030_000, releaseReason: 'HEARTBEAT_EXPIRED' });
     insertLease(db, { leaseId: 'lease-000000000002', missionId: '02' });
-    const rows = db.prepare('SELECT mission_id,state,release_reason FROM companion_mission_leases ORDER BY mission_id').all();
+    const rows = db.prepare('SELECT mission_id,state,release_reason FROM companion_mission_leases ORDER BY mission_id').all().map(row => ({...row}));
     assert.deepEqual(rows, [
       { mission_id: '01', state: 'EXPIRED', release_reason: 'HEARTBEAT_EXPIRED' },
       { mission_id: '02', state: 'ACTIVE', release_reason: null }
