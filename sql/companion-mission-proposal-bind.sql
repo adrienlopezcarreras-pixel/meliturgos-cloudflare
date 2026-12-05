@@ -16,8 +16,9 @@ WHERE p.nonce=?1 AND l.lease_id=?2 AND l.device_id=?3
  AND l.state='ACTIVE' AND p.status='PENDING'
  AND typeof(?6) IN ('integer','real')
  AND ?6=CAST(?6 AS INTEGER) AND ?6>0
- AND ?6>=l.issued_at AND ?6>=l.heartbeat_at
+ AND ?6>=l.issued_at AND l.heartbeat_at>=l.issued_at AND ?6>=l.heartbeat_at
  AND (?6-l.heartbeat_at)<=35000
+ AND l.expires_at>l.issued_at AND l.expires_at-l.issued_at<=3600000
  AND ?6<l.expires_at AND CAST(?6/1000 AS INTEGER)<p.expires_at
  AND p.issued_at<=CAST(?6/1000 AS INTEGER)
  AND NOT EXISTS (SELECT 1 FROM companion_mission_proposal_bindings AS b
