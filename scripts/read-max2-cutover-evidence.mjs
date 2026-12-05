@@ -14,13 +14,13 @@ const STATE_SQL="SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neur
 // small allowlisted projection leaves D1; goal, plan, files, patch and results stay private.
 export const ACTIVE_MISSION_SQL=`SELECT id,created_at,updated_at,status,requested_by,candidate_branch
  FROM dev_jobs WHERE id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL}) LIMIT 1`;
-const MISSION_STATUSES=new Set(['PLANNING','CLAIMED','COUNCIL_COMPLETE','TEACHER_APPROVED','REPAIR_REQUIRED','READY_FOR_REVIEW']);
+const SAFE_MISSION_STATUS=/^[A-Z][A-Z0-9_]{0,59}$/;
 function sanitizeActiveMission(rows){
  if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_MISSION_AMBIGUOUS');
  if(rows.length===0)return null;
  const row=rows[0];
  const id=typeof row.id==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(row.id)?row.id:null;
- if(!id||row.requested_by!=='mel-autonomy'||!MISSION_STATUSES.has(row.status)||!uint(row.created_at)||!uint(row.updated_at))throw Error('MAX2_MISSION_INVALID');
+ if(!id||row.requested_by!=='mel-autonomy'||!(typeof row.status==='string'&&SAFE_MISSION_STATUS.test(row.status))||!uint(row.created_at)||!uint(row.updated_at))throw Error('MAX2_MISSION_INVALID');
  return {id,status:row.status,created_at:row.created_at,updated_at:row.updated_at,
   candidate_branch_is_canonical:row.candidate_branch==='candidate/mel-clean-autonomy'};
 }
@@ -74,7 +74,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(control.paused||!control.max_autonomy)blockers.push('OWNER_CONTROL_NOT_RUNNING');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
   return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
- }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
+ }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let proof;
