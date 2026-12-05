@@ -45,3 +45,16 @@ test('empty queue is only a diagnostic and not a release authorization',()=>{
   assert.match(query,/No result of this query authorizes lease release/);
  }finally{db.close();}
 });
+
+test('receipt prefix must contain literal underscore, not SQL LIKE wildcard',()=>{
+ const db=new DatabaseSync(':memory:');
+ try{
+  db.exec(schema);
+  const insert=db.prepare("INSERT INTO computer_signed_proposals VALUES(?,?,?, '{}',1,2,?)");
+  insert.run('x','pc-1','click','REPORTEDXCOMPLETED');
+  insert.run('y','pc-1','click','REPORTED_COMPLETED');
+  const result=db.prepare(query).get('pc-1');
+  assert.equal(result.device_reported,1);
+  assert.equal(result.unrecognized_statuses,1);
+ }finally{db.close();}
+});
