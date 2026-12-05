@@ -563,6 +563,36 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:MEL_WINDOWS_SIGNING_PFX_BASE64)) { throw "WINDOWS_SIGN_PFX_SECRET_MISSING" }
           if ([string]::IsNullOrWhiteSpace($env:MEL_WINDOWS_SIGNING_PFX_PASSWORD)) { throw "WINDOWS_SIGN_PASSWORD_SECRET_MISSING" }
 
+      - name: Qualify real external signing preparation on Windows
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -PrepareForExternalSigning
+          $stageRoot = '.windows-release'
+          $stage = Join-Path $stageRoot "MEL-Windows-$env:RELEASE_VERSION"
+          $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
+          if (!(Test-Path -LiteralPath (Join-Path $stage 'MEL-Companion.exe') -PathType Leaf)) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_EXE_MISSING'
+          }
+          if (!(Test-Path -LiteralPath (Join-Path $stage 'MEL-Computer-Companion.ps1') -PathType Leaf)) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_PS1_MISSING'
+          }
+          if (!(Test-Path -LiteralPath $proofPath -PathType Leaf)) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_PROVENANCE_MISSING'
+          }
+          $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
+          if ($proof.version -cne $env:RELEASE_VERSION -or
+              $proof.source_sha -cne $env:EXPECTED_SHA.ToLowerInvariant()) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_PROVENANCE_MISMATCH'
+          }
+          if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_RELEASE'
+          }
+          if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.zip") {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_ARCHIVE'
+          }
+
       - name: Build unsigned package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
