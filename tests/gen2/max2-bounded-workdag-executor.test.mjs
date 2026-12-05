@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorkDag, DevJobWorkDagStore } from '../../src/work/work-dag.js';
 import { runMax2BoundedWorkDag } from '../../src/evolution/max2-bounded-workdag-executor.js';
+import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime-lease.js';
+import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
 
 const sha = 'a'.repeat(40);
 const env = { DB: { prepare() {} }, AI: { __melNeuronBudget: true, run: async () => ({}) } };
+const leaseDb = { prepare(sql) { return { bind(key) { return { first: async () => key === AUTONOMY_RUNTIME_LEASE_KEY ? { status: 'LEASED:max2-owner', last_seen: Date.now() + 60_000, metadata_json: JSON.stringify({ kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: Date.now() + 60_000 }) } : key === MAINTENANCE_FENCE_ID ? { status: 'CLEAR' } : null }; } }; } };
 const store = dag => ({ atomicCompareAndSwap: true, load: async () => dag, save: async next => next, saveIfUnchanged: async next => next });
 const call = overrides => runMax2BoundedWorkDag({
   env, store: store(null), executors: {}, candidateSha: sha,
-  jobId: 'mission-1', verifyFence: async () => true, ...overrides
+  jobId: 'mission-1', verifyFence: async () => true, leaseDb, leaseOwner: 'max2-owner', ...overrides
 });
 
 test('rejects missing authoritative fence before any durable read', async () => {
