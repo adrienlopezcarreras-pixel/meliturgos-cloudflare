@@ -586,6 +586,16 @@ jobs:
               $proof.source_sha -cne $env:EXPECTED_SHA.ToLowerInvariant()) {
             throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_PROVENANCE_MISMATCH'
           }
+          $actual = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name)
+          if (@($proof.files).Count -ne $actual.Count) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_INVENTORY_MISSING'
+          }
+          for ($i = 0; $i -lt $actual.Count; $i++) {
+            if ($proof.files[$i].name -cne $actual[$i].Name -or
+                $proof.files[$i].sha256 -cne (Get-FileHash -Algorithm SHA256 -LiteralPath $actual[$i].FullName).Hash.ToLowerInvariant()) {
+              throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_INVENTORY_INVALID'
+            }
+          }
           if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
             throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_RELEASE'
           }
@@ -625,10 +635,19 @@ jobs:
           if (!(Test-Path -LiteralPath (Join-Path $stage 'MEL-Companion.exe'))) {
             throw 'WINDOWS_EXTERNAL_SIGN_TEST_EXE_MISSING'
           }
+          $inventory = @(
+            Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+              [ordered]@{
+                name = $_.Name
+                sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+              }
+            }
+          )
           [ordered]@{
             version = $env:RELEASE_VERSION
             source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
-          } | ConvertTo-Json | Set-Content -LiteralPath $proof -Encoding UTF8
+            files = $inventory
+          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proof -Encoding UTF8
           try {
             $caught = $null
             try {
