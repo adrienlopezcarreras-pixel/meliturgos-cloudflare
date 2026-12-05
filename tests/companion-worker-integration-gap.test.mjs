@@ -104,3 +104,17 @@ test('owner inventory fails closed when D1 device lookup or STOP state is unknow
  assert.ok(body.includes('registered.halted!==0&&registered.halted!==1'));
  assert.ok(body.includes('ownerHalted:registered.halted===1'));
 });
+
+test('opt-in mission enforcement also blocks legacy owner command queue and MCP PowerShell',()=>{
+ for(const [start,end] of [
+  ['async function ownerCommand(', 'async function ownerMissionInventory('],
+  ['async function ownerPcControl(', 'async function ownerHalt('],
+ ]){
+  const a=worker.indexOf(start),b=worker.indexOf(end,a);
+  assert.ok(a>=0,'missing legacy entry '+start);
+  const body=worker.slice(a,b>a?b:a+1200);
+  const flag=body.indexOf('env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"');
+  assert.ok(flag>=0,'legacy entry lacks mission enforcement fence: '+start);
+  assert.ok(body.slice(flag,flag+140).includes('COMPANION_MISSION_ROUTE_NOT_READY'));
+ }
+});
