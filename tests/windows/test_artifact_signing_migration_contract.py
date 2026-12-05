@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Read-only contract for Companion signing migration. No credentials, signing or release."""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+BUILD = ROOT / "scripts/build-windows-release.ps1"
+SIGN = ROOT / "scripts/sign-windows-release.ps1"
+WORKFLOW = ROOT / ".github/workflows/windows-release-build.yml"
+
+
+class SigningMigrationBaseline(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build = BUILD.read_text(encoding="utf-8-sig")
+        cls.sign = SIGN.read_text(encoding="utf-8-sig")
+        cls.workflow = WORKFLOW.read_text(encoding="utf-8-sig")
+
+    def test_owner_gate_precedes_signing_secrets(self):
+        w = self.workflow
+        owner = w.index("Authorize signed release before accessing signing secrets")
+        secrets = w.index("Require signing secrets for signed release")
+        self.assertLess(owner, secrets)
+        self.assertIn("WINDOWS_SIGN_OWNER_APPROVAL_REQUIRED", w[owner:secrets])
+        self.assertIn("WINDOWS_SIGN_CURRENT_MAIN_SHA_REQUIRED", w[owner:secrets])
+
+    def test_build_signs_before_manifest_and_archive(self):
+        b = self.build
+        signing = b.index('if ($Sign) {')
+        manifest = b.index('$manifestFiles = @()')
+        archive = b.index('$zipStream = [IO.File]::Open(')
+        self.assertLess(signing, manifest)
+        self.assertLess(manifest, archive)
+        self.assertIn('signed = [bool]$Sign', b)
+
+    def test_pfx_path_fails_closed(self):
+        b = self.build
+        self.assertIn('WINDOWS_SIGN_PFX_MISSING', b)
+        self.assertIn('WINDOWS_SIGN_PASSWORD_MISSING', b)
+        self.assertIn('sign-windows-release.ps1', b)
+        w = self.workflow
+        self.assertIn('WINDOWS_SIGN_PFX_SECRET_MISSING', w)
+        self.assertIn('WINDOWS_SIGN_PASSWORD_SECRET_MISSING', w)
+
+    def test_exe_and_ps1_signature_verification(self):
+        s = self.sign
+        w = self.workflow
+        for ext in ("*.ps1", "*.exe"):
+            self.assertIn(ext, s)
+            self.assertIn(ext, w)
+        self.assertIn("MEL-Companion.exe", w)
+        self.assertIn("Get-AuthenticodeSignature", w)
+        self.assertIn("WINDOWS_RELEASE_SIGNATURE_INVALID", w)
+
+    def test_release_refuses_unsigned_and_wrong_hash(self):
+        w = self.workflow
+        self.assertIn("WINDOWS_RELEASE_NOT_SIGNED", w)
+        self.assertIn("WINDOWS_RELEASE_CHECKSUM_MISMATCH", w)
+        self.assertIn("WINDOWS_RELEASE_INTERNAL_MANIFEST_HASH_MISMATCH", w)
+        self.assertIn("WINDOWS_RELEASE_MANIFEST_SHA_MISMATCH", w)
+
+    def test_external_signing_not_falsely_enabled(self):
+        # Remove or adapt only when the stage/sign/finalize implementation is reviewed.
+        b = self.build
+        self.assertNotIn("ExternalSigningVerified", b)
+        self.assertNotIn("AzureArtifactSigningVerified", b)
+
+
+if __name__ == "__main__":
+    unittest.main()
