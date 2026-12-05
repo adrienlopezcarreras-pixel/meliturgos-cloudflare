@@ -130,10 +130,17 @@ jobs:
           }
 
           vault_table_present = any(str(row.get('name') or '') == 'mel_oauth_tokens' for row in table_rows)
-          vault_crypto_ready = (
+          vault_primary_key_ready = (
               'MEL_OAUTH_ENCRYPTION_KEY_ID' in secret_names
               and 'MEL_OAUTH_ENCRYPTION_KEY_B64' in secret_names
           )
+          vault_backup_root_ready = (
+              'MEL_BACKUP_ENCRYPTION_KEY_ID' in secret_names
+              and 'MEL_BACKUP_ENCRYPTION_KEY_B64' in secret_names
+          )
+          # Runtime supports either the legacy dedicated OAuth key pair or
+          # the canonical HKDF-derived key from MEL's stable backup root.
+          vault_crypto_ready = vault_primary_key_ready or vault_backup_root_ready
           yahoo_app_env_ready = (
               'YAHOO_OAUTH_CLIENT_ID' in secret_names
               and 'YAHOO_OAUTH_CLIENT_SECRET' in secret_names
@@ -160,6 +167,8 @@ jobs:
               'source_sha': os.environ.get('GITHUB_SHA'),
               'status': yahoo_status,
               'vault_crypto_ready': vault_crypto_ready,
+              'vault_primary_key_ready': vault_primary_key_ready,
+              'vault_backup_root_ready': vault_backup_root_ready,
               'vault_table_present': vault_table_present,
               'yahoo': {
                   'status': yahoo_status,
