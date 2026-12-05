@@ -7,10 +7,12 @@ const TERMINAL=new Set(['REVOKED']);
 const NATIVE_STATUSES=new Set(['queued','owner_declined','blocked','failed','completed','unverified']);
 // Mirrors deviceProposalReceipt's persisted terminal status construction.
 // A queued ACK never produces a REPORTED_ status.
-const REPORTED=/^REPORTED_(?:OWNER_DECLINED|BLOCKED|FAILED|COMPLETED|UNVERIFIED)(?:_WINDOW_(?:MATCHED|UNCONFIRMED))?(?::[^\r\n]+)?$/;
+const REPORTED=/^REPORTED_(?:(?:OWNER_DECLINED|UNVERIFIED)|(?:BLOCKED|FAILED)(?::[^:\r\n]+)?|COMPLETED(?:_WINDOW_(?:MATCHED|UNCONFIRMED))?)$/;
 function reportedNativeStatus(status){
- const match=/^REPORTED_(OWNER_DECLINED|BLOCKED|FAILED|COMPLETED|UNVERIFIED)(?:_WINDOW_(?:MATCHED|UNCONFIRMED))?(?::[^\r\n]+)?$/.exec(status);
- return match?.[1]?.toLowerCase()??null;
+ const match=REPORTED.exec(status);
+ if(!match)return null;
+ const name=/^REPORTED_(OWNER_DECLINED|BLOCKED|FAILED|COMPLETED|UNVERIFIED)/.exec(status);
+ return name?.[1]?.toLowerCase()??null;
 }
 function reportedWindowVerification(status){
  const match=/_WINDOW_(MATCHED|UNCONFIRMED)(?::[^\r\n]+)?$/.exec(status);
