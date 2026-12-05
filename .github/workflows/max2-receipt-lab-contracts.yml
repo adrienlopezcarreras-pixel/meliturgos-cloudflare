@@ -6,6 +6,7 @@ on:
       - '.github/workflows/max2-receipt-lab-contracts.yml'
       - 'src/evolution/max2-*.js'
       - 'tests/helpers/sqlite-d1.mjs'
+      - 'scripts/read-max2-worker-budget-cap.mjs'
       - 'tests/gen2/max2-*.test.mjs'
       - 'src/work/work-dag.js'
       - 'tests/work-dag-resume.test.mjs'
