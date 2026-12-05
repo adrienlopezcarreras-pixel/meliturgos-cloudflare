@@ -21,11 +21,13 @@ CREATE TABLE IF NOT EXISTS companion_mission_leases (
   CHECK (length(device_id) BETWEEN 1 AND 128),
   CHECK (length(mission_id) BETWEEN 1 AND 64),
   CHECK (expires_at > issued_at),
-  CHECK (heartbeat_at >= issued_at),
+  CHECK (heartbeat_at >= issued_at AND heartbeat_at <= expires_at),
   CHECK (released_at IS NULL OR released_at >= issued_at),
   CHECK (
-    (state IN ('ACTIVE', 'RELEASING') AND released_at IS NULL)
-    OR state IN ('EXPIRED', 'REVOKED')
+    (state IN ('ACTIVE', 'RELEASING') AND released_at IS NULL AND release_reason IS NULL)
+    OR
+    (state IN ('EXPIRED', 'REVOKED') AND released_at IS NOT NULL
+      AND length(trim(release_reason)) BETWEEN 1 AND 128)
   )
 );
 
