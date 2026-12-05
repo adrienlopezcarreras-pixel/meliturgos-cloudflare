@@ -74,7 +74,7 @@ jobs:
             > oauth-table.raw.json
           if grep -q 'mel_oauth_tokens' oauth-table.raw.json; then
             npx wrangler d1 execute DB --remote --json \
-              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('oauth-app-yahoo','yahoo-mail','yahoo-imap-smtp','microsoft-mail','microsoft-onedrive') GROUP BY connector_id ORDER BY connector_id" \
+              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens GROUP BY connector_id ORDER BY connector_id" \
               > mail-provider-token-metadata.raw.json
           else
             printf '[]\n' > mail-provider-token-metadata.raw.json
@@ -190,6 +190,7 @@ jobs:
                   'oauth_token_present': yahoo_oauth_token_present,
                   'imap_token_present': yahoo_imap_token_present,
               },
+              'all_connector_metadata': rows,
               'metadata': {
                   'oauth_app_yahoo': rows.get('oauth-app-yahoo', {'present': False, 'updated_at': None}),
                   'yahoo_mail': rows.get('yahoo-mail', {'present': False, 'updated_at': None}),
