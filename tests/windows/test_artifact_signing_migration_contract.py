@@ -53,6 +53,13 @@ class SigningMigrationBaseline(unittest.TestCase):
         self.assertIn("Get-AuthenticodeSignature", w)
         self.assertIn("WINDOWS_RELEASE_SIGNATURE_INVALID", w)
 
+    def test_external_release_rejects_mixed_signers(self):
+        b = self.build
+        self.assertIn("WINDOWS_EXTERNAL_SIGN_SIGNER_MISSING", b)
+        self.assertIn("WINDOWS_EXTERNAL_SIGN_SIGNER_MISMATCH", b)
+        self.assertIn("SignerCertificate.Thumbprint", b)
+        self.assertLess(b.index("WINDOWS_EXTERNAL_SIGN_SIGNER_MISMATCH"), b.index("$manifestFiles = @()"))
+
     def test_release_refuses_unsigned_and_wrong_hash(self):
         w = self.workflow
         self.assertIn("WINDOWS_RELEASE_NOT_SIGNED", w)
