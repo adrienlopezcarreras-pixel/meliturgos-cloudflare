@@ -7,6 +7,7 @@ on:
       - 'migrations/0020_companion_proposal_queue.sql'
       - 'migrations/0021_companion_mission_leases.sql'
       - 'migrations/0022_companion_native_quiescence_nonces.sql'
+      - 'migrations/0023_companion_mission_proposal_bindings.sql'
       - 'sql/companion-mission-lease-*.sql'
       - 'sql/companion-six-mission-inventory.sql'
       - 'sql/companion-native-quiescence-*.sql'
@@ -36,6 +37,7 @@ jobs:
         run: |
           node --test \
             tests/companion-mission-lease-*.test.mjs \
+            tests/companion-mission-proposal-bindings.test.mjs \
             tests/companion-six-mission-inventory.test.mjs \
             tests/companion-native-quiescence-*.test.mjs \
             tests/companion-receipt-reconciliation.test.mjs
