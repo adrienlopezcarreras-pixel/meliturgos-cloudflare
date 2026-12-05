@@ -16,6 +16,9 @@ test('read-only six-mission inventory never asserts native control or free reass
   raw.prepare('INSERT INTO companion_mission_leases(lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('lease-000000000001','pc-1','03','a'.repeat(64),'ACTIVE',nowMs-1000,nowMs+30000,nowMs-500,nowMs,nowMs);
   result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
   assert.equal(result.missions[3].status,'RESERVED_NOT_NATIVE_VERIFIED');
+  const stopped=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs,ownerHalted:true});
+  assert.equal(stopped.missions[3].status,'OWNER_STOP_ACTIVE_LEASE_BUT_LOCKED');
+  assert.equal(stopped.missions[3].canReassign,false);
   assert.equal(result.missions[2].status,'OTHER_MISSION_HOLDS_DEVICE');
   result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs:nowMs-2000});
   assert.equal(result.missions[3].status,'CLOCK_BEFORE_ISSUE_BUT_LOCKED');
