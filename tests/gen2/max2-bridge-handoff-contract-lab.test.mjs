@@ -12,7 +12,7 @@ function job(){
    teacher_bridge:{status:'ANSWERED',request:{request_id:requestId},review:{verdict:'APPROVE_PLAN',development_allowed:true}},
    implementation_proposal:{status:'READY',schema:'mel.approved-implementation-proposal',version:2,
     teacher_request_id:requestId,candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:sha,
-    production_touched:false,candidate_write_performed:false},
+    production_touched:false,candidate_write_performed:false,inspected_files:[{path:'src/source.js',sha:'b'.repeat(40)}]},
    bridge_preparation:{status:'READY',schema:'mel.dev-bridge-package',version:1,
     teacher_request_id:requestId,candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:sha,
     source_files:['src/source.js'],files:[path],tests:['unit'],production_deploy_allowed:false,human_release_approval_required:true}
@@ -50,6 +50,12 @@ test('refuses path traversal, oversized payload, missing regression and mismatch
  assert.equal(readMax2BridgeHandoffContractLab(missingTest).code,'MAX2_HANDOFF_PAYLOAD_INVALID');
  const mismatch=job();mismatch.result_json.bridge_preparation.files=['src/other.js'];
  assert.equal(readMax2BridgeHandoffContractLab(mismatch).code,'MAX2_HANDOFF_FILE_LIST_MISMATCH');
+ const extra=job();extra.files_json.push({path:'src/extra.js',content:'x'});
+ assert.equal(readMax2BridgeHandoffContractLab(extra).code,'MAX2_HANDOFF_FILE_LIST_MISMATCH');
+ const sourceMismatch=job();sourceMismatch.result_json.bridge_preparation.source_files=['src/other.js'];
+ assert.equal(readMax2BridgeHandoffContractLab(sourceMismatch).code,'MAX2_HANDOFF_SOURCE_LIST_MISMATCH');
+ const testMismatch=job();testMismatch.tests_json[0].name='other';
+ assert.equal(readMax2BridgeHandoffContractLab(testMismatch).code,'MAX2_HANDOFF_TEST_LIST_INVALID');
  const huge=job();huge.files_json[0].content='x'.repeat(200001);
  assert.equal(readMax2BridgeHandoffContractLab(huge).code,'MAX2_HANDOFF_PAYLOAD_INVALID');
 });
