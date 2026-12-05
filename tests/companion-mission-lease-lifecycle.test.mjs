@@ -53,3 +53,18 @@ test('terminal release fails closed even with correct owner credentials',()=>{
   assert.equal(acquire(db,{lease:'lease-000000000002',mission:'02'}),0);
  }finally{db.close();}
 });
+
+test('acquisition refuses fractional, textual and nonpositive server timestamps',()=>{
+ for(const bad of [
+  {now:0,expires:30000},
+  {now:-100,expires:29900},
+  {now:NOW+0.5,expires:NOW+30000.5},
+  {now:String(NOW),expires:NOW+30000},
+  {expires:String(NOW+30000)},
+  {max:'60000'}
+ ]){
+  const db=fixture();
+  try{assert.equal(acquire(db,bad),0,JSON.stringify(bad));}
+  finally{db.close();}
+ }
+});
