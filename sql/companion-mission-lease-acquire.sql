@@ -12,6 +12,8 @@ INSERT INTO companion_mission_leases
   heartbeat_at,created_at,updated_at)
 SELECT ?1,?2,?3,?4,'ACTIVE',?5,?6,?5,?5,?5
 WHERE ?3 IN ('00','01','02','03','04','05')
+  AND typeof(?5)='integer' AND ?5>0
+  AND typeof(?6)='integer' AND typeof(?7)='integer'
   AND ?6 > ?5 AND ?6 <= (?5 + ?7)
   AND ?7 BETWEEN 1000 AND 3600000
   AND NOT EXISTS (
