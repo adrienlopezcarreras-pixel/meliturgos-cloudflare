@@ -124,3 +124,21 @@ test('both sides without optional window verification remain consistent',()=>{
  assert.ok(!result.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
  assert.equal(result.canRelease,false);
 });
+
+test('native failure reason must match persisted report exactly',()=>{
+ const p=proposal('n1','REPORTED_FAILED:window_unavailable');
+ const matching=assess({proposals:[p],nativeReceipts:[{...receipt('n1'),status:'failed',executed:false,execution_verified:false,reason:'window_unavailable'}]});
+ assert.ok(!matching.reasons.includes('RECEIPT_REASON_MISMATCH'));
+ const missing=assess({proposals:[p],nativeReceipts:[{...receipt('n1'),status:'failed',executed:false,execution_verified:false}]});
+ assert.ok(missing.reasons.includes('RECEIPT_REASON_MISMATCH'));
+ const extra=assess({proposals:[proposal('n1','REPORTED_FAILED')],nativeReceipts:[{...receipt('n1'),status:'failed',executed:false,execution_verified:false,reason:'window_unavailable'}]});
+ assert.ok(extra.reasons.includes('RECEIPT_REASON_MISMATCH'));
+});
+test('only blocked and failed native receipts may carry failure reasons',()=>{
+ const bad=assess({proposals:[proposal('n1')],nativeReceipts:[{...receipt('n1'),reason:'unexpected'}]});
+ assert.ok(bad.reasons.includes('INVALID_NATIVE_REASON'));
+ const valid=assess({proposals:[proposal('n1','REPORTED_BLOCKED:owner_stop')],nativeReceipts:[{...receipt('n1'),status:'blocked',executed:false,execution_verified:false,reason:'owner_stop'}]});
+ assert.ok(!valid.reasons.includes('INVALID_NATIVE_REASON'));
+ assert.ok(!valid.reasons.includes('RECEIPT_REASON_MISMATCH'));
+ assert.equal(valid.canRelease,false);
+});
