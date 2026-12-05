@@ -4,12 +4,19 @@ import { readFileSync } from 'node:fs';
 
 const runner = readFileSync(new URL('../scripts/run-tests.mjs', import.meta.url), 'utf8');
 
-test('full test runner recognizes only a complete TAP summary with zero failed or cancelled tests', () => {
+test('full test runner recognizes success only when every declared TAP test passed', () => {
   assert.ok(runner.includes('const tests = number('));
   assert.ok(runner.includes('const passed = number('));
   assert.ok(runner.includes('const failed = number('));
-  assert.ok(runner.includes('failed === 0 && cancelled === 0'));
-  assert.ok(runner.includes('passed + skipped + todo === tests'));
+  assert.ok(runner.includes('if ([tests, passed, failed].some(value => value === null)) return;'));
+  assert.ok(runner.includes('completeTapSummary = failed === 0 && passed === tests;'));
+  assert.ok(!runner.includes('passed + skipped + todo === tests'));
+});
+
+test('test child enables the Node test-runner force-exit behavior for leaked handles', () => {
+  assert.ok(runner.includes('spawn(process.execPath, ["--test-force-exit", file]'));
+  assert.ok(runner.includes('exceeded 180 seconds'));
+  assert.ok(runner.includes('(closed.code ?? 1)'));
 });
 
 test('complete passing TAP with a leaked child handle is bounded and logged', () => {

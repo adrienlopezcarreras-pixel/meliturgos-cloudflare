@@ -598,22 +598,38 @@ async function pipedreamJson(fetcher, url, init, code) {
     error.status = 503;
     throw error;
   }
-  const text = await response.text().catch(() => '');
+  const responseText = await response.text().catch(() => '');
+  const upstreamContentType = clean(response.headers?.get?.('content-type'), 120) || '';
+  const upstreamRequestId = clean(
+    response.headers?.get?.('x-request-id') || response.headers?.get?.('cf-ray'),
+    160,
+  ) || '';
   let body = {};
-  if (text) {
-    try { body = JSON.parse(text); }
-    catch {
-      const error = new Error(code + '_INVALID_RESPONSE');
-      error.code = code + '_INVALID_RESPONSE';
-      error.status = 502;
-      throw error;
-    }
+  let invalidJson = false;
+  if (responseText) {
+    try { body = JSON.parse(responseText); }
+    catch { invalidJson = true; }
+  }
+  if (invalidJson) {
+    // Never return or log an upstream HTML/error body: it may contain private
+    // provider details. Preserve only bounded transport metadata so a gateway
+    // failure can be distinguished from invalid OAuth credentials.
+    const error = new Error(code + '_INVALID_RESPONSE');
+    error.code = code + '_INVALID_RESPONSE';
+    error.status = 502;
+    error.upstream_status = Number(response.status) || null;
+    if (upstreamContentType) error.upstream_content_type = upstreamContentType;
+    if (upstreamRequestId) error.upstream_request_id = upstreamRequestId;
+    error.upstream_response_format = 'non_json';
+    throw error;
   }
   if (!response.ok) {
     const error = new Error(code);
     error.code = code;
     error.status = response.status === 401 || response.status === 403 ? 409 : 502;
     error.upstream_status = Number(response.status) || null;
+    if (upstreamContentType) error.upstream_content_type = upstreamContentType;
+    if (upstreamRequestId) error.upstream_request_id = upstreamRequestId;
     const upstreamCode = clean(body?.code || body?.error?.code || body?.error, 160);
     const upstreamMessage = clean(body?.message || body?.error?.message, 240);
     if (upstreamCode) error.upstream_code = upstreamCode;
@@ -625,11 +641,14 @@ async function pipedreamJson(fetcher, url, init, code) {
 
 export async function pipedreamAccessToken(config, options = {}) {
   const fetcher = options.fetcher || fetch;
-  const projectId = clean(config?.project_id, 300);
-  const environment = config?.environment === 'development' ? 'development' : 'production';
+  const environment = configuredPipedreamEnvironment(config);
   const body = await pipedreamJson(fetcher, 'https://api.pipedream.com/v1/oauth/token', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'x-pd-environment': environment,
+    },
     body: JSON.stringify({
       grant_type: 'client_credentials',
       client_id: clean(config?.client_id, 1000),
@@ -1114,6 +1133,9 @@ export async function maybeHandleConnectionSettingsApi(request, env = {}, url = 
       ...(Number.isFinite(Number(error?.upstream_status)) ? { upstream_status: Number(error.upstream_status) } : {}),
       ...(clean(error?.upstream_code, 160) ? { upstream_code: clean(error.upstream_code, 160) } : {}),
       ...(clean(error?.upstream_message, 240) ? { upstream_message: clean(error.upstream_message, 240) } : {}),
+      ...(clean(error?.upstream_content_type, 120) ? { upstream_content_type: clean(error.upstream_content_type, 120) } : {}),
+      ...(clean(error?.upstream_request_id, 160) ? { upstream_request_id: clean(error.upstream_request_id, 160) } : {}),
+      ...(clean(error?.upstream_response_format, 40) ? { upstream_response_format: clean(error.upstream_response_format, 40) } : {}),
       ...(clean(error?.action_required || inferredAction, 160) ? { action_required: clean(error?.action_required || inferredAction, 160) } : {}),
     }, Number(error?.status) || 500);
   }
