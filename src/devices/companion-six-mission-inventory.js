@@ -5,7 +5,7 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerH
  const unavailable=reason=>Object.freeze({ok:false,reason,deviceId:typeof deviceId==='string'?deviceId:null,
   missions:MISSIONS.map(missionId=>Object.freeze({missionId,status:'UNKNOWN',nativeControlVerified:false,conversationAliveVerified:false,canReassign:false}))});
  if(!db||typeof db.prepare!=='function'||typeof deviceId!=='string'||deviceId.length<1||deviceId.length>128||
-  !Number.isSafeInteger(nowMs)||nowMs<=0)return unavailable('INVALID_INVENTORY_CONTEXT');
+  !Number.isSafeInteger(nowMs)||nowMs<=0||typeof ownerHalted!=='boolean')return unavailable('INVALID_INVENTORY_CONTEXT');
  try{
   // SQL intentionally lists all six canonical missions and keeps quarantine
   // visible. The D1 query must not mutate lease state or infer native idleness.
