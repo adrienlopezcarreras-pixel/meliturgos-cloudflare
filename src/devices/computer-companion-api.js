@@ -325,6 +325,8 @@ async function ownerCommand(request,env){
 }
 
 async function ownerDesktopViewRequest(request,env){
+ // Legacy device actions have no authenticated mission/lease provenance.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const owner=requireAuth(request,env);if(!owner.ok)return owner.response;
  await tables(env);
  const b=await request.json().catch(()=>({}));
@@ -779,6 +781,8 @@ async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShel
 }
 
 async function ownerSovereigntyCommand(request,env){
+ // Legacy device actions have no authenticated mission/lease provenance.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);
  const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id);
@@ -811,6 +815,8 @@ async function ownerSovereigntyCommand(request,env){
 }
 
 async function ownerPower(request,env){
+ // Legacy device actions have no authenticated mission/lease provenance.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);
  const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id),action=safe(b.action,64),confirmation=safe(b.confirmation,128);
