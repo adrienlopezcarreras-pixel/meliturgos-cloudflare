@@ -11,7 +11,7 @@ test('read-only six-mission inventory never asserts native control or free reass
   const nowMs=1800000000000;
   let result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
   assert.equal(result.ok,true);
-  for(const ownerHalted of [null,undefined,0,1,'false','true']){
+  for(const ownerHalted of [null,0,1,'false','true']){
    const unknownStop=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs,ownerHalted});
    assert.equal(unknownStop.ok,false,'unknown owner STOP state must not be reported as a healthy inventory');
    assert.equal(unknownStop.reason,'INVALID_INVENTORY_CONTEXT');
