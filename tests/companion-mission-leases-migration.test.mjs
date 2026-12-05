@@ -19,12 +19,13 @@ function insertLease(db, {
   now = 1_800_000_000_000,
   releasedAt = null,
   releaseReason = null,
-  heartbeatAt = now
+  heartbeatAt = now,
+  capabilityHash = 'a'.repeat(64)
 } = {}) {
   db.prepare(`INSERT INTO companion_mission_leases
     (lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,released_at,release_reason,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-    leaseId, deviceId, missionId, 'a'.repeat(64), state,
+    leaseId, deviceId, missionId, capabilityHash, state,
     now, now + 60_000, heartbeatAt, releasedAt, releaseReason, now, now
   );
 }
@@ -70,8 +71,10 @@ test('expired and revoked leases remain auditable without blocking a new owner',
 test('invalid capability hashes, timestamps and terminal-state audit data are rejected', () => {
   const db = createDb();
   try {
-    assert.throws(() => insertLease(db, { leaseId: 'lease-invalid-hash', now: 10, heartbeatAt: 10, state: 'ACTIVE' }) && db.prepare("UPDATE companion_mission_leases SET capability_hash='not-a-hash' WHERE lease_id='lease-invalid-hash'").run(), /CHECK constraint failed/);
+    assert.throws(() => insertLease(db, { leaseId: 'lease-invalid-hash', now: 10, capabilityHash: 'not-a-hash' }), /CHECK constraint failed/);
     assert.throws(() => insertLease(db, { leaseId: 'lease-invalid-time', now: 20, heartbeatAt: 80_021 }), /CHECK constraint failed/);
     assert.throws(() => insertLease(db, { leaseId: 'lease-terminal-missing-audit', now: 30, state: 'EXPIRED' }), /CHECK constraint failed/);
+    assert.throws(() => insertLease(db, { leaseId: 'lease-terminal-null-reason', now: 40, state: 'REVOKED', releasedAt: 40, releaseReason: null }), /CHECK constraint failed/);
+    assert.throws(() => insertLease(db, { leaseId: 'lease-terminal-empty-reason', now: 50, state: 'EXPIRED', releasedAt: 50, releaseReason: '   ' }), /CHECK constraint failed/);
   } finally { db.close(); }
 });
