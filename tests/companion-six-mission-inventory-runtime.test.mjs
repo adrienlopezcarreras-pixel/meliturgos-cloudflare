@@ -13,6 +13,7 @@ test('read-only six-mission inventory never asserts native control or free reass
   assert.equal(result.ok,true);
   assert.equal((await readCompanionSixMissionInventory({db:{prepare:sql=>({bind:(...args)=>({all:()=>raw.prepare(sql).all(...args)})})},deviceId:'pc-1',nowMs})).ok,true,'plain array test adapter remains supported');
   assert.equal((await readCompanionSixMissionInventory({db:{prepare:()=>({bind:()=>({all:()=>({success:true,results:null})})})},deviceId:'pc-1',nowMs})).ok,false,'malformed D1 results fail closed');
+  assert.equal((await readCompanionSixMissionInventory({db:{prepare:sql=>({bind:(...args)=>({all:()=>({success:false,results:raw.prepare(sql).all(...args)})})})},deviceId:'pc-1',nowMs})).reason,'D1_INVENTORY_QUERY_FAILED','unsuccessful D1 result must fail closed even with six plausible rows');
   assert.deepEqual(result.missions.map(x=>x.missionId),['00','01','02','03','04','05']);
   assert.ok(result.missions.every(x=>x.canReassign===false&&!x.nativeControlVerified&&!x.conversationAliveVerified));
   raw.prepare('INSERT INTO companion_mission_leases(lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('lease-000000000001','pc-1','03','a'.repeat(64),'ACTIVE',nowMs-1000,nowMs+30000,nowMs-500,nowMs,nowMs);
