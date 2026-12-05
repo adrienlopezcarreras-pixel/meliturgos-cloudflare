@@ -17,6 +17,12 @@ test('read-only six-mission inventory never asserts native control or free reass
   result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
   assert.equal(result.missions[3].status,'RESERVED_NOT_NATIVE_VERIFIED');
   assert.equal(result.missions[2].status,'OTHER_MISSION_HOLDS_DEVICE');
+  result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs:nowMs-2000});
+  assert.equal(result.missions[3].status,'CLOCK_BEFORE_ISSUE_BUT_LOCKED');
+  assert.equal(result.missions[3].canReassign,false);
+  result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs:nowMs+31000});
+  assert.equal(result.missions[3].status,'EXPIRED_BUT_LOCKED');
+  assert.equal(result.missions[3].canReassign,false);
   raw.prepare("UPDATE companion_mission_leases SET state='RELEASING'").run();
   result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
   assert.equal(result.missions[3].status,'QUARANTINED');
