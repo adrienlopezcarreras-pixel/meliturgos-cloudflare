@@ -11,6 +11,7 @@ on:
       - 'sql/companion-mission-lease-*.sql'
       - 'sql/companion-mission-proposal-bind.sql'
       - 'sql/companion-mission-proposal-authorize.sql'
+      - 'sql/companion-mission-proposal-claim.sql'
       - 'sql/companion-six-mission-inventory.sql'
       - 'sql/companion-native-quiescence-*.sql'
       - 'src/devices/companion-mission-*.js'
@@ -41,6 +42,7 @@ jobs:
             tests/companion-mission-lease-*.test.mjs \
             tests/companion-mission-proposal-bindings.test.mjs \
             tests/companion-mission-proposal-authorize.test.mjs \
+            tests/companion-mission-proposal-claim.test.mjs \
             tests/companion-mission-proposal-admission.test.mjs \
             tests/companion-six-mission-inventory.test.mjs \
             tests/companion-native-quiescence-*.test.mjs \
