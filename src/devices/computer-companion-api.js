@@ -389,6 +389,15 @@ async function ownerHalt(request,env,halted){
  if(!row)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
  if(!halted&&Number(row.halted)===1&&parse(row.metadata,{})?.association_archived_at)
   return json({ok:false,code:"COMPUTER_ASSOCIATION_ARCHIVED"},409);
+ if(halted&&env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"){
+  // Owner STOP persists first. Quarantine the mission slot; never release it.
+  // Missing migration or failed D1 write must be reported, not silently ignored.
+  try{
+   const quarantine=await env.DB.prepare("UPDATE companion_mission_leases SET state='RELEASING',updated_at=? WHERE device_id=? AND state='ACTIVE' AND updated_at<=?")
+    .bind(Date.now(),id,Date.now()).run();
+   if(!quarantine||quarantine.success===false)return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNCONFIRMED"},503);
+  }catch{return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNAVAILABLE"},503);}
+ }
  if(halted){
   // A later RESUME must never revive an earlier signed proposal.
   if(!await revokeOpenCompanionProposals(env,id))
