@@ -159,8 +159,9 @@ test('canonical mission diagnostic rejects unexpected identity and status',async
  }
 });
 test('canonical mission SQL reuses the runtime single-flight selector and is read-only',()=>{
- assert.ok(ACTIVE_MISSION_SQL.startsWith('SELECT id,created_at,updated_at,status,requested_by,candidate_branch'));
+ assert.ok(ACTIVE_MISSION_SQL.startsWith('SELECT id,created_at,updated_at,status,requested_by,candidate_branch,result_json,files_json,tests_json'));
  assert.ok(ACTIVE_MISSION_SQL.includes('FROM dev_jobs WHERE id=('));
+ assert.ok(ACTIVE_MISSION_SQL.includes('result_json,files_json,tests_json'));
  assert.doesNotMatch(ACTIVE_MISSION_SQL,/\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\b|;/i);
 });
 
