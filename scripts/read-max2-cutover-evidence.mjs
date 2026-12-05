@@ -6,6 +6,7 @@ import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from '../src/evolution/provider-exhausti
 import {AUTONOMY_RUNTIME_LEASE_KEY,AUTONOMY_RUNTIME_CHECKPOINT_KEY} from '../src/evolution/autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../src/maintenance/maintenance-gate.js';
 import {DEFAULT_DAILY_NEURON_CAP,BACKGROUND_NEURON_SHARE} from '../src/augmentio/neuron-budget.js';
+import {readMax2BridgeHandoffContractLab} from '../src/evolution/max2-bridge-handoff-contract-lab.js';
 const schema='mel.max2.cutover-readonly.v1';
 const wait=code=>({ok:false,schema,code,activation_authorized:false});
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
@@ -78,14 +79,43 @@ async function budgetSnapshot(select){
 }
 
 const MISSION_STATUSES=new Set(['QUEUED','PLANNING','CLAIMED','COUNCIL_COMPLETE','TEACHER_APPROVED','REPAIR_REQUIRED','READY_FOR_REVIEW','WAITING_TEACHER']);
-function sanitizeActiveMission(rows){
+async function sha256Json(value){
+ const bytes=new TextEncoder().encode(JSON.stringify(value));
+ const digest=await crypto.subtle.digest('SHA-256',bytes);
+ return Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+}
+function parseMissionColumn(value,fallback,kind){
+ if(value==null||value==='')return fallback;
+ if(typeof value==='string'&&value.length>2500000)throw Error('MAX2_HANDOFF_STORED_JSON_TOO_LARGE');
+ let parsed=value;
+ if(typeof value==='string'){try{parsed=JSON.parse(value);}catch{throw Error('MAX2_HANDOFF_STORED_JSON_INVALID');}}
+ if(kind==='object'&&(!parsed||typeof parsed!=='object'||Array.isArray(parsed)))throw Error('MAX2_HANDOFF_STORED_JSON_INVALID');
+ if(kind==='array'&&!Array.isArray(parsed))throw Error('MAX2_HANDOFF_STORED_JSON_INVALID');
+ return parsed;
+}
+async function sanitizeActiveMission(rows){
  if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_MISSION_AMBIGUOUS');
  if(rows.length===0)return null;
  const row=rows[0];
  const id=typeof row.id==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(row.id)?row.id:null;
  if(!id||row.requested_by!=='mel-autonomy'||!MISSION_STATUSES.has(row.status)||!uint(row.created_at)||!uint(row.updated_at))throw Error('MAX2_MISSION_INVALID');
+ let handoff={state:'NOT_READY',code:'MAX2_HANDOFF_STORED_JSON_INVALID'},payloadDigest=null;
+ try{
+  const result_json=parseMissionColumn(row.result_json,{},'object');
+  const files_json=parseMissionColumn(row.files_json,[],'array');
+  const tests_json=parseMissionColumn(row.tests_json,[],'array');
+  const inspected=readMax2BridgeHandoffContractLab({...row,result_json,files_json,tests_json});
+  payloadDigest=await sha256Json({result_json,files_json,tests_json});
+  handoff=inspected.kind==='HANDOFF_CONTRACT_VALIDATED'
+   ? {state:'SHAPE_VALIDATED',file_count:inspected.fileCount,test_count:inspected.testCount,
+      candidate_branch:inspected.candidateBranch,candidate_sha:inspected.candidateSha,
+      lab_only:true,production_readiness:false}
+   : {state:'NOT_READY',code:inspected.code||'MAX2_HANDOFF_NOT_VALIDATED',lab_only:true,production_readiness:false};
+ }catch(error){handoff={state:'NOT_READY',code:error?.message==='MAX2_HANDOFF_STORED_JSON_TOO_LARGE'
+  ? error.message:'MAX2_HANDOFF_STORED_JSON_INVALID',lab_only:true,production_readiness:false};}
  return {id,status:row.status,created_at:row.created_at,updated_at:row.updated_at,
-  candidate_branch_is_canonical:row.candidate_branch==='candidate/mel-clean-autonomy'};
+  candidate_branch_is_canonical:row.candidate_branch==='candidate/mel-clean-autonomy',
+  handoff_contract:handoff,handoff_payload_digest:payloadDigest};
 }
 export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fetchImpl=fetch}={}){
  if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(databaseId||''))return wait('CUTOVER_READ_ACCESS_UNAVAILABLE');
@@ -115,7 +145,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(rows.length!==1||!['TRACKED_LEGACY','DRAINING','SHARED_READY'].includes(r.phase)||!uint(r.revision)||r.revision<1||!sha(r.worker_sha)||!uint(r.open_count)||!uint(r.unresolved_count))throw Error('CUTOVER_STATE_INVALID');
   return {phase:r.phase,revision:r.revision,worker_sha:r.worker_sha,open_count:r.open_count,unresolved_count:r.unresolved_count};
  }
- async function missionSnapshot(){return sanitizeActiveMission(await select(ACTIVE_MISSION_SQL));}
+ async function missionSnapshot(){return await sanitizeActiveMission(await select(ACTIVE_MISSION_SQL));}
  async function runtimeSnapshot(){
   const lease=sanitizeLease(await select(LEASE_SQL));
   const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL));
