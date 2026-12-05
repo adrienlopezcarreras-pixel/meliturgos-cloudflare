@@ -12,6 +12,7 @@ on:
       - tests/gen2/mail-provider-oauth-runtime.test.mjs
       - tests/gen2/connection-settings-api.test.mjs
       - tests/gen2/retired-mail-provider.test.mjs
+      - tests/pipedream-oauth-gateway-retry-contract.test.mjs
       - .github/workflows/mel-conn-03-mail-provider-proof.yml
 
 permissions:
@@ -33,7 +34,8 @@ jobs:
           node --test \
             tests/gen2/mail-provider-oauth-runtime.test.mjs \
             tests/gen2/connection-settings-api.test.mjs \
-            tests/gen2/retired-mail-provider.test.mjs
+            tests/gen2/retired-mail-provider.test.mjs \
+            tests/pipedream-oauth-gateway-retry-contract.test.mjs
 
   production-proof:
     if: github.event_name == 'workflow_dispatch'
