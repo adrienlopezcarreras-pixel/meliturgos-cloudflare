@@ -1,6 +1,5 @@
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
 const LEASE_KEY = 'runtime-lease:autonomy-heartbeat';
-export const AUTONOMY_RUNTIME_LEASE_KEY = LEASE_KEY;
 export const SELF_AUDIT_RUNTIME_LEASE_KEY = 'runtime-lease:self-audit';
 // The heartbeat runs every minute; an invocation killed before release used to
 // block the next 4 ticks (41 of 56 ticks LEASE_BUSY on 18/10). 90 s covers a
@@ -205,4 +204,5 @@ export async function pendingAutonomyCheckpoint({ db = null, memoryStore = null 
 }
 
 export const AUTONOMY_RUNTIME_CHECKPOINT_KEY = CHECKPOINT_KEY;
+export const AUTONOMY_RUNTIME_LEASE_KEY = LEASE_KEY;
 export const AUTONOMY_RUNTIME_LEASE_MS = DEFAULT_LEASE_MS;
