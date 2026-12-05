@@ -60,10 +60,23 @@ class SigningMigrationBaseline(unittest.TestCase):
         self.assertIn("WINDOWS_RELEASE_INTERNAL_MANIFEST_HASH_MISMATCH", w)
         self.assertIn("WINDOWS_RELEASE_MANIFEST_SHA_MISMATCH", w)
 
-    def test_external_signing_not_falsely_enabled(self):
-        # Remove or adapt only when the stage/sign/finalize implementation is reviewed.
+    def test_external_signing_is_fail_closed(self):
         b = self.build
-        self.assertNotIn("ExternalSigningVerified", b)
+        for marker in (
+            "WINDOWS_EXTERNAL_SIGN_MODE_CONFLICT",
+            "WINDOWS_EXTERNAL_SIGN_STAGE_MISSING",
+            "WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISSING",
+            "WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISMATCH",
+            "WINDOWS_EXTERNAL_SIGN_COMPANION_EXE_MISSING",
+            "WINDOWS_EXTERNAL_SIGN_PS1_MISSING",
+            "WINDOWS_EXTERNAL_SIGN_INVALID",
+        ):
+            self.assertIn(marker, b)
+        self.assertIn("Get-AuthenticodeSignature", b)
+        self.assertIn("signed = [bool]($Sign -or $FinalizeExternalSigning)", b)
+        self.assertIn("WINDOWS_EXTERNAL_SIGN_STAGE_READY", b)
+        self.assertLess(b.index("WINDOWS_EXTERNAL_SIGN_STAGE_READY"), b.index("$manifestFiles = @()"))
+        self.assertLess(b.index("WINDOWS_EXTERNAL_SIGN_INVALID"), b.index("$manifestFiles = @()"))
         self.assertNotIn("AzureArtifactSigningVerified", b)
 
 
