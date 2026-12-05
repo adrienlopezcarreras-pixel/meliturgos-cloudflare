@@ -63,3 +63,16 @@ test('unknown native status and invalid schema are rejected',()=>{
  const result=assess({proposals:[proposal('n1')],nativeReceipts:[{...receipt('n1'),schema:'other',status:'success'}]});
  assert.ok(result.reasons.includes('INVALID_NATIVE_RECEIPT'));
 });
+
+test('reported statuses reject fabricated prefixes and partial status matches',()=>{
+ const fake=assess({proposals:[proposal('n1','REPORTED_COMPLETED_FAKE')],nativeReceipts:[receipt('n1')]});
+ assert.ok(fake.reasons.includes('UNKNOWN_PROPOSAL_STATUS'));
+ const partial=assess({proposals:[proposal('n1','REPORTED_COMPLETED_WINDOW_MATCHED')],nativeReceipts:[{...receipt('n1'),status:'failed',executed:false,execution_verified:false}]});
+ assert.ok(partial.reasons.includes('RECEIPT_STATUS_MISMATCH'));
+});
+test('native reported status accepts legitimate window suffix and reason',()=>{
+ const result=assess({proposals:[proposal('n1','REPORTED_COMPLETED_WINDOW_MATCHED:verified')],nativeReceipts:[receipt('n1')]});
+ assert.ok(!result.reasons.includes('UNKNOWN_PROPOSAL_STATUS'));
+ assert.ok(!result.reasons.includes('RECEIPT_STATUS_MISMATCH'));
+ assert.equal(result.canRelease,false);
+});
