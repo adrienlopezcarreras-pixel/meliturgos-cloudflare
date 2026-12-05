@@ -14,7 +14,7 @@ export function assessMissionProposalAdmission({lease,binding,proposal,device,mi
  if(!proposal||proposal.device_id!==deviceId||proposal.status!=='CLAIMED')reasons.push('PROPOSAL_NOT_CLAIMED');
  if(Number.isSafeInteger(nowMs)){
   if(!Number.isSafeInteger(device?.last_seen_at)||device.last_seen_at>nowMs||nowMs-device.last_seen_at>35000)reasons.push('DEVICE_HEARTBEAT_STALE');
-  if(!Number.isSafeInteger(lease?.issued_at)||!Number.isSafeInteger(lease?.heartbeat_at)||!Number.isSafeInteger(lease?.expires_at)||nowMs<lease.issued_at||nowMs<lease.heartbeat_at||nowMs-lease.heartbeat_at>35000||nowMs>=lease.expires_at)reasons.push('LEASE_TIME_INVALID');
+  if(!Number.isSafeInteger(lease?.issued_at)||!Number.isSafeInteger(lease?.heartbeat_at)||!Number.isSafeInteger(lease?.expires_at)||nowMs<lease.issued_at||lease.heartbeat_at<lease.issued_at||nowMs<lease.heartbeat_at||nowMs-lease.heartbeat_at>35000||lease.expires_at<=lease.issued_at||lease.expires_at-lease.issued_at>3600000||nowMs>=lease.expires_at)reasons.push('LEASE_TIME_INVALID');
   // Existing proposals use Unix SECONDS, while mission leases use milliseconds.
   const nowSeconds=Math.floor(nowMs/1000);
   if(!Number.isSafeInteger(proposal?.issued_at)||!Number.isSafeInteger(proposal?.expires_at)||nowSeconds<proposal.issued_at||nowSeconds>=proposal.expires_at)reasons.push('PROPOSAL_TIME_INVALID');
