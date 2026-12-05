@@ -211,3 +211,11 @@ test('malformed checkpoints and checkpoint changes fail closed',async()=>{
  const changed=await readMax2CutoverEvidence({...base,fetchImpl:transport({runtimeChanged:true})});
  assert.equal(changed.ok,false);assert.equal(changed.code,'CUTOVER_RUNTIME_STATE_CHANGED');
 });
+
+test('runbook defines checkpoint observation as diagnostic and never a resume command',()=>{
+ const d=readFileSync(new URL('../docs/MAX2-READONLY-OBSERVATION-RUNBOOK.md',import.meta.url),'utf8');
+ assert.ok(d.includes('runtime-checkpoint:autonomy'));
+ assert.ok(d.includes('checkpoint `STARTED`'));
+ assert.ok(d.includes('ne relance rien'));
+ assert.ok(d.includes("ne prouve pas qu'un effet externe a été annulé"));
+});
