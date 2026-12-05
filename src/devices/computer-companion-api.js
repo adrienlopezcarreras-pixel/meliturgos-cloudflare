@@ -1,3 +1,4 @@
+import {readCompanionSixMissionInventory} from "./companion-six-mission-inventory.js";
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
@@ -222,6 +223,17 @@ async function pair(request,env){
  return json({ok:true,computer:normalizeDevice(row),token,token_storage:"DPAPI_CURRENT_USER_REQUIRED"});
 }
 
+async function ownerMissionInventory(request,env,url){
+ const auth=requireAuth(request,env);if(!auth.ok)return auth.response;
+ if(env.COMPANION_MISSION_INVENTORY_ENABLED!=="true")return json({ok:false,code:"COMPANION_MISSION_INVENTORY_DISABLED"},503);
+ const deviceId=url.searchParams.get("computer_id");
+ if(!deviceId||!/^[a-zA-Z0-9_-]{1,128}$/.test(deviceId))return json({ok:false,code:"COMPUTER_ID_INVALID"},400);
+ // Never expose arbitrary lease data for a device outside the owner registry.
+ const registered=await env.DB.prepare("SELECT id FROM computer_devices WHERE id=? LIMIT 1").bind(deviceId).first();
+ if(!registered)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
+ const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now()});
+ return result.ok?json(result):json({ok:false,code:result.reason},503);
+}
 async function ownerStatus(request,env,url){
  const a=await authorizeOwnerOrPcProof(request,env);if(!a.ok)return a.response;await tables(env);
  const rows=await env.DB.prepare("SELECT * FROM computer_devices ORDER BY last_seen_at DESC LIMIT 20").all();
@@ -1758,6 +1770,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.revoke&&request.method==="POST")return ownerRevoke(request,env);
  if(url.pathname===COMPUTER_ROUTES.archiveDevice&&request.method==="POST")return ownerArchiveDevice(request,env);
  if(url.pathname===COMPUTER_ROUTES.status&&request.method==="GET")return ownerStatus(request,env,url);
+ if(url.pathname==="/api/computer/v1/mission-inventory"&&request.method==="GET")return ownerMissionInventory(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.commands&&request.method==="POST")return ownerCommand(request,env);
  if(url.pathname===COMPUTER_ROUTES.desktopViewRequest&&request.method==="POST")return ownerDesktopViewRequest(request,env);
  if(url.pathname===COMPUTER_ROUTES.halt&&request.method==="POST")return ownerHalt(request,env,true);
