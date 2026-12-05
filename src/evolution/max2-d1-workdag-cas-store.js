@@ -1,6 +1,6 @@
 // MAX2-only CAS adapter over the canonical D1DevJobRepository.update(expected).
 // Does not create another table, lease, scheduler or dispatcher.
-import { DevJobWorkDagStore, verifyWorkDag } from '../work/work-dag.js';
+import { DevJobWorkDagStore, verifyWorkDag, signWorkDagCheckpoint } from '../work/work-dag.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 export class Max2D1WorkDagCasStore {
@@ -40,8 +40,6 @@ export class Max2D1WorkDagCasStore {
     }
   }
   async sign(next) {
-    // Signature implementation is private to work-dag; it must be exposed
-    // explicitly before this adapter can be activated.
-    fail('MAX2_WORK_DAG_SIGNING_NOT_WIRED');
+    return signWorkDagCheckpoint(next);
   }
 }
