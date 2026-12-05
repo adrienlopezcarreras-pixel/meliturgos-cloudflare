@@ -2,11 +2,18 @@ param(
   [Parameter(Mandatory=$true)][string]$Version,
   [Parameter(Mandatory=$true)][string]$SourceSha,
   [string]$OutputDir = "artifacts/windows",
-  [switch]$Sign
+  [switch]$Sign,
+  [switch]$PrepareForExternalSigning,
+  [switch]$FinalizeExternalSigning
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+if (($PrepareForExternalSigning -and $FinalizeExternalSigning) -or
+    ($Sign -and ($PrepareForExternalSigning -or $FinalizeExternalSigning))) {
+  throw "WINDOWS_EXTERNAL_SIGN_MODE_CONFLICT"
+}
 
 if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$') {
   throw "WINDOWS_RELEASE_VERSION_INVALID"
@@ -21,6 +28,23 @@ $stageRoot = Join-Path $repoRoot ".windows-release"
 $stage = Join-Path $stageRoot "MEL-Windows-$Version"
 $packageDir = Join-Path $repoRoot $OutputDir
 
+if ($FinalizeExternalSigning) {
+  if (-not (Test-Path -LiteralPath $stage -PathType Container)) { throw "WINDOWS_EXTERNAL_SIGN_STAGE_MISSING" }
+  $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
+  if (-not (Test-Path -LiteralPath $proofPath -PathType Leaf)) { throw "WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISSING" }
+  $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
+  if ($proof.version -cne $Version -or $proof.source_sha -cne $SourceSha.ToLowerInvariant()) { throw "WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISMATCH" }
+  $filesToVerify = @(
+    Get-ChildItem -LiteralPath $stage -Filter '*.ps1' -File
+    Get-ChildItem -LiteralPath $stage -Filter '*.exe' -File
+  )
+  if (-not ($filesToVerify | Where-Object { $_.Name -ceq 'MEL-Companion.exe' })) { throw "WINDOWS_EXTERNAL_SIGN_COMPANION_EXE_MISSING" }
+  if (-not ($filesToVerify | Where-Object { $_.Extension -eq '.ps1' })) { throw "WINDOWS_EXTERNAL_SIGN_PS1_MISSING" }
+  foreach ($file in $filesToVerify) {
+    $sig = Get-AuthenticodeSignature -FilePath $file.FullName
+    if ($sig.Status -ne 'Valid') { throw "WINDOWS_EXTERNAL_SIGN_INVALID:$($file.Name):$($sig.Status)" }
+  }
+} else {
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
@@ -163,6 +187,15 @@ if ($Sign) {
   & (Join-Path $PSScriptRoot "sign-windows-release.ps1") -StageDir $stage -PfxBase64 $pfx -PfxPassword $password
 }
 
+if ($PrepareForExternalSigning) {
+  $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
+  [ordered]@{ version = $Version; source_sha = $SourceSha.ToLowerInvariant() } |
+    ConvertTo-Json | Set-Content -LiteralPath $proofPath -Encoding UTF8
+  Write-Output 'WINDOWS_EXTERNAL_SIGN_STAGE_READY'
+  return
+}
+} # End build/staging path; external finalization reuses staged files after verification.
+
 $manifestFiles = @()
 foreach ($file in Get-ChildItem -LiteralPath $stage -File | Sort-Object Name) {
   $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName
@@ -219,7 +252,7 @@ $releaseMeta = [ordered]@{
   manifest_sha256 = $manifestHash
   package = [IO.Path]::GetFileName($zipPath)
   package_sha256 = $zipHash
-  signed = [bool]$Sign
+  signed = [bool]($Sign -or $FinalizeExternalSigning)
 }
 $releaseMetaPath = Join-Path $packageDir "$packageBase.release.json"
 $releaseMeta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $releaseMetaPath -Encoding UTF8
