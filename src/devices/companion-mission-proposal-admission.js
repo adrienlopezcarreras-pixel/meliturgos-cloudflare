@@ -1,0 +1,20 @@
+// Pure admission policy for future Worker integration. No runtime side effects.
+// Caller MUST supply a trusted server-authenticated mission identity/capability;
+// this function does not authenticate any user or authorize Windows input.
+export function assessMissionProposalAdmission({lease,binding,proposal,missionId,deviceId,leaseId,capabilityHash,nowMs}={}){
+ const reasons=[];
+ if(!Number.isSafeInteger(nowMs)||nowMs<=0)reasons.push('INVALID_SERVER_TIME');
+ if(!['00','01','02','03','04','05'].includes(missionId))reasons.push('INVALID_MISSION');
+ if(!lease||lease.state!=='ACTIVE')reasons.push('LEASE_NOT_ACTIVE');
+ if(!lease||lease.lease_id!==leaseId||lease.device_id!==deviceId||lease.mission_id!==missionId||lease.capability_hash!==capabilityHash)reasons.push('LEASE_IDENTITY_MISMATCH');
+ if(!binding||binding.lease_id!==leaseId||binding.device_id!==deviceId||binding.mission_id!==missionId||binding.proposal_nonce!==proposal?.nonce)reasons.push('BINDING_MISMATCH');
+ if(!proposal||proposal.device_id!==deviceId||proposal.status!=='CLAIMED')reasons.push('PROPOSAL_NOT_CLAIMED');
+ if(Number.isSafeInteger(nowMs)){
+  if(!Number.isSafeInteger(lease?.issued_at)||!Number.isSafeInteger(lease?.heartbeat_at)||!Number.isSafeInteger(lease?.expires_at)||nowMs<lease.issued_at||nowMs<lease.heartbeat_at||nowMs>=lease.expires_at)reasons.push('LEASE_TIME_INVALID');
+  // Existing proposals use Unix SECONDS, while mission leases use milliseconds.
+  const nowSeconds=Math.floor(nowMs/1000);
+  if(!Number.isSafeInteger(proposal?.issued_at)||!Number.isSafeInteger(proposal?.expires_at)||nowSeconds<proposal.issued_at||nowSeconds>=proposal.expires_at)reasons.push('PROPOSAL_TIME_INVALID');
+  if(!Number.isSafeInteger(binding?.bound_at)||binding.bound_at>nowMs||binding.bound_at<lease?.issued_at)reasons.push('BINDING_TIME_INVALID');
+ }
+ return Object.freeze({eligibleForTrustedAuthorization:reasons.length===0,reasons:Object.freeze(reasons)});
+}
