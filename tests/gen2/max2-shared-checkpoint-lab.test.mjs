@@ -94,6 +94,7 @@ test('STARTED receipt is ambiguous and blocks automatic replay',()=>fixture(asyn
  const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
  assert.equal(result.steps[0].status,'STARTED');
  assert.equal(result.steps[0].reconciliation,'SYNTHETIC_STARTED_NO_EXTERNAL_CALL');
+ assert.equal(result.syntheticStartedCount,1);
  assert.equal(result.syntheticOnly,true);
  assert.equal(result.productionReceiptEvidence,false);
  assert.equal(result.automaticRetryAllowed,false);
