@@ -19,6 +19,7 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerH
  ORDER BY missions.mission_id`;
   const result=await db.prepare(sql).bind(deviceId).all();
   // Cloudflare D1 .all() returns {results:[...]}; node:sqlite test adapters may return rows directly.
+  if(!Array.isArray(result)&&result?.success===false)return unavailable('D1_INVENTORY_QUERY_FAILED');
   const rows=Array.isArray(result)?result:result?.results;
   if(!Array.isArray(rows)||rows.length!==6||rows.some((row,i)=>row?.missionId!==MISSIONS[i]))return unavailable('INVALID_INVENTORY_ROWS');
   const missions=rows.map(row=>{
