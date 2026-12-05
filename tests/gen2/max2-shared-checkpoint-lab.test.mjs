@@ -113,10 +113,12 @@ test('RELEASED receipt is distinct from absent and settled work',()=>fixture(asy
  const s=cloudPlan[0],operation={jobId:job.id,updatedAt:job.updated_at,status:job.status,authorizedSha:sha,phase:s.phase,execution:'cloud',requestDigest:s.requestDigest};
  const reserved=await tickMax2SharedQuotaLab(db,{...snap,operation},{plan:cloudPlan,stepIndex:0,configuredCap:400});
  assert.equal(reserved.status,'RESERVED');
+ assert.equal((await cancelGlobalQuotaChainLab(db,{missionId:reserved.missionId,tailId:reserved.id,day,now,expectedStatus:'RESERVED',evidence:dg(98)})).kind,'COMMITTED');
  assert.equal((await transitionGlobalQuotaLab(db,{id:reserved.id,day,now,type:'RELEASE'})).kind,'COMMITTED');
  const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
  assert.equal(result.steps[0].status,'RELEASED');
  assert.equal(result.steps[0].reconciliation,'RELEASE_CONFIRMED');
+ assert.equal(result.cancellation.status,'SYNTHETIC_CANCELLED');
 }));
 test('cancellation evidence is joined to the exact mission and tail without mutating receipts',()=>fixture(async db=>{
  const a=await run(db,0,80);
