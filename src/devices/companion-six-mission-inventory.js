@@ -18,8 +18,10 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerH
  ON l.device_id=?1 AND l.mission_id=missions.mission_id AND l.state IN ('ACTIVE','RELEASING')
  ORDER BY missions.mission_id`;
   const result=await db.prepare(sql).bind(deviceId).all();
-  if(!Array.isArray(result)||result.length!==6||result.some((row,i)=>row.missionId!==MISSIONS[i]))return unavailable('INVALID_INVENTORY_ROWS');
-  const missions=result.map(row=>{
+  // Cloudflare D1 .all() returns {results:[...]}; node:sqlite test adapters may return rows directly.
+  const rows=Array.isArray(result)?result:result?.results;
+  if(!Array.isArray(rows)||rows.length!==6||rows.some((row,i)=>row?.missionId!==MISSIONS[i]))return unavailable('INVALID_INVENTORY_ROWS');
+  const missions=rows.map(row=>{
    const locked=Number(row.lockedLeaseCount);
    const status=!Number.isSafeInteger(locked)||locked<0||locked>1?'INCONSISTENT_LOCK_STATE':
     row.leaseState==='RELEASING'?'QUARANTINED':
