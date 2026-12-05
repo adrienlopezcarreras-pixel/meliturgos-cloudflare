@@ -205,5 +205,4 @@ export async function pendingAutonomyCheckpoint({ db = null, memoryStore = null 
 }
 
 export const AUTONOMY_RUNTIME_CHECKPOINT_KEY = CHECKPOINT_KEY;
-export const AUTONOMY_RUNTIME_LEASE_KEY = LEASE_KEY;
 export const AUTONOMY_RUNTIME_LEASE_MS = DEFAULT_LEASE_MS;
