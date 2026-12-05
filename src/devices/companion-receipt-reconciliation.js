@@ -25,7 +25,11 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
   if(!receipt||typeof receipt.request_id!=='string'||!receipt.request_id) {reasons.push('INVALID_NATIVE_RECEIPT');continue;}
   if(receipt.schema!=='vi.companion.receipt.v1'||typeof receipt.computer_id!=='string'||!receipt.computer_id||!NATIVE_STATUSES.has(receipt.status)) reasons.push('INVALID_NATIVE_RECEIPT');
   // Match the Worker's receipt v1 execution invariants: only completed
-  // may assert execution or execution verification.\n  if(NATIVE_STATUSES.has(receipt.status) &&\n    (receipt.executed!==(receipt.status==='completed') ||\n     receipt.execution_verified!==(receipt.status==='completed')))\n   reasons.push('INCONSISTENT_NATIVE_RECEIPT');
+  // may assert execution or execution verification. 
+  if(NATIVE_STATUSES.has(receipt.status) &&
+    (receipt.executed!==(receipt.status==='completed') ||
+     receipt.execution_verified!==(receipt.status==='completed')))
+   reasons.push('INCONSISTENT_NATIVE_RECEIPT');
   if(byNonce.has(receipt.request_id))reasons.push('DUPLICATE_NATIVE_RECEIPT');
   byNonce.set(receipt.request_id,receipt);
  }
