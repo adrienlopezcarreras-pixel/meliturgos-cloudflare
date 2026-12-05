@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS companion_mission_leases (
     (state IN ('ACTIVE', 'RELEASING') AND released_at IS NULL AND release_reason IS NULL)
     OR
     (state IN ('EXPIRED', 'REVOKED') AND released_at IS NOT NULL
+      AND release_reason IS NOT NULL
       AND length(trim(release_reason)) BETWEEN 1 AND 128)
   )
 );
