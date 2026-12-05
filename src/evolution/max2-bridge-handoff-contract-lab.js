@@ -24,10 +24,13 @@ export function readMax2BridgeHandoffContractLab(job){
  const bridge=result.bridge_preparation;
  const requestId=teacher?.request?.request_id;
  if(teacher?.status!=='ANSWERED'||teacher?.review?.verdict!=='APPROVE_PLAN'
-  ||teacher?.review?.development_allowed!==true||!REQUEST.test(String(requestId||'')))return wait('MAX2_HANDOFF_TEACHER_APPROVAL_INVALID');
+  ||teacher?.review?.development_allowed!==true||teacher?.review?.request_id!==requestId
+  ||typeof teacher?.request?.candidate?.branch!=='string'||!teacher.request.candidate.branch.startsWith('candidate/')
+  ||!REQUEST.test(String(requestId||'')))return wait('MAX2_HANDOFF_TEACHER_APPROVAL_INVALID');
  if(impl?.status!=='READY'||impl?.schema!=='mel.approved-implementation-proposal'||impl?.version!==2
   ||impl.teacher_request_id!==requestId||!SHA.test(String(impl.candidate_sha||''))
   ||typeof impl.candidate_branch!=='string'||!impl.candidate_branch.startsWith('candidate/')
+  ||impl.candidate_branch!==teacher.request.candidate.branch
   ||impl.production_touched!==false||impl.candidate_write_performed!==false
   ||!Array.isArray(impl.inspected_files)||!impl.inspected_files.length||impl.inspected_files.length>30
   ||!impl.inspected_files.every(x=>plain(x)&&typeof x.path==='string'&&PATH.test(x.path)))return wait('MAX2_HANDOFF_IMPLEMENTATION_INVALID');
