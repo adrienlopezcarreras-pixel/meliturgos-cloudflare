@@ -6,7 +6,7 @@ import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime
 import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
 
 const sha = 'a'.repeat(40);
-const env = { DB: { prepare() {} }, AI: { __melNeuronBudget: true, run: async () => ({}) } };
+const env = { DB: { prepare() {} }, AI: { __melNeuronBudget: true, __melTrackedCutover: true, run: async () => ({}) } };
 const leaseDb = { prepare(sql) { return { bind(key) { return { first: async () => key === AUTONOMY_RUNTIME_LEASE_KEY ? { status: 'LEASED:max2-owner', last_seen: Date.now() + 60_000, metadata_json: JSON.stringify({ kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: Date.now() + 60_000 }) } : key === MAINTENANCE_FENCE_ID ? { status: 'CLEAR' } : null }; } }; } };
 const store = dag => ({ atomicCompareAndSwap: true, load: async () => dag, save: async next => next, saveIfUnchanged: async next => next });
 const call = overrides => runMax2BoundedWorkDag({
