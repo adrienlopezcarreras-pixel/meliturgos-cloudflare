@@ -863,3 +863,37 @@ test('Pipedream paid production environment is rejected in the default free-only
   assert.equal(body.code, 'PAID_PROVIDER_DISABLED_FREE_ONLY');
   assert.equal(runtimeEnv.DB.tokens.size, 0);
 });
+
+
+test('Pipedream OAuth token exchange retries transient gateway responses only', async () => {
+  const calls = [];
+  const token = await pipedreamAccessToken({
+    project_id: 'proj_demo123', client_id: 'client-id', client_secret: 'client-secret',
+    environment: 'development',
+  }, {
+    fetcher: async (url, init) => {
+      calls.push({ url: String(url), init });
+      if (calls.length < 3) return new Response('<html>temporary gateway</html>', {
+        status: 503, headers: { 'content-type': 'text/html' },
+      });
+      return Response.json({ access_token: 'short-lived-token' });
+    },
+  });
+  assert.equal(token, 'short-lived-token');
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(call => call.url === 'https://api.pipedream.com/v1/oauth/token'));
+  assert.ok(calls.every(call => call.init.method === 'POST'));
+});
+
+test('Pipedream OAuth token exchange does not retry credential rejection', async () => {
+  let calls = 0;
+  await assert.rejects(() => pipedreamAccessToken({
+    project_id: 'proj_demo123', client_id: 'client-id', client_secret: 'client-secret',
+  }, {
+    fetcher: async () => {
+      calls += 1;
+      return Response.json({ error: 'invalid_client' }, { status: 401 });
+    },
+  }), error => error.code === 'PIPEDREAM_AUTH_FAILED' && error.upstream_status === 401);
+  assert.equal(calls, 1);
+});
