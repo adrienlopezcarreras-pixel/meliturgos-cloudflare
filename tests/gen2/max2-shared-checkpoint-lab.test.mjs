@@ -127,7 +127,7 @@ test('cancellation evidence is joined to the exact mission and tail without muta
 }));
 test('receipt reconciliation uses SELECT statements only',()=>fixture(async db=>{
  const statements=[];
- const readonly={prepare(sql){statements.push(sql);assert.match(sql,/^\\s*SELECT\\b/i);return db.prepare(sql);}};
+ const readonly={prepare(sql){statements.push(sql);assert.match(sql,/^\s*SELECT\b/i);return db.prepare(sql);}};
  const result=await readMax2ReceiptReconciliationLab(readonly,snap,{plan:cloudPlan,configuredCap:400});
  assert.equal(result.kind,'RECEIPT_RECONCILIATION_OBSERVED');
  assert.equal(statements.length,2);
