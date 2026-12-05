@@ -81,3 +81,12 @@ Le contrat de reprise ne doit pas être dupliqué dans MAX2. `src/work/work-dag.
 `workMissionReceipt` ne considère pas l'enqueue comme une exécution : il exige une demande persistée, des événements de complétion pour chaque nœud, un statut terminal complet, au moins un artefact et une empreinte intègre. MAX2 devra l'utiliser comme source de preuve d'exécution de la mission, en plus et non à la place des quatre preuves de phase MAX2 et des reçus de fournisseur.
 
 La suite `tests/work-dag-resume.test.mjs` est ajoutée au workflow isolé MAX2. Son but est de qualifier la dépendance de reprise existante (perte de bail, nœuds idempotents/non idempotents, mission terminale) sur les mêmes commits que les contrats MAX2. Cela ne modifie ni ne déploie le Work-DAG. L'exécution du test ne constitue pas un appel réel à un fournisseur.
+
+
+## 8. Réception du Work-DAG par MAX2
+
+Le validateur pur `max2-workdag-receipt-contract-lab.js` relie le reçu terminal du Work-DAG à l'identité de la mission MAX2. Il exige l'égalité exacte du `job_id`, de la branche candidate et du SHA attendu, puis appelle en lecture seule `verifyWorkDag` et `workMissionReceipt`. Il refuse un DAG simplement enqueued/pending, un DAG incomplet, une absence d'artefact, un mauvais job/candidat ou un hash d'intégrité altéré.
+
+Le résultat est seulement `MAX2_WORK_DAG_RECEIPT_VALIDATED`, avec compteurs et identifiants assainis, `labOnly: true`, `productionReadiness: false`, `providerReceiptVerified: false`, `candidateCiVerified: false` et `releaseAuthorized: false`. Cela établit que le moteur Work existant a terminé un DAG lié au bon job et au bon candidat ; ce n'est pas à lui seul une qualification MAX2 de production. Il reste à joindre les preuves de phases MAX2, les reçus de fournisseur réels et la CI du bridge sur exactement le même SHA.
+
+Les tests du validateur couvrent la mission enqueued, la dérive de job/candidat et le DAG altéré, en complément des tests de reprise Work-DAG. Aucune exécution de nœud ou écriture n'est effectuée par ce validateur.
