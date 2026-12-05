@@ -34,6 +34,12 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
     (receipt.executed!==(receipt.status==='completed') ||
      receipt.execution_verified!==(receipt.status==='completed')))
    reasons.push('INCONSISTENT_NATIVE_RECEIPT');
+  // Mirror the Worker's optional local_verification field contract.
+  // A window match is permitted only on a completed native receipt.
+  if(Object.hasOwn(receipt,'local_verification') &&
+    (receipt.status!=='completed' ||
+     !['matched','unconfirmed'].includes(receipt.local_verification)))
+   reasons.push('INVALID_WINDOW_VERIFICATION');
   if(byNonce.has(receipt.request_id))reasons.push('DUPLICATE_NATIVE_RECEIPT');
   byNonce.set(receipt.request_id,receipt);
  }
