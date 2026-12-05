@@ -91,3 +91,14 @@ test('noncompleted receipts with false execution flags retain their native statu
  assert.ok(!result.reasons.includes('RECEIPT_STATUS_MISMATCH'));
  assert.equal(result.canRelease,false);
 });
+
+test('persisted Windows verification must match native receipt evidence',()=>{
+ const proposalWithWindow=proposal('n1','REPORTED_COMPLETED_WINDOW_MATCHED');
+ const mismatch=assess({proposals:[proposalWithWindow],nativeReceipts:[{...receipt('n1'),local_verification:'unconfirmed'}]});
+ assert.ok(mismatch.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
+ const missing=assess({proposals:[proposalWithWindow],nativeReceipts:[receipt('n1')]});
+ assert.ok(missing.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
+ const matching=assess({proposals:[proposalWithWindow],nativeReceipts:[{...receipt('n1'),local_verification:'matched'}]});
+ assert.ok(!matching.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
+ assert.equal(matching.canRelease,false);
+});
