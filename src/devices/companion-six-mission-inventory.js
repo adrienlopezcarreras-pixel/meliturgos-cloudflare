@@ -44,6 +44,7 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerH
     row.leaseState==='ACTIVE'&&Number(row.expiresAtMs)<=nowMs?'EXPIRED_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&(Number(row.heartbeatAtMs)>nowMs||nowMs-Number(row.heartbeatAtMs)>35000)?'HEARTBEAT_INVALID_BUT_LOCKED':
     row.leaseState==='ACTIVE'?'RESERVED_NOT_NATIVE_VERIFIED':
+    locked===1&&visibleLeases===0?'UNLISTED_MISSION_HOLDS_DEVICE':
     locked===1?'OTHER_MISSION_HOLDS_DEVICE':'NO_ACTIVE_LEASE_NOT_PROOF_OF_IDLE';
    return Object.freeze({missionId:row.missionId,status,leaseId:row.leaseId??null,
     nativeControlVerified:false,conversationAliveVerified:false,canReassign:false});
