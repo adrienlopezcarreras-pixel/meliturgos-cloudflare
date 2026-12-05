@@ -1,6 +1,6 @@
 // Fail-closed MAX2 runtime preflight. This module never invokes a provider,
 // reserves neurons, acquires a lease, changes a mission or authorizes release.
-const wait=code=>({kind:'WAIT',code,providerInvocationAllowed:false,activationAuthorized:false});
+const wait=code=>({kind:'WAIT',code,labOnly:true,preflightEligible:false,providerInvocationAllowed:false,activationAuthorized:false,productionReadiness:false});
 const SHA=/^[a-f0-9]{40}$/i;
 const DIGEST=/^[a-f0-9]{64}$/;
 export function evaluateMax2RuntimeAdmissionPreflight(evidence){
