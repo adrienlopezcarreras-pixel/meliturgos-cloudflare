@@ -620,13 +620,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # Run in a disposable copy so downstream tests keep their original unsigned package.
-          $tempRoot = Join-Path $env:RUNNER_TEMP 'companion-external-sign-stage'
-          New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
-          $scriptPath = Join-Path $tempRoot 'test-stage.ps1'
-          # The build script derives repository paths from its own location.
-          # Re-run staging only after the normal release verification steps; this
-          # test deliberately validates argument conflict without changing release artifacts.
+          # This rejected argument combination must not alter existing release artifacts.
           $caught = $null
           try {
             ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign -PrepareForExternalSigning
