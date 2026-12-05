@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {assessCompanionReceiptReconciliation as assess} from '../src/devices/companion-receipt-reconciliation.js';
 const proposal=(nonce,status='REPORTED_COMPLETED')=>({nonce,status,device_id:'pc-1'});
-const receipt=nonce=>({nonce,request_id:nonce,device_id:'pc-1'});
+const receipt=nonce=>({schema:'vi.companion.receipt.v1',request_id:nonce,computer_id:'pc-1',status:'completed',executed:true,execution_verified:true});
 test('even a matching receipt inventory cannot release Windows control',()=>{
  const result=assess({proposals:[proposal('n1')],nativeReceipts:[receipt('n1')]});
  assert.equal(result.canRelease,false);
@@ -21,7 +21,7 @@ test('missing, duplicate and orphan receipts fail closed',()=>{
  assert.ok(result.reasons.includes('ORPHAN_NATIVE_RECEIPT'));
 });
 test('device mismatch and missing snapshots fail closed',()=>{
- const result=assess({proposals:[proposal('n1')],nativeReceipts:[{...receipt('n1'),device_id:'pc-2'}]});
+ const result=assess({proposals:[proposal('n1')],nativeReceipts:[{...receipt('n1'),computer_id:'pc-2'}]});
  assert.ok(result.reasons.includes('DEVICE_MISMATCH'));
  assert.deepEqual(assess().reasons,['SNAPSHOT_MISSING']);
 });
@@ -29,4 +29,17 @@ test('empty inventories are not evidence of quiescence',()=>{
  const result=assess({proposals:[],nativeReceipts:[]});
  assert.equal(result.canRelease,false);
  assert.deepEqual(result.reasons,['INDEPENDENT_NATIVE_QUIESCENCE_UNVERIFIED']);
+});
+
+test('native v1 receipts use request_id and computer_id, not invented nonce/device_id',()=>{
+ const result=assess({proposals:[proposal('n1')],nativeReceipts:[receipt('n1')]});
+ assert.ok(!result.reasons.includes('INVALID_NATIVE_RECEIPT'));
+ assert.ok(!result.reasons.includes('DEVICE_MISMATCH'));
+ assert.ok(!result.reasons.includes('NATIVE_RECEIPT_MISSING'));
+ assert.equal(result.canRelease,false);
+});
+test('receipt with only a nonce is invalid and cannot reconcile',()=>{
+ const result=assess({proposals:[proposal('n1')],nativeReceipts:[{nonce:'n1',device_id:'pc-1'}]});
+ assert.ok(result.reasons.includes('INVALID_NATIVE_RECEIPT'));
+ assert.ok(result.reasons.includes('NATIVE_RECEIPT_MISSING'));
 });
