@@ -33,4 +33,4 @@ jobs:
       - name: Install exact lockfile dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run isolated MAX2 receipt and durable-journal contracts
-        run: node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs tests/gen2/max2-bridge-handoff-contract-lab.test.mjs tests/gen2/max2-runtime-neuron-entry.test.mjs tests/work-dag-resume.test.mjs
+        run: node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs tests/gen2/max2-bridge-handoff-contract-lab.test.mjs tests/gen2/max2-runtime-neuron-entry.test.mjs tests/gen2/max2-workdag-receipt-contract-lab.test.mjs tests/work-dag-resume.test.mjs
