@@ -29,4 +29,4 @@ jobs:
         with:
           node-version: '22'
       - name: Run isolated MAX2 receipt and durable-journal contracts
-        run: node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs
+        run: node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs tests/gen2/max2-bridge-handoff-contract-lab.test.mjs
