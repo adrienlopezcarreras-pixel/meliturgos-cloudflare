@@ -43,7 +43,7 @@ export async function readMax2ReceiptReconciliationLab(db,s,{plan,configuredCap}
   for(let index=0;index<requests.length;index++){
    const request=requests[index],journal=await readJournal(db,request,plan[index]);
    const row=byId.get(request.id);
-   if(!row){steps.push({phase:plan[index].phase,receiptId:request.id,status:'ABSENT',reconciliation:'NO_RECEIPT',journalState:journal.state});continue;}
+   if(!row){if(journal.state!=='ABSENT')throw Error('RECEIPT_JOURNAL_STATE_CONFLICT');steps.push({phase:plan[index].phase,receiptId:request.id,status:'ABSENT',reconciliation:'NO_RECEIPT',journalState:journal.state});continue;}
    if(row.day!==request.day||row.estimate!==request.estimate||row.reserve!==request.reserve
       ||row.cap!==request.cap||row.mission_id!==missionId
       ||row.predecessor!==request.predecessor||!STATUSES.has(row.status))throw Error('RECEIPT_CONTEXT_INVALID');
