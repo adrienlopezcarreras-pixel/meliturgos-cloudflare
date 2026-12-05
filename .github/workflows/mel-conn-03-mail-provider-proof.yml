@@ -74,7 +74,7 @@ jobs:
             > oauth-table.raw.json
           if grep -q 'mel_oauth_tokens' oauth-table.raw.json; then
             npx wrangler d1 execute DB --remote --json \
-              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('oauth-app-yahoo','yahoo-mail','yahoo-imap-smtp') GROUP BY connector_id ORDER BY connector_id" \
+              --command "SELECT connector_id,COUNT(*) AS token_rows,MAX(updated_at) AS updated_at FROM mel_oauth_tokens WHERE connector_id IN ('oauth-app-yahoo','yahoo-mail','yahoo-imap-smtp','microsoft-mail','microsoft-onedrive') GROUP BY connector_id ORDER BY connector_id" \
               > mail-provider-token-metadata.raw.json
           else
             printf '[]\n' > mail-provider-token-metadata.raw.json
@@ -149,13 +149,21 @@ jobs:
           yahoo_app_ready = yahoo_app_env_ready or yahoo_app_vault_present
           yahoo_oauth_token_present = rows.get('yahoo-mail', {}).get('present', False)
           yahoo_imap_token_present = rows.get('yahoo-imap-smtp', {}).get('present', False)
+          microsoft_app_env_ready = (
+              'MICROSOFT_OAUTH_CLIENT_ID' in secret_names
+              and 'MICROSOFT_OAUTH_CLIENT_SECRET' in secret_names
+          )
+          microsoft_mail_token_present = rows.get('microsoft-mail', {}).get('present', False)
+          microsoft_onedrive_token_present = rows.get('microsoft-onedrive', {}).get('present', False)
 
           if not vault_crypto_ready:
               yahoo_status = 'BLOCKED_CONFIGURATION_OAUTH_VAULT_KEY_MISSING'
           elif not vault_table_present:
               yahoo_status = 'BLOCKED_CONFIGURATION_OAUTH_VAULT_TABLE_MISSING'
-          elif yahoo_oauth_token_present or yahoo_imap_token_present:
+          elif yahoo_oauth_token_present:
               yahoo_status = 'READY_FOR_LIVE_YAHOO_PROBE'
+          elif yahoo_imap_token_present:
+              yahoo_status = 'LEGACY_IMAP_TOKEN_PRESENT_NOT_CURRENT_OAUTH_CONNECTOR'
           elif yahoo_app_ready:
               yahoo_status = 'BLOCKED_HUMAN_YAHOO_CONSENT_INCOMPLETE'
           else:
@@ -170,6 +178,11 @@ jobs:
               'vault_primary_key_ready': vault_primary_key_ready,
               'vault_backup_root_ready': vault_backup_root_ready,
               'vault_table_present': vault_table_present,
+              'microsoft': {
+                  'app_env_ready': microsoft_app_env_ready,
+                  'outlook_token_present': microsoft_mail_token_present,
+                  'onedrive_token_present': microsoft_onedrive_token_present,
+              },
               'yahoo': {
                   'status': yahoo_status,
                   'app_env_ready': yahoo_app_env_ready,
@@ -181,6 +194,8 @@ jobs:
                   'oauth_app_yahoo': rows.get('oauth-app-yahoo', {'present': False, 'updated_at': None}),
                   'yahoo_mail': rows.get('yahoo-mail', {'present': False, 'updated_at': None}),
                   'yahoo_imap_smtp': rows.get('yahoo-imap-smtp', {'present': False, 'updated_at': None}),
+                  'microsoft_mail': rows.get('microsoft-mail', {'present': False, 'updated_at': None}),
+                  'microsoft_onedrive': rows.get('microsoft-onedrive', {'present': False, 'updated_at': None}),
               },
               'rules': {
                   'secret_values_exposed': False,
