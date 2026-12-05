@@ -10,6 +10,7 @@ const schema='mel.max2.cutover-readonly.v1';
 const wait=code=>({ok:false,schema,code,activation_authorized:false});
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const uint=x=>Number.isSafeInteger(x)&&x>=0;
+const quantity=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=Number.MAX_SAFE_INTEGER;
 const ownerSnapshot=x=>({paused:x.paused,max_autonomy:x.max_autonomy,pause_class:x.pause_class,control_version:x.control_version,owner_control_version:x.owner_control_version,launch_approved_sha:x.launch_approved_sha});
 const CATALOG_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ('mel_neuron_meter_cutover','mel_neuron_legacy_inflight') ORDER BY name";
 const STATE_SQL="SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='OPEN') AS open_count,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='UNRESOLVED') AS unresolved_count FROM mel_neuron_meter_cutover WHERE id=1";
@@ -133,7 +134,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   else if(secondRuntime.budget.above_default_background_share)blockers.push('BACKGROUND_NEURON_SHARE_EXHAUSTED');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
   return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
- }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
+ }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let proof;
