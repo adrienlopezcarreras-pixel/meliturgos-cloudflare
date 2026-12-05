@@ -10,7 +10,7 @@ test('one-use authorization rechecks live lease, capability and proposal status'
   for(const path of ['migrations/0020_companion_proposal_queue.sql','migrations/0021_companion_mission_leases.sql','migrations/0023_companion_mission_proposal_bindings.sql'])db.exec(read(path));
   const now=1800000000000,lease='lease-000000000003',nonce='d'.repeat(32),key='a'.repeat(64);
   db.prepare("INSERT INTO companion_mission_leases (lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run(lease,'pc-1','03',key,'ACTIVE',now,now+30000,now,now,now);
-  db.prepare("INSERT INTO computer_signed_proposals (nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES (?,?,?,?,?,?,?)").run(nonce,'pc-1','windows.input.click','{}',now,now+30000,'PENDING');
+  db.prepare("INSERT INTO computer_signed_proposals (nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES (?,?,?,?,?,?,?)").run(nonce,'pc-1','windows.input.click','{}',Math.floor(now/1000),Math.floor(now/1000)+30,'PENDING');
   const args=[nonce,lease,'pc-1','03',key,now];
   assert.equal(db.prepare(read('sql/companion-mission-proposal-authorize.sql')).run(...args).changes,0);
   assert.equal(db.prepare(read('sql/companion-mission-proposal-bind.sql')).run(...args).changes,1);
