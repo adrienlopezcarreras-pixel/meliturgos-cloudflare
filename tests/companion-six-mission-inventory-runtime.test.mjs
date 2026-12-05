@@ -17,13 +17,20 @@ test('read-only six-mission inventory never asserts native control or free reass
   assert.deepEqual(result.missions.map(x=>x.missionId),['00','01','02','03','04','05']);
   const nullCountDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map(row=>({...row,lockedLeaseCount:null}))})})})};
   const nullCount=await readCompanionSixMissionInventory({db:nullCountDb,deviceId:'pc-1',nowMs});
-  assert.equal(nullCount.ok,true);
-  assert.ok(nullCount.missions.every(x=>x.status==='INCONSISTENT_LOCK_STATE'&&!x.canReassign));
+  assert.equal(nullCount.ok,false);
+  assert.equal(nullCount.reason,'INCONSISTENT_GLOBAL_LEASE_STATE');
+  assert.ok(nullCount.missions.every(x=>!x.canReassign));
 
   const inconsistentDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map((row,i)=>i===0?{...row,leaseState:'ACTIVE',leaseId:'phantom',lockedLeaseCount:0}:row)})})})};
   const inconsistent=await readCompanionSixMissionInventory({db:inconsistentDb,deviceId:'pc-1',nowMs});
-  assert.equal(inconsistent.missions[0].status,'INCONSISTENT_LOCK_STATE');
+  assert.equal(inconsistent.ok,false);
+  assert.equal(inconsistent.reason,'INCONSISTENT_GLOBAL_LEASE_STATE');
   assert.equal(inconsistent.missions[0].canReassign,false);
+  const splitCountsDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map((row,i)=>({...row,lockedLeaseCount:i===0?1:0}))})})})};
+  const splitCounts=await readCompanionSixMissionInventory({db:splitCountsDb,deviceId:'pc-1',nowMs});
+  assert.equal(splitCounts.ok,false);
+  assert.equal(splitCounts.reason,'INCONSISTENT_GLOBAL_LEASE_STATE');
+
 
 
   assert.ok(result.missions.every(x=>x.canReassign===false&&!x.nativeControlVerified&&!x.conversationAliveVerified));
