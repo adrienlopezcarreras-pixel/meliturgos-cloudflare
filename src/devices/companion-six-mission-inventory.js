@@ -1,7 +1,7 @@
 // Read-only D1 observation for six VIA missions. This never grants input,
 // releases a lease, or infers whether a ChatGPT conversation is alive.
 const MISSIONS=Object.freeze(['00','01','02','03','04','05']);
-export async function readCompanionSixMissionInventory({db,deviceId,nowMs}={}){
+export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerHalted=false}={}){
  const unavailable=reason=>Object.freeze({ok:false,reason,deviceId:typeof deviceId==='string'?deviceId:null,
   missions:MISSIONS.map(missionId=>Object.freeze({missionId,status:'UNKNOWN',nativeControlVerified:false,conversationAliveVerified:false,canReassign:false}))});
  if(!db||typeof db.prepare!=='function'||typeof deviceId!=='string'||deviceId.length<1||deviceId.length>128||
@@ -23,6 +23,7 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs}={}){
    const locked=Number(row.lockedLeaseCount);
    const status=!Number.isSafeInteger(locked)||locked<0||locked>1?'INCONSISTENT_LOCK_STATE':
     row.leaseState==='RELEASING'?'QUARANTINED':
+    row.leaseState==='ACTIVE'&&ownerHalted===true?'OWNER_STOP_ACTIVE_LEASE_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&(!Number.isSafeInteger(row.issuedAtMs)||!Number.isSafeInteger(row.expiresAtMs)||!Number.isSafeInteger(row.heartbeatAtMs))?'INVALID_LEASE_TIMESTAMPS_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&nowMs<row.issuedAtMs?'CLOCK_BEFORE_ISSUE_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&Number(row.expiresAtMs)<=nowMs?'EXPIRED_BUT_LOCKED':
