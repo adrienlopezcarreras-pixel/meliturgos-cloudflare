@@ -43,3 +43,17 @@ test('CAS store rejects stale row and cancelled mission', async () => {
   await assert.rejects(cancelled.store.saveIfUnchanged(cancelled.initial, cancelled.initial),
     { code: 'MAX2_MISSION_CANCELLED' });
 });
+
+test('CAS store refuses a repository response that does not confirm the signed checkpoint', async () => {
+  const { initial } = await fixture();
+  const repository = {
+    get: async () => ({ id: 'mission-1', status: 'TEACHER_APPROVED', updated_at: 1,
+      result_json: { work_dag: structuredClone(initial) } }),
+    update: async () => ({ status: 'TEACHER_APPROVED', result_json: { work_dag: structuredClone(initial) } }),
+  };
+  const store = new Max2D1WorkDagCasStore(repository, 'mission-1');
+  const next = structuredClone(initial);
+  next.audit.push({ event: 'WORK_NODE_STARTED', at: Date.now() });
+  await assert.rejects(store.saveIfUnchanged(next, initial),
+    { code: 'MAX2_DURABLE_WRITE_UNVERIFIED' });
+});
