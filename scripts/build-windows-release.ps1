@@ -30,11 +30,16 @@ $stage = Join-Path $stageRoot "MEL-Windows-$Version"
 $packageDir = Join-Path $repoRoot $OutputDir
 
 if ($FinalizeExternalSigning) {
-  if ($ExpectedSignerThumbprint -notmatch '^[0-9a-fA-F]{40}$') {
+  if ([string]::IsNullOrWhiteSpace($ExpectedSignerThumbprint)) {
+    throw "WINDOWS_EXTERNAL_SIGN_EXPECTED_SIGNER_REQUIRED"
+  }
+  if ($ExpectedSignerThumbprint.Length -ne 40 -or $ExpectedSignerThumbprint -match '[^0-9a-fA-F]') {
     throw "WINDOWS_EXTERNAL_SIGN_EXPECTED_SIGNER_REQUIRED"
   }
   $expectedSigner = $ExpectedSignerThumbprint.ToUpperInvariant()
-  if (-not (Test-Path -LiteralPath $stage -PathType Container)) { throw "WINDOWS_EXTERNAL_SIGN_STAGE_MISSING" }
+  if (-not (Test-Path -LiteralPath $stage -PathType Container)) {
+    throw "WINDOWS_EXTERNAL_SIGN_STAGE_MISSING"
+  }
   $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
   if (-not (Test-Path -LiteralPath $proofPath -PathType Leaf)) { throw "WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISSING" }
   $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
