@@ -22,4 +22,8 @@ test('read-only admission recognizes existing proposal seconds and lease millise
   undefined,
  ])assert.equal(assess({...fixture(),device}).eligibleForTrustedAuthorization,false);
  assert.equal(assess({...fixture(),lease:{...fixture().lease,heartbeat_at:nowMs-36000}}).eligibleForTrustedAuthorization,false);
+
+ assert.ok(assess({...fixture(),lease:{...fixture().lease,heartbeat_at:nowMs-2000}}).reasons.includes('LEASE_TIME_INVALID'),'heartbeat cannot predate lease issuance');
+ assert.ok(assess({...fixture(),lease:{...fixture().lease,expires_at:nowMs+3600001}}).reasons.includes('LEASE_TIME_INVALID'),'lease lifetime cannot exceed one hour');
+
 });
