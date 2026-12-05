@@ -26,9 +26,11 @@ WHERE nonce=?1 AND device_id=?3 AND status='PENDING'
    AND b.device_id=?3 AND b.mission_id=?4
    AND l.device_id=?3 AND l.mission_id=?4
    AND l.capability_hash=?5 AND l.state='ACTIVE'
-   AND l.issued_at<=?6 AND l.heartbeat_at<=?6
+   AND l.issued_at<=?6 AND l.heartbeat_at>=l.issued_at AND l.heartbeat_at<=?6
    AND (?6-l.heartbeat_at)<=35000
-   AND l.expires_at>?6 AND b.bound_at<=?6
+   AND l.expires_at>?6 AND l.expires_at>l.issued_at
+   AND l.expires_at-l.issued_at<=3600000
+   AND b.bound_at>=l.issued_at AND b.bound_at<=?6
  )
  AND NOT EXISTS (
   SELECT 1 FROM computer_signed_proposals active
