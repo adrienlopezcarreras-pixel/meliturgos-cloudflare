@@ -31,3 +31,11 @@ WHERE nonce=?1 AND device_id=?3 AND status='CLAIMED'
    AND (?6-l.heartbeat_at)<=35000
    AND l.expires_at>?6 AND b.bound_at<=?6
  );
+ -- Defensive exclusivity: a second in-flight proposal must never authorize
+ -- even if it appeared after this proposal was claimed.
+ AND NOT EXISTS (
+  SELECT 1 FROM computer_signed_proposals competing
+  WHERE competing.device_id=?3 AND competing.nonce<>?1
+   AND competing.status IN ('CLAIMED','AUTHORIZED_ONCE')
+   AND competing.expires_at>CAST(?6/1000 AS INTEGER)
+ );
