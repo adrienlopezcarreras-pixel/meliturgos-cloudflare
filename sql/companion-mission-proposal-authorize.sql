@@ -10,6 +10,16 @@ WHERE nonce=?1 AND device_id=?3 AND status='CLAIMED'
  AND issued_at<=CAST(?6/1000 AS INTEGER) AND expires_at>CAST(?6/1000 AS INTEGER)
  AND typeof(?6) IN ('integer','real')
  AND ?6=CAST(?6 AS INTEGER) AND ?6>0
+ -- Recheck the same owner STOP / Windows readiness gates as the live Worker.
+ AND EXISTS (
+  SELECT 1 FROM computer_devices d WHERE d.id=?3
+   AND d.halted=0
+   AND json_extract(d.metadata,'$.remote_access_enabled')=1
+   AND json_extract(d.metadata,'$.windows_session_id')>0
+   AND json_extract(d.metadata,'$.windows_interactive')=1
+   AND d.last_seen_at<=?6
+   AND d.last_seen_at>=?6-35000
+ )
  AND EXISTS (
   SELECT 1 FROM companion_mission_proposal_bindings b
   JOIN companion_mission_leases l ON l.lease_id=b.lease_id
