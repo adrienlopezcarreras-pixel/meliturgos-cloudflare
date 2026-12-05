@@ -71,10 +71,10 @@ test('owner STOP revokes proposals and cancels commands before optional mission 
  const persisted=body.indexOf('UPDATE computer_devices SET halted=?');
  const quarantine=body.indexOf("UPDATE companion_mission_leases SET state='RELEASING'");
  const revoke=body.indexOf('revokeOpenCompanionProposals(env,id)');
- const pending=body.indexOf('COMPANION_HALT_QUEUE_CANCELLATION_FAILED');
+ const pending=body.indexOf('COMPUTER_HALT_QUEUE_CANCELLATION_FAILED');
  const running=body.indexOf('COMPUTER_HALT_RUNNING_CANCELLATION_FAILED');
  assert.ok(persisted>=0&&revoke>persisted&&quarantine>revoke);
- assert.ok(running>revoke&&quarantine>running,'quarantine failure must not skip command cancellation');
+ assert.ok(pending>revoke&&running>pending&&quarantine>running,'quarantine failure must not skip command cancellation');
  assert.ok(body.includes('COMPANION_MISSION_LEASE_ENFORCEMENT==="true"'));
  assert.ok(body.includes('COMPANION_MISSION_STOP_QUARANTINE_UNAVAILABLE'));
  assert.ok(!body.includes("state='EXPIRED'"),'STOP must not release a slot');
