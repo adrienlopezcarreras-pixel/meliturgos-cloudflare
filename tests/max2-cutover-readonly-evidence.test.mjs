@@ -159,7 +159,7 @@ test('runtime evidence blocks on absent or expired lease, active maintenance and
  assert.equal(unknownBudget.runtime_state.budget.state,'SCHEMA_ABSENT');
 });
 test('expired maintenance remains a recovery blocker and no-row budget is not invented as zero',async()=>{
- const expired=await readMax2CutoverEvidence({...base,fetchImpl:transport({maintenanceState:'EXPIRED'})});
+ const expired=await readMax2CutoverEvidence({...base,fetchImpl:transport({maintenanceState:'EXPIRED',maintenanceExpiry:50000})});
  assert.equal(expired.runtime_state.maintenance.state,'EXPIRED_REQUIRES_RECOVERY');
  assert.ok(expired.blockers.includes('MAINTENANCE_FENCE_NOT_CLEAR'));
  const noRow=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetState:'NO_ROW'})});
@@ -182,7 +182,7 @@ test('runbook documents lease, maintenance and non-mutating budget observations'
  const d=readFileSync(new URL('../docs/MAX2-READONLY-OBSERVATION-RUNBOOK.md',import.meta.url),'utf8');
  assert.match(d,/runtime-lease:autonomy-heartbeat/);
  assert.match(d,/mel-global-maintenance-fence/);
- assert.match(d,/SELECT directs/);
+ assert.match(d,/SELECT` directs/);
  assert.match(d,/ne pas appeler `readNeuronBudget()`/);
  assert.match(d,/surcharge de configuration runtime/);
 });
