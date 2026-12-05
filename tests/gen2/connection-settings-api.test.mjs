@@ -402,6 +402,44 @@ test('Pipedream access token exchange matches the official SDK client-credential
   assert.equal('environment' in body, false);
 });
 
+test('Pipedream non-JSON token exchange errors expose only bounded transport diagnostics', async () => {
+  const runtimeEnv = env();
+  const saved = await call('/api/gen2/connections/pipedream/save', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      project_id: 'proj_demo123',
+      client_id: 'client-id',
+      client_secret: 'client-secret',
+      environment: 'development',
+    }),
+  }, runtimeEnv);
+  assert.equal(saved.status, 200);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response('<html>gateway detail must stay private</html>', {
+    status: 502,
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'cf-ray': 'ray-diagnostic-123',
+      'x-request-id': 'request-diagnostic-456',
+    },
+  });
+  try {
+    const response = await call('/api/gen2/connections/pipedream/accounts', { method: 'GET' }, runtimeEnv);
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.equal(body.code, 'PIPEDREAM_AUTH_FAILED_INVALID_RESPONSE');
+    assert.equal(body.upstream_status, 502);
+    assert.equal(body.upstream_content_type, 'text/html; charset=utf-8');
+    assert.equal(body.upstream_request_id, 'request-diagnostic-456');
+    assert.equal(body.upstream_response_format, 'non_json');
+    assert.equal(JSON.stringify(body).includes('gateway detail must stay private'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('Pipedream defaults new Connect configuration to development for Free-compatible setup', async () => {
   const runtimeEnv = env();
   const response = await call('/api/gen2/connections/pipedream/save', {
