@@ -237,7 +237,10 @@ async function ownerMissionInventory(request,env,url){
  // A missing or malformed persisted STOP state must not be reported as running.
  if(registered.halted!==0&&registered.halted!==1)return json({ok:false,code:"COMPANION_MISSION_OWNER_STOP_STATE_UNKNOWN"},503);
  const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now(),ownerHalted:registered.halted===1});
- return result.ok?json(result):json({ok:false,code:result.reason},503);
+ // Mission ownership and STOP state are security-sensitive; never cache an inventory snapshot.
+ const response=result.ok?json(result):json({ok:false,code:result.reason},503);
+ response.headers.set("cache-control","no-store");
+ return response;
 }
 async function ownerStatus(request,env,url){
  const a=await authorizeOwnerOrPcProof(request,env);if(!a.ok)return a.response;await tables(env);
