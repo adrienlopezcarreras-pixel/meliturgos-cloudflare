@@ -18,7 +18,7 @@ WHERE nonce=?1 AND device_id=?3 AND status='CLAIMED'
    AND json_extract(d.metadata,'$.windows_session_id')>0
    AND json_extract(d.metadata,'$.windows_interactive')=1
    AND d.last_seen_at<=?6
-   AND d.last_seen_at>=?6-35000
+   AND d.last_seen_at>?6-35000
  )
  AND EXISTS (
   SELECT 1 FROM companion_mission_proposal_bindings b
