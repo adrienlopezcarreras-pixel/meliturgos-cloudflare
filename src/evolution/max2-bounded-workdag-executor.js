@@ -31,6 +31,11 @@ export async function runMax2BoundedWorkDag({
   const dag = await store.load();
   if (!dag || dag.job_id !== jobId || dag.candidate_sha !== candidateSha)
     fail('MAX2_WORK_DAG_BINDING_MISMATCH');
+  await fence();
+  const fencedStore = {
+    load: async () => { await fence(); return store.load(); },
+    save: async next => { await fence(); return store.save(next); },
+  };
   const wrapped = Object.fromEntries(Object.entries(executors || {}).map(([kind, executor]) => {
     if (typeof executor !== 'function') fail('MAX2_EXECUTOR_INVALID');
     return [kind, async (node, currentDag) => {
@@ -40,7 +45,7 @@ export async function runMax2BoundedWorkDag({
       return result;
     }];
   }));
-  const runner = new WorkDagRunner({ store, executors: wrapped, expectedCandidateSha: candidateSha });
+  const runner = new WorkDagRunner({ store: fencedStore, executors: wrapped, expectedCandidateSha: candidateSha });
   // Runner checks the abort signal synchronously before every persisted
   // transition. The authoritative async fence is re-read around provider
   // actions; one node per tick limits exposure to changing ownership.
