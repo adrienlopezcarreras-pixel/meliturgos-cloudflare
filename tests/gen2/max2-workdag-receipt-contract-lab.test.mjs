@@ -31,7 +31,8 @@ test('MAX2 accepts only a complete, intact Work-DAG receipt for the exact missio
 });
 test('MAX2 refuses an enqueued Work-DAG and does not mistake it for execution',async()=>{
  const f=await setup();
- const result=await readMax2WorkDagReceiptContractLab(f.dag,{missionJobId:f.job.id,candidateBranch:branch,candidateSha:sha});
+ const persisted=await f.store.load();
+ const result=await readMax2WorkDagReceiptContractLab(persisted,{missionJobId:f.job.id,candidateBranch:branch,candidateSha:sha});
  assert.equal(result.kind,'WAIT');assert.equal(result.code,'MAX2_WORK_DAG_NOT_COMPLETED');
 });
 test('MAX2 refuses Work-DAG receipts bound to another job or candidate',async()=>{
