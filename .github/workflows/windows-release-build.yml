@@ -703,6 +703,77 @@ jobs:
             [System.IO.File]::WriteAllBytes($asset.FullName, $original)
           }
 
+      - name: Qualify positive external signing finalization with ephemeral Windows code-signing certificate
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testVersion = "$env:RELEASE_VERSION-signature-positive-test"
+          $stageRoot = '.windows-release'
+          $sourceStage = Join-Path $stageRoot "MEL-Windows-$env:RELEASE_VERSION"
+          $testStage = Join-Path $stageRoot "MEL-Windows-$testVersion"
+          $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
+          $testProof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
+          $cert = $null
+          $cerPath = Join-Path $env:RUNNER_TEMP 'mel-companion-ci-codesign.cer'
+          $testRelease = "artifacts/windows/MEL-Windows-$testVersion.release.json"
+          $testZip = "artifacts/windows/MEL-Windows-$testVersion.zip"
+          try {
+            Copy-Item -LiteralPath $sourceStage -Destination $testStage -Recurse
+            $testProof.version = $testVersion
+            $testProof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+            $cert = New-SelfSignedCertificate -Subject "CN=MEL Companion CI Signing Test" -Type CodeSigningCert -CertStoreLocation 'Cert:\CurrentUser\My'
+            Export-Certificate -Cert $cert -FilePath $cerPath | Out-Null
+            Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+            foreach ($file in @(
+              Get-ChildItem -LiteralPath $testStage -Filter '*.ps1' -File
+              Get-ChildItem -LiteralPath $testStage -Filter '*.exe' -File
+            )) {
+              $signature = Set-AuthenticodeSignature -FilePath $file.FullName -Certificate $cert -HashAlgorithm SHA256
+              if ($signature.Status -ne 'Valid') {
+                throw "WINDOWS_EXTERNAL_SIGN_POSITIVE_SIGN_FAILED:$($file.Name):$($signature.Status)"
+              }
+            }
+            ./scripts/build-windows-release.ps1 -Version $testVersion -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning
+            $release = Get-Content -Raw -LiteralPath $testRelease | ConvertFrom-Json
+            if ($release.signed -ne $true) { throw 'WINDOWS_EXTERNAL_SIGN_POSITIVE_RELEASE_NOT_SIGNED' }
+            if (!(Test-Path -LiteralPath $testZip -PathType Leaf)) { throw 'WINDOWS_EXTERNAL_SIGN_POSITIVE_ARCHIVE_MISSING' }
+            foreach ($file in @(
+              Get-ChildItem -LiteralPath $testStage -Filter '*.ps1' -File
+              Get-ChildItem -LiteralPath $testStage -Filter '*.exe' -File
+            )) {
+              $signature = Get-AuthenticodeSignature -FilePath $file.FullName
+              if ($signature.Status -ne 'Valid') {
+                throw "WINDOWS_EXTERNAL_SIGN_POSITIVE_SIGNATURE_INVALID:$($file.Name):$($signature.Status)"
+              }
+            }
+          } finally {
+            if ($null -ne $cert) {
+              $thumbprint = $cert.Thumbprint
+              Remove-Item -LiteralPath "Cert:\CurrentUser\My\$thumbprint" -Force -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath "Cert:\CurrentUser\Root\$thumbprint" -Force -ErrorAction SilentlyContinue
+              $cert.Dispose()
+            }
+            if (Test-Path -LiteralPath $cerPath) { Remove-Item -LiteralPath $cerPath -Force }
+            if (Test-Path -LiteralPath $testZip) { Remove-Item -LiteralPath $testZip -Force }
+            if (Test-Path -LiteralPath $testRelease) { Remove-Item -LiteralPath $testRelease -Force }
+            if (Test-Path -LiteralPath $testStage) { Remove-Item -LiteralPath $testStage -Recurse -Force }
+            # Restore the original unsigned-stage provenance for the remaining CI checks.
+            $originalProof = [ordered]@{
+              version = $env:RELEASE_VERSION
+              source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
+              files = @(
+                Get-ChildItem -LiteralPath $sourceStage -File | Sort-Object Name | ForEach-Object {
+                  [ordered]@{
+                    name = $_.Name
+                    sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+                  }
+                }
+              )
+            }
+            $originalProof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+          }
+
       - name: Build unsigned package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
