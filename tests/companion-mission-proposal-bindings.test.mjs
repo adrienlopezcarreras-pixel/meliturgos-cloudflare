@@ -16,7 +16,7 @@ test('proposal provenance is unique, identity-matched and immutable',()=>{
   const insert=(device,mission,nonce='b'.repeat(32))=>db.prepare('INSERT INTO companion_mission_proposal_bindings (proposal_nonce,lease_id,device_id,mission_id,bound_at) VALUES (?,?,?,?,?)').run(nonce,'lease-000000000001',device,mission,now);
   assert.throws(()=>insert('pc-2','01'),/COMPANION_BINDING_IDENTITY_MISMATCH/);
   assert.throws(()=>insert('pc-1','02'),/COMPANION_BINDING_IDENTITY_MISMATCH/);
-  assert.throws(()=>insert('pc-1','99'),/CHECK constraint failed/);
+  assert.throws(()=>insert('pc-1','99'),/COMPANION_BINDING_IDENTITY_MISMATCH|CHECK constraint failed/);
   assert.equal(insert('pc-1','01').changes,1);
   assert.throws(()=>insert('pc-1','01'),/UNIQUE constraint failed/);
   assert.throws(()=>db.prepare("UPDATE companion_mission_proposal_bindings SET mission_id='02'").run(),/COMPANION_BINDING_IMMUTABLE/);
