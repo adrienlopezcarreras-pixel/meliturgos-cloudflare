@@ -4,16 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/max2-receipt-lab-contracts.yml'
-      - 'src/evolution/max2-global-quota-lab.js'
-      - 'src/evolution/max2-shared-quota-tick-lab.js'
-      - 'src/evolution/max2-shared-mission-proof-lab.js'
-      - 'src/evolution/max2-mock-dispatch-lab.js'
-      - 'src/evolution/max2-measured-result-lab.js'
-      - 'src/evolution/max2-measured-mission-proof-lab.js'
-      - 'src/evolution/max2-receipt-reconciliation-lab.js'
+      - 'src/evolution/max2-*.js'
       - 'tests/helpers/sqlite-d1.mjs'
-      - 'tests/gen2/max2-shared-checkpoint-lab.test.mjs'
-      - 'tests/gen2/max2-mock-dispatch-lab.test.mjs'
+      - 'tests/gen2/max2-*.test.mjs'
 
 permissions:
   contents: read
