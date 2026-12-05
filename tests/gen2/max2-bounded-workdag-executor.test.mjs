@@ -22,7 +22,7 @@ test('rejects missing authoritative fence before any durable read', async () => 
 test('rejects lost fence before reading or writing a mission', async () => {
   let reads = 0;
   await assert.rejects(call({ verifyFence: async () => false,
-    store: { load: async () => { reads++; return null; }, save: async () => {} } }),
+    store: { atomicCompareAndSwap: true, load: async () => { reads++; return null; }, save: async () => {}, saveIfUnchanged: async next => next } }),
   { code: 'WORK_DAG_LEASE_LOST' });
   assert.equal(reads, 0);
 });
