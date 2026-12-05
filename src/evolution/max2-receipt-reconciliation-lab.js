@@ -22,10 +22,11 @@ export async function readMax2ReceiptReconciliationLab(db,s,{plan,configuredCap}
   const cancellation=cancellations.results[0]||null;
   if(cancellation&&(
     cancellation.mission_id!==missionId||!ids.includes(cancellation.tail_id)
-    ||typeof cancellation.day!=='string'||!['RESERVED','SETTLED'].includes(cancellation.expected_status)
+    ||cancellation.day!==requests[0].day||!['RESERVED','SETTLED'].includes(cancellation.expected_status)
     ||!digest(cancellation.evidence)))return wait('RECEIPT_CANCELLATION_INVALID');
   const byId=new Map(receipts.results.map(r=>[r.id,r]));
   if(byId.size!==receipts.results.length)return wait('RECEIPT_DUPLICATE_ID');
+  if(cancellation){const tail=byId.get(cancellation.tail_id);if(!tail||tail.status!==cancellation.expected_status||tail.day!==cancellation.day)return wait('RECEIPT_CANCELLATION_TAIL_MISMATCH');}
   const steps=requests.map((request,index)=>{
    const row=byId.get(request.id);
    if(!row)return {phase:plan[index].phase,receiptId:request.id,status:'ABSENT',reconciliation:'NO_RECEIPT'};
