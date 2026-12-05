@@ -20,10 +20,10 @@ export const ACTIVE_MISSION_SQL=`SELECT id,created_at,updated_at,status,requeste
 
 const LEASE_SQL=`SELECT status,last_seen,
  (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
- FROM dev_bridge_state WHERE bridge_id=? LIMIT 1`;
+ FROM dev_bridge_state WHERE bridge_id='${AUTONOMY_RUNTIME_LEASE_KEY}' LIMIT 1`;
 const MAINTENANCE_SQL=`SELECT status,metadata_json,
  (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
- FROM dev_bridge_state WHERE bridge_id=? LIMIT 1`;
+ FROM dev_bridge_state WHERE bridge_id='${MAINTENANCE_FENCE_ID}' LIMIT 1`;
 const BUDGET_TABLE_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name='mel_ai_neuron_budget'";
 const BUDGET_SQL="SELECT day,neurons,calls,refused FROM mel_ai_neuron_budget WHERE day=strftime('%Y-%m-%d','now') LIMIT 1";
 function sanitizeLease(rows){
@@ -100,8 +100,8 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
  }
  async function missionSnapshot(){return sanitizeActiveMission(await select(ACTIVE_MISSION_SQL));}
  async function runtimeSnapshot(){
-  const lease=sanitizeLease(await select(LEASE_SQL.replace('WHERE bridge_id=? LIMIT 1','WHERE bridge_id=\\''+AUTONOMY_RUNTIME_LEASE_KEY+'\\' LIMIT 1')));
-  const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL.replace('WHERE bridge_id=? LIMIT 1','WHERE bridge_id=\\''+MAINTENANCE_FENCE_ID+'\\' LIMIT 1')));
+  const lease=sanitizeLease(await select(LEASE_SQL));
+  const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL));
   const budget=await budgetSnapshot(select);
   return {lease,maintenance,budget};
  }
