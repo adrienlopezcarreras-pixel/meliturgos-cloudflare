@@ -59,6 +59,7 @@ test('mission inventory endpoint is owner-only, opt-in and read-only',()=>{
  assert.ok(body.includes('COMPANION_MISSION_INVENTORY_ENABLED'),'must be disabled by default');
  assert.ok(body.includes('SELECT id,halted FROM computer_devices WHERE id=? LIMIT 1'),'must require registered device');
  assert.ok(body.includes('readCompanionSixMissionInventory'),'must use read-only observer');
+ assert.ok(body.includes('response.headers.set("cache-control","no-store")'),'owner inventory snapshots must not be cached');
  assert.ok(!/\b(UPDATE|DELETE|INSERT)\b/.test(body),'must not mutate state');
  assert.ok(worker.includes('url.pathname==="/api/computer/v1/mission-inventory"&&request.method==="GET"'));
 });
