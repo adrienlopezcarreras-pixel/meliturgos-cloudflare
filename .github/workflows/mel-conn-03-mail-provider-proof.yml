@@ -155,6 +155,7 @@ jobs:
           )
           microsoft_mail_token_present = rows.get('microsoft-mail', {}).get('present', False)
           microsoft_onedrive_token_present = rows.get('microsoft-onedrive', {}).get('present', False)
+          pipedream_config_present = rows.get('pipedream-connect-config', {}).get('present', False)
 
           if not vault_crypto_ready:
               yahoo_status = 'BLOCKED_CONFIGURATION_OAUTH_VAULT_KEY_MISSING'
@@ -179,6 +180,8 @@ jobs:
               'vault_backup_root_ready': vault_backup_root_ready,
               'vault_table_present': vault_table_present,
               'microsoft': {
+                  'auth_path': 'pipedream-connect',
+                  'pipedream_config_present': pipedream_config_present,
                   'app_env_ready': microsoft_app_env_ready,
                   'outlook_token_present': microsoft_mail_token_present,
                   'onedrive_token_present': microsoft_onedrive_token_present,
@@ -199,6 +202,8 @@ jobs:
                   'microsoft_onedrive': rows.get('microsoft-onedrive', {'present': False, 'updated_at': None}),
               },
               'rules': {
+                  'microsoft_direct_oauth_metadata_not_authoritative': True,
+                  'pipedream_live_auth_probe_performed': False,
                   'secret_values_exposed': False,
                   'token_values_exposed': False,
                   'password_values_exposed': False,
