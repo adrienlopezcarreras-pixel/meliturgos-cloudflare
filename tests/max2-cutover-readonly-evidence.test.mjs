@@ -125,7 +125,7 @@ test('read-only report validates bridge handoff shape but never exposes the stor
  assert.equal(p.ok,true);
  assert.deepEqual(p.active_mission,{id:'mel-autonomy-mel-founder-01-demo',status:'TEACHER_APPROVED',created_at:100,updated_at:120,
   candidate_branch_is_canonical:true,handoff_contract:{state:'SHAPE_VALIDATED',file_count:1,test_count:1,
-   candidate_branch:'candidate/mel-clean-autonomy',candidate_sha,lab_only:true,production_readiness:false},
+   candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,lab_only:true,production_readiness:false},
   handoff_payload_digest:p.active_mission.handoff_payload_digest});
  assert.match(p.active_mission.handoff_payload_digest,/^[a-f0-9]{64}$/);
  assert.equal(p.rows_written,0);assert.equal(p.activation_authorized,false);
