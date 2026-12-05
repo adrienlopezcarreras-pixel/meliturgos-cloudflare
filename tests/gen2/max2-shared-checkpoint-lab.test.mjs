@@ -93,8 +93,9 @@ test('STARTED receipt is ambiguous and blocks automatic replay',()=>fixture(asyn
  await run(db,0,null);
  const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
  assert.equal(result.steps[0].status,'STARTED');
- assert.equal(result.steps[0].reconciliation,'SYNTHETIC_STARTED_NO_EXTERNAL_CALL');
- assert.equal(result.syntheticStartedCount,1);
+ assert.equal(result.steps[0].reconciliation,'SYNTHETIC_START_OUTCOME_UNRESOLVED');
+ assert.equal(result.steps[0].journalState,'ABSENT');
+ assert.equal(result.unresolvedStartCount,1);
  assert.equal(result.syntheticOnly,true);
  assert.equal(result.productionReceiptEvidence,false);
  assert.equal(result.automaticRetryAllowed,false);
@@ -140,5 +141,5 @@ test('receipt reconciliation uses SELECT statements only',()=>fixture(async db=>
  const readonly={prepare(sql){statements.push(sql);assert.match(sql,/^\s*SELECT\b/i);return db.prepare(sql);}};
  const result=await readMax2ReceiptReconciliationLab(readonly,snap,{plan:cloudPlan,configuredCap:400});
  assert.equal(result.kind,'RECEIPT_RECONCILIATION_OBSERVED');
- assert.equal(statements.length,2);
+ assert.equal(statements.length,4);
 }));
