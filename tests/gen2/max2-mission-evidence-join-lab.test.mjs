@@ -12,7 +12,7 @@ const checkpoint={kind:'OBSERVED',state:{
  plan:{jobId:'job-01',jobRevision:120,authorizedSha:'b'.repeat(40)},
  proofs:[{phase:'INSPECT'},{phase:'PLAN'},{phase:'IMPLEMENT'},{phase:'QUALIFY'}]
 },projection:{kind:'SYNTHETIC_MISSION_QUALIFIED',jobId:'job-01',candidateSha:sha,
- proofCount:4,actualNeurons:150,authorizedSha:'b'.repeat(40)}};
+ proofCount:4,actualNeurons:150}};
 const receiptReconciliation={kind:'RECEIPT_RECONCILIATION_OBSERVED',missionId,
  steps:[
   {phase:'PLAN',status:'SETTLED',reconciliation:'SYNTHETIC_SETTLEMENT_RECORDED',syntheticActualNeurons:80,syntheticEvidenceDigest:'1'.repeat(64)},
@@ -23,7 +23,7 @@ const workDagReceipt={kind:'MAX2_WORK_DAG_RECEIPT_VALIDATED',labOnly:true,produc
  jobId:'job-01',workDagId:'dag-01',candidateBranch:'candidate/mel-clean-autonomy',candidateSha:sha,
  nodeCount:3,artifactCount:2,completionStatus:'COMPLETED',integrityVerified:true,
  providerReceiptVerified:false,candidateCiVerified:false,releaseAuthorized:false};
-const join=patch=>joinMax2MissionEvidenceLab({activeMission,checkpoint,receiptReconciliation,workDagReceipt,...patch});
+const join=patch=>joinMax2MissionEvidenceLab({activeMission,deployedSha:'b'.repeat(40),checkpoint,receiptReconciliation,workDagReceipt,...patch});
 
 test('joins four phase proofs, two settled lab receipts and exact Work-DAG to the same mission SHA',()=>{
  const result=join({});
@@ -41,6 +41,7 @@ test('refuses checkpoint from another mission, revision, or candidate',()=>{
  assert.equal(join({checkpoint:{...checkpoint,state:{...checkpoint.state,missionId:'other'}}}).code,'MAX2_JOIN_CHECKPOINT_NOT_QUALIFIED');
  assert.equal(join({checkpoint:{...checkpoint,state:{...checkpoint.state,plan:{...checkpoint.state.plan,jobRevision:121}}}}).code,'MAX2_JOIN_CHECKPOINT_NOT_QUALIFIED');
  assert.equal(join({checkpoint:{...checkpoint,projection:{...checkpoint.projection,candidateSha:'c'.repeat(40)}}}).code,'MAX2_JOIN_CHECKPOINT_NOT_QUALIFIED');
+ assert.equal(join({deployedSha:'c'.repeat(40)}).code,'MAX2_JOIN_CHECKPOINT_NOT_QUALIFIED');
 });
 test('refuses a Work-DAG receipt from another job, branch, candidate or release state',()=>{
  assert.equal(join({workDagReceipt:{...workDagReceipt,jobId:'other'}}).code,'MAX2_JOIN_WORK_DAG_RECEIPT_MISMATCH');
