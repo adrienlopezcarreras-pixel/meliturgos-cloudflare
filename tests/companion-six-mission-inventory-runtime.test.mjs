@@ -1,0 +1,26 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {readCompanionSixMissionInventory} from '../src/devices/companion-six-mission-inventory.js';
+test('read-only six-mission inventory never asserts native control or free reassignment',async()=>{
+ const raw=new DatabaseSync(':memory:');
+ try{
+  raw.exec(readFileSync(new URL('../migrations/0021_companion_mission_leases.sql',import.meta.url),'utf8'));
+  const db={prepare:sql=>({bind:(...args)=>({all:()=>raw.prepare(sql).all(...args)})})};
+  const nowMs=1800000000000;
+  let result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
+  assert.equal(result.ok,true);
+  assert.deepEqual(result.missions.map(x=>x.missionId),['00','01','02','03','04','05']);
+  assert.ok(result.missions.every(x=>x.canReassign===false&&!x.nativeControlVerified&&!x.conversationAliveVerified));
+  raw.prepare('INSERT INTO companion_mission_leases(lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('lease-000000000001','pc-1','03','a'.repeat(64),'ACTIVE',nowMs-1000,nowMs+30000,nowMs-500,nowMs,nowMs);
+  result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
+  assert.equal(result.missions[3].status,'RESERVED_NOT_NATIVE_VERIFIED');
+  assert.equal(result.missions[2].status,'OTHER_MISSION_HOLDS_DEVICE');
+  raw.prepare("UPDATE companion_mission_leases SET state='RELEASING'").run();
+  result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
+  assert.equal(result.missions[3].status,'QUARANTINED');
+  assert.equal(result.missions[3].canReassign,false);
+  assert.equal((await readCompanionSixMissionInventory({db:{prepare(){throw Error('offline')}},deviceId:'pc-1',nowMs})).ok,false);
+ }finally{raw.close();}
+});
