@@ -8,6 +8,7 @@ import {MAINTENANCE_FENCE_ID} from '../src/maintenance/maintenance-gate.js';
 import {DEFAULT_DAILY_NEURON_CAP,BACKGROUND_NEURON_SHARE} from '../src/augmentio/neuron-budget.js';
 import {readMax2BridgeHandoffContractLab} from '../src/evolution/max2-bridge-handoff-contract-lab.js';
 import {evaluateMax2RuntimeAdmissionPreflight} from '../src/evolution/max2-runtime-admission-preflight-lab.js';
+import {readEffectiveBackgroundCapFromWorkerVersion} from './read-max2-worker-budget-cap.mjs';
 const schema='mel.max2.cutover-readonly.v1';
 const wait=code=>({ok:false,schema,code,activation_authorized:false});
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
@@ -64,7 +65,7 @@ function sanitizeMaintenance(rows){
  if(!uint(meta.expires_at)||typeof meta.lease_id!=='string'||!meta.lease_id)return {state:'UNVERIFIED'};
  return {state:r.observed_now>=meta.expires_at?'EXPIRED_REQUIRES_RECOVERY':'IN_PROGRESS',expires_at:meta.expires_at};
 }
-async function budgetSnapshot(select){
+async function budgetSnapshot(select,effectiveCapEvidence){
  const tables=await select(BUDGET_TABLE_SQL);
  if(!Array.isArray(tables)||tables.length>1)throw Error('MAX2_BUDGET_SCHEMA_INVALID');
  if(!tables.length)return {state:'SCHEMA_ABSENT'};
@@ -74,9 +75,17 @@ async function budgetSnapshot(select){
  const r=rows[0];
  if(typeof r.day!=='string'||r.day.length!==10||r.day[4]!=='-'||r.day[7]!=='-'||!/^\d{4}$/.test(r.day.slice(0,4))||!/^\d{2}$/.test(r.day.slice(5,7))||!/^\d{2}$/.test(r.day.slice(8,10))||!quantity(r.neurons)||!uint(r.calls)||!uint(r.refused))throw Error('MAX2_BUDGET_INVALID');
  const defaultCap=DEFAULT_DAILY_NEURON_CAP;
+ const verified=effectiveCapEvidence?.state==='OBSERVED'&&effectiveCapEvidence.runtime_cap_verified===true
+  &&effectiveCapEvidence.cap_context==='BACKGROUND'&&Number.isSafeInteger(effectiveCapEvidence.effective_cap)
+  &&effectiveCapEvidence.effective_cap>0;
  return {state:'OBSERVED',day:r.day,neurons:r.neurons,calls:r.calls,refused:r.refused,
   default_daily_cap:defaultCap,default_background_cap:Math.floor(defaultCap*BACKGROUND_NEURON_SHARE),
-  above_default_background_share:r.neurons>=Math.floor(defaultCap*BACKGROUND_NEURON_SHARE)};
+  above_default_background_share:r.neurons>=Math.floor(defaultCap*BACKGROUND_NEURON_SHARE),
+  runtime_cap_verified:verified,cap_context:effectiveCapEvidence?.cap_context??null,
+  cap_source:effectiveCapEvidence?.cap_source??null,worker_version_id:effectiveCapEvidence?.worker_version_id??null,
+  effective_daily_cap:effectiveCapEvidence?.effective_daily_cap??null,effective_cap:verified?effectiveCapEvidence.effective_cap:null,
+  background_share:effectiveCapEvidence?.background_share??null,
+  above_effective_background_cap:verified?r.neurons>=effectiveCapEvidence.effective_cap:null};
 }
 
 const MISSION_STATUSES=new Set(['QUEUED','PLANNING','CLAIMED','COUNCIL_COMPLETE','TEACHER_APPROVED','REPAIR_REQUIRED','READY_FOR_REVIEW','WAITING_TEACHER']);
@@ -147,23 +156,25 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   return {phase:r.phase,revision:r.revision,worker_sha:r.worker_sha,open_count:r.open_count,unresolved_count:r.unresolved_count};
  }
  async function missionSnapshot(){return await sanitizeActiveMission(await select(ACTIVE_MISSION_SQL));}
- async function runtimeSnapshot(){
+ async function runtimeSnapshot(effectiveCapEvidence){
   const lease=sanitizeLease(await select(LEASE_SQL));
   const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL));
   const checkpoint=sanitizeCheckpoint(await select(CHECKPOINT_SQL));
-  const budget=await budgetSnapshot(select);
+  const budget=await budgetSnapshot(select,effectiveCapEvidence);
   return {lease,maintenance,checkpoint,budget};
  }
  try{
   const before=await observeProductionProvenance(access);
+  const effectiveCap=await readEffectiveBackgroundCapFromWorkerVersion({accountId,apiToken,versionId:before.cloudflare_version_id,fetchImpl,
+   defaultDailyCap:DEFAULT_DAILY_NEURON_CAP,backgroundShare:BACKGROUND_NEURON_SHARE});
   const first=await snapshot();
   const firstMission=await missionSnapshot();
-  const firstRuntime=await runtimeSnapshot();
+  const firstRuntime=await runtimeSnapshot(effectiveCap);
   const control=await readAutonomyD1Evidence({...access,databaseId});
   if(!control.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   const second=await snapshot();
   const secondMission=await missionSnapshot();
-  const secondRuntime=await runtimeSnapshot();
+  const secondRuntime=await runtimeSnapshot(effectiveCap);
   const controlAfter=await readAutonomyD1Evidence({...access,databaseId});
   if(!controlAfter.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   if(JSON.stringify(ownerSnapshot(control))!==JSON.stringify(ownerSnapshot(controlAfter)))return wait('CUTOVER_OWNER_CONTROL_CHANGED');
@@ -179,7 +190,8 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(secondRuntime.lease.state!=='ACTIVE')blockers.push('AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE');
   if(secondRuntime.maintenance.state!=='CLEAR')blockers.push('MAINTENANCE_FENCE_NOT_CLEAR');
   if(secondRuntime.budget.state!=='OBSERVED')blockers.push('NEURON_BUDGET_NOT_OBSERVED');
-  else if(secondRuntime.budget.above_default_background_share)blockers.push('BACKGROUND_NEURON_SHARE_EXHAUSTED');
+  else if(!secondRuntime.budget.runtime_cap_verified)blockers.push('EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
+  else if(secondRuntime.budget.above_effective_background_cap)blockers.push('BACKGROUND_NEURON_SHARE_EXHAUSTED');
   if(secondRuntime.checkpoint.state==='STARTED')blockers.push('AUTONOMY_CHECKPOINT_REQUIRES_RESUME_RECONCILIATION');
   if(secondRuntime.checkpoint.state==='INVALID')blockers.push('AUTONOMY_CHECKPOINT_INVALID');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
