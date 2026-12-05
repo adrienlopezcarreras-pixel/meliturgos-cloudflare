@@ -393,8 +393,9 @@ async function ownerHalt(request,env,halted){
   // Owner STOP persists first. Quarantine the mission slot; never release it.
   // Missing migration or failed D1 write must be reported, not silently ignored.
   try{
+   const stopAt=Date.now();
    const quarantine=await env.DB.prepare("UPDATE companion_mission_leases SET state='RELEASING',updated_at=? WHERE device_id=? AND state='ACTIVE' AND updated_at<=?")
-    .bind(Date.now(),id,Date.now()).run();
+    .bind(stopAt,id,stopAt).run();
    if(!quarantine||quarantine.success===false)return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNCONFIRMED"},503);
   }catch{return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNAVAILABLE"},503);}
  }
