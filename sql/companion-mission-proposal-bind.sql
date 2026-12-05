@@ -2,6 +2,7 @@
 -- Caller must independently authenticate mission capability and owner consent.
 -- Bind: 1=proposal_nonce, 2=lease_id, 3=device_id, 4=mission_id,
 -- 5=capability_hash, 6=trusted server now_ms.
+-- Proposal timestamps are Unix seconds; lease timestamps are milliseconds.
 -- A pending proposal is eligible for a binding only while the matching
 -- exclusive lease is ACTIVE and both proposal and lease are unexpired.
 INSERT INTO companion_mission_proposal_bindings
@@ -16,8 +17,8 @@ WHERE p.nonce=?1 AND l.lease_id=?2 AND l.device_id=?3
  AND typeof(?6) IN ('integer','real')
  AND ?6=CAST(?6 AS INTEGER) AND ?6>0
  AND ?6>=l.issued_at AND ?6>=l.heartbeat_at
- AND ?6<l.expires_at AND ?6<p.expires_at
- AND p.issued_at<=?6
+ AND ?6<l.expires_at AND CAST(?6/1000 AS INTEGER)<p.expires_at
+ AND p.issued_at<=CAST(?6/1000 AS INTEGER)
  AND NOT EXISTS (SELECT 1 FROM companion_mission_proposal_bindings AS b
                  WHERE b.proposal_nonce=p.nonce)
 ON CONFLICT DO NOTHING;
