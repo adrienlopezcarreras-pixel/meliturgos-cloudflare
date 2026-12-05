@@ -590,6 +590,30 @@ jobs:
           if (!(Test-Path -LiteralPath $meta)) { throw 'WINDOWS_UNSIGNED_METADATA_MISSING' }
           $release = Get-Content -Raw -LiteralPath $meta | ConvertFrom-Json
           if ($release.signed -ne $false) { throw 'WINDOWS_UNSIGNED_RELEASE_FALSIFIED' }
+          # A fabricated provenance record must never authorize an unsigned EXE.
+          $stage = Join-Path $stageRoot "MEL-Windows-$env:RELEASE_VERSION"
+          if (!(Test-Path -LiteralPath (Join-Path $stage 'MEL-Companion.exe'))) {
+            throw 'WINDOWS_EXTERNAL_SIGN_TEST_EXE_MISSING'
+          }
+          [ordered]@{
+            version = $env:RELEASE_VERSION
+            source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
+          } | ConvertTo-Json | Set-Content -LiteralPath $proof -Encoding UTF8
+          try {
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVALID:') {
+              throw "WINDOWS_EXTERNAL_SIGN_UNSIGNED_EXE_NOT_REJECTED:$caught"
+            }
+          } finally {
+            Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue
+          }
+          $release = Get-Content -Raw -LiteralPath $meta | ConvertFrom-Json
+          if ($release.signed -ne $false) { throw 'WINDOWS_EXTERNAL_SIGN_UNSIGNED_METADATA_FALSIFIED' }
 
       - name: Build signed package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
