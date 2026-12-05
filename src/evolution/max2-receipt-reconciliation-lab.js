@@ -26,7 +26,7 @@ export async function readMax2ReceiptReconciliationLab(db,s,{plan,configuredCap}
     ||!digest(cancellation.evidence)))return wait('RECEIPT_CANCELLATION_INVALID');
   const byId=new Map(receipts.results.map(r=>[r.id,r]));
   if(byId.size!==receipts.results.length)return wait('RECEIPT_DUPLICATE_ID');
-  if(cancellation){const tail=byId.get(cancellation.tail_id);if(!tail||tail.status!==cancellation.expected_status||tail.day!==cancellation.day)return wait('RECEIPT_CANCELLATION_TAIL_MISMATCH');}
+  if(cancellation){const tail=byId.get(cancellation.tail_id),expectedTailStatus=cancellation.expected_status==='RESERVED'?'RELEASED':'SETTLED';if(!tail||tail.status!==expectedTailStatus||tail.day!==cancellation.day)return wait('RECEIPT_CANCELLATION_TAIL_MISMATCH');}
   const steps=requests.map((request,index)=>{
    const row=byId.get(request.id);
    if(!row)return {phase:plan[index].phase,receiptId:request.id,status:'ABSENT',reconciliation:'NO_RECEIPT'};
