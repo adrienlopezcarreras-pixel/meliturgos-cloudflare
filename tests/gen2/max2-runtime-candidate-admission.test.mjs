@@ -56,3 +56,24 @@ test('rejects missing blocker proof instead of assuming no blockers', () => {
   assert.equal(result.code, 'MAX2_PREFLIGHT_BLOCKER_PROOF_MISSING');
   assert.equal(result.providerInvocationAllowed, false);
 });
+
+test('accepts a local PC route only when its separate cloud binding is tracked and metered', () => {
+  const local = { __melLocalPc: true, run: async () => ({}) };
+  const admitted = evaluateMax2RuntimeCandidateAdmission({ DB, AI: local, MEL_CLOUD_AI: metered }, evidence());
+  assert.equal(admitted.kind, 'MAX2_CANDIDATE_ADMISSION_VALIDATED');
+  assert.equal(admitted.providerInvocationAllowed, false);
+  assert.equal(admitted.activationAuthorized, false);
+  const untracked = { __melNeuronBudget: true, run: async () => ({}) };
+  const denied = evaluateMax2RuntimeCandidateAdmission({ DB, AI: local, MEL_CLOUD_AI: untracked }, evidence());
+  assert.equal(denied.kind, 'WAIT');
+  assert.equal(denied.code, 'MAX2_RUNTIME_CLOUD_METER_UNVERIFIED');
+});
+
+test('rejects a divergent cloud binding even if the primary AI binding is metered', () => {
+  const result = evaluateMax2RuntimeCandidateAdmission({
+    DB, AI: metered, MEL_CLOUD_AI: { __melNeuronBudget: true, __melTrackedCutover: true, run: async () => ({}) },
+  }, evidence());
+  assert.equal(result.kind, 'WAIT');
+  assert.equal(result.code, 'MAX2_RUNTIME_CLOUD_BINDING_DIVERGED');
+  assert.equal(result.productionReadiness, false);
+});
