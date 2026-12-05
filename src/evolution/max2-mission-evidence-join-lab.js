@@ -5,7 +5,7 @@ const wait=code=>({kind:'WAIT',code});
 const ID=/^[A-Za-z0-9_.:-]{1,180}$/;
 const SHA=/^[a-f0-9]{40}$/i;
 const DIGEST=/^[a-f0-9]{64}$/;
-export function joinMax2MissionEvidenceLab({activeMission,checkpoint,receiptReconciliation,workDagReceipt}={}){
+export function joinMax2MissionEvidenceLab({activeMission,deployedSha,checkpoint,receiptReconciliation,workDagReceipt}={}){
  if(!activeMission||typeof activeMission!=='object'||!ID.test(String(activeMission.id||''))
   ||!Number.isSafeInteger(activeMission.updated_at)||activeMission.updated_at<=0
   ||!['TEACHER_APPROVED','READY_FOR_REVIEW'].includes(activeMission.status))return wait('MAX2_JOIN_MISSION_IDENTITY_INVALID');
@@ -16,7 +16,7 @@ export function joinMax2MissionEvidenceLab({activeMission,checkpoint,receiptReco
  const cp=checkpoint?.state,projection=checkpoint?.projection;
  if(checkpoint?.kind!=='OBSERVED'||cp?.schema!=='mel.max2.shared-checkpoint/v1'
   ||cp.missionId!==receiptReconciliation?.missionId||cp.plan?.jobId!==activeMission.id
-  ||cp.plan?.jobRevision!==activeMission.updated_at||cp.plan?.authorizedSha!==projection?.authorizedSha
+  ||cp.plan?.jobRevision!==activeMission.updated_at||!SHA.test(String(deployedSha||''))||cp.plan?.authorizedSha!==deployedSha
   ||cp.revision!==4||!Array.isArray(cp.proofs)||cp.proofs.length!==4
   ||projection?.kind!=='SYNTHETIC_MISSION_QUALIFIED'||projection.jobId!==activeMission.id
   ||projection.candidateSha!==handoff.candidate_sha||projection.proofCount!==4
