@@ -9,7 +9,7 @@ function evidence(){
   deployed_sha:deployed,cloudflare_version_id:'version-01',rows_written:0,activation_authorized:false,blockers:[],
   owner_control:{paused:false,max_autonomy:true,pause_class:'RUNNING',control_version:12,owner_control_version:12,launch_approved_sha:deployed},
   runtime_state:{lease:{state:'ACTIVE'},maintenance:{state:'CLEAR'},checkpoint:{state:'DONE'},
-   budget:{state:'OBSERVED',day:'2026-12-05',neurons:1200,effective_cap:5400,runtime_cap_verified:true,cap_context:'BACKGROUND',cap_source:'WORKER_RUNTIME_CONFIG_OR_DEFAULT'}},
+   budget:{state:'OBSERVED',day:'2026-12-05',neurons:1200,effective_daily_cap:9000,effective_cap:5400,background_share:0.6,runtime_cap_verified:true,cap_context:'BACKGROUND',cap_source:'WORKER_VERSION_DEFAULT',worker_version_id:'version-01'}},
   active_mission:{id:'job-01',status:'TEACHER_APPROVED',updated_at:120,candidate_branch_is_canonical:true,
    handoff_payload_digest:'c'.repeat(64),handoff_contract:{state:'SHAPE_VALIDATED',lab_only:true,production_readiness:false,
     candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidate,file_count:2,test_count:3}}
