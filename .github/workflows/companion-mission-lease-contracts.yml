@@ -8,11 +8,13 @@ on:
       - 'migrations/0021_companion_mission_leases.sql'
       - 'migrations/0022_companion_native_quiescence_nonces.sql'
       - 'sql/companion-mission-lease-*.sql'
+      - 'sql/companion-six-mission-inventory.sql'
       - 'sql/companion-native-quiescence-*.sql'
       - 'src/devices/companion-mission-*.js'
       - 'src/devices/companion-native-quiescence-*.js'
       - 'src/devices/companion-receipt-reconciliation.js'
       - 'tests/companion-mission-lease-*.test.mjs'
+      - 'tests/companion-six-mission-inventory.test.mjs'
       - 'tests/companion-native-quiescence-*.test.mjs'
       - 'tests/companion-receipt-reconciliation.test.mjs'
   workflow_dispatch:
@@ -34,5 +36,6 @@ jobs:
         run: |
           node --test \
             tests/companion-mission-lease-*.test.mjs \
+            tests/companion-six-mission-inventory.test.mjs \
             tests/companion-native-quiescence-*.test.mjs \
             tests/companion-receipt-reconciliation.test.mjs
