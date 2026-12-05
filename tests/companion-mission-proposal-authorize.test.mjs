@@ -15,6 +15,8 @@ test('one-use authorization rechecks live lease, capability and proposal status'
   assert.equal(db.prepare(read('sql/companion-mission-proposal-authorize.sql')).run(...args).changes,0);
   assert.equal(db.prepare(read('sql/companion-mission-proposal-bind.sql')).run(...args).changes,1);
   const authorize=(overrides={})=>db.prepare(read('sql/companion-mission-proposal-authorize.sql')).run(...args.map((v,i)=>Object.hasOwn(overrides,i)?overrides[i]:v)).changes;
+  assert.equal(authorize(),0); // PENDING cannot authorize: native claim is required.
+  db.prepare("UPDATE computer_signed_proposals SET status='CLAIMED'").run();
   assert.equal(authorize({4:'b'.repeat(64)}),0);
   assert.equal(authorize({5:now+30000}),0);
   db.prepare("UPDATE companion_mission_leases SET state='RELEASING'").run();
