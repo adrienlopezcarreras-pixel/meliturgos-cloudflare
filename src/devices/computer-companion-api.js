@@ -229,9 +229,14 @@ async function ownerMissionInventory(request,env,url){
  const deviceId=url.searchParams.get("computer_id");
  if(!deviceId||!/^[a-zA-Z0-9_-]{1,128}$/.test(deviceId))return json({ok:false,code:"COMPUTER_ID_INVALID"},400);
  // Never expose arbitrary lease data for a device outside the owner registry.
- const registered=await env.DB.prepare("SELECT id,halted FROM computer_devices WHERE id=? LIMIT 1").bind(deviceId).first();
+ let registered;
+ try{
+  registered=await env.DB.prepare("SELECT id,halted FROM computer_devices WHERE id=? LIMIT 1").bind(deviceId).first();
+ }catch{return json({ok:false,code:"COMPANION_MISSION_DEVICE_LOOKUP_UNAVAILABLE"},503);}
  if(!registered)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
- const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now(),ownerHalted:Number(registered.halted)!==0});
+ // A missing or malformed persisted STOP state must not be reported as running.
+ if(registered.halted!==0&&registered.halted!==1)return json({ok:false,code:"COMPANION_MISSION_OWNER_STOP_STATE_UNKNOWN"},503);
+ const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now(),ownerHalted:registered.halted===1});
  return result.ok?json(result):json({ok:false,code:result.reason},503);
 }
 async function ownerStatus(request,env,url){
