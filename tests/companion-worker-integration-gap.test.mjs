@@ -139,3 +139,14 @@ test('exclusive mission mode fences legacy desktop, sovereignty and power action
   assert.ok(body.includes('COMPANION_MISSION_ROUTE_NOT_READY'),name+' must fail closed');
  }
 });
+
+test('exclusive mission mode refuses legacy device revocation before deleting provenance',()=>{
+ const start=worker.indexOf('async function ownerRevoke(request,env){');
+ const end=worker.indexOf('async function asset(',start);
+ assert.ok(start>=0&&end>start,'legacy revoke handler must exist');
+ const body=worker.slice(start,end);
+ const fence=body.indexOf('COMPANION_MISSION_REVOCATION_NOT_READY');
+ assert.ok(body.includes('env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"'));
+ assert.ok(fence>=0&&fence<body.indexOf('DELETE FROM computer_signed_proposals'));
+ assert.ok(fence<body.indexOf('DELETE FROM computer_devices'));
+});
