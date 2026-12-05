@@ -198,7 +198,7 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   const report={ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
   report.admission_preflight=evaluateMax2RuntimeAdmissionPreflight(report);
   return report;
- }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID','MAX2_CHECKPOINT_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
+ }catch(e){return wait(String(e?.code||'').startsWith('MAX2_WORKER_')?'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED':['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID','MAX2_CHECKPOINT_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let proof;
