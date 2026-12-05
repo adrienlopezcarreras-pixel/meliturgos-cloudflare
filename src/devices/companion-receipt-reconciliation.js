@@ -11,11 +11,12 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
  const reasons=[];
  if(!Array.isArray(proposals)||!Array.isArray(nativeReceipts))
   return Object.freeze({reconciled:false,canRelease:false,reasons:Object.freeze(['SNAPSHOT_MISSING'])});
+ // Native Companion receipt v1 uses request_id and computer_id, not nonce/device_id.
  const byNonce=new Map();
  for(const receipt of nativeReceipts){
-  if(!receipt||typeof receipt.nonce!=='string'||!receipt.nonce) {reasons.push('INVALID_NATIVE_RECEIPT');continue;}
-  if(byNonce.has(receipt.nonce))reasons.push('DUPLICATE_NATIVE_RECEIPT');
-  byNonce.set(receipt.nonce,receipt);
+  if(!receipt||typeof receipt.request_id!=='string'||!receipt.request_id) {reasons.push('INVALID_NATIVE_RECEIPT');continue;}
+  if(byNonce.has(receipt.request_id))reasons.push('DUPLICATE_NATIVE_RECEIPT');
+  byNonce.set(receipt.request_id,receipt);
  }
  const seen=new Set();
  for(const proposal of proposals){
@@ -32,7 +33,7 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
    if(status!=='REVOKED')reasons.push('NATIVE_RECEIPT_MISSING');
   } else {
    const receipt=byNonce.get(proposal.nonce);
-   if(receipt.device_id!==proposal.device_id)reasons.push('DEVICE_MISMATCH');
+   if(receipt.computer_id!==proposal.device_id)reasons.push('DEVICE_MISMATCH');
    if(receipt.request_id!==proposal.nonce)reasons.push('REQUEST_MISMATCH');
   }
  }
