@@ -3,7 +3,7 @@ import {pathToFileURL} from 'node:url';
 import {observeProductionProvenance} from './read-production-provenance.mjs';
 import {readAutonomyD1Evidence} from './read-autonomy-d1-evidence.mjs';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from '../src/evolution/provider-exhaustion-rotation.js';
-import {AUTONOMY_RUNTIME_LEASE_KEY} from '../src/evolution/autonomy-runtime-lease.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY,AUTONOMY_RUNTIME_CHECKPOINT_KEY} from '../src/evolution/autonomy-runtime-lease.js';
 import {MAINTENANCE_FENCE_ID} from '../src/maintenance/maintenance-gate.js';
 import {DEFAULT_DAILY_NEURON_CAP,BACKGROUND_NEURON_SHARE} from '../src/augmentio/neuron-budget.js';
 const schema='mel.max2.cutover-readonly.v1';
@@ -25,6 +25,7 @@ const LEASE_SQL=`SELECT status,last_seen,
 const MAINTENANCE_SQL=`SELECT status,metadata_json,
  (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
  FROM dev_bridge_state WHERE bridge_id='${MAINTENANCE_FENCE_ID}' LIMIT 1`;
+const CHECKPOINT_SQL=`SELECT status,metadata_json,last_seen FROM dev_bridge_state WHERE bridge_id='${AUTONOMY_RUNTIME_CHECKPOINT_KEY}' LIMIT 1`;
 const BUDGET_TABLE_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name='mel_ai_neuron_budget'";
 const BUDGET_SQL="SELECT day,neurons,calls,refused FROM mel_ai_neuron_budget WHERE day=strftime('%Y-%m-%d','now') LIMIT 1";
 function sanitizeLease(rows){
@@ -35,6 +36,21 @@ function sanitizeLease(rows){
  if(r.status==='RELEASED')return {state:'RELEASED'};
  if(!r.status.startsWith('LEASED:'))return {state:'UNKNOWN'};
  return {state:r.last_seen>r.observed_now?'ACTIVE':'EXPIRED',expires_at:r.last_seen};
+}
+
+function sanitizeCheckpoint(rows){
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_CHECKPOINT_INVALID');
+ if(!rows.length)return {state:'ABSENT'};
+ const r=rows[0];
+ if(typeof r.status!=='string'||typeof r.metadata_json!=='string'||!uint(r.last_seen))throw Error('MAX2_CHECKPOINT_INVALID');
+ let m;try{m=JSON.parse(r.metadata_json);}catch{throw Error('MAX2_CHECKPOINT_INVALID');}
+ if(!m||typeof m!=='object'||Array.isArray(m)||m.status!==r.status||!['STARTED','DONE'].includes(r.status)
+  ||typeof m.job_id!=='string'||!/^[A-Za-z0-9_.:-]{1,180}$/.test(m.job_id)
+  ||typeof m.step!=='string'||!/^[A-Za-z0-9_.:-]{1,120}$/.test(m.step)
+  ||!uint(m.started_at)||!Number.isSafeInteger(m.attempts)||m.attempts<1||m.attempts>100000
+  ||(r.status==='DONE'&&!uint(m.done_at)))throw Error('MAX2_CHECKPOINT_INVALID');
+ return {state:r.status,job_id:m.job_id,step:m.step,attempts:m.attempts,last_seen:r.last_seen,
+  ...(r.status==='DONE'?{done_at:m.done_at}:{})};
 }
 function sanitizeMaintenance(rows){
  if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_MAINTENANCE_INVALID');
@@ -103,8 +119,9 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
  async function runtimeSnapshot(){
   const lease=sanitizeLease(await select(LEASE_SQL));
   const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL));
+  const checkpoint=sanitizeCheckpoint(await select(CHECKPOINT_SQL));
   const budget=await budgetSnapshot(select);
-  return {lease,maintenance,budget};
+  return {lease,maintenance,checkpoint,budget};
  }
  try{
   const before=await observeProductionProvenance(access);
@@ -132,9 +149,11 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(secondRuntime.maintenance.state!=='CLEAR')blockers.push('MAINTENANCE_FENCE_NOT_CLEAR');
   if(secondRuntime.budget.state!=='OBSERVED')blockers.push('NEURON_BUDGET_NOT_OBSERVED');
   else if(secondRuntime.budget.above_default_background_share)blockers.push('BACKGROUND_NEURON_SHARE_EXHAUSTED');
+  if(secondRuntime.checkpoint.state==='STARTED')blockers.push('AUTONOMY_CHECKPOINT_REQUIRES_RESUME_RECONCILIATION');
+  if(secondRuntime.checkpoint.state==='INVALID')blockers.push('AUTONOMY_CHECKPOINT_INVALID');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
   return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
- }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
+ }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID','MAX2_CHECKPOINT_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let proof;
