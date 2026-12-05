@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createWorkDag, DevJobWorkDagStore } from '../../src/work/work-dag.js';
 import { runMax2BoundedWorkDag } from '../../src/evolution/max2-bounded-workdag-executor.js';
 
 const sha = 'a'.repeat(40);
@@ -41,4 +42,29 @@ test('refuses a cancelled signal before mission access', async () => {
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(call({ signal: controller.signal }), { code: 'MAX2_EXECUTION_ABORTED' });
+});
+
+test('fences durable writes after ownership changes during execution', async () => {
+  const job = { id: 'mission-1', result_json: {} };
+  let writes = 0;
+  const repository = {
+    get: async () => job,
+    update: async (_id, patch) => { writes++; Object.assign(job, patch); return job; },
+  };
+  const persistent = new DevJobWorkDagStore(repository, job.id);
+  const initial = createWorkDag({
+    id: 'dag-1', jobId: job.id, goal: 'fenced test',
+    candidateBranch: 'candidate/mel-clean-autonomy', candidateSha: sha,
+    nodes: [{ id: 'step-1', kind: 'TASK', idempotent: false }],
+  });
+  await persistent.save(initial);
+  const baseline = writes;
+  let active = true;
+  await assert.rejects(call({
+    store: persistent,
+    verifyFence: async () => active,
+    executors: { TASK: async () => { active = false; return { artifacts: [{ type: 'test' }] }; } },
+  }), { code: 'WORK_DAG_LEASE_LOST' });
+  assert.equal(writes, baseline + 1, 'only the STARTED checkpoint may persist');
+  assert.equal(job.result_json.work_dag.nodes[0].status, 'RUNNING');
 });
