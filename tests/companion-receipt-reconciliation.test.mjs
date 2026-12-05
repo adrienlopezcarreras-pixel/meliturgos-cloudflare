@@ -113,3 +113,14 @@ test('native window verification is only permitted for completed receipts',()=>{
  assert.ok(!valid.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
  assert.equal(valid.canRelease,false);
 });
+
+test('native window evidence absent from persisted status is a mismatch',()=>{
+ const result=assess({proposals:[proposal('n1','REPORTED_COMPLETED')],nativeReceipts:[{...receipt('n1'),local_verification:'matched'}]});
+ assert.ok(result.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
+ assert.equal(result.canRelease,false);
+});
+test('both sides without optional window verification remain consistent',()=>{
+ const result=assess({proposals:[proposal('n1','REPORTED_COMPLETED')],nativeReceipts:[receipt('n1')]});
+ assert.ok(!result.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
+ assert.equal(result.canRelease,false);
+});
