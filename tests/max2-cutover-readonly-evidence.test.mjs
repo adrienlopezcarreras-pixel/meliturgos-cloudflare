@@ -210,6 +210,14 @@ test('budget and runtime evidence changes invalidate the double-read snapshot',a
  assert.equal(p.activation_authorized,false);
 });
 
+test('read-only report always exposes a non-authorizing MAX2 admission preflight',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({})});
+ assert.equal(p.ok,true);
+ assert.equal(p.admission_preflight.providerInvocationAllowed,false);
+ assert.equal(p.admission_preflight.activationAuthorized,false);
+ assert.equal(p.admission_preflight.productionReadiness,false);
+ assert.equal(p.admission_preflight.kind,'WAIT');
+});
 test('runtime report preserves measured fractional neurons and exposes exhausted background share',async()=>{
  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetRow:{day:'2026-12-05',neurons:5767.005075,calls:17,refused:130}})});
  assert.equal(p.ok,true);assert.equal(p.runtime_state.budget.neurons,5767.005075);
