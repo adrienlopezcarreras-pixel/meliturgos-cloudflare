@@ -33,7 +33,11 @@ export class Max2D1WorkDagCasStore {
     try {
       const updated = await this.repository.update(this.jobId, { result_json: result }, { expected: current });
       if (updated?.status === 'CANCELLED') fail('MAX2_MISSION_CANCELLED');
-      return updated?.result_json?.work_dag || fail('MAX2_DURABLE_WRITE_UNVERIFIED');
+      const persisted = updated?.result_json?.work_dag;
+      if (!persisted || persisted.integrity_sha256 !== signed.integrity_sha256)
+        fail('MAX2_DURABLE_WRITE_UNVERIFIED');
+      await verifyWorkDag(persisted);
+      return persisted;
     } catch (error) {
       if (error?.code === 'JOB_UPDATE_CONFLICT') fail('WORK_DAG_LEASE_LOST');
       throw error;
