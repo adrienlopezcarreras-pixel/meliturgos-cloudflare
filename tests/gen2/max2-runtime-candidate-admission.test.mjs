@@ -23,7 +23,7 @@ const evidence = () => ({
       file_count: 1, test_count: 1 } }, blockers: []
 });
 const DB = { prepare() {} };
-const metered = { __melNeuronBudget: true, run: async () => ({}) };
+const metered = { __melNeuronBudget: true, __melTrackedCutover: true, run: async () => ({}) };
 
 test('candidate admission validates evidence and the existing shared meter without dispatch', () => {
   const result = evaluateMax2RuntimeCandidateAdmission({ DB, AI: metered }, evidence());
