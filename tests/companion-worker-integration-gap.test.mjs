@@ -118,3 +118,14 @@ test('opt-in mission enforcement also blocks legacy owner command queue and MCP 
   assert.ok(body.slice(flag,flag+140).includes('COMPANION_MISSION_ROUTE_NOT_READY'));
  }
 });
+
+test('exclusive mission mode never delivers unbound legacy queued commands',()=>{
+ const start=worker.indexOf('async function claim(env,a){');
+ assert.ok(start>=0,'legacy device claim handler must exist');
+ const body=worker.slice(start,start+450);
+ assert.ok(body.includes('env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"'));
+ assert.ok(body.includes('COMPANION_MISSION_ROUTE_NOT_READY'));
+ const denied=body.indexOf('COMPANION_MISSION_ROUTE_NOT_READY');
+ const queued=worker.indexOf('SELECT * FROM computer_commands WHERE device_id=? AND status=?',start);
+ assert.ok(denied>=0&&queued>start+denied,'exclusive fence must precede queued command lookup');
+});
