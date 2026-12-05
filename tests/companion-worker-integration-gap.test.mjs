@@ -57,7 +57,7 @@ test('mission inventory endpoint is owner-only, opt-in and read-only',()=>{
  const body=worker.slice(start,end);
  assert.ok(body.includes('requireAuth(request,env)'),'must require owner authentication');
  assert.ok(body.includes('COMPANION_MISSION_INVENTORY_ENABLED'),'must be disabled by default');
- assert.ok(body.includes('SELECT id FROM computer_devices WHERE id=? LIMIT 1'),'must require registered device');
+ assert.ok(body.includes('SELECT id,halted FROM computer_devices WHERE id=? LIMIT 1'),'must require registered device');
  assert.ok(body.includes('readCompanionSixMissionInventory'),'must use read-only observer');
  assert.ok(!/\b(UPDATE|DELETE|INSERT)\b/.test(body),'must not mutate state');
  assert.ok(worker.includes('url.pathname==="/api/computer/v1/mission-inventory"&&request.method==="GET"'));
