@@ -387,7 +387,7 @@ jobs:
   package:
     runs-on: windows-latest
     timeout-minutes: 50
-    needs: [contract, signing-primitives]
+    needs: contract
     if: needs.contract.outputs.package == 'true' || needs.contract.outputs.ui == 'true'
     env:
       RELEASE_VERSION: ${{ needs.contract.outputs.release_version }}
