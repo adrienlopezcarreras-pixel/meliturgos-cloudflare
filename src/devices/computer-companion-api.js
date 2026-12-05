@@ -229,9 +229,9 @@ async function ownerMissionInventory(request,env,url){
  const deviceId=url.searchParams.get("computer_id");
  if(!deviceId||!/^[a-zA-Z0-9_-]{1,128}$/.test(deviceId))return json({ok:false,code:"COMPUTER_ID_INVALID"},400);
  // Never expose arbitrary lease data for a device outside the owner registry.
- const registered=await env.DB.prepare("SELECT id FROM computer_devices WHERE id=? LIMIT 1").bind(deviceId).first();
+ const registered=await env.DB.prepare("SELECT id,halted FROM computer_devices WHERE id=? LIMIT 1").bind(deviceId).first();
  if(!registered)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
- const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now()});
+ const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now(),ownerHalted:Number(registered.halted)!==0});
  return result.ok?json(result):json({ok:false,code:result.reason},503);
 }
 async function ownerStatus(request,env,url){
