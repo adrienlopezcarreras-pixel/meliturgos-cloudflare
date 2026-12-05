@@ -9,7 +9,7 @@ function evidence(){
   deployed_sha:deployed,cloudflare_version_id:'version-01',rows_written:0,activation_authorized:false,blockers:[],
   owner_control:{paused:false,max_autonomy:true,pause_class:'RUNNING',control_version:12,owner_control_version:12,launch_approved_sha:deployed},
   runtime_state:{lease:{state:'ACTIVE'},maintenance:{state:'CLEAR'},checkpoint:{state:'DONE'},
-   budget:{state:'OBSERVED',day:'2026-12-05',above_default_background_share:false}},
+   budget:{state:'OBSERVED',day:'2026-12-05',neurons:1200,effective_cap:5400,runtime_cap_verified:true,cap_context:'BACKGROUND',cap_source:'WORKER_RUNTIME_CONFIG_OR_DEFAULT'}},
   active_mission:{id:'job-01',status:'TEACHER_APPROVED',updated_at:120,candidate_branch_is_canonical:true,
    handoff_payload_digest:'c'.repeat(64),handoff_contract:{state:'SHAPE_VALIDATED',lab_only:true,production_readiness:false,
     candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidate,file_count:2,test_count:3}}
@@ -58,8 +58,12 @@ test('requires checkpoint reconciliation and measured shared budget headroom',()
  const y=evidence();y.runtime_state.checkpoint={state:'INVALID'};
  assert.equal(evaluateMax2RuntimeAdmissionPreflight(y).code,'MAX2_PREFLIGHT_CHECKPOINT_UNVERIFIED');
  const z=evidence();z.runtime_state.budget={state:'NO_TODAY_ROW'};
- assert.equal(evaluateMax2RuntimeAdmissionPreflight(z).code,'MAX2_PREFLIGHT_BUDGET_UNVERIFIED');
- const q=evidence();q.runtime_state.budget.above_default_background_share=true;
+ assert.equal(evaluateMax2RuntimeAdmissionPreflight(z).code,'MAX2_PREFLIGHT_EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
+ const unknownCap=evidence();unknownCap.runtime_state.budget.runtime_cap_verified=false;
+ assert.equal(evaluateMax2RuntimeAdmissionPreflight(unknownCap).code,'MAX2_PREFLIGHT_EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
+ const wrongContext=evidence();wrongContext.runtime_state.budget.cap_context='INTERACTIVE';
+ assert.equal(evaluateMax2RuntimeAdmissionPreflight(wrongContext).code,'MAX2_PREFLIGHT_EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
+ const q=evidence();q.runtime_state.budget.neurons=5400;
  assert.equal(evaluateMax2RuntimeAdmissionPreflight(q).code,'MAX2_PREFLIGHT_BACKGROUND_BUDGET_EXHAUSTED');
 });
 test('requires canonical dispatchable mission and a structurally validated handoff',()=>{
