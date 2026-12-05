@@ -27,6 +27,11 @@ test('mission-bound claim is one-use and blocked by owner STOP, stale heartbeat 
   insertProposal.run('f'.repeat(32),'pc-1','windows.input.click','{}',now/1000,now/1000+30,'CLAIMED');
   assert.equal(claim(),0,'competing claim blocks claim');
   db.prepare("UPDATE computer_signed_proposals SET status='REVOKED' WHERE nonce=?").run('f'.repeat(32));
+  db.prepare("UPDATE companion_mission_leases SET state='RELEASING'").run();
+  assert.equal(claim(),0,'quarantined lease cannot claim');
+  db.prepare("UPDATE companion_mission_leases SET state='ACTIVE', issued_at=?, heartbeat_at=?").run(now-40000,now-36000);
+  assert.equal(claim(),0,'stale lease heartbeat cannot claim');
+  db.prepare("UPDATE companion_mission_leases SET issued_at=?, heartbeat_at=?").run(now,now);
   assert.equal(claim(),1);
   assert.equal(claim(),0,'claim is one-use');
  }finally{db.close();}
