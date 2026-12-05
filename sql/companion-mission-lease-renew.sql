@@ -15,6 +15,9 @@ UPDATE companion_mission_leases
 SET heartbeat_at = ?1, expires_at = ?2, updated_at = ?3
 WHERE lease_id = ?4 AND device_id = ?5 AND mission_id = ?6
   AND capability_hash = ?7 AND state = 'ACTIVE'
+  AND ?9 BETWEEN 1000 AND 35000
+  AND ?10 BETWEEN 1000 AND 3600000
+  AND ?8 >= issued_at AND ?8 >= heartbeat_at
   AND expires_at > ?8 AND heartbeat_at >= (?8 - ?9)
   AND ?1 >= heartbeat_at AND ?1 <= ?8
   AND ?2 > ?8 AND ?2 <= (issued_at + ?10)
