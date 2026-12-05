@@ -9,7 +9,7 @@ function job(){
  return {
   id:'job-01',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',
   result_json:{
-   teacher_bridge:{status:'ANSWERED',request:{request_id:requestId},review:{verdict:'APPROVE_PLAN',development_allowed:true}},
+   teacher_bridge:{status:'ANSWERED',request:{request_id:requestId,candidate:{branch:'candidate/mel-clean-autonomy'}},review:{request_id:requestId,verdict:'APPROVE_PLAN',development_allowed:true}},
    implementation_proposal:{status:'READY',schema:'mel.approved-implementation-proposal',version:2,
     teacher_request_id:requestId,candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:sha,
     production_touched:false,candidate_write_performed:false,inspected_files:[{path:'src/source.js',sha:'b'.repeat(40)}]},
@@ -29,9 +29,13 @@ test('validates existing Teacher, implementation, bridge, SHA and bounded payloa
   fileCount:1,testCount:1,productionDeployAllowed:false,humanReleaseApprovalRequired:true});
  assert.equal(JSON.stringify(result).includes('export const answer'),false);
 });
-test('refuses missing or non-approved Teacher authority',()=>{
+test('refuses missing or non-approved Teacher authority and exact branch mismatch',()=>{
  const x=job();x.result_json.teacher_bridge.review.development_allowed=false;
  assert.equal(readMax2BridgeHandoffContractLab(x).code,'MAX2_HANDOFF_TEACHER_APPROVAL_INVALID');
+ const requestMismatch=job();requestMismatch.result_json.teacher_bridge.review.request_id='other-request';
+ assert.equal(readMax2BridgeHandoffContractLab(requestMismatch).code,'MAX2_HANDOFF_TEACHER_APPROVAL_INVALID');
+ const branchMismatch=job();branchMismatch.result_json.teacher_bridge.request.candidate.branch='candidate/other';
+ assert.equal(readMax2BridgeHandoffContractLab(branchMismatch).code,'MAX2_HANDOFF_IMPLEMENTATION_INVALID');
 });
 test('refuses branch or SHA mismatch across implementation and bridge package',()=>{
  const x=job();x.result_json.bridge_preparation.candidate_sha='b'.repeat(40);
