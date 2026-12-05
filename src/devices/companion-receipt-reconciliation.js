@@ -16,6 +16,10 @@ function reportedWindowVerification(status){
  const match=/_WINDOW_(MATCHED|UNCONFIRMED)(?::[^\r\n]+)?$/.exec(status);
  return match?.[1]?.toLowerCase()??null;
 }
+function reportedReason(status){
+ const index=status.indexOf(':');
+ return index<0?null:status.slice(index+1);
+}
 function recognized(status) {
  return typeof status==='string' && (OPEN.has(status)||UNCERTAIN.has(status)||TERMINAL.has(status)||REPORTED.test(status));
 }
@@ -40,6 +44,10 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
     (receipt.status!=='completed' ||
      !['matched','unconfirmed'].includes(receipt.local_verification)))
    reasons.push('INVALID_WINDOW_VERIFICATION');
+  if(Object.hasOwn(receipt,'reason') &&
+    (!['blocked','failed'].includes(receipt.status) ||
+     typeof receipt.reason!=='string' || !receipt.reason))
+   reasons.push('INVALID_NATIVE_REASON');
   if(byNonce.has(receipt.request_id))reasons.push('DUPLICATE_NATIVE_RECEIPT');
   byNonce.set(receipt.request_id,receipt);
  }
@@ -62,6 +70,8 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
    if(receipt.request_id!==proposal.nonce)reasons.push('REQUEST_MISMATCH');
    if(typeof status==='string' && status.startsWith('REPORTED_')){
     if(reportedNativeStatus(status)!==receipt.status) reasons.push('RECEIPT_STATUS_MISMATCH');
+    if(reportedReason(status)!==(receipt.reason??null))
+     reasons.push('RECEIPT_REASON_MISMATCH');
     const persistedWindow=reportedWindowVerification(status);
     if(persistedWindow!== (receipt.local_verification??null))
      reasons.push('WINDOW_VERIFICATION_MISMATCH');
