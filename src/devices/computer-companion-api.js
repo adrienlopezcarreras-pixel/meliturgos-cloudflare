@@ -1207,6 +1207,8 @@ async function controlState(request,env,a,url){
 }
 
 async function claim(env,a){
+ // Existing queued commands have no mission/lease binding; never deliver them in exclusive mode.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  if(a.device.halted)return json({ok:true,halted:true,command:null});
  const r=await env.DB.prepare("SELECT * FROM computer_commands WHERE device_id=? AND status=? ORDER BY created_at ASC LIMIT 1").bind(a.device.id,"PENDING").first();
  if(!r)return json({ok:true,halted:false,command:null});
