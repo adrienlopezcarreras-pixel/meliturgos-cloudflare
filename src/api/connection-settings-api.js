@@ -586,17 +586,29 @@ async function savePipedreamConfig(env, contextOwner, body) {
 
 async function pipedreamJson(fetcher, url, init, code) {
   let response;
-  try {
-    response = await fetcher(url, {
-      ...init,
-      redirect: 'manual',
-      signal: init?.signal || AbortSignal.timeout(12_000),
-    });
-  } catch {
-    const error = new Error(code);
-    error.code = code;
-    error.status = 503;
-    throw error;
+  // The client-credentials grant does not mutate linked accounts. Retry only
+  // transient gateway responses from this endpoint; never retry invalid
+  // credentials, account operations, or an explicitly aborted request.
+  const retryTokenGateway = url === 'https://api.pipedream.com/v1/oauth/token'
+    && init?.method === 'POST';
+  for (let attempt = 0; attempt < (retryTokenGateway ? 3 : 1); attempt += 1) {
+    try {
+      response = await fetcher(url, {
+        ...init,
+        redirect: 'manual',
+        signal: init?.signal || AbortSignal.timeout(12_000),
+      });
+    } catch {
+      const error = new Error(code);
+      error.code = code;
+      error.status = 503;
+      throw error;
+    }
+    if (!retryTokenGateway || ![502, 503, 504].includes(response.status)
+      || attempt === 2 || init?.signal?.aborted) break;
+    // Do not expose or log gateway HTML; release the body before retrying.
+    await response.body?.cancel?.().catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
   }
   const responseText = await response.text().catch(() => '');
   const upstreamContentType = clean(response.headers?.get?.('content-type'), 120) || '';
