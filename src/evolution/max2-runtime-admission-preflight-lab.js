@@ -21,8 +21,12 @@ export function evaluateMax2RuntimeAdmissionPreflight(evidence){
  if(!['ABSENT','DONE'].includes(runtime.checkpoint?.state))return wait('MAX2_PREFLIGHT_CHECKPOINT_UNVERIFIED');
  const budget=runtime.budget;
  if(budget?.state!=='OBSERVED'||budget.runtime_cap_verified!==true
-  ||budget.cap_context!=='BACKGROUND'||budget.cap_source!=='WORKER_RUNTIME_CONFIG_OR_DEFAULT'
-  ||!Number.isSafeInteger(budget.effective_cap)||budget.effective_cap<=0
+  ||budget.cap_context!=='BACKGROUND'
+  ||!['WORKER_VERSION_PLAIN_TEXT','WORKER_VERSION_DEFAULT'].includes(budget.cap_source)
+  ||budget.worker_version_id!==evidence.cloudflare_version_id
+  ||typeof budget.effective_daily_cap!=='number'||!Number.isFinite(budget.effective_daily_cap)||budget.effective_daily_cap<=0
+  ||typeof budget.background_share!=='number'||budget.background_share<=0||budget.background_share>1
+  ||!Number.isSafeInteger(budget.effective_cap)||budget.effective_cap!==Math.floor(budget.effective_daily_cap*budget.background_share)
   ||typeof budget.neurons!=='number'||!Number.isFinite(budget.neurons)||budget.neurons<0)
   return wait('MAX2_PREFLIGHT_EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
  if(budget.neurons>=budget.effective_cap)return wait('MAX2_PREFLIGHT_BACKGROUND_BUDGET_EXHAUSTED');
