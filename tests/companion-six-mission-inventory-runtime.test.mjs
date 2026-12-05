@@ -15,6 +15,11 @@ test('read-only six-mission inventory never asserts native control or free reass
   assert.equal((await readCompanionSixMissionInventory({db:{prepare:()=>({bind:()=>({all:()=>({success:true,results:null})})})},deviceId:'pc-1',nowMs})).ok,false,'malformed D1 results fail closed');
   assert.equal((await readCompanionSixMissionInventory({db:{prepare:sql=>({bind:(...args)=>({all:()=>({success:false,results:raw.prepare(sql).all(...args)})})})},deviceId:'pc-1',nowMs})).reason,'D1_INVENTORY_QUERY_FAILED','unsuccessful D1 result must fail closed even with six plausible rows');
   assert.deepEqual(result.missions.map(x=>x.missionId),['00','01','02','03','04','05']);
+
+  const stoppedWithoutLease=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs,ownerHalted:true});
+  assert.equal(stoppedWithoutLease.ok,true);
+  assert.ok(stoppedWithoutLease.missions.every(x=>x.status==='OWNER_STOP_NO_ACTIVE_LEASE_NOT_PROOF_OF_IDLE'&&!x.canReassign));
+
   const nullCountDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map(row=>({...row,lockedLeaseCount:null}))})})})};
   const nullCount=await readCompanionSixMissionInventory({db:nullCountDb,deviceId:'pc-1',nowMs});
   assert.equal(nullCount.ok,false);
