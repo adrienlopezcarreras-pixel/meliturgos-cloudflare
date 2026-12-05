@@ -2,6 +2,9 @@ name: mel-conn-03-mail-provider-proof
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - fix/mel-prod-readonly-proof-20261205
   pull_request:
     branches:
       - main
@@ -38,7 +41,7 @@ jobs:
             tests/pipedream-oauth-gateway-retry-contract.test.mjs
 
   production-proof:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     needs: contract
     runs-on: ubuntu-24.04
     steps:
