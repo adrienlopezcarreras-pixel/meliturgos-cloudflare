@@ -32,7 +32,7 @@ class SigningMigrationBaseline(unittest.TestCase):
         archive = b.index('$zipStream = [IO.File]::Open(')
         self.assertLess(signing, manifest)
         self.assertLess(manifest, archive)
-        self.assertIn('signed = [bool]$Sign', b)
+        self.assertIn('signed = [bool]($Sign -or $FinalizeExternalSigning)', b)
 
     def test_pfx_path_fails_closed(self):
         b = self.build
