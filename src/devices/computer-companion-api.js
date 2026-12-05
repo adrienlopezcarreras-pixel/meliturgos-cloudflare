@@ -271,6 +271,8 @@ async function ownerStatus(request,env,url){
 function approvals(session,steps){const sensitive=new Set(["keyboard.press","keyboard.type","browser.navigate","browser.capture","browser.click","browser.scroll","browser.type","browser.press","browser.find","browser.find-next","browser.find-previous","browser.next-tab","browser.previous-tab","browser.select-tab","browser.zoom-in","browser.zoom-out","browser.zoom-reset","browser.open-downloads","browser.open-history","browser.focus-address","browser.back","browser.new-tab","browser.close-tab","browser.reopen-tab","browser.toggle-fullscreen","browser.bookmark-page","browser.forward","browser.reload","app.open","app.close","file.open","file.close","clipboard.read","clipboard.write"]);return steps.filter(x=>sensitive.has(String(x.action||""))).map(x=>({approved:true,session_id:session,step_id:String(x.id),action:String(x.action)}))}
 
 async function ownerCommand(request,env){
+ // The legacy command queue has no immutable mission/lease provenance.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id);const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();const device=normalizeDevice(row);
  if(!device)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404); if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
@@ -583,6 +585,8 @@ export async function lookupPowerShellForMcp(request,env,args){
 }
 
 async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShellArgs=null}={}){
+ // Includes MCP PowerShell: never bypass exclusive mission admission via legacy control.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const mcpCall=mcpPowerShellArgs!==null;
  const principal=mcpCall?await authenticatedMcpPowerShellPrincipal(request,env):null;
  if(mcpCall&&!principal)return json({ok:false,code:"POWERSHELL_OAUTH_SCOPE_REQUIRED"},403);
