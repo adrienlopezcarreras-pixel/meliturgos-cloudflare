@@ -23,7 +23,10 @@ let failures = 0;
 let passed = 0;
 
 async function runFile(file) {
-  const cp = spawn(process.execPath, [file], {
+  // Node 22+'s test runner can finish after all tests complete even when
+  // a fixture leaves an event-loop handle open. The parent still enforces a
+  // hard per-file deadline and treats every nonzero exit as a failure.
+  const cp = spawn(process.execPath, ["--test-force-exit", file], {
     stdio: ["inherit", "pipe", "pipe"],
     env: {
       ...process.env,
