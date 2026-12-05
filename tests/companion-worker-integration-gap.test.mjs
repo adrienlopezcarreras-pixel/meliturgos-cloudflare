@@ -129,3 +129,13 @@ test('exclusive mission mode never delivers unbound legacy queued commands',()=>
  const queued=worker.indexOf('SELECT * FROM computer_commands WHERE device_id=? AND status=?',start);
  assert.ok(denied>=0&&queued>start+denied,'exclusive fence must precede queued command lookup');
 });
+
+test('exclusive mission mode fences legacy desktop, sovereignty and power actions',()=>{
+ for(const name of ['ownerDesktopViewRequest','ownerSovereigntyCommand','ownerPower']){
+  const start=worker.indexOf('async function '+name+'(request,env){');
+  assert.ok(start>=0,'missing legacy owner action '+name);
+  const body=worker.slice(start,start+360);
+  assert.ok(body.includes('env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"'),name+' must require mission route');
+  assert.ok(body.includes('COMPANION_MISSION_ROUTE_NOT_READY'),name+' must fail closed');
+ }
+});
