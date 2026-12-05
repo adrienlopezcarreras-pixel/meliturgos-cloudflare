@@ -29,6 +29,8 @@ test('one-use authorization rechecks live lease, capability and proposal status'
   assert.equal(authorize(),0,'missing Windows session must block');
   db.prepare('UPDATE computer_devices SET metadata=?, last_seen_at=?').run(goodMetadata,now-36000);
   assert.equal(authorize(),0,'stale device heartbeat must block');
+  db.prepare('UPDATE computer_devices SET last_seen_at=?').run(now-35000);
+  assert.equal(authorize(),0,'exact 35-second heartbeat boundary is stale');
   db.prepare('UPDATE computer_devices SET last_seen_at=?').run(now+1);
   assert.equal(authorize(),0,'future device heartbeat must block');
   db.prepare('UPDATE computer_devices SET last_seen_at=?').run(now);
