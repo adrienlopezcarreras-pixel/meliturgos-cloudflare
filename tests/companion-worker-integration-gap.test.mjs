@@ -92,3 +92,14 @@ test('owner RESUME refuses locked or unknown mission lease state in enforcement 
  assert.ok(body.includes('COMPANION_MISSION_RESUME_LEASE_STATE_UNAVAILABLE'));
  assert.ok(body.includes('COMPANION_MISSION_LEASE_ENFORCEMENT==="true"'));
 });
+
+test('owner inventory fails closed when D1 device lookup or STOP state is unknown',()=>{
+ const start=worker.indexOf('async function ownerMissionInventory(');
+ const end=worker.indexOf('async function ownerStatus(',start);
+ assert.ok(start>=0&&end>start);
+ const body=worker.slice(start,end);
+ assert.ok(body.includes('COMPANION_MISSION_DEVICE_LOOKUP_UNAVAILABLE'));
+ assert.ok(body.includes('COMPANION_MISSION_OWNER_STOP_STATE_UNKNOWN'));
+ assert.ok(body.includes('registered.halted!==0&&registered.halted!==1'));
+ assert.ok(body.includes('ownerHalted:registered.halted===1'));
+});
