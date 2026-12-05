@@ -60,6 +60,8 @@ export function hardenResponseHeaders(response) {
     status: response.status,
     statusText: response.statusText,
     headers,
+    // Cloudflare Workers requires the socket on reconstructed HTTP 101 responses.
+    ...(response.status === 101 ? { webSocket: response.webSocket } : {}),
   });
 }
 
