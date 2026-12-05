@@ -11,6 +11,13 @@ test('read-only six-mission inventory never asserts native control or free reass
   const nowMs=1800000000000;
   let result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
   assert.equal(result.ok,true);
+  for(const ownerHalted of [null,undefined,0,1,'false','true']){
+   const unknownStop=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs,ownerHalted});
+   assert.equal(unknownStop.ok,false,'unknown owner STOP state must not be reported as a healthy inventory');
+   assert.equal(unknownStop.reason,'INVALID_INVENTORY_CONTEXT');
+   assert.ok(unknownStop.missions.every(x=>x.status==='UNKNOWN'&&!x.canReassign));
+  }
+
   assert.equal((await readCompanionSixMissionInventory({db:{prepare:sql=>({bind:(...args)=>({all:()=>raw.prepare(sql).all(...args)})})},deviceId:'pc-1',nowMs})).ok,true,'plain array test adapter remains supported');
   assert.equal((await readCompanionSixMissionInventory({db:{prepare:()=>({bind:()=>({all:()=>({success:true,results:null})})})},deviceId:'pc-1',nowMs})).ok,false,'malformed D1 results fail closed');
   assert.equal((await readCompanionSixMissionInventory({db:{prepare:sql=>({bind:(...args)=>({all:()=>({success:false,results:raw.prepare(sql).all(...args)})})})},deviceId:'pc-1',nowMs})).reason,'D1_INVENTORY_QUERY_FAILED','unsuccessful D1 result must fail closed even with six plausible rows');
