@@ -20,6 +20,12 @@ test('read-only six-mission inventory never asserts native control or free reass
   assert.equal(nullCount.ok,true);
   assert.ok(nullCount.missions.every(x=>x.status==='INCONSISTENT_LOCK_STATE'&&!x.canReassign));
 
+  const inconsistentDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map((row,i)=>i===0?{...row,leaseState:'ACTIVE',leaseId:'phantom',lockedLeaseCount:0}:row)})})})};
+  const inconsistent=await readCompanionSixMissionInventory({db:inconsistentDb,deviceId:'pc-1',nowMs});
+  assert.equal(inconsistent.missions[0].status,'INCONSISTENT_LOCK_STATE');
+  assert.equal(inconsistent.missions[0].canReassign,false);
+
+
   assert.ok(result.missions.every(x=>x.canReassign===false&&!x.nativeControlVerified&&!x.conversationAliveVerified));
   raw.prepare('INSERT INTO companion_mission_leases(lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('lease-000000000001','pc-1','03','a'.repeat(64),'ACTIVE',nowMs-1000,nowMs+30000,nowMs-500,nowMs,nowMs);
   result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
