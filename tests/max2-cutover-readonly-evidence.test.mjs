@@ -171,3 +171,18 @@ test('budget and runtime evidence changes invalidate the double-read snapshot',a
  assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_RUNTIME_STATE_CHANGED');
  assert.equal(p.activation_authorized,false);
 });
+
+test('runtime report preserves measured fractional neurons and exposes exhausted background share',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetRow:{day:'2026-12-05',neurons:5767.005075,calls:17,refused:130}})});
+ assert.equal(p.ok,true);assert.equal(p.runtime_state.budget.neurons,5767.005075);
+ assert.equal(p.runtime_state.budget.above_default_background_share,true);
+ assert.ok(p.blockers.includes('BACKGROUND_NEURON_SHARE_EXHAUSTED'));
+});
+test('runbook documents lease, maintenance and non-mutating budget observations',()=>{
+ const d=readFileSync(new URL('../docs/MAX2-READONLY-OBSERVATION-RUNBOOK.md',import.meta.url),'utf8');
+ assert.match(d,/runtime-lease:autonomy-heartbeat/);
+ assert.match(d,/mel-global-maintenance-fence/);
+ assert.match(d,/SELECT directs/);
+ assert.match(d,/ne pas appeler `readNeuronBudget()`/);
+ assert.match(d,/surcharge de configuration runtime/);
+});
