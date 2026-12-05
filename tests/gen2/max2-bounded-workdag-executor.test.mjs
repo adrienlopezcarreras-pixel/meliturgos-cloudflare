@@ -5,7 +5,7 @@ import { runMax2BoundedWorkDag } from '../../src/evolution/max2-bounded-workdag-
 
 const sha = 'a'.repeat(40);
 const env = { DB: { prepare() {} }, AI: { __melNeuronBudget: true, run: async () => ({}) } };
-const store = dag => ({ atomicCompareAndSwap: true, load: async () => dag, save: async next => next });
+const store = dag => ({ atomicCompareAndSwap: true, load: async () => dag, save: async next => next, saveIfUnchanged: async next => next });
 const call = overrides => runMax2BoundedWorkDag({
   env, store: store(null), executors: {}, candidateSha: sha,
   jobId: 'mission-1', verifyFence: async () => true, ...overrides
@@ -14,7 +14,7 @@ const call = overrides => runMax2BoundedWorkDag({
 test('rejects missing authoritative fence before any durable read', async () => {
   let reads = 0;
   await assert.rejects(call({ verifyFence: null,
-    store: { atomicCompareAndSwap: true, load: async () => { reads++; return null; }, save: async () => {} } }),
+    store: { atomicCompareAndSwap: true, load: async () => { reads++; return null; }, save: async () => {}, saveIfUnchanged: async next => next } }),
   { code: 'MAX2_AUTHORITATIVE_FENCE_REQUIRED' });
   assert.equal(reads, 0);
 });
@@ -61,7 +61,10 @@ test('fences durable writes after ownership changes during execution', async () 
   const baseline = writes;
   let active = true;
   await assert.rejects(call({
-    store: { atomicCompareAndSwap: true, load: () => persistent.load(), save: next => persistent.save(next) },
+    store: { atomicCompareAndSwap: true, load: () => persistent.load(), save: next => persistent.save(next), saveIfUnchanged: async (next, expected) => {
+      const current = await persistent.load();\n      if (current.integrity_sha256 !== expected.integrity_sha256) return null;
+      return persistent.save(next);
+    } },
     verifyFence: async () => active,
     executors: { TASK: async () => { active = false; return { artifacts: [{ type: 'test' }] }; } },
   }), { code: 'WORK_DAG_LEASE_LOST' });
