@@ -30,7 +30,7 @@ test('STOP finalization fails closed without verified native quiescence',()=>{
   assert.equal(db.prepare(finalize).run(NOW+2000,'pc-1','lease-000000000002').changes,0);
   assert.equal(db.prepare(finalize).run(NOW+2000,'pc-2','lease-000000000001').changes,0);
   assert.equal(db.prepare(finalize).run(NOW+2000,'pc-1','lease-000000000001').changes,0);
-  assert.deepEqual(db.prepare("SELECT state,release_reason FROM companion_mission_leases").get(),{state:'RELEASING',release_reason:null});
+  assert.deepEqual({...db.prepare("SELECT state,release_reason FROM companion_mission_leases").get()},{state:'RELEASING',release_reason:null});
   assert.equal(insert('lease-000000000002','pc-1','02'),0);
  }finally{db.close();}
 });
