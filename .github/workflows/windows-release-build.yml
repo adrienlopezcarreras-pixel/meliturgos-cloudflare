@@ -487,7 +487,7 @@ jobs:
           foreach ($file in $files) {
             $tokens=$null; $errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
-            if ($errors.Count -gt 0) { throw "POWERSHELL_PARSE_FAILED:${file}:$($errors[0].Message)" }
+            if ($errors.Count -gt 0) { throw "POWERSHELL_PARSE_FAILED:${file}:line=$($errors[0].Extent.StartLineNumber):column=$($errors[0].Extent.StartColumnNumber):$($errors[0].Message)" }
           }
 
       - name: Qualify owner updater preflight without modifying the installed PC
