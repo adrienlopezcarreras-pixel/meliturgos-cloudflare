@@ -84,3 +84,21 @@ test('revoked or releasing lease cannot renew', () => {
     } finally { db.close(); }
   }
 });
+
+test('renewal rejects unbounded heartbeat and lease policies',()=>{
+ for(const bad of [{age:0},{age:35001},{lifetime:0},{lifetime:3600001}]){
+  const {db,now}=fixture();
+  try{assert.equal(renew(db,now,bad),0,JSON.stringify(bad));}
+  finally{db.close();}
+ }
+});
+test('renewal rejects a server clock earlier than issue or stored heartbeat',()=>{
+ for(const bad of [
+  {current:1_799_999_999_999,heartbeat:1_799_999_999_999,updated:1_800_000_000_001},
+  {current:1_799_999_999_999,heartbeat:1_800_000_000_000,updated:1_800_000_000_001}
+ ]){
+  const {db,now}=fixture();
+  try{assert.equal(renew(db,now,bad),0);}
+  finally{db.close();}
+ }
+});
