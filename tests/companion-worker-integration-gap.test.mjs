@@ -20,7 +20,7 @@ test('live Companion pre-input gate remains one-use and owner STOP aware',()=>{
  assert.ok(body.includes('Number(used?.meta?.changes)===1'),'only one atomic transition may authorize input');
 });
 test('live Companion claim preserves signed-first and exclusive device arbitration',()=>{
- const start=worker.indexOf('async function deviceProposalPoll(');
+ const start=worker.indexOf('async function deviceNextProposal(');
  const end=worker.indexOf('async function deviceProposalReceipt(',start);
  assert.ok(start>=0&&end>start,'poll and receipt handlers must exist');
  const body=worker.slice(start,end);
