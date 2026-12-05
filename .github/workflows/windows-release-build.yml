@@ -569,6 +569,28 @@ jobs:
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA"
 
+      - name: Prove external signing finalization fails closed without signed provenance
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stageRoot = '.windows-release'
+          $proof = Join-Path $stageRoot 'external-signing-stage.json'
+          if (Test-Path -LiteralPath $proof) { throw 'WINDOWS_EXTERNAL_SIGN_PROOF_UNEXPECTED' }
+          $caught = $null
+          try {
+            ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning
+          } catch {
+            $caught = $_.Exception.Message
+          }
+          if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISSING') {
+            throw "WINDOWS_EXTERNAL_SIGN_FAIL_CLOSED_NOT_PROVEN:$caught"
+          }
+          $meta = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json"
+          if (!(Test-Path -LiteralPath $meta)) { throw 'WINDOWS_UNSIGNED_METADATA_MISSING' }
+          $release = Get-Content -Raw -LiteralPath $meta | ConvertFrom-Json
+          if ($release.signed -ne $false) { throw 'WINDOWS_UNSIGNED_RELEASE_FALSIFIED' }
+
       - name: Build signed package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
         shell: pwsh
