@@ -122,3 +122,12 @@ test('canonical mission SQL reuses the runtime single-flight selector and is rea
  assert.ok(ACTIVE_MISSION_SQL.includes('FROM dev_jobs WHERE id=('));
  assert.doesNotMatch(ACTIVE_MISSION_SQL,/\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\b|;/i);
 });
+
+test('runbook documents canonical mission evidence and non-authorization boundary',()=>{
+ const d=readFileSync(new URL('../docs/MAX2-READONLY-OBSERVATION-RUNBOOK.md',import.meta.url),'utf8');
+ assert.match(d,/active_mission/);
+ assert.match(d,/sélecteur single-flight du runtime/);
+ assert.match(d,/ne prouve pas que la file entière est vide/);
+ assert.match(d,/n'admet, ne réserve, ne démarre et ne modifie aucune mission/);
+ assert.match(d,/n'autorise ni MAX2, ni la migration du compteur partagé/);
+});
