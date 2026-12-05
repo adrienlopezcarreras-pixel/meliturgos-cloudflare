@@ -11,7 +11,7 @@ function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,own
   if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
   assert.ok(url.endsWith('/query'));const {sql}=JSON.parse(init.body);assert.match(sql,/^(SELECT|WITH control)/);
   let rows;
-  if(sql.includes('sqlite_master'))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
+  if(sql.includes('sqlite_master')&&!sql.includes("name='mel_ai_neuron_budget'"))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
   else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
   else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
   else if(sql.includes('FROM dev_jobs WHERE id=(')){missionReads++;rows=missionChanged&&missionReads>1&&activeMissionRows.length?[{...activeMissionRows[0],updated_at:activeMissionRows[0].updated_at+1}]:activeMissionRows;}
