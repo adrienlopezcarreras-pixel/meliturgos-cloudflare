@@ -41,6 +41,7 @@ test('one-use authorization rechecks live lease, capability and proposal status'
   db.prepare("UPDATE companion_mission_leases SET state='ACTIVE'").run();
   const competing='e'.repeat(32);
   db.prepare("INSERT INTO computer_signed_proposals (nonce,device_id,action,payload_json,issued_at,expires_at,status) VALUES (?,?,?,?,?,?,?)").run(competing,'pc-1','windows.input.click','{}',Math.floor(now/1000),Math.floor(now/1000)+30,'CLAIMED');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM computer_signed_proposals WHERE device_id=? AND nonce<>? AND status IN ('CLAIMED','AUTHORIZED_ONCE') AND expires_at>?").get('pc-1',nonce,Math.floor(now/1000)).n,1,'competing proposal fixture must be active');
   assert.equal(authorize(),0,'competing in-flight claim blocks pre-input authorization');
   db.prepare("DELETE FROM computer_signed_proposals WHERE nonce=?").run(competing);
   assert.equal(authorize(),1);
