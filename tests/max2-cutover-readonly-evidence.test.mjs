@@ -1,19 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {readMax2CutoverEvidence} from '../scripts/read-max2-cutover-evidence.mjs';
+import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
-function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0}={}){
- let versionReads=0,stateReads=0,ownerReads=0;
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false}={}){
+ let versionReads=0,stateReads=0,ownerReads=0,missionReads=0,leaseReads=0,maintenanceReads=0,budgetReads=0,checkpointReads=0;
  return async(url,init)=>{
   if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
   if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
+  if(url.endsWith('/versions/'+version)){assert.equal(init.method,'GET');return Response.json({success:true,result:{id:version,resources:{bindings:workerCap===null?[]:[{name:'MEL_AI_DAILY_NEURON_CAP',type:workerCapType,text:String(workerCap)}]}}});}
   assert.ok(url.endsWith('/query'));const {sql}=JSON.parse(init.body);assert.match(sql,/^(SELECT|WITH control)/);
   let rows;
-  if(sql.includes('sqlite_master'))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
+  if(sql.includes('sqlite_master')&&!sql.includes("name='mel_ai_neuron_budget'"))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
   else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
   else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
+  else if(sql.includes('FROM dev_jobs WHERE id=(')){missionReads++;rows=activeMissionRows.length&&missionReads>1&&missionChanged?[{...activeMissionRows[0],updated_at:activeMissionRows[0].updated_at+1}]:activeMissionRows.length&&missionReads>1&&missionPayloadChanged?[{...activeMissionRows[0],result_json:'{\"payload_changed\":true}'}]:activeMissionRows;}
+  else if(sql.includes("bridge_id='runtime-lease:autonomy-heartbeat'")){leaseReads++;rows=leaseState==='ABSENT'?[]:[{status:leaseState==='RELEASED'?'RELEASED':'LEASED:fixture',last_seen:runtimeChanged&&leaseReads>1?leaseExpiry+1:leaseExpiry,observed_now:100000}];}
+  else if(sql.includes("bridge_id='mel-global-maintenance-fence'")){maintenanceReads++;const state=runtimeChanged&&maintenanceReads>1?'IN_PROGRESS':maintenanceState;rows=state==='CLEAR'? [{status:'RUNNING',metadata_json:'{}',observed_now:100000}]:state==='UNVERIFIED'?[{status:'PAUSED',metadata_json:'{}',observed_now:100000}]:[{status:'PAUSED',metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}];}
+  else if(sql.includes("name='mel_ai_neuron_budget'")){rows=budgetState==='SCHEMA_ABSENT'?[]:[{name:'mel_ai_neuron_budget'}];}
+  else if(sql.includes("bridge_id='runtime-checkpoint:autonomy'")){checkpointReads++;rows=checkpointState==='ABSENT'?[]:[{...checkpointRow,...(runtimeChanged&&checkpointReads>1?{last_seen:checkpointRow.last_seen+1}:{})}];}
+  else if(sql.includes('FROM mel_ai_neuron_budget WHERE day=')){budgetReads++;rows=budgetState==='NO_ROW'?[]:[{...budgetRow,...(runtimeChanged&&budgetReads>1?{neurons:budgetRow.neurons+1}:{})}];}
   else{stateReads++;rows=uninitialized?[]:[{phase,revision:stateChanged&&stateReads>1?4:3,worker_sha:sha,open_count:openCount,unresolved_count:unresolvedCount}];}
   return Response.json({success:true,result:[{success:true,meta:{rows_written:writes},results:rows}]});
  };
@@ -95,4 +102,184 @@ test('PR contract checks exact head without credentials or live observation',()=
  assert.ok(job.includes('node --test tests/max2-cutover-readonly-evidence.test.mjs'));
  assert.doesNotMatch(job,/secrets\.|npm ci|read-max2-cutover-evidence\.mjs/);
  assert.equal((w.match(/github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/g)||[]).length,2);
+});
+
+test('read-only report validates bridge handoff shape but never exposes the stored package',async()=>{
+ const requestId='teacher-request-01',candidateSha='b'.repeat(40);
+ const result_json={
+  private_goal:'PRIVATE_GOAL',
+  mentor_proposal_checkpoint:{mentor:{selected:{text:'PRIVATE_PLAN_TEXT'}}},
+  teacher_bridge:{status:'ANSWERED',request:{request_id:requestId,candidate:{branch:'candidate/mel-clean-autonomy'}},review:{request_id:requestId,verdict:'APPROVE_PLAN',development_allowed:true}},
+  implementation_proposal:{status:'READY',schema:'mel.approved-implementation-proposal',version:2,teacher_request_id:requestId,
+   candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,production_touched:false,candidate_write_performed:false,
+   inspected_files:[{path:'src/source.js',sha:'c'.repeat(40)}]},
+  bridge_preparation:{status:'READY',schema:'mel.dev-bridge-package',version:1,teacher_request_id:requestId,
+   candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,source_files:['src/source.js'],
+   files:['src/worker.js'],tests:['MAX2 regression'],production_deploy_allowed:false,human_release_approval_required:true,
+   mentor:{selected:{text:'PRIVATE_BRIDGE_TEXT'}}}
+ };
+ const activeMissionRows=[{id:'mel-autonomy-mel-founder-01-demo',created_at:100,updated_at:120,status:'TEACHER_APPROVED',
+  requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',goal:'PRIVATE_GOAL',result_json:JSON.stringify(result_json),
+  files_json:JSON.stringify([{path:'src/worker.js',content:'PRIVATE_SOURCE_TEXT'}]),
+  tests_json:JSON.stringify([{name:'MAX2 regression',command:'node --test tests/example.test.mjs'}])}];
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows})});
+ assert.equal(p.ok,true);
+ assert.deepEqual(p.active_mission,{id:'mel-autonomy-mel-founder-01-demo',status:'TEACHER_APPROVED',created_at:100,updated_at:120,
+  candidate_branch_is_canonical:true,handoff_contract:{state:'SHAPE_VALIDATED',file_count:1,test_count:1,
+   candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,lab_only:true,production_readiness:false},
+  handoff_payload_digest:p.active_mission.handoff_payload_digest});
+ assert.match(p.active_mission.handoff_payload_digest,/^[a-f0-9]{64}$/);
+ assert.equal(p.rows_written,0);assert.equal(p.activation_authorized,false);
+ assert.doesNotMatch(JSON.stringify(p),/PRIVATE_GOAL|PRIVATE_PLAN_TEXT|PRIVATE_BRIDGE_TEXT|PRIVATE_SOURCE_TEXT|goal|result_json|files_json|tests_json/);
+});
+test('read-only mission handoff diagnostic fails closed on malformed stored JSON without exposing it',async()=>{
+ const activeMissionRows=[{id:'job-malformed',created_at:100,updated_at:120,status:'TEACHER_APPROVED',
+  requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',result_json:'PRIVATE_MALFORMED_PACKAGE',
+  files_json:'[]',tests_json:'[]'}];
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows})});
+ assert.equal(p.ok,true);
+ assert.deepEqual(p.active_mission.handoff_contract,{state:'NOT_READY',code:'MAX2_HANDOFF_STORED_JSON_INVALID',lab_only:true,production_readiness:false});
+ assert.doesNotMatch(JSON.stringify(p),/PRIVATE_MALFORMED_PACKAGE/);
+});
+test('canonical mission absence is reported as null and a changing mission invalidates observation',async()=>{
+ const absent=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
+ assert.equal(absent.ok,true);assert.equal(absent.active_mission,null);
+ const changing=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows:[{id:'job-1',created_at:100,updated_at:120,status:'PLANNING',requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy'}],missionChanged:true})});
+ assert.equal(changing.ok,false);assert.equal(changing.code,'CUTOVER_MISSION_CHANGED');assert.equal(changing.activation_authorized,false);
+});
+test('canonical mission double-read detects payload drift even when job revision is unchanged',async()=>{
+ const activeMissionRows=[{id:'job-payload-drift',created_at:100,updated_at:120,status:'PLANNING',requested_by:'mel-autonomy',
+  candidate_branch:'candidate/mel-clean-autonomy',result_json:'{}',files_json:'[]',tests_json:'[]'}];
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows,missionPayloadChanged:true})});
+ assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_MISSION_CHANGED');assert.equal(p.activation_authorized,false);
+});
+test('canonical mission diagnostic rejects unexpected identity and status',async()=>{
+ for(const patch of [{id:'invalid mission id'},{status:'UNKNOWN_STATE'},{updated_at:-1}]){
+  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows:[{id:'job-1',created_at:100,updated_at:120,status:'PLANNING',requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',...patch}]})});
+  assert.equal(p.ok,false);assert.equal(p.code,'MAX2_MISSION_INVALID');assert.equal(p.activation_authorized,false);
+ }
+});
+test('canonical mission SQL reuses the runtime single-flight selector and is read-only',()=>{
+ assert.ok(ACTIVE_MISSION_SQL.startsWith('SELECT id,created_at,updated_at,status,requested_by,candidate_branch,result_json,files_json,tests_json'));
+ assert.ok(ACTIVE_MISSION_SQL.includes('FROM dev_jobs WHERE id=('));
+ assert.ok(ACTIVE_MISSION_SQL.includes('result_json,files_json,tests_json'));
+ assert.doesNotMatch(ACTIVE_MISSION_SQL,/\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\b|;/i);
+});
+
+test('runbook documents canonical mission evidence and non-authorization boundary',()=>{
+ const d=readFileSync(new URL('../docs/MAX2-READONLY-OBSERVATION-RUNBOOK.md',import.meta.url),'utf8');
+ assert.match(d,/active_mission/);
+ assert.match(d,/sélecteur single-flight du runtime/);
+ assert.match(d,/ne prouve pas que la file entière est vide/);
+ assert.match(d,/n'admet, ne réserve, ne démarre et ne modifie aucune mission/);
+ assert.match(d,/n'autorise ni MAX2, ni la migration du compteur partagé/);
+});
+
+test('runtime read-only report includes heartbeat lease, maintenance fence and shared neuron budget',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
+ assert.equal(p.ok,true);
+ assert.deepEqual(p.runtime_state.lease,{state:'ACTIVE',expires_at:200000});
+ assert.deepEqual(p.runtime_state.maintenance,{state:'CLEAR'});
+ assert.equal(p.runtime_state.budget.state,'OBSERVED');
+ assert.equal(p.runtime_state.budget.neurons,100);
+ assert.equal(p.runtime_state.budget.default_background_cap,5400);
+ assert.equal(p.activation_authorized,false);
+});
+test('runtime evidence blocks on absent or expired lease, active maintenance and unknown budget',async()=>{
+ const absentLease=await readMax2CutoverEvidence({...base,fetchImpl:transport({leaseState:'ABSENT'})});
+ assert.ok(absentLease.blockers.includes('AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE'));
+ const expiredLease=await readMax2CutoverEvidence({...base,fetchImpl:transport({leaseExpiry:50000})});
+ assert.equal(expiredLease.runtime_state.lease.state,'EXPIRED');
+ assert.ok(expiredLease.blockers.includes('AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE'));
+ const pausedMaintenance=await readMax2CutoverEvidence({...base,fetchImpl:transport({maintenanceState:'IN_PROGRESS'})});
+ assert.ok(pausedMaintenance.blockers.includes('MAINTENANCE_FENCE_NOT_CLEAR'));
+ const unknownBudget=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetState:'SCHEMA_ABSENT'})});
+ assert.ok(unknownBudget.blockers.includes('NEURON_BUDGET_NOT_OBSERVED'));
+ assert.equal(unknownBudget.runtime_state.budget.state,'SCHEMA_ABSENT');
+});
+test('expired maintenance remains a recovery blocker and no-row budget is not invented as zero',async()=>{
+ const expired=await readMax2CutoverEvidence({...base,fetchImpl:transport({maintenanceState:'EXPIRED',maintenanceExpiry:50000})});
+ assert.equal(expired.runtime_state.maintenance.state,'EXPIRED_REQUIRES_RECOVERY');
+ assert.ok(expired.blockers.includes('MAINTENANCE_FENCE_NOT_CLEAR'));
+ const noRow=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetState:'NO_ROW'})});
+ assert.equal(noRow.runtime_state.budget.state,'NO_TODAY_ROW');
+ assert.ok(noRow.blockers.includes('NEURON_BUDGET_NOT_OBSERVED'));
+});
+test('budget and runtime evidence changes invalidate the double-read snapshot',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({runtimeChanged:true})});
+ assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_RUNTIME_STATE_CHANGED');
+ assert.equal(p.activation_authorized,false);
+});
+
+test('read-only report always exposes a non-authorizing MAX2 admission preflight',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({})});
+ assert.equal(p.ok,true);
+ assert.equal(p.admission_preflight.providerInvocationAllowed,false);
+ assert.equal(p.admission_preflight.activationAuthorized,false);
+ assert.equal(p.admission_preflight.productionReadiness,false);
+ assert.equal(p.admission_preflight.kind,'WAIT');
+});
+test('runtime cap is read from the exact 100-percent deployed version, not the default estimate',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({workerCap:12000,budgetRow:{day:'2026-12-05',neurons:6000,calls:8,refused:0}})});
+ assert.equal(p.ok,true);
+ assert.equal(p.runtime_state.budget.runtime_cap_verified,true);
+ assert.equal(p.runtime_state.budget.cap_source,'WORKER_VERSION_PLAIN_TEXT');
+ assert.equal(p.runtime_state.budget.worker_version_id,version);
+ assert.equal(p.runtime_state.budget.effective_daily_cap,12000);
+ assert.equal(p.runtime_state.budget.effective_cap,7200);
+ assert.equal(p.runtime_state.budget.above_default_background_share,true);
+ assert.equal(p.runtime_state.budget.above_effective_background_cap,false);
+ assert.ok(!p.blockers.includes('BACKGROUND_NEURON_SHARE_EXHAUSTED'));
+});
+test('secret or unreadable Worker cap binding fails closed without exposing binding data',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({workerCap:12000,workerCapType:'secret_text'})});
+ assert.equal(p.ok,false);
+ assert.equal(p.code,'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
+ assert.doesNotMatch(JSON.stringify(p),/12000|MEL_AI_DAILY_NEURON_CAP/);
+});
+test('runtime report preserves measured fractional neurons and exposes exhausted background share',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetRow:{day:'2026-12-05',neurons:5767.005075,calls:17,refused:130}})});
+ assert.equal(p.ok,true);assert.equal(p.runtime_state.budget.neurons,5767.005075);
+ assert.equal(p.runtime_state.budget.above_default_background_share,true);
+ assert.ok(p.blockers.includes('BACKGROUND_NEURON_SHARE_EXHAUSTED'));
+});
+test('runbook documents lease, maintenance and non-mutating budget observations',()=>{
+ const d=readFileSync(new URL('../docs/MAX2-READONLY-OBSERVATION-RUNBOOK.md',import.meta.url),'utf8');
+ assert.match(d,/runtime-lease:autonomy-heartbeat/);
+ assert.match(d,/mel-global-maintenance-fence/);
+ assert.match(d,/SELECT` directs/);
+ assert.ok(d.includes('ne pas appeler `readNeuronBudget()`'));
+ assert.match(d,/surcharge de configuration runtime/);
+});
+
+test('runtime report exposes the canonical unfinished checkpoint without resuming it',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({checkpointState:'STARTED'})});
+ assert.equal(p.ok,true);
+ assert.deepEqual(p.runtime_state.checkpoint,{state:'STARTED',job_id:'job-1',step:'IMPLEMENT',attempts:2,last_seen:90001});
+ assert.ok(p.blockers.includes('AUTONOMY_CHECKPOINT_REQUIRES_RESUME_RECONCILIATION'));
+ assert.equal(p.activation_authorized,false);
+});
+test('completed checkpoint is distinguished from absent or interrupted work',async()=>{
+ const done={status:'DONE',metadata_json:JSON.stringify({job_id:'job-2',step:'QUALIFY',status:'DONE',started_at:100,attempts:1,done_at:150}),last_seen:151};
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({checkpointState:'DONE',checkpointRow:done})});
+ assert.equal(p.ok,true);assert.equal(p.runtime_state.checkpoint.state,'DONE');
+ assert.equal(p.runtime_state.checkpoint.done_at,150);
+ assert.ok(!p.blockers.includes('AUTONOMY_CHECKPOINT_REQUIRES_RESUME_RECONCILIATION'));
+ const absent=await readMax2CutoverEvidence({...base,fetchImpl:transport({checkpointState:'ABSENT'})});
+ assert.equal(absent.ok,true);assert.equal(absent.runtime_state.checkpoint.state,'ABSENT');
+});
+test('malformed checkpoints and checkpoint changes fail closed',async()=>{
+ const bad={status:'STARTED',metadata_json:'{"job_id":"private"}',last_seen:10};
+ const invalid=await readMax2CutoverEvidence({...base,fetchImpl:transport({checkpointState:'STARTED',checkpointRow:bad})});
+ assert.equal(invalid.ok,false);assert.equal(invalid.code,'MAX2_CHECKPOINT_INVALID');
+ const changed=await readMax2CutoverEvidence({...base,fetchImpl:transport({runtimeChanged:true})});
+ assert.equal(changed.ok,false);assert.equal(changed.code,'CUTOVER_RUNTIME_STATE_CHANGED');
+});
+
+test('runbook defines checkpoint observation as diagnostic and never a resume command',()=>{
+ const d=readFileSync(new URL('../docs/MAX2-READONLY-OBSERVATION-RUNBOOK.md',import.meta.url),'utf8');
+ assert.ok(d.includes('runtime-checkpoint:autonomy'));
+ assert.ok(d.includes('checkpoint `STARTED`'));
+ assert.ok(d.includes('ne relance rien'));
+ assert.ok(d.includes("ne prouve pas qu'un effet externe a été annulé"));
 });
