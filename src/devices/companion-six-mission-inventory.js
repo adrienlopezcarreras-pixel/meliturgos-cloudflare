@@ -1,0 +1,35 @@
+// Read-only D1 observation for six VIA missions. This never grants input,
+// releases a lease, or infers whether a ChatGPT conversation is alive.
+const MISSIONS=Object.freeze(['00','01','02','03','04','05']);
+export async function readCompanionSixMissionInventory({db,deviceId,nowMs}={}){
+ const unavailable=reason=>Object.freeze({ok:false,reason,deviceId:typeof deviceId==='string'?deviceId:null,
+  missions:MISSIONS.map(missionId=>Object.freeze({missionId,status:'UNKNOWN',nativeControlVerified:false,conversationAliveVerified:false,canReassign:false}))});
+ if(!db||typeof db.prepare!=='function'||typeof deviceId!=='string'||deviceId.length<1||deviceId.length>128||
+  !Number.isSafeInteger(nowMs)||nowMs<=0)return unavailable('INVALID_INVENTORY_CONTEXT');
+ try{
+  // SQL intentionally lists all six canonical missions and keeps quarantine
+  // visible. The D1 query must not mutate lease state or infer native idleness.
+  const sql=`WITH missions(mission_id) AS (VALUES ('00'),('01'),('02'),('03'),('04'),('05'))
+ SELECT missions.mission_id AS missionId, l.lease_id AS leaseId, l.state AS leaseState,
+ l.expires_at AS expiresAtMs, l.heartbeat_at AS heartbeatAtMs,
+ (SELECT COUNT(*) FROM companion_mission_leases x
+  WHERE x.device_id=?1 AND x.state IN ('ACTIVE','RELEASING')) AS lockedLeaseCount
+ FROM missions LEFT JOIN companion_mission_leases l
+ ON l.device_id=?1 AND l.mission_id=missions.mission_id AND l.state IN ('ACTIVE','RELEASING')
+ ORDER BY missions.mission_id`;
+  const result=await db.prepare(sql).bind(deviceId).all();
+  if(!Array.isArray(result)||result.length!==6||result.some((row,i)=>row.missionId!==MISSIONS[i]))return unavailable('INVALID_INVENTORY_ROWS');
+  const missions=result.map(row=>{
+   const locked=Number(row.lockedLeaseCount);
+   const status=!Number.isSafeInteger(locked)||locked<0||locked>1?'INCONSISTENT_LOCK_STATE':
+    row.leaseState==='RELEASING'?'QUARANTINED':
+    row.leaseState==='ACTIVE'&&Number(row.expiresAtMs)<=nowMs?'EXPIRED_BUT_LOCKED':
+    row.leaseState==='ACTIVE'&&(Number(row.heartbeatAtMs)>nowMs||nowMs-Number(row.heartbeatAtMs)>35000)?'HEARTBEAT_INVALID_BUT_LOCKED':
+    row.leaseState==='ACTIVE'?'RESERVED_NOT_NATIVE_VERIFIED':
+    locked===1?'OTHER_MISSION_HOLDS_DEVICE':'NO_ACTIVE_LEASE_NOT_PROOF_OF_IDLE';
+   return Object.freeze({missionId:row.missionId,status,leaseId:row.leaseId??null,
+    nativeControlVerified:false,conversationAliveVerified:false,canReassign:false});
+  });
+  return Object.freeze({ok:true,deviceId,observedAtMs:nowMs,missions:Object.freeze(missions)});
+ }catch{return unavailable('D1_INVENTORY_UNAVAILABLE');}
+}
