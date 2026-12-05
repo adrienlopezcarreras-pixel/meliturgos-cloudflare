@@ -63,6 +63,8 @@ test('GEN2-59 workflow packages on windows-latest and requires exact SHA for man
   assert.match(workflow, /MEL_WINDOWS_SIGNING_PFX_BASE64/);
   assert.match(workflow, /MEL_WINDOWS_SIGNING_PFX_PASSWORD/);
   assert.match(workflow, /Get-AuthenticodeSignature/);
+  assert.match(workflow, /Get-ChildItem -LiteralPath \\$stage -Filter \\*\\.exe -File/);
+  assert.match(workflow, /WINDOWS_RELEASE_COMPANION_EXE_MISSING_FROM_SIGNATURE_CHECK/);
   assert.match(workflow, /actions\/upload-artifact@/);
   // Windows release may bundle an interactive Android Wi-Fi pairing helper,
   // but must never silently build, ship or install Android APK binaries.
