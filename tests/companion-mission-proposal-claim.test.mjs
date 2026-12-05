@@ -32,6 +32,9 @@ test('mission-bound claim is one-use and blocked by owner STOP, stale heartbeat 
   db.prepare("UPDATE companion_mission_leases SET state='ACTIVE', issued_at=?, heartbeat_at=?").run(now-40000,now-36000);
   assert.equal(claim(),0,'stale lease heartbeat cannot claim');
   db.prepare("UPDATE companion_mission_leases SET issued_at=?, heartbeat_at=?").run(now,now);
+  db.prepare("UPDATE companion_mission_leases SET expires_at=?").run(now+3600001);
+  assert.equal(claim(),0,'overlong lease cannot claim');
+  db.prepare("UPDATE companion_mission_leases SET expires_at=?").run(now+30000);
   assert.equal(claim(),1);
   assert.equal(claim(),0,'claim is one-use');
  }finally{db.close();}
