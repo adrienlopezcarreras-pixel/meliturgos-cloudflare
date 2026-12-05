@@ -59,3 +59,18 @@ test('clock skew never makes a lease appear safely available',()=>{
   assert.equal(add('lease-000000000002','pc-1',NOW+101).changes,0);
  }finally{db.close();}
 });
+
+test('read-only diagnostics never claim native control or reassignment authority',()=>{
+ const {db,add,check}=fixture();try{
+  add();
+  for(const now of [NOW-1,NOW,NOW+36000,NOW+100000]){
+   const row=check('pc-1',now);
+   assert.equal(row.native_control_verified,0);
+   assert.equal(row.can_reassign,0);
+  }
+  db.prepare("UPDATE companion_mission_leases SET state='RELEASING'").run();
+  const quarantine=check('pc-1',NOW+100001);
+  assert.equal(quarantine.native_control_verified,0);
+  assert.equal(quarantine.can_reassign,0);
+ }finally{db.close();}
+});
