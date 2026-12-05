@@ -63,6 +63,18 @@ test('GEN2-59 workflow packages on windows-latest and requires exact SHA for man
   assert.match(workflow, /MEL_WINDOWS_SIGNING_PFX_BASE64/);
   assert.match(workflow, /MEL_WINDOWS_SIGNING_PFX_PASSWORD/);
   assert.match(workflow, /Get-AuthenticodeSignature/);
+  assert.match(workflow, /github\.actor == github\.repository_owner/);
+  const packageJobForAuthorization=workflow.slice(workflow.indexOf('  package:\n'),workflow.indexOf('  triad:\n'));
+  const authorization=packageJobForAuthorization.indexOf('Authorize signed release before accessing signing secrets');
+  const checkout=packageJobForAuthorization.indexOf('actions/checkout@');
+  const secretAccess=packageJobForAuthorization.indexOf('MEL_WINDOWS_SIGNING_PFX_BASE64:');
+  assert.ok(authorization>=0 && authorization<checkout && checkout<secretAccess, 'signed release authorization must precede checkout and signing secrets');
+  assert.match(packageJobForAuthorization, /WINDOWS_SIGN_OWNER_APPROVAL_REQUIRED/);
+  assert.match(packageJobForAuthorization, /WINDOWS_SIGN_CURRENT_MAIN_SHA_REQUIRED/);
+  assert.match(packageJobForAuthorization, /\$env:GITHUB_ACTOR -cne \$env:GITHUB_REPOSITORY_OWNER/);
+  assert.match(packageJobForAuthorization, /\$env:REQUESTED_SHA\.ToLowerInvariant\(\) -ne \$env:GITHUB_SHA\.ToLowerInvariant\(\)/);
+  assert.match(workflow, /Get-ChildItem -LiteralPath \$stage -Filter \*\.exe -File/);
+  assert.match(workflow, /WINDOWS_RELEASE_COMPANION_EXE_MISSING_FROM_SIGNATURE_CHECK/);
   assert.match(workflow, /actions\/upload-artifact@/);
   // Windows release may bundle an interactive Android Wi-Fi pairing helper,
   // but must never silently build, ship or install Android APK binaries.
