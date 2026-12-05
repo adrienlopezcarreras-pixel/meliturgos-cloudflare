@@ -4,10 +4,11 @@
 // preflight, or create a parallel dispatcher.
 import { WorkDagRunner } from '../work/work-dag.js';
 import { assertMax2MeteredRuntimeBindings } from './max2-runtime-binding-guard.js';
+import { createMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 export async function runMax2BoundedWorkDag({
-  env, store, executors, candidateSha, jobId, verifyFence,
+  env, store, executors, candidateSha, jobId, verifyFence, leaseDb, leaseOwner,
   signal, maxSteps = 1,
 } = {}) {
   if (!store || typeof store.load !== 'function' || typeof store.save !== 'function')
@@ -16,6 +17,7 @@ export async function runMax2BoundedWorkDag({
   // Require an explicit compare-and-swap contract before any mutation.
   if (store.atomicCompareAndSwap !== true || typeof store.saveIfUnchanged !== 'function') fail('MAX2_ATOMIC_WORK_DAG_STORE_REQUIRED');
   if (typeof verifyFence !== 'function') fail('MAX2_AUTHORITATIVE_FENCE_REQUIRED');
+  const verifyCanonicalLease = createMax2AutonomyLeaseFence({ db: leaseDb, owner: leaseOwner });
   if (typeof candidateSha !== 'string' || !/^[a-f0-9]{40}$/i.test(candidateSha))
     fail('MAX2_CANDIDATE_SHA_REQUIRED');
   if (typeof jobId !== 'string' || !jobId.trim()) fail('MAX2_MISSION_ID_REQUIRED');
@@ -26,7 +28,7 @@ export async function runMax2BoundedWorkDag({
   };
   const fence = async () => {
     assertSignal();
-    if (await verifyFence({ jobId, candidateSha }) !== true)
+    if (await verifyCanonicalLease() !== true || await verifyFence({ jobId, candidateSha }) !== true)
       fail('WORK_DAG_LEASE_LOST');
     assertSignal();
   };
