@@ -103,12 +103,42 @@ test('PR contract checks exact head without credentials or live observation',()=
  assert.equal((w.match(/github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/g)||[]).length,2);
 });
 
-test('read-only report exposes only the canonical single-flight mission projection',async()=>{
- const activeMissionRows=[{id:'mel-autonomy-mel-founder-01-demo',created_at:100,updated_at:120,status:'TEACHER_APPROVED',requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',goal:'PRIVATE_GOAL',result_json:'PRIVATE_RESULT'}];
+test('read-only report validates bridge handoff shape but never exposes the stored package',async()=>{
+ const requestId='teacher-request-01',candidateSha='b'.repeat(40);
+ const result_json={
+  private_goal:'PRIVATE_GOAL',
+  mentor_proposal_checkpoint:{mentor:{selected:{text:'PRIVATE_PLAN_TEXT'}}},
+  teacher_bridge:{status:'ANSWERED',request:{request_id:requestId},review:{verdict:'APPROVE_PLAN',development_allowed:true}},
+  implementation_proposal:{status:'READY',schema:'mel.approved-implementation-proposal',version:2,teacher_request_id:requestId,
+   candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,production_touched:false,candidate_write_performed:false,
+   inspected_files:[{path:'src/source.js',sha:'c'.repeat(40)}]},
+  bridge_preparation:{status:'READY',schema:'mel.dev-bridge-package',version:1,teacher_request_id:requestId,
+   candidate_branch:'candidate/mel-clean-autonomy',candidate_sha:candidateSha,source_files:['src/source.js'],
+   files:['src/worker.js'],tests:['MAX2 regression'],production_deploy_allowed:false,human_release_approval_required:true,
+   mentor:{selected:{text:'PRIVATE_BRIDGE_TEXT'}}}
+ };
+ const activeMissionRows=[{id:'mel-autonomy-mel-founder-01-demo',created_at:100,updated_at:120,status:'TEACHER_APPROVED',
+  requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',goal:'PRIVATE_GOAL',result_json:JSON.stringify(result_json),
+  files_json:JSON.stringify([{path:'src/worker.js',content:'PRIVATE_SOURCE_TEXT'}]),
+  tests_json:JSON.stringify([{name:'MAX2 regression',command:'node --test tests/example.test.mjs'}])}];
  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows})});
- assert.equal(p.ok,true);assert.deepEqual(p.active_mission,{id:'mel-autonomy-mel-founder-01-demo',status:'TEACHER_APPROVED',created_at:100,updated_at:120,candidate_branch_is_canonical:true});
+ assert.equal(p.ok,true);
+ assert.deepEqual(p.active_mission,{id:'mel-autonomy-mel-founder-01-demo',status:'TEACHER_APPROVED',created_at:100,updated_at:120,
+  candidate_branch_is_canonical:true,handoff_contract:{state:'SHAPE_VALIDATED',file_count:1,test_count:1,
+   candidate_branch:'candidate/mel-clean-autonomy',candidate_sha,lab_only:true,production_readiness:false},
+  handoff_payload_digest:p.active_mission.handoff_payload_digest});
+ assert.match(p.active_mission.handoff_payload_digest,/^[a-f0-9]{64}$/);
  assert.equal(p.rows_written,0);assert.equal(p.activation_authorized,false);
- assert.doesNotMatch(JSON.stringify(p),/PRIVATE_GOAL|PRIVATE_RESULT|goal|result_json/);
+ assert.doesNotMatch(JSON.stringify(p),/PRIVATE_GOAL|PRIVATE_PLAN_TEXT|PRIVATE_BRIDGE_TEXT|PRIVATE_SOURCE_TEXT|goal|result_json|files_json|tests_json/);
+});
+test('read-only mission handoff diagnostic fails closed on malformed stored JSON without exposing it',async()=>{
+ const activeMissionRows=[{id:'job-malformed',created_at:100,updated_at:120,status:'TEACHER_APPROVED',
+  requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',result_json:'PRIVATE_MALFORMED_PACKAGE',
+  files_json:'[]',tests_json:'[]'}];
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows})});
+ assert.equal(p.ok,true);
+ assert.deepEqual(p.active_mission.handoff_contract,{state:'NOT_READY',code:'MAX2_HANDOFF_STORED_JSON_INVALID',lab_only:true,production_readiness:false});
+ assert.doesNotMatch(JSON.stringify(p),/PRIVATE_MALFORMED_PACKAGE/);
 });
 test('canonical mission absence is reported as null and a changing mission invalidates observation',async()=>{
  const absent=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
