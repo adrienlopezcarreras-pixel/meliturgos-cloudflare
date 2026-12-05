@@ -4,6 +4,7 @@
 const OPEN=new Set(['PENDING','CLAIMED','AUTHORIZED_ONCE']);
 const UNCERTAIN=new Set(['CLAIMED','AUTHORIZED_ONCE','REVOKED_AFTER_AUTHORIZATION']);
 const TERMINAL=new Set(['REVOKED']);
+const NATIVE_STATUSES=new Set(['queued','owner_declined','blocked','failed','completed','unverified']);
 function recognized(status) {
  return typeof status==='string' && (OPEN.has(status)||UNCERTAIN.has(status)||TERMINAL.has(status)||status.startsWith('REPORTED_'));
 }
@@ -15,6 +16,8 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
  const byNonce=new Map();
  for(const receipt of nativeReceipts){
   if(!receipt||typeof receipt.request_id!=='string'||!receipt.request_id) {reasons.push('INVALID_NATIVE_RECEIPT');continue;}
+  if(receipt.schema!=='vi.companion.receipt.v1'||typeof receipt.computer_id!=='string'||!receipt.computer_id||!NATIVE_STATUSES.has(receipt.status)) reasons.push('INVALID_NATIVE_RECEIPT');
+  if(receipt.status==='completed' && (receipt.executed!==true||receipt.execution_verified!==true)) reasons.push('INCONSISTENT_NATIVE_RECEIPT');
   if(byNonce.has(receipt.request_id))reasons.push('DUPLICATE_NATIVE_RECEIPT');
   byNonce.set(receipt.request_id,receipt);
  }
@@ -35,6 +38,8 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
    const receipt=byNonce.get(proposal.nonce);
    if(receipt.computer_id!==proposal.device_id)reasons.push('DEVICE_MISMATCH');
    if(receipt.request_id!==proposal.nonce)reasons.push('REQUEST_MISMATCH');
+   if(status?.startsWith?.('REPORTED_') && receipt.status!=='queued' && !status.startsWith('REPORTED_'+receipt.status.toUpperCase())) reasons.push('RECEIPT_STATUS_MISMATCH');
+   if(receipt.status==='queued') reasons.push('QUEUED_ACK_NOT_TERMINAL');
   }
  }
  for(const nonce of byNonce.keys())if(!seen.has(nonce))reasons.push('ORPHAN_NATIVE_RECEIPT');
