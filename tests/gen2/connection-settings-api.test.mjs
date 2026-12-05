@@ -394,12 +394,30 @@ test('Pipedream access token exchange matches the official SDK client-credential
   assert.equal(calls[0].init.method, 'POST');
   assert.equal(calls[0].init.redirect, 'manual');
   assert.equal(calls[0].init.headers['content-type'], 'application/json');
+  assert.equal(calls[0].init.headers['x-pd-environment'], 'production');
   const body = JSON.parse(String(calls[0].init.body));
   assert.equal(body.grant_type, 'client_credentials');
   assert.equal(body.client_id, 'client-id');
   assert.equal(body.client_secret, 'client-secret');
   assert.equal('project_id' in body, false);
   assert.equal('environment' in body, false);
+});
+
+test('Pipedream token exchange defaults omitted environment to development', async () => {
+  let request;
+  const token = await pipedreamAccessToken({
+    project_id: 'proj_demo123',
+    client_id: 'client-id',
+    client_secret: 'client-secret',
+  }, {
+    fetcher: async (url, init) => {
+      request = { url: String(url), init };
+      return Response.json({ access_token: 'short-lived-token', expires_in: 3600 });
+    },
+  });
+  assert.equal(token, 'short-lived-token');
+  assert.equal(request.url, 'https://api.pipedream.com/v1/oauth/token');
+  assert.equal(request.init.headers['x-pd-environment'], 'development');
 });
 
 test('Pipedream non-JSON token exchange errors expose only bounded transport diagnostics', async () => {
