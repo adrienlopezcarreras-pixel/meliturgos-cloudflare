@@ -24,9 +24,15 @@ test('accepts exact live canonical lease owner and clear maintenance fence', asy
 test('rejects another owner, expired or inconsistent lease proof', async () => {
   assert.equal(await verifyMax2AutonomyLeaseFence({ db: dbFor({ status: 'LEASED:other' }), owner: 'max2-owner', now }), false);
   assert.equal(await verifyMax2AutonomyLeaseFence({ db: dbFor({ lastSeen: now }), owner: 'max2-owner', now }), false);
-  assert.equal(await verifyMax2AutonomyLeaseFence({ db: dbFor({ metadata: { kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: now + 1 } }), owner: 'max2-owner', now }), false);
+  assert.equal(await verifyMax2AutonomyLeaseFence({ db: dbFor({ metadata: { kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: now + 120_000 } }), owner: 'max2-owner', now }), false);
 });
 test('rejects paused maintenance fence and unavailable database', async () => {
   assert.equal(await verifyMax2AutonomyLeaseFence({ db: dbFor({ maintenance: 'PAUSED' }), owner: 'max2-owner', now }), false);
   assert.equal(await verifyMax2AutonomyLeaseFence({ db: null, owner: 'max2-owner', now }), false);
+});
+
+test('accepts a renewed lease whose authoritative last_seen exceeds acquisition metadata', async () => {
+  const db = dbFor({ lastSeen: now + 180_000,
+    metadata: { kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: now + 90_000 } });
+  assert.equal(await verifyMax2AutonomyLeaseFence({ db, owner: 'max2-owner', now }), true);
 });
