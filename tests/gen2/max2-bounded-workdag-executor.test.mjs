@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runMax2BoundedWorkDag } from '../../src/evolution/max2-bounded-workdag-executor.js';
+
+const sha = 'a'.repeat(40);
+const env = { DB: { prepare() {} }, AI: { __melNeuronBudget: true, run: async () => ({}) } };
+const store = dag => ({ load: async () => dag, save: async next => next });
+const call = overrides => runMax2BoundedWorkDag({
+  env, store: store(null), executors: {}, candidateSha: sha,
+  jobId: 'mission-1', verifyFence: async () => true, ...overrides
+});
+
+test('rejects missing authoritative fence before any durable read', async () => {
+  let reads = 0;
+  await assert.rejects(call({ verifyFence: null,
+    store: { load: async () => { reads++; return null; }, save: async () => {} } }),
+  { code: 'MAX2_AUTHORITATIVE_FENCE_REQUIRED' });
+  assert.equal(reads, 0);
+});
+
+test('rejects lost fence before reading or writing a mission', async () => {
+  let reads = 0;
+  await assert.rejects(call({ verifyFence: async () => false,
+    store: { load: async () => { reads++; return null; }, save: async () => {} } }),
+  { code: 'WORK_DAG_LEASE_LOST' });
+  assert.equal(reads, 0);
+});
+
+test('rejects mismatched durable mission binding', async () => {
+  await assert.rejects(call({ store: store({ job_id: 'other', candidate_sha: sha }) }),
+    { code: 'MAX2_WORK_DAG_BINDING_MISMATCH' });
+});
+
+test('refuses unmetered AI and multi-node dispatch', async () => {
+  await assert.rejects(call({ env: { DB: env.DB, AI: { run() {} } } }),
+    { code: 'MAX2_RUNTIME_CLOUD_METER_UNVERIFIED' });
+  await assert.rejects(call({ maxSteps: 2 }), { code: 'MAX2_SINGLE_STEP_REQUIRED' });
+});
+
+test('refuses a cancelled signal before mission access', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(call({ signal: controller.signal }), { code: 'MAX2_EXECUTION_ABORTED' });
+});
