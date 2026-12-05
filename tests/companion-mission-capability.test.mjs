@@ -18,6 +18,10 @@ test('only trusted server can issue scoped, expiring mission capabilities',async
  assert.equal(await check({nowMs:payload.issuedAtMs-1}),false);
  assert.equal(await check({token:{...token,missionId:'04'}}),false);
  assert.equal(await check({token:{...token,expiresAtMs:token.expiresAtMs+1000}}),false);
+ assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,deviceId:'pc-1\\nlease-000000000001'}}),null);
+ assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,leaseId:'lease-000000000001\\n03'}}),null);
+ assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,deviceId:'pc-1/../../owner'}}),null);
+ assert.equal(await check({token:{...token,deviceId:'pc-1\\nother'}}),false);
  assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,missionId:'99'}}),null);
  assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,expiresAtMs:payload.issuedAtMs+3600001}}),null);
 });
