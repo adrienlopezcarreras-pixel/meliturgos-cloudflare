@@ -31,7 +31,7 @@ export function evaluateMax2RuntimeAdmissionPreflight(evidence){
   return wait('MAX2_PREFLIGHT_EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
  if(budget.neurons>=budget.effective_cap)return wait('MAX2_PREFLIGHT_BACKGROUND_BUDGET_EXHAUSTED');
  const mission=evidence.active_mission;
- if(!mission||!['TEACHER_APPROVED','READY_FOR_REVIEW'].includes(mission.status)
+ if(!mission||typeof mission.id!=='string'||!mission.id.trim()||!['TEACHER_APPROVED','READY_FOR_REVIEW'].includes(mission.status)
   ||mission.candidate_branch_is_canonical!==true
   ||!Number.isSafeInteger(mission.updated_at)||mission.updated_at<=0
   ||!DIGEST.test(String(mission.handoff_payload_digest||'')))return wait('MAX2_PREFLIGHT_CANONICAL_MISSION_BLOCKED');
