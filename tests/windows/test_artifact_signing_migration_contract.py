@@ -57,6 +57,9 @@ class SigningMigrationBaseline(unittest.TestCase):
         b = self.build
         self.assertIn("WINDOWS_EXTERNAL_SIGN_SIGNER_MISSING", b)
         self.assertIn("WINDOWS_EXTERNAL_SIGN_SIGNER_MISMATCH", b)
+        self.assertIn("WINDOWS_EXTERNAL_SIGN_EXPECTED_SIGNER_REQUIRED", b)
+        self.assertIn("WINDOWS_EXTERNAL_SIGN_UNEXPECTED_SIGNER", b)
+        self.assertIn("ExpectedSignerThumbprint", b)
         self.assertIn("SignerCertificate.Thumbprint", b)
         self.assertLess(b.index("WINDOWS_EXTERNAL_SIGN_SIGNER_MISMATCH"), b.index("$manifestFiles = @()"))
 
