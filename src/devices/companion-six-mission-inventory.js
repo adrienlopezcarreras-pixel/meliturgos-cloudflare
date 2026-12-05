@@ -28,7 +28,11 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerH
   const count=counts[0];
   const visibleLeases=rows.filter(row=>row.leaseState==='ACTIVE'||row.leaseState==='RELEASING').length;
   if(counts.some(value=>value!==count)||!Number.isSafeInteger(count)||count<0||count>1||
-   visibleLeases>count)return unavailable('INCONSISTENT_GLOBAL_LEASE_STATE');
+   visibleLeases>count||rows.some(row=>{
+    const hasLease=row.leaseState==='ACTIVE'||row.leaseState==='RELEASING';
+    return hasLease?typeof row.leaseId!=='string'||row.leaseId.length===0||count!==1:
+     row.leaseState!==null||row.leaseId!==null;
+   }))return unavailable('INCONSISTENT_GLOBAL_LEASE_STATE');
   const missions=rows.map(row=>{
    // Null/missing D1 counts must never coerce to zero (apparently unlocked).
    const locked=row.lockedLeaseCount;
