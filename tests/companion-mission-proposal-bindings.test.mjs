@@ -45,7 +45,7 @@ test('guarded binding rejects stale lease, wrong capability, and already authori
   assert.equal(bind('a'.repeat(64)),0);
   db.prepare("UPDATE computer_signed_proposals SET status='PENDING'").run();
   db.prepare('UPDATE companion_mission_leases SET expires_at=?').run(now+3600001);
-  assert.equal(bind('a'.repeat(64)),0,'overlong lease must not bind');
+  assert.equal(bind('a'.repeat(64)),0,'overlong ACTIVE lease must not bind an otherwise PENDING proposal');
   db.prepare('UPDATE companion_mission_leases SET expires_at=?, issued_at=?, heartbeat_at=?').run(now+30000,now,now);
 
   assert.equal(bind('a'.repeat(64)),1);
