@@ -54,7 +54,7 @@ async function budgetSnapshot(select){
  if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_BUDGET_INVALID');
  if(!rows.length)return {state:'NO_TODAY_ROW'};
  const r=rows[0];
- if(typeof r.day!=='string'||r.day.length!==10||r.day[4]!=='-'||r.day[7]!=='-'||!/^\d{4}$/.test(r.day.slice(0,4))||!/^\d{2}$/.test(r.day.slice(5,7))||!/^\d{2}$/.test(r.day.slice(8,10))||![r.neurons,r.calls,r.refused].every(uint))throw Error('MAX2_BUDGET_INVALID');
+ if(typeof r.day!=='string'||r.day.length!==10||r.day[4]!=='-'||r.day[7]!=='-'||!/^\d{4}$/.test(r.day.slice(0,4))||!/^\d{2}$/.test(r.day.slice(5,7))||!/^\d{2}$/.test(r.day.slice(8,10))||!quantity(r.neurons)||!uint(r.calls)||!uint(r.refused))throw Error('MAX2_BUDGET_INVALID');
  const defaultCap=DEFAULT_DAILY_NEURON_CAP;
  return {state:'OBSERVED',day:r.day,neurons:r.neurons,calls:r.calls,refused:r.refused,
   default_daily_cap:defaultCap,default_background_cap:Math.floor(defaultCap*BACKGROUND_NEURON_SHARE),
