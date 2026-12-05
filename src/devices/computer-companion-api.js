@@ -1535,6 +1535,9 @@ async function signalCompanionWorkReady(env,id){
 }
 
 async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistProposal){
+ // Mission enforcement cannot fall back to owner-only legacy proposals.
+ // Until the trusted mission route is wired, enabling this flag denies writes.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
  await tables(env);await proposalTables(env);
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
@@ -1631,6 +1634,7 @@ export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal,
  return {request_id:body.request_id,status:body.status};
 }
 async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=false,supportsInputContext=false){
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  await proposalTables(env);
@@ -1722,6 +1726,7 @@ async function deviceProposalReceipt(request,env,a){
  return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
 }
 async function deviceProposalState(env,a,url){
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:true,permitted:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"});
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return json({ok:true,permitted:false,code:"OWNER_HALT_OR_DISABLED"});
  const id=url.searchParams.get("request_id");
