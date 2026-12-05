@@ -52,3 +52,20 @@ Il manque toujours :
 Tant que le propriétaire n'a pas explicitement autorisé la bascule et que l'origine de `SAFETY_STOP` n'est pas établie, les travaux autorisés restent la lecture seule, les laboratoires isolés, les tests et la documentation. Cette note n'autorise ni workflow_dispatch de production, ni migration D1, ni activation MAX2, ni modification du contrôle propriétaire.
 
 Critère de remplacement : MAX2 n'est déclaré opérationnel qu'après preuve de bout en bout sur un job explicitement autorisé, avec mêmes contrôles de mission, d'approbation, de budget, de bail, de maintenance, de reprise, d'idempotence, de CI candidate et de complétion que le contrat de production exige.
+
+
+## 6. Budget fournisseur réel — réutiliser l'entrée métrique
+
+Le point d'entrée de production observé est `withRuntimeNeuronMeter` dans `src/augmentio/neuron-meter-entry.js`. Le wrapper de bordure `src/visual-final-entry.js` l'applique à toutes les requêtes HTTP après hydratation des preuves zéro-coût ; pour les événements programmés, il l'applique également après hydratation, avec `background: true`. La part de fond est calculée par le compteur partagé (`BACKGROUND_NEURON_SHARE = 0.6`) et la limite quotidienne provient de `MEL_AI_DAILY_NEURON_CAP` ou de la constante par défaut. Ce wrapper est en amont du runtime applicatif, du cron MAX et des appels Augmentio qui reçoivent cet environnement.
+
+Le moteur de budget `withNeuronBudget` refuse en cas de budget illisible, applique le routage PC lorsque la politique le permet, vérifie le plafond avant le binding cloud et comptabilise chaque appel dans `mel_ai_neuron_budget`. Le mode `TRACKED_LEGACY` exige le SHA de build injecté, un schéma de cutover initialisé et un reçu durable avant l'appel ; un état de cutover inconnu ou une configuration invalide bloque l'appel. Le mode de production par défaut constaté est encore le mode historique `LEGACY` avec observation du cutover non suivi, pas le mode partagé final. Ne pas confondre cette admission facturée avec une réservation MAX2 expérimentale.
+
+Conséquences pour MAX2 :
+- Le runtime MAX2 doit recevoir exactement l'environnement déjà enveloppé par `withRuntimeNeuronMeter`. Ne pas appeler `withNeuronBudget` ou `withRuntimeNeuronMeter` une seconde fois dans le planificateur, le moteur ou chaque fournisseur.
+- Ne pas appeler `env.AI.run` depuis une référence d'environnement non enveloppée, même si le chemin Augmentio passe par le même binding Worker.
+- Ne pas créer de compteur MAX2, de plafond indépendant ou de table de neurones parallèle ; l'unique compteur réel demeure `mel_ai_neuron_budget` et les reçus de cutover demeurent gérés par `neuron-cutover.js`.
+- Pour un tick d'arrière-plan, préserver le contexte `background: true` de la bordure scheduled ; un sous-appel MAX2 ne doit pas revenir à la limite interactive.
+- `measureTextNeurons` n'est fiable que pour les modèles connus et une réponse `usage` entière, cohérente et strictement positive côté prompt. La mesure est une preuve d'usage déclarée par le fournisseur, pas un relevé de facturation indépendant. Un résultat inconnu ou non mesurable ne doit jamais être requalifié en coût mesuré.
+- `autonomy-proof.js` exécute un DAG de reprise isolé en mémoire et persiste uniquement une preuve compacte dans le job cible. Cette preuve ne remplace ni l'approbation Teacher, ni le package bridge, ni le receipt de l'appel de production.
+
+La suite `tests/gen2/max2-runtime-neuron-entry.test.mjs` est ajoutée au workflow isolé MAX2. Elle vérifie les modes LEGACY/TRACKED_LEGACY, les SHA de build, l'état de cutover, le double wrapping, le partage de fond, le drainage et les refus fail-closed. Cette qualification reste une suite contractuelle sur SQLite jetable ; elle ne change pas le mode actif en production.
