@@ -37,6 +37,32 @@ test('Pipedream runtime token exchange never sends environment in OAuth body', a
   assert.equal('environment' in body, false);
 });
 
+
+test('Pipedream runtime classifies non-JSON gateway responses without exposing the upstream body', async () => {
+  await assert.rejects(
+    () => pipedreamRuntimeAccessToken(config, {
+      fetcher: async () => new Response('<html>upstream gateway failure</html>', {
+        status: 502,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cf-ray': 'ray-12345',
+        },
+      }),
+    }),
+    error => {
+      assert.equal(error.code, 'PIPEDREAM_AUTH_FAILED_INVALID_RESPONSE');
+      assert.equal(error.status, 502);
+      assert.equal(error.upstream_status, 502);
+      assert.equal(error.upstream_content_type, 'text/html; charset=utf-8');
+      assert.equal(error.upstream_request_id, 'ray-12345');
+      assert.equal(error.upstream_response_format, 'non_json');
+      assert.equal(error.message, 'PIPEDREAM_AUTH_FAILED_INVALID_RESPONSE');
+      assert.equal(error.message.includes('upstream gateway failure'), false);
+      return true;
+    },
+  );
+});
+
 test('Pipedream account inventory retries Development after Production 401', async () => {
   const calls = [];
   const result = await listPipedreamRuntimeAccounts(config, 'adrien', {
