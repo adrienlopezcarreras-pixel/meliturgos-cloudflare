@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {readMax2CutoverEvidence} from '../scripts/read-max2-cutover-evidence.mjs';
+import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
-function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0}={}){
- let versionReads=0,stateReads=0,ownerReads=0;
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false}={}){
+ let versionReads=0,stateReads=0,ownerReads=0,missionReads=0;
  return async(url,init)=>{
   if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
   if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
@@ -14,6 +14,7 @@ function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,own
   if(sql.includes('sqlite_master'))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
   else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
   else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
+  else if(sql.includes('FROM dev_jobs WHERE id=(')){missionReads++;rows=missionChanged&&missionReads>1&&activeMissionRows.length?[{...activeMissionRows[0],updated_at:activeMissionRows[0].updated_at+1}]:activeMissionRows;}
   else{stateReads++;rows=uninitialized?[]:[{phase,revision:stateChanged&&stateReads>1?4:3,worker_sha:sha,open_count:openCount,unresolved_count:unresolvedCount}];}
   return Response.json({success:true,result:[{success:true,meta:{rows_written:writes},results:rows}]});
  };
@@ -95,4 +96,28 @@ test('PR contract checks exact head without credentials or live observation',()=
  assert.ok(job.includes('node --test tests/max2-cutover-readonly-evidence.test.mjs'));
  assert.doesNotMatch(job,/secrets\.|npm ci|read-max2-cutover-evidence\.mjs/);
  assert.equal((w.match(/github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/g)||[]).length,2);
+});
+
+test('read-only report exposes only the canonical single-flight mission projection',async()=>{
+ const activeMissionRows=[{id:'mel-autonomy-mel-founder-01-demo',created_at:100,updated_at:120,status:'TEACHER_APPROVED',requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',goal:'PRIVATE_GOAL',result_json:'PRIVATE_RESULT'}];
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows})});
+ assert.equal(p.ok,true);assert.deepEqual(p.active_mission,{id:'mel-autonomy-mel-founder-01-demo',status:'TEACHER_APPROVED',created_at:100,updated_at:120,candidate_branch_is_canonical:true});
+ assert.equal(p.rows_written,0);assert.equal(p.activation_authorized,false);
+ assert.doesNotMatch(JSON.stringify(p),/PRIVATE_GOAL|PRIVATE_RESULT|goal|result_json/);
+});
+test('canonical mission absence is reported as null and a changing mission invalidates observation',async()=>{
+ const absent=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
+ assert.equal(absent.ok,true);assert.equal(absent.active_mission,null);
+ const changing=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows:[{id:'job-1',created_at:100,updated_at:120,status:'PLANNING',requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy'}],missionChanged:true})});
+ assert.equal(changing.ok,false);assert.equal(changing.code,'CUTOVER_MISSION_CHANGED');assert.equal(changing.activation_authorized,false);
+});
+test('canonical mission diagnostic rejects unexpected identity and status',async()=>{
+ for(const patch of [{requested_by:'owner-chat'},{status:'COMPLETED'},{updated_at:-1}]){
+  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows:[{id:'job-1',created_at:100,updated_at:120,status:'PLANNING',requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',...patch}]})});
+  assert.equal(p.ok,false);assert.equal(p.code,'MAX2_MISSION_INVALID');assert.equal(p.activation_authorized,false);
+ }
+});
+test('canonical mission SQL reuses the runtime single-flight selector and is read-only',()=>{
+ assert.match(ACTIVE_MISSION_SQL,/SELECT id,created_at,updated_at,status,requested_by,candidate_branch FROM dev_jobs WHERE id=\(/);
+ assert.doesNotMatch(ACTIVE_MISSION_SQL,/\\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\\b|;/i);
 });
