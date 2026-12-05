@@ -62,3 +62,17 @@ test('mission inventory endpoint is owner-only, opt-in and read-only',()=>{
  assert.ok(!/\b(UPDATE|DELETE|INSERT)\b/.test(body),'must not mutate state');
  assert.ok(worker.includes('url.pathname==="/api/computer/v1/mission-inventory"&&request.method==="GET"'));
 });
+
+test('owner STOP quarantines mission slot before revoking proposals in opt-in mode',()=>{
+ const start=worker.indexOf('async function ownerHalt(');
+ const end=worker.indexOf('const PC_CONTROL_ACTIONS=',start);
+ assert.ok(start>=0&&end>start);
+ const body=worker.slice(start,end);
+ const persisted=body.indexOf('UPDATE computer_devices SET halted=?');
+ const quarantine=body.indexOf("UPDATE companion_mission_leases SET state='RELEASING'");
+ const revoke=body.indexOf('revokeOpenCompanionProposals(env,id)');
+ assert.ok(persisted>=0&&quarantine>persisted&&revoke>quarantine);
+ assert.ok(body.includes('COMPANION_MISSION_LEASE_ENFORCEMENT==="true"'));
+ assert.ok(body.includes('COMPANION_MISSION_STOP_QUARANTINE_UNAVAILABLE'));
+ assert.ok(!body.includes("state='EXPIRED'"),'STOP must not release a slot');
+});
