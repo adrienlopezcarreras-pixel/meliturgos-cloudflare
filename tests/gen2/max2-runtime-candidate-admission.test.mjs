@@ -47,3 +47,12 @@ test('rejects owner stop even with metered cloud', () => {
   assert.equal(result.kind, 'WAIT');
   assert.equal(result.code, 'MAX2_PREFLIGHT_OWNER_CONTROL_BLOCKED');
 });
+
+test('rejects missing blocker proof instead of assuming no blockers', () => {
+  const unknown = evidence();
+  delete unknown.blockers;
+  const result = evaluateMax2RuntimeCandidateAdmission({ DB, AI: metered }, unknown);
+  assert.equal(result.kind, 'WAIT');
+  assert.equal(result.code, 'MAX2_PREFLIGHT_BLOCKER_PROOF_MISSING');
+  assert.equal(result.providerInvocationAllowed, false);
+});
