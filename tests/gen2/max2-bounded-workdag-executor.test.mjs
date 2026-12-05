@@ -48,8 +48,8 @@ test('fences durable writes after ownership changes during execution', async () 
   const job = { id: 'mission-1', result_json: {} };
   let writes = 0;
   const repository = {
-    get: async () => job,
-    update: async (_id, patch) => { writes++; Object.assign(job, patch); return job; },
+    get: async () => structuredClone(job),
+    update: async (_id, patch) => { writes++; Object.assign(job, structuredClone(patch)); return structuredClone(job); },
   };
   const persistent = new DevJobWorkDagStore(repository, job.id);
   const initial = createWorkDag({
