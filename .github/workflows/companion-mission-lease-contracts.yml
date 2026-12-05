@@ -9,6 +9,7 @@ on:
       - 'migrations/0022_companion_native_quiescence_nonces.sql'
       - 'migrations/0023_companion_mission_proposal_bindings.sql'
       - 'sql/companion-mission-lease-*.sql'
+      - 'sql/companion-mission-proposal-bind.sql'
       - 'sql/companion-six-mission-inventory.sql'
       - 'sql/companion-native-quiescence-*.sql'
       - 'src/devices/companion-mission-*.js'
