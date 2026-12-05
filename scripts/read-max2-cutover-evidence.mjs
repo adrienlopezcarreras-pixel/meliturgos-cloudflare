@@ -17,7 +17,7 @@ const CATALOG_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN
 const STATE_SQL="SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='OPEN') AS open_count,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='UNRESOLVED') AS unresolved_count FROM mel_neuron_meter_cutover WHERE id=1";
 // Reuse the exact single-flight selector used by the autonomy runtime. Only a
 // small allowlisted projection leaves D1; goal, plan, files, patch and results stay private.
-export const ACTIVE_MISSION_SQL=`SELECT id,created_at,updated_at,status,requested_by,candidate_branch
+export const ACTIVE_MISSION_SQL=`SELECT id,created_at,updated_at,status,requested_by,candidate_branch,result_json,files_json,tests_json
  FROM dev_jobs WHERE id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL}) LIMIT 1`;
 
 const LEASE_SQL=`SELECT status,last_seen,
