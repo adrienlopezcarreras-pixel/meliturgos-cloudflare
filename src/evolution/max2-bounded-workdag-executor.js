@@ -12,6 +12,9 @@ export async function runMax2BoundedWorkDag({
 } = {}) {
   if (!store || typeof store.load !== 'function' || typeof store.save !== 'function')
     fail('MAX2_DURABLE_WORK_DAG_STORE_REQUIRED');
+  // A generic load/save store cannot guarantee atomic ownership of a row.
+  // Require an explicit compare-and-swap contract before any mutation.
+  if (store.atomicCompareAndSwap !== true) fail('MAX2_ATOMIC_WORK_DAG_STORE_REQUIRED');
   if (typeof verifyFence !== 'function') fail('MAX2_AUTHORITATIVE_FENCE_REQUIRED');
   if (typeof candidateSha !== 'string' || !/^[a-f0-9]{40}$/i.test(candidateSha))
     fail('MAX2_CANDIDATE_SHA_REQUIRED');
