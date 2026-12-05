@@ -22,6 +22,13 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerH
   if(!Array.isArray(result)&&result?.success===false)return unavailable('D1_INVENTORY_QUERY_FAILED');
   const rows=Array.isArray(result)?result:result?.results;
   if(!Array.isArray(rows)||rows.length!==6||rows.some((row,i)=>row?.missionId!==MISSIONS[i]))return unavailable('INVALID_INVENTORY_ROWS');
+  // The aggregate lock count must agree across all six rows. A single locked
+  // lease cannot simultaneously belong to multiple canonical missions.
+  const counts=rows.map(row=>row.lockedLeaseCount);
+  const count=counts[0];
+  const visibleLeases=rows.filter(row=>row.leaseState==='ACTIVE'||row.leaseState==='RELEASING').length;
+  if(counts.some(value=>value!==count)||!Number.isSafeInteger(count)||count<0||count>1||
+   visibleLeases>count)return unavailable('INCONSISTENT_GLOBAL_LEASE_STATE');
   const missions=rows.map(row=>{
    // Null/missing D1 counts must never coerce to zero (apparently unlocked).
    const locked=row.lockedLeaseCount;
