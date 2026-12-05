@@ -56,6 +56,15 @@ test('read-only six-mission inventory never asserts native control or free reass
   raw.prepare('INSERT INTO companion_mission_leases(lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)').run('lease-000000000001','pc-1','03','a'.repeat(64),'ACTIVE',nowMs-1000,nowMs+30000,nowMs-500,nowMs,nowMs);
   result=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs});
   assert.equal(result.missions[3].status,'RESERVED_NOT_NATIVE_VERIFIED');
+  // D1 responses must not describe a lease as reserved if chronology is impossible.
+  for(const field of ['heartbeatAtMs','expiresAtMs']){
+   const chronologyDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map(row=>row.missionId==='03'?{...row,[field]:field==='heartbeatAtMs'?nowMs-2000:nowMs-1001}:row)})})})};
+   const chronology=await readCompanionSixMissionInventory({db:chronologyDb,deviceId:'pc-1',nowMs});
+   assert.equal(chronology.ok,true);
+   assert.equal(chronology.missions[3].status,'INVALID_LEASE_TIMESTAMPS_BUT_LOCKED');
+   assert.equal(chronology.missions[3].canReassign,false);
+  }
+
   const stopped=await readCompanionSixMissionInventory({db,deviceId:'pc-1',nowMs,ownerHalted:true});
   assert.equal(stopped.missions[3].status,'OWNER_STOP_ACTIVE_LEASE_BUT_LOCKED');
   assert.equal(stopped.missions[3].canReassign,false);
