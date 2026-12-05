@@ -31,6 +31,7 @@ test('Pipedream runtime token exchange never sends environment in OAuth body', a
   assert.equal(token, 'server-token');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, 'https://api.pipedream.com/v1/oauth/token');
+  assert.equal(calls[0].init.headers['x-pd-environment'], 'production');
   const body = JSON.parse(calls[0].init.body);
   assert.equal(body.grant_type, 'client_credentials');
   assert.equal('environment' in body, false);
