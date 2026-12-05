@@ -36,3 +36,25 @@ test('only lease holder is marked owned and a stale slot remains locked',()=>{
   assert.equal(rows('pc-1').every(r=>r.can_reassign===0),true);
  }finally{db.close();}
 });
+
+test('unlisted mission holding device cannot masquerade as an idle PC',()=>{
+ const {db,acquire,rows}=fixture();try{
+  assert.equal(acquire.run('lease-000000000099','pc-1','unexpected','b'.repeat(64),NOW,NOW+30000,60000).changes,1);
+  const result=rows();
+  assert.equal(result.length,6);
+  for(const row of result){
+   assert.equal(row.diagnostic_status,'UNLISTED_MISSION_HOLDS_DEVICE');
+   assert.equal(row.device_locked_lease_count,1);
+   assert.equal(row.can_reassign,0);
+   assert.equal(row.native_control_verified,0);
+  }
+  assert.equal(rows('pc-2').every(row=>row.device_locked_lease_count===0),true);
+ }finally{db.close();}
+});
+test('listed owner does not trigger an unlisted-owner warning',()=>{
+ const {db,acquire,rows}=fixture();try{
+  acquire.run('lease-000000000001','pc-1','03','a'.repeat(64),NOW,NOW+30000,60000);
+  assert.equal(rows().every(row=>row.device_locked_lease_count===1),true);
+  assert.ok(!rows().some(row=>row.diagnostic_status==='UNLISTED_MISSION_HOLDS_DEVICE'));
+ }finally{db.close();}
+});
