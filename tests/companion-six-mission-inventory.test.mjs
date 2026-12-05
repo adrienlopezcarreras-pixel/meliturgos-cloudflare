@@ -39,7 +39,7 @@ test('only lease holder is marked owned and a stale slot remains locked',()=>{
 
 test('unlisted mission holding device cannot masquerade as an idle PC',()=>{
  const {db,acquire,rows}=fixture();try{
-  assert.equal(acquire.run('lease-000000000099','pc-1','unexpected','b'.repeat(64),NOW,NOW+30000,60000).changes,1);
+  // Simulate a legacy/imported row; current acquisition must reject this owner.\n  db.prepare("INSERT INTO companion_mission_leases (lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)").run('lease-000000000099','pc-1','unexpected','b'.repeat(64),'ACTIVE',NOW,NOW+30000,NOW,NOW,NOW);
   const result=rows();
   assert.equal(result.length,6);
   for(const row of result){
@@ -56,5 +56,15 @@ test('listed owner does not trigger an unlisted-owner warning',()=>{
   acquire.run('lease-000000000001','pc-1','03','a'.repeat(64),NOW,NOW+30000,60000);
   assert.equal(rows().every(row=>row.device_locked_lease_count===1),true);
   assert.ok(!rows().some(row=>row.diagnostic_status==='UNLISTED_MISSION_HOLDS_DEVICE'));
+ }finally{db.close();}
+});
+
+test('new acquisitions reject noncanonical mission identifiers',()=>{
+ const {db,acquire,rows}=fixture();try{
+  for(const mission of ['unexpected','6','03-extra','']){
+   assert.equal(acquire.run('lease-000000000099','pc-1',mission,'b'.repeat(64),NOW,NOW+30000,60000).changes,0,mission);
+  }
+  assert.equal(rows().every(row=>row.device_locked_lease_count===0),true);
+  assert.equal(acquire.run('lease-000000000001','pc-1','03','a'.repeat(64),NOW,NOW+30000,60000).changes,1);
  }finally{db.close();}
 });
