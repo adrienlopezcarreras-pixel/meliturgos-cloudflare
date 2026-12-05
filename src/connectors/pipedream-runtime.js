@@ -88,7 +88,11 @@ export async function loadPipedreamRuntimeConfig(env = {}, owner = '') {
 export async function pipedreamRuntimeAccessToken(config, { fetcher = fetch, signal } = {}) {
   const body = await fetchJson(fetcher, 'https://api.pipedream.com/v1/oauth/token', {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'x-pd-environment': environment(config),
+    },
     body: JSON.stringify({
       grant_type: 'client_credentials',
       client_id: clean(config?.client_id, 1000),
