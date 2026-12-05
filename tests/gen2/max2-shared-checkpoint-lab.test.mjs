@@ -74,6 +74,8 @@ test('receipt reconciliation reports absent receipts without inventing dispatch 
  assert.equal(result.kind,'RECEIPT_RECONCILIATION_OBSERVED');
  assert.deepEqual(result.steps.map(x=>x.status),['ABSENT','ABSENT']);
  assert.deepEqual(result.steps.map(x=>x.reconciliation),['NO_RECEIPT','NO_RECEIPT']);
+ assert.equal(result.syntheticOnly,true);
+ assert.equal(result.productionReceiptEvidence,false);
  assert.equal(result.automaticRetryAllowed,false);
  assert.equal(result.automaticSettlementAllowed,false);
  assert.equal(result.providerDispatchAllowed,false);
@@ -91,8 +93,9 @@ test('STARTED receipt is ambiguous and blocks automatic replay',()=>fixture(asyn
  await run(db,0,null);
  const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
  assert.equal(result.steps[0].status,'STARTED');
- assert.equal(result.steps[0].reconciliation,'AMBIGUOUS_EXTERNAL_OUTCOME');
- assert.equal(result.ambiguousCount,1);
+ assert.equal(result.steps[0].reconciliation,'SYNTHETIC_STARTED_NO_EXTERNAL_CALL');
+ assert.equal(result.syntheticOnly,true);
+ assert.equal(result.productionReceiptEvidence,false);
  assert.equal(result.automaticRetryAllowed,false);
  assert.equal(result.providerDispatchAllowed,false);
 }));
@@ -100,9 +103,9 @@ test('SETTLED receipt exposes only measured cost and evidence digest',()=>fixtur
  await run(db,0,80);
  const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
  assert.equal(result.steps[0].status,'SETTLED');
- assert.equal(result.steps[0].reconciliation,'SETTLEMENT_CONFIRMED');
- assert.equal(result.steps[0].actualNeurons,80);
- assert.equal(result.steps[0].evidenceDigest,proofs[1].evidenceDigest);
+ assert.equal(result.steps[0].reconciliation,'SYNTHETIC_SETTLEMENT_RECORDED');
+ assert.equal(result.steps[0].syntheticActualNeurons,80);
+ assert.equal(result.steps[0].syntheticEvidenceDigest,proofs[1].evidenceDigest);
  assert.equal(result.steps[1].status,'ABSENT');
  assert.equal(result.automaticSettlementAllowed,false);
 }));
@@ -120,10 +123,11 @@ test('cancellation evidence is joined to the exact mission and tail without muta
  const cancelled=await cancelGlobalQuotaChainLab(db,{missionId:a.missionId,tailId:a.id,day,now,expectedStatus:'SETTLED',evidence:dg(99)});
  assert.equal(cancelled.kind,'COMMITTED');
  const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
- assert.equal(result.cancellation.status,'CANCELLED');
+ assert.equal(result.cancellation.status,'SYNTHETIC_CANCELLED');
+ assert.equal(result.productionReceiptEvidence,false);
  assert.equal(result.cancellation.tailId,a.id);
  assert.equal(result.steps[0].status,'SETTLED');
- assert.equal(result.steps[0].reconciliation,'SETTLEMENT_CONFIRMED');
+ assert.equal(result.steps[0].reconciliation,'SYNTHETIC_SETTLEMENT_RECORDED');
 }));
 test('receipt reconciliation uses SELECT statements only',()=>fixture(async db=>{
  const statements=[];
