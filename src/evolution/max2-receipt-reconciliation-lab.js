@@ -47,6 +47,7 @@ export async function readMax2ReceiptReconciliationLab(db,s,{plan,configuredCap}
    if(row.day!==request.day||row.estimate!==request.estimate||row.reserve!==request.reserve
       ||row.cap!==request.cap||row.mission_id!==missionId
       ||row.predecessor!==request.predecessor||!STATUSES.has(row.status))throw Error('RECEIPT_CONTEXT_INVALID');
+   if(['RESERVED','RELEASED'].includes(row.status)&&journal.state!=='ABSENT')throw Error('RECEIPT_JOURNAL_STATE_CONFLICT');
    if(row.status==='SETTLED'&&(!uint(row.actual)||!digest(row.evidence)))throw Error('RECEIPT_SETTLEMENT_INVALID');
    if(row.status!=='SETTLED'&&(row.actual!==null||row.evidence!==null))throw Error('RECEIPT_TERMINAL_FIELDS_INVALID');
    if(row.status==='STARTED'){
@@ -65,6 +66,6 @@ export async function readMax2ReceiptReconciliationLab(db,s,{plan,configuredCap}
    unresolvedStartCount:unresolvedStarts,journaledUnsettledCount:journaledUnsettled,unsettledCount:unsettled,
    syntheticOnly:true,productionReceiptEvidence:false,automaticRetryAllowed:false,automaticSettlementAllowed:false,providerDispatchAllowed:false};
  } catch(error) {
-  return wait(['RECEIPT_CONTEXT_INVALID','RECEIPT_SETTLEMENT_INVALID','RECEIPT_TERMINAL_FIELDS_INVALID','RECEIPT_JOURNAL_INVALID'].includes(error?.message)?error.message:'RECEIPT_RECONCILIATION_UNAVAILABLE');
+  return wait(['RECEIPT_CONTEXT_INVALID','RECEIPT_SETTLEMENT_INVALID','RECEIPT_TERMINAL_FIELDS_INVALID','RECEIPT_JOURNAL_INVALID','RECEIPT_JOURNAL_STATE_CONFLICT'].includes(error?.message)?error.message:'RECEIPT_RECONCILIATION_UNAVAILABLE');
  }
 }
