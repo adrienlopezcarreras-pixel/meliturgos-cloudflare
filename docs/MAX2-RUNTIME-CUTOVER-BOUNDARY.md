@@ -69,3 +69,15 @@ Conséquences pour MAX2 :
 - `autonomy-proof.js` exécute un DAG de reprise isolé en mémoire et persiste uniquement une preuve compacte dans le job cible. Cette preuve ne remplace ni l'approbation Teacher, ni le package bridge, ni le receipt de l'appel de production.
 
 La suite `tests/gen2/max2-runtime-neuron-entry.test.mjs` est ajoutée au workflow isolé MAX2. Elle vérifie les modes LEGACY/TRACKED_LEGACY, les SHA de build, l'état de cutover, le double wrapping, le partage de fond, le drainage et les refus fail-closed. Cette qualification reste une suite contractuelle sur SQLite jetable ; elle ne change pas le mode actif en production.
+
+
+## 7. Reprise des missions — réutiliser le Work-DAG existant
+
+Le contrat de reprise ne doit pas être dupliqué dans MAX2. `src/work/work-dag.js` fournit déjà `WorkDagRunner`, `DevJobWorkDagStore`, `verifyWorkDag` et `workMissionReceipt`. Le runner persiste chaque transition de nœud, limite le nombre de nœuds par invocation, vérifie le SHA candidat lorsqu'il est fourni, et distingue trois situations de redémarrage :
+- Nœud `RUNNING` idempotent : remise en `PENDING`, purge de ses artefacts non confirmés et nouvel essai après réacquisition légitime du propriétaire.
+- Nœud `RUNNING` non idempotent : passe durablement en `BLOCKED/INTERRUPTED_NON_IDEMPOTENT_NODE`; aucun exécuteur et aucun nœud aval n'est lancé.
+- DAG déjà `COMPLETED` et intègre : vérifié en lecture seule, sans réécriture du checkpoint ni nouvelle invocation.
+
+`workMissionReceipt` ne considère pas l'enqueue comme une exécution : il exige une demande persistée, des événements de complétion pour chaque nœud, un statut terminal complet, au moins un artefact et une empreinte intègre. MAX2 devra l'utiliser comme source de preuve d'exécution de la mission, en plus et non à la place des quatre preuves de phase MAX2 et des reçus de fournisseur.
+
+La suite `tests/work-dag-resume.test.mjs` est ajoutée au workflow isolé MAX2. Son but est de qualifier la dépendance de reprise existante (perte de bail, nœuds idempotents/non idempotents, mission terminale) sur les mêmes commits que les contrats MAX2. Cela ne modifie ni ne déploie le Work-DAG. L'exécution du test ne constitue pas un appel réel à un fournisseur.
