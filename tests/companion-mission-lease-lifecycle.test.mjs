@@ -49,7 +49,7 @@ test('terminal release fails closed even with correct owner credentials',()=>{
    assert.equal(release(db,bad),0);
   }
   assert.equal(release(db),0);
-  assert.deepEqual(db.prepare('SELECT state,release_reason FROM companion_mission_leases').get(),{state:'ACTIVE',release_reason:null});
+  assert.deepEqual({...db.prepare('SELECT state,release_reason FROM companion_mission_leases').get()},{state:'ACTIVE',release_reason:null});
   assert.equal(acquire(db,{lease:'lease-000000000002',mission:'02'}),0);
  }finally{db.close();}
 });
