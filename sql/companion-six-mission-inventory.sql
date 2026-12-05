@@ -11,7 +11,7 @@ WITH missions(mission_id) AS (
 )
 SELECT m.mission_id, s.lease_id, s.state AS lease_state,
  CASE
-  WHEN s.lease_id IS NULL AND EXISTS (SELECT 1 FROM current_slot) THEN 'UNLISTED_MISSION_HOLDS_DEVICE'
+  WHEN s.lease_id IS NULL AND EXISTS (SELECT 1 FROM current_slot WHERE mission_id NOT IN (SELECT mission_id FROM missions)) THEN 'UNLISTED_MISSION_HOLDS_DEVICE'
   WHEN s.lease_id IS NULL THEN 'NO_ACTIVE_LEASE_NOT_PROOF_OF_IDLE'
   WHEN s.state='RELEASING' THEN 'QUARANTINED'
   WHEN ?2<s.issued_at THEN 'CLOCK_BEFORE_ISSUE_BUT_STILL_LOCKED'
