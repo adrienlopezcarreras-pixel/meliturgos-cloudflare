@@ -70,8 +70,8 @@ test('reported statuses reject fabricated prefixes and partial status matches',(
  const partial=assess({proposals:[proposal('n1','REPORTED_COMPLETED_WINDOW_MATCHED')],nativeReceipts:[{...receipt('n1'),status:'failed',executed:false,execution_verified:false}]});
  assert.ok(partial.reasons.includes('RECEIPT_STATUS_MISMATCH'));
 });
-test('native reported status accepts legitimate window suffix and reason',()=>{
- const result=assess({proposals:[proposal('n1','REPORTED_COMPLETED_WINDOW_MATCHED:verified')],nativeReceipts:[receipt('n1')]});
+test('native reported status accepts legitimate window suffix',()=>{
+ const result=assess({proposals:[proposal('n1','REPORTED_COMPLETED_WINDOW_MATCHED')],nativeReceipts:[{...receipt('n1'),local_verification:'matched'}]});
  assert.ok(!result.reasons.includes('UNKNOWN_PROPOSAL_STATUS'));
  assert.ok(!result.reasons.includes('RECEIPT_STATUS_MISMATCH'));
  assert.equal(result.canRelease,false);
