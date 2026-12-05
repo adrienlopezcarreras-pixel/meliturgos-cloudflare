@@ -3,6 +3,9 @@ import {pathToFileURL} from 'node:url';
 import {observeProductionProvenance} from './read-production-provenance.mjs';
 import {readAutonomyD1Evidence} from './read-autonomy-d1-evidence.mjs';
 import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from '../src/evolution/provider-exhaustion-rotation.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY} from '../src/evolution/autonomy-runtime-lease.js';
+import {MAINTENANCE_FENCE_ID} from '../src/maintenance/maintenance-gate.js';
+import {DEFAULT_DAILY_NEURON_CAP,BACKGROUND_NEURON_SHARE} from '../src/augmentio/neuron-budget.js';
 const schema='mel.max2.cutover-readonly.v1';
 const wait=code=>({ok:false,schema,code,activation_authorized:false});
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
@@ -14,6 +17,49 @@ const STATE_SQL="SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neur
 // small allowlisted projection leaves D1; goal, plan, files, patch and results stay private.
 export const ACTIVE_MISSION_SQL=`SELECT id,created_at,updated_at,status,requested_by,candidate_branch
  FROM dev_jobs WHERE id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL}) LIMIT 1`;
+
+const LEASE_SQL=`SELECT status,last_seen,
+ (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
+ FROM dev_bridge_state WHERE bridge_id=? LIMIT 1`;
+const MAINTENANCE_SQL=`SELECT status,metadata_json,
+ (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
+ FROM dev_bridge_state WHERE bridge_id=? LIMIT 1`;
+const BUDGET_TABLE_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name='mel_ai_neuron_budget'";
+const BUDGET_SQL="SELECT day,neurons,calls,refused FROM mel_ai_neuron_budget WHERE day=strftime('%Y-%m-%d','now') LIMIT 1";
+function sanitizeLease(rows){
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_LEASE_INVALID');
+ if(!rows.length)return {state:'ABSENT'};
+ const r=rows[0];
+ if(typeof r.status!=='string'||!uint(r.last_seen)||!uint(r.observed_now))throw Error('MAX2_LEASE_INVALID');
+ if(r.status==='RELEASED')return {state:'RELEASED'};
+ if(!r.status.startsWith('LEASED:'))return {state:'UNKNOWN'};
+ return {state:r.last_seen>r.observed_now?'ACTIVE':'EXPIRED',expires_at:r.last_seen};
+}
+function sanitizeMaintenance(rows){
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_MAINTENANCE_INVALID');
+ if(!rows.length)return {state:'CLEAR'};
+ const r=rows[0];
+ if(typeof r.status!=='string'||!uint(r.observed_now))throw Error('MAX2_MAINTENANCE_INVALID');
+ if(r.status!=='PAUSED')return {state:'CLEAR'};
+ let meta;try{meta=JSON.parse(r.metadata_json||'{}');}catch{return {state:'UNVERIFIED'};}
+ if(!uint(meta.expires_at)||typeof meta.lease_id!=='string'||!meta.lease_id)return {state:'UNVERIFIED'};
+ return {state:r.observed_now>=meta.expires_at?'EXPIRED_REQUIRES_RECOVERY':'IN_PROGRESS',expires_at:meta.expires_at};
+}
+async function budgetSnapshot(select){
+ const tables=await select(BUDGET_TABLE_SQL);
+ if(!Array.isArray(tables)||tables.length>1)throw Error('MAX2_BUDGET_SCHEMA_INVALID');
+ if(!tables.length)return {state:'SCHEMA_ABSENT'};
+ const rows=await select(BUDGET_SQL);
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_BUDGET_INVALID');
+ if(!rows.length)return {state:'NO_TODAY_ROW'};
+ const r=rows[0];
+ if(typeof r.day!=='string'||!/^\\d{4}-\\d{2}-\\d{2}$/.test(r.day)||![r.neurons,r.calls,r.refused].every(uint))throw Error('MAX2_BUDGET_INVALID');
+ const defaultCap=DEFAULT_DAILY_NEURON_CAP;
+ return {state:'OBSERVED',day:r.day,neurons:r.neurons,calls:r.calls,refused:r.refused,
+  default_daily_cap:defaultCap,default_background_cap:Math.floor(defaultCap*BACKGROUND_NEURON_SHARE),
+  above_default_background_share:r.neurons>=Math.floor(defaultCap*BACKGROUND_NEURON_SHARE)};
+}
+
 const MISSION_STATUSES=new Set(['QUEUED','PLANNING','CLAIMED','COUNCIL_COMPLETE','TEACHER_APPROVED','REPAIR_REQUIRED','READY_FOR_REVIEW','WAITING_TEACHER']);
 function sanitizeActiveMission(rows){
  if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_MISSION_AMBIGUOUS');
@@ -53,27 +99,40 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   return {phase:r.phase,revision:r.revision,worker_sha:r.worker_sha,open_count:r.open_count,unresolved_count:r.unresolved_count};
  }
  async function missionSnapshot(){return sanitizeActiveMission(await select(ACTIVE_MISSION_SQL));}
+ async function runtimeSnapshot(){
+  const lease=sanitizeLease(await select(LEASE_SQL.replace('WHERE bridge_id=? LIMIT 1','WHERE bridge_id=\\''+AUTONOMY_RUNTIME_LEASE_KEY+'\\' LIMIT 1')));
+  const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL.replace('WHERE bridge_id=? LIMIT 1','WHERE bridge_id=\\''+MAINTENANCE_FENCE_ID+'\\' LIMIT 1')));
+  const budget=await budgetSnapshot(select);
+  return {lease,maintenance,budget};
+ }
  try{
   const before=await observeProductionProvenance(access);
   const first=await snapshot();
   const firstMission=await missionSnapshot();
+  const firstRuntime=await runtimeSnapshot();
   const control=await readAutonomyD1Evidence({...access,databaseId});
   if(!control.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   const second=await snapshot();
   const secondMission=await missionSnapshot();
+  const secondRuntime=await runtimeSnapshot();
   const controlAfter=await readAutonomyD1Evidence({...access,databaseId});
   if(!controlAfter.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   if(JSON.stringify(ownerSnapshot(control))!==JSON.stringify(ownerSnapshot(controlAfter)))return wait('CUTOVER_OWNER_CONTROL_CHANGED');
   const after=await observeProductionProvenance(access);
   if(before.deployed_sha!==after.deployed_sha||before.cloudflare_version_id!==after.cloudflare_version_id||JSON.stringify(first)!==JSON.stringify(second))return wait('CUTOVER_OBSERVATION_CHANGED');
   if(JSON.stringify(firstMission)!==JSON.stringify(secondMission))return wait('CUTOVER_MISSION_CHANGED');
+  if(JSON.stringify(firstRuntime)!==JSON.stringify(secondRuntime))return wait('CUTOVER_RUNTIME_STATE_CHANGED');
   const blockers=['INDEPENDENT_OLD_WORKER_DRAIN_PROOF_REQUIRED','SHARED_RUNTIME_NOT_ACTIVATED'];
   if(first.phase!=='SHARED_READY')blockers.push('TRACKED_DRAIN_NOT_COMPLETE');
   if(first.worker_sha&&first.worker_sha!==after.deployed_sha)blockers.push('CUTOVER_WORKER_SHA_MISMATCH');
   if(first.open_count||first.unresolved_count)blockers.push('UNRESOLVED_TRACKED_CALLS');
   if(control.paused||!control.max_autonomy)blockers.push('OWNER_CONTROL_NOT_RUNNING');
+  if(secondRuntime.lease.state!=='ACTIVE')blockers.push('AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE');
+  if(secondRuntime.maintenance.state!=='CLEAR')blockers.push('MAINTENANCE_FENCE_NOT_CLEAR');
+  if(secondRuntime.budget.state!=='OBSERVED')blockers.push('NEURON_BUDGET_NOT_OBSERVED');
+  else if(secondRuntime.budget.above_default_background_share)blockers.push('BACKGROUND_NEURON_SHARE_EXHAUSTED');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
-  return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
  }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
