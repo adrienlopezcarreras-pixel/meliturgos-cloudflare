@@ -336,14 +336,14 @@ jobs:
           $cer = Join-Path $root 'fixture.cer'
           Set-Content -LiteralPath $ps1 -Value 'Write-Output "Authenticode fixture"' -Encoding UTF8
           Set-Content -LiteralPath $cs -Value 'public static class Fixture { public static void Main() {} }' -Encoding UTF8
-          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           & $compiler /nologo /target:exe /out:$exe $cs
           if ($LASTEXITCODE -ne 0) { throw 'AUTHENTICODE_FIXTURE_COMPILE_FAILED' }
           $cert = $null
           try {
-            $cert = New-SelfSignedCertificate -Subject 'CN=MEL Companion CI Signing Fixture' -Type CodeSigningCert -CertStoreLocation 'Cert:\\CurrentUser\\My'
+            $cert = New-SelfSignedCertificate -Subject 'CN=MEL Companion CI Signing Fixture' -Type CodeSigningCert -CertStoreLocation 'Cert:\CurrentUser\My'
             Export-Certificate -Cert $cert -FilePath $cer | Out-Null
-            Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\\CurrentUser\\Root' | Out-Null
+            Import-Certificate -FilePath $cer -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
             foreach ($path in @($ps1,$exe)) {
               $signed = Set-AuthenticodeSignature -FilePath $path -Certificate $cert -HashAlgorithm SHA256
               if ($signed.Status -ne 'Valid') { throw "AUTHENTICODE_FIXTURE_SIGN_FAILED:$([IO.Path]::GetFileName($path)):$($signed.Status)" }
@@ -354,8 +354,8 @@ jobs:
           } finally {
             if ($null -ne $cert) {
               $thumb = $cert.Thumbprint
-              Remove-Item -LiteralPath "Cert:\\CurrentUser\\My\\$thumb" -Force -ErrorAction SilentlyContinue
-              Remove-Item -LiteralPath "Cert:\\CurrentUser\\Root\\$thumb" -Force -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath "Cert:\CurrentUser\My\$thumb" -Force -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath "Cert:\CurrentUser\Root\$thumb" -Force -ErrorAction SilentlyContinue
               $cert.Dispose()
             }
             Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
