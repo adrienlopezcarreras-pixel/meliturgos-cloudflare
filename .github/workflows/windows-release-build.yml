@@ -265,6 +265,8 @@ jobs:
           for(const [key,value] of Object.entries(plan))appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');
           console.log(JSON.stringify(plan));
           JS
+      - name: Companion signing migration invariants (read-only)
+        run: python3 -m unittest discover -s tests/windows -p 'test_artifact_signing_migration_contract.py' -v
       - name: Install exact lockfile
         if: steps.route.outputs.package == 'true'
         run: npm ci
