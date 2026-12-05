@@ -705,6 +705,7 @@ jobs:
 
       - name: Qualify positive external signing finalization with ephemeral Windows code-signing certificate
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -719,12 +720,15 @@ jobs:
           $testRelease = "artifacts/windows/MEL-Windows-$testVersion.release.json"
           $testZip = "artifacts/windows/MEL-Windows-$testVersion.zip"
           try {
+            Write-Host 'POSITIVE_SIGN_TEST:copy-stage'
             Copy-Item -LiteralPath $sourceStage -Destination $testStage -Recurse
             $testProof.version = $testVersion
             $testProof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+            Write-Host 'POSITIVE_SIGN_TEST:create-ephemeral-certificate'
             $cert = New-SelfSignedCertificate -Subject "CN=MEL Companion CI Signing Test" -Type CodeSigningCert -CertStoreLocation 'Cert:\CurrentUser\My'
             Export-Certificate -Cert $cert -FilePath $cerPath | Out-Null
             Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+            Write-Host 'POSITIVE_SIGN_TEST:trust-ephemeral-certificate'
             foreach ($file in @(
               Get-ChildItem -LiteralPath $testStage -Filter '*.ps1' -File
               Get-ChildItem -LiteralPath $testStage -Filter '*.exe' -File
@@ -734,7 +738,9 @@ jobs:
                 throw "WINDOWS_EXTERNAL_SIGN_POSITIVE_SIGN_FAILED:$($file.Name):$($signature.Status)"
               }
             }
+            Write-Host 'POSITIVE_SIGN_TEST:finalize-package'
             ./scripts/build-windows-release.ps1 -Version $testVersion -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning
+            Write-Host 'POSITIVE_SIGN_TEST:verify-release-manifest'
             $release = Get-Content -Raw -LiteralPath $testRelease | ConvertFrom-Json
             if ($release.signed -ne $true) { throw 'WINDOWS_EXTERNAL_SIGN_POSITIVE_RELEASE_NOT_SIGNED' }
             if (!(Test-Path -LiteralPath $testZip -PathType Leaf)) { throw 'WINDOWS_EXTERNAL_SIGN_POSITIVE_ARCHIVE_MISSING' }
