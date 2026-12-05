@@ -394,16 +394,6 @@ async function ownerHalt(request,env,halted){
   if(!await revokeOpenCompanionProposals(env,id))
    return json({ok:false,code:"COMPANION_PROPOSAL_STOP_REVOCATION_FAILED"},503);
  }
- if(halted&&env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"){
-  // Revoke open proposals first, then quarantine the mission slot; never release it.
-  // Missing migration or failed D1 write must be reported, not silently ignored.
-  try{
-   const stopAt=Date.now();
-   const quarantine=await env.DB.prepare("UPDATE companion_mission_leases SET state='RELEASING',updated_at=? WHERE device_id=? AND state='ACTIVE' AND updated_at<=?")
-    .bind(stopAt,id,stopAt).run();
-   if(!quarantine||quarantine.success===false)return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNCONFIRMED"},503);
-  }catch{return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNAVAILABLE"},503);}
- }
  let cancelledPending=0;
  if(halted){
   // STOP is not a pause: queued work must not resume without new approval.
@@ -426,6 +416,16 @@ async function ownerHalt(request,env,halted){
   if(!cancelled||cancelled.success===false)
    return json({ok:false,code:"COMPUTER_HALT_RUNNING_CANCELLATION_FAILED"},503);
   cancelledRunning=Number(cancelled.meta?.changes||0);
+ }
+ if(halted&&env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"){
+  // After revocation and command cancellation, quarantine the slot; never release it.
+  // Missing migration or failed D1 write must be reported, not silently ignored.
+  try{
+   const stopAt=Date.now();
+   const quarantine=await env.DB.prepare("UPDATE companion_mission_leases SET state='RELEASING',updated_at=? WHERE device_id=? AND state='ACTIVE' AND updated_at<=?")
+    .bind(stopAt,id,stopAt).run();
+   if(!quarantine||quarantine.success===false)return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNCONFIRMED"},503);
+  }catch{return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNAVAILABLE"},503);}
  }
  return json({ok:true,computer:normalizeDevice(row),cancelled_pending:cancelledPending,cancelled_running:cancelledRunning});
 }
