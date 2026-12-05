@@ -603,6 +603,50 @@ jobs:
             throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_ARCHIVE'
           }
 
+      - name: Reject added or missing file after external signing preparation
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $added = Join-Path $stage 'unauthorized-extra.txt'
+          Set-Content -LiteralPath $added -Value 'unexpected file' -Encoding UTF8
+          try {
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH') {
+              throw "WINDOWS_EXTERNAL_SIGN_ADDED_FILE_NOT_REJECTED:$caught"
+            }
+          } finally {
+            Remove-Item -LiteralPath $added -Force -ErrorAction SilentlyContinue
+          }
+          $asset = Get-ChildItem -LiteralPath $stage -File |
+            Where-Object { $_.Extension -notin @('.ps1', '.exe') } |
+            Sort-Object Name | Select-Object -First 1
+          if ($null -eq $asset) { throw 'WINDOWS_EXTERNAL_SIGN_REMOVAL_TEST_ASSET_MISSING' }
+          $backup = [System.IO.File]::ReadAllBytes($asset.FullName)
+          try {
+            Remove-Item -LiteralPath $asset.FullName -Force
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH') {
+              throw "WINDOWS_EXTERNAL_SIGN_REMOVED_FILE_NOT_REJECTED:$caught"
+            }
+          } finally {
+            [System.IO.File]::WriteAllBytes($asset.FullName, $backup)
+          }
+          if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
+            throw 'WINDOWS_EXTERNAL_SIGN_INVENTORY_FALSE_RELEASE'
+          }
+
       - name: Reject tampered unsigned asset after external signing preparation
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
