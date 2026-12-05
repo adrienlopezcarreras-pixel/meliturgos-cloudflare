@@ -381,6 +381,14 @@ async function ownerArchiveDevice(request,env){
 async function ownerHalt(request,env,halted){
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);
  const b=await request.json().catch(()=>({}));const id=safe(b.computer_id);
+ if(!halted&&env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"){
+  // A quarantined or expired mission lease is not proof of native idleness.
+  // Never resume the device while a mission slot remains locked.
+  try{
+   const locked=await env.DB.prepare("SELECT lease_id FROM companion_mission_leases WHERE device_id=? AND state IN ('ACTIVE','RELEASING') LIMIT 1").bind(id).first();
+   if(locked)return json({ok:false,code:"COMPANION_MISSION_RESUME_LEASE_LOCKED"},409);
+  }catch{return json({ok:false,code:"COMPANION_MISSION_RESUME_LEASE_STATE_UNAVAILABLE"},503);}
+ }
  const updated=await env.DB.prepare(`UPDATE computer_devices SET halted=? WHERE id=?
    AND (?=1 OR json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.association_archived_at') IS NULL)`)
    .bind(halted?1:0,id,halted?1:0).run();
