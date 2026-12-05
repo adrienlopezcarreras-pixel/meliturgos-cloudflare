@@ -21,13 +21,13 @@ test('first acquisition wins, competing mission cannot take active slot',()=>{
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM companion_mission_leases WHERE state='ACTIVE'").get().n,1);
  }finally{db.close();}
 });
-test('releasing slot remains exclusive until terminal reconciliation',()=>{
+test('releasing slot remains exclusive without native terminal proof',()=>{
  const db=fixture();try{
   assert.equal(acquire(db),1);
   db.prepare("UPDATE companion_mission_leases SET state='RELEASING'").run();
   assert.equal(acquire(db,{lease:'lease-000000000002',mission:'02'}),0);
-  assert.equal(release(db),1);
-  assert.equal(acquire(db,{lease:'lease-000000000002',mission:'02'}),1);
+  assert.equal(release(db),0);
+  assert.equal(acquire(db,{lease:'lease-000000000002',mission:'02'}),0);
  }finally{db.close();}
 });
 test('same lease id cannot be duplicated and different devices can own slots',()=>{
@@ -42,14 +42,14 @@ test('acquisition refuses invalid or unbounded lease lifetime',()=>{
   const db=fixture();try{assert.equal(acquire(db,bad),0);}finally{db.close();}
  }
 });
-test('terminal transition requires exact owner capability and audit reason',()=>{
+test('terminal release fails closed even with correct owner credentials',()=>{
  const db=fixture();try{
   assert.equal(acquire(db),1);
   for(const bad of [{mission:'02'},{device:'pc-2'},{lease:'lease-000000000002'},{hash:'b'.repeat(64)},{reason:''},{reason:null},{state:'ACTIVE'}]){
    assert.equal(release(db,bad),0);
   }
-  assert.equal(release(db),1);
   assert.equal(release(db),0);
-  assert.deepEqual(db.prepare('SELECT state,release_reason FROM companion_mission_leases').get(),{state:'REVOKED',release_reason:'OWNER_RELEASE'});
+  assert.deepEqual(db.prepare('SELECT state,release_reason FROM companion_mission_leases').get(),{state:'ACTIVE',release_reason:null});
+  assert.equal(acquire(db,{lease:'lease-000000000002',mission:'02'}),0);
  }finally{db.close();}
 });
