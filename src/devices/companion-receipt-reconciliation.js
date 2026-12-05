@@ -5,8 +5,15 @@ const OPEN=new Set(['PENDING','CLAIMED','AUTHORIZED_ONCE']);
 const UNCERTAIN=new Set(['CLAIMED','AUTHORIZED_ONCE','REVOKED_AFTER_AUTHORIZATION']);
 const TERMINAL=new Set(['REVOKED']);
 const NATIVE_STATUSES=new Set(['queued','owner_declined','blocked','failed','completed','unverified']);
+// Mirrors deviceProposalReceipt's persisted terminal status construction.
+// A queued ACK never produces a REPORTED_ status.
+const REPORTED=/^REPORTED_(?:OWNER_DECLINED|BLOCKED|FAILED|COMPLETED|UNVERIFIED)(?:_WINDOW_(?:MATCHED|UNCONFIRMED))?(?::[^\r\n]+)?$/;
+function reportedNativeStatus(status){
+ const match=/^REPORTED_(OWNER_DECLINED|BLOCKED|FAILED|COMPLETED|UNVERIFIED)(?:_WINDOW_(?:MATCHED|UNCONFIRMED))?(?::[^\r\n]+)?$/.exec(status);
+ return match?.[1]?.toLowerCase()??null;
+}
 function recognized(status) {
- return typeof status==='string' && (OPEN.has(status)||UNCERTAIN.has(status)||TERMINAL.has(status)||status.startsWith('REPORTED_'));
+ return typeof status==='string' && (OPEN.has(status)||UNCERTAIN.has(status)||TERMINAL.has(status)||REPORTED.test(status));
 }
 export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}={}) {
  const reasons=[];
@@ -31,14 +38,14 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
   if(!recognized(status))reasons.push('UNKNOWN_PROPOSAL_STATUS');
   if(UNCERTAIN.has(status))reasons.push('POSSIBLE_NATIVE_EXECUTION');
   else if(OPEN.has(status))reasons.push('OUTSTANDING_PROPOSAL');
-  if(status?.startsWith?.('REPORTED_'))reasons.push('REPORTED_STATUS_IS_DEVICE_CLAIM');
+  if(typeof status==='string' && status.startsWith('REPORTED_'))reasons.push('REPORTED_STATUS_IS_DEVICE_CLAIM');
   if(!byNonce.has(proposal.nonce)){
    if(status!=='REVOKED')reasons.push('NATIVE_RECEIPT_MISSING');
   } else {
    const receipt=byNonce.get(proposal.nonce);
    if(receipt.computer_id!==proposal.device_id)reasons.push('DEVICE_MISMATCH');
    if(receipt.request_id!==proposal.nonce)reasons.push('REQUEST_MISMATCH');
-   if(status?.startsWith?.('REPORTED_') && receipt.status!=='queued' && !status.startsWith('REPORTED_'+receipt.status.toUpperCase())) reasons.push('RECEIPT_STATUS_MISMATCH');
+   if(typeof status==='string' && status.startsWith('REPORTED_') && reportedNativeStatus(status)!==receipt.status) reasons.push('RECEIPT_STATUS_MISMATCH');
    if(receipt.status==='queued') reasons.push('QUEUED_ACK_NOT_TERMINAL');
   }
  }
