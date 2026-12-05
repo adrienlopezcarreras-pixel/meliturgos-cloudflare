@@ -47,7 +47,7 @@ test('receipt with only a nonce is invalid and cannot reconcile',()=>{
 test('forged completed receipt without execution verification is inconsistent',()=>{
  const bad={...receipt('n1'),execution_verified:false};
  const result=assess({proposals:[proposal('n1')],nativeReceipts:[bad]});
- assert.ok(result.reasons.includes('INCONSISTENT_NATIVE_RECEIPT'));
+ assert.ok(result.reasons.includes('INCONSISTENT_NATIVE_RECEIPT'),JSON.stringify(result.reasons));
  assert.equal(result.canRelease,false);
 });
 test('native status must match persisted REPORTED status',()=>{
@@ -81,7 +81,7 @@ test('noncompleted receipts cannot claim executed or execution_verified',()=>{
  for(const status of ['queued','owner_declined','blocked','failed','unverified']){
   const forged={...receipt('n1'),status,executed:true,execution_verified:true};
   const result=assess({proposals:[proposal('n1')],nativeReceipts:[forged]});
-  assert.ok(result.reasons.includes('INCONSISTENT_NATIVE_RECEIPT'),status);
+  assert.ok(result.reasons.includes('INCONSISTENT_NATIVE_RECEIPT'),status+': '+JSON.stringify(result.reasons));
   assert.equal(result.canRelease,false);
  }
 });
