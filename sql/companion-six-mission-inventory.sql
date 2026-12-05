@@ -11,6 +11,7 @@ WITH missions(mission_id) AS (
 )
 SELECT m.mission_id, s.lease_id, s.state AS lease_state,
  CASE
+  WHEN s.lease_id IS NULL AND EXISTS (SELECT 1 FROM current_slot) THEN 'UNLISTED_MISSION_HOLDS_DEVICE'
   WHEN s.lease_id IS NULL THEN 'NO_ACTIVE_LEASE_NOT_PROOF_OF_IDLE'
   WHEN s.state='RELEASING' THEN 'QUARANTINED'
   WHEN ?2<s.issued_at THEN 'CLOCK_BEFORE_ISSUE_BUT_STILL_LOCKED'
@@ -19,6 +20,7 @@ SELECT m.mission_id, s.lease_id, s.state AS lease_state,
   WHEN s.heartbeat_at<?2-35000 THEN 'HEARTBEAT_STALE_BUT_STILL_LOCKED'
   ELSE 'OWNED'
  END AS diagnostic_status,
+ (SELECT COUNT(*) FROM current_slot) AS device_locked_lease_count,
  0 AS conversation_alive_verified,
  0 AS native_control_verified,
  0 AS can_reassign
