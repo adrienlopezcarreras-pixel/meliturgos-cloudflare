@@ -35,14 +35,14 @@ export async function runMax2BoundedWorkDag({
   if (!dag || dag.job_id !== jobId || dag.candidate_sha !== candidateSha)
     fail('MAX2_WORK_DAG_BINDING_MISMATCH');
   await fence();
-  let expected = dag;
+  let expected = structuredClone(dag);
   const fencedStore = {
     load: async () => { await fence(); return store.load(); },
     save: async next => {
       await fence();
       const saved = await store.saveIfUnchanged(next, expected);
       if (!saved) fail('WORK_DAG_LEASE_LOST');
-      expected = saved;
+      expected = structuredClone(saved);
       return saved;
     },
   };
