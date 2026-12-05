@@ -4,8 +4,8 @@
 const enc=new TextEncoder();
 const canonical=x=>[x.version,x.deviceId,x.leaseId,x.missionId,x.issuedAtMs,x.expiresAtMs,x.nonce].join('\n');
 const hex=a=>Array.from(new Uint8Array(a),b=>b.toString(16).padStart(2,'0')).join('');
-const valid=x=>x&&x.version===1&&typeof x.deviceId==='string'&&x.deviceId.length>0&&x.deviceId.length<=128&&
- typeof x.leaseId==='string'&&x.leaseId.length>=16&&x.leaseId.length<=128&&
+const valid=x=>x&&x.version===1&&typeof x.deviceId==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(x.deviceId)&&
+ typeof x.leaseId==='string'&&/^[a-zA-Z0-9_-]{16,128}$/.test(x.leaseId)&&
  ['00','01','02','03','04','05'].includes(x.missionId)&&
  Number.isSafeInteger(x.issuedAtMs)&&Number.isSafeInteger(x.expiresAtMs)&&
  x.issuedAtMs>0&&x.expiresAtMs>x.issuedAtMs&&x.expiresAtMs-x.issuedAtMs<=3600000&&
