@@ -14,7 +14,7 @@ export async function runMax2BoundedWorkDag({
     fail('MAX2_DURABLE_WORK_DAG_STORE_REQUIRED');
   // A generic load/save store cannot guarantee atomic ownership of a row.
   // Require an explicit compare-and-swap contract before any mutation.
-  if (store.atomicCompareAndSwap !== true) fail('MAX2_ATOMIC_WORK_DAG_STORE_REQUIRED');
+  if (store.atomicCompareAndSwap !== true || typeof store.saveIfUnchanged !== 'function') fail('MAX2_ATOMIC_WORK_DAG_STORE_REQUIRED');
   if (typeof verifyFence !== 'function') fail('MAX2_AUTHORITATIVE_FENCE_REQUIRED');
   if (typeof candidateSha !== 'string' || !/^[a-f0-9]{40}$/i.test(candidateSha))
     fail('MAX2_CANDIDATE_SHA_REQUIRED');
@@ -35,9 +35,16 @@ export async function runMax2BoundedWorkDag({
   if (!dag || dag.job_id !== jobId || dag.candidate_sha !== candidateSha)
     fail('MAX2_WORK_DAG_BINDING_MISMATCH');
   await fence();
+  let expected = dag;
   const fencedStore = {
     load: async () => { await fence(); return store.load(); },
-    save: async next => { await fence(); return store.save(next); },
+    save: async next => {
+      await fence();
+      const saved = await store.saveIfUnchanged(next, expected);
+      if (!saved) fail('WORK_DAG_LEASE_LOST');
+      expected = saved;
+      return saved;
+    },
   };
   const wrapped = Object.fromEntries(Object.entries(executors || {}).map(([kind, executor]) => {
     if (typeof executor !== 'function') fail('MAX2_EXECUTOR_INVALID');
