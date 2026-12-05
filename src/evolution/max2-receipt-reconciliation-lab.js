@@ -1,0 +1,51 @@
+// Disposable SQL lab only. Read-only reconciliation of the two shared MAX2
+// quota receipts for one deterministic mission context. Never retries, settles,
+// releases, cancels, dispatches, or authorizes provider work.
+import {deriveMax2SharedQuotaLabContext} from './max2-shared-quota-tick-lab.js';
+const wait=code=>({kind:'WAIT',code});
+const uint=n=>Number.isSafeInteger(n)&&n>=0;
+const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const STATUSES=new Set(['RESERVED','STARTED','SETTLED','RELEASED']);
+
+export async function readMax2ReceiptReconciliationLab(db,s,{plan,configuredCap}={}) {
+ if(!db?.prepare)return wait('RECEIPT_DB_UNAVAILABLE');
+ const context=await deriveMax2SharedQuotaLabContext(s,{plan,configuredCap});
+ if(context.kind!=='SYNTHETIC_CONTEXT')return context;
+ const {missionId,requests}=context;
+ try {
+  const ids=requests.map(x=>x.id);
+  const receipts=await db.prepare(`SELECT id,day,estimate,reserve,cap,status,mission_id,predecessor,actual,evidence
+    FROM max2_lab_global_receipts WHERE id IN (?,?)`).bind(...ids).all();
+  const cancellations=await db.prepare('SELECT mission_id,tail_id,day,expected_status,evidence FROM max2_lab_chain_cancellations WHERE mission_id=? LIMIT 1').bind(missionId).all();
+  if(!Array.isArray(receipts?.results)||receipts.results.length>2
+     ||!Array.isArray(cancellations?.results)||cancellations.results.length>1)return wait('RECEIPT_RECONCILIATION_UNAVAILABLE');
+  const cancellation=cancellations.results[0]||null;
+  if(cancellation&&(
+    cancellation.mission_id!==missionId||!ids.includes(cancellation.tail_id)
+    ||typeof cancellation.day!=='string'||!['RESERVED','SETTLED'].includes(cancellation.expected_status)
+    ||!digest(cancellation.evidence)))return wait('RECEIPT_CANCELLATION_INVALID');
+  const byId=new Map(receipts.results.map(r=>[r.id,r]));
+  if(byId.size!==receipts.results.length)return wait('RECEIPT_DUPLICATE_ID');
+  const steps=requests.map((request,index)=>{
+   const row=byId.get(request.id);
+   if(!row)return {phase:plan[index].phase,receiptId:request.id,status:'ABSENT',reconciliation:'NO_RECEIPT'};
+   if(row.day!==request.day||row.estimate!==request.estimate||row.reserve!==request.reserve
+      ||row.cap!==request.cap||row.mission_id!==missionId
+      ||row.predecessor!==request.predecessor||!STATUSES.has(row.status))throw Error('RECEIPT_CONTEXT_INVALID');
+   if(row.status==='SETTLED'&&(!uint(row.actual)||!digest(row.evidence)))throw Error('RECEIPT_SETTLEMENT_INVALID');
+   if(row.status!=='SETTLED'&&(row.actual!==null||row.evidence!==null))throw Error('RECEIPT_TERMINAL_FIELDS_INVALID');
+   if(row.status==='STARTED')return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'AMBIGUOUS_EXTERNAL_OUTCOME'};
+   if(row.status==='RESERVED')return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'NOT_STARTED_IN_LAB'};
+   if(row.status==='RELEASED')return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'RELEASE_CONFIRMED'};
+   return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'SETTLEMENT_CONFIRMED',actualNeurons:row.actual,evidenceDigest:row.evidence};
+  });
+  const ambiguous=steps.filter(x=>x.reconciliation==='AMBIGUOUS_EXTERNAL_OUTCOME').length;
+  const unsettled=steps.filter(x=>['NO_RECEIPT','NOT_STARTED_IN_LAB'].includes(x.reconciliation)).length;
+  return {kind:'RECEIPT_RECONCILIATION_OBSERVED',schema:'mel.max2.receipt-reconciliation-lab/v1',
+   missionId,steps,cancellation:cancellation?{status:'CANCELLED',tailId:cancellation.tail_id,expectedStatus:cancellation.expected_status,evidenceDigest:cancellation.evidence}:null,
+   ambiguousCount:ambiguous,unsettledCount:unsettled,
+   automaticRetryAllowed:false,automaticSettlementAllowed:false,providerDispatchAllowed:false};
+ } catch(error) {
+  return wait(['RECEIPT_CONTEXT_INVALID','RECEIPT_SETTLEMENT_INVALID','RECEIPT_TERMINAL_FIELDS_INVALID'].includes(error?.message)?error.message:'RECEIPT_RECONCILIATION_UNAVAILABLE');
+ }
+}
