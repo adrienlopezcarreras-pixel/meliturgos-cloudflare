@@ -189,7 +189,7 @@ test('runbook documents lease, maintenance and non-mutating budget observations'
 });
 
 test('runtime report exposes the canonical unfinished checkpoint without resuming it',async()=>{
- const p=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({checkpointState:'STARTED'})});
  assert.equal(p.ok,true);
  assert.deepEqual(p.runtime_state.checkpoint,{state:'STARTED',job_id:'job-1',step:'IMPLEMENT',attempts:2,last_seen:90001});
  assert.ok(p.blockers.includes('AUTONOMY_CHECKPOINT_REQUIRES_RESUME_RECONCILIATION'));
