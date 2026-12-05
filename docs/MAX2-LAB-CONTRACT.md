@@ -145,3 +145,10 @@ La garde du runtime refuse désormais un schéma partiel ou un registre contenan
 
 ## Phase 7o — garde SQL des insertions et remplacements
 Trois triggers distincts empêchent la réinitialisation par INSERT OR REPLACE, l'insertion directe de reçus terminaux ou concurrents, les reçus hors phase/SHA et les clôtures antérieures à l'admission. La création de contrôle refuse également les reçus orphelins. Les tests de données corrompues retirent explicitement la garde dans une base jetable. Trois nouveaux tests SQLite écrits. Les triggers ne protègent pas contre un administrateur capable de modifier le schéma et ne démontrent pas le drainage des anciens Workers. Aucune migration réelle.
+
+
+## Phase 7p — réconciliation en lecture seule des reçus partagés
+
+Le module `max2-receipt-reconciliation-lab.js` lit les deux reçus dérivés du plan canonique du laboratoire et le registre d'annulation correspondant. Il vérifie exactement mission, jour, estimation, réserve, plafond, prédécesseur, état et champs de règlement. Il distingue ABSENT, RESERVED (jamais démarré dans ce laboratoire), STARTED (résultat externe ambigu), SETTLED (coût réel et digest d'évidence confirmés) et RELEASED. Une annulation n'est reconnue que si son tail correspond au reçu exact et à son état attendu.
+
+Le module n'appelle que SELECT. Il n'acquiert ni ne modifie de reçu, ne règle aucun coût, n'annule rien, ne rejoue rien, n'invoque aucun fournisseur et n'autorise aucun dispatch. Un reçu STARTED est explicitement ambigu et bloque tout rejeu automatique. Les sept tests associés utilisent exclusivement la base SQLite jetable du laboratoire. Cette phase ne donne aucune preuve de réconciliation des éventuels appels de production : le registre `max2_lab_global_receipts` est expérimental et n'est pas le ledger production.
