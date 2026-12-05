@@ -76,3 +76,18 @@ test('native reported status accepts legitimate window suffix and reason',()=>{
  assert.ok(!result.reasons.includes('RECEIPT_STATUS_MISMATCH'));
  assert.equal(result.canRelease,false);
 });
+
+test('noncompleted receipts cannot claim executed or execution_verified',()=>{
+ for(const status of ['queued','owner_declined','blocked','failed','unverified']){
+  const forged={...receipt('n1'),status,executed:true,execution_verified:true};
+  const result=assess({proposals:[proposal('n1')],nativeReceipts:[forged]});
+  assert.ok(result.reasons.includes('INCONSISTENT_NATIVE_RECEIPT'),status);
+  assert.equal(result.canRelease,false);
+ }
+});
+test('noncompleted receipts with false execution flags retain their native status',()=>{
+ const result=assess({proposals:[proposal('n1','REPORTED_FAILED')],nativeReceipts:[{...receipt('n1'),status:'failed',executed:false,execution_verified:false}]});
+ assert.ok(!result.reasons.includes('INCONSISTENT_NATIVE_RECEIPT'));
+ assert.ok(!result.reasons.includes('RECEIPT_STATUS_MISMATCH'));
+ assert.equal(result.canRelease,false);
+});
