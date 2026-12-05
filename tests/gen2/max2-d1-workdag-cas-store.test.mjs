@@ -23,7 +23,7 @@ async function fixture() {
     },
   };
   return { store: new Max2D1WorkDagCasStore(repository, job.id),
-    initial, change: () => { job.updated_at++; }, cancel: () => { job.status = 'CANCELLED'; } };
+    initial, change: () => { job.result_json.work_dag = { ...job.result_json.work_dag, integrity_sha256: 'b'.repeat(64) }; job.updated_at++; }, cancel: () => { job.status = 'CANCELLED'; } };
 }
 
 test('CAS store persists signed checkpoint against the exact expected row', async () => {
