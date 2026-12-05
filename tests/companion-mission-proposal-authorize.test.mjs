@@ -18,6 +18,9 @@ test('one-use authorization rechecks live lease, capability and proposal status'
   assert.equal(authorize(),0); // PENDING cannot authorize: native claim is required.
   db.prepare("UPDATE computer_signed_proposals SET status='CLAIMED'").run();
   assert.equal(authorize({4:'b'.repeat(64)}),0);
+  db.prepare('UPDATE companion_mission_leases SET heartbeat_at=?').run(now-36000);
+  assert.equal(authorize(),0,'stale heartbeat cannot authorize');
+  db.prepare('UPDATE companion_mission_leases SET heartbeat_at=?').run(now);
   assert.equal(authorize({5:now+30000}),0);
   db.prepare("UPDATE companion_mission_leases SET state='RELEASING'").run();
   assert.equal(authorize(),0);
