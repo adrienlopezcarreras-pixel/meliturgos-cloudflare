@@ -4,8 +4,8 @@ import {readFileSync} from 'node:fs';
 import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
-function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false}={}){
- let versionReads=0,stateReads=0,ownerReads=0,missionReads=0;
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},runtimeChanged=false}={}){
+ let versionReads=0,stateReads=0,ownerReads=0,missionReads=0,leaseReads=0,maintenanceReads=0,budgetReads=0;
  return async(url,init)=>{
   if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
   if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
@@ -15,6 +15,10 @@ function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,own
   else if(sql.includes('AS receipt_count'))rows=[{receipt_count:receiptCount}];
   else if(sql.includes('WITH control')){ownerReads++;rows=[{pause_class:paused?'OWNER_CONTROL':'RUNNING',paused:paused?1:0,max_autonomy:paused?0:1,max_remembered:1,owner_control_version:ownerChanged&&ownerReads>1?2:1,control_version:1,launch_approved_sha:approvedSha}];}
   else if(sql.includes('FROM dev_jobs WHERE id=(')){missionReads++;rows=missionChanged&&missionReads>1&&activeMissionRows.length?[{...activeMissionRows[0],updated_at:activeMissionRows[0].updated_at+1}]:activeMissionRows;}
+  else if(sql.includes("bridge_id='runtime-lease:autonomy-heartbeat'")){leaseReads++;rows=leaseState==='ABSENT'?[]:[{status:leaseState==='RELEASED'?'RELEASED':'LEASED:fixture',last_seen:runtimeChanged&&leaseReads>1?leaseExpiry+1:leaseExpiry,observed_now:100000}];}
+  else if(sql.includes("bridge_id='mel-global-maintenance-fence'")){maintenanceReads++;const state=runtimeChanged&&maintenanceReads>1?'IN_PROGRESS':maintenanceState;rows=state==='CLEAR'? [{status:'RUNNING',metadata_json:'{}',observed_now:100000}]:state==='UNVERIFIED'?[{status:'PAUSED',metadata_json:'{}',observed_now:100000}]:[{status:'PAUSED',metadata_json:JSON.stringify({lease_id:'fixture',expires_at:maintenanceExpiry}),observed_now:100000}];}
+  else if(sql.includes("name='mel_ai_neuron_budget'")){rows=budgetState==='SCHEMA_ABSENT'?[]:[{name:'mel_ai_neuron_budget'}];}
+  else if(sql.includes('FROM mel_ai_neuron_budget WHERE day=')){budgetReads++;rows=budgetState==='NO_ROW'?[]:[{...budgetRow,...(runtimeChanged&&budgetReads>1?{neurons:budgetRow.neurons+1}:{})}];}
   else{stateReads++;rows=uninitialized?[]:[{phase,revision:stateChanged&&stateReads>1?4:3,worker_sha:sha,open_count:openCount,unresolved_count:unresolvedCount}];}
   return Response.json({success:true,result:[{success:true,meta:{rows_written:writes},results:rows}]});
  };
@@ -130,4 +134,40 @@ test('runbook documents canonical mission evidence and non-authorization boundar
  assert.match(d,/ne prouve pas que la file entière est vide/);
  assert.match(d,/n'admet, ne réserve, ne démarre et ne modifie aucune mission/);
  assert.match(d,/n'autorise ni MAX2, ni la migration du compteur partagé/);
+});
+
+test('runtime read-only report includes heartbeat lease, maintenance fence and shared neuron budget',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport()});
+ assert.equal(p.ok,true);
+ assert.deepEqual(p.runtime_state.lease,{state:'ACTIVE',expires_at:200000});
+ assert.deepEqual(p.runtime_state.maintenance,{state:'CLEAR'});
+ assert.equal(p.runtime_state.budget.state,'OBSERVED');
+ assert.equal(p.runtime_state.budget.neurons,100);
+ assert.equal(p.runtime_state.budget.default_background_cap,5400);
+ assert.equal(p.activation_authorized,false);
+});
+test('runtime evidence blocks on absent or expired lease, active maintenance and unknown budget',async()=>{
+ const absentLease=await readMax2CutoverEvidence({...base,fetchImpl:transport({leaseState:'ABSENT'})});
+ assert.ok(absentLease.blockers.includes('AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE'));
+ const expiredLease=await readMax2CutoverEvidence({...base,fetchImpl:transport({leaseExpiry:50000})});
+ assert.equal(expiredLease.runtime_state.lease.state,'EXPIRED');
+ assert.ok(expiredLease.blockers.includes('AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE'));
+ const pausedMaintenance=await readMax2CutoverEvidence({...base,fetchImpl:transport({maintenanceState:'IN_PROGRESS'})});
+ assert.ok(pausedMaintenance.blockers.includes('MAINTENANCE_FENCE_NOT_CLEAR'));
+ const unknownBudget=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetState:'SCHEMA_ABSENT'})});
+ assert.ok(unknownBudget.blockers.includes('NEURON_BUDGET_NOT_OBSERVED'));
+ assert.equal(unknownBudget.runtime_state.budget.state,'SCHEMA_ABSENT');
+});
+test('expired maintenance remains a recovery blocker and no-row budget is not invented as zero',async()=>{
+ const expired=await readMax2CutoverEvidence({...base,fetchImpl:transport({maintenanceState:'EXPIRED'})});
+ assert.equal(expired.runtime_state.maintenance.state,'EXPIRED_REQUIRES_RECOVERY');
+ assert.ok(expired.blockers.includes('MAINTENANCE_FENCE_NOT_CLEAR'));
+ const noRow=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetState:'NO_ROW'})});
+ assert.equal(noRow.runtime_state.budget.state,'NO_TODAY_ROW');
+ assert.ok(noRow.blockers.includes('NEURON_BUDGET_NOT_OBSERVED'));
+});
+test('budget and runtime evidence changes invalidate the double-read snapshot',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({runtimeChanged:true})});
+ assert.equal(p.ok,false);assert.equal(p.code,'CUTOVER_RUNTIME_STATE_CHANGED');
+ assert.equal(p.activation_authorized,false);
 });
