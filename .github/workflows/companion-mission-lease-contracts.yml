@@ -41,6 +41,7 @@ jobs:
             tests/companion-mission-lease-*.test.mjs \
             tests/companion-mission-proposal-bindings.test.mjs \
             tests/companion-mission-proposal-authorize.test.mjs \
+            tests/companion-mission-proposal-admission.test.mjs \
             tests/companion-six-mission-inventory.test.mjs \
             tests/companion-native-quiescence-*.test.mjs \
             tests/companion-receipt-reconciliation.test.mjs
