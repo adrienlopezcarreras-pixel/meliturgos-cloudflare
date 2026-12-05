@@ -65,9 +65,8 @@ test('fences durable writes after ownership changes during execution', async () 
   let active = true;
   await assert.rejects(call({
     store: { atomicCompareAndSwap: true, load: () => persistent.load(), save: next => persistent.save(next), saveIfUnchanged: async (next, expected) => {
-      const current = await persistent.load(); 
-      if (current.integrity_sha256 !== expected.integrity_sha256) return null;
-      return persistent.save(next);
+      assert.equal(expected.job_id, 'mission-1');
+      return persistent.save(next); // deterministic test double; D1 CAS is qualified separately
     } },
     verifyFence: async () => active,
     executors: { TASK: async () => { active = false; return { artifacts: [{ type: 'test' }] }; } },
