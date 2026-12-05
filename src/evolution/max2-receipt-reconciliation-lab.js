@@ -35,17 +35,17 @@ export async function readMax2ReceiptReconciliationLab(db,s,{plan,configuredCap}
       ||row.predecessor!==request.predecessor||!STATUSES.has(row.status))throw Error('RECEIPT_CONTEXT_INVALID');
    if(row.status==='SETTLED'&&(!uint(row.actual)||!digest(row.evidence)))throw Error('RECEIPT_SETTLEMENT_INVALID');
    if(row.status!=='SETTLED'&&(row.actual!==null||row.evidence!==null))throw Error('RECEIPT_TERMINAL_FIELDS_INVALID');
-   if(row.status==='STARTED')return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'AMBIGUOUS_EXTERNAL_OUTCOME'};
+   if(row.status==='STARTED')return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'SYNTHETIC_STARTED_NO_EXTERNAL_CALL'};
    if(row.status==='RESERVED')return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'NOT_STARTED_IN_LAB'};
    if(row.status==='RELEASED')return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'RELEASE_CONFIRMED'};
-   return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'SETTLEMENT_CONFIRMED',actualNeurons:row.actual,evidenceDigest:row.evidence};
+   return {phase:plan[index].phase,receiptId:request.id,status:row.status,reconciliation:'SYNTHETIC_SETTLEMENT_RECORDED',syntheticActualNeurons:row.actual,syntheticEvidenceDigest:row.evidence};
   });
-  const ambiguous=steps.filter(x=>x.reconciliation==='AMBIGUOUS_EXTERNAL_OUTCOME').length;
+  const ambiguous=steps.filter(x=>x.reconciliation==='SYNTHETIC_STARTED_NO_EXTERNAL_CALL').length;
   const unsettled=steps.filter(x=>['NO_RECEIPT','NOT_STARTED_IN_LAB'].includes(x.reconciliation)).length;
   return {kind:'RECEIPT_RECONCILIATION_OBSERVED',schema:'mel.max2.receipt-reconciliation-lab/v1',
-   missionId,steps,cancellation:cancellation?{status:'CANCELLED',tailId:cancellation.tail_id,expectedStatus:cancellation.expected_status,evidenceDigest:cancellation.evidence}:null,
+   missionId,steps,cancellation:cancellation?{status:'SYNTHETIC_CANCELLED',tailId:cancellation.tail_id,expectedStatus:cancellation.expected_status,syntheticEvidenceDigest:cancellation.evidence}:null,
    ambiguousCount:ambiguous,unsettledCount:unsettled,
-   automaticRetryAllowed:false,automaticSettlementAllowed:false,providerDispatchAllowed:false};
+   syntheticOnly:true,productionReceiptEvidence:false,automaticRetryAllowed:false,automaticSettlementAllowed:false,providerDispatchAllowed:false};
  } catch(error) {
   return wait(['RECEIPT_CONTEXT_INVALID','RECEIPT_SETTLEMENT_INVALID','RECEIPT_TERMINAL_FIELDS_INVALID'].includes(error?.message)?error.message:'RECEIPT_RECONCILIATION_UNAVAILABLE');
  }
