@@ -81,3 +81,20 @@ test('rejects legacy WorkDAG store without an atomic CAS guarantee', async () =>
     store: { load: async () => null, save: async () => null },
   }), { code: 'MAX2_ATOMIC_WORK_DAG_STORE_REQUIRED' });
 });
+
+test('rejects loss of canonical D1 lease even when caller fence claims success', async () => {
+  let reads = 0;
+  const lostLeaseDb = { prepare() { return { bind(key) { return { first: async () =>
+    key === AUTONOMY_RUNTIME_LEASE_KEY
+      ? { status: 'LEASED:someone-else', last_seen: Date.now() + 60_000,
+          metadata_json: JSON.stringify({ kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: Date.now() + 60_000 }) }
+      : { status: 'CLEAR' }
+  }; } }; } };
+  await assert.rejects(call({
+    leaseDb: lostLeaseDb,
+    store: { atomicCompareAndSwap: true, load: async () => { reads++; return null; },
+      save: async () => {}, saveIfUnchanged: async next => next },
+    verifyFence: async () => true,
+  }), { code: 'WORK_DAG_LEASE_LOST' });
+  assert.equal(reads, 0);
+});
