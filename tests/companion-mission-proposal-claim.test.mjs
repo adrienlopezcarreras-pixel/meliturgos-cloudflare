@@ -23,6 +23,8 @@ test('mission-bound claim is one-use and blocked by owner STOP, stale heartbeat 
   assert.equal(claim(),0,'owner STOP blocks claim');
   db.prepare('UPDATE computer_devices SET halted=0,last_seen_at=?').run(now-36000);
   assert.equal(claim(),0,'stale device blocks claim');
+  db.prepare('UPDATE computer_devices SET last_seen_at=?').run(now-35000);
+  assert.equal(claim(),0,'exact 35-second heartbeat boundary is stale');
   db.prepare('UPDATE computer_devices SET last_seen_at=?').run(now);
   insertProposal.run('f'.repeat(32),'pc-1','windows.input.click','{}',now/1000,now/1000+30,'CLAIMED');
   assert.equal(claim(),0,'competing claim blocks claim');
