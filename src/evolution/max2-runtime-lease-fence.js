@@ -19,8 +19,9 @@ export async function verifyMax2AutonomyLeaseFence({ db, owner, now = Date.now()
     let metadata;
     try { metadata = JSON.parse(lease.metadata_json || '{}'); } catch { return false; }
     if (metadata.kind !== 'AUTONOMY_RUNTIME_LEASE' ||
-        Number(metadata.expires_at || 0) <= Number(now) ||
-        Number(metadata.expires_at || 0) > Number(lease.last_seen || 0)) return false;
+        !Number.isSafeInteger(Number(metadata.expires_at)) ||
+        Number(metadata.expires_at) <= 0 ||
+        Number(metadata.expires_at) > Number(lease.last_seen || 0)) return false;
     if (maintenance?.status === 'PAUSED') return false;
     return true;
   } catch {
