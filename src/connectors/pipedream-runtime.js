@@ -12,6 +12,9 @@ function runtimeError(code, status = 502, detail = {}) {
   error.status = status;
   if (detail.upstream_status) error.upstream_status = Number(detail.upstream_status);
   if (detail.upstream_code) error.upstream_code = clean(detail.upstream_code, 160);
+  if (detail.upstream_content_type) error.upstream_content_type = clean(detail.upstream_content_type, 120);
+  if (detail.upstream_request_id) error.upstream_request_id = clean(detail.upstream_request_id, 160);
+  if (detail.upstream_response_format) error.upstream_response_format = clean(detail.upstream_response_format, 40);
   return error;
 }
 
@@ -56,12 +59,37 @@ async function fetchJson(fetcher, url, init, code) {
   } catch {
     throw runtimeError(code, 503);
   }
-  const body = await responsePayload(response);
+  const raw = await response.text().catch(() => '');
+  const upstreamContentType = clean(response.headers?.get?.('content-type'), 120);
+  const upstreamRequestId = clean(
+    response.headers?.get?.('x-request-id') || response.headers?.get?.('cf-ray'),
+    160,
+  );
+  let body = {};
+  if (raw) {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      // Preserve only bounded transport metadata. Never include an upstream
+      // HTML/body payload in errors or logs; it may contain private details.
+      throw runtimeError(code + '_INVALID_RESPONSE', 502, {
+        upstream_status: response.status,
+        upstream_content_type: upstreamContentType,
+        upstream_request_id: upstreamRequestId,
+        upstream_response_format: 'non_json',
+      });
+    }
+  }
   if (!response.ok) {
     throw runtimeError(
       code,
       response.status === 401 || response.status === 403 ? 409 : 502,
-      { upstream_status: response.status, ...sanitizedUpstream(body) },
+      {
+        upstream_status: response.status,
+        upstream_content_type: upstreamContentType,
+        upstream_request_id: upstreamRequestId,
+        ...sanitizedUpstream(body),
+      },
     );
   }
   return body;
