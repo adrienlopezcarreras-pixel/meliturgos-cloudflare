@@ -90,3 +90,12 @@ Le validateur pur `max2-workdag-receipt-contract-lab.js` relie le reçu terminal
 Le résultat est seulement `MAX2_WORK_DAG_RECEIPT_VALIDATED`, avec compteurs et identifiants assainis, `labOnly: true`, `productionReadiness: false`, `providerReceiptVerified: false`, `candidateCiVerified: false` et `releaseAuthorized: false`. Cela établit que le moteur Work existant a terminé un DAG lié au bon job et au bon candidat ; ce n'est pas à lui seul une qualification MAX2 de production. Il reste à joindre les preuves de phases MAX2, les reçus de fournisseur réels et la CI du bridge sur exactement le même SHA.
 
 Les tests du validateur couvrent la mission enqueued, la dérive de job/candidat et le DAG altéré, en complément des tests de reprise Work-DAG. Aucune exécution de nœud ou écriture n'est effectuée par ce validateur.
+
+
+## 9. Jonction de preuve unique de mission
+
+Le module pur `max2-mission-evidence-join-lab.js` corrèle quatre sources qui doivent toutes référencer le même job et le même candidat : (1) l'observation assainie de la mission D1 et son handoff Teacher/bridge structurellement valide ; (2) le checkpoint MAX2 de quatre phases et sa projection synthétique qualifiée ; (3) les deux reçus synthétiques PLAN/IMPLEMENT, sans annulation ni issue STARTED ; (4) le reçu Work-DAG complet et intègre, lié au même job/à la même branche/au même SHA.
+
+Une divergence d'identifiant, de révision, de mission hash, de branche, de SHA ou d'état terminal produit WAIT. Le résultat `MAX2_MISSION_EVIDENCE_JOINED` ne contient que les identifiants, compteurs et l'état de corrélation. Il conserve obligatoirement `labOnly: true`, `productionReadiness: false`, `providerReceiptVerified: false`, `candidateCiVerified: false` et `releaseAuthorized: false`. Cela permet de tester le contrat de corrélation, sans prétendre qu'un fournisseur réel, le bridge ou la CI candidate ont exécuté quoi que ce soit.
+
+**Correction de la lecture D1 du handoff :** la requête `ACTIVE_MISSION_SQL` sélectionne désormais explicitement `result_json`, `files_json` et `tests_json`, nécessaires au validateur pur du paquet. Ces champs sont parsés en mémoire seulement ; le rapport n'en renvoie ni contenu ni extrait, uniquement un digest et des compteurs assainis. Les tests verrouillent la projection SQL et le double-read du digest. Sans ces colonnes dans le SELECT, l'ancien validateur ne pouvait jamais observer le vrai paquet D1, même si sa forme était valide.
