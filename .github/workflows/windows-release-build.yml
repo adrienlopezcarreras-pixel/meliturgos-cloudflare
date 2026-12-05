@@ -849,7 +849,7 @@ jobs:
   publish-signed-release:
     name: Publish owner-approved signed Windows release
     needs: [package, contract]
-    if: github.event_name == 'workflow_dispatch' && inputs.signed_release == true && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.signed_release == true && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       contents: write
