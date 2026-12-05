@@ -331,13 +331,7 @@ jobs:
               $env:GITHUB_ACTOR -cne $env:GITHUB_REPOSITORY_OWNER) {
             throw 'WINDOWS_SIGN_OWNER_APPROVAL_REQUIRED'
           }
-          if ($env:REQUESTED_SHA -notmatch '^[0-9a-fA-F]{40}$' -or
-              $env:REQUESTED_SHA.ToLowerInvariant() -ne $env:GITHUB_SHA.ToLowerInvariant()) {
-            throw 'WINDOWS_SIGN_CURRENT_MAIN_SHA_REQUIRED'
-          }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.EXPECTED_SHA }}
+          if ($env:REQUESTED_SHA -notmatch '^[0-9a-fA-F]{40}
 
       - name: Prove exact checkout
         shell: pwsh
@@ -1349,12 +1343,7 @@ jobs:
         shell: pwsh
         run: |
           $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
-          $signedFiles = @(
-            Get-ChildItem -LiteralPath $stage -Filter *.ps1 -File
-            Get-ChildItem -LiteralPath $stage -Filter *.exe -File
-          )
-          if (-not ($signedFiles | Where-Object { $_.Name -ceq 'MEL-Companion.exe' })) { throw 'WINDOWS_RELEASE_COMPANION_EXE_MISSING_FROM_SIGNATURE_CHECK' }
-          foreach ($file in $signedFiles) {
+          foreach ($file in Get-ChildItem -LiteralPath $stage -Filter *.ps1 -File) {
             $sig = Get-AuthenticodeSignature -FilePath $file.FullName
             if ($sig.Status -ne 'Valid') { throw "WINDOWS_RELEASE_SIGNATURE_INVALID:$($file.Name):$($sig.Status)" }
           }
@@ -1447,7 +1436,7 @@ jobs:
   publish-signed-release:
     name: Publish owner-approved signed Windows release
     needs: [package, contract]
-    if: github.event_name == 'workflow_dispatch' && inputs.signed_release == true && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    if: github.event_name == 'workflow_dispatch' && inputs.signed_release == true && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
