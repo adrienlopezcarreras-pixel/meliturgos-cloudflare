@@ -62,7 +62,8 @@ test('fences durable writes after ownership changes during execution', async () 
   let active = true;
   await assert.rejects(call({
     store: { atomicCompareAndSwap: true, load: () => persistent.load(), save: next => persistent.save(next), saveIfUnchanged: async (next, expected) => {
-      const current = await persistent.load();\n      if (current.integrity_sha256 !== expected.integrity_sha256) return null;
+      const current = await persistent.load(); 
+      if (current.integrity_sha256 !== expected.integrity_sha256) return null;
       return persistent.save(next);
     } },
     verifyFence: async () => active,
