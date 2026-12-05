@@ -31,6 +31,12 @@ test('read-only six-mission inventory never asserts native control or free reass
   assert.equal(inconsistent.ok,false);
   assert.equal(inconsistent.reason,'INCONSISTENT_GLOBAL_LEASE_STATE');
   assert.equal(inconsistent.missions[0].canReassign,false);
+  const malformedIdentityDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map((row,i)=>i===0?{...row,leaseState:'EXPIRED',leaseId:'orphan'}:row)})})})};
+  const malformedIdentity=await readCompanionSixMissionInventory({db:malformedIdentityDb,deviceId:'pc-1',nowMs});
+  assert.equal(malformedIdentity.ok,false,'unrecognized state and orphan identity must fail the entire inventory');
+  assert.equal(malformedIdentity.reason,'INCONSISTENT_GLOBAL_LEASE_STATE');
+  assert.ok(malformedIdentity.missions.every(x=>x.status==='UNKNOWN'&&!x.canReassign));
+
   const splitCountsDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map((row,i)=>({...row,lockedLeaseCount:i===0?1:0}))})})})};
   const splitCounts=await readCompanionSixMissionInventory({db:splitCountsDb,deviceId:'pc-1',nowMs});
   assert.equal(splitCounts.ok,false);
