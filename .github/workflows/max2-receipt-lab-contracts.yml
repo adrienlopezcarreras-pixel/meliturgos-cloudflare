@@ -1,0 +1,39 @@
+name: MAX2 receipt and mock-journal lab contracts
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/max2-receipt-lab-contracts.yml'
+      - 'src/evolution/max2-global-quota-lab.js'
+      - 'src/evolution/max2-shared-quota-tick-lab.js'
+      - 'src/evolution/max2-shared-mission-proof-lab.js'
+      - 'src/evolution/max2-mock-dispatch-lab.js'
+      - 'src/evolution/max2-measured-result-lab.js'
+      - 'src/evolution/max2-measured-mission-proof-lab.js'
+      - 'src/evolution/max2-receipt-reconciliation-lab.js'
+      - 'tests/helpers/sqlite-d1.mjs'
+      - 'tests/gen2/max2-shared-checkpoint-lab.test.mjs'
+      - 'tests/gen2/max2-mock-dispatch-lab.test.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: max2-receipt-lab-contracts-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - name: Run isolated MAX2 receipt and durable-journal contracts
+        run: node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs
