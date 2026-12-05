@@ -16,7 +16,7 @@ test('diagnostic recognizes actual Companion receipt and STOP statuses',()=>{
    ['e','pc-1','REVOKED_AFTER_AUTHORIZATION'],['f','pc-1','REVOKED'],
    ['g','pc-1','UNEXPECTED'],['h','pc-2','CLAIMED']
   ]) insert.run(nonce,device,'click',status);
-  assert.deepEqual(db.prepare(query).get('pc-1'),{
+  assert.deepEqual({...db.prepare(query).get('pc-1')},{
    total_proposals:7,open_proposals:3,possibly_executing:3,
    device_reported:1,revoked_after_authorization:1,unrecognized_statuses:1
   });
@@ -38,7 +38,7 @@ test('empty queue is only a diagnostic and not a release authorization',()=>{
  const db=new DatabaseSync(':memory:');
  try{
   db.exec(schema);
-  assert.deepEqual(db.prepare(query).get('pc-1'),{
+  assert.deepEqual({...db.prepare(query).get('pc-1')},{
    total_proposals:0,open_proposals:0,possibly_executing:0,
    device_reported:0,revoked_after_authorization:0,unrecognized_statuses:0
   });
