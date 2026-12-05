@@ -183,6 +183,6 @@ test('runbook documents lease, maintenance and non-mutating budget observations'
  assert.match(d,/runtime-lease:autonomy-heartbeat/);
  assert.match(d,/mel-global-maintenance-fence/);
  assert.match(d,/SELECT` directs/);
- assert.match(d,/ne pas appeler `readNeuronBudget()`/);
+ assert.ok(d.includes('ne pas appeler `readNeuronBudget()`'));
  assert.match(d,/surcharge de configuration runtime/);
 });
