@@ -29,6 +29,12 @@ test('validates existing Teacher, implementation, bridge, SHA and bounded payloa
   fileCount:1,testCount:1,productionDeployAllowed:false,humanReleaseApprovalRequired:true});
  assert.equal(JSON.stringify(result).includes('export const answer'),false);
 });
+test('refuses a mission status that the existing bridge dispatcher cannot claim',()=>{
+ const x=job();x.status='CANCELLED';
+ assert.equal(readMax2BridgeHandoffContractLab(x).code,'MAX2_HANDOFF_JOB_INVALID');
+ const y=job();y.status='QUEUED';
+ assert.equal(readMax2BridgeHandoffContractLab(y).code,'MAX2_HANDOFF_JOB_INVALID');
+});
 test('refuses missing or non-approved Teacher authority and exact branch mismatch',()=>{
  const x=job();x.result_json.teacher_bridge.review.development_allowed=false;
  assert.equal(readMax2BridgeHandoffContractLab(x).code,'MAX2_HANDOFF_TEACHER_APPROVAL_INVALID');
