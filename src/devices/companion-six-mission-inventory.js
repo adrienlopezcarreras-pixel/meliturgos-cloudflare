@@ -43,7 +43,7 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerH
    const status=typeof locked!=='number'||!Number.isSafeInteger(locked)||locked<0||locked>1||!identityConsistent?'INCONSISTENT_LOCK_STATE':
     row.leaseState==='RELEASING'?'QUARANTINED':
     row.leaseState==='ACTIVE'&&ownerHalted===true?'OWNER_STOP_ACTIVE_LEASE_BUT_LOCKED':
-    row.leaseState==='ACTIVE'&&(!Number.isSafeInteger(row.issuedAtMs)||!Number.isSafeInteger(row.expiresAtMs)||!Number.isSafeInteger(row.heartbeatAtMs))?'INVALID_LEASE_TIMESTAMPS_BUT_LOCKED':
+    row.leaseState==='ACTIVE'&&(!Number.isSafeInteger(row.issuedAtMs)||!Number.isSafeInteger(row.expiresAtMs)||!Number.isSafeInteger(row.heartbeatAtMs)||row.issuedAtMs<=0||row.expiresAtMs<=row.issuedAtMs||row.heartbeatAtMs<row.issuedAtMs||row.heartbeatAtMs>row.expiresAtMs||row.expiresAtMs-row.issuedAtMs>3600000)?'INVALID_LEASE_TIMESTAMPS_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&nowMs<row.issuedAtMs?'CLOCK_BEFORE_ISSUE_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&Number(row.expiresAtMs)<=nowMs?'EXPIRED_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&(Number(row.heartbeatAtMs)>nowMs||nowMs-Number(row.heartbeatAtMs)>35000)?'HEARTBEAT_INVALID_BUT_LOCKED':
