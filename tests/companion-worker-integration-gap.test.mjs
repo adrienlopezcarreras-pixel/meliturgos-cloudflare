@@ -79,3 +79,16 @@ test('owner STOP revokes proposals and cancels commands before optional mission 
  assert.ok(body.includes('COMPANION_MISSION_STOP_QUARANTINE_UNAVAILABLE'));
  assert.ok(!body.includes("state='EXPIRED'"),'STOP must not release a slot');
 });
+
+test('owner RESUME refuses locked or unknown mission lease state in enforcement mode',()=>{
+ const start=worker.indexOf('async function ownerHalt(');
+ const end=worker.indexOf('const PC_CONTROL_ACTIONS=',start);
+ assert.ok(start>=0&&end>start);
+ const body=worker.slice(start,end);
+ const resume=body.indexOf('COMPANION_MISSION_RESUME_LEASE_LOCKED');
+ const update=body.indexOf('UPDATE computer_devices SET halted=?');
+ assert.ok(resume>=0&&update>resume,'lease guard must run before clearing owner STOP');
+ assert.ok(body.includes("state IN ('ACTIVE','RELEASING')"));
+ assert.ok(body.includes('COMPANION_MISSION_RESUME_LEASE_STATE_UNAVAILABLE'));
+ assert.ok(body.includes('COMPANION_MISSION_LEASE_ENFORCEMENT==="true"'));
+});
