@@ -142,3 +142,20 @@ test('only blocked and failed native receipts may carry failure reasons',()=>{
  assert.ok(!valid.reasons.includes('RECEIPT_REASON_MISMATCH'));
  assert.equal(valid.canRelease,false);
 });
+
+test('persisted receipt grammar rejects impossible reason and window combinations',()=>{
+ const impossible=[
+  'REPORTED_FAILED_WINDOW_MATCHED',
+  'REPORTED_BLOCKED_WINDOW_UNCONFIRMED',
+  'REPORTED_COMPLETED:unexpected',
+  'REPORTED_OWNER_DECLINED:unexpected',
+  'REPORTED_UNVERIFIED_WINDOW_MATCHED',
+  'REPORTED_FAILED:reason:extra',
+  'REPORTED_COMPLETED_WINDOW_MATCHED:reason'
+ ];
+ for(const status of impossible){
+  const result=assess({proposals:[proposal('n1',status)],nativeReceipts:[receipt('n1')]});
+  assert.ok(result.reasons.includes('UNKNOWN_PROPOSAL_STATUS'),status);
+  assert.equal(result.canRelease,false,status);
+ }
+});
