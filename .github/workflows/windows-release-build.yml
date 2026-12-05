@@ -603,6 +603,33 @@ jobs:
             throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_ARCHIVE'
           }
 
+      - name: Reject altered external signing provenance before finalization
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $proofPath = '.windows-release/external-signing-stage.json'
+          $original = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $proofPath).Path)
+          try {
+            $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
+            $proof.source_sha = '0000000000000000000000000000000000000000'
+            $proof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISMATCH') {
+              throw "WINDOWS_EXTERNAL_SIGN_PROVENANCE_TAMPER_NOT_REJECTED:$caught"
+            }
+          } finally {
+            [System.IO.File]::WriteAllBytes((Resolve-Path -LiteralPath $proofPath).Path, $original)
+          }
+          if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
+            throw 'WINDOWS_EXTERNAL_SIGN_PROVENANCE_TAMPER_FALSE_RELEASE'
+          }
+
       - name: Reject added or missing file after external signing preparation
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
