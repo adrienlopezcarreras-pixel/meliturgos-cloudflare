@@ -16,13 +16,16 @@ function insertLease(db, {
   deviceId = 'windows-pc-1',
   missionId = '01',
   state = 'ACTIVE',
-  now = 1_800_000_000_000
+  now = 1_800_000_000_000,
+  releasedAt = null,
+  releaseReason = null,
+  heartbeatAt = now
 } = {}) {
   db.prepare(`INSERT INTO companion_mission_leases
-    (lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
+    (lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,released_at,release_reason,created_at,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(
     leaseId, deviceId, missionId, 'a'.repeat(64), state,
-    now, now + 60_000, now, now, now
+    now, now + 60_000, heartbeatAt, releasedAt, releaseReason, now, now
   );
 }
 
@@ -50,10 +53,13 @@ test('only one ACTIVE or RELEASING mission lease can own a device', () => {
 test('expired and revoked leases remain auditable without blocking a new owner', () => {
   const db = createDb();
   try {
-    insertLease(db, { state: 'EXPIRED' });
+    insertLease(db, { state: 'EXPIRED', releasedAt: 1_800_000_030_000, releaseReason: 'HEARTBEAT_EXPIRED' });
     insertLease(db, { leaseId: 'lease-000000000002', missionId: '02' });
-    const rows = db.prepare('SELECT mission_id,state FROM companion_mission_leases ORDER BY mission_id').all();
-    assert.deepEqual(rows, [{ mission_id: '01', state: 'EXPIRED' }, { mission_id: '02', state: 'ACTIVE' }]);
+    const rows = db.prepare('SELECT mission_id,state,release_reason FROM companion_mission_leases ORDER BY mission_id').all();
+    assert.deepEqual(rows, [
+      { mission_id: '01', state: 'EXPIRED', release_reason: 'HEARTBEAT_EXPIRED' },
+      { mission_id: '02', state: 'ACTIVE', release_reason: null }
+    ]);
     db.prepare("UPDATE companion_mission_leases SET state='REVOKED',released_at=issued_at,release_reason='OWNER_STOP' WHERE lease_id=?")
       .run('lease-000000000002');
     insertLease(db, { leaseId: 'lease-000000000003', missionId: '03' });
@@ -61,14 +67,11 @@ test('expired and revoked leases remain auditable without blocking a new owner',
   } finally { db.close(); }
 });
 
-test('invalid capability hashes and inconsistent lease timestamps are rejected', () => {
+test('invalid capability hashes, timestamps and terminal-state audit data are rejected', () => {
   const db = createDb();
   try {
-    assert.throws(() => db.prepare(`INSERT INTO companion_mission_leases
-      (lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?)`).run('lease-invalid-hash','pc','01','not-a-hash','ACTIVE',10,20,10,10,10), /CHECK constraint failed/);
-    assert.throws(() => db.prepare(`INSERT INTO companion_mission_leases
-      (lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,?)`).run('lease-invalid-time','pc','01','b'.repeat(64),'ACTIVE',20,10,20,20,20), /CHECK constraint failed/);
+    assert.throws(() => insertLease(db, { leaseId: 'lease-invalid-hash', now: 10, heartbeatAt: 10, state: 'ACTIVE' }) && db.prepare("UPDATE companion_mission_leases SET capability_hash='not-a-hash' WHERE lease_id='lease-invalid-hash'").run(), /CHECK constraint failed/);
+    assert.throws(() => insertLease(db, { leaseId: 'lease-invalid-time', now: 20, heartbeatAt: 80_021 }), /CHECK constraint failed/);
+    assert.throws(() => insertLease(db, { leaseId: 'lease-terminal-missing-audit', now: 30, state: 'EXPIRED' }), /CHECK constraint failed/);
   } finally { db.close(); }
 });
