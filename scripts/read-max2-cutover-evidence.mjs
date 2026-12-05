@@ -14,13 +14,13 @@ const STATE_SQL="SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neur
 // small allowlisted projection leaves D1; goal, plan, files, patch and results stay private.
 export const ACTIVE_MISSION_SQL=`SELECT id,created_at,updated_at,status,requested_by,candidate_branch
  FROM dev_jobs WHERE id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL}) LIMIT 1`;
-const SAFE_MISSION_STATUS=/^[A-Z][A-Z0-9_]{0,59}$/;
+const MISSION_STATUSES=new Set(['QUEUED','PLANNING','CLAIMED','COUNCIL_COMPLETE','TEACHER_APPROVED','REPAIR_REQUIRED','READY_FOR_REVIEW','WAITING_TEACHER']);
 function sanitizeActiveMission(rows){
  if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_MISSION_AMBIGUOUS');
  if(rows.length===0)return null;
  const row=rows[0];
  const id=typeof row.id==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(row.id)?row.id:null;
- if(!id||row.requested_by!=='mel-autonomy'||!(typeof row.status==='string'&&SAFE_MISSION_STATUS.test(row.status))||!uint(row.created_at)||!uint(row.updated_at))throw Error('MAX2_MISSION_INVALID');
+ if(!id||row.requested_by!=='mel-autonomy'||!MISSION_STATUSES.has(row.status)||!uint(row.created_at)||!uint(row.updated_at))throw Error('MAX2_MISSION_INVALID');
  return {id,status:row.status,created_at:row.created_at,updated_at:row.updated_at,
   candidate_branch_is_canonical:row.candidate_branch==='candidate/mel-clean-autonomy'};
 }
