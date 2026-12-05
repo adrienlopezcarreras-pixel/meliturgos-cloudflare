@@ -23,8 +23,9 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs,ownerH
   const rows=Array.isArray(result)?result:result?.results;
   if(!Array.isArray(rows)||rows.length!==6||rows.some((row,i)=>row?.missionId!==MISSIONS[i]))return unavailable('INVALID_INVENTORY_ROWS');
   const missions=rows.map(row=>{
-   const locked=Number(row.lockedLeaseCount);
-   const status=!Number.isSafeInteger(locked)||locked<0||locked>1?'INCONSISTENT_LOCK_STATE':
+   // Null/missing D1 counts must never coerce to zero (apparently unlocked).
+   const locked=row.lockedLeaseCount;
+   const status=typeof locked!=='number'||!Number.isSafeInteger(locked)||locked<0||locked>1?'INCONSISTENT_LOCK_STATE':
     row.leaseState==='RELEASING'?'QUARANTINED':
     row.leaseState==='ACTIVE'&&ownerHalted===true?'OWNER_STOP_ACTIVE_LEASE_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&(!Number.isSafeInteger(row.issuedAtMs)||!Number.isSafeInteger(row.expiresAtMs)||!Number.isSafeInteger(row.heartbeatAtMs))?'INVALID_LEASE_TIMESTAMPS_BUT_LOCKED':
