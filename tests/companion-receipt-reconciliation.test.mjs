@@ -102,3 +102,14 @@ test('persisted Windows verification must match native receipt evidence',()=>{
  assert.ok(!matching.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
  assert.equal(matching.canRelease,false);
 });
+
+test('native window verification is only permitted for completed receipts',()=>{
+ const bad=assess({proposals:[proposal('n1','REPORTED_FAILED')],nativeReceipts:[{...receipt('n1'),status:'failed',executed:false,execution_verified:false,local_verification:'matched'}]});
+ assert.ok(bad.reasons.includes('INVALID_WINDOW_VERIFICATION'));
+ const unknown=assess({proposals:[proposal('n1')],nativeReceipts:[{...receipt('n1'),local_verification:'invented'}]});
+ assert.ok(unknown.reasons.includes('INVALID_WINDOW_VERIFICATION'));
+ const valid=assess({proposals:[proposal('n1','REPORTED_COMPLETED_WINDOW_UNCONFIRMED')],nativeReceipts:[{...receipt('n1'),local_verification:'unconfirmed'}]});
+ assert.ok(!valid.reasons.includes('INVALID_WINDOW_VERIFICATION'));
+ assert.ok(!valid.reasons.includes('WINDOW_VERIFICATION_MISMATCH'));
+ assert.equal(valid.canRelease,false);
+});
