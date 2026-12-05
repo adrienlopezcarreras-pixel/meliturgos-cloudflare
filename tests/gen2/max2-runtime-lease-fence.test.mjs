@@ -33,6 +33,11 @@ test('rejects paused maintenance fence and unavailable database', async () => {
 
 test('accepts a renewed lease whose authoritative last_seen exceeds acquisition metadata', async () => {
   const db = dbFor({ lastSeen: now + 180_000,
-    metadata: { kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: now + 90_000 } });
+    metadata: { kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: now - 1 } });
   assert.equal(await verifyMax2AutonomyLeaseFence({ db, owner: 'max2-owner', now }), true);
+});
+
+test('rejects malformed or future metadata beyond the renewed authoritative lease', async () => {
+  assert.equal(await verifyMax2AutonomyLeaseFence({ db: dbFor({ metadata: { kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: 'bad' } }), owner: 'max2-owner', now }), false);
+  assert.equal(await verifyMax2AutonomyLeaseFence({ db: dbFor({ lastSeen: now + 60_000, metadata: { kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: now + 90_000 } }), owner: 'max2-owner', now }), false);
 });
