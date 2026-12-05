@@ -30,7 +30,7 @@ WHERE nonce=?1 AND device_id=?3 AND status='CLAIMED'
    AND l.issued_at<=?6 AND l.heartbeat_at<=?6
    AND (?6-l.heartbeat_at)<=35000
    AND l.expires_at>?6 AND b.bound_at<=?6
- );
+ )
  -- Defensive exclusivity: a second in-flight proposal must never authorize
  -- even if it appeared after this proposal was claimed.
  AND NOT EXISTS (
