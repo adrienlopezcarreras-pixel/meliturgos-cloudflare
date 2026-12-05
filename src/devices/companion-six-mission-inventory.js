@@ -11,7 +11,7 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs}={}){
   // visible. The D1 query must not mutate lease state or infer native idleness.
   const sql=`WITH missions(mission_id) AS (VALUES ('00'),('01'),('02'),('03'),('04'),('05'))
  SELECT missions.mission_id AS missionId, l.lease_id AS leaseId, l.state AS leaseState,
- l.expires_at AS expiresAtMs, l.heartbeat_at AS heartbeatAtMs,
+ l.issued_at AS issuedAtMs, l.expires_at AS expiresAtMs, l.heartbeat_at AS heartbeatAtMs,
  (SELECT COUNT(*) FROM companion_mission_leases x
   WHERE x.device_id=?1 AND x.state IN ('ACTIVE','RELEASING')) AS lockedLeaseCount
  FROM missions LEFT JOIN companion_mission_leases l
@@ -23,6 +23,8 @@ export async function readCompanionSixMissionInventory({db,deviceId,nowMs}={}){
    const locked=Number(row.lockedLeaseCount);
    const status=!Number.isSafeInteger(locked)||locked<0||locked>1?'INCONSISTENT_LOCK_STATE':
     row.leaseState==='RELEASING'?'QUARANTINED':
+    row.leaseState==='ACTIVE'&&(!Number.isSafeInteger(row.issuedAtMs)||!Number.isSafeInteger(row.expiresAtMs)||!Number.isSafeInteger(row.heartbeatAtMs))?'INVALID_LEASE_TIMESTAMPS_BUT_LOCKED':
+    row.leaseState==='ACTIVE'&&nowMs<row.issuedAtMs?'CLOCK_BEFORE_ISSUE_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&Number(row.expiresAtMs)<=nowMs?'EXPIRED_BUT_LOCKED':
     row.leaseState==='ACTIVE'&&(Number(row.heartbeatAtMs)>nowMs||nowMs-Number(row.heartbeatAtMs)>35000)?'HEARTBEAT_INVALID_BUT_LOCKED':
     row.leaseState==='ACTIVE'?'RESERVED_NOT_NATIVE_VERIFIED':
