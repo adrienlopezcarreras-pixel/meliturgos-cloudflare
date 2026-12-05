@@ -119,5 +119,5 @@ test('canonical mission diagnostic rejects unexpected identity and status',async
 });
 test('canonical mission SQL reuses the runtime single-flight selector and is read-only',()=>{
  assert.match(ACTIVE_MISSION_SQL,/SELECT id,created_at,updated_at,status,requested_by,candidate_branch FROM dev_jobs WHERE id=\(/);
- assert.doesNotMatch(ACTIVE_MISSION_SQL,/\\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\\b|;/i);
+ assert.doesNotMatch(ACTIVE_MISSION_SQL,/\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\b|;/i);
 });
