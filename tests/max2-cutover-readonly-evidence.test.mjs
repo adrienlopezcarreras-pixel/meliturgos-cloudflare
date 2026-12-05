@@ -4,12 +4,12 @@ import {readFileSync} from 'node:fs';
 import {readMax2CutoverEvidence,ACTIVE_MISSION_SQL} from '../scripts/read-max2-cutover-evidence.mjs';
 const sha='a'.repeat(40),version='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const base={accountId:'a'.repeat(32),apiToken:'fixture',databaseId:version};
-function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false}={}){
+function transport({phase='SHARED_READY',writes=0,changed=false,absent=false,ownerChanged=false,paused=false,approvedSha=sha,uninitialized=false,receiptCount=0,partialSchema=false,stateChanged=false,openCount=0,unresolvedCount=0,activeMissionRows=[],missionChanged=false,missionPayloadChanged=false,leaseState='ACTIVE',leaseExpiry=200000,maintenanceState='CLEAR',maintenanceExpiry=300000,budgetState='OBSERVED',budgetRow={day:'2026-12-05',neurons:100,calls:2,refused:0},workerCap=null,workerCapType='plain_text',checkpointState='ABSENT',checkpointRow={status:'STARTED',metadata_json:JSON.stringify({job_id:'job-1',step:'IMPLEMENT',status:'STARTED',started_at:90000,attempts:2}),last_seen:90001},runtimeChanged=false}={}){
  let versionReads=0,stateReads=0,ownerReads=0,missionReads=0,leaseReads=0,maintenanceReads=0,budgetReads=0,checkpointReads=0;
  return async(url,init)=>{
   if(url.endsWith('/deployments')){assert.equal(init.method,'GET');versionReads++;return Response.json({success:true,result:{deployments:[{versions:[{version_id:changed&&versionReads>2?'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb':version,percentage:100}]}]}});}
   if(url.endsWith('/launch-readiness')){assert.equal(init.method,'GET');return Response.json({ok:true,status:'NO_GO',candidate_sha:sha,proof_source:'internal-exact-sha-cache'});}
-  if(url.endsWith('/versions/'+version)){assert.equal(init.method,'GET');return Response.json({success:true,result:{id:version,resources:{bindings:[]}}});}
+  if(url.endsWith('/versions/'+version)){assert.equal(init.method,'GET');return Response.json({success:true,result:{id:version,resources:{bindings:workerCap===null?[]:[{name:'MEL_AI_DAILY_NEURON_CAP',type:workerCapType,text:String(workerCap)}]}}});}
   assert.ok(url.endsWith('/query'));const {sql}=JSON.parse(init.body);assert.match(sql,/^(SELECT|WITH control)/);
   let rows;
   if(sql.includes('sqlite_master')&&!sql.includes("name='mel_ai_neuron_budget'"))rows=absent?[]:partialSchema?[{name:'mel_neuron_meter_cutover'}]:[{name:'mel_neuron_legacy_inflight'},{name:'mel_neuron_meter_cutover'}];
@@ -218,6 +218,24 @@ test('read-only report always exposes a non-authorizing MAX2 admission preflight
  assert.equal(p.admission_preflight.activationAuthorized,false);
  assert.equal(p.admission_preflight.productionReadiness,false);
  assert.equal(p.admission_preflight.kind,'WAIT');
+});
+test('runtime cap is read from the exact 100-percent deployed version, not the default estimate',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({workerCap:12000,budgetRow:{day:'2026-12-05',neurons:6000,calls:8,refused:0}})});
+ assert.equal(p.ok,true);
+ assert.equal(p.runtime_state.budget.runtime_cap_verified,true);
+ assert.equal(p.runtime_state.budget.cap_source,'WORKER_VERSION_PLAIN_TEXT');
+ assert.equal(p.runtime_state.budget.worker_version_id,version);
+ assert.equal(p.runtime_state.budget.effective_daily_cap,12000);
+ assert.equal(p.runtime_state.budget.effective_cap,7200);
+ assert.equal(p.runtime_state.budget.above_default_background_share,true);
+ assert.equal(p.runtime_state.budget.above_effective_background_cap,false);
+ assert.ok(!p.blockers.includes('BACKGROUND_NEURON_SHARE_EXHAUSTED'));
+});
+test('secret or unreadable Worker cap binding fails closed without exposing binding data',async()=>{
+ const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({workerCap:12000,workerCapType:'secret_text'})});
+ assert.equal(p.ok,false);
+ assert.equal(p.code,'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
+ assert.doesNotMatch(JSON.stringify(p),/12000|MEL_AI_DAILY_NEURON_CAP/);
 });
 test('runtime report preserves measured fractional neurons and exposes exhausted background share',async()=>{
  const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({budgetRow:{day:'2026-12-05',neurons:5767.005075,calls:17,refused:130}})});
