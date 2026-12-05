@@ -31,6 +31,14 @@ test('read-only six-mission inventory never asserts native control or free reass
   assert.equal(splitCounts.ok,false);
   assert.equal(splitCounts.reason,'INCONSISTENT_GLOBAL_LEASE_STATE');
 
+  // A locked slot not attributed to any of the six canonical missions must
+  // remain visibly unavailable, never be treated as an idle device.
+  const unlistedDb={prepare:sql=>({bind:(...args)=>({all:()=>({success:true,results:raw.prepare(sql).all(...args).map(row=>({...row,lockedLeaseCount:1}))})})})};
+  const unlisted=await readCompanionSixMissionInventory({db:unlistedDb,deviceId:'pc-1',nowMs});
+  assert.equal(unlisted.ok,true);
+  assert.ok(unlisted.missions.every(x=>x.status==='UNLISTED_MISSION_HOLDS_DEVICE'&&!x.canReassign));
+
+
 
 
   assert.ok(result.missions.every(x=>x.canReassign===false&&!x.nativeControlVerified&&!x.conversationAliveVerified));
