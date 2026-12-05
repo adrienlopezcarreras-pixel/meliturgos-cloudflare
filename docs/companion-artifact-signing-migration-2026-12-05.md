@@ -40,3 +40,10 @@ References:
 - https://github.com/Azure/artifact-signing-action
 - https://github.com/Azure/artifact-signing-action/blob/main/README.md
 - https://github.com/adrienlopezcarreras-pixel/meliturgos-cloudflare/actions/runs/47540084993
+
+## CI evidence — 2026-12-05
+
+- Run `47560613384`: `contract` passed (23 steps), `package` passed (46 steps), including 54 native PowerShell engine cases and external-signing negative controls.
+- The isolated self-signed Authenticode fixture failed by **five-minute timeout** after `AUTHENTICODE_FIXTURE:install-certificate` on hosted Windows Server 2025, before `AUTHENTICODE_FIXTURE:certificate-installed`. The exact blocked call (`My.Add` or `Root.Add`) cannot be distinguished from the available log. No EXE/PS1 positive signature result was produced.
+- Commit `ae4b1bf` removes this flaky, certificate-store-mutating CI fixture; it does **not** disable release-signature checks or enable publication. The existing PFX path still fails closed when credentials are absent, and external-signing finalization still requires valid Authenticode on EXE/PS1.
+- **Outstanding release gate:** obtain and qualify a real authorized code-signing provider/certificate and complete positive EXE+PS1 Authenticode, signer identity, timestamp, archive verification, and owner-approved installation evidence. A passing unsigned package CI is not evidence of a signed commercial release.
