@@ -43,3 +43,23 @@ test('receipt with only a nonce is invalid and cannot reconcile',()=>{
  assert.ok(result.reasons.includes('INVALID_NATIVE_RECEIPT'));
  assert.ok(result.reasons.includes('NATIVE_RECEIPT_MISSING'));
 });
+
+test('forged completed receipt without execution verification is inconsistent',()=>{
+ const bad={...receipt('n1'),execution_verified:false};
+ const result=assess({proposals:[proposal('n1')],nativeReceipts:[bad]});
+ assert.ok(result.reasons.includes('INCONSISTENT_NATIVE_RECEIPT'));
+ assert.equal(result.canRelease,false);
+});
+test('native status must match persisted REPORTED status',()=>{
+ const result=assess({proposals:[proposal('n1','REPORTED_COMPLETED')],nativeReceipts:[{...receipt('n1'),status:'failed',executed:false,execution_verified:false}]});
+ assert.ok(result.reasons.includes('RECEIPT_STATUS_MISMATCH'));
+});
+test('queued acknowledgement is not a terminal execution receipt',()=>{
+ const result=assess({proposals:[proposal('n1','PENDING')],nativeReceipts:[{...receipt('n1'),status:'queued',executed:false,execution_verified:false}]});
+ assert.ok(result.reasons.includes('QUEUED_ACK_NOT_TERMINAL'));
+ assert.equal(result.canRelease,false);
+});
+test('unknown native status and invalid schema are rejected',()=>{
+ const result=assess({proposals:[proposal('n1')],nativeReceipts:[{...receipt('n1'),schema:'other',status:'success'}]});
+ assert.ok(result.reasons.includes('INVALID_NATIVE_RECEIPT'));
+});
