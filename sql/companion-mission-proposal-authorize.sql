@@ -2,11 +2,12 @@
 -- Must run after trusted mission authentication and owner consent checks.
 -- Bind: 1=proposal_nonce, 2=lease_id, 3=device_id, 4=mission_id,
 -- 5=capability_hash, 6=trusted server now_ms.
+-- Proposal timestamps are Unix seconds; lease timestamps are milliseconds.
 -- Existing Worker authorizes from CLAIMED, not PENDING. Recheck ACTIVE lease.
 UPDATE computer_signed_proposals
 SET status='AUTHORIZED_ONCE'
 WHERE nonce=?1 AND device_id=?3 AND status='CLAIMED'
- AND issued_at<=?6 AND expires_at>?6
+ AND issued_at<=CAST(?6/1000 AS INTEGER) AND expires_at>CAST(?6/1000 AS INTEGER)
  AND typeof(?6) IN ('integer','real')
  AND ?6=CAST(?6 AS INTEGER) AND ?6>0
  AND EXISTS (
