@@ -17,7 +17,8 @@ function testsValid(rows){
    &&typeof x.command==='string'&&x.command.trim().length>0&&x.command.length<=100);
 }
 export function readMax2BridgeHandoffContractLab(job){
- if(!plain(job)||job.requested_by!=='mel-autonomy'||typeof job.id!=='string'||!REQUEST.test(job.id))return wait('MAX2_HANDOFF_JOB_INVALID');
+ if(!plain(job)||job.requested_by!=='mel-autonomy'||typeof job.id!=='string'||!REQUEST.test(job.id)
+  ||!['TEACHER_APPROVED','READY_FOR_REVIEW'].includes(String(job.status||'').toUpperCase()))return wait('MAX2_HANDOFF_JOB_INVALID');
  const result=plain(job.result_json)?job.result_json:{};
  const teacher=result.teacher_bridge;
  const impl=result.implementation_proposal;
