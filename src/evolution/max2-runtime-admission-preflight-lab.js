@@ -20,8 +20,12 @@ export function evaluateMax2RuntimeAdmissionPreflight(evidence){
  if(runtime.checkpoint?.state==='STARTED')return wait('MAX2_PREFLIGHT_CHECKPOINT_RECONCILIATION_REQUIRED');
  if(!['ABSENT','DONE'].includes(runtime.checkpoint?.state))return wait('MAX2_PREFLIGHT_CHECKPOINT_UNVERIFIED');
  const budget=runtime.budget;
- if(budget?.state!=='OBSERVED'||typeof budget.above_default_background_share!=='boolean')return wait('MAX2_PREFLIGHT_BUDGET_UNVERIFIED');
- if(budget.above_default_background_share)return wait('MAX2_PREFLIGHT_BACKGROUND_BUDGET_EXHAUSTED');
+ if(budget?.state!=='OBSERVED'||budget.runtime_cap_verified!==true
+  ||budget.cap_context!=='BACKGROUND'||budget.cap_source!=='WORKER_RUNTIME_CONFIG_OR_DEFAULT'
+  ||!Number.isSafeInteger(budget.effective_cap)||budget.effective_cap<=0
+  ||typeof budget.neurons!=='number'||!Number.isFinite(budget.neurons)||budget.neurons<0)
+  return wait('MAX2_PREFLIGHT_EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
+ if(budget.neurons>=budget.effective_cap)return wait('MAX2_PREFLIGHT_BACKGROUND_BUDGET_EXHAUSTED');
  const mission=evidence.active_mission;
  if(!mission||!['TEACHER_APPROVED','READY_FOR_REVIEW'].includes(mission.status)
   ||mission.candidate_branch_is_canonical!==true
