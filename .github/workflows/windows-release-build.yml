@@ -603,6 +603,35 @@ jobs:
             throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_ARCHIVE'
           }
 
+      - name: Reject tampered unsigned asset after external signing preparation
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $asset = Get-ChildItem -LiteralPath $stage -File |
+            Where-Object { $_.Extension -notin @('.ps1', '.exe') } |
+            Sort-Object Name | Select-Object -First 1
+          if ($null -eq $asset) { throw 'WINDOWS_EXTERNAL_SIGN_TAMPER_ASSET_MISSING' }
+          $original = [System.IO.File]::ReadAllBytes($asset.FullName)
+          try {
+            [System.IO.File]::AppendAllText($asset.FullName, "`nUNAUTHORIZED_STAGE_CHANGE")
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_ASSET_CHANGED:') {
+              throw "WINDOWS_EXTERNAL_SIGN_TAMPER_NOT_REJECTED:$caught"
+            }
+            if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
+              throw 'WINDOWS_EXTERNAL_SIGN_TAMPER_FALSE_RELEASE'
+            }
+          } finally {
+            [System.IO.File]::WriteAllBytes($asset.FullName, $original)
+          }
+
       - name: Build unsigned package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
