@@ -49,3 +49,13 @@ test('device status is isolated and stale heartbeat remains locked',()=>{
   assert.equal(check('pc-1',NOW+36000).control_status,'HEARTBEAT_STALE_BUT_STILL_LOCKED');
  }finally{db.close();}
 });
+
+test('clock skew never makes a lease appear safely available',()=>{
+ const {db,add,check}=fixture();try{
+  add();
+  assert.equal(check('pc-1',NOW-1).control_status,'CLOCK_BEFORE_ISSUE_BUT_STILL_LOCKED');
+  db.prepare('UPDATE companion_mission_leases SET heartbeat_at=?').run(NOW+10000);
+  assert.equal(check('pc-1',NOW+100).control_status,'FUTURE_HEARTBEAT_BUT_STILL_LOCKED');
+  assert.equal(add('lease-000000000002','pc-1',NOW+101).changes,0);
+ }finally{db.close();}
+});
