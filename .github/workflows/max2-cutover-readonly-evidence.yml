@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/max2-cutover-readonly-evidence.yml'
       - 'scripts/read-max2-cutover-evidence.mjs'
+      - 'scripts/read-max2-worker-budget-cap.mjs'
       - 'scripts/read-production-provenance.mjs'
       - 'scripts/read-autonomy-d1-evidence.mjs'
       - 'tests/max2-cutover-readonly-evidence.test.mjs'

@@ -2,13 +2,131 @@
 import {pathToFileURL} from 'node:url';
 import {observeProductionProvenance} from './read-production-provenance.mjs';
 import {readAutonomyD1Evidence} from './read-autonomy-d1-evidence.mjs';
+import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from '../src/evolution/provider-exhaustion-rotation.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY,AUTONOMY_RUNTIME_CHECKPOINT_KEY} from '../src/evolution/autonomy-runtime-lease.js';
+import {MAINTENANCE_FENCE_ID} from '../src/maintenance/maintenance-gate.js';
+import {DEFAULT_DAILY_NEURON_CAP,BACKGROUND_NEURON_SHARE} from '../src/augmentio/neuron-budget.js';
+import {readMax2BridgeHandoffContractLab} from '../src/evolution/max2-bridge-handoff-contract-lab.js';
+import {evaluateMax2RuntimeAdmissionPreflight} from '../src/evolution/max2-runtime-admission-preflight-lab.js';
+import {readEffectiveBackgroundCapFromWorkerVersion} from './read-max2-worker-budget-cap.mjs';
 const schema='mel.max2.cutover-readonly.v1';
 const wait=code=>({ok:false,schema,code,activation_authorized:false});
 const sha=x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
 const uint=x=>Number.isSafeInteger(x)&&x>=0;
+const quantity=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=Number.MAX_SAFE_INTEGER;
 const ownerSnapshot=x=>({paused:x.paused,max_autonomy:x.max_autonomy,pause_class:x.pause_class,control_version:x.control_version,owner_control_version:x.owner_control_version,launch_approved_sha:x.launch_approved_sha});
 const CATALOG_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ('mel_neuron_meter_cutover','mel_neuron_legacy_inflight') ORDER BY name";
 const STATE_SQL="SELECT phase,revision,worker_sha,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='OPEN') AS open_count,(SELECT COUNT(*) FROM mel_neuron_legacy_inflight WHERE state='UNRESOLVED') AS unresolved_count FROM mel_neuron_meter_cutover WHERE id=1";
+// Reuse the exact single-flight selector used by the autonomy runtime. Only a
+// small allowlisted projection leaves D1; goal, plan, files, patch and results stay private.
+export const ACTIVE_MISSION_SQL=`SELECT id,created_at,updated_at,status,requested_by,candidate_branch,result_json,files_json,tests_json
+ FROM dev_jobs WHERE id=(${SINGLE_FLIGHT_AUTONOMY_JOB_SQL}) LIMIT 1`;
+
+const LEASE_SQL=`SELECT status,last_seen,
+ (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
+ FROM dev_bridge_state WHERE bridge_id='${AUTONOMY_RUNTIME_LEASE_KEY}' LIMIT 1`;
+const MAINTENANCE_SQL=`SELECT status,metadata_json,
+ (CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER)) AS observed_now
+ FROM dev_bridge_state WHERE bridge_id='${MAINTENANCE_FENCE_ID}' LIMIT 1`;
+const CHECKPOINT_SQL=`SELECT status,metadata_json,last_seen FROM dev_bridge_state WHERE bridge_id='${AUTONOMY_RUNTIME_CHECKPOINT_KEY}' LIMIT 1`;
+const BUDGET_TABLE_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name='mel_ai_neuron_budget'";
+const BUDGET_SQL="SELECT day,neurons,calls,refused FROM mel_ai_neuron_budget WHERE day=strftime('%Y-%m-%d','now') LIMIT 1";
+function sanitizeLease(rows){
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_LEASE_INVALID');
+ if(!rows.length)return {state:'ABSENT'};
+ const r=rows[0];
+ if(typeof r.status!=='string'||!uint(r.last_seen)||!uint(r.observed_now))throw Error('MAX2_LEASE_INVALID');
+ if(r.status==='RELEASED')return {state:'RELEASED'};
+ if(!r.status.startsWith('LEASED:'))return {state:'UNKNOWN'};
+ return {state:r.last_seen>r.observed_now?'ACTIVE':'EXPIRED',expires_at:r.last_seen};
+}
+
+function sanitizeCheckpoint(rows){
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_CHECKPOINT_INVALID');
+ if(!rows.length)return {state:'ABSENT'};
+ const r=rows[0];
+ if(typeof r.status!=='string'||typeof r.metadata_json!=='string'||!uint(r.last_seen))throw Error('MAX2_CHECKPOINT_INVALID');
+ let m;try{m=JSON.parse(r.metadata_json);}catch{throw Error('MAX2_CHECKPOINT_INVALID');}
+ if(!m||typeof m!=='object'||Array.isArray(m)||m.status!==r.status||!['STARTED','DONE'].includes(r.status)
+  ||typeof m.job_id!=='string'||!/^[A-Za-z0-9_.:-]{1,180}$/.test(m.job_id)
+  ||typeof m.step!=='string'||!/^[A-Za-z0-9_.:-]{1,120}$/.test(m.step)
+  ||!uint(m.started_at)||!Number.isSafeInteger(m.attempts)||m.attempts<1||m.attempts>100000
+  ||(r.status==='DONE'&&!uint(m.done_at)))throw Error('MAX2_CHECKPOINT_INVALID');
+ return {state:r.status,job_id:m.job_id,step:m.step,attempts:m.attempts,last_seen:r.last_seen,
+  ...(r.status==='DONE'?{done_at:m.done_at}:{})};
+}
+function sanitizeMaintenance(rows){
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_MAINTENANCE_INVALID');
+ if(!rows.length)return {state:'CLEAR'};
+ const r=rows[0];
+ if(typeof r.status!=='string'||!uint(r.observed_now))throw Error('MAX2_MAINTENANCE_INVALID');
+ if(r.status!=='PAUSED')return {state:'CLEAR'};
+ let meta;try{meta=JSON.parse(r.metadata_json||'{}');}catch{return {state:'UNVERIFIED'};}
+ if(!uint(meta.expires_at)||typeof meta.lease_id!=='string'||!meta.lease_id)return {state:'UNVERIFIED'};
+ return {state:r.observed_now>=meta.expires_at?'EXPIRED_REQUIRES_RECOVERY':'IN_PROGRESS',expires_at:meta.expires_at};
+}
+async function budgetSnapshot(select,effectiveCapEvidence){
+ const tables=await select(BUDGET_TABLE_SQL);
+ if(!Array.isArray(tables)||tables.length>1)throw Error('MAX2_BUDGET_SCHEMA_INVALID');
+ if(!tables.length)return {state:'SCHEMA_ABSENT'};
+ const rows=await select(BUDGET_SQL);
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_BUDGET_INVALID');
+ if(!rows.length)return {state:'NO_TODAY_ROW'};
+ const r=rows[0];
+ if(typeof r.day!=='string'||r.day.length!==10||r.day[4]!=='-'||r.day[7]!=='-'||!/^\d{4}$/.test(r.day.slice(0,4))||!/^\d{2}$/.test(r.day.slice(5,7))||!/^\d{2}$/.test(r.day.slice(8,10))||!quantity(r.neurons)||!uint(r.calls)||!uint(r.refused))throw Error('MAX2_BUDGET_INVALID');
+ const defaultCap=DEFAULT_DAILY_NEURON_CAP;
+ const verified=effectiveCapEvidence?.state==='OBSERVED'&&effectiveCapEvidence.runtime_cap_verified===true
+  &&effectiveCapEvidence.cap_context==='BACKGROUND'&&Number.isSafeInteger(effectiveCapEvidence.effective_cap)
+  &&effectiveCapEvidence.effective_cap>0;
+ return {state:'OBSERVED',day:r.day,neurons:r.neurons,calls:r.calls,refused:r.refused,
+  default_daily_cap:defaultCap,default_background_cap:Math.floor(defaultCap*BACKGROUND_NEURON_SHARE),
+  above_default_background_share:r.neurons>=Math.floor(defaultCap*BACKGROUND_NEURON_SHARE),
+  runtime_cap_verified:verified,cap_context:effectiveCapEvidence?.cap_context??null,
+  cap_source:effectiveCapEvidence?.cap_source??null,worker_version_id:effectiveCapEvidence?.worker_version_id??null,
+  effective_daily_cap:effectiveCapEvidence?.effective_daily_cap??null,effective_cap:verified?effectiveCapEvidence.effective_cap:null,
+  background_share:effectiveCapEvidence?.background_share??null,
+  above_effective_background_cap:verified?r.neurons>=effectiveCapEvidence.effective_cap:null};
+}
+
+const MISSION_STATUSES=new Set(['QUEUED','PLANNING','CLAIMED','COUNCIL_COMPLETE','TEACHER_APPROVED','REPAIR_REQUIRED','READY_FOR_REVIEW','WAITING_TEACHER']);
+async function sha256Json(value){
+ const bytes=new TextEncoder().encode(JSON.stringify(value));
+ const digest=await crypto.subtle.digest('SHA-256',bytes);
+ return Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+}
+function parseMissionColumn(value,fallback,kind){
+ if(value==null||value==='')return fallback;
+ if(typeof value==='string'&&value.length>2500000)throw Error('MAX2_HANDOFF_STORED_JSON_TOO_LARGE');
+ let parsed=value;
+ if(typeof value==='string'){try{parsed=JSON.parse(value);}catch{throw Error('MAX2_HANDOFF_STORED_JSON_INVALID');}}
+ if(kind==='object'&&(!parsed||typeof parsed!=='object'||Array.isArray(parsed)))throw Error('MAX2_HANDOFF_STORED_JSON_INVALID');
+ if(kind==='array'&&!Array.isArray(parsed))throw Error('MAX2_HANDOFF_STORED_JSON_INVALID');
+ return parsed;
+}
+async function sanitizeActiveMission(rows){
+ if(!Array.isArray(rows)||rows.length>1)throw Error('MAX2_MISSION_AMBIGUOUS');
+ if(rows.length===0)return null;
+ const row=rows[0];
+ const id=typeof row.id==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(row.id)?row.id:null;
+ if(!id||row.requested_by!=='mel-autonomy'||!MISSION_STATUSES.has(row.status)||!uint(row.created_at)||!uint(row.updated_at))throw Error('MAX2_MISSION_INVALID');
+ let handoff={state:'NOT_READY',code:'MAX2_HANDOFF_STORED_JSON_INVALID'},payloadDigest=null;
+ try{
+  const result_json=parseMissionColumn(row.result_json,{},'object');
+  const files_json=parseMissionColumn(row.files_json,[],'array');
+  const tests_json=parseMissionColumn(row.tests_json,[],'array');
+  const inspected=readMax2BridgeHandoffContractLab({...row,result_json,files_json,tests_json});
+  payloadDigest=await sha256Json({result_json,files_json,tests_json});
+  handoff=inspected.kind==='HANDOFF_CONTRACT_VALIDATED'
+   ? {state:'SHAPE_VALIDATED',file_count:inspected.fileCount,test_count:inspected.testCount,
+      candidate_branch:inspected.candidateBranch,candidate_sha:inspected.candidateSha,
+      lab_only:true,production_readiness:false}
+   : {state:'NOT_READY',code:inspected.code||'MAX2_HANDOFF_NOT_VALIDATED',lab_only:true,production_readiness:false};
+ }catch(error){handoff={state:'NOT_READY',code:error?.message==='MAX2_HANDOFF_STORED_JSON_TOO_LARGE'
+  ? error.message:'MAX2_HANDOFF_STORED_JSON_INVALID',lab_only:true,production_readiness:false};}
+ return {id,status:row.status,created_at:row.created_at,updated_at:row.updated_at,
+  candidate_branch_is_canonical:row.candidate_branch==='candidate/mel-clean-autonomy',
+  handoff_contract:handoff,handoff_payload_digest:payloadDigest};
+}
 export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fetchImpl=fetch}={}){
  if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(databaseId||''))return wait('CUTOVER_READ_ACCESS_UNAVAILABLE');
  const access={accountId,apiToken,fetchImpl};
@@ -37,25 +155,50 @@ export async function readMax2CutoverEvidence({accountId,apiToken,databaseId,fet
   if(rows.length!==1||!['TRACKED_LEGACY','DRAINING','SHARED_READY'].includes(r.phase)||!uint(r.revision)||r.revision<1||!sha(r.worker_sha)||!uint(r.open_count)||!uint(r.unresolved_count))throw Error('CUTOVER_STATE_INVALID');
   return {phase:r.phase,revision:r.revision,worker_sha:r.worker_sha,open_count:r.open_count,unresolved_count:r.unresolved_count};
  }
+ async function missionSnapshot(){return await sanitizeActiveMission(await select(ACTIVE_MISSION_SQL));}
+ async function runtimeSnapshot(effectiveCapEvidence){
+  const lease=sanitizeLease(await select(LEASE_SQL));
+  const maintenance=sanitizeMaintenance(await select(MAINTENANCE_SQL));
+  const checkpoint=sanitizeCheckpoint(await select(CHECKPOINT_SQL));
+  const budget=await budgetSnapshot(select,effectiveCapEvidence);
+  return {lease,maintenance,checkpoint,budget};
+ }
  try{
   const before=await observeProductionProvenance(access);
+  const effectiveCap=await readEffectiveBackgroundCapFromWorkerVersion({accountId,apiToken,versionId:before.cloudflare_version_id,fetchImpl,
+   defaultDailyCap:DEFAULT_DAILY_NEURON_CAP,backgroundShare:BACKGROUND_NEURON_SHARE});
   const first=await snapshot();
+  const firstMission=await missionSnapshot();
+  const firstRuntime=await runtimeSnapshot(effectiveCap);
   const control=await readAutonomyD1Evidence({...access,databaseId});
   if(!control.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   const second=await snapshot();
+  const secondMission=await missionSnapshot();
+  const secondRuntime=await runtimeSnapshot(effectiveCap);
   const controlAfter=await readAutonomyD1Evidence({...access,databaseId});
   if(!controlAfter.ok)return wait('CUTOVER_OWNER_CONTROL_UNPROVEN');
   if(JSON.stringify(ownerSnapshot(control))!==JSON.stringify(ownerSnapshot(controlAfter)))return wait('CUTOVER_OWNER_CONTROL_CHANGED');
   const after=await observeProductionProvenance(access);
   if(before.deployed_sha!==after.deployed_sha||before.cloudflare_version_id!==after.cloudflare_version_id||JSON.stringify(first)!==JSON.stringify(second))return wait('CUTOVER_OBSERVATION_CHANGED');
+  if(JSON.stringify(firstMission)!==JSON.stringify(secondMission))return wait('CUTOVER_MISSION_CHANGED');
+  if(JSON.stringify(firstRuntime)!==JSON.stringify(secondRuntime))return wait('CUTOVER_RUNTIME_STATE_CHANGED');
   const blockers=['INDEPENDENT_OLD_WORKER_DRAIN_PROOF_REQUIRED','SHARED_RUNTIME_NOT_ACTIVATED'];
   if(first.phase!=='SHARED_READY')blockers.push('TRACKED_DRAIN_NOT_COMPLETE');
   if(first.worker_sha&&first.worker_sha!==after.deployed_sha)blockers.push('CUTOVER_WORKER_SHA_MISMATCH');
   if(first.open_count||first.unresolved_count)blockers.push('UNRESOLVED_TRACKED_CALLS');
   if(control.paused||!control.max_autonomy)blockers.push('OWNER_CONTROL_NOT_RUNNING');
+  if(secondRuntime.lease.state!=='ACTIVE')blockers.push('AUTONOMY_RUNTIME_LEASE_NOT_ACTIVE');
+  if(secondRuntime.maintenance.state!=='CLEAR')blockers.push('MAINTENANCE_FENCE_NOT_CLEAR');
+  if(secondRuntime.budget.state!=='OBSERVED')blockers.push('NEURON_BUDGET_NOT_OBSERVED');
+  else if(!secondRuntime.budget.runtime_cap_verified)blockers.push('EFFECTIVE_BACKGROUND_CAP_UNVERIFIED');
+  else if(secondRuntime.budget.above_effective_background_cap)blockers.push('BACKGROUND_NEURON_SHARE_EXHAUSTED');
+  if(secondRuntime.checkpoint.state==='STARTED')blockers.push('AUTONOMY_CHECKPOINT_REQUIRES_RESUME_RECONCILIATION');
+  if(secondRuntime.checkpoint.state==='INVALID')blockers.push('AUTONOMY_CHECKPOINT_INVALID');
   if(!uint(control.owner_control_version)||control.owner_control_version===0||control.launch_approved_sha!==after.deployed_sha)blockers.push('OWNER_EXACT_SHA_APPROVAL_UNPROVEN');
-  return {ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
- }catch(e){return wait(['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
+  const report={ok:true,schema,proof_source:'live-cloudflare-and-d1-readonly',deployed_sha:after.deployed_sha,cloudflare_version_id:after.cloudflare_version_id,cutover:second,owner_control:ownerSnapshot(controlAfter),active_mission:secondMission,runtime_state:secondRuntime,rows_written:0,activation_authorized:false,blockers,observed_at:after.observed_at};
+  report.admission_preflight=evaluateMax2RuntimeAdmissionPreflight(report);
+  return report;
+ }catch(e){return wait(String(e?.code||'').startsWith('MAX2_WORKER_')?'EFFECTIVE_BACKGROUND_CAP_UNVERIFIED':['CUTOVER_SCHEMA_INCOMPLETE','CUTOVER_STATE_INVALID','CUTOVER_ORPHAN_RECEIPTS','CUTOVER_QUERY_UNAVAILABLE','CUTOVER_READ_ONLY_UNPROVEN','MAX2_MISSION_INVALID','MAX2_MISSION_AMBIGUOUS','MAX2_LEASE_INVALID','MAX2_MAINTENANCE_INVALID','MAX2_BUDGET_SCHEMA_INVALID','MAX2_BUDGET_INVALID','MAX2_CHECKPOINT_INVALID'].includes(e?.message)?e.message:'CUTOVER_OBSERVATION_UNAVAILABLE');}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let proof;

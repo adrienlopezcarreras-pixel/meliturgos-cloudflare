@@ -61,6 +61,11 @@ async function signDag(dag) {
   return { ...unsigned, integrity_sha256: await sha256(stable(unsigned)) };
 }
 
+export async function signWorkDagCheckpoint(dag) {
+  validateWorkDag(dag);
+  return signDag({ ...dag, updated_at: Date.now() });
+}
+
 export async function verifyWorkDag(dag) {
   validateWorkDag(dag);
   const supplied = dag?.integrity_sha256;
