@@ -54,12 +54,12 @@ async function runFile(file) {
     const tests = number(/^# tests (\d+)\s*$/m);
     const passed = number(/^# pass (\d+)\s*$/m);
     const failed = number(/^# fail (\d+)\s*$/m);
-    const cancelled = number(/^# cancelled (\d+)\s*$/m);
-    const skipped = number(/^# skipped (\d+)\s*$/m);
-    const todo = number(/^# todo (\d+)\s*$/m);
-    if ([tests, passed, failed, cancelled, skipped, todo].some(value => value === null)) return;
-    completeTapSummary =
-      failed === 0 && cancelled === 0 && passed + skipped + todo === tests;
+    // The reporter can stall after its core TAP counters when a test process
+    // leaves an unrelated handle open. Early success is safe only when every
+    // declared test passed and none failed. Skipped, todo, or cancelled tests
+    // make passed < tests, so they cannot trigger this cleanup.
+    if ([tests, passed, failed].some(value => value === null)) return;
+    completeTapSummary = failed === 0 && passed === tests;
     if (completeTapSummary && summaryCleanupTimer === null) {
       // Some tests can finish every assertion but leave a Node handle open.
       // Once the complete passing TAP summary is present, bounded cleanup lets
