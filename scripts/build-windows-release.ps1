@@ -34,6 +34,20 @@ if ($FinalizeExternalSigning) {
   if (-not (Test-Path -LiteralPath $proofPath -PathType Leaf)) { throw "WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISSING" }
   $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
   if ($proof.version -cne $Version -or $proof.source_sha -cne $SourceSha.ToLowerInvariant()) { throw "WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISMATCH" }
+  # The external signer may modify EXE/PS1 bytes only. Pin the full staged
+  # file inventory and all non-signable file hashes to the preparation record.
+  $actualFiles = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name)
+  $recordedFiles = @($proof.files)
+  if ($recordedFiles.Count -ne $actualFiles.Count) { throw "WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH" }
+  for ($i = 0; $i -lt $actualFiles.Count; $i++) {
+    $file = $actualFiles[$i]
+    $record = $recordedFiles[$i]
+    if ($record.name -cne $file.Name) { throw "WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH" }
+    if ($file.Extension -notin @('.ps1', '.exe')) {
+      $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+      if ($record.sha256 -cne $digest) { throw "WINDOWS_EXTERNAL_SIGN_ASSET_CHANGED:$($file.Name)" }
+    }
+  }
   $filesToVerify = @(
     Get-ChildItem -LiteralPath $stage -Filter '*.ps1' -File
     Get-ChildItem -LiteralPath $stage -Filter '*.exe' -File
@@ -189,8 +203,16 @@ if ($Sign) {
 
 if ($PrepareForExternalSigning) {
   $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
-  [ordered]@{ version = $Version; source_sha = $SourceSha.ToLowerInvariant() } |
-    ConvertTo-Json | Set-Content -LiteralPath $proofPath -Encoding UTF8
+  $inventory = @(
+    Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+      [ordered]@{
+        name = $_.Name
+        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+      }
+    }
+  )
+  [ordered]@{ version = $Version; source_sha = $SourceSha.ToLowerInvariant(); files = $inventory } |
+    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
   Write-Output 'WINDOWS_EXTERNAL_SIGN_STAGE_READY'
   return
 }
