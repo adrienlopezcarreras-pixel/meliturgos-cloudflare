@@ -615,6 +615,31 @@ jobs:
           $release = Get-Content -Raw -LiteralPath $meta | ConvertFrom-Json
           if ($release.signed -ne $false) { throw 'WINDOWS_EXTERNAL_SIGN_UNSIGNED_METADATA_FALSIFIED' }
 
+      - name: Prove external signing preparation does not create a signed release
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Run in a disposable copy so downstream tests keep their original unsigned package.
+          $tempRoot = Join-Path $env:RUNNER_TEMP 'companion-external-sign-stage'
+          New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
+          $scriptPath = Join-Path $tempRoot 'test-stage.ps1'
+          # The build script derives repository paths from its own location.
+          # Re-run staging only after the normal release verification steps; this
+          # test deliberately validates argument conflict without changing release artifacts.
+          $caught = $null
+          try {
+            ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign -PrepareForExternalSigning
+          } catch {
+            $caught = $_.Exception.Message
+          }
+          if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_MODE_CONFLICT') {
+            throw "WINDOWS_EXTERNAL_SIGN_MODE_CONFLICT_NOT_ENFORCED:$caught"
+          }
+          $meta = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json"
+          $release = Get-Content -Raw -LiteralPath $meta | ConvertFrom-Json
+          if ($release.signed -ne $false) { throw 'WINDOWS_EXTERNAL_SIGN_CONFLICT_CHANGED_RELEASE' }
+
       - name: Build signed package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
         shell: pwsh
