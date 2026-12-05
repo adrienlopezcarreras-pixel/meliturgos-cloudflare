@@ -33,3 +33,19 @@ test('live Companion claim preserves signed-first and exclusive device arbitrati
 test('legacy Worker is not incorrectly presented as mission-bound',()=>{
  assert.ok(!worker.includes('companion_mission_proposal_bindings'),'mission provenance is not yet integrated');
 });
+
+test('opt-in mission enforcement fails closed across all legacy input stages',()=>{
+ const segments=[
+  ['async function submitSignedProposalBody(', 'async function proposeSignedCompanionActionForVerifiedOwner(', 'COMPANION_MISSION_ROUTE_NOT_READY'],
+  ['async function deviceNextProposal(', 'async function deviceProposalReceipt(', 'status:204'],
+  ['async function deviceProposalState(', 'export async function maybeHandleComputerApi(', 'permitted:false'],
+ ];
+ for(const [start,end,expected] of segments){
+  const a=worker.indexOf(start),b=worker.indexOf(end,a);
+  assert.ok(a>=0&&b>a,'missing live Worker stage '+start);
+  const body=worker.slice(a,b);
+  const flag=body.indexOf('env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"');
+  assert.ok(flag>=0,'missing enforcement fence '+start);
+  assert.ok(body.slice(flag,flag+230).includes(expected),'fence must deny '+start);
+ }
+});
