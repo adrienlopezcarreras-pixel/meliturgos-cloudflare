@@ -24,7 +24,7 @@ export async function runMax2BoundedWorkDag({
   const fence = async () => {
     assertSignal();
     if (await verifyFence({ jobId, candidateSha }) !== true)
-      fail('MAX2_AUTHORITATIVE_FENCE_LOST');
+      fail('WORK_DAG_LEASE_LOST');
     assertSignal();
   };
   await fence();
