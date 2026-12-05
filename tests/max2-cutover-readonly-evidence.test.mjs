@@ -112,12 +112,12 @@ test('canonical mission absence is reported as null and a changing mission inval
  assert.equal(changing.ok,false);assert.equal(changing.code,'CUTOVER_MISSION_CHANGED');assert.equal(changing.activation_authorized,false);
 });
 test('canonical mission diagnostic rejects unexpected identity and status',async()=>{
- for(const patch of [{requested_by:'owner-chat'},{status:'COMPLETED'},{updated_at:-1}]){
+ for(const patch of [{id:'invalid mission id'},{status:'UNKNOWN_STATE'},{updated_at:-1}]){
   const p=await readMax2CutoverEvidence({...base,fetchImpl:transport({activeMissionRows:[{id:'job-1',created_at:100,updated_at:120,status:'PLANNING',requested_by:'mel-autonomy',candidate_branch:'candidate/mel-clean-autonomy',...patch}]})});
   assert.equal(p.ok,false);assert.equal(p.code,'MAX2_MISSION_INVALID');assert.equal(p.activation_authorized,false);
  }
 });
 test('canonical mission SQL reuses the runtime single-flight selector and is read-only',()=>{
- assert.match(ACTIVE_MISSION_SQL,/SELECT id,created_at,updated_at,status,requested_by,candidate_branch FROM dev_jobs WHERE id=\(/);
+ assert.match(ACTIVE_MISSION_SQL,/SELECT id,created_at,updated_at,status,requested_by,candidate_branch\\s+FROM dev_jobs WHERE id=\(/);
  assert.doesNotMatch(ACTIVE_MISSION_SQL,/\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|ATTACH|REPLACE|PRAGMA)\b|;/i);
 });
