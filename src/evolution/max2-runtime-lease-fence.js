@@ -22,7 +22,7 @@ export async function verifyMax2AutonomyLeaseFence({ db, owner, now = Date.now()
         !Number.isSafeInteger(Number(metadata.expires_at)) ||
         Number(metadata.expires_at) <= 0 ||
         Number(metadata.expires_at) > Number(lease.last_seen || 0)) return false;
-    if (maintenance?.status === 'PAUSED') return false;
+    if (maintenance && !['CLEAR', 'RUNNING'].includes(String(maintenance.status || '').toUpperCase())) return false;
     return true;
   } catch {
     return false;
