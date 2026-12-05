@@ -12,6 +12,10 @@ function reportedNativeStatus(status){
  const match=/^REPORTED_(OWNER_DECLINED|BLOCKED|FAILED|COMPLETED|UNVERIFIED)(?:_WINDOW_(?:MATCHED|UNCONFIRMED))?(?::[^\r\n]+)?$/.exec(status);
  return match?.[1]?.toLowerCase()??null;
 }
+function reportedWindowVerification(status){
+ const match=/_WINDOW_(MATCHED|UNCONFIRMED)(?::[^\r\n]+)?$/.exec(status);
+ return match?.[1]?.toLowerCase()??null;
+}
 function recognized(status) {
  return typeof status==='string' && (OPEN.has(status)||UNCERTAIN.has(status)||TERMINAL.has(status)||REPORTED.test(status));
 }
@@ -50,7 +54,12 @@ export function assessCompanionReceiptReconciliation({proposals, nativeReceipts}
    const receipt=byNonce.get(proposal.nonce);
    if(receipt.computer_id!==proposal.device_id)reasons.push('DEVICE_MISMATCH');
    if(receipt.request_id!==proposal.nonce)reasons.push('REQUEST_MISMATCH');
-   if(typeof status==='string' && status.startsWith('REPORTED_') && reportedNativeStatus(status)!==receipt.status) reasons.push('RECEIPT_STATUS_MISMATCH');
+   if(typeof status==='string' && status.startsWith('REPORTED_')){
+    if(reportedNativeStatus(status)!==receipt.status) reasons.push('RECEIPT_STATUS_MISMATCH');
+    const persistedWindow=reportedWindowVerification(status);
+    if(persistedWindow!==null && persistedWindow!==receipt.local_verification)
+     reasons.push('WINDOW_VERIFICATION_MISMATCH');
+   }
    if(receipt.status==='queued') reasons.push('QUEUED_ACK_NOT_TERMINAL');
   }
  }
