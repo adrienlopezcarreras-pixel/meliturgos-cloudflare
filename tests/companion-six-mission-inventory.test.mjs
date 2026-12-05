@@ -69,3 +69,18 @@ test('new acquisitions reject noncanonical mission identifiers',()=>{
   assert.equal(acquire.run('lease-000000000001','pc-1','03','a'.repeat(64),NOW,NOW+30000,60000).changes,1);
  }finally{db.close();}
 });
+
+test('non-owner missions see occupied device, never an apparently idle slot',()=>{
+ const {db,acquire,rows}=fixture();
+ try{
+  assert.equal(acquire.run('lease-000000000001','pc-1','03','a'.repeat(64),NOW,NOW+30000,60000).changes,1);
+  const inventory=rows();
+  assert.equal(inventory.find(row=>row.mission_id==='03').diagnostic_status,'OWNED');
+  for(const row of inventory.filter(row=>row.mission_id!=='03')){
+   assert.equal(row.diagnostic_status,'OTHER_MISSION_HOLDS_DEVICE');
+   assert.equal(row.device_locked_lease_count,1);
+   assert.equal(row.can_reassign,0);
+  }
+  assert.equal(rows('pc-2').every(row=>row.diagnostic_status==='NO_ACTIVE_LEASE_NOT_PROOF_OF_IDLE'),true);
+ }finally{db.close();}
+});
