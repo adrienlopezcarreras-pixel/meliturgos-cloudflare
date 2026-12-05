@@ -22,17 +22,16 @@ test('owner STOP quarantines active slot and blocks other missions',()=>{
   assert.equal(insert('lease-000000000002','pc-1','02'),0);
  }finally{db.close();}
 });
-test('STOP finalization requires exact lease and quarantined state',()=>{
+test('STOP finalization fails closed without verified native quiescence',()=>{
  const {db,insert}=fixture();try{
   assert.equal(insert('lease-000000000001','pc-1','01'),1);
   assert.equal(db.prepare(finalize).run(NOW+1000,'pc-1','lease-000000000001').changes,0);
   assert.equal(db.prepare(stop).run(NOW+1000,'pc-1').changes,1);
   assert.equal(db.prepare(finalize).run(NOW+2000,'pc-1','lease-000000000002').changes,0);
   assert.equal(db.prepare(finalize).run(NOW+2000,'pc-2','lease-000000000001').changes,0);
-  assert.equal(db.prepare(finalize).run(NOW+2000,'pc-1','lease-000000000001').changes,1);
   assert.equal(db.prepare(finalize).run(NOW+2000,'pc-1','lease-000000000001').changes,0);
-  assert.deepEqual(db.prepare("SELECT state,release_reason FROM companion_mission_leases").get(),{state:'REVOKED',release_reason:'OWNER_STOP'});
-  assert.equal(insert('lease-000000000002','pc-1','02'),1);
+  assert.deepEqual(db.prepare("SELECT state,release_reason FROM companion_mission_leases").get(),{state:'RELEASING',release_reason:null});
+  assert.equal(insert('lease-000000000002','pc-1','02'),0);
  }finally{db.close();}
 });
 test('STOP cannot mutate another device and is idempotent',()=>{
