@@ -45,6 +45,7 @@ jobs:
             tests/companion-mission-proposal-claim.test.mjs \
             tests/companion-worker-integration-gap.test.mjs \
             tests/companion-mission-capability.test.mjs \
+            tests/companion-authenticated-mission-admission.test.mjs \
             tests/companion-mission-proposal-admission.test.mjs \
             tests/companion-six-mission-inventory.test.mjs \
             tests/companion-native-quiescence-*.test.mjs \
