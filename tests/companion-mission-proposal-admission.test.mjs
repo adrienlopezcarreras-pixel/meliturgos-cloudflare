@@ -12,4 +12,5 @@ test('read-only admission recognizes existing proposal seconds and lease millise
  assert.equal(assess({...fixture(),binding:{...fixture().binding,mission_id:'01'}}).eligibleForTrustedAuthorization,false);
  assert.equal(assess({...fixture(),proposal:{...fixture().proposal,expires_at:Math.floor(nowMs/1000)}}).eligibleForTrustedAuthorization,false);
  assert.equal(assess({...fixture(),nowMs:0}).eligibleForTrustedAuthorization,false);
+ assert.equal(assess({...fixture(),lease:{...fixture().lease,heartbeat_at:nowMs-36000}}).eligibleForTrustedAuthorization,false);
 });
