@@ -55,7 +55,7 @@ const KEYS = new Set(["ENTER","TAB","ESC","SPACE","BACKSPACE","DELETE","LEFT","R
 const ACTION_RECEIPT_WAIT_MS = 8000;
 const ACT_TOOL = {
   name: "mel_act",
-  description: "Request one signed Windows action. For a physical click on the primary taskbar, use windows.taskbar.click with the element's exact x/y from a fresh taskbar observation (already its center, never add half its width or height) and the current foreground process and window handle. For other visible UIA elements, use their exact x/y too. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. For guarded Firefox text entry pass expected_input_context from the latest snapshot.input_context; never reuse it after a tab or focus change. Queue acceptance and a device receipt do not verify a visible result.",
+  description: "Request one signed Windows action. For a physical click on the primary taskbar, use windows.taskbar.click with the element's exact x/y from a fresh taskbar observation (already its center, never add half its width or height), plus both expected_process and expected_window from that same current foreground observation. For other visible UIA elements, use their exact x/y too. To switch to an open app, use windows.window.activate with payload.window_handle and top-level expected_process from mel_observe snapshot.open_windows. Leave expected_window unset for activation. Use observe_after to verify the selected window is foreground before sending input. Text entry requires a verified editable field and applicable local authorization. For guarded Firefox text entry pass expected_input_context from the latest snapshot.input_context; never reuse it after a tab or focus change. Queue acceptance and a device receipt do not verify a visible result.",
   inputSchema: {
     type: "object",
     required: ["computer_id", "idempotency_key", "action", "payload"],
@@ -227,7 +227,8 @@ function validAct(args) {
   if (args.action === "windows.app.open") {
     return exactKeys(args.payload, ["app"]) && validCompanionAppName(args.payload.app);
   }
-  if ((args.action === "windows.taskbar.click" || (args.action === "windows.input.key" && args.payload.key === "ALT+TAB")) && args.expected_window === undefined) return false;
+  if (args.action === "windows.taskbar.click" && (args.expected_window === undefined || args.expected_process === undefined)) return false;
+  if (args.action === "windows.input.key" && args.payload.key === "ALT+TAB" && (args.expected_window === undefined || args.expected_process === undefined)) return false;
   if (["windows.input.click", "windows.taskbar.click", "windows.input.double_click", "windows.input.right_click", "windows.input.middle_click", "windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action)) {
     const isScroll = ["windows.input.scroll", "windows.input.horizontal_scroll"].includes(args.action);
     return exactKeys(args.payload, isScroll ? ["x", "y", "notches"] : ["x", "y"]) &&
