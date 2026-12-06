@@ -128,8 +128,13 @@ foreach ($config in @(
   catch { if ($_.Exception.Message -ne 'SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED') { throw } }
 }
 @{allowed_apps=@();allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
-try { $null=Resolve-SignedApp 'services.msc'; throw 'SIGNED_ARBITRARY_MMC_CONSOLE_ALLOWED' }
-catch { if ($_.Exception.Message -ne 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { throw } }
+$arbitraryMmcDenied = $false
+try { $null=Resolve-SignedApp 'services.msc' }
+catch {
+  if ($_.Exception.Message -eq 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { $arbitraryMmcDenied = $true }
+  else { throw ('SIGNED_ARBITRARY_MMC_WRONG_DENIAL:' + $_.Exception.Message) }
+}
+if (-not $arbitraryMmcDenied) { throw 'SIGNED_ARBITRARY_MMC_CONSOLE_ALLOWED' }
 Write-Host 'COMPANION_EXACT_FR_EN_APP_ALIASES_AND_DENIALS_OK'
 
 
