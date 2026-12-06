@@ -265,6 +265,8 @@ jobs:
           for(const [key,value] of Object.entries(plan))appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');
           console.log(JSON.stringify(plan));
           JS
+      - name: Companion signing migration invariants (read-only)
+        run: python3 -m unittest discover -s tests/windows -p 'test_artifact_signing_migration_contract.py' -v
       - name: Install exact lockfile
         if: steps.route.outputs.package == 'true'
         run: npm ci
@@ -485,7 +487,7 @@ jobs:
           foreach ($file in $files) {
             $tokens=$null; $errors=$null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
-            if ($errors.Count -gt 0) { throw "POWERSHELL_PARSE_FAILED:${file}:$($errors[0].Message)" }
+            if ($errors.Count -gt 0) { throw "POWERSHELL_PARSE_FAILED:${file}:line=$($errors[0].Extent.StartLineNumber):column=$($errors[0].Extent.StartColumnNumber):$($errors[0].Message)" }
           }
 
       - name: Qualify owner updater preflight without modifying the installed PC
@@ -561,11 +563,225 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:MEL_WINDOWS_SIGNING_PFX_BASE64)) { throw "WINDOWS_SIGN_PFX_SECRET_MISSING" }
           if ([string]::IsNullOrWhiteSpace($env:MEL_WINDOWS_SIGNING_PFX_PASSWORD)) { throw "WINDOWS_SIGN_PASSWORD_SECRET_MISSING" }
 
+      - name: Qualify real external signing preparation on Windows
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -PrepareForExternalSigning
+          $stageRoot = '.windows-release'
+          $stage = Join-Path $stageRoot "MEL-Windows-$env:RELEASE_VERSION"
+          $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
+          if (!(Test-Path -LiteralPath (Join-Path $stage 'MEL-Companion.exe') -PathType Leaf)) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_EXE_MISSING'
+          }
+          if (!(Test-Path -LiteralPath (Join-Path $stage 'MEL-Computer-Companion.ps1') -PathType Leaf)) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_PS1_MISSING'
+          }
+          if (!(Test-Path -LiteralPath $proofPath -PathType Leaf)) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_PROVENANCE_MISSING'
+          }
+          $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
+          if ($proof.version -cne $env:RELEASE_VERSION -or
+              $proof.source_sha -cne $env:EXPECTED_SHA.ToLowerInvariant()) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_PROVENANCE_MISMATCH'
+          }
+          $actual = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name)
+          if (@($proof.files).Count -ne $actual.Count) {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_INVENTORY_MISSING'
+          }
+          for ($i = 0; $i -lt $actual.Count; $i++) {
+            if ($proof.files[$i].name -cne $actual[$i].Name -or
+                $proof.files[$i].sha256 -cne (Get-FileHash -Algorithm SHA256 -LiteralPath $actual[$i].FullName).Hash.ToLowerInvariant()) {
+              throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_INVENTORY_INVALID'
+            }
+          }
+          if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_RELEASE'
+          }
+          if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.zip") {
+            throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_ARCHIVE'
+          }
+
+      - name: Reject altered external signing provenance before finalization
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $proofPath = '.windows-release/external-signing-stage.json'
+          $original = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $proofPath).Path)
+          try {
+            $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
+            $proof.source_sha = '0000000000000000000000000000000000000000'
+            $proof | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISMATCH') {
+              throw "WINDOWS_EXTERNAL_SIGN_PROVENANCE_TAMPER_NOT_REJECTED:$caught"
+            }
+          } finally {
+            [System.IO.File]::WriteAllBytes((Resolve-Path -LiteralPath $proofPath).Path, $original)
+          }
+          if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
+            throw 'WINDOWS_EXTERNAL_SIGN_PROVENANCE_TAMPER_FALSE_RELEASE'
+          }
+
+      - name: Reject added or missing file after external signing preparation
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $added = Join-Path $stage 'unauthorized-extra.txt'
+          Set-Content -LiteralPath $added -Value 'unexpected file' -Encoding UTF8
+          try {
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH') {
+              throw "WINDOWS_EXTERNAL_SIGN_ADDED_FILE_NOT_REJECTED:$caught"
+            }
+          } finally {
+            Remove-Item -LiteralPath $added -Force -ErrorAction SilentlyContinue
+          }
+          $asset = Get-ChildItem -LiteralPath $stage -File |
+            Where-Object { $_.Extension -notin @('.ps1', '.exe') } |
+            Sort-Object Name | Select-Object -First 1
+          if ($null -eq $asset) { throw 'WINDOWS_EXTERNAL_SIGN_REMOVAL_TEST_ASSET_MISSING' }
+          $backup = [System.IO.File]::ReadAllBytes($asset.FullName)
+          try {
+            Remove-Item -LiteralPath $asset.FullName -Force
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH') {
+              throw "WINDOWS_EXTERNAL_SIGN_REMOVED_FILE_NOT_REJECTED:$caught"
+            }
+          } finally {
+            [System.IO.File]::WriteAllBytes($asset.FullName, $backup)
+          }
+          if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
+            throw 'WINDOWS_EXTERNAL_SIGN_INVENTORY_FALSE_RELEASE'
+          }
+
+      - name: Reject tampered unsigned asset after external signing preparation
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $asset = Get-ChildItem -LiteralPath $stage -File |
+            Where-Object { $_.Extension -notin @('.ps1', '.exe') } |
+            Sort-Object Name | Select-Object -First 1
+          if ($null -eq $asset) { throw 'WINDOWS_EXTERNAL_SIGN_TAMPER_ASSET_MISSING' }
+          $original = [System.IO.File]::ReadAllBytes($asset.FullName)
+          try {
+            [System.IO.File]::AppendAllText($asset.FullName, "`nUNAUTHORIZED_STAGE_CHANGE")
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_ASSET_CHANGED:') {
+              throw "WINDOWS_EXTERNAL_SIGN_TAMPER_NOT_REJECTED:$caught"
+            }
+            if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") {
+              throw 'WINDOWS_EXTERNAL_SIGN_TAMPER_FALSE_RELEASE'
+            }
+          } finally {
+            [System.IO.File]::WriteAllBytes($asset.FullName, $original)
+          }
+
       - name: Build unsigned package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA"
+
+      - name: Prove external signing finalization fails closed without signed provenance
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stageRoot = '.windows-release'
+          $proof = Join-Path $stageRoot 'external-signing-stage.json'
+          if (Test-Path -LiteralPath $proof) { throw 'WINDOWS_EXTERNAL_SIGN_PROOF_UNEXPECTED' }
+          $caught = $null
+          try {
+            ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
+          } catch {
+            $caught = $_.Exception.Message
+          }
+          if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISSING') {
+            throw "WINDOWS_EXTERNAL_SIGN_FAIL_CLOSED_NOT_PROVEN:$caught"
+          }
+          $meta = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json"
+          if (!(Test-Path -LiteralPath $meta)) { throw 'WINDOWS_UNSIGNED_METADATA_MISSING' }
+          $release = Get-Content -Raw -LiteralPath $meta | ConvertFrom-Json
+          if ($release.signed -ne $false) { throw 'WINDOWS_UNSIGNED_RELEASE_FALSIFIED' }
+          # A fabricated provenance record must never authorize an unsigned EXE.
+          $stage = Join-Path $stageRoot "MEL-Windows-$env:RELEASE_VERSION"
+          if (!(Test-Path -LiteralPath (Join-Path $stage 'MEL-Companion.exe'))) {
+            throw 'WINDOWS_EXTERNAL_SIGN_TEST_EXE_MISSING'
+          }
+          $inventory = @(
+            Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+              [ordered]@{
+                name = $_.Name
+                sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+              }
+            }
+          )
+          [ordered]@{
+            version = $env:RELEASE_VERSION
+            source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
+            files = $inventory
+          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proof -Encoding UTF8
+          try {
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVALID:') {
+              throw "WINDOWS_EXTERNAL_SIGN_UNSIGNED_EXE_NOT_REJECTED:$caught"
+            }
+          } finally {
+            Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue
+          }
+          $release = Get-Content -Raw -LiteralPath $meta | ConvertFrom-Json
+          if ($release.signed -ne $false) { throw 'WINDOWS_EXTERNAL_SIGN_UNSIGNED_METADATA_FALSIFIED' }
+
+      - name: Prove external signing preparation does not create a signed release
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # This rejected argument combination must not alter existing release artifacts.
+          $caught = $null
+          try {
+            ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign -PrepareForExternalSigning
+          } catch {
+            $caught = $_.Exception.Message
+          }
+          if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_MODE_CONFLICT') {
+            throw "WINDOWS_EXTERNAL_SIGN_MODE_CONFLICT_NOT_ENFORCED:$caught"
+          }
+          $meta = "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json"
+          $release = Get-Content -Raw -LiteralPath $meta | ConvertFrom-Json
+          if ($release.signed -ne $false) { throw 'WINDOWS_EXTERNAL_SIGN_CONFLICT_CHANGED_RELEASE' }
 
       - name: Build signed package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
