@@ -113,6 +113,21 @@ try {
 } finally {
   Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue
 }
+# The fixed Task Scheduler MMC snap-in has its own existing owner-controlled
+# installed-apps opt-in. No arbitrary MMC console or executable path is accepted.
+@{allowed_apps=@('explorer');allow_installed_apps=$true} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+$adminTool=Resolve-SignedApp 'taskschd.msc'
+if ($adminTool.name -cne 'Planificateur de tâches' -or $adminTool.id -cne 'mmc.exe' -or $adminTool.arguments -cne 'taskschd.msc' -or $adminTool.admin_tool -ne $true) { throw 'SIGNED_TASK_SCHEDULER_ALIAS_WRONG' }
+foreach ($config in @(
+  @{allowed_apps=@('explorer');allow_installed_apps=$false},
+  @{allowed_apps=@();allow_installed_apps=$true}
+)) {
+  $config | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  try { $null=Resolve-SignedApp 'Planificateur de tâches'; throw 'SIGNED_TASK_SCHEDULER_BYPASSED_LOCAL_CONSENT' }
+  catch { if ($_.Exception.Message -ne 'SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED') { throw } }
+}
+try { $null=Resolve-SignedApp 'services.msc'; throw 'SIGNED_ARBITRARY_MMC_CONSOLE_ALLOWED' }
+catch { if ($_.Exception.Message -ne 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { throw } }
 Write-Host 'COMPANION_EXACT_FR_EN_APP_ALIASES_AND_DENIALS_OK'
 
 
