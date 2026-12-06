@@ -684,7 +684,9 @@ test('Task Scheduler MMC snap-in is a fixed administrative tool, not arbitrary i
   const resolver=asset.slice(asset.indexOf('function Resolve-SignedApp'),asset.indexOf('function Get-EffectiveLocalPaths'));
   assert.match(resolver,/Planificateur de tâches[\s\S]+Task Scheduler[\s\S]+taskschd\.msc[\s\S]+allow_installed_apps[\s\S]+allowed_apps -notcontains "explorer"[\s\S]+SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED/);
   assert.match(resolver,/id="mmc\.exe"; arguments="taskschd\.msc"; admin_tool=\$true/);
-  const admin=asset.slice(asset.indexOf('function Get-SignedAdminToolName'),asset.indexOf('function Write-SignedProposalDiagnostic'));
+  const adminStart=asset.indexOf('function Get-SignedAdminToolName');
+  const adminEnd=asset.indexOf('\nfunction ',adminStart+1);
+  const admin=asset.slice(adminStart,adminEnd);
   assert.match(admin,/\$ProcessName -cne "mmc"/);
   assert.match(admin,/Planificateur de tâches/);
   assert.match(admin,/Task Scheduler/);
