@@ -82,6 +82,10 @@ $cases = @(
   @{alias='Windows PowerShell';id='powershell';exe='powershell.exe'},
   @{alias='powershell.exe';id='powershell';exe='powershell.exe'}
 )
+function Get-SignedAppDenial([string]$candidate) {
+  try { $null = Resolve-SignedApp $candidate; return $null }
+  catch { return [string]$_.Exception.Message }
+}
 try {
   foreach ($case in $cases) {
     @{allowed_apps=@($case.id);allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
@@ -104,9 +108,7 @@ try {
   }
   @{allowed_apps=@('notepad');allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
   foreach ($unknown in @('notepad.exe','Bloc-notes inconnu','C:\Windows\notepad.exe')) {
-    $denial = $null
-    try { $null=Resolve-SignedApp $unknown }
-    catch { $denial = [string]$_.Exception.Message }
+    $denial = Get-SignedAppDenial $unknown
     if ([string]::IsNullOrWhiteSpace($denial) -or $denial.IndexOf('SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED',[StringComparison]::Ordinal) -lt 0) {
       throw ('SIGNED_APP_UNKNOWN_ALIAS_WRONG_DENIAL:' + $unknown + ':' + [string]$denial)
     }
@@ -125,17 +127,12 @@ foreach ($config in @(
   @{allowed_apps=@();allow_installed_apps=$true}
 )) {
   $config | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
-  try { $null=Resolve-SignedApp 'Planificateur de tâches'; throw 'SIGNED_TASK_SCHEDULER_BYPASSED_LOCAL_CONSENT' }
-  catch { if ($_.Exception.Message -ne 'SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED') { throw } }
+  $denial = Get-SignedAppDenial 'Planificateur de tâches'
+  if ($denial -ne 'SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED') { throw ('SIGNED_TASK_SCHEDULER_WRONG_DENIAL:' + [string]$denial) }
 }
 @{allowed_apps=@();allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
-$arbitraryMmcDenied = $false
-try { $null=Resolve-SignedApp 'services.msc' }
-catch {
-  if ($_.Exception.Message -eq 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { $arbitraryMmcDenied = $true }
-  else { throw ('SIGNED_ARBITRARY_MMC_WRONG_DENIAL:' + $_.Exception.Message) }
-}
-if (-not $arbitraryMmcDenied) { throw 'SIGNED_ARBITRARY_MMC_CONSOLE_ALLOWED' }
+$denial = Get-SignedAppDenial 'services.msc'
+if ($denial -ne 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { throw ('SIGNED_ARBITRARY_MMC_WRONG_DENIAL:' + [string]$denial) }
 Write-Host 'COMPANION_EXACT_FR_EN_APP_ALIASES_AND_DENIALS_OK'
 
 
