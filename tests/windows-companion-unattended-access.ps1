@@ -127,7 +127,7 @@ foreach ($config in @(
   @{allowed_apps=@();allow_installed_apps=$true}
 )) {
   $config | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
-  $denial = Get-SignedAppDenial 'Planificateur de tâches'
+  $denial = Get-SignedAppDenial 'Task Scheduler'
   if ($denial -ne 'SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED') { throw ('SIGNED_TASK_SCHEDULER_WRONG_DENIAL:' + [string]$denial) }
 }
 @{allowed_apps=@();allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
