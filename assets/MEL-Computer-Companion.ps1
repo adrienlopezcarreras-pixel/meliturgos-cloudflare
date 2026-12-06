@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.39"
+$Version = "1.5.40"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1132,6 +1132,17 @@ function Test-SignedPowerShellTerminal([string]$WindowTitle,[uint32]$RootProcess
   }
 }
 
+function Get-SignedAdminToolName([IntPtr]$Window,[string]$ProcessName) {
+  if ($ProcessName -cne "mmc" -or $Window -eq [IntPtr]::Zero) { return $null }
+  $title = New-Object System.Text.StringBuilder 256
+  if ([MelNative]::GetWindowText($Window,$title,$title.Capacity) -le 0) { return $null }
+  switch ($title.ToString()) {
+    "Planificateur de tâches" { return "windows_admin_task_scheduler" }
+    "Task Scheduler" { return "windows_admin_task_scheduler" }
+    default { return $null }
+  }
+}
+
 function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,$launch,[ref]$ConsentReason,[switch]$Taskbar,[switch]$WindowTarget,[switch]$AltTab) {
   if ($ConsentReason) { $ConsentReason.Value = "action_or_target_outside_grant" }
   if (-not $session -or $session -cne (Get-SignedControlGrant)) {
@@ -1156,6 +1167,12 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
       }
     }
     if ($action -eq "windows.app.open") {
+      if ($launch['admin_tool']) {
+        if ($current.allow_installed_apps -eq $true -and $current.allowed_apps -contains "explorer") {
+          if ($ConsentReason) { $ConsentReason.Value = "admin_tool_requires_confirmation" }
+        } else { if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" } }
+        return $false
+      }
       if ($launch['item']) {
         if ($ConsentReason) { $ConsentReason.Value = "installed_app_launch_not_allowed" }
         return $false
@@ -1167,6 +1184,13 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
     [uint32]$targetPid=0
     [void][MelNative]::GetWindowThreadProcessId($foreground,[ref]$targetPid)
     $processName=(Get-Process -Id $targetPid -ErrorAction Stop).ProcessName
+    $adminToolName=Get-SignedAdminToolName $foreground $processName
+    if ($adminToolName) {
+      if ($current.allow_installed_apps -eq $true -and $current.allowed_apps -contains "explorer") {
+        if ($ConsentReason) { $ConsentReason.Value = "admin_tool_requires_confirmation" }
+      } else { if ($ConsentReason) { $ConsentReason.Value = "target_app_not_allowlisted" } }
+      return $false
+    }
     if($processName -in @("CalculatorApp","calc") -or
       ($processName -eq "ApplicationFrameHost" -and [MelNative]::IsHostedCalculator($foreground, $targetPid))){
       $app="calculator"
@@ -1440,7 +1464,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       (Test-SignedControlSession $session $grantTarget $action $launch ([ref]$consentReason) -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)
     $consentPath=if($useSession){"persistent_grant"}elseif($session){"prompt_grant_not_applicable"}else{"prompt_no_valid_grant"}
     if(-not $useSession){
-      if(Get-SignedControlGrant -Extended){
+      if((Get-SignedControlGrant -Extended) -and $consentReason -cne "admin_tool_requires_confirmation"){
         if($consentReason -eq "target_app_not_allowlisted"){throw "SIGNED_PROPOSAL_TARGET_APP_NOT_ALLOWLISTED"}
         if($consentReason -eq "terminal_not_exclusively_powershell"){throw "SIGNED_PROPOSAL_TERMINAL_NOT_EXCLUSIVELY_POWERSHELL"}
         if($consentReason -eq "target_app_not_supported"){throw "SIGNED_PROPOSAL_TARGET_APP_NOT_SUPPORTED"}
@@ -1479,6 +1503,8 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if($current.id -cne $launch.id -or $current.name -cne $launch.name){throw "SIGNED_PROPOSAL_APP_CHANGED"}
       if($current['item']){
         $current['item'].InvokeVerb()
+      }elseif($current['admin_tool']){
+        Start-Process -FilePath $current.id -ArgumentList $current.arguments -ErrorAction Stop
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
       }
@@ -2378,6 +2404,14 @@ function Resolve-SignedApp([string]$name) {
   if ($name -eq "Mozilla Firefox") { $name="firefox" }
   if ($name -in @("Explorateur de fichiers","File Explorer")) { $name="explorer" }
   if ($name -in @("PowerShell","Windows PowerShell","powershell.exe")) { $name="powershell" }
+  # Fixed Windows MMC snap-in. It is not generic installed-app execution.
+  # The existing local installed-apps consent is required; every action in
+  # this administrative console still requires a native owner confirmation.
+  if ($name -in @("Planificateur de tâches","Task Scheduler","taskschd.msc")) {
+    $current = Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath -ErrorAction Stop | ConvertFrom-Json
+    if ($current.allow_installed_apps -ne $true -or $current.allowed_apps -notcontains "explorer") { throw "SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED" }
+    return @{ name="Planificateur de tâches"; id="mmc.exe"; arguments="taskschd.msc"; admin_tool=$true }
+  }
   if ($name -in @("notepad","calculator","explorer","msedge","chrome","firefox","powershell")) {
     $name=$name.ToLowerInvariant()
     return @{ name=$name; id=(Resolve-App $name) }
