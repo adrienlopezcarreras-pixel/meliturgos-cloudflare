@@ -1,3 +1,4 @@
+import {readCompanionSixMissionInventory} from "./companion-six-mission-inventory.js";
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
@@ -222,6 +223,25 @@ async function pair(request,env){
  return json({ok:true,computer:normalizeDevice(row),token,token_storage:"DPAPI_CURRENT_USER_REQUIRED"});
 }
 
+async function ownerMissionInventory(request,env,url){
+ const auth=requireAuth(request,env);if(!auth.ok)return auth.response;
+ if(env.COMPANION_MISSION_INVENTORY_ENABLED!=="true")return json({ok:false,code:"COMPANION_MISSION_INVENTORY_DISABLED"},503);
+ const deviceId=url.searchParams.get("computer_id");
+ if(!deviceId||!/^[a-zA-Z0-9_-]{1,128}$/.test(deviceId))return json({ok:false,code:"COMPUTER_ID_INVALID"},400);
+ // Never expose arbitrary lease data for a device outside the owner registry.
+ let registered;
+ try{
+  registered=await env.DB.prepare("SELECT id,halted FROM computer_devices WHERE id=? LIMIT 1").bind(deviceId).first();
+ }catch{return json({ok:false,code:"COMPANION_MISSION_DEVICE_LOOKUP_UNAVAILABLE"},503);}
+ if(!registered)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
+ // A missing or malformed persisted STOP state must not be reported as running.
+ if(registered.halted!==0&&registered.halted!==1)return json({ok:false,code:"COMPANION_MISSION_OWNER_STOP_STATE_UNKNOWN"},503);
+ const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now(),ownerHalted:registered.halted===1});
+ // Mission ownership and STOP state are security-sensitive; never cache an inventory snapshot.
+ const response=result.ok?json(result):json({ok:false,code:result.reason},503);
+ response.headers.set("cache-control","no-store");
+ return response;
+}
 async function ownerStatus(request,env,url){
  const a=await authorizeOwnerOrPcProof(request,env);if(!a.ok)return a.response;await tables(env);
  const rows=await env.DB.prepare("SELECT * FROM computer_devices ORDER BY last_seen_at DESC LIMIT 20").all();
@@ -251,6 +271,8 @@ async function ownerStatus(request,env,url){
 function approvals(session,steps){const sensitive=new Set(["keyboard.press","keyboard.type","browser.navigate","browser.capture","browser.click","browser.scroll","browser.type","browser.press","browser.find","browser.find-next","browser.find-previous","browser.next-tab","browser.previous-tab","browser.select-tab","browser.zoom-in","browser.zoom-out","browser.zoom-reset","browser.open-downloads","browser.open-history","browser.focus-address","browser.back","browser.new-tab","browser.close-tab","browser.reopen-tab","browser.toggle-fullscreen","browser.bookmark-page","browser.forward","browser.reload","app.open","app.close","file.open","file.close","clipboard.read","clipboard.write"]);return steps.filter(x=>sensitive.has(String(x.action||""))).map(x=>({approved:true,session_id:session,step_id:String(x.id),action:String(x.action)}))}
 
 async function ownerCommand(request,env){
+ // The legacy command queue has no immutable mission/lease provenance.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id);const row=await env.DB.prepare("SELECT * FROM computer_devices WHERE id=? LIMIT 1").bind(id).first();const device=normalizeDevice(row);
  if(!device)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404); if(device.halted)return json({ok:false,code:"OWNER_HALT_ACTIVE"},409);
@@ -303,6 +325,8 @@ async function ownerCommand(request,env){
 }
 
 async function ownerDesktopViewRequest(request,env){
+ // Legacy device actions have no authenticated mission/lease provenance.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const owner=requireAuth(request,env);if(!owner.ok)return owner.response;
  await tables(env);
  const b=await request.json().catch(()=>({}));
@@ -369,6 +393,14 @@ async function ownerArchiveDevice(request,env){
 async function ownerHalt(request,env,halted){
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);
  const b=await request.json().catch(()=>({}));const id=safe(b.computer_id);
+ if(!halted&&env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"){
+  // A quarantined or expired mission lease is not proof of native idleness.
+  // Never resume the device while a mission slot remains locked.
+  try{
+   const locked=await env.DB.prepare("SELECT lease_id FROM companion_mission_leases WHERE device_id=? AND state IN ('ACTIVE','RELEASING') LIMIT 1").bind(id).first();
+   if(locked)return json({ok:false,code:"COMPANION_MISSION_RESUME_LEASE_LOCKED"},409);
+  }catch{return json({ok:false,code:"COMPANION_MISSION_RESUME_LEASE_STATE_UNAVAILABLE"},503);}
+ }
  const updated=await env.DB.prepare(`UPDATE computer_devices SET halted=? WHERE id=?
    AND (?=1 OR json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END,'$.association_archived_at') IS NULL)`)
    .bind(halted?1:0,id,halted?1:0).run();
@@ -404,6 +436,16 @@ async function ownerHalt(request,env,halted){
   if(!cancelled||cancelled.success===false)
    return json({ok:false,code:"COMPUTER_HALT_RUNNING_CANCELLATION_FAILED"},503);
   cancelledRunning=Number(cancelled.meta?.changes||0);
+ }
+ if(halted&&env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true"){
+  // After revocation and command cancellation, quarantine the slot; never release it.
+  // Missing migration or failed D1 write must be reported, not silently ignored.
+  try{
+   const stopAt=Date.now();
+   const quarantine=await env.DB.prepare("UPDATE companion_mission_leases SET state='RELEASING',updated_at=? WHERE device_id=? AND state='ACTIVE' AND updated_at<=?")
+    .bind(stopAt,id,stopAt).run();
+   if(!quarantine||quarantine.success===false)return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNCONFIRMED"},503);
+  }catch{return json({ok:false,code:"COMPANION_MISSION_STOP_QUARANTINE_UNAVAILABLE"},503);}
  }
  return json({ok:true,computer:normalizeDevice(row),cancelled_pending:cancelledPending,cancelled_running:cancelledRunning});
 }
@@ -545,6 +587,8 @@ export async function lookupPowerShellForMcp(request,env,args){
 }
 
 async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShellArgs=null}={}){
+ // Includes MCP PowerShell: never bypass exclusive mission admission via legacy control.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const mcpCall=mcpPowerShellArgs!==null;
  const principal=mcpCall?await authenticatedMcpPowerShellPrincipal(request,env):null;
  if(mcpCall&&!principal)return json({ok:false,code:"POWERSHELL_OAUTH_SCOPE_REQUIRED"},403);
@@ -737,6 +781,8 @@ async function ownerPcControl(request,env,{requireIdempotency=false,mcpPowerShel
 }
 
 async function ownerSovereigntyCommand(request,env){
+ // Legacy device actions have no authenticated mission/lease provenance.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);
  const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id);
@@ -769,6 +815,8 @@ async function ownerSovereigntyCommand(request,env){
 }
 
 async function ownerPower(request,env){
+ // Legacy device actions have no authenticated mission/lease provenance.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);
  const b=await request.json().catch(()=>({}));
  const id=safe(b.computer_id),action=safe(b.action,64),confirmation=safe(b.confirmation,128);
@@ -785,7 +833,7 @@ async function ownerPower(request,env){
  return json({ok:true,command_id:cid,status:"PENDING",action,owner_approved:true},202);
 }
 
-async function ownerRevoke(request,env){const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);const b=await request.json().catch(()=>({}));const id=safe(b.computer_id);if(!id)return json({ok:false,code:"COMPUTER_ID_REQUIRED"},400);const row=await env.DB.prepare("SELECT id FROM computer_devices WHERE id=?").bind(id).first();if(!row)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);await proposalTables(env);await env.DB.prepare("DELETE FROM computer_signed_proposals WHERE device_id=?").bind(id).run();await env.DB.prepare("DELETE FROM computer_commands WHERE device_id=?").bind(id).run();await env.DB.prepare("DELETE FROM computer_devices WHERE id=?").bind(id).run();return json({ok:true,computer_id:id,revoked:true})}
+async function ownerRevoke(request,env){if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_REVOCATION_NOT_READY"},503);const a=requireAuth(request,env);if(!a.ok)return a.response;await tables(env);const b=await request.json().catch(()=>({}));const id=safe(b.computer_id);if(!id)return json({ok:false,code:"COMPUTER_ID_REQUIRED"},400);const row=await env.DB.prepare("SELECT id FROM computer_devices WHERE id=?").bind(id).first();if(!row)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);await proposalTables(env);await env.DB.prepare("DELETE FROM computer_signed_proposals WHERE device_id=?").bind(id).run();await env.DB.prepare("DELETE FROM computer_commands WHERE device_id=?").bind(id).run();await env.DB.prepare("DELETE FROM computer_devices WHERE id=?").bind(id).run();return json({ok:true,computer_id:id,revoked:true})}
 
 async function asset(request,env,name,{allowDevice=false}={}){const owner=requireAuth(request,env);if(!owner.ok){if(!allowDevice)return owner.response;const device=await authDevice(request,env);if(!device.ok)return device.response}if(!env?.ASSETS?.fetch)return json({ok:false,code:"ASSETS_BINDING_UNAVAILABLE"},503);const u=new URL("/"+name,request.url);const r=await env.ASSETS.fetch(new Request(u.toString(),{method:"GET"}));if(!r.ok)return json({ok:false,code:"ASSET_NOT_FOUND"},404);const h=new Headers(r.headers);h.set("content-type","text/plain; charset=utf-8");h.set("content-disposition",`attachment; filename="${name}"`);h.set("cache-control","no-store");return new Response(r.body,{status:200,headers:h})}
 
@@ -1165,6 +1213,8 @@ async function controlState(request,env,a,url){
 }
 
 async function claim(env,a){
+ // Existing queued commands have no mission/lease binding; never deliver them in exclusive mode.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  if(a.device.halted)return json({ok:true,halted:true,command:null});
  const r=await env.DB.prepare("SELECT * FROM computer_commands WHERE device_id=? AND status=? ORDER BY created_at ASC LIMIT 1").bind(a.device.id,"PENDING").first();
  if(!r)return json({ok:true,halted:false,command:null});
@@ -1535,6 +1585,9 @@ async function signalCompanionWorkReady(env,id){
 }
 
 async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistProposal){
+ // Mission enforcement cannot fall back to owner-only legacy proposals.
+ // Until the trusted mission route is wired, enabling this flag denies writes.
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"},503);
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true")return json({ok:false,code:"COMPANION_PROPOSALS_DISABLED"},503);
  await tables(env);await proposalTables(env);
  if(!b||typeof b!=="object"||Array.isArray(b))return json({ok:false,code:"INVALID_PROPOSAL"},400);
@@ -1631,6 +1684,7 @@ export async function proposeSignedCompanionActionForVerifiedOwner(env,proposal,
  return {request_id:body.request_id,status:body.status};
 }
 async function deviceNextProposal(env,a,waitMs=0,signal,supportsWindowBinding=false,supportsInputContext=false){
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
  await proposalTables(env);
@@ -1722,6 +1776,7 @@ async function deviceProposalReceipt(request,env,a){
  return json({status:"acknowledged",request_id:b.request_id,executed:b.executed},202);
 }
 async function deviceProposalState(env,a,url){
+ if(env.COMPANION_MISSION_LEASE_ENFORCEMENT==="true")return json({ok:true,permitted:false,code:"COMPANION_MISSION_ROUTE_NOT_READY"});
  if(env.COMPANION_SIGNED_PROPOSALS_ENABLED!=="true"||a.device.halted||a.device.metadata?.remote_access_enabled!==true||!hasFreshComputerDeviceHeartbeat(a.device)||!hasInteractiveWindowsSession(a.device))
   return json({ok:true,permitted:false,code:"OWNER_HALT_OR_DISABLED"});
  const id=url.searchParams.get("request_id");
@@ -1753,6 +1808,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.revoke&&request.method==="POST")return ownerRevoke(request,env);
  if(url.pathname===COMPUTER_ROUTES.archiveDevice&&request.method==="POST")return ownerArchiveDevice(request,env);
  if(url.pathname===COMPUTER_ROUTES.status&&request.method==="GET")return ownerStatus(request,env,url);
+ if(url.pathname==="/api/computer/v1/mission-inventory"&&request.method==="GET")return ownerMissionInventory(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.commands&&request.method==="POST")return ownerCommand(request,env);
  if(url.pathname===COMPUTER_ROUTES.desktopViewRequest&&request.method==="POST")return ownerDesktopViewRequest(request,env);
  if(url.pathname===COMPUTER_ROUTES.halt&&request.method==="POST")return ownerHalt(request,env,true);

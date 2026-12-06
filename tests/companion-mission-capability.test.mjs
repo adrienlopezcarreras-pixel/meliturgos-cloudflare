@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {issueDraftMissionCapability,verifyDraftMissionCapability} from '../src/devices/companion-mission-capability.js';
+test('only trusted server can issue scoped, expiring mission capabilities',async()=>{
+ const secret=new Uint8Array(32).fill(17),other=new Uint8Array(32).fill(18);
+ const payload={version:1,deviceId:'pc-1',leaseId:'lease-000000000001',missionId:'03',issuedAtMs:1800000000000,expiresAtMs:1800000030000,nonce:'a'.repeat(32)};
+ const args={secret,payload};
+ assert.equal(await issueDraftMissionCapability(args),null);
+ const token=await issueDraftMissionCapability({...args,trustedOrchestrator:true});
+ assert.equal(token.signature.length,64);
+ const check=(overrides={})=>verifyDraftMissionCapability({secret,token,deviceId:'pc-1',leaseId:payload.leaseId,missionId:'03',nowMs:payload.issuedAtMs+1,...overrides});
+ assert.equal(await check(),true);
+ assert.equal(await check({secret:other}),false);
+ assert.equal(await check({deviceId:'pc-2'}),false);
+ assert.equal(await check({missionId:'04'}),false);
+ assert.equal(await check({leaseId:'lease-000000000002'}),false);
+ assert.equal(await check({nowMs:payload.expiresAtMs}),false);
+ assert.equal(await check({nowMs:payload.issuedAtMs-1}),false);
+ assert.equal(await check({token:{...token,missionId:'04'}}),false);
+ assert.equal(await check({token:{...token,expiresAtMs:token.expiresAtMs+1000}}),false);
+ assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,deviceId:'pc-1\\nlease-000000000001'}}),null);
+ assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,leaseId:'lease-000000000001\\n03'}}),null);
+ assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,deviceId:'pc-1/../../owner'}}),null);
+ assert.equal(await check({token:{...token,deviceId:'pc-1\\nother'}}),false);
+ assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,missionId:'99'}}),null);
+ assert.equal(await issueDraftMissionCapability({...args,trustedOrchestrator:true,payload:{...payload,expiresAtMs:payload.issuedAtMs+3600001}}),null);
+});
