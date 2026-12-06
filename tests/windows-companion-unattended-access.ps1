@@ -104,11 +104,11 @@ try {
   }
   @{allowed_apps=@('notepad');allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
   foreach ($unknown in @('notepad.exe','Bloc-notes inconnu','C:\Windows\notepad.exe')) {
-    try {
-      $null=Resolve-SignedApp $unknown
-      throw "SIGNED_APP_ALIAS_FUZZY_MATCH:$unknown"
-    } catch {
-      if ($_.Exception.Message -notlike '*SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED*') { throw ('SIGNED_APP_UNKNOWN_ALIAS_WRONG_DENIAL:' + $_.Exception.Message) }
+    $denial = $null
+    try { $null=Resolve-SignedApp $unknown }
+    catch { $denial = [string]$_.Exception.Message }
+    if ([string]::IsNullOrWhiteSpace($denial) -or $denial.IndexOf('SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED',[StringComparison]::Ordinal) -lt 0) {
+      throw ('SIGNED_APP_UNKNOWN_ALIAS_WRONG_DENIAL:' + $unknown + ':' + [string]$denial)
     }
   }
 } finally {
