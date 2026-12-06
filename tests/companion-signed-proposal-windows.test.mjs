@@ -690,7 +690,6 @@ test('Task Scheduler MMC snap-in is a fixed administrative tool, not arbitrary i
   assert.match(admin,/\$ProcessName -cne "mmc"/);
   assert.match(admin,/Planificateur de tâches/);
   assert.match(admin,/Task Scheduler/);
-  assert.match(admin,/admin_tool_requires_confirmation/);
   const action=asset.slice(asset.indexOf('function Invoke-SignedProposal'),asset.indexOf('function Poll-SignedProposalOnce'));
   assert.match(action,/\$consentReason -cne "admin_tool_requires_confirmation"/);
   assert.match(action,/\$current\['admin_tool'\][\s\S]+ArgumentList \$current\.arguments/);
