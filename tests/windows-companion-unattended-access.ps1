@@ -108,7 +108,7 @@ try {
       $null=Resolve-SignedApp $unknown
       throw "SIGNED_APP_ALIAS_FUZZY_MATCH:$unknown"
     } catch {
-      if ($_.Exception.Message -ne 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { throw }
+      if ($_.Exception.Message -notlike '*SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED*') { throw ('SIGNED_APP_UNKNOWN_ALIAS_WRONG_DENIAL:' + $_.Exception.Message) }
     }
   }
 } finally {
