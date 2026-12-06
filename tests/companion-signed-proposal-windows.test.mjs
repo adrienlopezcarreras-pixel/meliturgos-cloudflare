@@ -679,3 +679,38 @@ test('wake diagnostics classify only fixed failure codes without changing HTTP f
   for (const code of ['wake_dns_failure','wake_tls_failure','wake_http_rejected','wake_network_failure','wake_protocol_error','wake_receive_failure','wake_connect_failure']) assert.ok(wake.includes(code));
   assert.equal(asset, packaged);
 });
+
+test('Task Scheduler MMC snap-in is a fixed administrative tool, not arbitrary installed-app launch', () => {
+  const resolver=asset.slice(asset.indexOf('function Resolve-SignedApp'),asset.indexOf('function Get-EffectiveLocalPaths'));
+  assert.match(resolver,/Planificateur de tâches[\s\S]+Task Scheduler[\s\S]+taskschd\.msc[\s\S]+allow_installed_apps[\s\S]+allowed_apps -notcontains "explorer"[\s\S]+SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED/);
+  assert.match(resolver,/id="mmc\.exe"; arguments="taskschd\.msc"; admin_tool=\$true/);
+  const adminStart=asset.indexOf('function Get-SignedAdminToolName');
+  const adminEnd=asset.indexOf('\nfunction ',adminStart+1);
+  const admin=asset.slice(adminStart,adminEnd);
+  assert.match(admin,/\$ProcessName -cne "mmc"/);
+  assert.match(admin,/Planificateur de tâches/);
+  assert.match(admin,/Task Scheduler/);
+  const action=asset.slice(asset.indexOf('function Invoke-SignedProposal'),asset.indexOf('function Poll-SignedProposalOnce'));
+  assert.match(action,/\$consentReason -cne "admin_tool_requires_confirmation"/);
+  assert.match(action,/\$current\['admin_tool'\][\s\S]+ArgumentList \$current\.arguments/);
+  assert.doesNotMatch(admin,/return \$true/);
+});
+
+test('MMC administrative UI remains per-action owner-confirmed despite an extended desktop grant', () => {
+  const policy=asset.slice(asset.indexOf('function Test-SignedControlSession'),asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.match(policy,/\$launch\['admin_tool'\][\s\S]+admin_tool_requires_confirmation[\s\S]+return \$false/);
+  assert.match(policy,/Get-SignedAdminToolName \$foreground \$processName/);
+  assert.match(policy,/admin_tool_requires_confirmation[\s\S]+return \$false/);
+  const action=asset.slice(asset.indexOf('function Invoke-SignedProposal'),asset.indexOf('function Poll-SignedProposalOnce'));
+  assert.match(action,/Confirm-SignedAction/);
+  assert.match(action,/\/proposals\/control-state\?request_id=/);
+  assert.match(action,/Test-SignedControlSession \$session \$grantTarget/);
+});
+
+test('taskbar clicks require both fresh foreground process and window identity', async () => {
+  const api=await readFile(new URL('../src/devices/computer-companion-api.js',import.meta.url),'utf8');
+  const readonly=await readFile(new URL('../src/devices/companion-mcp-readonly.js',import.meta.url),'utf8');
+  assert.match(api,/isTaskbarClick\|\|isAltTab\)\&\&\(expectedWindow===undefined\|\|expected===undefined\)/);
+  assert.match(readonly,/windows\.taskbar\.click.*expected_process and expected_window/);
+  assert.match(readonly,/args\.action === "windows\.taskbar\.click" && \(args\.expected_window === undefined \|\| args\.expected_process === undefined\)/);
+});
