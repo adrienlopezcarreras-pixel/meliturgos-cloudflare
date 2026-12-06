@@ -22,6 +22,7 @@ const run=async(db,i,actual)=>{const s=cloudPlan[i],snapshot={...snap,operation:
 const full=async db=>{await run(db,0,80);await run(db,1,70);};
 
 import {initializeMax2SharedCheckpointLab,readMax2SharedCheckpointLab,appendMax2SharedCheckpointLab} from '../../src/evolution/max2-shared-checkpoint-lab.js';
+import {readMax2ReceiptReconciliationLab} from '../../src/evolution/max2-receipt-reconciliation-lab.js';
 const opts={plan,cloudPlan,configuredCap:400};
 const init=db=>initializeMax2SharedCheckpointLab(db,snap,opts);
 const cp=db=>readMax2SharedCheckpointLab(db,snap,opts);
@@ -66,4 +67,79 @@ test('lost acknowledgement is recovered by reading the durable prefix',()=>fixtu
  const lost={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE dev_bridge_state SET'))return stmt;return {bind(...v){stmt.bind(...v);return this;},async run(){await stmt.run();throw Error('lost');}};}};
  assert.equal((await add(lost,0)).code,'SHARED_CHECKPOINT_WRITE_UNCONFIRMED');
  assert.equal((await cp(db)).state.revision,1);assert.equal((await add(db,1,proofs[0])).kind,'REPLAY');
+}));
+
+test('receipt reconciliation reports absent receipts without inventing dispatch or outcome',()=>fixture(async db=>{
+ const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(result.kind,'RECEIPT_RECONCILIATION_OBSERVED');
+ assert.deepEqual(result.steps.map(x=>x.status),['ABSENT','ABSENT']);
+ assert.deepEqual(result.steps.map(x=>x.reconciliation),['NO_RECEIPT','NO_RECEIPT']);
+ assert.equal(result.syntheticOnly,true);
+ assert.equal(result.productionReceiptEvidence,false);
+ assert.equal(result.automaticRetryAllowed,false);
+ assert.equal(result.automaticSettlementAllowed,false);
+ assert.equal(result.providerDispatchAllowed,false);
+}));
+test('RESERVED receipt is reported as not started and is never retried by reconciliation',()=>fixture(async db=>{
+ const s=cloudPlan[0],operation={jobId:job.id,updatedAt:job.updated_at,status:job.status,authorizedSha:sha,phase:s.phase,execution:'cloud',requestDigest:s.requestDigest};
+ const reserved=await tickMax2SharedQuotaLab(db,{...snap,operation},{plan:cloudPlan,stepIndex:0,configuredCap:400});
+ assert.equal(reserved.status,'RESERVED');
+ const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(result.steps[0].status,'RESERVED');
+ assert.equal(result.steps[0].reconciliation,'NOT_STARTED_IN_LAB');
+ assert.equal(result.automaticRetryAllowed,false);
+}));
+test('STARTED receipt is ambiguous and blocks automatic replay',()=>fixture(async db=>{
+ await run(db,0,null);
+ const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(result.steps[0].status,'STARTED');
+ assert.equal(result.steps[0].reconciliation,'SYNTHETIC_START_OUTCOME_UNRESOLVED');
+ assert.equal(result.steps[0].journalState,'ABSENT');
+ assert.equal(result.unresolvedStartCount,1);
+ assert.equal(result.syntheticOnly,true);
+ assert.equal(result.productionReceiptEvidence,false);
+ assert.equal(result.automaticRetryAllowed,false);
+ assert.equal(result.providerDispatchAllowed,false);
+}));
+test('SETTLED receipt exposes only measured cost and evidence digest',()=>fixture(async db=>{
+ await run(db,0,80);
+ const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(result.steps[0].status,'SETTLED');
+ assert.equal(result.steps[0].reconciliation,'SYNTHETIC_SETTLEMENT_RECORDED');
+ assert.equal(result.steps[0].syntheticActualNeurons,80);
+ assert.equal(result.steps[0].syntheticEvidenceDigest,proofs[1].evidenceDigest);
+ assert.equal(result.steps[1].status,'ABSENT');
+ assert.equal(result.automaticSettlementAllowed,false);
+}));
+test('RELEASED receipt is distinct from absent and settled work',()=>fixture(async db=>{
+ const s=cloudPlan[0],operation={jobId:job.id,updatedAt:job.updated_at,status:job.status,authorizedSha:sha,phase:s.phase,execution:'cloud',requestDigest:s.requestDigest};
+ const reserved=await tickMax2SharedQuotaLab(db,{...snap,operation},{plan:cloudPlan,stepIndex:0,configuredCap:400});
+ assert.equal(reserved.status,'RESERVED');
+ assert.equal((await cancelGlobalQuotaChainLab(db,{missionId:reserved.missionId,tailId:reserved.id,day,now,expectedStatus:'RESERVED',evidence:dg(98)})).kind,'COMMITTED');
+ const released=await db.prepare('SELECT status,actual,evidence FROM max2_lab_global_receipts WHERE id=?').bind(reserved.id).first();
+ assert.equal(released.status,'RELEASED','cancellation trigger must atomically release the RESERVED tail');
+ assert.equal(released.actual,null);assert.equal(released.evidence,null);
+ const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(result.kind,'RECEIPT_RECONCILIATION_OBSERVED',JSON.stringify(result));
+ assert.equal(result.steps[0].status,'RELEASED');
+ assert.equal(result.steps[0].reconciliation,'RELEASE_CONFIRMED');
+ assert.equal(result.cancellation.status,'SYNTHETIC_CANCELLED');
+}));
+test('cancellation evidence is joined to the exact mission and tail without mutating receipts',()=>fixture(async db=>{
+ const a=await run(db,0,80);
+ const cancelled=await cancelGlobalQuotaChainLab(db,{missionId:a.missionId,tailId:a.id,day,now,expectedStatus:'SETTLED',evidence:dg(99)});
+ assert.equal(cancelled.kind,'COMMITTED');
+ const result=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(result.cancellation.status,'SYNTHETIC_CANCELLED');
+ assert.equal(result.productionReceiptEvidence,false);
+ assert.equal(result.cancellation.tailId,a.id);
+ assert.equal(result.steps[0].status,'SETTLED');
+ assert.equal(result.steps[0].reconciliation,'SYNTHETIC_SETTLEMENT_RECORDED');
+}));
+test('receipt reconciliation uses SELECT statements only',()=>fixture(async db=>{
+ const statements=[];
+ const readonly={prepare(sql){statements.push(sql);assert.match(sql,/^\s*SELECT\b/i);return db.prepare(sql);}};
+ const result=await readMax2ReceiptReconciliationLab(readonly,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(result.kind,'RECEIPT_RECONCILIATION_OBSERVED');
+ assert.equal(statements.length,4);
 }));
