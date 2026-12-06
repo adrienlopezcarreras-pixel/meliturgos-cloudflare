@@ -1,0 +1,53 @@
+name: Companion mission lease contracts
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/companion-mission-lease-contracts.yml'
+      - 'migrations/0020_companion_proposal_queue.sql'
+      - 'migrations/0021_companion_mission_leases.sql'
+      - 'migrations/0022_companion_native_quiescence_nonces.sql'
+      - 'migrations/0023_companion_mission_proposal_bindings.sql'
+      - 'sql/companion-mission-lease-*.sql'
+      - 'sql/companion-mission-proposal-bind.sql'
+      - 'sql/companion-mission-proposal-authorize.sql'
+      - 'sql/companion-mission-proposal-claim.sql'
+      - 'sql/companion-six-mission-inventory.sql'
+      - 'sql/companion-native-quiescence-*.sql'
+      - 'src/devices/companion-mission-*.js'
+      - 'src/devices/companion-native-quiescence-*.js'
+      - 'src/devices/companion-receipt-reconciliation.js'
+      - 'tests/companion-mission-lease-*.test.mjs'
+      - 'tests/companion-six-mission-inventory.test.mjs'
+      - 'tests/companion-native-quiescence-*.test.mjs'
+      - 'tests/companion-receipt-reconciliation.test.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    name: Native receipt and lease contracts (Node 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run mission lease and native receipt tests
+        run: |
+          node --test \
+            tests/companion-mission-lease-*.test.mjs \
+            tests/companion-mission-proposal-bindings.test.mjs \
+            tests/companion-mission-proposal-authorize.test.mjs \
+            tests/companion-mission-proposal-claim.test.mjs \
+            tests/companion-worker-integration-gap.test.mjs \
+            tests/companion-mission-capability.test.mjs \
+            tests/companion-authenticated-mission-admission.test.mjs \
+            tests/companion-six-mission-inventory-runtime.test.mjs \
+            tests/companion-mission-proposal-admission.test.mjs \
+            tests/companion-six-mission-inventory.test.mjs \
+            tests/companion-native-quiescence-*.test.mjs \
+            tests/companion-receipt-reconciliation.test.mjs

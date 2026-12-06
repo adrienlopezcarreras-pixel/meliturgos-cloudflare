@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {issueDraftMissionCapability} from '../src/devices/companion-mission-capability.js';
+import {assessAuthenticatedMissionAdmission} from '../src/devices/companion-authenticated-mission-admission.js';
+test('authenticated mission admission requires both signed scope and independent D1 lease binding',async()=>{
+ const nowMs=1800000000000,serverSecret=new Uint8Array(32).fill(42);
+ const lease={lease_id:'lease-000000000001',device_id:'pc-1',mission_id:'03',capability_hash:'lease-secret-hash',state:'ACTIVE',issued_at:nowMs-1000,heartbeat_at:nowMs-500,expires_at:nowMs+30000};
+ const token=await issueDraftMissionCapability({secret:serverSecret,trustedOrchestrator:true,payload:{version:1,deviceId:'pc-1',leaseId:lease.lease_id,missionId:'03',issuedAtMs:nowMs-1000,expiresAtMs:nowMs+30000,nonce:'a'.repeat(32)}});
+ const proposal={nonce:'b'.repeat(32),device_id:'pc-1',status:'CLAIMED',issued_at:Math.floor(nowMs/1000)-1,expires_at:Math.floor(nowMs/1000)+30};
+ const binding={lease_id:lease.lease_id,device_id:'pc-1',mission_id:'03',proposal_nonce:proposal.nonce,bound_at:nowMs-900};
+ const device={halted:0,remote_access_enabled:true,windows_interactive:true,windows_session_id:1,last_seen_at:nowMs-1000};
+ const args={serverSecret,token,lease,binding,proposal,device,nowMs,capabilityHash:lease.capability_hash};
+ const assess=changes=>assessAuthenticatedMissionAdmission({...args,...changes});
+ assert.equal((await assess()).eligibleForTrustedAuthorization,true);
+ assert.equal((await assess({token:{...token,missionId:'04'}})).eligibleForTrustedAuthorization,false);
+ assert.equal((await assess({serverSecret:new Uint8Array(32).fill(8)})).eligibleForTrustedAuthorization,false);
+ assert.equal((await assess({capabilityHash:'wrong'})).eligibleForTrustedAuthorization,false);
+ assert.equal((await assess({binding:{...binding,mission_id:'04'}})).eligibleForTrustedAuthorization,false);
+ assert.equal((await assess({lease:{...lease,state:'RELEASING'}})).eligibleForTrustedAuthorization,false);
+ assert.equal((await assess({device:{...device,halted:1}})).eligibleForTrustedAuthorization,false);
+ assert.equal((await assess({nowMs:nowMs+31000})).eligibleForTrustedAuthorization,false);
+ assert.equal((await assess({token:null})).eligibleForTrustedAuthorization,false);
+});
