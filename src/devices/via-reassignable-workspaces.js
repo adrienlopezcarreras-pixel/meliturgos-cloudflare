@@ -26,12 +26,9 @@ export function transitionViaWorkspace(workspaces,{slotId,expectedRevision,actio
   if(!current.assignment||current.assignment.status!=='ACTIVE')return {ok:false,reason:'NO_ACTIVE_ASSIGNMENT'};
   // An external native control authority must confirm the lease is released;
   // caller assertions alone are not sufficient for changing the slot.
-  if(proof?.nativeReleased!==true||proof?.ownerStopClear!==true||
-   !validText(proof?.receiptId))return {ok:false,reason:'NATIVE_RELEASE_PROOF_REQUIRED'};
-  const archived=Object.freeze({...current.assignment,receiptId:proof.receiptId,status:'COMPLETED'});
-  const updated=Object.freeze({...current,revision:current.revision+1,assignment:null,
-   history:Object.freeze([...current.history,archived])});
-  return {ok:true,workspaces:Object.freeze(workspaces.map(s=>s.slotId===slotId?updated:s))};
+  // Client-provided proof cannot authenticate a native release. A separate
+  // server-side transition must validate a signed native receipt before archiving.
+  return {ok:false,reason:'SERVER_VERIFIED_RELEASE_REQUIRED'};
  }
  if(action==='TRANSFER_CONVERSATION'){
   if(!current.assignment||!validText(conversationRef))return {ok:false,reason:'INVALID_TRANSFER'};
