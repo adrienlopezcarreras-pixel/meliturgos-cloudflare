@@ -117,7 +117,8 @@ try {
 # installed-apps opt-in. No arbitrary MMC console or executable path is accepted.
 @{allowed_apps=@('explorer');allow_installed_apps=$true} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
 $adminTool=Resolve-SignedApp 'taskschd.msc'
-if ($adminTool.name -cne 'Planificateur de tâches' -or $adminTool.id -cne 'mmc.exe' -or $adminTool.arguments -cne 'taskschd.msc' -or $adminTool.admin_tool -ne $true) { throw ('SIGNED_TASK_SCHEDULER_ALIAS_WRONG:' + ($adminTool | ConvertTo-Json -Compress)) }
+$expectedTaskSchedulerName = 'Planificateur de t' + [char]0x00e2 + 'ches'
+if ($adminTool.name -cne $expectedTaskSchedulerName -or $adminTool.id -cne 'mmc.exe' -or $adminTool.arguments -cne 'taskschd.msc' -or $adminTool.admin_tool -ne $true) { throw ('SIGNED_TASK_SCHEDULER_ALIAS_WRONG:' + ($adminTool | ConvertTo-Json -Compress)) }
 foreach ($config in @(
   @{allowed_apps=@('explorer');allow_installed_apps=$false},
   @{allowed_apps=@();allow_installed_apps=$true}
