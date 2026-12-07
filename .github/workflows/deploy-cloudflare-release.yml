@@ -1423,7 +1423,7 @@ jobs:
       # running: MAX on before a push deploy is restored after the same verified
       # checks. An owner pause stays a pause.
       - name: Keep MAX disabled after hardening release
-        if: success() && (env.MEDIA_PROOF_VERIFIED == 'false' || !(env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true'))
+        if: success() && (env.MEDIA_PROOF_VERIFIED != 'true' || !(env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true'))
         shell: bash
         run: |
           set -euo pipefail
@@ -1450,7 +1450,7 @@ jobs:
 
       - name: Re-enable MAX 100% after verified autonomous release
         id: restore_max
-        if: success() && env.MEDIA_PROOF_VERIFIED != 'false' && (env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true')
+        if: success() && env.MEDIA_PROOF_VERIFIED == 'true' && (env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true')
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
