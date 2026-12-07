@@ -173,7 +173,7 @@ test('temporary image provider capacity is explicitly deferred, never classified
 test('release workflow can continue core health checks on capacity deferral but cannot restore MAX', () => {
   const yaml = readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8');
   assert.ok(yaml.includes('MEDIA_PROOF_VERIFIED=false'));
-  assert.ok(yaml.includes("env.MEDIA_PROOF_VERIFIED == 'false' || !(env.OWNER_MAX_AUTORELEASE"));
-  assert.ok(yaml.includes("env.MEDIA_PROOF_VERIFIED != 'false' && (env.OWNER_MAX_AUTORELEASE"));
+  assert.ok(yaml.includes("env.MEDIA_PROOF_VERIFIED != 'true' || !(env.OWNER_MAX_AUTORELEASE"));
+  assert.ok(yaml.includes("env.MEDIA_PROOF_VERIFIED == 'true' && (env.OWNER_MAX_AUTORELEASE"));
   assert.ok(yaml.includes('MEDIA_PROOF_DEFERRED_PROVIDER_CAPACITY'));
 });
