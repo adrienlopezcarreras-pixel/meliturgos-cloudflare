@@ -1661,7 +1661,7 @@ async function submitSignedProposalBody(env,b,acceptedStatus="QUEUED",persistPro
  }
  if(!await proposalDeviceKey(env,id))return json({ok:false,code:"COMPANION_PROPOSAL_SIGNING_NOT_CONFIGURED"},503);
  const nonce=crypto.randomUUID().replace(/-/g,""),issued=Math.floor(Date.now()/1000);
- const fields=[nonce,id,action,encoded,issued,issued+45,"PENDING"];
+ const fields=[nonce,id,action,encoded,issued,issued+120,"PENDING"];
  if(persistProposal){
   if(!await persistProposal(fields))return json({ok:false,code:"COMPANION_IDEMPOTENCY_CONFLICT"},409);
  }else{
