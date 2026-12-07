@@ -64,6 +64,7 @@ const noDebit=async db=>assert.equal((await q(db)).neurons,0);
 
 import {max2MeasuredFixtureRequestDigest} from '../../src/evolution/max2-measured-result-lab.js';
 import {tickMax2MockDispatchLab,recoverMax2MockDispatchLab} from '../../src/evolution/max2-mock-dispatch-lab.js';
+import {readMax2ReceiptReconciliationLab} from '../../src/evolution/max2-receipt-reconciliation-lab.js';
 const options={...opts,stepIndex:0,expectedOwnerVersion:42,leaseOwner:'first',messages,now};
 const snapshot={...snap,operation:{jobId:job.id,updatedAt:job.updated_at,status:job.status,authorizedSha:sha,phase:cloudPlan[0].phase,execution:'cloud',requestDigest:cloudPlan[0].requestDigest}};
 const boot=async db=>{await prepare(db);await publish(db);};
@@ -91,6 +92,15 @@ test('lost settlement acknowledgement recovers persisted response without callin
  assert.equal((await dispatch(db,fn)).status,'RESERVED');
  const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('UPDATE max2_lab_global_receipts SET'))return stmt;return {bind(...v){stmt.bind(...v);this.to=v[0];return this;},async run(){if(this.to==='SETTLED')throw Error('storage interrupted');return stmt.run();}};}};
  assert.equal((await dispatch(race,fn)).kind,'WAIT');assert.equal(calls,1);
+ const reconciliation=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(reconciliation.kind,'RECEIPT_RECONCILIATION_OBSERVED');
+ assert.equal(reconciliation.steps[0].status,'STARTED');
+ assert.equal(reconciliation.steps[0].journalState,'PRESENT_VALIDATED');
+ assert.equal(reconciliation.steps[0].reconciliation,'SYNTHETIC_RESULT_JOURNALED_NOT_SETTLED');
+ assert.equal(reconciliation.journaledUnsettledCount,1);
+ assert.equal(reconciliation.automaticRetryAllowed,false);
+ assert.equal(reconciliation.automaticSettlementAllowed,false);
+ assert.equal(reconciliation.providerDispatchAllowed,false);
  await pause(db);assert.equal((await recoverMax2MockDispatchLab(db,snapshot,options)).kind,'MEASURED_FIXTURE_SETTLED');
  assert.equal((await dispatch(db,fn)).kind,'OBSERVED_SETTLED');assert.equal(calls,1);assert.deepEqual(await q(db),{neurons:66,calls:1});
 }));
@@ -99,6 +109,11 @@ test('journal write failure never authorizes a second invocation',()=>fixture(as
  assert.equal((await dispatch(db,fn)).status,'RESERVED');
  const race={prepare(sql){const stmt=db.prepare(sql);if(!sql.startsWith('INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) SELECT'))return stmt;return {bind(){return this;},async run(){throw Error('journal lost');}};}};
  assert.equal((await dispatch(race,fn)).kind,'WAIT');assert.equal(calls,1);
+ const reconciliation=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(reconciliation.steps[0].status,'STARTED');
+ assert.equal(reconciliation.steps[0].journalState,'ABSENT');
+ assert.equal(reconciliation.steps[0].reconciliation,'SYNTHETIC_START_OUTCOME_UNRESOLVED');
+ assert.equal(reconciliation.unresolvedStartCount,1);
  assert.equal((await dispatch(db,fn)).code,'LAB_AWAITING_SYNTHETIC_RESULT');assert.equal(calls,1);
 }));
 test('request mismatch refuses before reservation or invocation',()=>fixture(async db=>{
@@ -119,6 +134,8 @@ test('malformed durable journal blocks recovery and new invocation',()=>fixture(
  const a=await dispatch(db,fn);assert.equal(a.status,'RESERVED');
  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)").bind('max2-lab:mock-result:'+a.id,now,'MAX2_LAB_MOCK_RESULT','{}').run();
  assert.equal((await dispatch(db,fn)).code,'LAB_DISPATCH_JOURNAL_INVALID');assert.equal(calls,0);
+ const reconciliation=await readMax2ReceiptReconciliationLab(db,snap,{plan:cloudPlan,configuredCap:400});
+ assert.equal(reconciliation.kind,'WAIT');assert.equal(reconciliation.code,'RECEIPT_JOURNAL_INVALID');
  assert.deepEqual(await q(db),{neurons:100,calls:0});
 }));
 
