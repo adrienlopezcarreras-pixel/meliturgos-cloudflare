@@ -8,6 +8,13 @@ function safeFailure(body) {
   const capability = value => typeof value === 'string' && /^media\.(image|audio|music|video)\.(generate|analyze|process|synthesize|transcribe)$/.test(value) ? value : null;
   return { code: code(body?.code), capability: capability(body?.capability), step: capability(body?.step), cause_code: code(body?.cause_code), health: ['HEALTHY','DEGRADED','UNAVAILABLE','UNKNOWN','UNHEALTHY'].includes(body?.health) ? body.health : null };
 }
+export function isProviderCapacityDeferral(code, details = {}) {
+  return code === 'MEDIA_PROOF_UNAVAILABLE_OR_INVALID'
+    && Number(details.status) === 503
+    && details.capability === 'media.image.generate'
+    && details.cause_code === 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED';
+}
+
 export class MediaProofError extends Error {
   constructor(code, details = {}) {
     super(code);
@@ -147,10 +154,7 @@ async function main() {
     // health checks, but never claim MEDIA-02 verified or restore MAX.
     const code = error instanceof MediaProofError ? error.code : 'MEDIA_PROOF_RUNTIME_ERROR';
     const details = error instanceof MediaProofError ? error.details : {};
-    const capacityDeferred = code === 'MEDIA_PROOF_UNAVAILABLE_OR_INVALID'
-      && Number(details.status) === 503
-      && details.capability === 'media.image.generate'
-      && details.cause_code === 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED';
+    const capacityDeferred = isProviderCapacityDeferral(code, details);
     const sanitized = capacityDeferred
       ? { ok: false, status: 'MEDIA_PROOF_DEFERRED_PROVIDER_CAPACITY', code,
           verified: false, source_sha: expectedSha, detail: details }
