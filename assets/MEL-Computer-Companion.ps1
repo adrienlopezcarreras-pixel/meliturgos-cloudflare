@@ -823,7 +823,7 @@ function Test-SignedProposal($Proposal, [byte[]]$Key) {
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   # Small clock skew is tolerated locally; server-side one-use expiry is unchanged.
   if ([long]$Proposal.issued_at -gt ($now + 5)) { throw "SIGNED_PROPOSAL_CLOCK_AHEAD" }
-  if (($now - [long]$Proposal.issued_at) -ge 45) { throw "SIGNED_PROPOSAL_EXPIRED" }
+  if (($now - [long]$Proposal.issued_at) -ge 120) { throw "SIGNED_PROPOSAL_EXPIRED" }
   $body = [ordered]@{ action=[string]$Proposal.action; computer_id=[string]$Proposal.computer_id; issued_at=[long]$Proposal.issued_at; nonce=[string]$Proposal.nonce; payload=$Proposal.payload; schema=[string]$Proposal.schema }
   $hmac = New-Object System.Security.Cryptography.HMACSHA256 (,$Key)
   try {
@@ -937,6 +937,9 @@ function Confirm-SignedAction([string]$Description,[string]$Text,[long]$Expires,
   $timer.Add_Tick({ Update-SignedConsentDialog $form }.GetNewClosure())
   $form.Add_Shown({
     param($sender, $eventArgs)
+    # Bring the explicit one-shot owner-consent dialog to the foreground.
+    # The previous background presentation caused the 45-second proposal to expire unseen.
+    try { $sender.Activate(); $sender.BringToFront(); [void][MelNative]::SetForegroundWindow($sender.Handle) } catch {}
     $sender.Tag.DenyButton.Select()
     $onScreen = [System.Windows.Forms.Screen]::AllScreens | Where-Object { $_.Bounds.IntersectsWith($sender.Bounds) }
     $display = if (-not $sender.Visible -or -not $onScreen) { "window_not_visible" }
@@ -1472,7 +1475,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
         throw "SIGNED_PROPOSAL_OUTSIDE_LOCAL_GRANT"
       }
       $previewText=if($action -eq "windows.input.type"){$typedText}else{""}
-      if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 45) $foreground $requestId $consentPath $consentReason)){
+      if(-not (Confirm-SignedAction $description $previewText ([long]$Proposal.issued_at + 120) $foreground $requestId $consentPath $consentReason)){
         $status="owner_declined";return
       }
     }

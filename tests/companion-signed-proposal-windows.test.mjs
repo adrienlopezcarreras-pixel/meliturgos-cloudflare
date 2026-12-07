@@ -173,7 +173,7 @@ test('signed proposal diagnostics retain request identity and stage even on fail
   assert.match(body, /stage="execute"/);
   assert.match(body, /finally\{\s+try \{ Write-SignedProposalDiagnostic/);
   assert.match(asset, /issued_at -gt \(\$now \+ 5\)/);
-  assert.match(asset, /\(\$now - \[long\]\$Proposal\.issued_at\) -ge 45/);
+  assert.match(asset, /\(\$now - \[long\]\$Proposal\.issued_at\) -ge 120/);
 });
 
 test('installed app resolution distinguishes missing and ambiguous identities without fuzzy matching', () => {
@@ -251,6 +251,7 @@ test('the shared consent dialog distinguishes presentation from request and expi
   assert.match(prompt, /Screen\]::FromHandle\(\$Foreground\)\.WorkingArea/);
   assert.match(prompt, /\$form\.TopMost = \$true/);
   assert.match(prompt, /\$form\.Add_Shown/);
+  assert.match(prompt, /\$sender\.Activate\(\)[\s\S]*\$sender\.BringToFront\(\)[\s\S]*SetForegroundWindow\(\$sender\.Handle\)/);
   assert.match(prompt, /window_visible_background/);
   assert.match(prompt, /dialog_requested/);
   assert.match(prompt, /\$timer\.Add_Tick\(\{ Update-SignedConsentDialog \$form/);

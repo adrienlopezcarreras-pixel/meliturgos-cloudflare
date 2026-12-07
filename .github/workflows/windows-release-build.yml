@@ -603,6 +603,17 @@ jobs:
             throw 'WINDOWS_EXTERNAL_SIGN_PREPARE_FALSE_ARCHIVE'
           }
 
+      - name: Export owner-signable Windows release stage
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: MEL-Windows-external-signing-${{ env.RELEASE_VERSION }}-${{ env.EXPECTED_SHA }}
+          path: |
+            .windows-release/MEL-Windows-${{ env.RELEASE_VERSION }}/**
+            .windows-release/external-signing-stage.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Reject altered external signing provenance before finalization
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
