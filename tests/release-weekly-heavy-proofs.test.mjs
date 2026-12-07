@@ -23,7 +23,7 @@ test('manual Companion release defers only the live media proof', () => {
   assert.match(wf, /test "\$AUTONOMOUS_DISPATCH" = "false"/);
   assert.match(wf, /if: env\.COMPANION_DESKTOP_RELEASE != 'true'/);
   assert.match(wf, /\.conclusion == "success"/);
-  assert.match(wf, /Prove MEL-MEDIA-02 12\/12 live on exact deployed SHA\s+if: env\.MEDIA_PROOF_DUE == 'true'/);
+  assert.match(wf, /Verify MEL-MEDIA-02 exact SHA \\(12\\/12 or explicit provider-capacity deferral\\)\\s+if: env\\.MEDIA_PROOF_DUE == 'true'/);
 });
 
 test('production Companion probe rejects a Basic challenge and missing control scope', async () => {
