@@ -145,7 +145,7 @@ async function main() {
     writeFileSync(output, JSON.stringify(result.proof, null, 2) + '\n', { mode: 0o600 });
     if (process.env.GITHUB_ENV) {
       const fs = await import('node:fs');
-      fs.appendFileSync(process.env.GITHUB_ENV, 'MEDIA_PROOF_VERIFIED=true\\n');
+      fs.appendFileSync(process.env.GITHUB_ENV, 'MEDIA_PROOF_VERIFIED=true\n');
     }
     console.log('MEL-MEDIA-02 exact-SHA 12/12 live proof passed.');
   } catch (error) {
@@ -159,16 +159,16 @@ async function main() {
       ? { ok: false, status: 'MEDIA_PROOF_DEFERRED_PROVIDER_CAPACITY', code,
           verified: false, source_sha: expectedSha, detail: details }
       : { ok: false, code, verified: false, source_sha: expectedSha, detail: details };
-    writeFileSync(output, JSON.stringify(sanitized, null, 2) + '\\n', { mode: 0o600 });
+    writeFileSync(output, JSON.stringify(sanitized, null, 2) + '\n', { mode: 0o600 });
     if (capacityDeferred) {
       if (process.env.GITHUB_ENV) {
         const fs = await import('node:fs');
-        fs.appendFileSync(process.env.GITHUB_ENV, 'MEDIA_PROOF_VERIFIED=false\\n');
+        fs.appendFileSync(process.env.GITHUB_ENV, 'MEDIA_PROOF_VERIFIED=false\n');
       }
       if (process.env.GITHUB_STEP_SUMMARY) {
         const fs = await import('node:fs');
         fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-          '## MEL-MEDIA-02 deferred\\n\\nProvider capacity is temporarily unavailable for `media.image.generate`. The capability remains unverified; core release health checks may continue, but MAX restoration is withheld.\\n');
+          '## MEL-MEDIA-02 deferred\n\nProvider capacity is temporarily unavailable for `media.image.generate`. The capability remains unverified; core release health checks may continue, but MAX restoration is withheld.\n');
       }
       console.warn('MEL-MEDIA-02 deferred: provider capacity unavailable; capability remains unverified and MAX restoration is withheld.');
       console.warn(JSON.stringify(sanitized));
