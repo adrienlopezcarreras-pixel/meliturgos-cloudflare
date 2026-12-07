@@ -146,3 +146,9 @@ test('Pipedream proxy fails closed when the requested linked account is absent',
     /PIPEDREAM_MICROSOFT_OUTLOOK_ACCOUNT_REQUIRED/,
   );
 });
+
+
+test('OAuth retries transient gateway responses and recovers within three attempts', async () => { let calls=0; const token=await pipedreamRuntimeAccessToken(config,{fetcher:async()=>++calls<3?new Response('gateway',{status:503}):json({access_token:'recovered'})}); assert.equal(token,'recovered'); assert.equal(calls,3); });
+test('OAuth does not retry rejected credentials', async () => { let calls=0; await assert.rejects(()=>pipedreamRuntimeAccessToken(config,{fetcher:async()=>{calls++;return json({error:'invalid_client'},401);}})); assert.equal(calls,1); });
+test('OAuth stops after three transient gateway failures', async () => { let calls=0; await assert.rejects(()=>pipedreamRuntimeAccessToken(config,{fetcher:async()=>{calls++;return new Response('gateway',{status:503});}}),error=>error.upstream_status===503&&error.code==='PIPEDREAM_AUTH_FAILED_INVALID_RESPONSE'); assert.equal(calls,3); });
+test('OAuth does not retry after cancellation', async () => { const controller=new AbortController(); let calls=0; await assert.rejects(()=>pipedreamRuntimeAccessToken(config,{signal:controller.signal,fetcher:async()=>{calls++;controller.abort();return new Response('gateway',{status:503});}})); assert.equal(calls,1); });
