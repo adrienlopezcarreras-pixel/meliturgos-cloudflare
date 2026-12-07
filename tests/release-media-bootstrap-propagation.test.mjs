@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { proveMedia02, MediaProofError } from '../scripts/prove-media-02-release.mjs';
+import { proveMedia02, MediaProofError, isProviderCapacityDeferral } from '../scripts/prove-media-02-release.mjs';
 
 const SHA = 'a'.repeat(40);
 const TOKEN = 'b'.repeat(64);
@@ -145,4 +145,35 @@ test('deterministic HTTP rejection does not replay and unsafe identifiers are om
     return true;
   });
   assert.equal(t.calls.length, 1);
+});
+
+test('temporary image provider capacity is explicitly deferred, never classified as verified', () => {
+  assert.equal(isProviderCapacityDeferral('MEDIA_PROOF_UNAVAILABLE_OR_INVALID', {
+    status: 503,
+    capability: 'media.image.generate',
+    cause_code: 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED',
+  }), true);
+  assert.equal(isProviderCapacityDeferral('MEDIA_PROOF_UNAVAILABLE_OR_INVALID', {
+    status: 503,
+    capability: 'media.video.analyze',
+    cause_code: 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED',
+  }), false);
+  assert.equal(isProviderCapacityDeferral('MEDIA_PROOF_UNAVAILABLE_OR_INVALID', {
+    status: 429,
+    capability: 'media.image.generate',
+    cause_code: 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED',
+  }), false);
+  assert.equal(isProviderCapacityDeferral('MEDIA_PROOF_UNAVAILABLE_OR_INVALID', {
+    status: 503,
+    capability: 'media.image.generate',
+    cause_code: 'PROVIDER_UNAVAILABLE',
+  }), false);
+});
+
+test('release workflow can continue core health checks on capacity deferral but cannot restore MAX', () => {
+  const yaml = readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml', import.meta.url), 'utf8');
+  assert.ok(yaml.includes('MEDIA_PROOF_VERIFIED=false'));
+  assert.ok(yaml.includes("env.MEDIA_PROOF_VERIFIED == 'false' || !(env.OWNER_MAX_AUTORELEASE"));
+  assert.ok(yaml.includes("env.MEDIA_PROOF_VERIFIED != 'false' && (env.OWNER_MAX_AUTORELEASE"));
+  assert.ok(yaml.includes('MEDIA_PROOF_DEFERRED_PROVIDER_CAPACITY'));
 });
