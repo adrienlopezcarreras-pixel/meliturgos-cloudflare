@@ -82,6 +82,10 @@ $cases = @(
   @{alias='Windows PowerShell';id='powershell';exe='powershell.exe'},
   @{alias='powershell.exe';id='powershell';exe='powershell.exe'}
 )
+function Get-SignedAppDenial([string]$candidate) {
+  try { $null = Resolve-SignedApp $candidate; return $null }
+  catch { return [string]$_.Exception.Message }
+}
 try {
   foreach ($case in $cases) {
     @{allowed_apps=@($case.id);allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
@@ -102,17 +106,33 @@ try {
   } catch {
     if ($_.Exception.Message -ne 'APP_OUTSIDE_LOCAL_ALLOWLIST') { throw }
   }
+  @{allowed_apps=@('notepad');allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
   foreach ($unknown in @('notepad.exe','Bloc-notes inconnu','C:\Windows\notepad.exe')) {
-    try {
-      $null=Resolve-SignedApp $unknown
-      throw "SIGNED_APP_ALIAS_FUZZY_MATCH:$unknown"
-    } catch {
-      if ($_.Exception.Message -ne 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { throw }
+    $denial = Get-SignedAppDenial $unknown
+    if ([string]::IsNullOrWhiteSpace($denial) -or $denial.IndexOf('SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED',[StringComparison]::Ordinal) -lt 0) {
+      throw ('SIGNED_APP_UNKNOWN_ALIAS_WRONG_DENIAL:' + $unknown + ':' + [string]$denial)
     }
   }
 } finally {
   Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue
 }
+# The fixed Task Scheduler MMC snap-in has its own existing owner-controlled
+# installed-apps opt-in. No arbitrary MMC console or executable path is accepted.
+@{allowed_apps=@('explorer');allow_installed_apps=$true} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+$adminTool=Resolve-SignedApp 'taskschd.msc'
+$expectedTaskSchedulerName = 'Planificateur de t' + [char]0x00e2 + 'ches'
+if ($adminTool.name -cne $expectedTaskSchedulerName -or $adminTool.id -cne 'mmc.exe' -or $adminTool.arguments -cne 'taskschd.msc' -or $adminTool.admin_tool -ne $true) { throw ('SIGNED_TASK_SCHEDULER_ALIAS_WRONG:' + ($adminTool | ConvertTo-Json -Compress)) }
+foreach ($config in @(
+  @{allowed_apps=@('explorer');allow_installed_apps=$false},
+  @{allowed_apps=@();allow_installed_apps=$true}
+)) {
+  $config | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+  $denial = Get-SignedAppDenial 'Task Scheduler'
+  if ($denial -ne 'SIGNED_PROPOSAL_ADMIN_TOOLS_NOT_ENABLED') { throw ('SIGNED_TASK_SCHEDULER_WRONG_DENIAL:' + [string]$denial) }
+}
+@{allowed_apps=@();allow_installed_apps=$false} | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $ConfigPath
+$denial = Get-SignedAppDenial 'services.msc'
+if ($denial -ne 'SIGNED_PROPOSAL_INSTALLED_APPS_NOT_ENABLED') { throw ('SIGNED_ARBITRARY_MMC_WRONG_DENIAL:' + [string]$denial) }
 Write-Host 'COMPANION_EXACT_FR_EN_APP_ALIASES_AND_DENIALS_OK'
 
 
