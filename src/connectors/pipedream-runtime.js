@@ -114,7 +114,11 @@ export async function loadPipedreamRuntimeConfig(env = {}, owner = '') {
 }
 
 export async function pipedreamRuntimeAccessToken(config, { fetcher = fetch, signal } = {}) {
-  const body = await fetchJson(fetcher, 'https://api.pipedream.com/v1/oauth/token', {
+  let body;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signal?.aborted) throw runtimeError('PIPEDREAM_AUTH_FAILED', 503);
+    try {
+      body = await fetchJson(fetcher, 'https://api.pipedream.com/v1/oauth/token', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -127,7 +131,13 @@ export async function pipedreamRuntimeAccessToken(config, { fetcher = fetch, sig
       client_secret: clean(config?.client_secret, 2000),
     }),
     signal,
-  }, 'PIPEDREAM_AUTH_FAILED');
+      }, 'PIPEDREAM_AUTH_FAILED');
+      break;
+    } catch (error) {
+      if (signal?.aborted || attempt === 2 || ![502, 503, 504].includes(error.upstream_status)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)));
+    }
+  }
   const token = clean(body?.access_token, 10000);
   if (!token) throw runtimeError('PIPEDREAM_ACCESS_TOKEN_MISSING', 502);
   return token;
