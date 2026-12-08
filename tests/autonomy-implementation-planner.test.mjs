@@ -796,3 +796,80 @@ test('local planning requires two distinct pinned local artifacts without reserv
   assert.equal(validateMax2LocalModelSpecs([a,{...b,...patch}]),false);
  }
 });
+
+test('MAX2 LOCAL_ONLY candidate generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+ const db=sqliteD1();
+ try{
+  const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
+  const {ensureCompanionSovereigntyTables}=await import('../src/portability/companion-sovereignty-executor.js');
+  const {evaluateQueuedOptionalComputeClaim}=await import('../src/devices/companion-compute-admission.js');
+  const f=fixture({db}),branch='candidate/mel-clean-autonomy',workerSha='a'.repeat(40),t=Date.now();
+  const roadmap='MEL-AUDIT-07',contract=roadmapCodeContract(roadmap);
+  const codePath=contract.code_paths[0],testPath=contract.test_paths[0];
+  const initial=await approvedJob(f.repository,{candidateBranch:branch});
+  const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] fix boolean and regression',
+   optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'}});
+  const a={model:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
+  const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
+  const modelSpecs=[a,b],implementationSpec=a;
+  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+   .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-local-coder'})).acquired,true);
+  await ensureCompanionSovereigntyTables(db);
+  const metadata={engine_heartbeat_at:t,engine_version:'1.5.44',remote_access_enabled:true,local_only_ollama_contract:'v1',
+   local_only_model_digest_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
+   local_compute_telemetry:{observed_at:t,cpu_percent:5,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+  await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+   .bind('pc-1','fixture','pc','windows','[]','[]',0,t,t,JSON.stringify(metadata)).run();
+  let cloudCalls=0;const calls=[];
+  const batch=db.batch.bind(db);
+  db.batch=async statements=>{
+   const out=await batch(statements);
+   const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
+   for(const row of rows){
+    const plan=JSON.parse(row.plan_json),payload=plan.steps[0].payload;
+    assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata},now:Date.now()}).ok,true);
+    assert.equal(payload.local_only,true);assert.equal(payload.required_compute_profile,'light');
+    assert.equal((await f.repository.get(job.id)).result_json.max2_local_journal.filter(x=>x.commandId===row.id).length,1);
+    calls.push(payload.model);
+    const isCoder=payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    const text=isCoder?JSON.stringify({summary:'Fix boolean',edits:[
+      {path:codePath,find:'return true;',replace:'return false;'},
+      {path:testPath,find:'',replace:'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),false));'}
+     ],tests:['test']}):
+     'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte';
+    const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,
+     model:payload.model,model_digest:payload.model_digest,text}]};
+    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
+     .bind(JSON.stringify(result),Date.now(),row.id).run();
+   }
+   return out;
+  };
+  const fetchImpl=url=>{
+   const target=String(url);
+   if(target.startsWith('https://raw.githubusercontent.com/')&&target.endsWith('/prepared/'+roadmap+'.json'))return Promise.resolve(new Response('missing',{status:404}));
+   return f.fetchImpl(target.replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
+  };
+  const env={...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_INFERENCE:'local-pc',AI:{run:async()=>{cloudCalls++;throw Error('UNEXPECTED_CLOUD_CALL');}}};
+  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion:1,teacherRequestId:'approved-request',
+   leaseOwner:'max2-local-coder',executionPolicy:'LOCAL_ONLY',localPublication:true,modelSpecs,implementationSpec,
+   verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
+  const run=()=>runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl});
+  let done;
+  for(let i=0;i<8;i++){done=await run();if(done.kind==='MAX2_BRIDGE_PACKAGE_PREPARED')break;
+   assert.ok(done.kind!=='WAIT'||done.code==='MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED',JSON.stringify(done));}
+  assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
+  assert.deepEqual(calls,[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
+  const terminal=await f.repository.get(job.id),p=terminal.result_json.implementation_proposal;
+  assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,2);
+  assert.equal(p.max2_receipt_proof.executionPolicy,'LOCAL_ONLY');
+  assert.equal(terminal.result_json.max2_provider_journal,undefined);
+  assert.equal(terminal.result_json.max2_local_journal.length,3);
+  assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.executionPolicy,'LOCAL_ONLY');
+  assert.equal(terminal.result_json.bridge_preparation.production_deploy_allowed,false);
+  assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).allowed,false);
+  const replay=await run();assert.equal(replay.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(replay));
+  assert.equal(replay.package.reused,true);assert.deepEqual(await f.repository.get(job.id),terminal);
+  assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+ }finally{db.close();}
+});

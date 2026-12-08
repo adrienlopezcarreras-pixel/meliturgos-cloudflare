@@ -2,7 +2,7 @@ import { isCouncilRejectedPackage } from './council-rejected-package.js';
 import { assertRoadmapCodeChanges, roadmapCodeContract } from '../roadmap/roadmap-code-contracts.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { assertMentorCodeContract } from '../learning/mentor-code-contract.js';
-import { createMentorEngine,createMax2MentorRequest,validateMax2MentorResponse } from '../learning/mentor-engine.js';
+import { createMentorEngine,createMax2MentorRequest,createMax2LocalMentorRequest,validateMax2MentorResponse } from '../learning/mentor-engine.js';
 
 const SHA40 = /^[0-9a-f]{40}$/i;
 const MAX_FILES = 8;
@@ -604,7 +604,15 @@ export async function runApprovedMax2MissionTick({env,job,authority,modelSpecs,i
 async function generateMax2Implementation({env,repository,current,authority,implementationSpec:spec,fetchImpl,verify,planDigest}){
  const wait=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  const {isMax2LocalOnly}=await import('./max2-local-only-policy.js');
- if(authority.executionPolicy!=='METERED_CLOUD'||isMax2LocalOnly(env,current.result_json.work_dag))return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
+ const local=authority.executionPolicy==='LOCAL_ONLY';
+ if(local){
+  const {isMax2LocalModelSpec}=await import('./max2-owner-cutover.js');
+  if(authority.localPublication!==true||!isMax2LocalModelSpec(spec)||
+     JSON.stringify(spec)!==JSON.stringify(authority.implementationSpec)||
+     current.result_json.implementation_proposal?.max2_receipt_proof?.executionPolicy!=='LOCAL_ONLY'||
+     !Array.isArray(authority.modelSpecs)||authority.modelSpecs.some(s=>s.deviceId!==spec.deviceId))
+    return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
+ }else if(authority.executionPolicy!=='METERED_CLOUD'||isMax2LocalOnly(env,current.result_json.work_dag))return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
  if(repairMarker(current)||current.result_json.candidate_ci_failure||current.result_json.mentor_attempt_history?.length||
     current.result_json.council_review?.decision==='REJECTED'||current.result_json.mentor_proposal_checkpoint||
     current.result_json.bridge_preparation_attempt)return wait('MAX2_IMPLEMENTATION_RECONCILIATION_REQUIRED');
@@ -617,18 +625,28 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  const allowedPaths=[...contract.code_paths,...contract.test_paths];
  const code=await inspectSources(env,current.result_json.implementation_proposal,{fetchImpl});
  if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')return wait('MAX2_IMPLEMENTATION_CONTEXT_MISMATCH');
- const request=createMax2MentorRequest({goal:current.goal,approvedPlan:current.result_json.implementation_proposal.selected.text,
+ const request=(local?createMax2LocalMentorRequest:createMax2MentorRequest)({goal:current.goal,approvedPlan:current.result_json.implementation_proposal.selected.text,
    inspectedFiles:code.files,allowedPaths});
  const inputs={messages:[{role:'user',content:request.prompt}],max_tokens:spec.outputLimit};
- const {createMax2ProviderOperation}=await import('./max2-provider-journal.js');
- const {runMax2CandidateProviderStep}=await import('./max2-provider-step.js');
- const operation=await createMax2ProviderOperation({...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,
-   model:spec.model,reservedNeurons:spec.reservedNeurons,inputs});
+ const args={...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,model:spec.model,inputs};
+ let operation,runStep;
+ if(local){
+  const {createMax2LocalOperation,runMax2LocalCandidateStep}=await import('./max2-local-step.js');
+  operation=await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:'IMPLEMENT',deviceId:spec.deviceId,modelDigest:spec.modelDigest});
+  runStep=runMax2LocalCandidateStep;
+ }else{
+  const {createMax2ProviderOperation}=await import('./max2-provider-journal.js');
+  const {runMax2CandidateProviderStep}=await import('./max2-provider-step.js');
+  operation=await createMax2ProviderOperation({...args,reservedNeurons:spec.reservedNeurons});
+  runStep=runMax2CandidateProviderStep;
+ }
  const intent={schema:'mel.max2.implementation-intent/v1',planDigest,requestDigest:operation.requestDigest,
-   receiptId:operation.receiptId,nodeId:operation.nodeId,model:operation.model,outputLimit:spec.outputLimit,reservedNeurons:operation.reservedNeurons};
+   receiptId:local?operation.operationId:operation.receiptId,nodeId:operation.nodeId,model:operation.model,outputLimit:spec.outputLimit,
+   ...(local?{executionPolicy:'LOCAL_ONLY',deviceId:spec.deviceId,modelDigest:spec.modelDigest}:{reservedNeurons:operation.reservedNeurons})};
  if(!await verify(current))return wait('MAX2_BRIDGE_FENCE_LOST');
  if(!existing){
-  if(current.result_json.max2_provider_journal?.some(r=>r.nodeId===operation.nodeId))return wait('MAX2_IMPLEMENTATION_RECONCILIATION_REQUIRED');
+  if(current.result_json.max2_provider_journal?.some(r=>r.nodeId===operation.nodeId)||
+     current.result_json.max2_local_journal?.some(r=>r.nodeId===operation.nodeId))return wait('MAX2_IMPLEMENTATION_RECONCILIATION_REQUIRED');
   await repository.update(current.id,{result_json:{...current.result_json,max2_implementation_intent:intent}},{expected:current});
   const persisted=await repository.get(current.id);
   if(JSON.stringify(persisted?.result_json?.max2_implementation_intent)!==JSON.stringify(intent)||!await verify(persisted))
@@ -641,13 +659,15 @@ async function generateMax2Implementation({env,repository,current,authority,impl
   const fresh=await repository.get(current.id);
   return JSON.stringify(fresh?.result_json?.max2_implementation_intent)===JSON.stringify(intent)&&await verify(fresh);
  };
- const result=await runMax2CandidateProviderStep({...authority,env,repository,operation,inputs,
+ const result=await runStep({...authority,env,repository,operation,inputs,
    verifyRuntimeFence,observeOnly:Boolean(current.result_json.bridge_preparation)});
- if(result.kind!=='MAX2_PROVIDER_RESULT_OBSERVED')return result;
+ if(result.kind!==(local?'MAX2_LOCAL_RESULT_OBSERVED':'MAX2_PROVIDER_RESULT_OBSERVED'))return result;
+ if(local&&(result.modelDigest!==spec.modelDigest||result.operationId!==intent.receiptId))return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
  const reader=createGitHubCodeReader({...code,token:String(env?.MEL_GITHUB_TOKEN||''),pinnedSha:code.candidate_sha,fetchImpl});
  const pathExists=async path=>{try{await reader.read(path);return true;}catch{return false;}};
  const proposal=await validateMax2MentorResponse({raw:result.text,request,pathExists,provenance:{
-   source:'max2-receipt-code',model:operation.model,receiptId:result.receiptId,resultDigest:result.resultDigest}});
+   source:'max2-receipt-code',model:operation.model,receiptId:local?result.operationId:result.receiptId,resultDigest:result.resultDigest,
+   ...(local?{executionPolicy:'LOCAL_ONLY',modelDigest:result.modelDigest,commandId:result.commandId}:{})}});
  assertRoadmapCodeChanges(current,proposal.changes);
  proposal.provenance.package_sha256=await sha256Hex(JSON.stringify({changes:proposal.changes,tests:proposal.tests}));
  if(!await verifyRuntimeFence())return wait('MAX2_BRIDGE_FENCE_LOST');

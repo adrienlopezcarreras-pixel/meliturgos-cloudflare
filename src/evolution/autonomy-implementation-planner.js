@@ -726,37 +726,44 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   const inputsByNode=Object.fromEntries(dag.nodes.map(n=>[n.id,{messages,max_tokens:n.payload?.outputLimit}]));
   const evidence=await runMax2CandidateDag({...authority,env,inputsByNode,planningEvidenceOnly:true,expectedPlanningMessages:messages});
   if(evidence.kind!==(local?'MAX2_LOCAL_PLANNING_EVIDENCE_OBSERVED':'MAX2_PLANNING_EVIDENCE_OBSERVED'))return evidence;
+  if(local&&authority.localPublication===true&&(!validateMax2LocalModelSpecs(authority.modelSpecs)||
+    !dag.nodes.every((n,i)=>n.payload.model===authority.modelSpecs[i]?.model&&n.payload.modelDigest===authority.modelSpecs[i]?.modelDigest&&
+      n.payload.deviceId===authority.modelSpecs[i]?.deviceId&&n.payload.outputLimit===authority.modelSpecs[i]?.outputLimit)))
+   return fail('MAX2_LOCAL_MODEL_GRANT_MISMATCH');
   if(!await fence())return fail('MAX2_PLANNING_FENCE_LOST');
   // Do not repair by calling the legacy fanout. An invalid result remains a
   // wait, pending a separately approved bounded repair.
   for(const candidate of evidence.candidates){
    try{
     const text=requireProvableImplementationDecision(implementationDecisionGoal(current),candidate.text);
-    if(local){
-     // Different local manifests are not independent cloud providers.
-     // Keep the result read-only until the local publication/Bridge contract
-     // is separately qualified; never synthesize provider-attempt evidence.
-     if(!/^DECISION:\s*(IMPLEMENT|VERIFY_EXISTING)\s*$/im.test(text))continue;
-     return {kind:'MAX2_LOCAL_PLANNING_QUALITY_VALIDATED',jobId:current.id,candidateSha:code.candidate_sha,
-      selected:{provider:'ollama-localhost',model:candidate.model,modelDigest:candidate.modelDigest,text,receiptId:candidate.receiptId,resultDigest:candidate.resultDigest},
-      modelsAttempted:evidence.modelsAttempted,providersAttempted:[],proposalPersisted:false,activationAuthorized:false,
+    if(local&&!/^DECISION:\s*(IMPLEMENT|VERIFY_EXISTING)\s*$/im.test(text))continue;
+    const provider=n=>local?'ollama-localhost':'workers-ai:'+n.model;
+    const selected={provider:provider(candidate),model:candidate.model,text,receiptId:candidate.receiptId,resultDigest:candidate.resultDigest,
+      ...(local?{modelDigest:candidate.modelDigest,commandId:candidate.commandId}:{})};
+    // Local planning remains evidence-only unless a separate candidate
+    // publication authority is explicitly supplied. No remote provider
+    // attempt is fabricated, even for a published local proposal.
+    if(local&&authority.localPublication!==true)return {kind:'MAX2_LOCAL_PLANNING_QUALITY_VALIDATED',jobId:current.id,candidateSha:code.candidate_sha,
+      selected,modelsAttempted:evidence.modelsAttempted,providersAttempted:[],proposalPersisted:false,activationAuthorized:false,
       releaseAuthorized:false,cloudFallbackAllowed:false,cloudConsumptionVerified:false};
-    }
-    const selected={provider:'workers-ai:'+candidate.model,model:candidate.model,text,receiptId:candidate.receiptId,resultDigest:candidate.resultDigest};
     const result={kind:'MAX2_PLANNING_QUALITY_VALIDATED',jobId:current.id,candidateSha:code.candidate_sha,
-     selected,providersAttempted:evidence.providersAttempted,activationAuthorized:false,releaseAuthorized:false,proposalPersisted:false};
+     selected,providersAttempted:evidence.providersAttempted,...(local?{modelsAttempted:evidence.modelsAttempted,cloudFallbackAllowed:false,cloudConsumptionVerified:false}:{}),
+     activationAuthorized:false,releaseAuthorized:false,proposalPersisted:false};
     if(persistProposal!==true)return result;
     // The same approved snapshot and terminal DAG must still own the
     // canonical job. A CAS conflict is a wait, never a new provider call.
     if(!dag.max2_authority||!await fence())return fail('MAX2_PLANNING_PUBLICATION_FENCE_REQUIRED');
-    const rankedCandidates=evidence.candidates.map(n=>({provider:'workers-ai:'+n.model,model:n.model,text:n.text}));
+    const rankedCandidates=evidence.candidates.map(n=>({provider:provider(n),model:n.model,text:n.text}));
     const selectedCandidate=rankedCandidates[evidence.candidates.indexOf(candidate)];
     const proposal=buildImplementationProposal({current,bridge,code,selectedText:text,selectedCandidate,
       rankedCandidates,allProvidersAttempted:evidence.providersAttempted});
     // A truncated plan must still satisfy the existing quality contract.
     requireProvableImplementationDecision(implementationDecisionGoal(current),proposal.selected.text);
+    if(local)proposal.models_attempted=evidence.modelsAttempted;
     proposal.max2_receipt_proof={schema:'mel.max2.planning-publication/v1',dagId:dag.id,dagDigest:dag.integrity_sha256,
-      receipts:evidence.candidates.map(n=>({nodeId:n.nodeId,model:n.model,receiptId:n.receiptId,resultDigest:n.resultDigest}))};
+      ...(local?{executionPolicy:'LOCAL_ONLY'}:{}),
+      receipts:evidence.candidates.map(n=>({nodeId:n.nodeId,model:n.model,receiptId:n.receiptId,resultDigest:n.resultDigest,
+       ...(local?{modelDigest:n.modelDigest,commandId:n.commandId}:{})}))};
     const fresh=await repository.get(current.id);
     if(!fresh||fresh.updated_at!==current.updated_at||JSON.stringify(fresh.result_json)!==JSON.stringify(current.result_json)||
        fresh.goal!==current.goal||fresh.status!==current.status||!await fence())
@@ -812,6 +819,8 @@ export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,
      !modelSpecs.every(s=>typeof s?.model==='string'&&Number.isSafeInteger(s.outputLimit)&&s.outputLimit>0&&s.outputLimit<=8192&&
        Number.isSafeInteger(s.reservedNeurons)&&s.reservedNeurons>0&&s.reservedNeurons<=5400)||
      modelSpecs[0].model===modelSpecs[1].model))return fail('MAX2_PLANNING_MODEL_SELECTION_REQUIRED');
+  if(local&&authority.localPublication===true&&JSON.stringify(modelSpecs)!==JSON.stringify(authority.modelSpecs))
+   return fail('MAX2_LOCAL_MODEL_GRANT_MISMATCH');
   const bridge=requireApproved(current);
   const code=await collectCodeContext(env,current,bridge,{fetchImpl});
   if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')
