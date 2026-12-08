@@ -105,7 +105,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.41";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.42";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1006,7 +1006,10 @@ async function heartbeat(request,env,a){
  const supervisorBeat=!engineBeat&&b.version!==undefined;
  const patch={};
  if(supervisorBeat&&b.version!==undefined)patch.version=b.version||null;
- if(engineBeat)patch.engine_version=b.engine_version.trim();
+ if(engineBeat){
+  patch.engine_version=b.engine_version.trim();
+  patch.local_only_ollama_contract=b.local_only_ollama_contract==="v1"?"v1":null;
+ }
  if(engineBeat||b.remote_access_enabled===false){
   patch.local_control_grant=engineBeat&&b.remote_access_enabled===true&&
    ["active","legacy","inactive"].includes(b.local_control_grant)?b.local_control_grant:null;

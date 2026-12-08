@@ -263,3 +263,8 @@ test('planning evidence requires two distinct models, exact context and durable 
  assert.equal((await readNeuronBudget(db,{now})).calls,2);
  assert.deepEqual(await seed.load(),terminal);
 }));
+
+test('green PC mode denies explicitly metered candidate dispatch',()=>stepFixture(async({run,env,calls,db})=>{
+ assert.equal((await run({env:{...env,MEL_INFERENCE:'local-pc'}})).code,'MAX2_CLOUD_POLICY_DENIED');
+ assert.equal(calls(),0);assert.equal((await readNeuronBudget(db,{now})).calls,0);
+}));

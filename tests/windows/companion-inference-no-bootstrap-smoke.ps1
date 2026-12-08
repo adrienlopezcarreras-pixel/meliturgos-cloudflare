@@ -34,6 +34,22 @@ try {
   $found=Get-SovereigntyLocalAiState -NoBootstrap -Profile 'light'
   if($found.model -ne 'small-local:latest'){throw 'DID_NOT_SELECT_SMALLEST_SAFE_MODEL'}
   if($script:BootstrapCount -ne 0){throw 'UNEXPECTED_INSTALL_WITH_CACHED_MODEL'}
+  $script:FakeTags=[pscustomobject]@{models=@(
+    [pscustomobject]@{name='tiny-cloud';size=1},
+    [pscustomobject]@{name='renamed-alias';size=2;remote_host='remote.example';remote_model='model'},
+    [pscustomobject]@{name='small-local:latest';size=838860800}
+  )}
+  $strict=Get-SovereigntyLocalAiState -NoBootstrap -Profile 'light' -RequireLocalOnly
+  if($strict.model -ne 'small-local:latest'){throw 'STRICT_LOCAL_SELECTED_REMOTE_MODEL'}
+  $env:MEL_LOCAL_AI_MODEL='renamed-alias'
+  try {
+    [void](Get-SovereigntyLocalAiState -NoBootstrap -Profile 'light' -RequireLocalOnly)
+    throw 'STRICT_LOCAL_ACCEPTED_REMOTE_ALIAS'
+  } catch {if([string]$_.Exception.Message -ne 'SOVEREIGNTY_AI_LOCAL_MODEL_OVER_BUDGET_OR_NOT_INSTALLED'){throw}}
+  $script:FakeTags=[pscustomobject]@{models=@(
+    [pscustomobject]@{name='too-big:7b';size=4294967296},
+    [pscustomobject]@{name='small-local:latest';size=838860800}
+  )}
   $env:MEL_LOCAL_AI_MODEL='too-big:7b'
   ExpectFailure 'SOVEREIGNTY_AI_LOCAL_MODEL_OVER_BUDGET_OR_NOT_INSTALLED'
   if($script:BootstrapCount -ne 0){throw 'OVERSIZED_MODEL_TRIGGERED_PULL'}

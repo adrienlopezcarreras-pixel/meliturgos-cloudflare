@@ -5,6 +5,7 @@
 import { createMax2ProviderOperation,createMax2ProviderJournal } from './max2-provider-journal.js';
 import { assertMax2MeteredRuntimeBindings } from './max2-runtime-binding-guard.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
+import { isMax2LocalOnly } from './max2-local-only-policy.js';
 import { readNeuronCutover } from '../augmentio/neuron-cutover.js';
 
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,activationAuthorized:false});
@@ -16,7 +17,7 @@ export async function runMax2CandidateProviderStep({
 }={}){
  // An explicitly local-only task must never reach the cloud binding, even
  // when Ollama is unavailable. The local execution lane is separate.
- if(executionPolicy!=='METERED_CLOUD')return wait('MAX2_CLOUD_POLICY_DENIED');
+ if(executionPolicy!=='METERED_CLOUD'||isMax2LocalOnly(env))return wait('MAX2_CLOUD_POLICY_DENIED');
  if(typeof verifyOwnerCutover!=='function'||typeof verifyRuntimeFence!=='function'||
     typeof now!=='function'||!env?.DB?.prepare||!repository?.get||
     typeof leaseOwner!=='string'||!leaseOwner.trim())return wait('MAX2_PROVIDER_AUTHORITY_REQUIRED');
@@ -29,6 +30,7 @@ export async function runMax2CandidateProviderStep({
   const db=env.DB;
   const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
   if(!await fence())return wait('MAX2_PROVIDER_STEP_FENCE_LOST');
+  if(isMax2LocalOnly(env,(await repository.get(op.jobId))?.result_json?.work_dag))return wait('MAX2_CLOUD_POLICY_DENIED');
   const journal=createMax2ProviderJournal({db,repository,operation:op});
   const observed=await journal.observe();
   if(observed.kind==='MAX2_PROVIDER_RESULT_OBSERVED')
@@ -41,7 +43,7 @@ export async function runMax2CandidateProviderStep({
   // Require the real background tracked binding and exact cutover SHA.
   // Never create another wrapper or call generic run as a fallback.
   assertMax2MeteredRuntimeBindings(env);
-  const cloud=env.AI.__melLocalPc?env.MEL_CLOUD_AI:env.AI;
+  const cloud=env.AI;
   const cutover=await readNeuronCutover(db);
   if(cutover.kind!=='OBSERVED'||cutover.phase!=='TRACKED_LEGACY'||
      cutover.workerSha!==op.workerSha||cutover.pending!==0||
@@ -54,7 +56,7 @@ export async function runMax2CandidateProviderStep({
   await cloud.runMax2Tracked(op.model,payload,{
    receiptId:op.receiptId,reservedNeurons:op.reservedNeurons,
    verifyFence:async()=>{
-    if(!await fence())return false;
+    if(!await fence()||isMax2LocalOnly(env,(await repository.get(op.jobId))?.result_json?.work_dag))return false;
     return journalConfirmed||(await repository.get(op.jobId))?.updated_at===op.jobRevision;
    },
    journalResult:async value=>{

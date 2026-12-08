@@ -6,6 +6,9 @@ import {randomUUID} from 'node:crypto';
 
 const serverUrl=process.env.MEL_MCP_SERVER_URL;
 const ownerToken=process.env.MEL_MCP_OWNER_TOKEN;
+// This adapter is an HTTPS bridge, not a local execution transport.
+// A LOCAL_ONLY launcher must not be able to use it as a fallback.
+const localOnly=process.env.MEL_MCP_LOCAL_ONLY!==undefined && !['0','false'].includes(process.env.MEL_MCP_LOCAL_ONLY);
 const validUrl=(()=>{
  try { const u=new URL(serverUrl); return u.protocol==='https:' && !u.username && !u.password && !u.search && !u.hash && u.pathname==='/'; }
  catch { return false; }
@@ -344,9 +347,10 @@ for await(const line of rl){
  if(msg.method==='initialize'){
   response(msg.id,{protocolVersion:'2025-03-26',capabilities:{tools:{}},serverInfo:{name:'mel-companion-consented',version:'0.4.0'}});
  }else if(msg.method==='ping'){response(msg.id,{});}
- else if(msg.method==='tools/list'){response(msg.id,{tools:[tool,proposalTool,powerShellTool,powerShellWaitTool]});}
+ else if(msg.method==='tools/list'){response(msg.id,{tools:localOnly?[]:[tool,proposalTool,powerShellTool,powerShellWaitTool]});}
  else if(msg.method==='tools/call'){
   if(![toolName,proposalTool.name,powerShellTool.name,powerShellWaitTool.name].includes(msg.params?.name)){error(msg.id,-32602,'Unknown tool');continue;}
+  if(localOnly){response(msg.id,{isError:true,content:[{type:'text',text:'MEL_MCP_REMOTE_TRANSPORT_DISABLED_LOCAL_ONLY'}]});continue;}
   const args=msg.params?.arguments===undefined?{}:msg.params.arguments;
   if(msg.params.name===proposalTool.name){try{const data=await propose(args);response(msg.id,{content:[{type:'text',text:JSON.stringify(data)}]});}catch(e){response(msg.id,{isError:true,content:[{type:'text',text:(e instanceof TypeError || e?.name==='AbortError')?'MEL_PROPOSAL_UNAVAILABLE':String(e.message||'PROPOSAL_FAILED')}]});}continue;}
   if(msg.params.name===powerShellTool.name){

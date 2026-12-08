@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateMax2RuntimeCandidateAdmission } from '../../src/evolution/max2-runtime-candidate-admission.js';
+import { evaluateMax2RuntimeCandidateAdmission, evaluateMax2LocalCandidateAdmission } from '../../src/evolution/max2-runtime-candidate-admission.js';
 
 const sha = 'a'.repeat(40);
 const digest = 'b'.repeat(64);
@@ -57,18 +57,42 @@ test('rejects missing blocker proof instead of assuming no blockers', () => {
   assert.equal(result.providerInvocationAllowed, false);
 });
 
-test('accepts a local PC route only when its separate cloud binding is tracked and metered', () => {
+test('legacy synchronous preflight cannot silently use the cloud for a selected PC mode', () => {
   const local = { __melLocalPc: true, run: async () => ({}) };
-  const admitted = evaluateMax2RuntimeCandidateAdmission({ DB, AI: local, MEL_CLOUD_AI: metered }, evidence());
-  assert.equal(admitted.kind, 'MAX2_CANDIDATE_ADMISSION_VALIDATED');
-  assert.equal(admitted.providerInvocationAllowed, false);
-  assert.equal(admitted.activationAuthorized, false);
-  const untracked = { __melNeuronBudget: true, run: async () => ({}) };
-  const denied = evaluateMax2RuntimeCandidateAdmission({ DB, AI: local, MEL_CLOUD_AI: untracked }, evidence());
-  assert.equal(denied.kind, 'WAIT');
-  assert.equal(denied.code, 'MAX2_RUNTIME_CLOUD_METER_UNVERIFIED');
+  const result = evaluateMax2RuntimeCandidateAdmission({ DB, AI: local, MEL_CLOUD_AI: metered }, evidence());
+  assert.equal(result.kind, 'WAIT');
+  assert.equal(result.code, 'MAX2_LOCAL_READINESS_REQUIRED');
 });
-
+function localEnv({enabled=true,stale=false,strict=true}={}) {
+  const row=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:Date.now()-1,
+    metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:enabled,
+      local_compute_profile:'light',local_only_ollama_contract:strict?'v1':null,engine_heartbeat_at:Date.now()-1,
+      local_compute_telemetry:{observed_at:Date.now()-(stale?20000:1),cpu_percent:10,free_ram_mb:8192,
+        on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}})});
+  const db={prepare(sql){
+    assert.doesNotMatch(sql,/mel_ai_neuron|INSERT|UPDATE|CREATE/);
+    return {all:async()=>({results:[row()]}),bind:()=>({first:async()=>row()})};
+  }};
+  return {DB:db,MEL_INFERENCE:'local-pc'};
+}
+test('PC preflight ignores only cloud quota and cutover prerequisites, with no cloud binding', async () => {
+  const x=evidence(); x.runtime_state.budget=undefined;
+  x.blockers=['SHARED_RUNTIME_NOT_ACTIVATED','BACKGROUND_NEURON_SHARE_EXHAUSTED'];
+  const result=await evaluateMax2LocalCandidateAdmission(localEnv(),x);
+  assert.equal(result.kind,'MAX2_LOCAL_CANDIDATE_ADMISSION_VALIDATED');
+  assert.equal(result.executionPolicy,'LOCAL_ONLY'); assert.equal(result.profile,'light');
+  assert.equal(result.providerInvocationAllowed,false);assert.equal(result.activationAuthorized,false);
+});
+test('local preflight preserves owner, receipt and unknown blocker gates',async()=>{
+  for(const blocker of ['UNRESOLVED_TRACKED_CALLS','CUTOVER_WORKER_SHA_MISMATCH','UNKNOWN']){
+    const x=evidence();x.blockers=[blocker];
+    assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv(),x)).code,'MAX2_PREFLIGHT_EXISTING_BLOCKERS');
+  }
+  const x=evidence();x.owner_control.pause_class='SAFETY_STOP';
+  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv(),x)).code,'MAX2_PREFLIGHT_OWNER_CONTROL_BLOCKED');
+  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({enabled:false}),evidence())).code,'LOCAL_COMPUTE_DISABLED');
+  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({stale:true}),evidence())).code,'COMPUTE_TELEMETRY_STALE');
+});
 test('rejects a divergent cloud binding even if the primary AI binding is metered', () => {
   const result = evaluateMax2RuntimeCandidateAdmission({
     DB, AI: metered, MEL_CLOUD_AI: { __melNeuronBudget: true, __melTrackedCutover: true, run: async () => ({}) },
@@ -76,4 +100,8 @@ test('rejects a divergent cloud binding even if the primary AI binding is metere
   assert.equal(result.kind, 'WAIT');
   assert.equal(result.code, 'MAX2_RUNTIME_CLOUD_BINDING_DIVERGED');
   assert.equal(result.productionReadiness, false);
+});
+
+test('old Companion cannot be admitted to strict PC inference even when green',async()=>{
+ assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({strict:false}),evidence())).code,'LOCAL_AI_STRICT_ENGINE_REQUIRED');
 });

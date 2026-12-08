@@ -9,6 +9,7 @@ import { runMax2CandidateProviderStep } from './max2-provider-step.js';
 import { createMax2LocalOperation,runMax2LocalCandidateStep } from './max2-local-step.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { workMissionReceipt } from '../work/work-dag.js';
+import { isMax2LocalOnly } from './max2-local-only-policy.js';
 import { hasDistinctProviderAttempts } from './autonomy-provider-attempts.js';
 const wait=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -42,6 +43,7 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
   if(!dag||dag.candidate_branch!=='candidate/mel-clean-autonomy'||dag.candidate_sha!==candidateSha||
     dag.nodes.length>16||dag.nodes.filter(n=>n.status==='RUNNING').length>1||
     !dag.nodes.every(n=>validNode(n,executionPolicy)))return wait('MAX2_DAG_CONTRACT_INVALID');
+  if(executionPolicy==='METERED_CLOUD'&&isMax2LocalOnly(env,dag))return wait('MAX2_CLOUD_POLICY_DENIED');
   if(planningEvidenceOnly===true){
    if(dag.status!=='COMPLETED'||dag.nodes.some(n=>n.status!=='COMPLETED'||n.payload.phase!=='PLAN'))
     return wait('MAX2_PLANNING_RECEIPTS_INCOMPLETE');
@@ -58,7 +60,7 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
   const verifyFence=async()=>{
    if(!await fence())return false;
    const current=await store.load();
-   return current?.id===dag.id&&current.candidate_sha===candidateSha&&current.candidate_branch===dag.candidate_branch&&
+   return !(executionPolicy==='METERED_CLOUD'&&isMax2LocalOnly(env,current))&&current?.id===dag.id&&current.candidate_sha===candidateSha&&current.candidate_branch===dag.candidate_branch&&
      JSON.stringify(current.nodes.map(n=>({id:n.id,kind:n.kind,idempotent:n.idempotent,depends_on:n.depends_on,payload:n.payload})))===expectedPlan;
   };
   if(!await verifyFence())return wait('MAX2_DAG_FENCE_LOST');

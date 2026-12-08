@@ -9,7 +9,7 @@ const state=a.slice(start,end);
 test('source/distributed PowerShell are identical; inference passes NoBootstrap explicitly',()=>{
  assert.equal(a,b);
  assert.match(a,/\$state = Get-SovereigntyLocalAiState -NoBootstrap:\(\$operation -eq "invoke"\) -Profile \$profile/);
- assert.match(state,/param\(\[switch\]\$NoBootstrap,\[string\]\$Profile="light"\)/);
+ assert.match(state,/param\(\[switch\]\$NoBootstrap,\[string\]\$Profile="light",\[switch\]\$RequireLocalOnly\)/);
 });
 test('all installation paths are behind non-inference only guards',()=>{
  const paths=state.split('Start-SovereigntyAiBootstrap');
@@ -27,4 +27,14 @@ test('inference refuses absent, unknown-size or oversized models without downloa
  assert.match(state,/Get-CimInstance Win32_OperatingSystem/);
  assert.match(state,/SOVEREIGNTY_AI_LOCAL_RAM_UNVERIFIED/);
  assert.match(state,/SOVEREIGNTY_AI_LOCAL_INSUFFICIENT_RAM/);
+});
+
+test('strict local invocation requires running-server cloud disabled proof and refuses redirects',()=>{
+ assert.match(a,/function Assert-OllamaCloudDisabled/);
+ assert.match(a,/http:\/\/127\.0\.0\.1:11434\/api\/status/);
+ assert.match(a,/\$status\.cloud\.disabled -isnot \[bool\]/);
+ assert.match(a,/\$handler\.AllowAutoRedirect = \$false/);
+ assert.match(a,/\$handler\.UseProxy = \$false/);
+ assert.match(a,/if \(\$strictLocal\) \{ Assert-OllamaCloudDisabled \}/);
+ assert.match(a,/ollama_cloud_disabled=\$strictLocal/);
 });

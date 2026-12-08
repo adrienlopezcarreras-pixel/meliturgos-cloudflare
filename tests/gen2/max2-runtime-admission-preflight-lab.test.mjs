@@ -75,6 +75,17 @@ test('requires canonical dispatchable mission and a structurally validated hando
  assert.equal(evaluateMax2RuntimeAdmissionPreflight(z).code,'MAX2_PREFLIGHT_EXISTING_BLOCKERS');
 });
 
+test('requires a concrete mission identity and explicit blocker proof',()=>{
+ for(const id of [null,'','   ']){
+  const x=evidence();x.active_mission.id=id;
+  assert.equal(evaluateMax2RuntimeAdmissionPreflight(x).code,'MAX2_PREFLIGHT_CANONICAL_MISSION_BLOCKED');
+ }
+ const missing=evidence();delete missing.blockers;
+ assert.equal(evaluateMax2RuntimeAdmissionPreflight(missing).code,'MAX2_PREFLIGHT_BLOCKER_PROOF_MISSING');
+ const invalid=evidence();invalid.blockers=null;
+ assert.equal(evaluateMax2RuntimeAdmissionPreflight(invalid).code,'MAX2_PREFLIGHT_BLOCKER_PROOF_MISSING');
+});
+
 test('requires explicit blocker list and a real mission ID',()=>{
  for(const value of [undefined,null,{},'']){
   const x=evidence();x.blockers=value;

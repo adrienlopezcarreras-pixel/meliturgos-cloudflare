@@ -916,6 +916,37 @@ jobs:
             Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
           }
 
+      - name: Verify packaged MCP LOCAL_ONLY isolation on Windows
+        if: needs.contract.outputs.package == 'true'
+        shell: pwsh
+        run: |
+          $launcher = ".windows-release/MEL-Windows-$env:RELEASE_VERSION/Start-MEL-Companion-MCP.ps1"
+          $env:MEL_MCP_LOCAL_ONLY = '1'
+          try {
+            foreach ($mode in @('absent','invalid')) {
+              if ($mode -eq 'absent') {
+                Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
+                Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
+              } else {
+                $env:MEL_MCP_SERVER_URL = 'not-an-origin'
+                $env:MEL_MCP_OWNER_TOKEN = "invalid`nheader"
+              }
+              $requests = @(
+                '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+                '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mel_companion_status","arguments":{}}}'
+              ) -join "`n"
+              $responses = $requests | & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File $launcher
+              if ($LASTEXITCODE -ne 0) { throw "WINDOWS_MCP_LOCAL_ONLY_LAUNCH_FAILED:$mode" }
+              $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
+              if ($messages.Count -ne 2 -or $null -eq $messages[0].result.tools -or @($messages[0].result.tools).Count -ne 0) { throw 'WINDOWS_MCP_LOCAL_ONLY_TOOLS_EXPOSED' }
+              if ($messages[1].result.isError -ne $true -or $messages[1].result.content[0].text -ne 'MEL_MCP_REMOTE_TRANSPORT_DISABLED_LOCAL_ONLY') { throw 'WINDOWS_MCP_LOCAL_ONLY_CALL_NOT_DENIED' }
+            }
+          } finally {
+            Remove-Item Env:MEL_MCP_LOCAL_ONLY -ErrorAction SilentlyContinue
+            Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
+          }
+
       - name: Verify MCP launcher fails closed without owner configuration
         if: needs.contract.outputs.package == 'true'
         shell: pwsh
