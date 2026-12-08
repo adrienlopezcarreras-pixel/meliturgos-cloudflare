@@ -62,7 +62,8 @@ export async function prepareMax2RepairRevision({job,env,council,handoff,reply,a
 
 // Explicit owner-confirmed internal candidate transition. Caller must be an
 // authenticated owner route; the flag is independent and off by default.
-// No route invokes this yet. The exact stopped control row, job bytes,
+// The owner-authenticated route calls this only after explicit confirmation.
+// The exact stopped control row, job bytes,
 // canonical holder, lease and maintenance are rechecked in the UPDATE.
 export async function stageMax2RepairRevision({env,jobId,confirmation,council,handoff,reply,attestation,fetchImpl=fetch}={}){
  try{
@@ -99,4 +100,51 @@ export async function stageMax2RepairRevision({env,jobId,confirmation,council,ha
   return {kind:'MAX2_REPAIR_REVISION_STAGED',marker:draft.marker,ownerStopPreserved:true,newOwnerGrantRequired:true,
     authorizationGranted:false,cloudFallbackAllowed:false,releaseAuthorized:false};
  }catch{return wait('MAX2_REPAIR_STAGE_UNCONFIRMED');}
+}
+
+
+// Only called from the existing owner-authenticated autonomy API.
+// Return no archived code, raw credentials or full job snapshot.
+export async function handleMax2RepairOwnerRequest(request,env,{fetchImpl=fetch}={}){
+ const response=(value,status=200,headers={})=>Response.json(value,{status,headers:{'cache-control':'no-store',...headers}});
+ try{
+  if(request.method!=='POST')return response({ok:false,code:'METHOD_NOT_ALLOWED'},405,{allow:'POST'});
+  if(env?.MEL_MAX2_REPAIR_STAGING_ENABLED!=='true')return response({ok:false,...wait('MAX2_REPAIR_STAGING_DISABLED')},409);
+  const limit=256*1024;
+  if(Number(request.headers.get('content-length')||0)>limit)return response({ok:false,code:'MAX2_REPAIR_REQUEST_TOO_LARGE'},413);
+  const reader=request.body?.getReader();
+  if(!reader)return response({ok:false,code:'MAX2_REPAIR_REQUEST_REQUIRED'},400);
+  const chunks=[];let total=0;
+  while(true){
+   const {done,value}=await reader.read();if(done)break;
+   total+=value.byteLength;if(total>limit){await reader.cancel();return response({ok:false,code:'MAX2_REPAIR_REQUEST_TOO_LARGE'},413);}
+   chunks.push(value);
+  }
+  const buffer=new Uint8Array(total);let offset=0;
+  for(const chunk of chunks){buffer.set(chunk,offset);offset+=chunk.byteLength;}
+  let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer));}catch{return response({ok:false,code:'MAX2_REPAIR_REQUEST_INVALID'},400);}
+  if(!body||!id(body.jobId)||!['draft','preview','stage'].includes(body.action))
+   return response({ok:false,code:'MAX2_REPAIR_REQUEST_INVALID'},400);
+  if(body.action==='stage'){
+   const result=await stageMax2RepairRevision({env,jobId:body.jobId,confirmation:body.confirmation,council:body.council,
+    handoff:body.handoff,reply:body.reply,attestation:body.attestation,fetchImpl});
+   return response({ok:result.kind==='MAX2_REPAIR_REVISION_STAGED',...result},result.kind==='MAX2_REPAIR_REVISION_STAGED'?200:409);
+  }
+  const {D1DevJobRepository}=await import('../dev/d1-dev-job-repository.js');
+  const job=await new D1DevJobRepository(env.DB).get(body.jobId);
+  if(!job||job.requested_by!=='mel-autonomy'||job.status!=='REPAIR_REQUIRED')return response({ok:false,...wait('MAX2_REPAIR_STAGE_SOURCE_REQUIRED')},409);
+  if(body.action==='draft'){
+   const {prepareMax2RepairReviewDraft}=await import('./max2-repair-evidence.js');
+   const result=await prepareMax2RepairReviewDraft({job,env,council:body.council,fetchImpl});
+   const ok=result.kind==='MAX2_REPAIR_TEACHER_DRAFT_READY';
+   return response({ok,...result},ok?200:409);
+  }
+  const draft=await prepareMax2RepairRevision({job,env,council:body.council,handoff:body.handoff,reply:body.reply,attestation:body.attestation,fetchImpl});
+  if(draft.kind!=='MAX2_REPAIR_REVISION_PREPARED')return response({ok:false,...draft},409);
+  const row=await env.DB.prepare('SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
+  const c=JSON.parse(row?.metadata_json||'{}');
+  const stopped=row?.status==='PAUSED'&&c.paused===true&&c.max_autonomy===false&&!c.max2_cutover&&!c.repair&&!c.repair_invalid;
+  return response({ok:true,kind:draft.kind,marker:draft.marker,ownerControlVersion:c.owner_control_version??null,
+   ownerStopObserved:stopped,newOwnerGrantRequired:true,authorizationGranted:false,cloudFallbackAllowed:false,releaseAuthorized:false});
+ }catch{return response({ok:false,...wait('MAX2_REPAIR_OWNER_REQUEST_UNCONFIRMED')},409);}
 }

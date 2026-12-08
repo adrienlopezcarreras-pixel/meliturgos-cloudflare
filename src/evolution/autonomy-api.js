@@ -177,6 +177,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isPause = url.pathname === '/api/gen2/autonomy/pause';
   const isResume = url.pathname === '/api/gen2/autonomy/resume';
   const isMax = url.pathname === '/api/gen2/autonomy/max' || url.pathname === '/api/gen2/autonomy/owner-max';
+  const isMax2Repair = url.pathname === '/api/gen2/autonomy/max2-repair';
   const isLaunchReadiness = url.pathname === '/api/gen2/autonomy/launch-readiness';
   const isLaunchPrepare = url.pathname === '/api/gen2/autonomy/launch-prepare';
   const isSovereignty = url.pathname === '/api/gen2/autonomy/sovereignty';
@@ -184,7 +185,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isActivityReset = url.pathname === '/api/gen2/autonomy/activity/reset';
   const isMaintenanceInspect = url.pathname === '/api/gen2/autonomy/maintenance/inspect';
   const isCouncilOwner = url.pathname === '/api/gen2/autonomy/council-owner-approval';
-  if (!isPublicControl && !isState && !isActivity && !isActivityReset && !isMaintenanceInspect && !isCouncilOwner && !isTick && !isPause && !isResume && !isMax && !isLaunchReadiness && !isLaunchPrepare && !isSovereignty) return null;
+  if (!isPublicControl && !isState && !isActivity && !isActivityReset && !isMaintenanceInspect && !isCouncilOwner && !isTick && !isPause && !isResume && !isMax && !isMax2Repair && !isLaunchReadiness && !isLaunchPrepare && !isSovereignty) return null;
 
   if (isPublicControl) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
@@ -210,6 +211,13 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   const auth = requireAuth(request, env);
   if (!auth.ok) return auth.response;
+
+  if (isMax2Repair) {
+    // Separate owner-authenticated candidate operation. This route never
+    // calls prepareLaunch or schedules a runtime tick.
+    const {handleMax2RepairOwnerRequest}=await import('./max2-repair-revision.js');
+    return handleMax2RepairOwnerRequest(request,env,{fetchImpl});
+  }
 
   if (isState) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });

@@ -54,3 +54,6 @@ A separate read-only verifier accepts ES256/P-256 P1363 attestations of the exac
 
 ## Candidate-only repair revision staging
 A deterministic, signed repair revision can now archive the full prior job payload and build a clean candidate revision with an explicit repair marker. The internal staging function requires a separate disabled-by-default flag, exact owner control version, confirmed revision digest, paused MAX, no runtime lease or maintenance, and the canonical job CAS. It never grants execution. A bounded archive hash chain preserves all prior attempts; exceeding its storage bound fails closed. No owner endpoint or new repair grant is enabled yet.
+
+## Authenticated repair staging route
+The existing owner-authenticated autonomy API exposes a disabled-by-default POST `/api/gen2/autonomy/max2-repair` with `draft`, `preview` and `stage` actions. The preview returns only a revision marker and observed STOP/version, not the full archive. Stage requires exact explicit confirmation. No launch check or tick is invoked; the old grant remains revoked. The staging flag is not set in live configuration.

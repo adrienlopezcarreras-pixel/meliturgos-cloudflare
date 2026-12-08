@@ -1081,8 +1081,28 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_CAS_CONFLICT');
    await db.prepare("DELETE FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat'").run();
    assert.equal((await stageMax2RepairRevision({...stagedArgs,confirmation:{...stagedArgs.confirmation,revisionDigest:'a'.repeat(64)}})).code,'MAX2_REPAIR_STAGE_CONFIRMATION_MISMATCH');
-   const staged=await stageMax2RepairRevision(stagedArgs);
+   const {maybeHandleAutonomyApi}=await import('../src/evolution/autonomy-api.js');
+   const ownerEnv={...stagedArgs.env,MELITURGOS_USER:'fixture-owner',MELITURGOS_PASSWORD:'fixture-password-not-real'};
+   let scheduled=0;
+   const ownerApi=(body,headers={},envOverride=ownerEnv,method='POST')=>maybeHandleAutonomyApi(new Request('https://fixture.example/api/gen2/autonomy/max2-repair',{
+    method,headers:{'content-type':'application/json',...headers},...(method==='POST'?{body:JSON.stringify(body)}:{})}),
+    envOverride,{fetchImpl:repairFetch(),waitUntil:()=>{scheduled++;},prepareLaunch:async()=>{throw Error('UNEXPECTED_LAUNCH');}});
+   const input={jobId:job.id,council,handoff:review.handoff,reply,attestation};
+   const authHeaders={authorization:'Bearer fixture-password-not-real'};
+   assert.equal((await ownerApi({...input,action:'preview'})).status,401);
+   assert.equal((await ownerApi({...input,action:'preview'},authHeaders,{...ownerEnv,MEL_MAX2_REPAIR_STAGING_ENABLED:'false'})).status,409);
+   assert.equal((await ownerApi(input,authHeaders,ownerEnv,'GET')).status,405);
+   const drafted=await (await ownerApi({jobId:job.id,council,action:'draft'},authHeaders)).json();
+   assert.equal(drafted.kind,'MAX2_REPAIR_TEACHER_DRAFT_READY');
+   assert.deepEqual(drafted.handoff,review.handoff);
+   const preview=await (await ownerApi({...input,action:'preview'},authHeaders)).json();
+   assert.equal(preview.kind,'MAX2_REPAIR_REVISION_PREPARED',JSON.stringify(preview));
+   assert.deepEqual(preview.marker,revision.marker);assert.equal(preview.ownerStopObserved,true);
+   assert.equal(preview.result_json,undefined);assert.equal(preview.ownerControlVersion,stop.owner_control_version);
+   assert.deepEqual(await f.repository.get(job.id),failed);
+   const staged=await (await ownerApi({...input,action:'stage',confirmation:stagedArgs.confirmation},authHeaders)).json();
    assert.equal(staged.kind,'MAX2_REPAIR_REVISION_STAGED',JSON.stringify(staged));
+   assert.equal(scheduled,0);
    const next=await f.repository.get(job.id);
    assert.equal(next.status,'TEACHER_APPROVED');
    assert.deepEqual(next.files_json,[]);assert.deepEqual(next.result_json,revision.result_json);
