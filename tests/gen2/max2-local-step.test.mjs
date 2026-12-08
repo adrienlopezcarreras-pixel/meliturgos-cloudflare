@@ -190,6 +190,7 @@ test('pinned model identity binds the manifest digest and cannot use an older Co
  assert.equal(dispatches(),0);
  // Synthetic upgraded engine, not a claim about a real Companion.
  metadata.local_only_model_digest_contract='v1';
+ metadata.engine_version='1.5.44';
  await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
  const result=await run({operation:pinned});
  assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
@@ -205,6 +206,7 @@ test('pinned model identity binds the manifest digest and cannot use an older Co
 
 test('two pinned local model manifests produce separate read-only planning evidence, never cloud provider proof',()=>fixture(async({db,metadata,operation,dispatches})=>{
  metadata.local_only_model_digest_contract='v1';
+ metadata.engine_version='1.5.44';
  await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
  const env={DB:db,AI:{run:async()=>{throw Error('cloud must never run');}}};
  const authority={env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
@@ -233,6 +235,7 @@ test('two pinned local model manifests produce separate read-only planning evide
 }));
 test('different Ollama names with the same manifest digest cannot qualify local planning evidence',()=>fixture(async({db,metadata,operation,dispatches})=>{
  metadata.local_only_model_digest_contract='v1';
+ metadata.engine_version='1.5.44';
  await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
  const authority={env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
   teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',
