@@ -1045,6 +1045,22 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    const altered=structuredClone(review.handoff);altered.request.objective+=' changed';
    assert.equal((await answer({handoff:altered})).code,'TEACHER_HANDOFF_INTEGRITY_MISMATCH');
    assert.deepEqual(await f.repository.get(job.id),failed);
+   const {prepareMax2RepairRevision,stageMax2RepairRevision}=await import('../src/evolution/max2-repair-revision.js');
+   const revise=()=>prepareMax2RepairRevision({job:failed,env:trustedEnv,council,handoff:review.handoff,reply,attestation,fetchImpl:repairFetch()});
+   const revision=await revise();
+   assert.equal(revision.kind,'MAX2_REPAIR_REVISION_PREPARED',JSON.stringify(revision));
+   assert.equal(revision.marker.attempt,1);assert.equal(revision.marker.executionPolicy,'LOCAL_ONLY');
+   assert.deepEqual((await revise()),revision);
+   assert.deepEqual(revision.result_json.max2_repair_archive[0].snapshot.result_json,failed.result_json);
+   assert.deepEqual(revision.result_json.max2_repair_archive[0].snapshot.files_json,failed.files_json);
+   assert.equal(revision.result_json.max2_local_journal,undefined);
+   assert.equal(revision.result_json.teacher_bridge.review.feedback,matched.evidence.feedback);
+   assert.equal(revision.authorizationGranted,false);
+   const stageArgs={env:{...trustedEnv,DB:db,MEL_MAX2_REPAIR_STAGING_ENABLED:'true'},jobId:job.id,
+    confirmation:{confirm:true,revisionDigest:revision.marker.revisionDigest,ownerControlVersion},
+    council,handoff:review.handoff,reply,attestation,fetchImpl:repairFetch()};
+   assert.equal((await stageMax2RepairRevision(stageArgs)).code,'MAX2_REPAIR_STAGE_STOP_REQUIRED');
+   assert.deepEqual(await f.repository.get(job.id),failed);
    assert.equal((await draft({...council,providers_attempted:['workers-ai:test']})).code,'MAX2_REPAIR_LOCAL_COUNCIL_CONTRACT_REQUIRED');
    assert.equal((await draft({...council,context:{...council.context,target_sha:HEAD_SHA}})).code,'MAX2_REPAIR_FRESH_COUNCIL_REQUIRED');
 
@@ -1059,8 +1075,21 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    assert.deepEqual(repairWait.repairEvidence,evidence);
    assert.deepEqual(await f.repository.get(job.id),failed);
    assert.equal(calls.length,3);assert.equal(cloudCalls,0);
-   await setAutonomyControl(db,{paused:true,source:'owner-ui',reason:'owner-stop'});
+   const stop=await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
    assert.equal((await run()).kind,'WAIT');
+   const stagedArgs={...stageArgs,confirmation:{...stageArgs.confirmation,ownerControlVersion:stop.owner_control_version}};
+   assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_CAS_CONFLICT');
+   await db.prepare("DELETE FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat'").run();
+   assert.equal((await stageMax2RepairRevision({...stagedArgs,confirmation:{...stagedArgs.confirmation,revisionDigest:'a'.repeat(64)}})).code,'MAX2_REPAIR_STAGE_CONFIRMATION_MISMATCH');
+   const staged=await stageMax2RepairRevision(stagedArgs);
+   assert.equal(staged.kind,'MAX2_REPAIR_REVISION_STAGED',JSON.stringify(staged));
+   const next=await f.repository.get(job.id);
+   assert.equal(next.status,'TEACHER_APPROVED');
+   assert.deepEqual(next.files_json,[]);assert.deepEqual(next.result_json,revision.result_json);
+   assert.equal((await verifyMax2BridgeAuthorization(db,next)).allowed,false);
+   assert.equal((await run()).kind,'WAIT');
+   assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_SOURCE_REQUIRED');
+   assert.equal((await (await import('../src/evolution/autonomy-control.js')).getAutonomyControl(db)).paused,true);
    assert.equal(calls.length,3);assert.equal(cloudCalls,0);
   }
  }finally{db.close();}

@@ -42,7 +42,7 @@ export function sealMax2OwnerCutover(request,control){
 }
 export function isMax2ReceiptMission(job){
  const j=job?.result_json;
- return Boolean(j?.work_dag?.max2_authority||j?.work_dag?.nodes?.some?.(n=>n?.payload?.schema==='mel.max2.receipt-step/v1')||
+ return Boolean(j?.max2_repair_revision||j?.max2_repair_archive?.length||j?.work_dag?.max2_authority||j?.work_dag?.nodes?.some?.(n=>n?.payload?.schema==='mel.max2.receipt-step/v1')||
  j?.implementation_proposal?.max2_receipt_proof||j?.bridge_preparation?.max2_receipt_proof||j?.max2_implementation_intent||
  j?.max2_local_journal?.length||j?.max2_provider_journal?.length);
 }

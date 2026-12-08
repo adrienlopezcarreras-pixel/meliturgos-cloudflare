@@ -39,7 +39,7 @@ export async function inspectMax2RepairEvidence(job){
      p.max2_receipt_proof?.dagId!==dag.id||b.max2_receipt_proof?.planDigest!==await planSha256(JSON.stringify(p))||
      b.max2_receipt_proof?.publicationDigest!==await planSha256(JSON.stringify({files:job.files_json,tests:requestedTests})))
    return wait('MAX2_REPAIR_PRIOR_PACKAGE_UNVERIFIED');
-  const count=Number(j.repair_cycle?.attempts??j.runtime_retry?.attempts??0);
+  const count=Number(j.max2_repair_revision?.attempt??j.repair_cycle?.attempts??j.runtime_retry?.attempts??0);
   if(!Number.isSafeInteger(count)||count<0)return wait('MAX2_REPAIR_BUDGET_UNVERIFIED');
   if(count>=MAX_AUTONOMOUS_REPAIR_ATTEMPTS)return wait('MAX2_REPAIR_BUDGET_EXHAUSTED');
   let failure,revision;

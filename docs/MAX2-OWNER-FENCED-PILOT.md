@@ -51,3 +51,6 @@ Repair qualification reads jobs from the exact failed run attempt, validates eve
 
 ## Optional cryptographic Teacher authentication
 A separate read-only verifier accepts ES256/P-256 P1363 attestations of the exact reconstructed repair-answer digest, using only the explicitly configured server public JWK (`MEL_MAX2_REPAIR_TEACHER_PUBLIC_KEY_JWK`). Unknown/missing keys, malformed signatures, edited feedback and mismatched proofs fail closed. No trust key or signer is provisioned in production. This is a proposed authentication contract, not a deployment or authorization; no new repair queue or owner grant is issued.
+
+## Candidate-only repair revision staging
+A deterministic, signed repair revision can now archive the full prior job payload and build a clean candidate revision with an explicit repair marker. The internal staging function requires a separate disabled-by-default flag, exact owner control version, confirmed revision digest, paused MAX, no runtime lease or maintenance, and the canonical job CAS. It never grants execution. A bounded archive hash chain preserves all prior attempts; exceeding its storage bound fails closed. No owner endpoint or new repair grant is enabled yet.
