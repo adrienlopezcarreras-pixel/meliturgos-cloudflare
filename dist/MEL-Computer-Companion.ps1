@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.41"
+$Version = "1.5.42"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -2137,6 +2137,7 @@ function Send-Heartbeat {
   }
   $body = @{
     engine_version = $Version
+    local_only_ollama_contract = 'v1'
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
     windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
@@ -3852,8 +3853,30 @@ catch {
 }
 
 
+function Assert-OllamaCloudDisabled {
+  # Only the running local Ollama server can confirm that its cloud features
+  # are disabled. Config files alone do not prove a restart applied them.
+  $handler = New-Object System.Net.Http.HttpClientHandler
+  $handler.AllowAutoRedirect = $false
+  $handler.UseProxy = $false
+  $client = [System.Net.Http.HttpClient]::new($handler)
+  $client.Timeout = [TimeSpan]::FromSeconds(4)
+  try {
+    $reply = $client.GetAsync("http://127.0.0.1:11434/api/status").GetAwaiter().GetResult()
+    try {
+      if (-not $reply.IsSuccessStatusCode) { throw "OLLAMA_STATUS_UNVERIFIED" }
+      $status = ConvertFrom-Json -InputObject ($reply.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+      if ($null -eq $status.cloud -or $status.cloud.disabled -isnot [bool] -or -not $status.cloud.disabled) {
+        throw "OLLAMA_CLOUD_NOT_DISABLED"
+      }
+    } finally { $reply.Dispose() }
+  } catch { throw "SOVEREIGNTY_AI_LOCAL_ONLY_CLOUD_UNVERIFIED" }
+  finally { $client.Dispose() }
+}
+
 function Get-SovereigntyLocalAiState {
-  param([switch]$NoBootstrap,[string]$Profile="light")
+  param([switch]$NoBootstrap,[string]$Profile="light",[switch]$RequireLocalOnly)
+  if ($RequireLocalOnly -and -not $NoBootstrap) { throw "SOVEREIGNTY_AI_LOCAL_ONLY_NO_BOOTSTRAP_REQUIRED" }
   $base = "http://127.0.0.1:11434"
   $requested = ([string]$env:MEL_LOCAL_AI_MODEL).Trim()
   $bootstrapModel = if ([string]::IsNullOrWhiteSpace($requested)) { "qwen2.5:1.5b" } else { $requested }
@@ -3895,6 +3918,13 @@ function Get-SovereigntyLocalAiState {
       try { $size = [long]$_.size } catch {}
       -not [string]::IsNullOrWhiteSpace($name) -and $size -gt 0 -and $size -le $maxBytes
     } | Sort-Object -Property @{Expression={[long]$_.size}})
+    if ($RequireLocalOnly) {
+      $eligible = @($eligible | Where-Object {
+        ([string]$_.name) -notmatch 'cloud' -and
+        ($null -eq $_.PSObject.Properties['remote_host'] -or [string]::IsNullOrWhiteSpace([string]$_.PSObject.Properties['remote_host'].Value)) -and
+        ($null -eq $_.PSObject.Properties['remote_model'] -or [string]::IsNullOrWhiteSpace([string]$_.PSObject.Properties['remote_model'].Value))
+      })
+    }
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
       $eligible = @($eligible | Where-Object { [string]$_.name -eq $requested })
     }
@@ -3949,7 +3979,7 @@ function Get-LocalGpuConsent {
   } catch { return $false }
 }
 
-function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs) {
+function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs,[bool]$strictLocal=$false) {
   # Native PowerShell Invoke-RestMethod is blocking. Use cancellable local
   # HttpClient I/O and re-check the owner's config while Ollama generates.
   # Cancellation is requested at the HTTP transport, not falsely asserted
@@ -3958,7 +3988,13 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
   $maxMs = [long]([Math]::Max(1,[Math]::Min(80,$timeoutSec)) * 1000)
   $endMs = if ($deadlineMs -gt 0) { [Math]::Min($deadlineMs,$nowMs+$maxMs) } else { $nowMs+$maxMs }
   if ($endMs -le $nowMs) { throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" }
-  $client = New-Object System.Net.Http.HttpClient
+  if ($strictLocal) {
+    if ($uri -cne "http://127.0.0.1:11434/api/chat") { throw "SOVEREIGNTY_AI_LOCAL_ONLY_ENDPOINT_INVALID" }
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.AllowAutoRedirect = $false
+    $handler.UseProxy = $false
+    $client = [System.Net.Http.HttpClient]::new($handler)
+  } else { $client = New-Object System.Net.Http.HttpClient }
   $cts = New-Object System.Threading.CancellationTokenSource
   $content = [System.Net.Http.StringContent]::new($json,[Text.Encoding]::UTF8,"application/json")
   try {
@@ -3973,6 +4009,8 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       $cts.Cancel()
       throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED"
     }
+    if ($strictLocal) { Assert-OllamaCloudDisabled }
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) { throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" }
     $pending = $client.PostAsync($uri,$content,$cts.Token)
     while (-not $pending.IsCompleted) {
       $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -4030,7 +4068,9 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
   # Check owner consent and any deadline before Ollama bootstrap/install.
   $profile = Get-LocalComputeProfile
   Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
-  $state = Get-SovereigntyLocalAiState -NoBootstrap:($operation -eq "invoke") -Profile $profile
+  $strictLocal = ($operation -eq "invoke" -and $null -ne $payload.PSObject.Properties['local_only'] -and $payload.local_only -is [bool] -and $payload.local_only)
+  if ($strictLocal) { Assert-OllamaCloudDisabled }
+  $state = Get-SovereigntyLocalAiState -NoBootstrap:($operation -eq "invoke") -Profile $profile -RequireLocalOnly:$strictLocal
   # Bootstrap is a separate operation and can take time: do not begin
   # generation after the caller's deadline or after an owner opt-out.
   Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
@@ -4095,11 +4135,17 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
       $deadlineMs = 0L
       try { $deadlineMs = [long]$payload.owner_inference_deadline_ms } catch {}
       try {
-        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs
+        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal
       } catch {
         $code = [string]$_.Exception.Message
         if ($code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED") { throw $code }
         throw "SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED"
+      }
+      if ($strictLocal) {
+        if (($null -ne $response.PSObject.Properties['remote_host'] -and -not [string]::IsNullOrWhiteSpace([string]$response.remote_host)) -or
+            ($null -ne $response.PSObject.Properties['remote_model'] -and -not [string]::IsNullOrWhiteSpace([string]$response.remote_model))) {
+          throw "SOVEREIGNTY_AI_LOCAL_ONLY_REMOTE_RESULT"
+        }
       }
       $text = ([string]$response.message.content).Trim()
       if ([string]::IsNullOrWhiteSpace($text)) { throw "SOVEREIGNTY_AI_LOCAL_EMPTY_RESPONSE" }
@@ -4136,6 +4182,7 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
         model=[string]$state.model
         text=$text
         network_scope="localhost-only"
+        ollama_cloud_disabled=$strictLocal
         inference_metrics=@{
           output_tokens=$generatedTokens
           eval_duration_ns=$evalDurationNs

@@ -226,6 +226,7 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
     get(target, prop) {
       if (prop === 'run') return run;
       if (prop === '__melNeuronBudget') return true;
+      if (prop === '__melTrackedCutover') return trackedCutoverSha !== null;
       const value = Reflect.get(target, prop);
       return typeof value === 'function' ? value.bind(target) : value;
     },
