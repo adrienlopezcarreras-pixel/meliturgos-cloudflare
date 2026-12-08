@@ -225,3 +225,18 @@ test('MAX2 simultaneous callers share one admission and one charge',()=>fixture(
  assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
  assert.equal(calls,1);assert.equal((await readNeuronBudget(db,{now:t})).calls,1);
 }));
+
+test('learned runtime preserves the tracked method while invalid wrapping cannot expose it',()=>fixture(async db=>{
+ let calls=0;
+ const tracked=max2Env(db,async(_m,payload)=>{calls++;assert.deepEqual(payload,max2Input);return result;});
+ const invalid=withRuntimeNeuronMeter(tracked,{buildSha:sha,now:()=>t,background:true});
+ assert.equal(invalid.AI.runMax2Tracked,undefined);
+ assert.equal(invalid.AI.__melTrackedCutover,false);
+ const learned=withLearnedRuntime(tracked);
+ assert.equal(learned.AI.__melTrackedCutover,true);
+ assert.equal(learned.AI.__melNeuronBudget,true);
+ assert.equal(typeof learned.AI.runMax2Tracked,'function');
+ await learned.AI.runMax2Tracked(model,max2Input,max2Contract());
+ assert.equal(calls,1);
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,1);
+}));
