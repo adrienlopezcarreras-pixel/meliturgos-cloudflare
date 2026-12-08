@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createWorkDag, signWorkDagCheckpoint } from '../../src/work/work-dag.js';
+import { runMax2BoundedWorkDag } from '../../src/evolution/max2-bounded-workdag-executor.js';
+import { bindLocalPcWorkersAi } from '../../src/models/local-pc-model.js';
+import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime-lease.js';
+import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
+const sha='a'.repeat(40),model='qwen2.5-coder:7b';
+async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR'}={}){
+ let cloud=0,commands=0,neuronAccess=0,plan,cmd;
+ let dag=await signWorkDagCheckpoint(createWorkDag({id:'dag',jobId:'job',goal:'local only',
+  candidateSha:sha,candidateBranch:'candidate/mel-clean-autonomy',nodes:[{id:'one',kind,idempotent:true,payload:{input:'Bonjour'}}]}));
+ const store={atomicCompareAndSwap:true,load:async()=>structuredClone(dag),saveIfUnchanged:async(next,expected)=>{
+  assert.equal(dag.integrity_sha256,expected.integrity_sha256);
+  dag=await signWorkDagCheckpoint(next);return structuredClone(dag);
+ }};
+ const device=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:Date.now()-1,
+   metadata:JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:Date.now()-1,engine_version:'1.4.1',local_compute_enabled:enabled,
+    local_compute_profile:'balanced',local_compute_telemetry:{observed_at:Date.now()-1,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:true,active_jobs:0}})});
+ const db={prepare(sql){
+  if(/mel_ai_neuron/.test(sql))neuronAccess++;
+  return {async run(){return {success:true,meta:{changes:0}};},
+   async all(){return {results:sql.includes('FROM computer_devices')?[device()]:[]};},
+   bind(...args){return{
+  async all(){return {results:sql.includes('FROM computer_devices')?[device()]:[]};},
+  async first(){
+   if(args[0]===AUTONOMY_RUNTIME_LEASE_KEY)return {status:'LEASED:owner',last_seen:Date.now()+60000,metadata_json:JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:Date.now()+59000})};
+   if(args[0]===MAINTENANCE_FENCE_ID)return {status:maintenance};
+   if(sql.includes('FROM computer_devices'))return device();
+   if(sql.includes('FROM computer_commands')&&args[0]===cmd)return {status:'SUCCEEDED',result_json:JSON.stringify({outputs:[{ok:true,action:'sovereignty.ai.invoke',backend,model,text:'Réponse locale'}]})};
+   return null;
+  },
+  async run(){
+   if(sql.includes('INSERT INTO computer_commands')){commands++;cmd=args[0];plan=JSON.parse(args[3]);assert.equal(dag.nodes[0].local_receipt.command_id,cmd);return {success:true,meta:{changes:1}};}
+   return {success:true,meta:{changes:0}};
+  }
+ };}};}};
+ const ai={run:async()=>{cloud++;throw Error('cloud forbidden');}};
+ const env={DB:db,AI:ai};
+ bindLocalPcWorkersAi(env,async()=>{throw Error('fallback wrapper must not run');});
+ const opts={env,store,leaseDb:db,leaseOwner:'owner',jobId:'job',candidateSha:sha,verifyFence:async()=>owner,
+  executors:{AUGMENTIO:async()=>{cloud++;throw Error('custom executor forbidden');}}};
+ return {opts,get dag(){return dag;},get cloud(){return cloud;},get commands(){return commands;},get neuronAccess(){return neuronAccess;},get plan(){return plan;}};
+}
+test('existing green PC route executes through Companion with durable receipt, zero cloud and no quota access',async()=>{
+ const f=await fixture();const result=await runMax2BoundedWorkDag(f.opts);
+ assert.equal(result.status,'COMPLETED');assert.equal(result.nodes[0].result.backend,'ollama-localhost');assert.equal(result.nodes[0].result.added_cost,0);
+ assert.equal(f.plan.steps[0].payload.model,model);assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
+ await runMax2BoundedWorkDag(f.opts);assert.equal(f.commands,1);
+});
+test('revoked PC consent and wrong backend never trigger cloud fallback',async()=>{
+ for(const config of [{enabled:false},{backend:'cloud'}]){
+  const f=await fixture(config);const result=await runMax2BoundedWorkDag(f.opts);
+  assert.equal(result.status,'BLOCKED');assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
+  assert.equal(f.commands,config.enabled===false?0:1);
+ }
+});
+test('owner fence, maintenance and arbitrary task stay blocked in existing PC mode',async()=>{
+ for(const config of [{owner:false},{maintenance:'PAUSED'}]){
+  const f=await fixture(config);await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'WORK_DAG_LEASE_LOST'});assert.equal(f.commands,0);
+ }
+ const t=await fixture({kind:'TASK'});await assert.rejects(runMax2BoundedWorkDag(t.opts),{code:'MAX2_LOCAL_ONLY_NODE_UNSUPPORTED'});assert.equal(t.commands,0);
+});

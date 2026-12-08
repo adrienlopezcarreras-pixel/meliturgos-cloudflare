@@ -4,6 +4,9 @@
 // preflight, or create a parallel dispatcher.
 import { WorkDagRunner } from '../work/work-dag.js';
 import { assertMax2MeteredRuntimeBindings } from './max2-runtime-binding-guard.js';
+import { createCompanionSovereigntyExecutor } from '../portability/companion-sovereignty-executor.js';
+import { evaluateOptionalAiResultProof } from '../devices/companion-compute-admission.js';
+import { localPcModelReady, LOCAL_PC_CODER_MODEL } from '../models/local-pc-model.js';
 import { createMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
@@ -22,7 +25,11 @@ export async function runMax2BoundedWorkDag({
     fail('MAX2_CANDIDATE_SHA_REQUIRED');
   if (typeof jobId !== 'string' || !jobId.trim()) fail('MAX2_MISSION_ID_REQUIRED');
   if (!Number.isSafeInteger(maxSteps) || maxSteps !== 1) fail('MAX2_SINGLE_STEP_REQUIRED');
-  assertMax2MeteredRuntimeBindings(env);
+  // Reuse the existing MEL runtime mode set by bindLocalPcWorkersAi.
+  // Never run its cloud-fallback adapter from this MAX2 lane.
+  const localOnly = env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
+  if (!localOnly) assertMax2MeteredRuntimeBindings(env);
+  else if (!env?.DB?.prepare || leaseDb !== env.DB) fail('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
   const assertSignal = () => {
     if (signal?.aborted) fail('MAX2_EXECUTION_ABORTED');
   };
@@ -53,6 +60,46 @@ export async function runMax2BoundedWorkDag({
       return saved;
     },
   };
+  if (localOnly && dag.nodes.some(node => !['AUGMENTIO','TEACHER'].includes(node.kind)))
+    fail('MAX2_LOCAL_ONLY_NODE_UNSUPPORTED');
+  const localExecutor = async (node, currentDag) => {
+    const input = node.payload?.input;
+    if (typeof input !== 'string' || !input.trim() || input.length > 12000)
+      fail('MAX2_LOCAL_INPUT_INVALID');
+    // Recheck the existing PC readiness and pin the same device. The
+    // canonical Companion executor additionally checks fresh compute
+    // telemetry, local consent, engine version and claim-time admission.
+    const ready = await localPcModelReady(env);
+    if (!ready?.ok || !ready.device_id) fail('MAX2_LOCAL_PC_NOT_READY');
+    await fence();
+    const execute = createCompanionSovereigntyExecutor({ DB: env.DB }, {
+      deviceId: ready.device_id,
+      timeoutMs: 120000,
+      persistReceipt: async receipt => {
+        await fence();
+        if (node.local_receipt) return false;
+        node.local_receipt = { ...receipt, model: LOCAL_PC_CODER_MODEL, added_cost: 0 };
+        await fencedStore.save(currentDag);
+        return true;
+      },
+      authorizeDispatch: async () => { await fence(); return true; },
+    });
+    const payload = { model: LOCAL_PC_CODER_MODEL, messages: [{ role: 'user', content: input }],
+      temperature: 0, max_tokens: 512 };
+    const result = await execute({ capability: 'sovereignty.ai', action: 'invoke', payload, signal });
+    if (result?.ok !== true) fail(result?.code || 'MAX2_LOCAL_INFERENCE_FAILED');
+    const proof = evaluateOptionalAiResultProof({
+      plan: { schema: 'mel.sovereignty.local-command/v1', steps: [{ action: 'sovereignty.ai.invoke', payload }] },
+      result: { outputs: [result] },
+    });
+    if (!proof.ok || result.command_id !== node.local_receipt?.command_id ||
+        result.device_id !== node.local_receipt?.device_id) fail('MAX2_LOCAL_RESULT_UNVERIFIED');
+    return { text: result.text, provider: 'local-companion-ai', backend: result.backend,
+      model: result.model, command_id: result.command_id, added_cost: 0,
+      artifacts: [{ type: 'ollama-result', command_id: result.command_id, model: result.model }] };
+  };
+  // No arbitrary executor or cloud adapter in the PC-only lane.
+  if (localOnly) executors = { AUGMENTIO: localExecutor };
   const wrapped = Object.fromEntries(Object.entries(executors || {}).map(([kind, executor]) => {
     if (typeof executor !== 'function') fail('MAX2_EXECUTOR_INVALID');
     return [kind, async (node, currentDag) => {
