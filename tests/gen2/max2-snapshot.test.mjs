@@ -48,3 +48,15 @@ for(const [name,patch,kind,reason] of cases)test(name,()=>{
 });
 test('safe rounding',()=>assert.deepEqual(normalizeObservedBudget({observed:budget,now,backgroundCap:5400,stepEstimate:39.1,completionReserve:59.1}),{remaining:100,stepEstimate:40,completionReserve:60}));
 test('invalid clock fails closed',()=>assert.equal(normalizeObservedBudget({observed:budget,now:1e16,backgroundCap:5400,stepEstimate:1,completionReserve:1}),null));
+
+test('LOCAL_ONLY is retained in the snapshot even with cloud authorization and quota',()=>{
+ for(const patch of [{executionPolicy:'LOCAL_ONLY'},{operation:{...op,executionPolicy:'LOCAL_ONLY'}}]){
+  assert.deepEqual(proposeFromObservedMax2State({...s,...patch}),{kind:'WAIT',reason:'LOCAL_ONLY_CLOUD_DENIED'});
+ }
+});
+test('LOCAL_ONLY allows deterministic work and waits for unavailable Ollama',()=>{
+ const local={...s,executionPolicy:'LOCAL_ONLY',operation:{...op,execution:'local'},localAuthorized:true,localReady:false};
+ assert.equal(proposeFromObservedMax2State(local).reason,'LOCAL_UNAVAILABLE_OR_UNAUTHORIZED');
+ assert.equal(proposeFromObservedMax2State({...local,localReady:true,budget:null}).kind,'PROPOSE_LOCAL_STEP');
+ assert.equal(proposeFromObservedMax2State({...local,operation:{...op,execution:'deterministic'},budget:null}).kind,'PROPOSE_DETERMINISTIC_STEP');
+});
