@@ -121,3 +121,19 @@ test('local candidate publication is a separate explicit owner grant, never impl
  assert.equal(normalizeMax2CutoverRequest({...local,localPublication:'true'}),null);
  assert.equal(normalizeMax2CutoverRequest({...request,localPublication:true}),null);
 });
+
+test('receipt-backed MAX2 repairs cannot enter the legacy lane or erase exhausted evidence',async()=>{
+ const {job,db,control}=fixture();
+ const {beginAutomaticRepair}=await import('../../src/evolution/autonomy-repair.js');
+ const {unansweredExhaustedRepair}=await import('../../src/evolution/autonomy-runtime-core.js');
+ const marked={...job,status:'FAILED',error:'MAX_REPAIR_ATTEMPTS_EXHAUSTED',result_json:{...job.result_json,
+   max2_local_journal:[{nodeId:'max2-plan-1',operationId:'local-proof'}],
+   repair_cycle:{attempts:1,failed_tests:[{passed:false,error:'SyntaxError'}]}}};
+ const before=structuredClone(marked);
+ assert.equal(unansweredExhaustedRepair(marked),null);
+ await assert.rejects(beginAutomaticRepair(db,marked,control),{code:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'});
+ assert.deepEqual(marked,before);
+ const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'true'},job:{...marked,status:'REPAIR_REQUIRED'},runtimeLeaseOwner:'lease-1'});
+ assert.equal(result.code,'MAX2_REPAIR_REAUTHORIZATION_REQUIRED');
+ assert.equal(result.advanced,false);assert.equal(result.cloudFallbackAllowed,false);
+});

@@ -1,4 +1,5 @@
 import { readRepairGitHubJson } from './repair-github-json.js';
+import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {getAutonomyControl,setAutonomyControl,ownerControlVersion,normalizeRepairLane} from './autonomy-control.js';
 import {isAcceptedRoadmapCodeJob,diagnoseRoadmapCodeAcceptance} from '../roadmap/roadmap-code-acceptance.js';
 
@@ -9,6 +10,7 @@ export function repairLane(control) {
  return lane && lane.owner_control_version===ownerControlVersion(control) ? lane : null;
 }
 export async function beginAutomaticRepair(db,job,control,{memoryState=null}={}) {
+ if(isMax2ReceiptMission(job))throw fail('MAX2_REPAIR_REAUTHORIZATION_REQUIRED');
  if (job?.requested_by!=='mel-autonomy' || control?.paused===true || control?.max_autonomy!==true) throw fail('AUTONOMY_REPAIR_OWNER_AUTH_REQUIRED');
  const lane=repairLane(control);
  if (control.repair_invalid || (control.repair && !lane) || (lane && lane.job_id!==job.id)) throw fail('AUTONOMY_REPAIR_SCOPE_CONFLICT');

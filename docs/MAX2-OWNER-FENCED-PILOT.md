@@ -25,3 +25,6 @@ A LOCAL_ONLY grant may explicitly select `localPublication: true`, in addition t
 
 ## Independent local publication proof
 Before a future claim can even be considered, the read-only verifier joins the terminal integrity-checked DAG and published candidate to all exact stored local commands. It checks hashes, pinned model identities, operation IDs, deadlines, owner grant, selected plan text and package publication digest. A changed receipt fails closed. Even verified simulated or live stored bytes do not themselves authorize claim, application, or release, and do not prove a measured production neuron delta. The Bridge claim remains disabled for LOCAL_ONLY.
+
+## Receipt-preserving repair boundary
+The legacy repair lane, exhausted-repair sweep and stale-candidate CI recovery no longer remove MAX2 receipt-backed plans or packages. A failed MAX2 mission reports `MAX2_REPAIR_REAUTHORIZATION_REQUIRED`; a Bridge failure pauses and revokes the existing grant using its normal CAS rather than silently switching engines. The original job and receipts remain available for a separately reviewed repair revision. This is a containment boundary, not a claim that automatic MAX2 repair generation is complete.

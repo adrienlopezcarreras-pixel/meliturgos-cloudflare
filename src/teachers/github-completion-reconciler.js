@@ -1,3 +1,4 @@
+import {isMax2ReceiptMission} from '../evolution/max2-owner-cutover.js';
 import { createRoadmapCodeAcceptance } from '../roadmap/roadmap-code-acceptance.js';
 import { createMentorEngine } from '../learning/mentor-engine.js';
 import { hasDistinctProviderAttempts } from '../evolution/autonomy-provider-attempts.js';
@@ -672,6 +673,10 @@ export async function reconcileFailedCandidateRuns({ repository, env = {}, fetch
         if (!(updatedAt > 0 && Number(now) - updatedAt > 30 * 60 * 1000)) continue;
         const head = await fetchJson(fetchImpl, `https://api.github.com/repos/${encodePath(repo)}/commits/${encodeURIComponent(branch)}`, env);
         if (head?.sha && head.sha !== sha) {
+          if(isMax2ReceiptMission(job)){
+            deferred.push({job_id:job.id,code:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'});
+            continue;
+          }
           const result = { ...job.result_json, passive_state_recovery: {
             recovered_at: new Date(now).toISOString(), previous_status: 'READY_FOR_REVIEW', reason: 'CANDIDATE_MOVED_BEFORE_CI',
           } };

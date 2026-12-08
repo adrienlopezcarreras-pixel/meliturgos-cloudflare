@@ -1,4 +1,5 @@
 import { runMax2RuntimeHandoff } from './max2-runtime-handoff.js';
+import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import { objectiveVerificationProfile, isFounderVerificationGoal } from './objective-verification-profiles.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { fetchObjectiveMissionTestEvidence } from './roadmap-test-evidence.js';
@@ -148,6 +149,7 @@ export function repairBudgetDecision({ attempts = 0, maxAttempts = MAX_OWNER_MAX
 export const MENTOR_PROPOSAL_GATE = 'import-and-long-edit-v1';
 
 export function unansweredExhaustedRepair(job) {
+  if (isMax2ReceiptMission(job)) return null;
   if (String(job?.status || '').toUpperCase() !== 'FAILED') return null;
   if (String(job?.error || '') !== 'MAX_REPAIR_ATTEMPTS_EXHAUSTED') return null;
   const result = job?.result_json && typeof job.result_json === 'object' ? job.result_json : {};
@@ -844,6 +846,9 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   if (maxAutonomy && !repairOnly && env?.DB && candidateCI.repaired?.length) {
     const failed = await jobRepository.get(candidateCI.repaired[0].job_id);
     if (failed?.requested_by === 'mel-autonomy' && failed.status === 'REPAIR_REQUIRED') {
+      if(isMax2ReceiptMission(failed))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',repairing:false,job:failed,candidate_ci:candidateCI,
+        progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,
+          job_id:failed.id,job_status:failed.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       const control=await beginAutomaticRepair(env.DB,failed,await getAutonomyControl(env.DB));
       return {status:'REPAIR_RESERVED',repairing:true,control,job:failed,candidate_ci:candidateCI,
         progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,
@@ -871,6 +876,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   const epoch = Number(activityEpoch) || 0;
   for (const candidate of Array.isArray(existing) ? existing : []) {
     if (epoch && jobActivityTimestamp(candidate) < epoch) continue;
+    if (isMax2ReceiptMission(candidate)) continue;
     const by = String(candidate?.requested_by || '');
     if (by !== 'mel-autonomy' && !by.startsWith('owner-chat')) continue;
     if (by === 'mel-autonomy' && holder && candidate.id !== holder.id) continue;

@@ -1,4 +1,5 @@
 import { recoverVerificationEvidence } from './verification-evidence-repair.js';
+import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import { beginAutomaticRepair, repairLane, scopeRepairRepository } from './autonomy-repair.js';
 import {isAcceptedRoadmapCodeJob} from '../roadmap/roadmap-code-acceptance.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
@@ -1339,6 +1340,9 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       const held = (await listAutonomySchedulerJobs(repository)).find(job=>job.requested_by==='mel-autonomy'
         && jobActivityTimestamp(job)>=epochMs && job.status==='REPAIR_REQUIRED');
       invocation.signal.throwIfAborted();
+      if (held && isMax2ReceiptMission(held))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
+        progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
+          job_status:held.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
     }
     if (budgetWait && repair) options={...options,repository,onlyJobId:repair.job_id,repairOnly:true};
@@ -1347,6 +1351,9 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       repository = scopeRepairRepository(leasedRepository, repair.job_id);
       let held = await repository.get(repair.job_id);
       invocation.signal.throwIfAborted();
+      if(isMax2ReceiptMission(held))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
+        progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
+          job_status:held.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       if (held?.status === 'FAILED' && jobActivityTimestamp(held) >= epochMs) {
         const recovered = await recoverVerificationEvidence({ env, repository, job: held, control, deployedSha: deployedCandidateSha(env),
           readControl: () => getAutonomyControl(env.DB, { memoryState: options.autonomyControlState || null }) });

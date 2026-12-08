@@ -457,7 +457,15 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
         let control;
         try {
           control = await getAutonomyControl(env.DB);
-          if (control.paused !== true && control.max_autonomy === true) {
+          if(isMax2ReceiptMission(updated)&&control.paused!==true){
+            const epoch=await readActivityListEpoch(env.DB,{strict:true});
+            if(!epoch||jobActivityTimestamp(job)>=epoch){
+              // Preserve the receipt mission and revoke the previous grant
+              // instead of entering the destructive legacy repair lane.
+              control=await setAutonomyControl(env.DB,{paused:true,max_autonomy:false,source:'bridge-repair-pause',
+                reason:'max2-repair-reauthorization-required',expected_updated_at:control.updated_at});
+            }
+          } else if (control.paused !== true && control.max_autonomy === true) {
             const epoch=await readActivityListEpoch(env.DB,{strict:true});
             if (!epoch || jobActivityTimestamp(job)>=epoch)
               control=await beginAutomaticRepair(env.DB,updated,control);
