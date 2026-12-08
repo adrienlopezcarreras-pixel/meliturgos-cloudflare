@@ -11,7 +11,7 @@ export async function runMax2BoundedWorkDag({
   env, store, executors, candidateSha, jobId, verifyFence, leaseDb, leaseOwner,
   signal, maxSteps = 1,
 } = {}) {
-  if (!store || typeof store.load !== 'function' || typeof store.save !== 'function')
+  if (!store || typeof store.load !== 'function')
     fail('MAX2_DURABLE_WORK_DAG_STORE_REQUIRED');
   // A generic load/save store cannot guarantee atomic ownership of a row.
   // Require an explicit compare-and-swap contract before any mutation.
@@ -37,6 +37,11 @@ export async function runMax2BoundedWorkDag({
   if (!dag || dag.job_id !== jobId || dag.candidate_sha !== candidateSha)
     fail('MAX2_WORK_DAG_BINDING_MISMATCH');
   await fence();
+  // A generic idempotent Work-DAG node is not proof of provider idempotency.
+  // Until durable provider receipts can be joined to this node, never replay
+  // a previously started MAX2 invocation on the next supervisor tick.
+  if (dag.nodes?.some(node => node.status === 'RUNNING' && node.idempotent === true))
+    fail('MAX2_INTERRUPTED_NODE_RECONCILIATION_REQUIRED');
   let expected = structuredClone(dag);
   const fencedStore = {
     load: async () => { await fence(); return store.load(); },

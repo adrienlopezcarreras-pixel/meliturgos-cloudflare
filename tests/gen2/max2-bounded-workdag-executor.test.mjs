@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkDag, DevJobWorkDagStore } from '../../src/work/work-dag.js';
+import { createWorkDag, DevJobWorkDagStore, signWorkDagCheckpoint } from '../../src/work/work-dag.js';
 import { runMax2BoundedWorkDag } from '../../src/evolution/max2-bounded-workdag-executor.js';
 import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
@@ -96,4 +96,50 @@ test('rejects loss of canonical D1 lease even when caller fence claims success',
     verifyFence: async () => true,
   }), { code: 'WORK_DAG_LEASE_LOST' });
   assert.equal(reads, 0);
+});
+
+import { Max2D1WorkDagCasStore } from '../../src/evolution/max2-d1-workdag-cas-store.js';
+import { D1DevJobRepository } from '../../src/dev/d1-dev-job-repository.js';
+import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
+
+test('canonical SQL CAS adapter executes exactly once without an unsafe save method', async () => {
+  const db = sqliteD1();
+  try {
+    const repository = new D1DevJobRepository(db);
+    const job = await repository.create({ id: 'mission-1', requested_by: 'owner', goal: 'MAX2 SQL integration' });
+    const initial = await new DevJobWorkDagStore(repository, job.id).save(createWorkDag({
+      id: 'sql-dag', jobId: job.id, goal: job.goal, candidateSha: sha,
+      candidateBranch: 'candidate/mel-clean-autonomy',
+      nodes: [{ id: 'one', kind: 'TASK', idempotent: false }],
+    }));
+    const cas = new Max2D1WorkDagCasStore(repository, job.id);
+    assert.equal(typeof cas.save, 'undefined');
+    let calls = 0;
+    const executors = { TASK: async () => { calls++; return { artifacts: [{ type: 'test' }] }; } };
+    const completed = await call({ store: cas, executors });
+    assert.equal(completed.status, 'COMPLETED');
+    assert.equal((await cas.load()).integrity_sha256, completed.integrity_sha256);
+    await call({ store: cas, executors });
+    assert.equal(calls, 1);
+    await assert.rejects(cas.saveIfUnchanged(initial, initial), { code: 'WORK_DAG_LEASE_LOST' });
+  } finally { db.close(); }
+});
+
+test('interrupted idempotent MAX2 node cannot replay an ambiguous provider action', async () => {
+  const dag = createWorkDag({
+    id: 'interrupted', jobId: 'mission-1', goal: 'ambiguous', candidateSha: sha,
+    candidateBranch: 'candidate/mel-clean-autonomy',
+    nodes: [{ id: 'one', kind: 'AUGMENTIO', idempotent: true }],
+  });
+  dag.nodes[0].status = 'RUNNING';
+  dag.nodes[0].attempts = 1;
+  const signed = await signWorkDagCheckpoint(dag);
+  let writes = 0, calls = 0;
+  await assert.rejects(call({
+    store: { atomicCompareAndSwap: true, load: async () => signed,
+      saveIfUnchanged: async next => { writes++; return next; } },
+    executors: { AUGMENTIO: async () => { calls++; } },
+  }), { code: 'MAX2_INTERRUPTED_NODE_RECONCILIATION_REQUIRED' });
+  assert.equal(writes, 0);
+  assert.equal(calls, 0);
 });
