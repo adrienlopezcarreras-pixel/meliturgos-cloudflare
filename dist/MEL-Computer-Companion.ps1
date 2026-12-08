@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.42"
+$Version = "1.5.43"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -2102,6 +2102,19 @@ function Publish-DevExecutorView {
   $target = Join-Path $MelDir 'dev-executor-view.json'
   try {
     $view = Get-DevExecutorDisplay
+    # Optional IPC enrichment must never suppress the existing liveness view.
+    # Older/test contexts can lack the IPC state; report unavailable, not READY.
+    $view.local_status_state = 'UNAVAILABLE'
+    try {
+      $view.local_status_engine_version = $Version
+      $view.local_status_engine_start_ms = [DateTimeOffset]::new((Get-Process -Id $PID -ErrorAction Stop).StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+      $view.local_status_contract = 'v1'
+      if ($script:MelExitRequested -or $script:LocalStatusRemoteHalted -eq $true -or -not (Get-SignedControlGrant -Extended)) {
+        $view.local_status_state = 'STOPPED'
+      } elseif ($script:LocalStatusRemoteHalted -eq $false -and -not $Headless -and [Environment]::UserInteractive) {
+        try { Assert-LocalRemoteAccess; $view.local_status_state = 'READY' } catch {}
+      }
+    } catch { $view.local_status_state = 'UNAVAILABLE' }
     $view.engine_pid = $PID
     $view.observed_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $view.request_id = $script:DevExecutorLastRequest
@@ -5672,6 +5685,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
 $script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
 $script:SignedReceiptJournal = $script:ResultJournal + ".signed"
 $script:CommandQueueState = "starting"
+$script:LocalStatusRemoteHalted = $null
 $script:SignedReceiptRetryAt = [DateTime]::MinValue
 function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
@@ -6013,8 +6027,10 @@ while (-not $script:MelExitRequested) {
     $failureState = "claim_failed"
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
     if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }
-    if ($reply.halted -eq $true) {
+    $script:LocalStatusRemoteHalted = ($reply.halted -eq $true)
+    if ($script:LocalStatusRemoteHalted) {
       $script:CommandQueueState = "halted"
+      Publish-DevExecutorView
       Start-Sleep -Seconds 2
       continue
     }

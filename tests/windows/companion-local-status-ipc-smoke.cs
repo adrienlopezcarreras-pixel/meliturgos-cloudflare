@@ -1,0 +1,126 @@
+using System;
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Collections.Generic;
+using System.Web.Script.Serialization;
+using System.Threading;
+using System.Runtime.InteropServices;
+
+internal static class ViaLocalStatusIpcSmoke
+{
+    static volatile string state="READY";
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint id);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool ProcessIdToSessionId(uint id,out uint session);
+    static void CheckServer(NamedPipeClientStream pipe)
+    {
+        uint pid,session;
+        Check(GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid)&&pid==(uint)Process.GetCurrentProcess().Id,"OS_SERVER_PID");
+        Check(ProcessIdToSessionId(pid,out session)&&session==(uint)Process.GetCurrentProcess().SessionId,"OS_SERVER_SESSION");
+    }
+    static void Diagnostic(string code){Console.WriteLine("IPC_DIAGNOSTIC "+code);}
+    static string Hex(byte[] b){return BitConverter.ToString(b).Replace("-","").ToLowerInvariant();}
+    static byte[] Unhex(string s){var b=new byte[s.Length/2];for(int i=0;i<b.Length;i++)b[i]=Convert.ToByte(s.Substring(i*2,2),16);return b;}
+    static void Check(bool valid,string error){if(!valid)throw new Exception(error);}
+    static string Exchange(string pipeName,string request,TokenImpersonationLevel level=TokenImpersonationLevel.Identification)
+    {
+        using(var pipe=new NamedPipeClientStream(".",pipeName,PipeDirection.InOut,PipeOptions.Asynchronous,level)){
+            pipe.Connect(5000);CheckServer(pipe);
+            byte[] data=Encoding.ASCII.GetBytes(request+"\n");
+            pipe.Write(data,0,data.Length);pipe.Flush();
+            using(var reader=new StreamReader(pipe,Encoding.ASCII)){
+                var task=reader.ReadLineAsync();
+                if(!task.Wait(9500))throw new TimeoutException("SMOKE_READ_TIMEOUT");
+                if(task.Result!=null)CheckServer(pipe);
+                return task.Result;
+            }
+        }
+    }
+    static string Request(char c){return "{\"challenge\":\""+new string(c,64)+"\"}";}
+    static void Verify(string raw,char nonce,string expected,CngKey publicKey)
+    {
+        Check(raw!=null,"NO_SIGNED_REPLY");
+        var d=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(raw);
+        Check(d.Count==9,"FIELD_COUNT");
+        string challenge=new string(nonce,64);
+        Check((string)d["protocol"]=="via.companion.local-status.v1"&&(string)d["challenge"]==challenge,"CONTRACT_OR_CHALLENGE");
+        Check(Convert.ToInt32(d["pid"])==Process.GetCurrentProcess().Id&&Convert.ToInt32(d["session"])==Process.GetCurrentProcess().SessionId,"PROCESS_SESSION");
+        Check((string)d["engine_version"]=="1.5.43"&&(string)d["mode"]=="LOCAL_ONLY"&&(string)d["state"]==expected,"STATE");
+        long issued=Convert.ToInt64(d["issued_unix"]);long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        Check(now>=issued&&now-issued<10,"FRESHNESS");
+        string canonical=String.Join("\n",new[]{"via.companion.local-status.v1",challenge,Convert.ToString(d["pid"],System.Globalization.CultureInfo.InvariantCulture),Convert.ToString(d["session"],System.Globalization.CultureInfo.InvariantCulture),"1.5.43","LOCAL_ONLY",expected,issued.ToString(System.Globalization.CultureInfo.InvariantCulture)})+"\n";
+        byte[] sig=Unhex((string)d["signature"]);Check(sig.Length==64,"P1363_LENGTH");
+        using(var sha=SHA256.Create())using(var verifier=new ECDsaCng(publicKey)){
+            var digest=sha.ComputeHash(Encoding.ASCII.GetBytes(canonical));
+            Check(verifier.VerifyHash(digest,sig),"SIGNATURE_INVALID");
+            digest[0]^=1;Check(!verifier.VerifyHash(digest,sig),"ALTERED_DIGEST_ACCEPTED");
+        }
+    }
+    static void RunGoProbe(string exe,string name,string serverHash,CngKey pub,string expected)
+    {
+        byte[] key=pub.Export(CngKeyBlobFormat.EccPublicBlob);
+        var x=new byte[32];var y=new byte[32];
+        Buffer.BlockCopy(key,8,x,0,32);Buffer.BlockCopy(key,40,y,0,32);
+        var current=Process.GetCurrentProcess();
+        string arguments=String.Join(" ",new[]{name,current.Id.ToString(),current.SessionId.ToString(),serverHash,Hex(x),Hex(y),expected});
+        using(var probe=Process.Start(new ProcessStartInfo(exe,arguments){UseShellExecute=false,CreateNoWindow=true})){
+            if(!probe.WaitForExit(15000)){
+                probe.Kill();probe.WaitForExit();throw new TimeoutException("GO_IPC_PROBE_TIMEOUT");
+            }
+            Check(probe.ExitCode==0,"GO_IPC_PROBE_FAILED:"+probe.ExitCode);
+        }
+    }
+    public static int Main(string[] args)
+    {
+        try{
+            string hash;using(var sha=SHA256.Create())using(var file=File.OpenRead(Process.GetCurrentProcess().MainModule.FileName))hash=Hex(sha.ComputeHash(file));
+            string name="VIA.Companion.LocalStatus.test."+Guid.NewGuid().ToString("N");
+            using(var key=CngKey.Create(CngAlgorithm.ECDsaP256))using(var pub=CngKey.Import(key.Export(CngKeyBlobFormat.EccPublicBlob),CngKeyBlobFormat.EccPublicBlob)){
+                if(Process.GetCurrentProcess().SessionId==0){
+                    bool denied=false;try{using(var invalid=new ViaLocalStatusIpc(name,hash,key,()=>new[]{"1.5.43","READY"})){}}
+                    catch(InvalidOperationException){denied=true;}
+                    Check(denied,"SESSION_ZERO_ACCEPTED");Console.WriteLine("SESSION_ZERO_DENIED; INTERACTIVE_IPC_NOT_EXERCISED");return 0;
+                }
+                using(var server=new ViaLocalStatusIpc(name,hash,key,()=>new[]{"1.5.43",state},Diagnostic)){
+                    server.Start();
+                    Verify(Exchange(name,Request('a')),'a',"READY",pub);
+                    Check(Exchange(name,Request('a'))==null,"REPLAY_ACCEPTED");
+                    Check(Exchange(name,"{\"challenge\":\""+new string('b',64)+"\",\"action\":\"click\"}")==null,"ACTION_ACCEPTED");
+                    Check(Exchange(name,"{\"challenge\":\""+new string('b',64)+"\",\"challenge\":\""+new string('c',64)+"\"}")==null,"DUPLICATE_FIELD_ACCEPTED");
+                    Check(Exchange(name,Request('b'),TokenImpersonationLevel.Anonymous)==null,"ANONYMOUS_ACCEPTED");
+                    state="STOPPED";Verify(Exchange(name,Request('d')),'d',"STOPPED",pub);
+                    state="UNAVAILABLE";Verify(Exchange(name,Request('e')),'e',"UNAVAILABLE",pub);
+                }
+            }
+            using(var key2=CngKey.Create(CngAlgorithm.ECDsaP256))
+            using(var server2=new ViaLocalStatusIpc(name,new string('0',64),key2,()=>new[]{"1.5.43","READY"},Diagnostic)){
+                server2.Start();Check(Exchange(name,Request('f'))==null,"UNAPPROVED_CLIENT_ACCEPTED");
+            }
+            // Fresh server/key, reconnect after a client disconnects mid-frame.
+            using(var key3=CngKey.Create(CngAlgorithm.ECDsaP256))
+            using(var pub3=CngKey.Import(key3.Export(CngKeyBlobFormat.EccPublicBlob),CngKeyBlobFormat.EccPublicBlob))
+            using(var server3=new ViaLocalStatusIpc(name,hash,key3,()=>new[]{"1.5.43","READY"},Diagnostic)){
+                server3.Start();
+                using(var aborted=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous,TokenImpersonationLevel.Identification)){
+                    aborted.Connect(5000);aborted.WriteByte((byte)'{');
+                }
+                Verify(Exchange(name,Request('a')),'a',"READY",pub3);
+            }
+            if(args.Length==1) {
+                string goExe=Path.GetFullPath(args[0]);string goHash;
+                using(var sha=SHA256.Create())using(var file=File.OpenRead(goExe))goHash=Hex(sha.ComputeHash(file));
+                using(var goKey=CngKey.Create(CngAlgorithm.ECDsaP256))
+                using(var goPub=CngKey.Import(goKey.Export(CngKeyBlobFormat.EccPublicBlob),CngKeyBlobFormat.EccPublicBlob))
+                using(var goServer=new ViaLocalStatusIpc(name,goHash,goKey,()=>new[]{"1.5.43",state},Diagnostic)){
+                    state="READY";goServer.Start();RunGoProbe(goExe,name,hash,goPub,"READY");
+                    state="STOPPED";RunGoProbe(goExe,name,hash,goPub,"STOPPED");
+                    state="UNAVAILABLE";RunGoProbe(goExe,name,hash,goPub,"UNAVAILABLE");
+                }
+            } else if(args.Length!=0)throw new ArgumentException("Expected zero or one Go probe path");
+            Console.WriteLine("IPC_INTERACTIVE_SMOKE_OK: identification, OS PID/session before/after, READY, STOPPED, UNAVAILABLE, P1363, replay, action, duplicate field, anonymous, client pin, disconnect/restart");return 0;
+        }catch(Exception e){Console.Error.WriteLine(e);return 1;}
+    }
+}
