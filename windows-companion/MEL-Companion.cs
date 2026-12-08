@@ -784,6 +784,25 @@ static class MelApp
         catch (Exception logError) { System.Diagnostics.Debug.WriteLine("MEL_ENGINE_START_LOG_FAILED: " + logError.GetType().Name); }
     }
 
+    // The IPC never authorizes an action. An old or unqualified local snapshot fails closed.
+    internal static string[] ReadLocalStatusIpc()
+    {
+        string version="0.0.0";
+        try {
+            if(File.Exists(CompanionPath)) {
+                var parsed=ReadEngineVersion(File.ReadAllText(CompanionPath));
+                if(parsed!=null)version=parsed.ToString(3);
+            }
+            if(Exiting||!CompanionRunning()||!HasSignedControlGrant(true))return new[]{version,"STOPPED"};
+            var view=ReadDevExecutorView();
+            if(view==null||S(view,"local_status_contract")!="v1"||S(view,"local_status_engine_version")!=version)return new[]{version,"UNAVAILABLE"};
+            long age=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-Convert.ToInt64(view["observed_at"]);
+            if(age<0||age>=8000||Convert.ToInt64(view["local_status_engine_start_ms"])!=new DateTimeOffset(CompanionProcess.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds())return new[]{version,"UNAVAILABLE"};
+            string state=S(view,"local_status_state");
+            return new[]{version,state=="READY"||state=="STOPPED"?state:"UNAVAILABLE"};
+        } catch {return new[]{version,"UNAVAILABLE"};}
+    }
+
     public static bool CompanionRunning()
     {
         try { return CompanionProcess != null && !CompanionProcess.HasExited; }
@@ -3049,6 +3068,10 @@ class Program
     static void Main(string[] args)
     {
         MelApp.EnableDpiAwareness();
+        if(args!=null&&Array.Exists(args,a=>a=="--provision-local-status-key")) {
+            try { ViaLocalStatusIpc.Provision(); } catch(Exception ex) { StartupError("local-status-provision",ex); }
+            return;
+        }
         bool selfTest = args != null && Array.Exists(args, a => a == "--self-test");
         if (selfTest)
         {
@@ -3069,6 +3092,7 @@ class Program
         {
             var setup=new SetupForm(); if(setup.ShowDialog()!=DialogResult.OK || !MelApp.LoadConfig()) return;
         }
+        ViaLocalStatusIpc localStatus=null;
         try
         {
             // Show the application before network access, script installation, or local engine startup.
@@ -3080,6 +3104,7 @@ class Program
             try { MelApp.InstallFiles(MelApp.StartupEnabled()); } catch (Exception ex) { StartupError("install", ex); }
             try { MelApp.StartCompanion(); } catch (Exception ex) { StartupError("engine", ex); }
             try { MelApp.StartBackgroundSupervisor(); } catch (Exception ex) { StartupError("supervisor", ex); }
+            try { localStatus=ViaLocalStatusIpc.StartIfProvisioned(MelApp.ReadLocalStatusIpc); } catch(Exception ex) { StartupError("local-status-ipc",ex); }
             // Heartbeat supervision no longer depends on the window being visible.
             Application.Run();
         }
@@ -3090,9 +3115,193 @@ class Program
         }
         finally
         {
+            try { if(localStatus!=null)localStatus.Dispose(); } catch { }
             try { MelApp.StopBackgroundSupervisor(); } catch { }
             try { if (MelApp.HotKey != null) MelApp.HotKey.Dispose(); } catch { }
             mutex.ReleaseMutex();
         }
+    }
+}
+
+ // Read-only, owner-provisioned local status IPC. No action, cloud client or token access.
+internal sealed class ViaLocalStatusIpc : IDisposable
+{
+    internal const string Protocol = "via.companion.local-status.v1";
+    internal const string PipeName = "VIA.Companion.LocalStatus.v1";
+    const string KeyName = "VIA.Companion.LocalStatus.v1";
+    static string PublicPath { get { return Path.Combine(MelApp.MelDir,"via-local-status-public.json"); } }
+    readonly string name, approvedHash;
+    readonly CngKey key;
+    readonly Func<string[]> snapshot;
+    readonly ManualResetEvent stopping = new ManualResetEvent(false);
+    readonly object gate = new object();
+    readonly Dictionary<string,long> seen = new Dictionary<string,long>();
+    System.IO.Pipes.NamedPipeServerStream active;
+    Thread thread;
+    readonly int session, pid;
+    readonly string sid;
+    [StructLayout(LayoutKind.Sequential)] struct SecurityAttributes { public int length; public IntPtr descriptor; public int inherit; }
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern Microsoft.Win32.SafeHandles.SafePipeHandle CreateNamedPipe(string name,uint openMode,uint pipeMode,uint instances,uint outSize,uint inSize,uint timeout,ref SecurityAttributes sa);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint id);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool ProcessIdToSessionId(uint id,out uint session);
+    static string Hex(byte[] value) { return BitConverter.ToString(value).Replace("-","").ToLowerInvariant(); }
+    static bool IsHex(string value,int length) { return value!=null && value.Length==length && value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')); }
+    static string BinaryHash(string path)
+    {
+        var full=Path.GetFullPath(path);
+        if (new DriveInfo(Path.GetPathRoot(full)).DriveType!=DriveType.Fixed) throw new InvalidDataException("LOCAL_BINARY_REQUIRED");
+        for (string part=full; !String.IsNullOrEmpty(part); part=Path.GetDirectoryName(part))
+            if ((File.GetAttributes(part)&FileAttributes.ReparsePoint)!=0) throw new InvalidDataException("LOCAL_BINARY_REPARSE");
+        using(var file=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var sha=SHA256.Create()) {
+            if(file.Length<=0||file.Length>128L*1024*1024)throw new InvalidDataException("LOCAL_BINARY_SIZE");
+            return Hex(sha.ComputeHash(file));
+        }
+    }
+    static long Now() { return DateTimeOffset.UtcNow.ToUnixTimeSeconds(); }
+    static byte[] Digest(string challenge,int serverPid,int serverSession,string version,string state,long issued)
+    {
+        var inv=System.Globalization.CultureInfo.InvariantCulture;
+        string canonical=String.Join("\n",new[]{Protocol,challenge,serverPid.ToString(inv),serverSession.ToString(inv),version,"LOCAL_ONLY",state,issued.ToString(inv)})+"\n";
+        using(var sha=SHA256.Create()) return sha.ComputeHash(Encoding.ASCII.GetBytes(canonical));
+    }
+    static Dictionary<string,object> PublicFields(CngKey k,string clientHash)
+    {
+        byte[] blob=k.Export(CngKeyBlobFormat.EccPublicBlob);
+        if(blob.Length!=72||BitConverter.ToUInt32(blob,0)!=0x31534345||BitConverter.ToInt32(blob,4)!=32)throw new InvalidDataException("LOCAL_KEY_INVALID");
+        return new Dictionary<string,object>{{"protocol",Protocol},{"x",Hex(blob.Skip(8).Take(32).ToArray())},{"y",Hex(blob.Skip(40).Take(32).ToArray())},{"client_sha256",clientHash}};
+    }
+    // Explicit attended provisioning. No automatic key creation or replacement on startup.
+    internal static void Provision()
+    {
+        if(!Environment.UserInteractive||Process.GetCurrentProcess().SessionId==0)throw new InvalidOperationException("INTERACTIVE_SESSION_REQUIRED");
+        using(var picker=new OpenFileDialog{Title="Sélectionner le binaire SUPERVISION LITE approuvé",Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
+            if(picker.ShowDialog()!=DialogResult.OK)return;
+            string hash=BinaryHash(picker.FileName);
+            if(MessageBox.Show("Autoriser uniquement ce binaire à lire le statut local ?\nSHA-256 : "+hash+"\nAucune autorisation de pilotage Windows n'est accordée.","VIA — IPC local",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+            var parameters=new CngKeyCreationParameters{ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing};
+            using(var k=CngKey.Exists(KeyName)?CngKey.Open(KeyName):CngKey.Create(CngAlgorithm.ECDsaP256,KeyName,parameters)) {
+                Directory.CreateDirectory(MelApp.MelDir);
+                string temp=PublicPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try {
+                    File.WriteAllText(temp,new JavaScriptSerializer().Serialize(PublicFields(k,hash)),new UTF8Encoding(false));
+                    if(File.Exists(PublicPath))File.Replace(temp,PublicPath,null);else File.Move(temp,PublicPath);
+                } finally { if(File.Exists(temp))File.Delete(temp); }
+            }
+            MessageBox.Show("Clé publique et empreinte enregistrées dans :\n"+PublicPath+"\nRedémarrer Companion. Transmettre uniquement la clé publique à LITE.","VIA — IPC local");
+        }
+    }
+    internal static ViaLocalStatusIpc StartIfProvisioned(Func<string[]> snapshot)
+    {
+        if(!Environment.UserInteractive||Process.GetCurrentProcess().SessionId==0||!File.Exists(PublicPath)||!CngKey.Exists(KeyName))return null;
+        var cfg=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(PublicPath));
+        if(!cfg.ContainsKey("client_sha256")||!IsHex(cfg["client_sha256"] as string,64))throw new InvalidDataException("LOCAL_CLIENT_PIN_INVALID");
+        var k=CngKey.Open(KeyName);
+        try {
+            var fields=PublicFields(k,(string)cfg["client_sha256"]);
+            if(!cfg.ContainsKey("x")||!cfg.ContainsKey("y")||!Object.Equals(fields["x"],cfg["x"])||!Object.Equals(fields["y"],cfg["y"]))throw new InvalidDataException("LOCAL_KEY_PIN_MISMATCH");
+            var server=new ViaLocalStatusIpc(PipeName,(string)cfg["client_sha256"],k,snapshot);
+            server.Start();return server;
+        } catch { k.Dispose();throw; }
+    }
+    ViaLocalStatusIpc(string pipeName,string hash,CngKey signingKey,Func<string[]> readSnapshot)
+    {
+        name=pipeName;approvedHash=hash;key=signingKey;snapshot=readSnapshot;
+        using(var p=Process.GetCurrentProcess()){session=p.SessionId;pid=p.Id;}
+        using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()){sid=id.User.Value;}
+        if(session<=0||!IsHex(approvedHash,64))throw new InvalidOperationException("LOCAL_SESSION_OR_PIN_INVALID");
+    }
+    void Start() { thread=new Thread(Loop){IsBackground=true,Name="VIA read-only local status"};thread.Start(); }
+    System.IO.Pipes.NamedPipeServerStream OpenPipe()
+    {
+        // Protected DACL, current user only; REJECT_REMOTE_CLIENTS at kernel level.
+        var descriptor=new System.Security.AccessControl.RawSecurityDescriptor("D:P(A;;GA;;;"+sid+")");
+        var bytes=new byte[descriptor.BinaryLength];descriptor.GetBinaryForm(bytes,0);
+        IntPtr ptr=Marshal.AllocHGlobal(bytes.Length);
+        try {
+            Marshal.Copy(bytes,0,ptr,bytes.Length);
+            var sa=new SecurityAttributes{length=Marshal.SizeOf(typeof(SecurityAttributes)),descriptor=ptr,inherit=0};
+            var handle=CreateNamedPipe(@"\\.\pipe\"+name,0x40080003U,0x8U,1,4096,4096,0,ref sa);
+            if(handle.IsInvalid){handle.Dispose();throw new IOException("LOCAL_PIPE_CREATE_FAILED");}
+            try{return new System.IO.Pipes.NamedPipeServerStream(System.IO.Pipes.PipeDirection.InOut,true,false,handle);}
+            catch{handle.Dispose();throw;}
+        } finally { Marshal.FreeHGlobal(ptr); }
+    }
+    void Loop()
+    {
+        while(!stopping.WaitOne(0)) {
+            try {
+                using(var pipe=OpenPipe()) {
+                    lock(gate){if(stopping.WaitOne(0))return;active=pipe;}
+                    var wait=pipe.BeginWaitForConnection(null,null);
+                    using(var wh=wait.AsyncWaitHandle) {
+                        if(WaitHandle.WaitAny(new WaitHandle[]{stopping,wh})!=1)return;
+                        pipe.EndWaitForConnection(wait);
+                    }
+                    try { Serve(pipe); } catch { /* Deny without exposing secrets or internal state. */ }
+                }
+            } catch { if(stopping.WaitOne(1000))return; }
+            finally { lock(gate){active=null;} }
+        }
+    }
+    static int Remaining(Stopwatch clock) { return Math.Max(0,8000-(int)Math.Min(8000,clock.ElapsedMilliseconds)); }
+    void Await(IAsyncResult ar,Stopwatch clock)
+    {
+        using(var wh=ar.AsyncWaitHandle) {
+            if(WaitHandle.WaitAny(new WaitHandle[]{stopping,wh},Remaining(clock))!=1)throw new TimeoutException("LOCAL_IPC_TIMEOUT");
+        }
+    }
+    string ReadRequest(System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock)
+    {
+        var bytes=new List<byte>();var one=new byte[1];
+        while(bytes.Count<512&&Remaining(clock)>0) {
+            var ar=pipe.BeginRead(one,0,1,null,null);Await(ar,clock);
+            if(pipe.EndRead(ar)!=1)throw new IOException("LOCAL_IPC_EOF");
+            if(one[0]==10)return Encoding.ASCII.GetString(bytes.ToArray());
+            if(one[0]<32||one[0]>126)throw new InvalidDataException("LOCAL_IPC_ASCII");
+            bytes.Add(one[0]);
+        }
+        throw new InvalidDataException("LOCAL_IPC_FRAME");
+    }
+    void Serve(System.IO.Pipes.NamedPipeServerStream pipe)
+    {
+        var clock=Stopwatch.StartNew();
+        uint client,clientSession;
+        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out client)||client==0||!ProcessIdToSessionId(client,out clientSession)||clientSession!=(uint)session)return;
+        string request=ReadRequest(pipe,clock);
+        // Verify OS peer account after receiving its message (named pipe impersonation).
+        string peer=null;
+        pipe.RunAsClient(delegate { using(var identity=System.Security.Principal.WindowsIdentity.GetCurrent(true)){if(identity!=null&&identity.User!=null)peer=identity.User.Value;} });
+        if(peer!=sid)return;
+        using(var process=Process.GetProcessById((int)client)) {
+            var started=process.StartTime;string image=process.MainModule.FileName;
+            if(process.SessionId!=session||BinaryHash(image)!=approvedHash||Remaining(clock)==0)return;
+            var json=new JavaScriptSerializer{MaxJsonLength=512};
+            var input=json.Deserialize<Dictionary<string,object>>(request);
+            if(input==null||input.Count!=1||!input.ContainsKey("challenge"))return;
+            string challenge=input["challenge"] as string;
+            if(!IsHex(challenge,64))return;
+            long issued=Now();
+            foreach(var expired in seen.Where(x=>issued-x.Value>=10).Select(x=>x.Key).ToArray())seen.Remove(expired);
+            if(seen.ContainsKey(challenge)||seen.Count>=256)return;
+            seen.Add(challenge,issued);
+            var status=snapshot();
+            if(status==null||status.Length!=2||!System.Text.RegularExpressions.Regex.IsMatch(status[0]??"",@"\A[0-9]+\.[0-9]+\.[0-9]+\z")||
+                !new[]{"READY","STOPPED","UNAVAILABLE"}.Contains(status[1]))return;
+            uint again;
+            if(process.HasExited||process.StartTime!=started||!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out again)||again!=client||Remaining(clock)==0)return;
+            byte[] signature;
+            using(var signer=new ECDsaCng(key))signature=signer.SignHash(Digest(challenge,pid,session,status[0],status[1],issued));
+            if(signature.Length!=64||Now()-issued>=10||Remaining(clock)==0)return;
+            var reply=new Dictionary<string,object>{{"protocol",Protocol},{"challenge",challenge},{"pid",pid},{"session",session},{"engine_version",status[0]},{"mode","LOCAL_ONLY"},{"state",status[1]},{"issued_unix",issued},{"signature",Hex(signature)}};
+            byte[] response=Encoding.ASCII.GetBytes(json.Serialize(reply)+"\n");
+            var write=pipe.BeginWrite(response,0,response.Length,null,null);Await(write,clock);pipe.EndWrite(write);
+        }
+    }
+    public void Dispose()
+    {
+        stopping.Set();lock(gate){if(active!=null)try{active.Dispose();}catch{}}
+        if(thread==null||thread.Join(9000)){key.Dispose();stopping.Dispose();}
     }
 }
