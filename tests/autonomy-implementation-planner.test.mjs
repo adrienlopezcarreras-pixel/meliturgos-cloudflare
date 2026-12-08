@@ -529,3 +529,50 @@ test('a diagnostic written by another tick during the fan-out does not discard t
     assert.deepEqual(persisted.result_json.runtime_retry, { attempts: 1 });
   } finally { db.close(); }
 });
+
+
+import {runApprovedMax2PlanningTick} from '../src/evolution/autonomy-implementation-planner.js';
+import {tryAcquireAutonomyRuntimeLease} from '../src/evolution/autonomy-runtime-lease.js';
+import {withRuntimeNeuronMeter} from '../src/augmentio/neuron-meter-entry.js';
+import {installNeuronCutoverSchema,initializeTrackedNeuronMeter} from '../src/augmentio/neuron-cutover.js';
+import {readNeuronBudget} from '../src/augmentio/neuron-budget.js';
+import {max2ZeroCostFixture} from './helpers/max2-zero-cost-fixture.mjs';
+
+test('MAX2 approved planner prepares, advances and validates its own canonical prompt without legacy fanout',async()=>{
+ const db=sqliteD1();
+ try{
+  const f=fixture({db});
+  const branch='candidate/mel-clean-autonomy',workerSha='a'.repeat(40),t=Date.now();
+  const job=await approvedJob(f.repository,{candidateBranch:branch});
+  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+    .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-planner-test',now:t})).acquired,true);
+  await installNeuronCutoverSchema(db);await initializeTrackedNeuronMeter(db,{workerSha});
+  const models=['@cf/openai/gpt-oss-20b','@cf/zai-org/glm-4.7-flash'],calls=[];
+  const env=withRuntimeNeuronMeter({...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',
+   MEL_WORKERS_AI_ZERO_COST_PROOF_JSON:max2ZeroCostFixture(t,models),AI:{run:async(model,payload)=>{
+    calls.push({model,payload});
+    return {response:'DECISION: IMPLEMENT\nFICHIERS: src/evolution/autonomy-runtime.js\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte',usage:{prompt_tokens:1000,completion_tokens:500,total_tokens:1500}};
+   }}},{background:true,buildSha:workerSha,now:()=>t});
+  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion:1,teacherRequestId:'approved-request',
+   leaseOwner:'max2-planner-test',executionPolicy:'METERED_CLOUD',verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>t};
+  const fetchImpl=url=>f.fetchImpl(String(url).replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
+  const modelSpecs=models.map(model=>({model,outputLimit:512,reservedNeurons:500}));
+  const run=(overrides={})=>runApprovedMax2PlanningTick({env,job,authority,modelSpecs,fetchImpl,...overrides});
+  assert.equal((await run({env:{...env,MEL_INFERENCE:'local-pc'}})).code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+  assert.equal((await run({authority:{...authority,verifyOwnerCutover:async()=>false}})).code,'MAX2_PLANNING_FENCE_LOST');
+  assert.equal(calls.length,0);
+  const prepared=await run();assert.equal(prepared.kind,'MAX2_DAG_PREPARED',JSON.stringify(prepared));assert.equal(calls.length,0);
+  const first=await run();assert.equal(first.kind,'MAX2_DAG_STEP_PERSISTED',JSON.stringify(first));assert.equal(calls.length,1);
+  const second=await run();assert.equal(second.kind,'MAX2_PLANNING_QUALITY_VALIDATED',JSON.stringify(second));
+  assert.equal(second.proposalPersisted,false);
+  assert.deepEqual(calls.map(c=>c.model),models);
+  assert.deepEqual(calls[0].payload.messages,calls[1].payload.messages);
+  assert.match(calls[0].payload.messages[0].content,/MEL-WORK-01/);
+  const terminal=(await f.repository.get(job.id)).result_json;
+  assert.equal(terminal.implementation_proposal,undefined);
+  assert.equal((await run()).kind,'MAX2_PLANNING_QUALITY_VALIDATED');
+  assert.deepEqual((await f.repository.get(job.id)).result_json,terminal);
+  assert.equal(calls.length,2);assert.equal((await readNeuronBudget(db,{now:t})).calls,2);
+ }finally{db.close();}
+});
