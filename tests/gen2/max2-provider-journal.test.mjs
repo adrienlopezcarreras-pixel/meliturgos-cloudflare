@@ -192,8 +192,38 @@ test('metered candidate DAG completes with exactly one canonical charge and term
  assert.equal(result.releaseAuthorized,false);
  const terminal=await seed.load();
  assert.equal(terminal.nodes[0].attempts,1);
- assert.equal((await run()).kind,'MAX2_DAG_RECEIPT_OBSERVED');
+ assert.equal((await run({env:{DB:db}})).kind,'MAX2_DAG_RECEIPT_OBSERVED');
  assert.deepEqual(await seed.load(),terminal);
  assert.equal(calls(),1);
  assert.equal((await readNeuronBudget(db,{now})).calls,1);
+}));
+
+test('read-only provider observation never admits new inference or settles an OPEN result',()=>stepFixture(async({run,db,calls,open,journal,observed})=>{
+ assert.equal((await run({observeOnly:true})).code,'MAX2_PROVIDER_RECEIPT_ABSENT');
+ assert.equal(calls(),0);
+ await open();
+ assert.equal(await journal.journalResult(observed),true);
+ assert.equal((await run({observeOnly:true})).code,'MAX2_PROVIDER_JOURNALED_UNSETTLED');
+ assert.equal((await readNeuronBudget(db,{now})).calls,0);
+ assert.equal(calls(),0);
+}));
+test('completed DAG refuses a changed provider journal without retrying the charge',()=>stepFixture(async({env,db,repository,operation,calls})=>{
+ const seed=new DevJobWorkDagStore(repository,operation.jobId);
+ await seed.save(createWorkDag({id:'terminal-proof-dag',jobId:operation.jobId,goal:'terminal evidence',
+  candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[{id:operation.nodeId,kind:'TASK',idempotent:true,
+   payload:{schema:'mel.max2.receipt-step/v1',policy:'METERED_CLOUD',phase:'PLAN',model,outputLimit:inputs.max_tokens,
+    reservedNeurons:operation.reservedNeurons,requestDigest:operation.requestDigest}}]}));
+ const run=()=>runMax2CandidateDag({env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'max2-test',executionPolicy:'METERED_CLOUD',
+  verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>now,inputsByNode:{[operation.nodeId]:inputs}});
+ const first=await run();
+ assert.equal(first.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(first));
+ const terminal=await seed.load();
+ const current=await repository.get(operation.jobId);
+ const [record]=current.result_json.max2_provider_journal;
+ await repository.update(current.id,{result_json:{...current.result_json,max2_provider_journal:[{...record,text:'tampered terminal result'}]}});
+ assert.equal((await run()).code,'MAX2_PROVIDER_JOURNAL_INVALID');
+ assert.equal(calls(),1);
+ assert.equal((await readNeuronBudget(db,{now})).calls,1);
+ assert.deepEqual(await seed.load(),terminal);
 }));
