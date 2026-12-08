@@ -3,6 +3,7 @@ import { sqliteD1 } from './helpers/sqlite-d1.mjs';
 import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { prepareApprovedImplementationProposal, inspectionGoalTerms } from '../src/evolution/autonomy-implementation-planner.js';
+import { standardRegistry } from '../src/models/ModelRegistry.js';
 
 const HEAD_SHA = '1111111111111111111111111111111111111111';
 const NEW_HEAD_SHA = '2222222222222222222222222222222222222222';
@@ -12,6 +13,9 @@ function fixture({ headSequence = [HEAD_SHA], headUnavailable = false, db = null
   const aiCalls = [];
   let headReads = 0;
   const env = {
+    // All inference here is mocked. Supply model-bound synthetic evidence
+    // rather than depending on the npm test runner's Node-only override.
+    MEL_WORKERS_AI_ZERO_COST_PROOF_JSON: max2ZeroCostFixture(Date.now(), standardRegistry.list().filter(m => m.provider === 'workers-ai' && m.enabled !== false).map(m => m.model_id || m.id)),
     MEL_GITHUB_REPOSITORY: 'owner/repo',
     MEL_GITHUB_BRANCH: 'candidate/augmentio-core',
     MEL_TEACHER_BRANCH: 'candidate/augmentio-core',
