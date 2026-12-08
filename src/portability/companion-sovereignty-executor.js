@@ -219,6 +219,10 @@ export function createCompanionSovereigntyExecutor(env,{
       if(qualifiedAction==='sovereignty.ai.invoke'){
         if(payload?.local_only===true&&metadata.local_only_ollama_contract!=='v1')
           return {ok:false,code:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
+        if(payload?.model_digest!==undefined&&(payload.local_only!==true||
+          typeof payload.model_digest!=='string'||!/^[a-f0-9]{64}$/.test(payload.model_digest)||
+          metadata.local_only_model_digest_contract!=='v1'||!versionAtLeast(metadata.engine_version,'1.5.44')))
+          return {ok:false,code:'LOCAL_AI_MODEL_DIGEST_CONTRACT_REQUIRED'};
         const admission=evaluateMeasuredOptionalCompute({
           enabled:true,profile:metadata.local_compute_profile||'off',
           online:true,halted:Number(device.halted)===1,
