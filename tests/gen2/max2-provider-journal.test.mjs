@@ -170,3 +170,30 @@ test('candidate step refuses changed request and revision before dispatch',()=>s
  assert.equal((await run()).code,'MAX2_PROVIDER_JOB_REVISION_CHANGED');
  assert.equal(calls(),0);
 }));
+
+import {createWorkDag,DevJobWorkDagStore} from '../../src/work/work-dag.js';
+import {runMax2CandidateDag} from '../../src/evolution/max2-candidate-dag.js';
+test('metered candidate DAG completes with exactly one canonical charge and terminal replay read only',()=>stepFixture(async({env,db,repository,operation,calls})=>{
+ const seed=new DevJobWorkDagStore(repository,operation.jobId);
+ await seed.save(createWorkDag({id:'metered-dag',jobId:operation.jobId,goal:'metered qualification',candidateBranch:'candidate/mel-clean-autonomy',
+  candidateSha,nodes:[{id:operation.nodeId,kind:'TASK',idempotent:true,payload:{schema:'mel.max2.receipt-step/v1',
+   policy:'METERED_CLOUD',phase:'IMPLEMENT',model,outputLimit:inputs.max_tokens,reservedNeurons:operation.reservedNeurons,
+   requestDigest:operation.requestDigest}}]}));
+ const run=(overrides={})=>runMax2CandidateDag({env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'max2-test',executionPolicy:'METERED_CLOUD',verifyOwnerCutover:async()=>true,
+  verifyRuntimeFence:async()=>true,now:()=>now,inputsByNode:{[operation.nodeId]:inputs},...overrides});
+ assert.equal((await run({executionPolicy:'LOCAL_ONLY'})).code,'MAX2_DAG_CONTRACT_INVALID');
+ assert.equal((await run({inputsByNode:{[operation.nodeId]:{...inputs,max_tokens:513}}})).code,'MAX2_DAG_REQUEST_MISMATCH');
+ assert.equal(calls(),0);
+ const waiting=await seed.load();
+ assert.equal(waiting.nodes[0].attempts,1);
+ const result=await run();
+ assert.equal(result.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(result));
+ assert.equal(result.releaseAuthorized,false);
+ const terminal=await seed.load();
+ assert.equal(terminal.nodes[0].attempts,1);
+ assert.equal((await run()).kind,'MAX2_DAG_RECEIPT_OBSERVED');
+ assert.deepEqual(await seed.load(),terminal);
+ assert.equal(calls(),1);
+ assert.equal((await readNeuronBudget(db,{now})).calls,1);
+}));
