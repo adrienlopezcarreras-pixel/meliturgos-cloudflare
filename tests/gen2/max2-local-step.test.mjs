@@ -251,3 +251,74 @@ test('different Ollama names with the same manifest digest cannot qualify local 
  assert.equal(proof.code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
  assert.equal(dispatches(),2);
 }));
+
+
+import {readMax2LocalCommandClaimFence} from '../../src/evolution/max2-local-command-fence.js';
+import {normalizeMax2CutoverRequest,sealMax2OwnerCutover} from '../../src/evolution/max2-owner-cutover.js';
+import {signWorkDagCheckpoint} from '../../src/work/work-dag.js';
+import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
+async function pinnedClaimFixture(fn){
+ return fixture(async({db,repository,metadata,operation})=>{
+  const now=Date.now(),nodeId='max2-plan-1',deviceId='pc-1',modelDigest='d'.repeat(64),launchGateDigest='c'.repeat(64);
+  metadata.engine_version='1.5.44';metadata.local_only_model_digest_contract='v1';
+  metadata.local_compute_telemetry.observed_at=now;metadata.engine_heartbeat_at=now;
+  await db.prepare('UPDATE computer_devices SET metadata=?,last_seen_at=? WHERE id=?').bind(JSON.stringify(metadata),now,deviceId).run();
+  const spec={deviceId,model,modelDigest,outputLimit:inputs.max_tokens};
+  const other={...spec,model:'other-local:1b',modelDigest:'e'.repeat(64)};
+  const request=normalizeMax2CutoverRequest({schema:'mel.max2.cutover-request/v1',confirm:true,jobId:operation.jobId,
+   workerSha,candidateSha,teacherRequestId:'teacher-1',safetyReviewDigest:launchGateDigest,executionPolicy:'LOCAL_ONLY',
+   modelSpecs:[spec,other],implementationSpec:spec,ttlMinutes:15});
+  const control={paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha,
+   launch_gate_digest:launchGateDigest,updated_at:now-1};
+  control.max2_cutover=sealMax2OwnerCutover(request,control);
+  await db.prepare("UPDATE dev_bridge_state SET last_seen=?,metadata_json=? WHERE bridge_id='mel-autonomy-control'").bind(now,JSON.stringify(control)).run();
+  const env={DB:db,MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha};
+  const authority={env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,teacherRequestId:'teacher-1',
+   leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
+  const steps=[{nodeId,phase:'PLAN',...spec,inputs},{nodeId:'max2-plan-2',phase:'PLAN',...other,inputs}];
+  assert.equal((await prepareMax2ReceiptDag({...authority,steps})).kind,'MAX2_DAG_PREPARED');
+  const before=await repository.get(operation.jobId),dag=before.result_json.work_dag;
+  dag.nodes[0].status='RUNNING';dag.nodes[0].attempts=1;
+  const checkpoint=await signWorkDagCheckpoint(dag);
+  const op=await createMax2LocalOperation({...authority,jobRevision:before.updated_at,nodeId,phase:'PLAN',policy:'LOCAL_ONLY',
+   deviceId,model,modelDigest,inputs});
+  const deadlineAt=Date.now()+20000;
+  const plan={schema:'mel.sovereignty.local-command/v1',owner_authorized:true,internal_executor:true,
+   steps:[{id:'sovereignty-1',action:'sovereignty.ai.invoke',payload:{model,model_digest:modelDigest,messages:inputs.messages,
+    max_tokens:inputs.max_tokens,temperature:0,local_only:true,required_compute_profile:'light',owner_inference_deadline_ms:deadlineAt}}]};
+  const planJson=JSON.stringify(plan),row={id:'max2-claim-test',device_id:deviceId,session_id:'session-claim-test',plan_json:planJson};
+  const record={schema:'mel.max2.local-receipt/v1',nodeId,operationId:op.operationId,deviceId,commandId:row.id,
+   sessionId:row.session_id,planDigest:await planSha256(planJson),deadlineAt,leaseOwner:'local-test'};
+  await repository.update(before.id,{result_json:{...before.result_json,work_dag:checkpoint,max2_local_journal:[record]}},{expected:before});
+  await db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)')
+   .bind(row.id,deviceId,row.session_id,planJson,'PENDING',now).run();
+  const read=(overrides={})=>readMax2LocalCommandClaimFence({env,row,plan,...overrides});
+  const claim=async fence=>Number((await db.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=? AND status='PENDING'"+fence.sql)
+   .bind(row.id,...fence.bindings).run()).meta.changes);
+  await fn({read,claim,db,row,plan,control,env,metadata});
+ });
+}
+test('pinned local claim joins grant, exact receipt, command and signed DAG to the active lease',()=>pinnedClaimFixture(async({read,claim,row,db})=>{
+ const f=await read();assert.equal(f.ok,true,JSON.stringify(f));assert.equal(f.required,true);
+ assert.equal(await claim(f),1);
+ assert.equal((await db.prepare('SELECT status FROM computer_commands WHERE id=?').bind(row.id).first()).status,'RUNNING');
+}));
+test('STOP between pinned local admission and atomic Windows claim denies execution',()=>pinnedClaimFixture(async({read,claim,db,control,row})=>{
+ const f=await read();assert.equal(f.ok,true,JSON.stringify(f));
+ await db.prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+  .bind(JSON.stringify({...control,paused:true,owner_stopped:true})).run();
+ assert.equal(await claim(f),0);
+ assert.equal((await read()).ok,false);
+ assert.equal((await db.prepare('SELECT status FROM computer_commands WHERE id=?').bind(row.id).first()).status,'PENDING');
+}));
+test('pinned local claim fails closed on changed session, disabled feature, lost lease or local opt-out',()=>pinnedClaimFixture(async({read,claim,db,row,env,metadata})=>{
+ assert.equal((await read({row:{...row,session_id:'other-session'}})).ok,false);
+ assert.equal((await read({env:{...env,MEL_MAX2_LOCAL_RUNTIME_ENABLED:'false'}})).ok,false);
+ const f=await read();assert.equal(f.ok,true,JSON.stringify(f));
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify({...metadata,remote_access_enabled:false}),row.device_id).run();
+ assert.equal(await claim(f),0);assert.equal((await read()).ok,false);
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),row.device_id).run();
+ await db.prepare("UPDATE dev_bridge_state SET status='RELEASED',last_seen=0 WHERE bridge_id='runtime-lease:autonomy-heartbeat'").run();
+ assert.equal((await read()).ok,false);
+ assert.equal((await readMax2LocalCommandClaimFence({plan:{steps:[{action:'sovereignty.ai.invoke',payload:{}}]}})).required,false);
+}));

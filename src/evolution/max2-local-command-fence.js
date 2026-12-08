@@ -1,0 +1,118 @@
+// Read-only admission and atomic claim fence for pinned MAX2 Ollama commands.
+// Generic/unpinned Companion commands retain their existing admission policy.
+// A candidate receipt is not a grant; a queued command cannot survive owner
+// revocation, lease loss, candidate changes or a local opt-out.
+import {normalizeMax2OwnerCutover,readMax2OwnerCutover} from './max2-owner-cutover.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
+import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
+import {SINGLE_FLIGHT_AUTONOMY_JOB_SQL} from './provider-exhaustion-rotation.js';
+import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
+import {planSha256} from '../portability/atomic-dispatch.mjs';
+import {verifyWorkDag} from '../work/work-dag.js';
+import {createMax2LocalOperation} from './max2-local-step.js';
+import {evaluateQueuedOptionalComputeClaim} from '../devices/companion-compute-admission.js';
+
+const NOW_SQL="(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
+const reject=(code='MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED')=>({ok:false,code,sql:'',bindings:[]});
+const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
+const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+
+export function isMax2PinnedCommand(plan){
+ return Array.isArray(plan?.steps)&&plan.steps.some(s=>s?.action==='sovereignty.ai.invoke'&&
+  s.payload&&Object.hasOwn(s.payload,'model_digest'));
+}
+
+export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now()}={}){
+ if(!isMax2PinnedCommand(plan))return {ok:true,required:false,sql:'',bindings:[]};
+ try{
+  const db=env?.DB;
+  if(!db?.prepare||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')
+   return reject('MAX2_LOCAL_RUNTIME_DISABLED');
+  const step=plan.steps[0],p=step?.payload;
+  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||
+     plan.internal_executor!==true||plan.steps.length!==1||step.action!=='sovereignty.ai.invoke'||
+     p.local_only!==true||p.required_compute_profile!=='light'||!digest(p.model_digest)||
+     !id(row?.id)||!id(row?.device_id)||!id(row?.session_id)||typeof row.plan_json!=='string'||
+     JSON.stringify(JSON.parse(row.plan_json))!==JSON.stringify(plan)||
+     !Number.isSafeInteger(p.owner_inference_deadline_ms)||p.owner_inference_deadline_ms<=now)
+   return reject('MAX2_LOCAL_COMMAND_INVALID');
+  const control=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+   .bind('mel-autonomy-control').first();
+  const g=normalizeMax2OwnerCutover(JSON.parse(control?.metadata_json||'{}').max2_cutover);
+  if(!g||g.executionPolicy!=='LOCAL_ONLY')return reject();
+  const worker=String(env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
+  if(worker!==g.workerSha)return reject();
+  const raw=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(g.jobId).first();
+  if(!raw||raw.status!=='TEACHER_APPROVED'||typeof raw.result_json!=='string')return reject();
+  const j=JSON.parse(raw.result_json),job={...raw,result_json:j};
+  const auth=await readMax2OwnerCutover(db,job,{now,required:true});
+  if(!auth.allowed||JSON.stringify(auth.grant)!==JSON.stringify(g)||
+     auth.controlRow.status!==control.status||auth.controlRow.last_seen!==control.last_seen||
+     auth.controlRow.metadata_json!==control.metadata_json)return reject();
+  const records=j.max2_local_journal;
+  if(!Array.isArray(records)||records.length>32)return reject();
+  const matches=records.filter(x=>x?.commandId===row.id);
+  if(matches.length!==1)return reject();
+  const record=matches[0];
+  if(record.schema!=='mel.max2.local-receipt/v1'||record.deviceId!==row.device_id||
+     record.sessionId!==row.session_id||record.planDigest!==await planSha256(row.plan_json)||
+     record.deadlineAt!==p.owner_inference_deadline_ms||!id(record.leaseOwner)||
+     records.filter(x=>x?.nodeId===record.nodeId).length!==1)return reject();
+  const dag=j.work_dag,a=dag?.max2_authority;
+  if(a?.schema!=='mel.max2.dag-authority/v1'||a.executionPolicy!=='LOCAL_ONLY'||
+     a.jobId!==g.jobId||a.workerSha!==g.workerSha||a.candidateSha!==g.candidateSha||
+     a.ownerControlVersion!==g.ownerControlVersion||a.teacherRequestId!==g.teacherRequestId||
+     dag.job_id!==g.jobId||dag.candidate_branch!=='candidate/mel-clean-autonomy'||
+     dag.candidate_sha!==g.candidateSha||!await verifyWorkDag(dag))return reject();
+  let spec,phase,requestDigest;
+  const ix=dag.nodes.findIndex(n=>n.id===record.nodeId);
+  if(ix>=0){
+   const n=dag.nodes[ix],v=n.payload;
+   spec=g.modelSpecs[ix];phase='PLAN';requestDigest=v?.requestDigest;
+   if(dag.nodes.length!==2||n.status!=='RUNNING'||v?.schema!=='mel.max2.receipt-step/v1'||
+      v.policy!=='LOCAL_ONLY'||v.phase!=='PLAN'||v.deviceId!==spec?.deviceId||
+      v.model!==spec?.model||v.modelDigest!==spec?.modelDigest||v.outputLimit!==spec?.outputLimit)return reject();
+  }else{
+   const intent=j.max2_implementation_intent;
+   spec=g.implementationSpec;phase='IMPLEMENT';requestDigest=intent?.requestDigest;
+   if(record.nodeId!=='max2-implement-1'||dag.status!=='COMPLETED'||
+      !dag.nodes.every(n=>n.status==='COMPLETED')||intent?.schema!=='mel.max2.implementation-intent/v1'||
+      intent.executionPolicy!=='LOCAL_ONLY'||intent.nodeId!==record.nodeId||
+      intent.receiptId!==record.operationId||intent.deviceId!==spec?.deviceId||
+      intent.model!==spec?.model||intent.modelDigest!==spec?.modelDigest||intent.outputLimit!==spec?.outputLimit||
+      j.implementation_proposal?.max2_receipt_proof?.executionPolicy!=='LOCAL_ONLY'||
+      intent.planDigest!==await planSha256(JSON.stringify(j.implementation_proposal)))return reject();
+  }
+  if(!spec||spec.deviceId!==row.device_id||spec.model!==p.model||
+     spec.modelDigest!==p.model_digest||spec.outputLimit!==p.max_tokens||!digest(requestDigest))return reject();
+  const op=await createMax2LocalOperation({jobId:g.jobId,nodeId:record.nodeId,candidateSha:g.candidateSha,
+   ownerControlVersion:g.ownerControlVersion,phase,policy:'LOCAL_ONLY',jobRevision:raw.updated_at,
+   workerSha:g.workerSha,teacherRequestId:g.teacherRequestId,deviceId:spec.deviceId,model:spec.model,
+   modelDigest:spec.modelDigest,inputs:{messages:p.messages,max_tokens:p.max_tokens}});
+  if(op.operationId!==record.operationId||op.requestDigest!==requestDigest)return reject();
+  if((await db.prepare(SINGLE_FLIGHT_AUTONOMY_JOB_SQL).first())?.id!==g.jobId||
+     !await verifyMax2AutonomyLeaseFence({db,owner:record.leaseOwner,now}))return reject();
+  const lease=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+   .bind(AUTONOMY_RUNTIME_LEASE_KEY).first();
+  if(lease?.status!=='LEASED:'+record.leaseOwner||lease.last_seen<=now)return reject();
+  const device=await db.prepare('SELECT id,platform,halted,metadata FROM computer_devices WHERE id=?').bind(row.device_id).first();
+  const metadata=JSON.parse(device?.metadata||'{}');
+  if(device?.platform!=='windows'||metadata.remote_access_enabled!==true||
+     !evaluateQueuedOptionalComputeClaim({plan,device,now}).ok)return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
+  // Recheck the exact snapshots and real SQLite time in the actual claim
+  // UPDATE. A concurrent STOP, maintenance, new job, changed lease, plan,
+  // or local heartbeat cannot reuse an earlier positive read.
+  const sql=' AND plan_json=? AND session_id=?'+
+   ' AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0 AND metadata=?)'+
+   ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=?)'+
+   ' AND ?>'+NOW_SQL+' AND ?>'+NOW_SQL+
+   ' AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen=? AND metadata_json=? AND last_seen>'+NOW_SQL+')'+
+   " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND COALESCE(UPPER(status),'') NOT IN ('CLEAR','RUNNING'))"+
+   " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=?)"+
+   ' AND ?=('+SINGLE_FLIGHT_AUTONOMY_JOB_SQL+')';
+  return {ok:true,required:true,sql,bindings:[row.plan_json,row.session_id,row.device_id,device.metadata,
+   'mel-autonomy-control',control.status,control.last_seen,control.metadata_json,g.expiresAt,record.deadlineAt,
+   AUTONOMY_RUNTIME_LEASE_KEY,lease.status,lease.last_seen,lease.metadata_json,MAINTENANCE_FENCE_ID,
+   raw.id,raw.updated_at,raw.result_json,raw.id]};
+ }catch{return reject();}
+}

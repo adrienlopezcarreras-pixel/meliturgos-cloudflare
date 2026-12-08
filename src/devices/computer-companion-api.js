@@ -7,6 +7,7 @@ import { authorizeGitHubActionsOidcRequest } from "../security/github-actions-oi
 import { evaluateComputerUsePlan } from "./computer-use.js";
 import { getVerifiedShardVaultCodeArchive } from "../continuity/shardvault-runtime.js";
 import { isLocalSovereigntyAction } from "../portability/local-sovereignty-actions.js";
+import {readMax2LocalCommandClaimFence} from "../evolution/max2-local-command-fence.js";
 import {
  evaluateMeasuredOptionalCompute,
  shouldInvalidateOptionalComputeTelemetryOnHeartbeat,
@@ -1247,9 +1248,10 @@ async function claim(env,a){
    return json({ok:false,code:"COMPUTER_CLAIM_REVALIDATION_RACE"},409);
   return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:"REMOTE_ACCESS_DISABLED_LOCALLY"}});
  }
- const computeVerdict=evaluateQueuedOptionalComputeClaim({
+ const max2Claim=await readMax2LocalCommandClaimFence({env,row:r,plan});
+ const computeVerdict=max2Claim.ok?evaluateQueuedOptionalComputeClaim({
    plan,device:a.device,now:Date.now()
- });
+ }):max2Claim;
  if(!computeVerdict.ok){
    const updated=await env.DB.prepare("UPDATE computer_commands SET status=?,finished_at=?,error_code=? WHERE id=? AND device_id=? AND status=?")
     .bind(COMPUTER_COMMAND_STATUS.FAILED,Date.now(),computeVerdict.code,r.id,a.device.id,"PENDING").run();
@@ -1275,8 +1277,8 @@ async function claim(env,a){
  if(needsPowerShell){
   claimBindings.push(plan.permission_grant_id,plan.permission_owner_id,a.device.id,a.device.id,Date.now());
  }
- const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence)
-  .bind(...claimBindings).run();
+ const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence+max2Claim.sql)
+  .bind(...claimBindings,...max2Claim.bindings).run();
  if(!update || update.success===false || Number(update.meta?.changes)!==1){
   if(needsPowerShell){
    const latestGrant=await checkPowerShellGrant(env,a.device.id,plan);

@@ -106,7 +106,8 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     const {job,records,record}=await current();
     if(record||records.length>=32||job.updated_at!==op.jobRevision)return false;
     const next={schema:'mel.max2.local-receipt/v1',operationId:op.operationId,nodeId:op.nodeId,deviceId:op.deviceId,
-      commandId:receipt.command_id,sessionId,planDigest:await planSha256(planJson),deadlineAt:receipt.deadline_at};
+      commandId:receipt.command_id,sessionId,planDigest:await planSha256(planJson),deadlineAt:receipt.deadline_at,
+      ...(op.modelDigest!==undefined?{leaseOwner}:{})};
     await repository.update(op.jobId,{result_json:{...job.result_json,[field]:[...records,next]}},{expected:job});
     const saved=(await current()).record;
     // Once a durable command binding exists, never create another command
