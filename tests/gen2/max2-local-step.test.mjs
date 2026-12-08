@@ -277,7 +277,7 @@ async function pinnedClaimFixture(fn){
    leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
   const steps=[{nodeId,phase:'PLAN',...spec,inputs},{nodeId:'max2-plan-2',phase:'PLAN',...other,inputs}];
   assert.equal((await prepareMax2ReceiptDag({...authority,steps})).kind,'MAX2_DAG_PREPARED');
-  const before=await repository.get(operation.jobId),dag=before.result_json.work_dag;
+  const before=await repository.get(operation.jobId),dag=structuredClone(before.result_json.work_dag);
   dag.nodes[0].status='RUNNING';dag.nodes[0].attempts=1;
   const checkpoint=await signWorkDagCheckpoint(dag);
   const op=await createMax2LocalOperation({...authority,jobRevision:before.updated_at,nodeId,phase:'PLAN',policy:'LOCAL_ONLY',
