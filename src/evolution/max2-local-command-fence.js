@@ -41,6 +41,7 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    .bind('mel-autonomy-control').first();
   const g=normalizeMax2OwnerCutover(JSON.parse(control?.metadata_json||'{}').max2_cutover);
   if(!g||g.executionPolicy!=='LOCAL_ONLY')return reject();
+  if(g.localPublication===true&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')return reject('MAX2_LOCAL_PUBLICATION_DISABLED');
   const worker=String(env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
   if(worker!==g.workerSha)return reject();
   const raw=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(g.jobId).first();
@@ -76,7 +77,8 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   }else{
    const intent=j.max2_implementation_intent;
    spec=g.implementationSpec;phase='IMPLEMENT';requestDigest=intent?.requestDigest;
-   if(record.nodeId!=='max2-implement-1'||dag.status!=='COMPLETED'||
+   if(g.localPublication!==true||env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true'||
+      record.nodeId!=='max2-implement-1'||dag.status!=='COMPLETED'||
       !dag.nodes.every(n=>n.status==='COMPLETED')||intent?.schema!=='mel.max2.implementation-intent/v1'||
       intent.executionPolicy!=='LOCAL_ONLY'||intent.nodeId!==record.nodeId||
       intent.receiptId!==record.operationId||intent.deviceId!==spec?.deviceId||

@@ -26,23 +26,26 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  const localGrant=grant.executionPolicy==='LOCAL_ONLY';
  const local=async()=>isMax2LocalOnly(env,job.result_json?.work_dag)||(await localPcModelReady(env)).ok===true;
  if(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')return wait('MAX2_LOCAL_RUNTIME_DISABLED');
+ const localPublication=localGrant&&grant.localPublication===true;
+ if(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')return wait('MAX2_LOCAL_PUBLICATION_DISABLED');
  if(!localGrant&&await local())return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
  const repository=new D1DevJobRepository(env.DB);
  const same=JSON.stringify(grant);
  const verify=async()=>{
-  if(signal?.aborted||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(!localGrant&&await local())||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'))return false;
+  if(signal?.aborted||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(!localGrant&&await local())||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true'))return false;
   const current=await repository.get(job.id);
   const live=await readMax2OwnerCutover(env.DB,current);
   return live.allowed&&JSON.stringify(live.grant)===same;
  };
  if(!await verify())return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');
  const authority={jobId:grant.jobId,candidateSha:grant.candidateSha,workerSha,ownerControlVersion:grant.ownerControlVersion,
-  teacherRequestId:grant.teacherRequestId,leaseOwner,executionPolicy:grant.executionPolicy,verifyOwnerCutover:verify,
+  teacherRequestId:grant.teacherRequestId,leaseOwner,executionPolicy:grant.executionPolicy,
+  ...(localGrant?{localPublication,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec}:{}),verifyOwnerCutover:verify,
   verifyRuntimeFence:verify,signal};
  const before=await repository.get(job.id);
- // The local pilot is currently evidence-only. Do not send it to the
- // metered implementation or Bridge path before local publication is qualified.
- const result=localGrant?await (await import('./autonomy-implementation-planner.js')).runApprovedMax2PlanningTick({
+ // The default local pilot is evidence-only. Explicit local publication
+ // can prepare candidate bytes but never claim, apply or deploy them.
+ const result=localGrant&&!localPublication?await (await import('./autonomy-implementation-planner.js')).runApprovedMax2PlanningTick({
    env,job:before,authority,modelSpecs:grant.modelSpecs,fetchImpl,persistProposal:false
  }):await runApprovedMax2MissionTick({env,job:before,authority,modelSpecs:grant.modelSpecs,implementationSpec:grant.implementationSpec,fetchImpl});
  const after=await repository.get(job.id);

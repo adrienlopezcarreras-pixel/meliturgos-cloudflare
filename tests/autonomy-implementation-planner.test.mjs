@@ -797,7 +797,7 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-test('MAX2 LOCAL_ONLY candidate generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'owner-fenced runtime':'candidate')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -812,8 +812,21 @@ test('MAX2 LOCAL_ONLY candidate generates and publishes a bounded Bridge package
   const a={model:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
   const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
   const modelSpecs=[a,b],implementationSpec=a;
-  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
-   .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  let ownerControlVersion=1;
+  if(runtimePilot){
+   const launch={enabled:true,paused:false,source:'owner-ui-launch-gate',launch_approved_sha:workerSha,
+     launch_approved_at:new Date(t).toISOString(),launch_gate_digest:'f'.repeat(64)};
+   const active=await setOwnerMaxAutonomy(db,launch);
+   const request={schema:'mel.max2.cutover-request/v1',confirm:true,safetyReviewDigest:'c'.repeat(64),
+     jobId:job.id,candidateSha:HEAD_SHA,teacherRequestId:'approved-request',workerSha,
+     executionPolicy:'LOCAL_ONLY',localPublication:true,modelSpecs,implementationSpec,ttlMinutes:60};
+   const granted=await setOwnerMaxAutonomy(db,{...launch,expected_updated_at:active.updated_at,max2_cutover_request:request});
+   ownerControlVersion=granted.owner_control_version;
+   assert.equal(granted.max2_cutover.localPublication,true);
+  }else{
+   await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+    .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  }
   assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-local-coder'})).acquired,true);
   await ensureCompanionSovereigntyTables(db);
   const metadata={engine_heartbeat_at:t,engine_version:'1.5.44',remote_access_enabled:true,local_only_ollama_contract:'v1',
@@ -850,11 +863,21 @@ test('MAX2 LOCAL_ONLY candidate generates and publishes a bounded Bridge package
    if(target.startsWith('https://raw.githubusercontent.com/')&&target.endsWith('/prepared/'+roadmap+'.json'))return Promise.resolve(new Response('missing',{status:404}));
    return f.fetchImpl(target.replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
   };
-  const env={...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_INFERENCE:'local-pc',AI:{run:async()=>{cloudCalls++;throw Error('UNEXPECTED_CLOUD_CALL');}}};
-  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion:1,teacherRequestId:'approved-request',
+  const env={...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_INFERENCE:'local-pc',
+   MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha,
+   AI:{run:async()=>{cloudCalls++;throw Error('UNEXPECTED_CLOUD_CALL');}}};
+  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion,teacherRequestId:'approved-request',
    leaseOwner:'max2-local-coder',executionPolicy:'LOCAL_ONLY',localPublication:true,modelSpecs,implementationSpec,
    verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
-  const run=()=>runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl});
+  const run=async(overrides={})=>{
+   if(!runtimePilot)return runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,...overrides});
+   const result=await runMax2RuntimeHandoff({env,job:await f.repository.get(job.id),runtimeLeaseOwner:'max2-local-coder',fetchImpl,...overrides});
+   assert.equal(result.handled,true);return {...result,package:result.bridgePreparation};
+  };
+  if(runtimePilot){
+   assert.equal((await run({env:{...env,MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'false'}})).code,'MAX2_LOCAL_PUBLICATION_DISABLED');
+   assert.equal(calls.length,0);
+  }
   let done;
   for(let i=0;i<8;i++){done=await run();if(done.kind==='MAX2_BRIDGE_PACKAGE_PREPARED')break;
    assert.ok(done.kind!=='WAIT'||done.code==='MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED',JSON.stringify(done));}
@@ -871,5 +894,11 @@ test('MAX2 LOCAL_ONLY candidate generates and publishes a bounded Bridge package
   const replay=await run();assert.equal(replay.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(replay));
   assert.equal(replay.package.reused,true);assert.deepEqual(await f.repository.get(job.id),terminal);
   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+  if(runtimePilot){
+   assert.equal(await f.repository.claimPrepared(job.id),null);
+   await setAutonomyControl(db,{paused:true,source:'owner-ui',reason:'owner-stop'});
+   assert.equal((await run()).kind,'WAIT');
+   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+  }
  }finally{db.close();}
 });

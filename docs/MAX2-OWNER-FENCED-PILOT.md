@@ -19,3 +19,6 @@ The approved planner now accepts two exact local model manifests on one paired d
 
 ## LOCAL_ONLY candidate package lab
 The optional candidate-only publication authority now joins two pinned local planning receipts to a bounded exact-edit coder and a third pinned local receipt. Prepared and generated package paths retain the existing code scope and regression validation. Local provider-attempt lists remain empty, and a cached result is observed rather than reinferred. Production runtime still selects only the evidence-only local pilot and the Bridge claim gate denies LOCAL_ONLY until independent end-to-end live qualification and explicit owner approval. Larger code contexts wait for bounded decomposition, never cloud fallback.
+
+## Owner-fenced local candidate publication
+A LOCAL_ONLY grant may explicitly select `localPublication: true`, in addition to the local runtime and local publication feature flags. Default remains evidence-only. The canonical runtime can prepare a candidate package using the existing three-receipt local workflow, but the Bridge claim gate continues to deny LOCAL_ONLY. Both queue claim and active-command revalidation check the publication flag; implementation commands require the exact publication grant. No live flag or approval was set.

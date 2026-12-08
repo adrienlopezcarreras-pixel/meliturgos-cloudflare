@@ -110,3 +110,14 @@ test('local owner grant cannot dispatch until separate gate is enabled or publis
  job.result_json.max2_local_journal=[{nodeId:'plan-1'}];
  assert.equal((await verifyMax2BridgeAuthorization(db,job)).code,'MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED');
 });
+
+test('local candidate publication is a separate explicit owner grant, never implicit or metered',()=>{
+ const {request,control}=fixture();
+ const a={model:'local-a:1b',outputLimit:256,deviceId:'pc-1',modelDigest:'d'.repeat(64)};
+ const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
+ const local={...request,executionPolicy:'LOCAL_ONLY',modelSpecs:[a,b],implementationSpec:a};
+ assert.equal(sealMax2OwnerCutover(normalizeMax2CutoverRequest(local),control).localPublication,false);
+ assert.equal(sealMax2OwnerCutover(normalizeMax2CutoverRequest({...local,localPublication:true}),control).localPublication,true);
+ assert.equal(normalizeMax2CutoverRequest({...local,localPublication:'true'}),null);
+ assert.equal(normalizeMax2CutoverRequest({...request,localPublication:true}),null);
+});
