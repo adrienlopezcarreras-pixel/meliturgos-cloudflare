@@ -1003,6 +1003,14 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    const again=await draft();
    assert.deepEqual(again.request,review.request);
    assert.deepEqual(again.handoff,review.handoff);
+   const {planSha256:focusHash}=await import('../src/portability/atomic-dispatch.mjs');
+   const repairFocus={schema:'mel.max2.local-focus/v1',candidateSha:failedSha,ranges:await Promise.all([codePath,testPath].map(async path=>({path,startLine:1,endLine:1,excerptSha256:await focusHash('export const fixture = true;')})))};
+   const focusedDraft=await prepareMax2RepairReviewDraft({job:failed,env:repairEnv,council,localFocus:repairFocus,fetchImpl:repairFetch()});
+   assert.equal(focusedDraft.kind,'MAX2_REPAIR_TEACHER_DRAFT_READY',JSON.stringify(focusedDraft));
+   assert.deepEqual(focusedDraft.request.spec.local_focus,repairFocus);
+   assert.notEqual(focusedDraft.request.request_id,review.request.request_id);
+   const invalidFocus=structuredClone(repairFocus);invalidFocus.ranges[0].excerptSha256='f'.repeat(64);
+   assert.equal((await prepareMax2RepairReviewDraft({job:failed,env:repairEnv,council,localFocus:invalidFocus,fetchImpl:repairFetch()})).code,'MAX2_LOCAL_FOCUS_EXCERPT_MISMATCH');
    assert.match(review.request.request_id,/^max2-repair-[a-f0-9]{64}$/);
    const {inspectMax2RepairReviewAnswer}=await import('../src/evolution/max2-repair-evidence.js');
    const reply={request_id:review.request.request_id,target_sha:failedSha,packet_digest:review.handoff.integrity.digest,
@@ -1124,6 +1132,9 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    const {max2RepairScope,assertMax2RepairSourceBytes}=await import('../src/evolution/max2-repair-scope.js');
    const repairScope=max2RepairScope(next);
    assert.deepEqual(repairScope.files.map(f=>f.path),[codePath,testPath]);
+   const focusedScopeJob=structuredClone(next);focusedScopeJob.result_json.teacher_bridge.request.spec.local_focus=repairFocus;
+   assert.deepEqual(max2RepairScope(focusedScopeJob).localFocus,repairFocus);
+   assert.equal(await canAuthorizeMax2RepairPilot(focusedScopeJob,repairRequest),false);
    const reviewedSource=repairScope.files.map(f=>({path:f.path,content:'export const fixture = true;'}));
    assert.equal(await assertMax2RepairSourceBytes(repairScope,reviewedSource),true);
    await assert.rejects(assertMax2RepairSourceBytes(repairScope,[...reviewedSource,{path:'src/extra.js',content:'x'}]),{code:'MAX2_REPAIR_SOURCE_SCOPE_CHANGED'});

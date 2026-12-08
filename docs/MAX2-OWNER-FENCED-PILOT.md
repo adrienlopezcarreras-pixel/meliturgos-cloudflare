@@ -69,3 +69,6 @@ Staged repairs bypass broad source discovery and re-read only the exact Teacher-
 
 ## Repair staging compatibility
 Staging requires a real owner STOP, not only a technical pause; the preview reports the same predicate. It refuses to archive metered missions into a local-only execution lane. Review drafts reject scopes above five files or source bytes beyond the current execution contract rather than producing an unusable signed repair.
+
+## Focused repair review contract
+The owner draft can optionally supply `localFocus` at the exact failed candidate SHA. Full signed inspection bytes remain bound to the repair revision; only the explicitly hashed excerpts enter planning and coding, and the same focus is reconstructed when verifying the Teacher's signed answer. Altering scope after signing is refused. No automatic focus selection, broadening or cloud fallback is introduced.

@@ -150,7 +150,7 @@ export async function verifyMax2RepairCandidateFailure({job,env,fetchImpl=fetch}
 // Prepare, but do not queue, a new standard Teacher request. Fresh Council
 // evidence must be supplied by a separately authorized review path; never
 // run the legacy cloud Council to fill a missing LOCAL_ONLY prerequisite.
-export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fetch}={}){
+export async function prepareMax2RepairReviewDraft({job,env,council,localFocus,fetchImpl=fetch}={}){
  const fail=code=>({...wait(code),reviewQueued:false});
  try{
   const verified=await verifyMax2RepairCandidateFailure({job,env,fetchImpl});
@@ -172,12 +172,13 @@ export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fe
   const reader=createGitHubCodeReader({repository:verified.external.repository,branch:verified.external.branch,
     pinnedSha:verified.proposedReviewSha,token:env.MEL_GITHUB_TOKEN,
     fetchImpl:(url,init={})=>fetchImpl(url,{...init,redirect:'manual',signal:init.signal||AbortSignal.timeout(15000)})});
-  const evidence=[];
+  const evidence=[],full=[];
   for(const path of paths){
    const f=await reader.read(path);
    if(f.path!==path||typeof f.content!=='string'||!f.content.length)return fail('MAX2_REPAIR_SOURCE_UNVERIFIED');
    const sourceBytes=new TextEncoder().encode(f.content).length;
    if(sourceBytes>200000)return fail('MAX2_REPAIR_SOURCE_TOO_LARGE');
+   full.push(f);
    evidence.push({kind:'CODE_READ',path,sha:await planSha256(f.content),bytes:sourceBytes,
      repository:verified.external.repository,branch:verified.external.branch,source_ref:verified.proposedReviewSha});
   }
@@ -188,13 +189,17 @@ export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fe
      !paths.every(p=>[...contract.code_paths,...contract.test_paths].includes(p))||
      !paths.some(p=>contract.code_paths.includes(p))||!paths.some(p=>contract.test_paths.includes(p)))
    return fail('MAX2_REPAIR_ROADMAP_SCOPE_UNVERIFIED');
+  const {normalizeMax2LocalFocus,inspectMax2LocalFocus}=await import('./max2-local-focus.js');
+  if(localFocus!==undefined&&verified.executionPolicy!=='LOCAL_ONLY')return fail('MAX2_REPAIR_LOCAL_ONLY_REQUIRED');
+  const focus=normalizeMax2LocalFocus(localFocus,{allowedPaths:paths,inspectedPaths:paths,candidateSha:verified.proposedReviewSha});
+  if(focus)await inspectMax2LocalFocus(focus,full);
   const {createTeacherReviewRequest}=await import('../teachers/teacher-request.js');
   const request=createTeacherReviewRequest({goal:job.goal,council,
     inspection:{status:'COMPLETE',candidate_sha:verified.proposedReviewSha,evidence},
     candidate:{repository:verified.external.repository,branch:verified.external.branch,sha:verified.proposedReviewSha},
     spec:{candidate_only:true,execution_policy:verified.executionPolicy,repair_evidence_digest:verified.repairEvidenceDigest,
      external_failure_digest:verified.externalDigest,prior_publication_digest:verified.priorPublicationDigest,
-     prior_request_id:verified.priorTeacherRequestId,allowed_paths:paths,attempt:verified.attempts+1,max_attempts:verified.maxAttempts},
+     prior_request_id:verified.priorTeacherRequestId,allowed_paths:paths,attempt:verified.attempts+1,max_attempts:verified.maxAttempts,...(focus?{local_focus:focus}:{})},
     patchSummary:'Fresh review of failed candidate; no repair code generated or executed.',
     tests:verified.external.diagnostics.map(j=>({name:j.name,passed:false,run_id:verified.runId,head_sha:verified.failedSha,steps:j.steps})),
     security:{candidate_only:true,production_deploy_allowed:false,cloud_fallback_allowed:false,owner_grant_required:true},
@@ -214,7 +219,7 @@ export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fe
   return {kind:'MAX2_REPAIR_TEACHER_DRAFT_READY',request,handoff,repairEvidenceDigest:verified.repairEvidenceDigest,
     externalDigest:verified.externalDigest,reviewQueued:false,newOwnerGrantRequired:true,authorizationGranted:false,
     cloudFallbackAllowed:false,releaseAuthorized:false};
- }catch(error){return fail(error?.code==='CODE_HEAD_PIN_MISMATCH'?'MAX2_REPAIR_CANDIDATE_STALE':'MAX2_REPAIR_TEACHER_DRAFT_UNCONFIRMED');}
+ }catch(error){return fail(error?.code==='CODE_HEAD_PIN_MISMATCH'?'MAX2_REPAIR_CANDIDATE_STALE':/^MAX2_LOCAL_FOCUS_[A-Z_]+$/.test(error?.code||'')?error.code:'MAX2_REPAIR_TEACHER_DRAFT_UNCONFIRMED');}
 }
 
 
@@ -224,7 +229,7 @@ export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fe
 export async function inspectMax2RepairReviewAnswer({job,env,council,handoff,reply,fetchImpl=fetch}={}){
  const fail=code=>({...wait(code),reviewQueued:false,teacherAuthenticationVerified:false});
  try{
-  const fresh=await prepareMax2RepairReviewDraft({job,env,council,fetchImpl});
+  const fresh=await prepareMax2RepairReviewDraft({job,env,council,localFocus:handoff?.request?.spec?.local_focus,fetchImpl});
   if(fresh.kind!=='MAX2_REPAIR_TEACHER_DRAFT_READY')return fresh;
   const {verifyTeacherHandoffPacket,applyTeacherHandoffReview}=await import('../teachers/teacher-handoff-packet.js');
   await verifyTeacherHandoffPacket(handoff);

@@ -140,7 +140,7 @@ export async function handleMax2RepairOwnerRequest(request,env,{fetchImpl=fetch}
   if(!job||job.requested_by!=='mel-autonomy'||job.status!=='REPAIR_REQUIRED')return response({ok:false,...wait('MAX2_REPAIR_STAGE_SOURCE_REQUIRED')},409);
   if(body.action==='draft'){
    const {prepareMax2RepairReviewDraft}=await import('./max2-repair-evidence.js');
-   const result=await prepareMax2RepairReviewDraft({job,env,council:body.council,fetchImpl});
+   const result=await prepareMax2RepairReviewDraft({job,env,council:body.council,localFocus:body.localFocus,fetchImpl});
    const ok=result.kind==='MAX2_REPAIR_TEACHER_DRAFT_READY';
    return response({ok,...result},ok?200:409);
   }

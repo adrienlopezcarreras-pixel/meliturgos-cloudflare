@@ -1,6 +1,7 @@
 // A staged repair is narrower than its original roadmap contract. Only the
 // exact signed re-inspection bytes at the new candidate SHA are eligible.
 import {planSha256} from '../portability/atomic-dispatch.mjs';
+import {normalizeMax2LocalFocus} from './max2-local-focus.js';
 import {codeContractForRoadmapJob} from '../roadmap/roadmap-code-contracts.js';
 const fail=code=>{throw Object.assign(Error(code),{code});};
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
@@ -11,7 +12,7 @@ export function max2RepairScope(job){
  const c=codeContractForRoadmapJob(job),paths=r?.spec?.allowed_paths,e=r?.inspection?.evidence;
  if(m.schema!=='mel.max2.repair-revision/v1'||m.executionPolicy!=='LOCAL_ONLY'||!sha(m.candidateSha)||
     !digest(m.revisionDigest)||r?.target_sha!==m.candidateSha||r?.request_id!==m.teacherRequestId||
-    r?.spec?.local_focus!==undefined||!c||!Array.isArray(paths)||paths.length<2||paths.length>5||
+    !c||!Array.isArray(paths)||paths.length<2||paths.length>5||
     new Set(paths).size!==paths.length||!paths.every(p=>[...c.code_paths,...c.test_paths].includes(p))||
     !paths.some(p=>c.code_paths.includes(p))||!paths.some(p=>c.test_paths.includes(p))||
     r.inspection?.status!=='COMPLETE'||r.inspection.candidate_sha!==m.candidateSha||
@@ -24,7 +25,8 @@ export function max2RepairScope(job){
      !Number.isSafeInteger(x.bytes)||x.bytes<=0||x.bytes>200000)fail('MAX2_REPAIR_SIGNED_SCOPE_INVALID');
   return {path,sha256:x.sha,bytes:x.bytes};
  });
- return {schema:'mel.max2.repair-scope/v1',revisionDigest:m.revisionDigest,candidateSha:m.candidateSha,files};
+ const focus=normalizeMax2LocalFocus(r.spec.local_focus,{allowedPaths:paths,inspectedPaths:paths,candidateSha:m.candidateSha});
+ return {schema:'mel.max2.repair-scope/v1',revisionDigest:m.revisionDigest,candidateSha:m.candidateSha,files,...(focus?{localFocus:focus}:{})};
 }
 export async function assertMax2RepairSourceBytes(scope,files){
  if(scope?.schema!=='mel.max2.repair-scope/v1'||!Array.isArray(scope.files)||!Array.isArray(files)||files.length!==scope.files.length)

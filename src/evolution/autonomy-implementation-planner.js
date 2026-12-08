@@ -288,8 +288,10 @@ async function collectCodeContext(env, job, bridge, { fetchImpl = fetch,localOnl
     await assertMax2RepairSourceBytes(scope,full);
     const headAfter=await readApprovedHead(reader,bridge);
     if(headAfter.sha!==headBefore.sha)throw Object.assign(Error('CANDIDATE_HEAD_CHANGED_DURING_INSPECTION'),{code:'CANDIDATE_HEAD_CHANGED_DURING_INSPECTION'});
-    return {...config,candidate_sha:headAfter.sha,files:full.map(f=>({path:f.path,sha:f.sha||'',excerpt:f.content})),
-      reuse_search:{query:reuseQuery,searched_files:full.length,matches:[]},repair_scope:scope};
+    const {inspectMax2LocalFocus}=await import('./max2-local-focus.js');
+    const visible=scope.localFocus?await inspectMax2LocalFocus(scope.localFocus,full):full;
+    return {...config,candidate_sha:headAfter.sha,files:visible.map(f=>({path:f.path,sha:full.find(x=>x.path===f.path)?.sha||'',excerpt:f.content})),
+      reuse_search:{query:reuseQuery,searched_files:full.length,matches:[]},repair_scope:scope,...(scope.localFocus?{local_focus:scope.localFocus}:{})};
   }
   const fromInspection = Array.isArray(bridge?.evidence?.inspection_files) ? bridge.evidence.inspection_files : [];
   const fromSearch = [];
