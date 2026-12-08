@@ -445,7 +445,8 @@ async function prepareBridgePackageInternal({
     human_release_approval_required: true,
   };
   if (max2) {
-    bridgePreparation.max2_receipt_proof={schema:'mel.max2.bridge-publication/v1',planDigest:max2.planDigest,packageDigest:proposal.provenance.package_sha256};
+    bridgePreparation.max2_receipt_proof={schema:'mel.max2.bridge-publication/v1',planDigest:max2.planDigest,packageDigest:proposal.provenance.package_sha256,
+      publicationDigest:await sha256Hex(JSON.stringify({files,tests}))};
     if (!await max2.verify(current)) throw Object.assign(new Error('MAX2_BRIDGE_FENCE_LOST'), {code:'MAX2_BRIDGE_FENCE_LOST'});
   }
   const result = current.result_json && typeof current.result_json === 'object' ? { ...current.result_json } : {};

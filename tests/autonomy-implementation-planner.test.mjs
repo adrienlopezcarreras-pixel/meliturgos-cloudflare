@@ -639,7 +639,13 @@ test('legacy planner and bridge cannot take over a receipt-backed MAX2 mission',
 });
 
 
-for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(preparedPacket?'prepared':'generated')+' code reaches canonical Bridge without legacy Mentor or replay',async()=>{
+import {setOwnerMaxAutonomy,setAutonomyControl,getAutonomyControl} from '../src/evolution/autonomy-control.js';
+import {releaseAutonomyRuntimeLease} from '../src/evolution/autonomy-runtime-lease.js';
+import {readMax2OwnerCutover,verifyMax2BridgeAuthorization} from '../src/evolution/max2-owner-cutover.js';
+import {runMax2RuntimeHandoff} from '../src/evolution/max2-runtime-handoff.js';
+import {readyJobsFromD1} from '../src/evolution/cloud-bridge-dispatch.js';
+
+for(const [preparedPacket,runtimePilot] of [[true,false],[false,false],[false,true]])test('MAX2 '+(runtimePilot?'owner-authorized runtime pilot':preparedPacket?'candidate prepared':'candidate generated')+' code reaches canonical Bridge without legacy Mentor or replay',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -651,11 +657,36 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
   const initial=await approvedJob(f.repository,{candidateBranch:branch});
   const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] repair observed outcome and add regression',
    optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'}});
-  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
-    .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
-  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-bridge-test',now:t})).acquired,true);
-  await installNeuronCutoverSchema(db);await initializeTrackedNeuronMeter(db,{workerSha});
   const models=['@cf/openai/gpt-oss-20b','@cf/zai-org/glm-4.7-flash'],calls=[];
+  const modelSpecs=models.map(model=>({model,outputLimit:512,reservedNeurons:500}));
+  const implementationSpec=preparedPacket?null:{model:models[0],outputLimit:512,reservedNeurons:500};
+  let ownerControlVersion=1;
+  if(runtimePilot){
+   const launch={enabled:true,paused:false,source:'owner-ui-launch-gate',launch_approved_sha:workerSha,
+     launch_approved_at:new Date(t).toISOString(),launch_gate_digest:'d'.repeat(64)};
+   const active=await setOwnerMaxAutonomy(db,launch);
+   const request={schema:'mel.max2.cutover-request/v1',confirm:true,safetyReviewDigest:'e'.repeat(64),
+     jobId:job.id,candidateSha:HEAD_SHA,teacherRequestId:'approved-request',workerSha,
+     executionPolicy:'METERED_CLOUD',modelSpecs,implementationSpec,ttlMinutes:60};
+   const authorize=(overrides={})=>setOwnerMaxAutonomy(db,{...launch,expected_updated_at:active.updated_at,max2_cutover_request:request,...overrides});
+   await assert.rejects(authorize({source:'autonomous-launch-bind'}),{code:'MAX2_CUTOVER_AUTHORITY_REQUIRED'});
+   await assert.rejects(authorize({max2_cutover_request:{...request,confirm:false}}),{code:'MAX2_CUTOVER_AUTHORITY_REQUIRED'});
+   assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'previous-tick'})).acquired,true);
+   await assert.rejects(authorize(),{code:'AUTONOMY_CONTROL_CHANGED'});
+   assert.equal((await getAutonomyControl(db)).max2_cutover,undefined);
+   await releaseAutonomyRuntimeLease({db,owner:'previous-tick'});
+   const granted=await authorize();
+   ownerControlVersion=granted.owner_control_version;
+   assert.equal(granted.max2_cutover.jobId,job.id);
+   assert.equal((await readMax2OwnerCutover(db,job)).allowed,true);
+   assert.equal((await readMax2OwnerCutover(db,job,{now:granted.max2_cutover.expiresAt})).allowed,false);
+   assert.equal((await runMax2RuntimeHandoff({env:{DB:db},job})).code,'MAX2_RUNTIME_DISABLED');
+  }else{
+   await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+    .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  }
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-bridge-test'})).acquired,true);
+  await installNeuronCutoverSchema(db);await initializeTrackedNeuronMeter(db,{workerSha});
   const base='export function candidateRuntime(){ return true; }\n// MEL-WORK-01\n';
   const baseHash=createHash('sha256').update(base).digest('hex');
   const packet={roadmap_id:roadmap,tests:['test'],changes:[
@@ -668,6 +699,7 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
    return f.fetchImpl(target.replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
   };
   const env=withRuntimeNeuronMeter({...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',
+   ...(runtimePilot?{MEL_MAX2_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha}:{}),
    MEL_WORKERS_AI_ZERO_COST_PROOF_JSON:max2ZeroCostFixture(t,models),AI:{run:async(model,payload)=>{
     calls.push(model);
     if(payload.messages[0].content.includes('PLAN APPROUVÉ (données de mission)')){
@@ -679,11 +711,19 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
     }
     return {response:'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte',usage:{prompt_tokens:1000,completion_tokens:500,total_tokens:1500}};
    }}},{background:true,buildSha:workerSha,now:()=>t});
-  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion:1,teacherRequestId:'approved-request',
+  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion,teacherRequestId:'approved-request',
    leaseOwner:'max2-bridge-test',executionPolicy:'METERED_CLOUD',verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>t};
-  const modelSpecs=models.map(model=>({model,outputLimit:512,reservedNeurons:500}));
-  const implementationSpec=preparedPacket?null:{model:models[0],outputLimit:512,reservedNeurons:500};
-  const run=(overrides={})=>runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,...overrides});
+  const run=async(overrides={})=>{
+   if(!runtimePilot)return runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,...overrides});
+   const result=await runMax2RuntimeHandoff({env,job:await f.repository.get(job.id),runtimeLeaseOwner:'max2-bridge-test',fetchImpl,...overrides});
+   assert.equal(result.handled,true);
+   return {...result,package:result.bridgePreparation,activationAuthorized:false};
+  };
+  if(runtimePilot){
+   assert.equal((await run({runtimeLeaseOwner:'wrong-owner'})).code,'MAX2_RUNTIME_AUTHORITY_REQUIRED');
+   assert.equal((await run({env:{...env,MEL_INFERENCE:'local-pc'}})).code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+   assert.equal(calls.length,0);
+  }
   assert.equal((await run()).kind,'MAX2_DAG_PREPARED');
   assert.equal((await run()).kind,'MAX2_DAG_STEP_PERSISTED');
   let done=await run();
@@ -691,7 +731,8 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
    assert.equal(done.code,'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED',JSON.stringify(done));
    assert.equal((await run()).kind,'MAX2_IMPLEMENTATION_PREPARED');
    assert.equal(calls.length,2);
-   assert.equal((await run({implementationSpec:{...implementationSpec,outputLimit:513}})).code,'MAX2_IMPLEMENTATION_INTENT_CHANGED');
+   if(runtimePilot)assert.equal((await run({env:{...env,MEL_INFERENCE:'local-pc'}})).code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+   else assert.equal((await run({implementationSpec:{...implementationSpec,outputLimit:513}})).code,'MAX2_IMPLEMENTATION_INTENT_CHANGED');
    done=await run();
   }
   assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
@@ -700,6 +741,9 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
   assert.equal(done.activationAuthorized,false);assert.equal(done.releaseAuthorized,false);
   assert.deepEqual(calls,preparedPacket?models:[...models,models[0]]);
   const terminal=await f.repository.get(job.id);
+  assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).allowed,runtimePilot);
+  assert.equal((await readyJobsFromD1(db)).some(row=>row.id===job.id),runtimePilot);
+  if(!runtimePilot)assert.equal(await f.repository.claimPrepared(job.id),null,'candidate-only receipt cannot authorize a production claim');
   assert.deepEqual(terminal.files_json.map(x=>x.path),[codePath,testPath]);
   assert.equal(terminal.tests_json[0].command,'test');
   const replay=await run();
@@ -718,5 +762,17 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
   if(preparedPacket)assert.deepEqual(await f.repository.get(job.id),terminal);
   else assert.equal((await f.repository.get(job.id)).files_json[0].content,'export const tampered = true;');
   assert.deepEqual(calls,preparedPacket?models:[...models,models[0]]);
+  if(runtimePilot){
+   assert.equal((await verifyMax2BridgeAuthorization(db,await f.repository.get(job.id))).allowed,false);
+   assert.equal(await f.repository.claimPrepared(job.id),null);
+   const tampered=await f.repository.get(job.id);
+   await f.repository.update(job.id,{files_json:terminal.files_json},{expected:tampered});
+   const claimed=await f.repository.claimPrepared(job.id);
+   assert.equal(claimed?.status,'CLAIMED','exact authorized package must remain claimable');
+   await setAutonomyControl(db,{paused:true,source:'owner-ui',reason:'owner-stop'});
+   assert.equal((await verifyMax2BridgeAuthorization(db,claimed)).allowed,false,'owner stop revokes precommit authority');
+   assert.equal((await run()).kind,'WAIT');
+   assert.equal(calls.length,3);
+  }
  }finally{db.close();}
 });

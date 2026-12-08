@@ -1,3 +1,4 @@
+import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot } from './max2-owner-cutover.js';
 import { migrate } from '../persistence/migrations.js';
 
 const storedCas = Symbol('autonomy-control-stored-cas');
@@ -199,6 +200,7 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
     launch_approved_sha: /^[a-f0-9]{40}$/i.test(String(metadata.launch_approved_sha || '')) ? String(metadata.launch_approved_sha).toLowerCase() : null,
     launch_approved_at: metadata.launch_approved_at || null,
     launch_gate_digest: /^[a-f0-9]{64}$/i.test(String(metadata.launch_gate_digest || '')) ? String(metadata.launch_gate_digest).toLowerCase() : null,
+    ...(metadata.max2_cutover ? {max2_cutover:normalizeMax2OwnerCutover(metadata.max2_cutover)} : {}),
   };
   Object.defineProperty(control, storedCas, { value: [CONTROL_ID, row.last_seen, row.status, metadata.source] });
   return control;
@@ -216,6 +218,7 @@ export async function setAutonomyControl(db, {
   memoryState = null,
   expected_updated_at,
   repair,
+  max2_cutover_request,
 } = {}) {
   if (!db && !memoryState) {
     throw Object.assign(new Error('AUTONOMY_CONTROL_DB_REQUIRED'), {
@@ -292,6 +295,31 @@ export async function setAutonomyControl(db, {
       : (/^[a-f0-9]{64}$/i.test(String(launch_gate_digest || '')) ? String(launch_gate_digest).toLowerCase() : null),
   };
 
+  // Only an authenticated owner launch with a fresh CAS snapshot can
+  // authorize one clean MAX2 pilot. Never clear a pause or grant from a
+  // background writer. The actual row/lease race is fenced in the UPDATE.
+  let pilotFence='',pilotBindings=[];
+  if(max2_cutover_request!==undefined){
+    const req=normalizeMax2CutoverRequest(max2_cutover_request);
+    const reject=()=>{throw Object.assign(Error('MAX2_CUTOVER_AUTHORITY_REQUIRED'),{code:'MAX2_CUTOVER_AUTHORITY_REQUIRED',status:409});};
+    if(!db||!req||source!=='owner-ui-launch-gate'||expected_updated_at===undefined||current.updated_at===null||
+       current.paused!==false||current.max_autonomy!==true||current.owner_stopped===true||current.repair||current.repair_invalid||
+       current.launch_approved_sha!==req.workerSha||next.paused!==false||next.max_autonomy!==true||
+       next.launch_approved_sha!==req.workerSha||!next.launch_gate_digest||current.max2_cutover)reject();
+    const row=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(req.jobId).first();
+    const job=row?{...row,result_json:JSON.parse(row.result_json||'{}')}:null;
+    if(!canAuthorizeMax2Pilot(job,req))reject();
+    const grant=sealMax2OwnerCutover(req,next);if(!grant)reject();
+    next.max2_cutover=grant;
+    pilotFence=" AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat' AND status LIKE 'LEASED:%' AND last_seen>?)"+
+      " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=?)";
+    pilotBindings=[Date.now(),job.id,row.updated_at,row.result_json];
+  }else if(current.max2_cutover&&next.paused===false&&next.max_autonomy===true&&next.repair==null&&
+      next.owner_control_version===current.max2_cutover.ownerControlVersion&&next.launch_approved_sha===current.max2_cutover.workerSha&&
+      next.launch_gate_digest===current.max2_cutover.launchGateDigest){
+    next.max2_cutover=current.max2_cutover;
+  }
+
   if (!db) {
     memoryState.control = { ...next };
     return { ...next };
@@ -310,8 +338,8 @@ export async function setAutonomyControl(db, {
   if (expected_updated_at !== undefined || (!ownerActor && current.updated_at !== null)) {
     const result = await db.prepare(`UPDATE dev_bridge_state
       SET last_seen=?,status=?,metadata_json=?
-      WHERE ${AUTONOMY_CONTROL_CAS_PREDICATE}`)
-      .bind(next.updated_at, next.status, JSON.stringify(next), ...autonomyControlCasValues(current)).run();
+      WHERE ${AUTONOMY_CONTROL_CAS_PREDICATE}${pilotFence}`)
+      .bind(next.updated_at, next.status, JSON.stringify(next), ...autonomyControlCasValues(current),...pilotBindings).run();
     if (Number(result?.meta?.changes ?? result?.changes ?? 0) !== 1) {
       throw Object.assign(new Error('AUTONOMY_CONTROL_CHANGED'), { code: 'AUTONOMY_CONTROL_CHANGED', status: 409 });
     }
@@ -339,6 +367,7 @@ export async function setOwnerMaxAutonomy(db, {
   launch_gate_digest,
   memoryState = null,
   expected_updated_at,
+  max2_cutover_request,
 } = {}) {
   return setAutonomyControl(db, {
     paused,
@@ -350,6 +379,7 @@ export async function setOwnerMaxAutonomy(db, {
     launch_gate_digest,
     memoryState,
     expected_updated_at,
+    max2_cutover_request,
   });
 }
 

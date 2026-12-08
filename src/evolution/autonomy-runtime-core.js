@@ -1,3 +1,4 @@
+import { runMax2RuntimeHandoff } from './max2-runtime-handoff.js';
 import { objectiveVerificationProfile, isFounderVerificationGoal } from './objective-verification-profiles.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { fetchObjectiveMissionTestEvidence } from './roadmap-test-evidence.js';
@@ -55,6 +56,7 @@ export function currentAutonomyRepository(repository, epochMs = 0, { singleFligh
 const USEFUL_AUTONOMY_EVENTS = new Set([
   'JOB_COMPLETED',
   'JOB_STATE_ADVANCED',
+  'MAX2_RECEIPT_STEP_PERSISTED',
   'IMPLEMENTATION_PREPARED',
   'BRIDGE_PACKAGE_PREPARED',
   'ROADMAP_COMPLETION_ADVANCED',
@@ -809,7 +811,7 @@ export function autonomyQueueReadBlocker(state) {
     : null;
 }
 
-export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null, runtimeDeadline = null } = {}) {
+export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null, runtimeDeadline = null, runtimeLeaseOwner = null } = {}) {
   runtimeSignal?.throwIfAborted();
   const jobRepository = repository || new D1DevJobRepository(env.DB);
   const activityEpoch = epochMs ?? await readActivityListEpoch(env?.DB, { strict: true });
@@ -909,6 +911,29 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   globalThis.__melTickStage = 'ensure-next-job';
   const ensured = await supervisor.ensureNextJob();
   let job = ensured.job;
+  // A MAX2-selected mission is handled here before any legacy optional
+  // proof, Council round, repair mutation or Mentor fallback.
+  if(job){
+    const pilot=await runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl});
+    runtimeSignal?.throwIfAborted();
+    if(pilot.handled){
+      const current=await jobRepository.get(job.id),state=await supervisor.state();
+      const events=pilot.advanced?['MAX2_RECEIPT_STEP_PERSISTED']:[];
+      if(pilot.bridgePreparation?.status==='READY'&&pilot.bridgePreparation.reused!==true)events.push('BRIDGE_PACKAGE_PREPARED');
+      if(ensured.created===true)events.push('JOB_CREATED');
+      if(completions?.completed?.length)events.push('JOB_COMPLETED');
+      const advanced=autonomyTickAdvanced(events);
+      return {ok:true,advanced,progress:{advanced,events,outcome:autonomyTickOutcome({advanced,waitingExternal:!advanced,workRemaining:true}),
+        work_remaining:true,waiting_external:!advanced,block_reason:pilot.code||null,active_jobs:1,job_id:job.id,job_status:current?.status||job.status,
+        completed_roadmap_items:(state.completedIds||[]).filter(id=>!id.startsWith('ROADMAP-PROOF-')).length,next_roadmap_id:state.next?.id||null},
+        reconciliation,candidate_ci:candidateCI,completions,ensured:{created:ensured.created,next:ensured.next||null},
+        job:{id:job.id,status:current?.status||job.status,goal:job.goal,roadmap_id:job.optional_context?.roadmap_id||null},
+        implementation:pilot.implementation?{status:pilot.implementation.status}:null,bridge_preparation:pilot.bridgePreparation?{
+          status:pilot.bridgePreparation.status,reused:pilot.bridgePreparation.reused===true,candidate_sha:pilot.bridgePreparation.candidate_sha,
+          candidate_branch:pilot.bridgePreparation.candidate_branch,files:pilot.bridgePreparation.files,tests:pilot.bridgePreparation.tests}:null,
+        max2:{kind:pilot.kind,code:pilot.code,releaseAuthorized:false,cloudFallbackAllowed:false},next:state.next};
+    }
+  }
   // Admission into the passive D1 queue is not permission to run a model.
   // Losing the atomic slot race means this tick does no fresh Council work.
   if (job?.requested_by === 'mel-autonomy' && String(job.status || '').toUpperCase() === 'QUEUED') {
