@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {sqliteD1} from '../helpers/sqlite-d1.mjs';
+import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
+import {withRuntimeNeuronMeter} from '../../src/augmentio/neuron-meter-entry.js';
+import {installNeuronCutoverSchema,initializeTrackedNeuronMeter,admitTrackedLegacyCall,closeTrackedLegacyCall} from '../../src/augmentio/neuron-cutover.js';
+import {readNeuronBudget,measureTextNeurons} from '../../src/augmentio/neuron-budget.js';
+import {createMax2ProviderOperation,createMax2ProviderJournal} from '../../src/evolution/max2-provider-journal.js';
+
+const workerSha='a'.repeat(40), candidateSha='b'.repeat(40), model='@cf/openai/gpt-oss-20b';
+const now=Date.parse('2026-12-03T10:00:00Z'),day='2026-12-03';
+const inputs={messages:[{role:'user',content:'isolated test'}],max_tokens:512};
+const output={response:'A bounded proposal',usage:{prompt_tokens:1000,completion_tokens:500,total_tokens:1500}};
+const measured=measureTextNeurons(model,output.usage);
+
+async function fixture(fn){
+ const db=sqliteD1();
+ try{
+  const repository=new D1DevJobRepository(db);
+  const job=await repository.create({id:'job-max2',goal:'isolated provider journal',requested_by:'mel-autonomy'});
+  const approved=await repository.update(job.id,{status:'TEACHER_APPROVED',result_json:{teacher_bridge:{status:'ANSWERED',
+   request:{request_id:'teacher-1',candidate:{branch:'candidate/mel-clean-autonomy',sha:candidateSha}},
+   review:{request_id:'teacher-1',development_allowed:true,verdict:'APPROVE_PLAN'}}}});
+  const args={jobId:job.id,nodeId:'plan-1',jobRevision:approved.updated_at,candidateSha,teacherRequestId:'teacher-1',ownerControlVersion:1,workerSha,model,inputs,reservedNeurons:100};
+  const operation=await createMax2ProviderOperation(args);
+  await installNeuronCutoverSchema(db);await initializeTrackedNeuronMeter(db,{workerSha});
+  const journal=createMax2ProviderJournal({db,repository,operation});
+  const open=()=>admitTrackedLegacyCall(db,{workerSha,id:operation.receiptId,now,day,cap:5300});
+  const observed={receiptId:operation.receiptId,workerSha,day,model,output,measuredNeurons:measured};
+  await fn({db,repository,operation,journal,open,observed,args});
+ }finally{db.close();}
+}
+
+test('actual canonical D1 journal joins the metered call and accounts exactly once',()=>fixture(async({db,repository,operation,journal})=>{
+ let calls=0;
+ const env=withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',AI:{run:async()=>{calls++;return output;}}},{background:true,buildSha:workerSha,now:()=>now});
+ assert.equal((await journal.observe()).kind,'NOT_STARTED');
+ const result=await env.AI.runMax2Tracked(model,inputs,{receiptId:operation.receiptId,reservedNeurons:operation.reservedNeurons,verifyFence:async()=>true,journalResult:journal.journalResult});
+ assert.equal(result.measuredNeurons,measured);
+ const evidence=await journal.observe();
+ assert.equal(evidence.kind,'MAX2_PROVIDER_RESULT_OBSERVED');assert.equal(evidence.text,output.response);
+ assert.equal(evidence.replayAllowed,false);assert.equal(evidence.activationAuthorized,false);
+ const persisted=await repository.get(operation.jobId);
+ assert.equal(persisted.result_json.max2_provider_journal.length,1);
+ assert.equal((await readNeuronBudget(db,{now})).calls,1);
+ assert.equal((await journal.observe()).resultDigest,evidence.resultDigest);
+ assert.equal(calls,1);
+}));
+
+test('journal records interrupted settlement without authorizing retry',()=>fixture(async({db,journal,open,observed})=>{
+ assert.equal((await open()).kind,'COMMITTED');
+ assert.equal((await journal.observe()).code,'MAX2_PROVIDER_OUTCOME_UNKNOWN');
+ assert.equal(await journal.journalResult(observed),true);
+ assert.equal((await journal.observe()).code,'MAX2_PROVIDER_JOURNALED_UNSETTLED');
+ assert.equal((await readNeuronBudget(db,{now})).calls,0);
+ assert.equal(await journal.journalResult(observed),false);
+}));
+
+test('foreign result and stale revision cannot enter canonical journal',()=>fixture(async({repository,journal,open,observed,operation})=>{
+ await open();
+ assert.equal(await journal.journalResult({...observed,workerSha:'c'.repeat(40)}),false);
+ await repository.update(operation.jobId,{goal:'changed'});
+ assert.equal(await journal.journalResult(observed),false);
+ assert.equal((await journal.observe()).code,'MAX2_PROVIDER_OUTCOME_UNKNOWN');
+}));
+
+test('corrupted journal and unverified accounting are not result evidence',()=>fixture(async({db,repository,operation,journal,open,observed})=>{
+ await open();
+ assert.equal(await journal.journalResult(observed),true);
+ await closeTrackedLegacyCall(db,{workerSha,id:operation.receiptId,now,state:'ACCOUNTED',spent:measured+1});
+ assert.equal((await journal.observe()).code,'MAX2_PROVIDER_ACCOUNTING_UNVERIFIED');
+ const job=await repository.get(operation.jobId);
+ const records=job.result_json.max2_provider_journal;
+ await repository.update(job.id,{result_json:{...job.result_json,max2_provider_journal:[{...records[0],text:'tampered'}]}});
+ assert.equal((await journal.observe()).code,'MAX2_PROVIDER_JOURNAL_INVALID');
+}));
+
+test('operation identity binds request and SHA without permitting revision-based replay',()=>fixture(async({args,operation})=>{
+ assert.equal((await createMax2ProviderOperation({...args,jobRevision:args.jobRevision+1})).receiptId,operation.receiptId);
+ assert.notEqual((await createMax2ProviderOperation({...args,inputs:{...inputs,max_tokens:513}})).receiptId,operation.receiptId);
+ assert.notEqual((await createMax2ProviderOperation({...args,candidateSha:'c'.repeat(40)})).receiptId,operation.receiptId);
+ await assert.rejects(createMax2ProviderOperation({...args,inputs:{...inputs,stream:true}}),{code:'MAX2_PROVIDER_OPERATION_INVALID'});
+}));
+
+test('credential-shaped output is not retained and never becomes usable evidence',()=>fixture(async({db,journal,open,observed,operation,repository})=>{
+ await open();
+ const unsafe={...observed,output:{...output,response:'Bearer '+'fixture'+'123456789'}};
+ assert.equal(await journal.journalResult(unsafe),true);
+ await closeTrackedLegacyCall(db,{workerSha,id:operation.receiptId,now,state:'ACCOUNTED',spent:measured});
+ assert.equal((await journal.observe()).code,'MAX2_PROVIDER_RESULT_UNUSABLE');
+ const job=await repository.get(operation.jobId);
+ assert.equal(job.result_json.max2_provider_journal[0].text,null);
+}));
