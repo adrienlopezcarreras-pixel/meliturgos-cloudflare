@@ -3133,6 +3133,7 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     readonly string name, approvedHash;
     readonly CngKey key;
     readonly Func<string[]> snapshot;
+    readonly Action<string> diagnostic;
     readonly ManualResetEvent stopping = new ManualResetEvent(false);
     readonly object gate = new object();
     readonly Dictionary<string,long> seen = new Dictionary<string,long>();
@@ -3145,6 +3146,37 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     static extern Microsoft.Win32.SafeHandles.SafePipeHandle CreateNamedPipe(string name,uint openMode,uint pipeMode,uint instances,uint outSize,uint inSize,uint timeout,ref SecurityAttributes sa);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint id);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool ProcessIdToSessionId(uint id,out uint session);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenThreadToken(IntPtr thread,uint access,bool openAsSelf,out IntPtr token);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(IntPtr process,uint access,out IntPtr token);
+    [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetTokenInformation(IntPtr token,int info,IntPtr data,int size,out int needed);
+    // SecurityIdentification only permits inspection. Query the actual thread token
+    // with OpenAsSelf; never fall back to the server's own identity.
+    static string TokenSid(IntPtr token)
+    {
+        int size;
+        GetTokenInformation(token,1,IntPtr.Zero,0,out size);
+        if(size<=0||size>65536)throw new InvalidDataException("LOCAL_TOKEN_SIZE");
+        IntPtr data=Marshal.AllocHGlobal(size);
+        try {
+            int actual;
+            if(!GetTokenInformation(token,1,data,size,out actual)||actual<IntPtr.Size)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(data)).Value;
+        } finally { Marshal.FreeHGlobal(data); }
+    }
+    static string ThreadSid()
+    {
+        IntPtr token;
+        if(!OpenThreadToken(GetCurrentThread(),8,true,out token))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        try{return TokenSid(token);}finally{CloseHandle(token);}
+    }
+    static string ProcessSid(Process process)
+    {
+        IntPtr token;
+        if(!OpenProcessToken(process.Handle,8,out token))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        try{return TokenSid(token);}finally{CloseHandle(token);}
+    }
     static string Hex(byte[] value) { return BitConverter.ToString(value).Replace("-","").ToLowerInvariant(); }
     static bool IsHex(string value,int length) { return value!=null && value.Length==length && value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')); }
     static string BinaryHash(string path)
@@ -3205,9 +3237,9 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             server.Start();return server;
         } catch { k.Dispose();throw; }
     }
-    internal ViaLocalStatusIpc(string pipeName,string hash,CngKey signingKey,Func<string[]> readSnapshot)
+    internal ViaLocalStatusIpc(string pipeName,string hash,CngKey signingKey,Func<string[]> readSnapshot,Action<string> report=null)
     {
-        name=pipeName;approvedHash=hash;key=signingKey;snapshot=readSnapshot;
+        name=pipeName;approvedHash=hash;key=signingKey;snapshot=readSnapshot;diagnostic=report;
         using(var p=Process.GetCurrentProcess()){session=p.SessionId;pid=p.Id;}
         using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()){sid=id.User.Value;}
         if(session<=0||!IsHex(approvedHash,64))throw new InvalidOperationException("LOCAL_SESSION_OR_PIN_INVALID");
@@ -3239,12 +3271,13 @@ internal sealed class ViaLocalStatusIpc : IDisposable
                         if(WaitHandle.WaitAny(new WaitHandle[]{stopping,wh})!=1)return;
                         pipe.EndWaitForConnection(wait);
                     }
-                    try { Serve(pipe); } catch { /* Deny without exposing secrets or internal state. */ }
+                    try { Serve(pipe); } catch(Exception ex) { Report("LOCAL_IPC_EXCEPTION:"+ex.GetType().Name+":"+ex.HResult.ToString("X8")); }
                 }
-            } catch { if(stopping.WaitOne(1000))return; }
+            } catch(Exception ex) { Report("LOCAL_PIPE_EXCEPTION:"+ex.GetType().Name+":"+ex.HResult.ToString("X8")); if(stopping.WaitOne(1000))return; }
             finally { lock(gate){active=null;} }
         }
     }
+    void Report(string code) { if(diagnostic!=null)try{diagnostic(code);}catch{} }
     static int Remaining(Stopwatch clock) { return Math.Max(0,8000-(int)Math.Min(8000,clock.ElapsedMilliseconds)); }
     void Await(IAsyncResult ar,Stopwatch clock)
     {
@@ -3268,15 +3301,15 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     {
         var clock=Stopwatch.StartNew();
         uint client,clientSession;
-        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out client)||client==0||!ProcessIdToSessionId(client,out clientSession)||clientSession!=(uint)session)return;
+        if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out client)||client==0||!ProcessIdToSessionId(client,out clientSession)||clientSession!=(uint)session){Report("LOCAL_CLIENT_SESSION_DENIED");return;}
         string request=ReadRequest(pipe,clock);
         // Verify OS peer account after receiving its message (named pipe impersonation).
         string peer=null;
-        pipe.RunAsClient(delegate { using(var identity=System.Security.Principal.WindowsIdentity.GetCurrent(true)){if(identity!=null&&identity.User!=null)peer=identity.User.Value;} });
-        if(peer!=sid)return;
+        pipe.RunAsClient(delegate { peer=ThreadSid(); });
+        if(peer!=sid){Report("LOCAL_CLIENT_TOKEN_DENIED");return;}
         using(var process=Process.GetProcessById((int)client)) {
             var started=process.StartTime;string image=process.MainModule.FileName;
-            if(process.SessionId!=session||BinaryHash(image)!=approvedHash||Remaining(clock)==0)return;
+            if(process.SessionId!=session||ProcessSid(process)!=sid||BinaryHash(image)!=approvedHash||Remaining(clock)==0){Report("LOCAL_CLIENT_BINARY_OR_IDENTITY_DENIED");return;}
             var json=new JavaScriptSerializer{MaxJsonLength=512};
             var match=System.Text.RegularExpressions.Regex.Match(request,@"\A *\{ *""challenge"" *: *""([a-f0-9]{64})"" *\} *\z");
             if(!match.Success)return;
@@ -3289,13 +3322,23 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             if(status==null||status.Length!=2||!System.Text.RegularExpressions.Regex.IsMatch(status[0]??"",@"\A[0-9]+\.[0-9]+\.[0-9]+\z")||
                 !new[]{"READY","STOPPED","UNAVAILABLE"}.Contains(status[1]))return;
             uint again;
-            if(process.HasExited||process.StartTime!=started||!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out again)||again!=client||Remaining(clock)==0)return;
+            if(process.HasExited||process.StartTime!=started||process.SessionId!=session||ProcessSid(process)!=sid||!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out again)||again!=client||Remaining(clock)==0){Report("LOCAL_CLIENT_CHANGED");return;}
             byte[] signature;
             using(var signer=new ECDsaCng(key))signature=signer.SignHash(Digest(challenge,pid,session,status[0],status[1],issued));
-            if(signature.Length!=64||Now()-issued>=10||Remaining(clock)==0)return;
+            if(signature.Length!=64||Now()-issued>=10||Remaining(clock)==0){Report("LOCAL_SIGNATURE_OR_DEADLINE_INVALID");return;}
             var reply=new Dictionary<string,object>{{"protocol",Protocol},{"challenge",challenge},{"pid",pid},{"session",session},{"engine_version",status[0]},{"mode","LOCAL_ONLY"},{"state",status[1]},{"issued_unix",issued},{"signature",Hex(signature)}};
             byte[] response=Encoding.ASCII.GetBytes(json.Serialize(reply)+"\n");
             var write=pipe.BeginWrite(response,0,response.Length,null,null);Await(write,clock);pipe.EndWrite(write);
+            // The client must be able to verify OS server PID/session after reading.
+            // Keep the handle connected until client close, but never block indefinitely
+            // in FlushFileBuffers/WaitForPipeDrain. Extra data is not another request.
+            Report("LOCAL_IPC_RESPONSE_WRITTEN");
+            var closeByte=new byte[1];
+            try {
+                var closing=pipe.BeginRead(closeByte,0,1,null,null);Await(closing,clock);
+                if(pipe.EndRead(closing)!=0)Report("LOCAL_IPC_EXTRA_DATA_DENIED");
+            } catch(IOException) { /* Normal broken pipe after client disconnect. */ }
+            catch(TimeoutException) { Report("LOCAL_IPC_CLOSE_TIMEOUT"); }
         }
     }
     public void Dispose()
