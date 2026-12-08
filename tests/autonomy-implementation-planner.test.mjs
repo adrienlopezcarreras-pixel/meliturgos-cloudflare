@@ -776,3 +776,23 @@ for(const [preparedPacket,runtimePilot] of [[true,false],[false,false],[false,tr
   }
  }finally{db.close();}
 });
+
+import {createMax2LocalPlanningMessages,validateMax2LocalModelSpecs} from '../src/evolution/autonomy-implementation-planner.js';
+test('local light planner preserves bounded exact mission context and fails instead of truncating',()=>{
+ const job={goal:'Fix canonical runtime',optional_context:{roadmap_id:'MEL-WORK-01'},result_json:{}};
+ const bridge={review:{feedback:'Keep the exact scope'}};
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:HEAD_SHA,files:[{path:'src/runtime.js',sha:'abc',excerpt:'return false;'}]};
+ const msg=createMax2LocalPlanningMessages(job,bridge,code)[0].content;
+ assert.ok(msg.includes(job.goal)&&msg.includes(bridge.review.feedback)&&msg.includes(code.files[0].excerpt));
+ assert.ok(new TextEncoder().encode(msg).length<=1900);
+ assert.throws(()=>createMax2LocalPlanningMessages({...job,goal:'x'.repeat(2000)},bridge,code),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
+ assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,{...code,branch:'main'}),{code:'MAX2_LOCAL_PLANNING_CONTEXT_REQUIRED'});
+});
+test('local planning requires two distinct pinned local artifacts without reservations',()=>{
+ const a={model:'a:1b',modelDigest:'a'.repeat(64),deviceId:'pc-1',outputLimit:256};
+ const b={model:'b:1b',modelDigest:'b'.repeat(64),deviceId:'pc-1',outputLimit:256};
+ assert.equal(validateMax2LocalModelSpecs([a,b]),true);
+ for(const patch of [{modelDigest:a.modelDigest},{model:'A:1b'},{model:'b:cloud'},{deviceId:'pc-2'},{outputLimit:513},{reservedNeurons:0}]){
+  assert.equal(validateMax2LocalModelSpecs([a,{...b,...patch}]),false);
+ }
+});
