@@ -651,3 +651,46 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
   }
   return updated.result_json.implementation_proposal;
 }
+
+
+// Candidate-only read path. Reuse the exact current planner prompt, code
+// inspection and quality gate; no proposal publication, legacy fanout or
+// automatic fallback. The production caller is intentionally unchanged.
+export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl=fetch}={}){
+ const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false});
+ try{
+  if(!env?.DB?.prepare||!job?.id||authority?.jobId!==job.id)return fail('MAX2_PLANNING_AUTHORITY_REQUIRED');
+  const {D1DevJobRepository}=await import('../dev/d1-dev-job-repository.js');
+  const {createMax2CanonicalFence}=await import('./max2-canonical-fence.js');
+  const {runMax2CandidateDag}=await import('./max2-candidate-dag.js');
+  const repository=new D1DevJobRepository(env.DB);
+  const fence=createMax2CanonicalFence({db:env.DB,repository,leaseOwner:authority.leaseOwner,operation:authority,
+    verifyOwnerCutover:authority.verifyOwnerCutover,verifyRuntimeFence:authority.verifyRuntimeFence,
+    signal:authority.signal,now:authority.now||Date.now});
+  if(!await fence())return fail('MAX2_PLANNING_FENCE_LOST');
+  const current=await repository.get(job.id);
+  const bridge=requireApproved(current);
+  const code=await collectCodeContext(env,current,bridge,{fetchImpl});
+  if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')return fail('MAX2_PLANNING_CONTEXT_MISMATCH');
+  const messages=[{role:'user',content:planningPrompt(current,bridge,code)}];
+  const dag=current.result_json?.work_dag;
+  if(!Array.isArray(dag?.nodes)||dag.nodes.length>16)return fail('MAX2_PLANNING_DAG_REQUIRED');
+  const inputsByNode=Object.fromEntries(dag.nodes.map(n=>[n.id,{messages,max_tokens:n.payload?.outputLimit}]));
+  const evidence=await runMax2CandidateDag({...authority,env,inputsByNode,planningEvidenceOnly:true,expectedPlanningMessages:messages});
+  if(evidence.kind!=='MAX2_PLANNING_EVIDENCE_OBSERVED')return evidence;
+  if(!await fence())return fail('MAX2_PLANNING_FENCE_LOST');
+  // Do not repair by calling the legacy fanout. An invalid result remains a
+  // wait, pending a separately approved bounded repair.
+  for(const candidate of evidence.candidates){
+   try{
+    const text=requireProvableImplementationDecision(implementationDecisionGoal(current),candidate.text);
+    return {kind:'MAX2_PLANNING_QUALITY_VALIDATED',jobId:current.id,candidateSha:code.candidate_sha,
+     selected:{provider:'workers-ai:'+candidate.model,model:candidate.model,text,receiptId:candidate.receiptId,resultDigest:candidate.resultDigest},
+     providersAttempted:evidence.providersAttempted,activationAuthorized:false,releaseAuthorized:false,proposalPersisted:false};
+   }catch(error){
+    if(!['IMPLEMENTATION_QUALITY_CONTRACT_MISSING','IMPLEMENTATION_UNPROVABLE_VERIFY_EXISTING'].includes(error?.code))throw error;
+   }
+  }
+  return fail('MAX2_PLANNING_QUALITY_NOT_PROVEN');
+ }catch(error){return fail(typeof error?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_PLANNING_INSPECTION_UNCONFIRMED');}
+}
