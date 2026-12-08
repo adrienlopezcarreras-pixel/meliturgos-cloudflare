@@ -15,7 +15,7 @@ export async function createMax2LocalOperation(args={}){
  const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,inputs}=args;
  const base={jobId,nodeId,candidateSha,ownerControlVersion,phase,policy};
  if(validateMax2LocalOperation(base).kind==='WAIT'||!sha(workerSha)||!id(teacherRequestId)||!id(deviceId)||
-    typeof model!=='string'||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)||
+    typeof model!=='string'||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)||/cloud/i.test(model)||
     !Number.isSafeInteger(jobRevision)||jobRevision<=0||
     !inputs||!Array.isArray(inputs.messages)||!inputs.messages.length||inputs.messages.length>8||
     !inputs.messages.every(m=>m&&['system','assistant','user'].includes(m.role)&&typeof m.content==='string'&&m.content.trim()&&Object.keys(m).every(k=>['role','content'].includes(k)))||
@@ -42,6 +42,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    const d=await db.prepare('SELECT id,platform,halted,last_seen_at,metadata FROM computer_devices WHERE id=? LIMIT 1').bind(op.deviceId).first();
    if(!d||d.platform!=='windows')return false;
    const m=JSON.parse(d.metadata);
+   if(m.local_only_ollama_contract!=='v1'||m.remote_access_enabled!==true)return false;
    const readiness=getOwnerCompanionComputeReadiness({...d,metadata:m},{now:now()});
    if(!readiness.allowed||readiness.profile!=='light'||readiness.effective_profile!=='light')return false;
    return evaluateMax2LocalAdmission(op,{ownerPaused:false,safetyStop:false,ownerControlVersion:op.ownerControlVersion,
@@ -71,7 +72,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    const plan=JSON.parse(row.plan_json), result=JSON.parse(row.result_json);
    if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||
-      plan.steps[0].payload?.model!==op.model||plan.steps[0].payload?.required_compute_profile!=='light'||
+      plan.steps[0].payload?.model!==op.model||plan.steps[0].payload?.local_only!==true||plan.steps[0].payload?.required_compute_profile!=='light'||
       JSON.stringify(plan.steps[0].payload?.messages)!==JSON.stringify(payload.messages)||
       plan.steps[0].payload?.max_tokens!==payload.max_tokens||plan.steps[0].payload?.owner_inference_deadline_ms!==record.deadlineAt||
       !Number.isSafeInteger(row.created_at)||row.created_at<=0||
@@ -96,7 +97,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    beforeDispatch:async(receipt,{sessionId,planJson})=>{
     if(receipt.device_id!==op.deviceId||receipt.action!=='sovereignty.ai.invoke'||!await localReady())return false;
     const plan=JSON.parse(planJson), p=plan.steps?.[0]?.payload;
-    if(p?.model!==op.model||p.required_compute_profile!=='light'||
+    if(p?.model!==op.model||p.local_only!==true||p.required_compute_profile!=='light'||
        JSON.stringify(p.messages)!==JSON.stringify(payload.messages)||p.max_tokens!==payload.max_tokens)return false;
     const {job,records,record}=await current();
     if(record||records.length>=32||job.updated_at!==op.jobRevision)return false;
@@ -109,7 +110,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     return JSON.stringify(saved)===JSON.stringify(next)&&await localReady();
    }});
   await execute({capability:'sovereignty.ai',action:'invoke',signal,
-   payload:{model:op.model,messages:payload.messages,max_tokens:payload.max_tokens,temperature:0,required_compute_profile:'light'}});
+   payload:{model:op.model,messages:payload.messages,max_tokens:payload.max_tokens,temperature:0,local_only:true,required_compute_profile:'light'}});
   return observe();
  }catch{return wait('MAX2_LOCAL_STEP_UNCONFIRMED');}
 }
