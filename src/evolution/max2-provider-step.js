@@ -12,7 +12,7 @@ const safeCode=e=>typeof e?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(e.code)?e
 
 export async function runMax2CandidateProviderStep({
  env,repository,leaseOwner,operation,inputs,executionPolicy,
- verifyOwnerCutover,verifyRuntimeFence,signal,now=Date.now
+ verifyOwnerCutover,verifyRuntimeFence,signal,now=Date.now,observeOnly=false
 }={}){
  // An explicitly local-only task must never reach the cloud binding, even
  // when Ollama is unavailable. The local execution lane is separate.
@@ -33,6 +33,8 @@ export async function runMax2CandidateProviderStep({
   const observed=await journal.observe();
   if(observed.kind==='MAX2_PROVIDER_RESULT_OBSERVED')
    return await fence()?observed:wait('MAX2_PROVIDER_STEP_FENCE_LOST');
+  // A read-only evidence consumer may neither settle a receipt nor dispatch.
+  if(observeOnly===true)return observed.kind==='NOT_STARTED'?wait('MAX2_PROVIDER_RECEIPT_ABSENT'):observed;
   if(observed.code==='MAX2_PROVIDER_JOURNALED_UNSETTLED')
    return journal.reconcile({verifyFence:fence,now});
   if(observed.kind!=='NOT_STARTED')return observed;
