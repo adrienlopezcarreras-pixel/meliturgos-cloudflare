@@ -794,8 +794,8 @@ static class MelApp
                 if(parsed!=null)version=parsed.ToString(3);
             }
             if(Exiting||!CompanionRunning()||!HasSignedControlGrant(true))return new[]{version,"STOPPED"};
-            var view=ReadDevExecutorView();
-            if(view==null||S(view,"local_status_contract")!="v1"||S(view,"local_status_engine_version")!=version)return new[]{version,"UNAVAILABLE"};
+            var view=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(MelDir,"dev-executor-view.json")));
+            if(view==null||Convert.ToInt32(view["engine_pid"])!=CompanionProcess.Id||S(view,"local_status_contract")!="v1"||S(view,"local_status_engine_version")!=version)return new[]{version,"UNAVAILABLE"};
             long age=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-Convert.ToInt64(view["observed_at"]);
             if(age<0||age>=8000||Convert.ToInt64(view["local_status_engine_start_ms"])!=new DateTimeOffset(CompanionProcess.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds())return new[]{version,"UNAVAILABLE"};
             string state=S(view,"local_status_state");
@@ -3205,14 +3205,14 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             server.Start();return server;
         } catch { k.Dispose();throw; }
     }
-    ViaLocalStatusIpc(string pipeName,string hash,CngKey signingKey,Func<string[]> readSnapshot)
+    internal ViaLocalStatusIpc(string pipeName,string hash,CngKey signingKey,Func<string[]> readSnapshot)
     {
         name=pipeName;approvedHash=hash;key=signingKey;snapshot=readSnapshot;
         using(var p=Process.GetCurrentProcess()){session=p.SessionId;pid=p.Id;}
         using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()){sid=id.User.Value;}
         if(session<=0||!IsHex(approvedHash,64))throw new InvalidOperationException("LOCAL_SESSION_OR_PIN_INVALID");
     }
-    void Start() { thread=new Thread(Loop){IsBackground=true,Name="VIA read-only local status"};thread.Start(); }
+    internal void Start() { thread=new Thread(Loop){IsBackground=true,Name="VIA read-only local status"};thread.Start(); }
     System.IO.Pipes.NamedPipeServerStream OpenPipe()
     {
         // Protected DACL, current user only; REJECT_REMOTE_CLIENTS at kernel level.
@@ -3278,10 +3278,9 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             var started=process.StartTime;string image=process.MainModule.FileName;
             if(process.SessionId!=session||BinaryHash(image)!=approvedHash||Remaining(clock)==0)return;
             var json=new JavaScriptSerializer{MaxJsonLength=512};
-            var input=json.Deserialize<Dictionary<string,object>>(request);
-            if(input==null||input.Count!=1||!input.ContainsKey("challenge"))return;
-            string challenge=input["challenge"] as string;
-            if(!IsHex(challenge,64))return;
+            var match=System.Text.RegularExpressions.Regex.Match(request,@"\A *\{ *""challenge"" *: *""([a-f0-9]{64})"" *\} *\z");
+            if(!match.Success)return;
+            string challenge=match.Groups[1].Value;
             long issued=Now();
             foreach(var expired in seen.Where(x=>issued-x.Value>=10).Select(x=>x.Key).ToArray())seen.Remove(expired);
             if(seen.ContainsKey(challenge)||seen.Count>=256)return;
