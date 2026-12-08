@@ -16,6 +16,11 @@ const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
 export async function prepareMax2RepairRevision({job,env,council,handoff,reply,attestation,fetchImpl=fetch}={}){
  try{
   if(job?.requested_by!=='mel-autonomy'||job.status!=='REPAIR_REQUIRED')return wait('MAX2_REPAIR_STAGE_SOURCE_REQUIRED');
+  // The only implemented repair executor is LOCAL_ONLY. Never archive a
+  // metered mission into a revision that cannot receive an execution grant.
+  const source=await inspectMax2RepairEvidence(job);
+  if(source.kind!=='MAX2_REPAIR_REVIEW_EVIDENCE_READY')return source;
+  if(source.executionPolicy!=='LOCAL_ONLY')return wait('MAX2_REPAIR_STAGE_LOCAL_ONLY_REQUIRED');
   const matched=await authenticateMax2RepairReviewAnswer({job,env,council,handoff,reply,attestation,fetchImpl});
   if(matched.kind!=='MAX2_REPAIR_TEACHER_AUTHENTICATED')return matched;
   const prior=await inspectMax2RepairEvidence(job);
@@ -74,7 +79,7 @@ export async function stageMax2RepairRevision({env,jobId,confirmation,council,ha
    return wait('MAX2_REPAIR_STAGE_CONFIRMATION_REQUIRED');
   const control=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
   const c=JSON.parse(control?.metadata_json||'{}');
-  if(control?.status!=='PAUSED'||c.paused!==true||c.max_autonomy!==false||c.max2_cutover||c.repair||c.repair_invalid||
+  if(control?.status!=='PAUSED'||c.paused!==true||c.max_autonomy!==false||c.owner_stopped!==true||c.max2_cutover||c.repair||c.repair_invalid||
      c.owner_control_version!==confirmation.ownerControlVersion)return wait('MAX2_REPAIR_STAGE_STOP_REQUIRED');
   const raw=await db.prepare('SELECT * FROM dev_jobs WHERE id=?').bind(jobId).first();
   if(!raw||raw.status!=='REPAIR_REQUIRED'||raw.requested_by!=='mel-autonomy')return wait('MAX2_REPAIR_STAGE_SOURCE_REQUIRED');
@@ -143,7 +148,7 @@ export async function handleMax2RepairOwnerRequest(request,env,{fetchImpl=fetch}
   if(draft.kind!=='MAX2_REPAIR_REVISION_PREPARED')return response({ok:false,...draft},409);
   const row=await env.DB.prepare('SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
   const c=JSON.parse(row?.metadata_json||'{}');
-  const stopped=row?.status==='PAUSED'&&c.paused===true&&c.max_autonomy===false&&!c.max2_cutover&&!c.repair&&!c.repair_invalid;
+  const stopped=row?.status==='PAUSED'&&c.paused===true&&c.max_autonomy===false&&c.owner_stopped===true&&!c.max2_cutover&&!c.repair&&!c.repair_invalid;
   return response({ok:true,kind:draft.kind,marker:draft.marker,ownerControlVersion:c.owner_control_version??null,
    ownerStopObserved:stopped,newOwnerGrantRequired:true,authorizationGranted:false,cloudFallbackAllowed:false,releaseAuthorized:false});
  }catch{return response({ok:false,...wait('MAX2_REPAIR_OWNER_REQUEST_UNCONFIRMED')},409);}

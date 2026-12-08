@@ -66,3 +66,6 @@ A staged repair is excluded from all legacy planner/Bridge entry points even bef
 
 ## Signed repair source scope
 Staged repairs bypass broad source discovery and re-read only the exact Teacher-reviewed existing files. Both planning and coder verify full SHA-256 and UTF-8 byte lengths. The request's bounded CI failure diagnostics enter the local planning prompt, VERIFY_EXISTING is forbidden for an observed failure, and old prepared packages are not selected for a repair. Overlarge repair sources remain fail-closed pending a separately signed focused repair contract.
+
+## Repair staging compatibility
+Staging requires a real owner STOP, not only a technical pause; the preview reports the same predicate. It refuses to archive metered missions into a local-only execution lane. Review drafts reject scopes above five files or source bytes beyond the current execution contract rather than producing an unusable signed repair.

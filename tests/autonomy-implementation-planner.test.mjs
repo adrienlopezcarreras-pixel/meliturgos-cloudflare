@@ -1078,6 +1078,12 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    const stop=await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
    assert.equal((await run()).kind,'WAIT');
    const stagedArgs={...stageArgs,confirmation:{...stageArgs.confirmation,ownerControlVersion:stop.owner_control_version}};
+   // A technical pause without an actual owner STOP is not sufficient.
+   const stopRow=await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
+   const technical=JSON.parse(stopRow.metadata_json);delete technical.owner_stopped;
+   await db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(JSON.stringify(technical),'mel-autonomy-control').run();
+   assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_STOP_REQUIRED');
+   await db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(stopRow.metadata_json,'mel-autonomy-control').run();
    assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_CAS_CONFLICT');
    await db.prepare("DELETE FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat'").run();
    assert.equal((await stageMax2RepairRevision({...stagedArgs,confirmation:{...stagedArgs.confirmation,revisionDigest:'a'.repeat(64)}})).code,'MAX2_REPAIR_STAGE_CONFIRMATION_MISMATCH');

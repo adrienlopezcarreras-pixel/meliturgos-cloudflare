@@ -165,7 +165,7 @@ export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fe
       council.status!=='DEGRADED'||council.development_allowed!==false))
    return fail('MAX2_REPAIR_LOCAL_COUNCIL_CONTRACT_REQUIRED');
   const paths=job.result_json.bridge_preparation.files;
-  if(!Array.isArray(paths)||!paths.length||paths.length>8||new Set(paths).size!==paths.length||
+  if(!Array.isArray(paths)||paths.length<2||paths.length>5||new Set(paths).size!==paths.length||
      paths.some(p=>typeof p!=='string'||p.length>240||! /^(?:src|tests)\/[A-Za-z0-9_./-]+$/.test(p)||p.split('/').some(s=>!s||s==='.'||s==='..')))
    return fail('MAX2_REPAIR_SCOPE_INVALID');
   const {createGitHubCodeReader}=await import('../capabilities/github-code-capabilities.js');
@@ -176,7 +176,9 @@ export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fe
   for(const path of paths){
    const f=await reader.read(path);
    if(f.path!==path||typeof f.content!=='string'||!f.content.length)return fail('MAX2_REPAIR_SOURCE_UNVERIFIED');
-   evidence.push({kind:'CODE_READ',path,sha:await planSha256(f.content),bytes:new TextEncoder().encode(f.content).length,
+   const sourceBytes=new TextEncoder().encode(f.content).length;
+   if(sourceBytes>200000)return fail('MAX2_REPAIR_SOURCE_TOO_LARGE');
+   evidence.push({kind:'CODE_READ',path,sha:await planSha256(f.content),bytes:sourceBytes,
      repository:verified.external.repository,branch:verified.external.branch,source_ref:verified.proposedReviewSha});
   }
   if((await reader.head()).sha!==verified.proposedReviewSha)return fail('MAX2_REPAIR_CANDIDATE_STALE');
