@@ -310,3 +310,28 @@ test('MEL WORK denies same-key replay while owner STOP is active', async () => {
     assert.deepEqual((await restarted.get(job.id)).result_json.mel_work.lease,lease);
   } finally {db.close();}
 });
+
+test('MEL WORK refuses live-lease mutations after an external job status transition in memory and D1', async () => {
+  for (const useD1 of [false, true]) {
+    const db = useD1 ? sqliteD1() : null;
+    try {
+      const repository = new D1DevJobRepository(db);
+      for (const status of ['CANCELLED', 'FAILED', 'COMPLETED', 'PLANNING']) {
+        const job = await repository.create({ id: 'status-fence-' + status, requested_by: 'via-test', goal: 'status fence' });
+        const options = { agentId: 'companion-win-01', idempotencyKey: 'claim:status-fence:' + status, now: 20_000_000, leaseMs: 60_000 };
+        assert.ok(await repository.claimMelWork(job.id, options));
+        await repository.update(job.id, { status });
+        const before = await repository.get(job.id);
+        assert.equal(before.status, status);
+        assert.ok(before.result_json.mel_work.lease.expires_at > options.now + 1000);
+        const later = { ...options, now: options.now + 1000 };
+        assert.equal(await repository.heartbeatMelWork(job.id, later), null, status + ': heartbeat');
+        assert.equal(await repository.checkpointMelWork(job.id, {
+          ...later, checkpoint: { sequence: 1, phase: 'resume', progress: 10, source_sha: 'e'.repeat(40) },
+        }), null, status + ': checkpoint');
+        assert.equal(await repository.finalizeMelWork(job.id, { ...later, outcome: 'COMPLETED' }), null, status + ': finalize');
+        assert.deepEqual(await repository.get(job.id), before);
+      }
+    } finally { db?.close(); }
+  }
+});
