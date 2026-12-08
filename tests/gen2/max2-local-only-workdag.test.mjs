@@ -6,7 +6,7 @@ import { bindLocalPcWorkersAi } from '../../src/models/local-pc-model.js';
 import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
 const sha='a'.repeat(40),model='qwen2.5:1.5b';
-async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR',loseLeaseAfterDispatch=false,cloudModel=false}={}){
+async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR',loseLeaseAfterDispatch=false,cloudModel=false,strict=true}={}){
  let cloud=0,commands=0,neuronAccess=0,plan,cmd,session,planJson,finishedAt;
  let dag=await signWorkDagCheckpoint(createWorkDag({id:'dag',jobId:'job',goal:'local only',
   candidateSha:sha,candidateBranch:'candidate/mel-clean-autonomy',nodes:[{id:'one',kind,idempotent:true,payload:{input:'Bonjour'}}]}));
@@ -15,7 +15,7 @@ async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind=
   dag=await signWorkDagCheckpoint(next);return structuredClone(dag);
  }};
  const device=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:Date.now()-1,
-   metadata:JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:Date.now()-1,engine_version:'1.4.1',local_compute_enabled:enabled,
+   metadata:JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:Date.now()-1,engine_version:'1.5.42',local_only_ollama_contract:strict?'v1':null,local_compute_enabled:enabled,
     local_compute_profile:'light',local_compute_telemetry:{observed_at:Date.now()-1,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:true,active_jobs:0}})});
  const db={prepare(sql){
   if(/mel_ai_neuron/.test(sql))neuronAccess++;
@@ -83,4 +83,10 @@ test('restart after lease loss recovers exact local command without a second inf
  const result=await runMax2BoundedWorkDag(f.opts);
  assert.equal(result.status,'COMPLETED'); assert.equal(result.nodes[0].result.text,'Réponse locale');
  assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
+});
+
+test('old green PC engine receives no strict inference command',async()=>{
+ const f=await fixture({strict:false});
+ await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
+ assert.equal(f.commands,0); assert.equal(f.cloud,0); assert.equal(f.dag.nodes[0].status,'PENDING');
 });

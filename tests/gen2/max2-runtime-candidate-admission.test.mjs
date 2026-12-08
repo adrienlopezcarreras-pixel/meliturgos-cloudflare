@@ -63,10 +63,10 @@ test('legacy synchronous preflight cannot silently use the cloud for a selected 
   assert.equal(result.kind, 'WAIT');
   assert.equal(result.code, 'MAX2_LOCAL_READINESS_REQUIRED');
 });
-function localEnv({enabled=true,stale=false}={}) {
+function localEnv({enabled=true,stale=false,strict=true}={}) {
   const row=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:Date.now()-1,
     metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:enabled,
-      local_compute_profile:'light',engine_heartbeat_at:Date.now()-1,
+      local_compute_profile:'light',local_only_ollama_contract:strict?'v1':null,engine_heartbeat_at:Date.now()-1,
       local_compute_telemetry:{observed_at:Date.now()-(stale?20000:1),cpu_percent:10,free_ram_mb:8192,
         on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}})});
   const db={prepare(sql){
@@ -100,4 +100,8 @@ test('rejects a divergent cloud binding even if the primary AI binding is metere
   assert.equal(result.kind, 'WAIT');
   assert.equal(result.code, 'MAX2_RUNTIME_CLOUD_BINDING_DIVERGED');
   assert.equal(result.productionReadiness, false);
+});
+
+test('old Companion cannot be admitted to strict PC inference even when green',async()=>{
+ assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({strict:false}),evidence())).code,'LOCAL_AI_STRICT_ENGINE_REQUIRED');
 });

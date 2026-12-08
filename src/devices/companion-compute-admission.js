@@ -103,6 +103,8 @@ export function evaluateQueuedOptionalComputeClaim({plan,device,now=Date.now()}=
  const engineHeartbeat=Number(metadata.engine_heartbeat_at);
  if(!Number.isFinite(engineHeartbeat)||engineHeartbeat>now||now-engineHeartbeat>=35000)
    return {ok:false,code:'LOCAL_AI_ENGINE_OFFLINE'};
+ if(steps[0]?.payload?.local_only===true&&metadata.local_only_ollama_contract!=='v1')
+   return {ok:false,code:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
  const admission=evaluateMeasuredOptionalCompute({
    enabled:metadata.local_compute_enabled===true,
    profile:metadata.local_compute_profile||'off',online:true,

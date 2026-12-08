@@ -23,6 +23,7 @@ export async function readMax2LocalReadiness(env) {
     if (metadata.remote_access_enabled !== true) return wait('COMPANION_REMOTE_ACCESS_DISABLED');
     const decision = getOwnerCompanionComputeReadiness({ ...row, metadata });
     if (!decision.allowed) return wait(decision.reason || 'MAX2_LOCAL_PC_NOT_READY');
+    if (metadata.local_only_ollama_contract !== 'v1') return wait('LOCAL_AI_STRICT_ENGINE_REQUIRED');
     return { ok: true, device_id: ready.device_id, profile: decision.effective_profile,
       gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY' };
   } catch {

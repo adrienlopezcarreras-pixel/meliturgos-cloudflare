@@ -217,6 +217,8 @@ export function createCompanionSovereigntyExecutor(env,{
       if(metadata.local_compute_enabled!==true)
         return {ok:false,code:'LOCAL_COMPUTE_DISABLED'};
       if(qualifiedAction==='sovereignty.ai.invoke'){
+        if(payload?.local_only===true&&metadata.local_only_ollama_contract!=='v1')
+          return {ok:false,code:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
         const admission=evaluateMeasuredOptionalCompute({
           enabled:true,profile:metadata.local_compute_profile||'off',
           online:true,halted:Number(device.halted)===1,
