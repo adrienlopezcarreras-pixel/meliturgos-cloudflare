@@ -50,7 +50,7 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
   };
   if(!await verifyFence())return wait('MAX2_DAG_FENCE_LOST');
   // No generic executor injection; the signed node fixes the lane and request.
-  const executor=async(node,currentDag)=>{
+  const executeReceipt=async(node,currentDag,{observeOnly=false}={})=>{
    if(!validNode(node,executionPolicy)||!await verifyFence())throw deferred('MAX2_DAG_FENCE_LOST');
    const p=node.payload;
    if(!Object.hasOwn(inputsByNode,node.id))throw deferred('MAX2_DAG_INPUT_UNAVAILABLE');
@@ -63,18 +63,39 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
    const operation=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:p.phase,deviceId:p.deviceId}):
      await createMax2ProviderOperation({...args,reservedNeurons:p.reservedNeurons});
    if(operation.requestDigest!==p.requestDigest)throw deferred('MAX2_DAG_REQUEST_MISMATCH');
-   const step={env,repository,leaseOwner,operation,inputs,executionPolicy,verifyOwnerCutover,verifyRuntimeFence:verifyFence,signal,now};
+   const step={env,repository,leaseOwner,operation,inputs,executionPolicy,verifyOwnerCutover,verifyRuntimeFence:verifyFence,signal,now,observeOnly};
    const result=local?await runMax2LocalCandidateStep(step):await runMax2CandidateProviderStep(step);
    const kind=local?'MAX2_LOCAL_RESULT_OBSERVED':'MAX2_PROVIDER_RESULT_OBSERVED';
    if(result?.kind!==kind||!digest(result.resultDigest))throw deferred(result?.code||'MAX2_DAG_RESULT_UNVERIFIED');
+   return {local,result};
+  };
+  const executor=async(node,currentDag)=>{
+   const {local,result}=await executeReceipt(node,currentDag);
    // Only the verified reference enters Work-DAG. The canonical provider
    // journal / Companion command retains the original result.
    return {artifacts:[{type:'MAX2_RECEIPT',lane:executionPolicy,receiptId:local?result.operationId:result.receiptId,resultDigest:result.resultDigest}],
     resultDigest:result.resultDigest};
   };
-  const out=await runMax2BoundedWorkDag({env,store,executors:{TASK:executor},candidateSha,jobId,verifyFence,
+  // A signed DAG checkpoint is not provider proof. Validate every completed
+  // node against its original durable receipt before resuming or returning a
+  // terminal receipt. Never allow this read to dispatch or reconcile.
+  async function verifyCompleted(currentDag){
+   for(const node of currentDag.nodes.filter(n=>n.status==='COMPLETED')){
+    const {local,result}=await executeReceipt(node,currentDag,{observeOnly:true});
+    const expected={type:'MAX2_RECEIPT',lane:executionPolicy,receiptId:local?result.operationId:result.receiptId,resultDigest:result.resultDigest};
+    const same=a=>a?.type===expected.type&&a.lane===expected.lane&&a.receiptId===expected.receiptId&&a.resultDigest===expected.resultDigest;
+    if(node.result?.resultDigest!==expected.resultDigest||node.artifacts?.length!==1||!same(node.artifacts[0])||
+       currentDag.artifacts?.filter(a=>a.node_id===node.id).length!==1||
+       !same(currentDag.artifacts.find(a=>a.node_id===node.id).artifact))throw deferred('MAX2_DAG_RECEIPT_MISMATCH');
+   }
+  }
+  await verifyCompleted(dag);
+  // Terminal replay is genuinely read-only, including when a cloud binding
+  // is unavailable. The outer authority fence still has to hold.
+  const out=dag.status==='COMPLETED'&&dag.nodes.every(n=>n.status==='COMPLETED')?dag:await runMax2BoundedWorkDag({env,store,executors:{TASK:executor},candidateSha,jobId,verifyFence,
    leaseDb:env.DB,leaseOwner,signal,executionPolicy,deferIdempotent:true,now});
   if(!await verifyFence())return wait('MAX2_DAG_FENCE_LOST');
+  await verifyCompleted(out);
   const receipt=await workMissionReceipt(out);
   return {kind:receipt.status==='COMPLETED'?'MAX2_DAG_RECEIPT_OBSERVED':'MAX2_DAG_STEP_PERSISTED',receipt,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
  }catch(e){return wait(e?.code==='WORK_DAG_DEFERRED'?e.reason:'MAX2_DAG_EXECUTION_UNCONFIRMED');}
