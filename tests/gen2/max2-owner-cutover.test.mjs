@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { normalizeMax2CutoverRequest, sealMax2OwnerCutover, readMax2OwnerCutover, canAuthorizeMax2Pilot, verifyMax2BridgeAuthorization } from '../../src/evolution/max2-owner-cutover.js';
+import { runMax2RuntimeHandoff } from '../../src/evolution/max2-runtime-handoff.js';
+
+const workerSha='a'.repeat(40), candidateSha='b'.repeat(40), digest='c'.repeat(64);
+function fixture(){
+ const now=Date.now();
+ const model=(name,reservedNeurons=100)=>({model:'@cf/test/'+name,outputLimit:512,reservedNeurons});
+ const request={schema:'mel.max2.cutover-request/v1',confirm:true,jobId:'job-1',workerSha,candidateSha,
+  teacherRequestId:'teacher-1',safetyReviewDigest:digest,executionPolicy:'METERED_CLOUD',
+  modelSpecs:[model('one'),model('two')],implementationSpec:model('coder'),ttlMinutes:15};
+ const control={paused:false,max_autonomy:true,owner_stopped:false,repair:null,repair_invalid:false,
+  owner_control_version:7,launch_approved_sha:workerSha,launch_gate_digest:digest,updated_at:now-1000};
+ control.max2_cutover=sealMax2OwnerCutover(normalizeMax2CutoverRequest(request),control);
+ const job={id:'job-1',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',result_json:{
+  teacher_bridge:{status:'ANSWERED',request:{request_id:'teacher-1',candidate:{branch:'candidate/mel-clean-autonomy',sha:candidateSha}},
+   review:{request_id:'teacher-1',verdict:'APPROVE_PLAN',development_allowed:true}}}};
+ const db={prepare(sql){assert.match(sql,/SELECT status,last_seen,metadata_json FROM dev_bridge_state/);
+   return {bind(id){assert.equal(id,'mel-autonomy-control');return {first:async()=>({status:'RUNNING',last_seen:now,metadata_json:JSON.stringify(control)})}}}}};
+ return {now,request,control,job,db};
+}
+test('owner grant rejects missing confirmation, duplicate models, overspend and unsupported local grant',()=>{
+ const {request}=fixture();
+ assert.ok(normalizeMax2CutoverRequest(request));
+ for(const patch of [{confirm:false},{ttlMinutes:121},{modelSpecs:[request.modelSpecs[0],request.modelSpecs[0]]},
+   {implementationSpec:{...request.implementationSpec,reservedNeurons:5400}},{executionPolicy:'LOCAL_ONLY'}]){
+   assert.equal(normalizeMax2CutoverRequest({...request,...patch}),null);
+ }
+});
+test('clean canonical Teacher approval is required before selecting a pilot',()=>{
+ const {request,job}=fixture();
+ assert.equal(canAuthorizeMax2Pilot(job,request),true);
+ assert.equal(canAuthorizeMax2Pilot({...job,status:'CLAIMED'},request),false);
+ assert.equal(canAuthorizeMax2Pilot({...job,result_json:{...job.result_json,work_dag:{id:'old'}}},request),false);
+ job.result_json.teacher_bridge.review.development_allowed=false;
+ assert.equal(canAuthorizeMax2Pilot(job,request),false);
+});
+test('owner stop, pause, control version change and expiration deny the existing grant',async()=>{
+ for(const patch of [{owner_stopped:true},{paused:true},{owner_control_version:8},{repair_invalid:true}]){
+  const {job,db,control,now}=fixture();
+  assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,true);
+  Object.assign(control,patch);
+  const result=await readMax2OwnerCutover(db,job,{now});
+  assert.equal(result.selected,true);
+  assert.equal(result.allowed,false);
+ }
+ const {job,db,control}=fixture();
+ assert.equal((await readMax2OwnerCutover(db,job,{now:control.max2_cutover.expiresAt})).allowed,false);
+});
+test('runtime selected pilot cannot invoke cloud when PC mode is explicit, even if cloud binding is present',async()=>{
+ const {job,db}=fixture();
+ let calls=0;
+ const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+ const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha,
+   MEL_INFERENCE:'local-pc',AI:cloud,MEL_CLOUD_AI:cloud},job,runtimeLeaseOwner:'lease-1'});
+ assert.equal(result.handled,true);
+ assert.equal(result.kind,'WAIT');
+ assert.equal(result.code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+ assert.equal(result.cloudFallbackAllowed,false);
+ assert.equal(calls,0);
+});
+test('runtime selection remains stopped when feature disabled or owner revokes the grant',async()=>{
+ const {job,db,control}=fixture();
+ const env={DB:db,MEL_DEPLOYED_GIT_SHA:workerSha};
+ assert.equal((await runMax2RuntimeHandoff({env,job})).code,'MAX2_RUNTIME_DISABLED');
+ control.owner_stopped=true;
+ const stopped=await runMax2RuntimeHandoff({env:{...env,MEL_MAX2_RUNTIME_ENABLED:'true'},job,runtimeLeaseOwner:'lease-1'});
+ assert.equal(stopped.handled,true);
+ assert.equal(stopped.kind,'WAIT');
+ assert.equal(stopped.cloudFallbackAllowed,false);
+});
+test('marked receipt mission without a verifiable grant or complete package cannot reach Bridge',async()=>{
+ const {job,db,control}=fixture();
+ job.result_json.max2_implementation_intent={schema:'mel.max2.implementation-intent/v1'};
+ assert.equal((await verifyMax2BridgeAuthorization(db,job)).allowed,false);
+ delete control.max2_cutover;
+ const result=await verifyMax2BridgeAuthorization(db,job);
+ assert.equal(result.selected,true);
+ assert.equal(result.allowed,false);
+});
