@@ -161,3 +161,67 @@ test('direct state initialization rejects preexisting orphan receipts',async()=>
   await assert.rejects(db.prepare("INSERT INTO mel_neuron_meter_cutover(id,phase,revision,worker_sha) VALUES(1,'TRACKED_LEGACY',1,?)").bind(sha).run(),/METER_STATE_INSERT_DENIED/);
  }finally{db.close();}
 });
+
+const max2Id='max2-'+'1'.repeat(64);
+const max2Input={messages:[{role:'user',content:'isolated test'}],max_tokens:512};
+const max2Env=(db,run,options={})=>withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',AI:{run}},{buildSha:sha,now:()=>t,background:true,...options});
+const max2Contract=(overrides={})=>({receiptId:max2Id,reservedNeurons:100,verifyFence:async()=>true,journalResult:async()=>true,...overrides});
+const receiptRow=(db)=>db.prepare('SELECT state,spent FROM mel_neuron_legacy_inflight WHERE id=?').bind(max2Id).first();
+
+test('MAX2 tracked operation journals before shared accounting and cannot replay a settled call',()=>fixture(async db=>{
+ let calls=0,journaled=0;
+ const env=max2Env(db,async(m,payload)=>{calls++;assert.equal(m,model);assert.deepEqual(payload,max2Input);return result;});
+ const contract=max2Contract({journalResult:async record=>{
+  journaled++;assert.equal(record.receiptId,max2Id);assert.equal(record.workerSha,sha);
+  assert.equal((await receiptRow(db)).state,'OPEN');
+  assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
+  assert.deepEqual(record.output,result);
+  return true;
+ }});
+ const actual=await env.AI.runMax2Tracked(model,max2Input,contract);
+ assert.equal(actual.receiptId,max2Id);assert.ok(actual.measuredNeurons>0);
+ assert.equal((await receiptRow(db)).state,'ACCOUNTED');
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,1);
+ await assert.rejects(env.AI.runMax2Tracked(model,max2Input,contract),{code:'MAX2_TRACKED_ADMISSION_DENIED'});
+ assert.equal(calls,1);assert.equal(journaled,1);
+}));
+
+test('MAX2 journal loss and ambiguous provider failure never permit a second call',async()=>{
+ for(const failure of ['journal','transport','usage']){
+  await fixture(async db=>{
+   let calls=0;const env=max2Env(db,async()=>{
+    calls++;if(failure==='transport')throw Error('timeout');if(failure==='usage')return {response:'no measured usage'};return result;
+   });
+   const contract=max2Contract({journalResult:async()=>failure!=='journal'});
+   await assert.rejects(env.AI.runMax2Tracked(model,max2Input,contract));
+   assert.equal((await receiptRow(db)).state,'OPEN');
+   await assert.rejects(env.AI.runMax2Tracked(model,max2Input,contract),{code:'MAX2_TRACKED_ADMISSION_DENIED'});
+   assert.equal(calls,1);
+   assert.equal((await readNeuronCutover(db)).pending,1);
+  });
+ }
+});
+
+test('MAX2 checks owner fence after atomic admission before sending',()=>fixture(async db=>{
+ let calls=0,checks=0;const env=max2Env(db,async()=>{calls++;return result;});
+ await assert.rejects(env.AI.runMax2Tracked(model,max2Input,max2Contract({verifyFence:async()=>++checks===1})),{code:'MAX2_TRACKED_FENCE_LOST'});
+ assert.equal(calls,0);assert.equal((await receiptRow(db)).state,'NOT_SENT');
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
+}));
+
+test('MAX2 cannot use interactive or legacy bindings or exceed shared headroom',()=>fixture(async db=>{
+ let calls=0;const run=async()=>{calls++;return result;};
+ assert.equal(max2Env(db,run,{background:false}).AI.runMax2Tracked,undefined);
+ assert.equal(withRuntimeNeuronMeter({DB:db,AI:{run}},{now:()=>t,background:true}).AI.runMax2Tracked,undefined);
+ const env=max2Env(db,run);
+ await assert.rejects(env.AI.runMax2Tracked(model,max2Input,max2Contract({reservedNeurons:5400})),{code:'MAX2_TRACKED_HEADROOM_EXHAUSTED'});
+ await assert.rejects(env.AI.runMax2Tracked(model,{...max2Input,stream:true},max2Contract()),{code:'MAX2_TRACKED_INPUT_INVALID'});
+ assert.equal(calls,0);assert.equal(await receiptRow(db),null);
+}));
+
+test('MAX2 simultaneous callers share one admission and one charge',()=>fixture(async db=>{
+ let calls=0;const env=max2Env(db,async()=>{calls++;return result;});
+ const outcomes=await Promise.allSettled([env.AI.runMax2Tracked(model,max2Input,max2Contract()),env.AI.runMax2Tracked(model,max2Input,max2Contract())]);
+ assert.equal(outcomes.filter(x=>x.status==='fulfilled').length,1);
+ assert.equal(calls,1);assert.equal((await readNeuronBudget(db,{now:t})).calls,1);
+}));
