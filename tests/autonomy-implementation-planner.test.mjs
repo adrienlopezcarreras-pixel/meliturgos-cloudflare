@@ -609,3 +609,25 @@ test('MAX2 approved planner prepares, advances and validates its own canonical p
   assert.equal((await readNeuronBudget(db,{now:t})).calls,2);
  }finally{db.close();}
 });
+
+
+import {prepareApprovedBridgePackage} from '../src/evolution/autonomy-bridge-preparer.js';
+test('legacy planner and bridge cannot take over a receipt-backed MAX2 mission', async()=>{
+ const f=fixture();
+ const job=await approvedJob(f.repository);
+ for(const proof of [
+   {work_dag:{max2_authority:{schema:'mel.max2.dag-authority/v1'}}},
+   {work_dag:{nodes:[{payload:{schema:'mel.max2.receipt-step/v1'}}]}},
+   {implementation_proposal:{max2_receipt_proof:{schema:'mel.max2.planning-publication/v1'}}}
+ ]){
+  await f.repository.update(job.id,{result_json:{...job.result_json,...proof}});
+  const before=await f.repository.get(job.id);
+  let reads=0;
+  const fetchImpl=async()=>{reads++;throw Error('unexpected network');};
+  const args={env:f.env,repository:f.repository,job:before,fetchImpl};
+  await assert.rejects(prepareApprovedImplementationProposal(args),{code:'MAX2_RECEIPT_RUNTIME_REQUIRED'});
+  await assert.rejects(prepareApprovedBridgePackage(args),{code:'MAX2_RECEIPT_RUNTIME_REQUIRED'});
+  assert.equal(reads,0);assert.equal(f.aiCalls.length,0);
+  assert.deepEqual(await f.repository.get(job.id),before);
+ }
+});
