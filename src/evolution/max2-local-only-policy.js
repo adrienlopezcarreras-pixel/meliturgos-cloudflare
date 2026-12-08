@@ -5,6 +5,7 @@ import { getOwnerCompanionComputeReadiness } from '../devices/companion-compute-
 
 export function isMax2LocalOnly(env, dag = null) {
   return dag?.max2_execution_policy === 'LOCAL_ONLY' ||
+    dag?.nodes?.some(node => Boolean(node.local_receipt)) === true ||
     env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
 }
 

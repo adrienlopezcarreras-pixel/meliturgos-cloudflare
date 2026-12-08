@@ -5,9 +5,9 @@ import { runMax2BoundedWorkDag } from '../../src/evolution/max2-bounded-workdag-
 import { bindLocalPcWorkersAi } from '../../src/models/local-pc-model.js';
 import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
-const sha='a'.repeat(40),model='qwen2.5-coder:7b';
-async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR'}={}){
- let cloud=0,commands=0,neuronAccess=0,plan,cmd;
+const sha='a'.repeat(40),model='qwen2.5:1.5b';
+async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR',loseLeaseAfterDispatch=false,cloudModel=false}={}){
+ let cloud=0,commands=0,neuronAccess=0,plan,cmd,session,planJson,finishedAt;
  let dag=await signWorkDagCheckpoint(createWorkDag({id:'dag',jobId:'job',goal:'local only',
   candidateSha:sha,candidateBranch:'candidate/mel-clean-autonomy',nodes:[{id:'one',kind,idempotent:true,payload:{input:'Bonjour'}}]}));
  const store={atomicCompareAndSwap:true,load:async()=>structuredClone(dag),saveIfUnchanged:async(next,expected)=>{
@@ -16,7 +16,7 @@ async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind=
  }};
  const device=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:Date.now()-1,
    metadata:JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:Date.now()-1,engine_version:'1.4.1',local_compute_enabled:enabled,
-    local_compute_profile:'balanced',local_compute_telemetry:{observed_at:Date.now()-1,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:true,active_jobs:0}})});
+    local_compute_profile:'light',local_compute_telemetry:{observed_at:Date.now()-1,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:true,active_jobs:0}})});
  const db={prepare(sql){
   if(/mel_ai_neuron/.test(sql))neuronAccess++;
   return {async run(){return {success:true,meta:{changes:0}};},
@@ -27,29 +27,29 @@ async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind=
    if(args[0]===AUTONOMY_RUNTIME_LEASE_KEY)return {status:'LEASED:owner',last_seen:Date.now()+60000,metadata_json:JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:Date.now()+59000})};
    if(args[0]===MAINTENANCE_FENCE_ID)return {status:maintenance};
    if(sql.includes('FROM computer_devices'))return device();
-   if(sql.includes('FROM computer_commands')&&args[0]===cmd)return {status:'SUCCEEDED',result_json:JSON.stringify({outputs:[{ok:true,action:'sovereignty.ai.invoke',backend,model,text:'Réponse locale'}]})};
+   if(sql.includes('FROM computer_commands')&&args[0]===cmd)return {status:'SUCCEEDED',session_id:session,plan_json:planJson,finished_at:finishedAt,result_json:JSON.stringify({outputs:[{ok:true,action:'sovereignty.ai.invoke',backend,model:cloudModel?'qwen:cloud':model,network_scope:'localhost-only',text:'Réponse locale'}]})};
    return null;
   },
   async run(){
-   if(sql.includes('INSERT INTO computer_commands')){commands++;cmd=args[0];plan=JSON.parse(args[3]);assert.equal(dag.nodes[0].local_receipt.command_id,cmd);return {success:true,meta:{changes:1}};}
+   if(sql.includes('INSERT INTO computer_commands')){commands++;cmd=args[0];session=args[2];planJson=args[3];plan=JSON.parse(planJson);finishedAt=Date.now();assert.equal(dag.nodes[0].local_receipt.command_id,cmd);return {success:true,meta:{changes:1}};}
    return {success:true,meta:{changes:0}};
   }
  };}};}};
  const ai={run:async()=>{cloud++;throw Error('cloud forbidden');}};
  const env={DB:db,AI:ai};
  bindLocalPcWorkersAi(env,async()=>{throw Error('fallback wrapper must not run');});
- const opts={env,store,leaseDb:db,leaseOwner:'owner',jobId:'job',candidateSha:sha,verifyFence:async()=>owner,
+ const opts={env,store,leaseDb:db,leaseOwner:'owner',jobId:'job',candidateSha:sha,verifyFence:async()=>owner&&!(loseLeaseAfterDispatch&&commands>0),
   executors:{AUGMENTIO:async()=>{cloud++;throw Error('custom executor forbidden');}}};
  return {opts,get dag(){return dag;},get cloud(){return cloud;},get commands(){return commands;},get neuronAccess(){return neuronAccess;},get plan(){return plan;}};
 }
 test('existing green PC route executes through Companion with durable receipt, zero cloud and no quota access',async()=>{
  const f=await fixture();const result=await runMax2BoundedWorkDag(f.opts);
  assert.equal(result.status,'COMPLETED');assert.equal(result.nodes[0].result.backend,'ollama-localhost');assert.equal(result.nodes[0].result.added_cost,0);
- assert.equal(f.plan.steps[0].payload.model,model);assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
+ assert.equal(f.plan.steps[0].payload.model,undefined);assert.equal(result.nodes[0].result.model,model);assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
  await runMax2BoundedWorkDag(f.opts);assert.equal(f.commands,1);
 });
 test('revoked PC consent and wrong backend never trigger cloud fallback',async()=>{
- for(const config of [{enabled:false},{backend:'cloud'}]){
+ for(const config of [{enabled:false},{backend:'cloud'},{cloudModel:true}]){
   const f=await fixture(config);
   if(config.enabled===false) await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
   else assert.equal((await runMax2BoundedWorkDag(f.opts)).status,'BLOCKED');assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
@@ -71,4 +71,16 @@ test('local policy persists before dispatch and survives loss of the green marke
  delete f.opts.env.MEL_INFERENCE; delete f.opts.env.AI;
  await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
  assert.equal(f.cloud,0); assert.equal(f.commands,0);assert.equal(f.neuronAccess,0);
+});
+
+test('restart after lease loss recovers exact local command without a second inference',async()=>{
+ const f=await fixture({loseLeaseAfterDispatch:true});
+ await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'WORK_DAG_LEASE_LOST'});
+ assert.equal(f.commands,1);assert.equal(f.dag.nodes[0].status,'RUNNING');
+ assert.match(f.dag.nodes[0].local_receipt.plan_sha256,/^[a-f0-9]{64}$/);
+ f.opts.verifyFence=async()=>true;
+ delete f.opts.env.MEL_INFERENCE; delete f.opts.env.AI;
+ const result=await runMax2BoundedWorkDag(f.opts);
+ assert.equal(result.status,'COMPLETED'); assert.equal(result.nodes[0].result.text,'Réponse locale');
+ assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
 });

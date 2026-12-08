@@ -172,9 +172,11 @@ export function createCompanionSovereigntyExecutor(env,{
   persistReceipt=null,
   authorizeDispatch=null,
   dispatchReserved=null,
+  bindReceiptToPlan=false,
 }={}){
   if(!env?.DB)throw Object.assign(new Error('COMPANION_SOVEREIGNTY_DB_REQUIRED'),{code:'COMPANION_SOVEREIGNTY_DB_REQUIRED'});
 
+  if(bindReceiptToPlan===true&&typeof persistReceipt!=='function')throw new TypeError('COMPANION_RECEIPT_PERSISTENCE_INVALID');
   if(authorizeDispatch!==null&&(typeof authorizeDispatch!=='function'||typeof persistReceipt!=='function'))
     throw new TypeError('COMPANION_DISPATCH_FENCE_INVALID');
   if(dispatchReserved!==null&&(typeof dispatchReserved!=='function'||typeof persistReceipt!=='function'||authorizeDispatch!==null))
@@ -262,6 +264,7 @@ export function createCompanionSovereigntyExecutor(env,{
 
     const planJson=JSON.stringify(plan);
     const atomicDispatch=dispatchReserved!==null;
+    const exactCorrelation=atomicDispatch||bindReceiptToPlan===true;
     // Internal callers may durably record correlation before any command can run.
     let durableReceipt=null;
     if(persistReceipt!==null){
@@ -269,6 +272,7 @@ export function createCompanionSovereigntyExecutor(env,{
       const receipt=Object.freeze({
         command_id:commandId,device_id:device.id,action:qualifiedAction,
         prepared_at:now,deadline_at:now+boundedWaitMs,
+        ...(bindReceiptToPlan===true?{session_id:sessionId,plan_sha256:await planSha256(planJson)}:{}),
       });
       durableReceipt=receipt;
       try{
@@ -321,7 +325,7 @@ export function createCompanionSovereigntyExecutor(env,{
     while(!signal?.aborted&&Date.now()<deadline){
       let row;
       try{
-        row=await env.DB.prepare(`SELECT status,result_json,error_code${atomicDispatch?',session_id,plan_json':''}
+        row=await env.DB.prepare(`SELECT status,result_json,error_code${exactCorrelation?',session_id,plan_json':''}
           FROM computer_commands WHERE id=? AND device_id=? LIMIT 1`)
           .bind(commandId,device.id).first();
       }catch{
@@ -337,7 +341,7 @@ export function createCompanionSovereigntyExecutor(env,{
       // A lost batch acknowledgement can coexist with an unrelated row using
       // the same command identity. Match the durable session and exact plan
       // before accepting any status or result, even in the live polling path.
-      if(atomicDispatch&&row&&(row.session_id!==sessionId||row.plan_json!==planJson)){
+      if(exactCorrelation&&row&&(row.session_id!==sessionId||row.plan_json!==planJson)){
         return {ok:false,code:'COMPANION_SOVEREIGNTY_RECEIPT_CORRELATION_MISMATCH',
           command_id:commandId,device_id:device.id,execution_outcome:'UNKNOWN',
           work_may_still_run:true,poll_failures:pollFailures};
@@ -385,13 +389,13 @@ export function createCompanionSovereigntyExecutor(env,{
       const cancelled=await env.DB.prepare(`UPDATE computer_commands
         SET status='FAILED',finished_at=?,error_code='${stopCode}'
         WHERE id=? AND device_id=? AND status='PENDING'
-          ${atomicDispatch?'AND session_id=? AND plan_json=? AND claimed_at IS NULL AND finished_at IS NULL':''}`)
-        .bind(Date.now(),commandId,device.id,...(atomicDispatch?[sessionId,planJson]:[])).run();
+          ${exactCorrelation?'AND session_id=? AND plan_json=? AND claimed_at IS NULL AND finished_at IS NULL':''}`)
+        .bind(Date.now(),commandId,device.id,...(exactCorrelation?[sessionId,planJson]:[])).run();
       pendingCancelled=cancelled?.success!==false&&cancelled?.meta?.changes===1;
       if(pendingCancelled)finalStatus='FAILED';
       else{
         receiptDiagnosis=await inspectCompanionSovereigntyReceipt(env.DB,{commandId,deviceId:device.id,
-          ...(atomicDispatch?{expectedAction:qualifiedAction,expectedSessionId:sessionId,
+          ...(exactCorrelation?{expectedAction:qualifiedAction,expectedSessionId:sessionId,
             expectedPlanSha256:await planSha256(planJson)}:{})});
         finalStatus=receiptDiagnosis.status;
       }
