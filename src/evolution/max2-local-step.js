@@ -61,17 +61,21 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
    const {record}=await current();
    if(!record)return wait('MAX2_LOCAL_RECEIPT_ABSENT');
-   if(record.operationId!==op.operationId||record.deviceId!==op.deviceId||!id(record.commandId)||
+   if(record.schema!=='mel.max2.local-receipt/v1'||record.operationId!==op.operationId||record.deviceId!==op.deviceId||!id(record.commandId)||
+      !Number.isSafeInteger(record.deadlineAt)||record.deadlineAt<=0||
       !id(record.sessionId)||typeof record.planDigest!=='string'||!/^[a-f0-9]{64}$/.test(record.planDigest))
     return wait('MAX2_LOCAL_RECEIPT_MISMATCH');
-   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1').bind(record.commandId,op.deviceId).first();
+   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1').bind(record.commandId,op.deviceId).first();
    if(!row||row.status!=='SUCCEEDED'||row.session_id!==record.sessionId||
       typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_OUTCOME_UNKNOWN');
    const plan=JSON.parse(row.plan_json), result=JSON.parse(row.result_json);
    if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||
       plan.steps[0].payload?.model!==op.model||plan.steps[0].payload?.required_compute_profile!=='light'||
-      !Number.isSafeInteger(row.finished_at)||row.finished_at<=0||row.finished_at>record.deadlineAt||
+      JSON.stringify(plan.steps[0].payload?.messages)!==JSON.stringify(payload.messages)||
+      plan.steps[0].payload?.max_tokens!==payload.max_tokens||plan.steps[0].payload?.owner_inference_deadline_ms!==record.deadlineAt||
+      !Number.isSafeInteger(row.created_at)||row.created_at<=0||
+      !Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at||row.finished_at>=record.deadlineAt||
       evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false||
       result.outputs[0].network_scope!=='localhost-only')return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
    const resultDigest=await planSha256(row.result_json);
@@ -94,7 +98,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
        JSON.stringify(p.messages)!==JSON.stringify(payload.messages)||p.max_tokens!==payload.max_tokens)return false;
     const {job,records,record}=await current();
     if(record||records.length>=32||job.updated_at!==op.jobRevision)return false;
-    const next={operationId:op.operationId,nodeId:op.nodeId,deviceId:op.deviceId,
+    const next={schema:'mel.max2.local-receipt/v1',operationId:op.operationId,nodeId:op.nodeId,deviceId:op.deviceId,
       commandId:receipt.command_id,sessionId,planDigest:await planSha256(planJson),deadlineAt:receipt.deadline_at};
     await repository.update(op.jobId,{result_json:{...job.result_json,[field]:[...records,next]}},{expected:job});
     const saved=(await current()).record;
