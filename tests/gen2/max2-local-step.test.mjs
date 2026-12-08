@@ -87,3 +87,22 @@ test('explicit light claim refuses increased profile or load but preserves other
   assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{...device,metadata:{...device.metadata,...patch}},now}).ok,false);
  }
 });
+
+// The two shipped engine copies must retain the same owner-profile guard.
+import {readFile} from 'node:fs/promises';
+test('MAX2 light-profile guard is present in both distributed engine copies before Ollama bootstrap',async()=>{
+ const a=await readFile(new URL('../../assets/MEL-Computer-Companion.ps1',import.meta.url));
+ const d=await readFile(new URL('../../dist/MEL-Computer-Companion.ps1',import.meta.url));
+ assert.deepEqual(a,d);
+ const source=a.toString('utf8');
+ const start=source.indexOf('function Assert-SovereigntyAiPreflight(');
+ const end=source.indexOf('function Perform-SovereigntyAi(',start);
+ assert.ok(start>=0&&end>start);
+ const guard=source.slice(start,end);
+ assert.match(guard,/required_compute_profile/);
+ assert.match(guard,/\$profile -cne "light"/);
+ assert.match(guard,/throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE"/);
+ const invoke=source.slice(end,source.indexOf('switch ($operation)',end));
+ assert.ok(invoke.indexOf('Assert-SovereigntyAiPreflight')<invoke.indexOf('Get-SovereigntyLocalAiState'));
+ assert.equal(invoke.split('Assert-SovereigntyAiPreflight').length-1,2);
+});
