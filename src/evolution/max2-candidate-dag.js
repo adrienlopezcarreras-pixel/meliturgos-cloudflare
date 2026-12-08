@@ -73,7 +73,7 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
     resultDigest:result.resultDigest};
   };
   const out=await runMax2BoundedWorkDag({env,store,executors:{TASK:executor},candidateSha,jobId,verifyFence,
-   leaseDb:env.DB,leaseOwner,signal,executionPolicy,deferIdempotent:true});
+   leaseDb:env.DB,leaseOwner,signal,executionPolicy,deferIdempotent:true,now});
   if(!await verifyFence())return wait('MAX2_DAG_FENCE_LOST');
   const receipt=await workMissionReceipt(out);
   return {kind:receipt.status==='COMPLETED'?'MAX2_DAG_RECEIPT_OBSERVED':'MAX2_DAG_STEP_PERSISTED',receipt,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
