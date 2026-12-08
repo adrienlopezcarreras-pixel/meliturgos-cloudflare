@@ -38,3 +38,12 @@ test('terminal receipt is shape evidence only, never activation',()=>{
  assert.equal(r.kind,'LOCAL_RECEIPT_SHAPE_VALIDATED');
  assert.equal(r.activationAuthorized,false);
 });
+
+test('identity and receipt fields must be strings, never coerced arrays or numbers',()=>{
+ for(const field of ['jobId','nodeId','candidateSha']){
+  assert.equal(validateMax2LocalOperation({...op,[field]:[op[field]]}).kind,'WAIT');
+ }
+ assert.equal(classifyMax2LocalReceipt(op,{...receipt,operationId:['op-1']}).kind,'WAIT');
+ assert.equal(classifyMax2LocalReceipt(op,{...receipt,resultDigest:[receipt.resultDigest]}).kind,'WAIT');
+ assert.equal(evaluateMax2LocalAdmission(op,{...proof,observedAt:0},1).kind,'WAIT');
+});
