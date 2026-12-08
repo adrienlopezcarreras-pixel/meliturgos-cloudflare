@@ -23,7 +23,7 @@ function validNode(node,policy){
   ['PLAN','IMPLEMENT'].includes(p.phase)&&digest(p.requestDigest)&&
   typeof p.model==='string'&&p.model.length>0&&p.model.length<=120&&
   Number.isSafeInteger(p.outputLimit)&&p.outputLimit>0&&
-  (policy==='LOCAL_ONLY'?id(p.deviceId)&&p.outputLimit<=512:
+  (policy==='LOCAL_ONLY'?id(p.deviceId)&&p.outputLimit<=512&&(p.modelDigest===undefined||digest(p.modelDigest)):
    Number.isSafeInteger(p.reservedNeurons)&&p.reservedNeurons>0&&p.reservedNeurons<=5400&&p.outputLimit<=8192);
 }
 export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,ownerControlVersion,teacherRequestId,leaseOwner,
@@ -76,7 +76,7 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
    if(job?.result_json?.work_dag?.integrity_sha256!==currentDag.integrity_sha256)throw deferred('MAX2_DAG_CHECKPOINT_CHANGED');
    const args={...authority,nodeId:node.id,jobRevision:job.updated_at,model:p.model,inputs};
    const local=executionPolicy==='LOCAL_ONLY';
-   const operation=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:p.phase,deviceId:p.deviceId}):
+   const operation=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:p.phase,deviceId:p.deviceId,modelDigest:p.modelDigest}):
      await createMax2ProviderOperation({...args,reservedNeurons:p.reservedNeurons});
    if(operation.requestDigest!==p.requestDigest)throw deferred('MAX2_DAG_REQUEST_MISMATCH');
    const step={env,repository,leaseOwner,operation,inputs,executionPolicy,verifyOwnerCutover,verifyRuntimeFence:verifyFence,signal,now,observeOnly};
@@ -150,12 +150,12 @@ export async function prepareMax2ReceiptDag({env,jobId,candidateSha,workerSha,ow
       !Array.isArray(step.dependsOn??[])||!(step.dependsOn??[]).every(id))return wait('MAX2_DAG_CONTRACT_INVALID');
    const args={...authority,nodeId:step.nodeId,jobRevision:current.updated_at,model:step.model,inputs:step.inputs};
    const local=executionPolicy==='LOCAL_ONLY';
-   const op=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:step.phase,deviceId:step.deviceId}):
+   const op=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:step.phase,deviceId:step.deviceId,modelDigest:step.modelDigest}):
     await createMax2ProviderOperation({...args,reservedNeurons:step.reservedNeurons});
    nodes.push({id:step.nodeId,kind:'TASK',idempotent:true,depends_on:step.dependsOn??[],
     payload:{schema:'mel.max2.receipt-step/v1',policy:executionPolicy,phase:step.phase,model:op.model,
       outputLimit:step.inputs.max_tokens,requestDigest:op.requestDigest,
-      ...(local?{deviceId:op.deviceId}:{reservedNeurons:op.reservedNeurons})}});
+      ...(local?{deviceId:op.deviceId,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{})}:{reservedNeurons:op.reservedNeurons})}});
   }
   const plan=nodes.map(n=>({id:n.id,kind:n.kind,idempotent:n.idempotent,depends_on:n.depends_on,payload:n.payload}));
   const binding={schema:'mel.max2.dag-authority/v1',...authority};

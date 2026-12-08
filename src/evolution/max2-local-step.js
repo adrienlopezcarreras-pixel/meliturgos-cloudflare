@@ -10,20 +10,22 @@ const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:fal
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
 const field='max2_local_journal';
+const modelDigestValid=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 
 export async function createMax2LocalOperation(args={}){
- const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,inputs}=args;
+ const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,modelDigest,inputs}=args;
  const base={jobId,nodeId,candidateSha,ownerControlVersion,phase,policy};
  if(validateMax2LocalOperation(base).kind==='WAIT'||!sha(workerSha)||!id(teacherRequestId)||!id(deviceId)||
     typeof model!=='string'||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)||/cloud/i.test(model)||
+    (modelDigest!==undefined&&!modelDigestValid(modelDigest))||
     !Number.isSafeInteger(jobRevision)||jobRevision<=0||
     !inputs||!Array.isArray(inputs.messages)||!inputs.messages.length||inputs.messages.length>8||
     !inputs.messages.every(m=>m&&['system','assistant','user'].includes(m.role)&&typeof m.content==='string'&&m.content.trim()&&Object.keys(m).every(k=>['role','content'].includes(k)))||
     inputs.messages.reduce((n,m)=>n+m.content.length,0)>2400||
     !Number.isSafeInteger(inputs.max_tokens)||inputs.max_tokens<1||inputs.max_tokens>512||
     Object.keys(inputs).some(k=>!['messages','max_tokens'].includes(k)))throw Error('MAX2_LOCAL_OPERATION_INVALID');
- const requestDigest=await planSha256(JSON.stringify({model,messages:inputs.messages.map(m=>({role:m.role,content:m.content})),max_tokens:inputs.max_tokens}));
- const identity={...base,workerSha,teacherRequestId,deviceId,model,requestDigest};
+ const requestDigest=await planSha256(JSON.stringify({model,...(modelDigest!==undefined?{modelDigest}:{}),messages:inputs.messages.map(m=>({role:m.role,content:m.content})),max_tokens:inputs.max_tokens}));
+ const identity={...base,workerSha,teacherRequestId,deviceId,model,...(modelDigest!==undefined?{modelDigest}:{}),requestDigest};
  return Object.freeze({...identity,jobRevision,operationId:'local-'+await planSha256(JSON.stringify(identity))});
 }
 
@@ -43,6 +45,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    if(!d||d.platform!=='windows')return false;
    const m=JSON.parse(d.metadata);
    if(m.local_only_ollama_contract!=='v1'||m.remote_access_enabled!==true)return false;
+   if(op.modelDigest!==undefined&&m.local_only_model_digest_contract!=='v1')return false;
    const readiness=getOwnerCompanionComputeReadiness({...d,metadata:m},{now:now()});
    if(!readiness.allowed||readiness.profile!=='light'||readiness.effective_profile!=='light')return false;
    return evaluateMax2LocalAdmission(op,{ownerPaused:false,safetyStop:false,ownerControlVersion:op.ownerControlVersion,
@@ -72,17 +75,18 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    const plan=JSON.parse(row.plan_json), result=JSON.parse(row.result_json);
    if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||
-      plan.steps[0].payload?.model!==op.model||plan.steps[0].payload?.local_only!==true||plan.steps[0].payload?.required_compute_profile!=='light'||
+      plan.steps[0].payload?.model!==op.model||plan.steps[0].payload?.model_digest!==op.modelDigest||plan.steps[0].payload?.local_only!==true||plan.steps[0].payload?.required_compute_profile!=='light'||
       JSON.stringify(plan.steps[0].payload?.messages)!==JSON.stringify(payload.messages)||
       plan.steps[0].payload?.max_tokens!==payload.max_tokens||plan.steps[0].payload?.owner_inference_deadline_ms!==record.deadlineAt||
       !Number.isSafeInteger(row.created_at)||row.created_at<=0||
       !Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at||row.finished_at>=record.deadlineAt||
       evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false||
-      result.outputs[0].network_scope!=='localhost-only')return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
+      result.outputs[0].network_scope!=='localhost-only'||
+      (op.modelDigest!==undefined&&result.outputs[0].model_digest!==op.modelDigest))return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
    const resultDigest=await planSha256(row.result_json);
    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
    return {kind:'MAX2_LOCAL_RESULT_OBSERVED',operationId:op.operationId,commandId:record.commandId,
-    resultDigest,text:result.outputs[0].text,model:op.model,replayAllowed:false,
+    resultDigest,text:result.outputs[0].text,model:op.model,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{}),replayAllowed:false,
     cloudFallbackAllowed:false,cloudConsumptionVerified:false,activationAuthorized:false};
   }
   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
@@ -97,7 +101,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    beforeDispatch:async(receipt,{sessionId,planJson})=>{
     if(receipt.device_id!==op.deviceId||receipt.action!=='sovereignty.ai.invoke'||!await localReady())return false;
     const plan=JSON.parse(planJson), p=plan.steps?.[0]?.payload;
-    if(p?.model!==op.model||p.local_only!==true||p.required_compute_profile!=='light'||
+    if(p?.model!==op.model||p.model_digest!==op.modelDigest||p.local_only!==true||p.required_compute_profile!=='light'||
        JSON.stringify(p.messages)!==JSON.stringify(payload.messages)||p.max_tokens!==payload.max_tokens)return false;
     const {job,records,record}=await current();
     if(record||records.length>=32||job.updated_at!==op.jobRevision)return false;
@@ -110,7 +114,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     return JSON.stringify(saved)===JSON.stringify(next)&&await localReady();
    }});
   await execute({capability:'sovereignty.ai',action:'invoke',signal,
-   payload:{model:op.model,messages:payload.messages,max_tokens:payload.max_tokens,temperature:0,local_only:true,required_compute_profile:'light'}});
+   payload:{model:op.model,...(op.modelDigest!==undefined?{model_digest:op.modelDigest}:{}),messages:payload.messages,max_tokens:payload.max_tokens,temperature:0,local_only:true,required_compute_profile:'light'}});
   return observe();
  }catch{return wait('MAX2_LOCAL_STEP_UNCONFIRMED');}
 }

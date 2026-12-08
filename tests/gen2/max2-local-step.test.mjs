@@ -40,7 +40,7 @@ async function fixture(fn){
     assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata},now:Date.now()}).ok,true);
     const persisted=await repository.get(job.id);
     assert.equal(persisted.result_json.max2_local_journal[0].commandId,row.id);
-    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,model,text:'fixture answer'}]};
+    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,model,...(plan.steps[0].payload.model_digest!==undefined?{model_digest:plan.steps[0].payload.model_digest}:{}),text:'fixture answer'}]};
     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
       .bind(JSON.stringify(output),Date.now(),row.id).run();
    }
@@ -176,5 +176,29 @@ test('localhost alone does not establish a strict local result',()=>fixture(asyn
  value.outputs[0].ollama_cloud_disabled=false;
  await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(value),result.commandId).run();
  assert.equal((await run()).code,'MAX2_LOCAL_RESULT_UNVERIFIED');
+ assert.equal(dispatches(),1);
+}));
+
+test('pinned model identity binds the manifest digest and cannot use an older Companion',()=>fixture(async({run,db,metadata,args,dispatches})=>{
+ const modelDigest='d'.repeat(64);
+ const pinned=await createMax2LocalOperation({...args,modelDigest});
+ const other=await createMax2LocalOperation({...args,modelDigest:'e'.repeat(64)});
+ assert.notEqual(pinned.operationId,other.operationId);
+ assert.notEqual(pinned.requestDigest,other.requestDigest);
+ await assert.rejects(createMax2LocalOperation({...args,modelDigest:'unverified'}),/MAX2_LOCAL_OPERATION_INVALID/);
+ assert.equal((await run({operation:pinned})).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ assert.equal(dispatches(),0);
+ // Synthetic upgraded engine, not a claim about a real Companion.
+ metadata.local_only_model_digest_contract='v1';
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const result=await run({operation:pinned});
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
+ assert.equal(result.modelDigest,modelDigest);
+ const row=await db.prepare('SELECT plan_json,result_json FROM computer_commands WHERE id=?').bind(result.commandId).first();
+ assert.equal(JSON.parse(row.plan_json).steps[0].payload.model_digest,modelDigest);
+ const changed=JSON.parse(row.result_json);
+ changed.outputs[0].model_digest='e'.repeat(64);
+ await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(changed),result.commandId).run();
+ assert.equal((await run({operation:pinned})).code,'MAX2_LOCAL_RESULT_UNVERIFIED');
  assert.equal(dispatches(),1);
 }));

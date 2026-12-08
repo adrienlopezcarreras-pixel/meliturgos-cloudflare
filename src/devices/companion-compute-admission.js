@@ -105,6 +105,11 @@ export function evaluateQueuedOptionalComputeClaim({plan,device,now=Date.now()}=
    return {ok:false,code:'LOCAL_AI_ENGINE_OFFLINE'};
  if(steps[0]?.payload?.local_only===true&&metadata.local_only_ollama_contract!=='v1')
    return {ok:false,code:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
+ const pinnedDigest=steps[0]?.payload?.model_digest;
+ if(pinnedDigest!==undefined&&(steps[0]?.payload?.local_only!==true||
+   typeof pinnedDigest!=='string'||!/^[a-f0-9]{64}$/.test(pinnedDigest)||
+   metadata.local_only_model_digest_contract!=='v1'))
+   return {ok:false,code:'LOCAL_AI_MODEL_DIGEST_CONTRACT_REQUIRED'};
  const requiredProfile=steps[0]?.payload?.required_compute_profile;
  if(requiredProfile!==undefined&&(
    requiredProfile!=='light'||metadata.local_compute_profile!=='light'||
@@ -197,6 +202,10 @@ export function evaluateOptionalAiResultProof({plan,result}={}){
     (output.ollama_cloud_disabled!==true||output.network_scope!=='localhost-only'||/cloud/i.test(output.model)||
      Boolean(output.remote_host)||Boolean(output.remote_model)))
   return {ok:false,code:'LOCAL_AI_CLOUD_DISABLED_UNVERIFIED'};
+ const pinnedDigest=steps[0]?.payload?.model_digest;
+ if(pinnedDigest!==undefined&&(steps[0]?.payload?.local_only!==true||
+   typeof pinnedDigest!=='string'||!/^[a-f0-9]{64}$/.test(pinnedDigest)||output.model_digest!==pinnedDigest))
+  return {ok:false,code:'LOCAL_AI_RESULT_MODEL_DIGEST_MISMATCH'};
  const selected=steps[0]?.payload?.model;
  if(typeof selected==='string'&&selected.trim()&&selected.trim()!==output.model)
   return {ok:false,code:'LOCAL_AI_RESULT_MODEL_MISMATCH'};
