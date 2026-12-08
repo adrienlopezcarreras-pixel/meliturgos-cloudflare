@@ -184,6 +184,10 @@ export function evaluateOptionalAiResultProof({plan,result}={}){
     typeof output.model!=='string'||!output.model.trim()||
     output.model.length>240)
   return {ok:false,code:'LOCAL_AI_RESULT_PROOF_INVALID'};
+ if(steps[0]?.payload?.local_only===true&&
+    (output.ollama_cloud_disabled!==true||output.network_scope!=='localhost-only'||/cloud/i.test(output.model)||
+     Boolean(output.remote_host)||Boolean(output.remote_model)))
+  return {ok:false,code:'LOCAL_AI_CLOUD_DISABLED_UNVERIFIED'};
  const selected=steps[0]?.payload?.model;
  if(typeof selected==='string'&&selected.trim()&&selected.trim()!==output.model)
   return {ok:false,code:'LOCAL_AI_RESULT_MODEL_MISMATCH'};

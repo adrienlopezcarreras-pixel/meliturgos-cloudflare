@@ -27,7 +27,7 @@ async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind=
    if(args[0]===AUTONOMY_RUNTIME_LEASE_KEY)return {status:'LEASED:owner',last_seen:Date.now()+60000,metadata_json:JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:Date.now()+59000})};
    if(args[0]===MAINTENANCE_FENCE_ID)return {status:maintenance};
    if(sql.includes('FROM computer_devices'))return device();
-   if(sql.includes('FROM computer_commands')&&args[0]===cmd)return {status:'SUCCEEDED',session_id:session,plan_json:planJson,finished_at:finishedAt,result_json:JSON.stringify({outputs:[{ok:true,action:'sovereignty.ai.invoke',backend,model:cloudModel?'qwen:cloud':model,network_scope:'localhost-only',text:'Réponse locale'}]})};
+   if(sql.includes('FROM computer_commands')&&args[0]===cmd)return {status:'SUCCEEDED',session_id:session,plan_json:planJson,finished_at:finishedAt,result_json:JSON.stringify({outputs:[{ok:true,action:'sovereignty.ai.invoke',backend,model:cloudModel?'qwen:cloud':model,network_scope:'localhost-only',ollama_cloud_disabled:true,text:'Réponse locale'}]})};
    return null;
   },
   async run(){
@@ -45,7 +45,7 @@ async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind=
 test('existing green PC route executes through Companion with durable receipt, zero cloud and no quota access',async()=>{
  const f=await fixture();const result=await runMax2BoundedWorkDag(f.opts);
  assert.equal(result.status,'COMPLETED');assert.equal(result.nodes[0].result.backend,'ollama-localhost');assert.equal(result.nodes[0].result.added_cost,0);
- assert.equal(f.plan.steps[0].payload.model,undefined);assert.equal(result.nodes[0].result.model,model);assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
+ assert.equal(f.plan.steps[0].payload.model,undefined);assert.equal(f.plan.steps[0].payload.local_only,true);assert.equal(result.nodes[0].result.model,model);assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
  await runMax2BoundedWorkDag(f.opts);assert.equal(f.commands,1);
 });
 test('revoked PC consent and wrong backend never trigger cloud fallback',async()=>{

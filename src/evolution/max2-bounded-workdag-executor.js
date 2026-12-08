@@ -14,7 +14,7 @@ const fail = code => { throw Object.assign(new Error(code), { code }); };
 function localResult(result, commandId) {
   // Localhost alone is not a guarantee of local inference for cloud-backed
   // Ollama tags. Never accept a cloud-labelled model as local evidence.
-  if (result.network_scope !== 'localhost-only' || /cloud/i.test(result.model) ||
+  if (result.network_scope !== 'localhost-only' || result.ollama_cloud_disabled !== true || /cloud/i.test(result.model) ||
       typeof result.text !== 'string' || result.text.length > 12000)
     fail('MAX2_LOCAL_RESULT_UNVERIFIED');
   return { text: result.text, provider: 'local-companion-ai', backend: result.backend,
@@ -110,7 +110,7 @@ export async function runMax2BoundedWorkDag({
       const step = plan?.steps?.[0];
       if (plan?.schema !== 'mel.sovereignty.local-command/v1' || plan.internal_executor !== true ||
           plan.owner_authorized !== true || plan.steps?.length !== 1 ||
-          step.action !== 'sovereignty.ai.invoke' || step.payload?.owner_inference_deadline_ms !== receipt.deadline_at ||
+          step.action !== 'sovereignty.ai.invoke' || step.payload?.local_only !== true || step.payload?.owner_inference_deadline_ms !== receipt.deadline_at ||
           JSON.stringify(step.payload?.messages) !== JSON.stringify([{role:'user',content:node.payload?.input}]) ||
           !evaluateOptionalAiResultProof({plan,result:output}).ok || output.outputs[0]?.ok === false)
         fail('MAX2_LOCAL_RESULT_UNVERIFIED');
@@ -157,7 +157,7 @@ export async function runMax2BoundedWorkDag({
       authorizeDispatch: async () => { await fence(); return true; },
     });
     // Let the owner-configured Companion select an installed, profile-compatible model.
-    const payload = { messages: [{ role: 'user', content: input }],
+    const payload = { local_only: true, messages: [{ role: 'user', content: input }],
       temperature: 0, max_tokens: 512 };
     const result = await execute({ capability: 'sovereignty.ai', action: 'invoke', payload, signal });
     if (result?.ok !== true) fail(result?.code || 'MAX2_LOCAL_INFERENCE_FAILED');

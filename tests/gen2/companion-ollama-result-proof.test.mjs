@@ -21,3 +21,12 @@ test('explicit requested model must match the model used by local engine',()=>{
 test('non Ollama command retains separate validation',()=>{
  assert.equal(check({plan:{steps:[{action:'clipboard.read'}]},result:null}).ok,true);
 });
+
+test('strict LOCAL_ONLY requires actual daemon cloud-disabled evidence',()=>{
+ const strict={...plan,steps:[{...plan.steps[0],payload:{local_only:true}}]};
+ const verified={...output,network_scope:'localhost-only',ollama_cloud_disabled:true};
+ assert.equal(check({plan:strict,result:{outputs:[verified]}}).ok,true);
+ for(const patch of [{ollama_cloud_disabled:false},{ollama_cloud_disabled:undefined},{ollama_cloud_disabled:'true'},{network_scope:'unknown'},{model:'alias-cloud'},{remote_host:'remote'},{remote_model:'remote'}]){
+  assert.equal(check({plan:strict,result:{outputs:[{...verified,...patch}]}}).ok,false);
+ }
+});
