@@ -617,7 +617,7 @@ test('MAX2 approved planner prepares, advances and validates its own canonical p
 });
 
 
-import {prepareApprovedBridgePackage,prepareApprovedMax2BridgePackage} from '../src/evolution/autonomy-bridge-preparer.js';
+import {prepareApprovedBridgePackage,prepareApprovedMax2BridgePackage,runApprovedMax2MissionTick} from '../src/evolution/autonomy-bridge-preparer.js';
 test('legacy planner and bridge cannot take over a receipt-backed MAX2 mission', async()=>{
  const f=fixture();
  const job=await approvedJob(f.repository);
@@ -636,4 +636,67 @@ test('legacy planner and bridge cannot take over a receipt-backed MAX2 mission',
   assert.equal(reads,0);assert.equal(f.aiCalls.length,0);
   assert.deepEqual(await f.repository.get(job.id),before);
  }
+});
+
+
+test('MAX2 candidate mission advances one receipt per tick into the canonical prepared package without Mentor or replay',async()=>{
+ const db=sqliteD1();
+ try{
+  const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
+  const {createHash}=await import('node:crypto');
+  const f=fixture({db});
+  const branch='candidate/mel-clean-autonomy',workerSha='a'.repeat(40),t=Date.now();
+  const roadmap='MEL-AUDIT-07',contract=roadmapCodeContract(roadmap);
+  const codePath=contract.code_paths[0],testPath=contract.test_paths[0];
+  const initial=await approvedJob(f.repository,{candidateBranch:branch});
+  const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] repair observed outcome and add regression',
+   optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'}});
+  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+    .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-bridge-test',now:t})).acquired,true);
+  await installNeuronCutoverSchema(db);await initializeTrackedNeuronMeter(db,{workerSha});
+  const models=['@cf/openai/gpt-oss-20b','@cf/zai-org/glm-4.7-flash'],calls=[];
+  const base='export function candidateRuntime(){ return true; }\n// MEL-WORK-01\n';
+  const baseHash=createHash('sha256').update(base).digest('hex');
+  const packet={roadmap_id:roadmap,tests:['test'],changes:[
+    {path:codePath,content:base+'\nexport const repaired = true;\n',base_sha256:baseHash},
+    {path:testPath,content:base+'\nimport test from "node:test"; import assert from "node:assert/strict"; import { repaired } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(repaired,true));\n',base_sha256:baseHash}
+  ]};
+  const fetchImpl=url=>{
+   const target=String(url);
+   if(target.startsWith('https://raw.githubusercontent.com/')&&target.endsWith('/prepared/'+roadmap+'.json'))return Promise.resolve(Response.json(packet));
+   return f.fetchImpl(target.replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
+  };
+  const env=withRuntimeNeuronMeter({...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',
+   MEL_WORKERS_AI_ZERO_COST_PROOF_JSON:max2ZeroCostFixture(t,models),AI:{run:async(model,payload)=>{
+    calls.push(model);
+    return {response:'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte',usage:{prompt_tokens:1000,completion_tokens:500,total_tokens:1500}};
+   }}},{background:true,buildSha:workerSha,now:()=>t});
+  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion:1,teacherRequestId:'approved-request',
+   leaseOwner:'max2-bridge-test',executionPolicy:'METERED_CLOUD',verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>t};
+  const modelSpecs=models.map(model=>({model,outputLimit:512,reservedNeurons:500}));
+  const run=()=>runApprovedMax2MissionTick({env,job,authority,modelSpecs,fetchImpl});
+  assert.equal((await run()).kind,'MAX2_DAG_PREPARED');
+  assert.equal((await run()).kind,'MAX2_DAG_STEP_PERSISTED');
+  const done=await run();
+  assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
+  assert.equal(done.package.status,'READY');assert.equal(done.package.production_deploy_allowed,false);
+  assert.equal(done.package.max2_receipt_proof.schema,'mel.max2.bridge-publication/v1');
+  assert.equal(done.activationAuthorized,false);assert.equal(done.releaseAuthorized,false);
+  assert.deepEqual(calls,models);
+  const terminal=await f.repository.get(job.id);
+  assert.deepEqual(terminal.files_json.map(x=>x.path),[codePath,testPath]);
+  assert.equal(terminal.tests_json[0].command,'test');
+  const replay=await run();
+  assert.equal(replay.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(replay));
+  assert.equal(replay.package.reused,true);
+  assert.deepEqual(await f.repository.get(job.id),terminal);
+  assert.equal((await readNeuronBudget(db,{now:t})).calls,2);
+  // A new prepared revision is not silently allowed to replace a published packet.
+  packet.changes[0].content+='\n// changed prepared revision';
+  const changed=await run();
+  assert.equal(changed.code,'MAX2_BRIDGE_PACKAGE_RECONCILIATION_REQUIRED',JSON.stringify(changed));
+  assert.deepEqual(await f.repository.get(job.id),terminal);
+  assert.deepEqual(calls,models);
+ }finally{db.close();}
 });
