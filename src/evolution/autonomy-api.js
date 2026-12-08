@@ -443,6 +443,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const max2Requested=Object.hasOwn(body||{},'max2_cutover');
     if(max2Requested&&(!enabled||env.MEL_MAX2_RUNTIME_ENABLED!=='true'))
       return Response.json({ok:false,code:'MAX2_CUTOVER_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
+    if(max2Requested&&body.max2_cutover?.executionPolicy==='LOCAL_ONLY'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')
+      return Response.json({ok:false,code:'MAX2_LOCAL_RUNTIME_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
     if (enabled && current.max_autonomy === true && current.paused !== true && !max2Requested) {
       const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });

@@ -79,3 +79,34 @@ test('marked receipt mission without a verifiable grant or complete package cann
  assert.equal(result.selected,true);
  assert.equal(result.allowed,false);
 });
+
+test('local grant requires distinct pinned manifests on one exact device and no neuron reservations',()=>{
+ const {request,control}=fixture();
+ const a={model:'local-a:1b',outputLimit:256,deviceId:'pc-1',modelDigest:'d'.repeat(64)};
+ const b={model:'local-b:1b',outputLimit:256,deviceId:'pc-1',modelDigest:'e'.repeat(64)};
+ const local={...request,executionPolicy:'LOCAL_ONLY',modelSpecs:[a,b],implementationSpec:a};
+ const normalized=normalizeMax2CutoverRequest(local);
+ assert.ok(normalized);
+ assert.equal(sealMax2OwnerCutover(normalized,control).modelSpecs[0].deviceId,'pc-1');
+ for(const patch of [{modelSpecs:[a,{...b,deviceId:'pc-2'}]},{modelSpecs:[a,{...b,modelDigest:a.modelDigest}]},
+   {modelSpecs:[a,{...b,model:a.model.toUpperCase()}]},{implementationSpec:{...a,reservedNeurons:0}},
+   {implementationSpec:{...a,model:'example-cloud:latest'}},{implementationSpec:{...a,outputLimit:513}},
+   {implementationSpec:{...a,deviceId:'pc-2'}}])
+  assert.equal(normalizeMax2CutoverRequest({...local,...patch}),null);
+});
+test('local owner grant cannot dispatch until separate gate is enabled or publish Bridge in evidence-only phase',async()=>{
+ const {request,control,job,db}=fixture();
+ const a={model:'local-a:1b',outputLimit:256,deviceId:'pc-1',modelDigest:'d'.repeat(64)};
+ const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
+ control.max2_cutover=sealMax2OwnerCutover(normalizeMax2CutoverRequest({...request,executionPolicy:'LOCAL_ONLY',
+   modelSpecs:[a,b],implementationSpec:a}),control);
+ let cloudCalls=0;
+ const cloud={run(){cloudCalls++;throw Error('UNEXPECTED_CLOUD_CALL');}};
+ const out=await runMax2RuntimeHandoff({env:{DB:db,AI:cloud,MEL_MAX2_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha},job,runtimeLeaseOwner:'lease-1'});
+ assert.equal(out.code,'MAX2_LOCAL_RUNTIME_DISABLED');
+ assert.equal(out.handled,true);
+ assert.equal(out.cloudFallbackAllowed,false);
+ assert.equal(cloudCalls,0);
+ job.result_json.max2_local_journal=[{nodeId:'plan-1'}];
+ assert.equal((await verifyMax2BridgeAuthorization(db,job)).code,'MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED');
+});

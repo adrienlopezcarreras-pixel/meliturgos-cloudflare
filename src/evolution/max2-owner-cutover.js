@@ -8,14 +8,23 @@ const pos=v=>Number.isSafeInteger(v)&&v>0;
 const model=v=>v&&typeof v==='object'&&typeof v.model==='string'&&v.model.startsWith('@cf/')&&v.model.length<=120&&
  pos(v.outputLimit)&&v.outputLimit<=8192&&pos(v.reservedNeurons)&&v.reservedNeurons<=5400;
 const spec=v=>({model:v.model,outputLimit:v.outputLimit,reservedNeurons:v.reservedNeurons});
+export const isMax2LocalModelSpec=v=>Boolean(v&&typeof v==='object'&&
+ exact(v.model,/^[A-Za-z0-9_.:/-]{1,120}$/)&&!(/cloud/i.test(v.model))&&exact(v.modelDigest,DIGEST)&&exact(v.deviceId,ID)&&
+ pos(v.outputLimit)&&v.outputLimit<=512&&v.reservedNeurons===undefined);
+const localSpec=v=>({model:v.model,modelDigest:v.modelDigest,deviceId:v.deviceId,outputLimit:v.outputLimit});
 function common(v){
- return v&&exact(v.jobId,ID)&&exact(v.candidateSha,SHA)&&exact(v.workerSha,SHA)&&exact(v.teacherRequestId,ID)&&
- exact(v.safetyReviewDigest,DIGEST)&&v.executionPolicy==='METERED_CLOUD'&&Array.isArray(v.modelSpecs)&&
- v.modelSpecs.length===2&&v.modelSpecs.every(model)&&v.modelSpecs[0].model!==v.modelSpecs[1].model&&model(v.implementationSpec)&&
+ if(!(v&&exact(v.jobId,ID)&&exact(v.candidateSha,SHA)&&exact(v.workerSha,SHA)&&exact(v.teacherRequestId,ID)&&
+ exact(v.safetyReviewDigest,DIGEST)&&Array.isArray(v.modelSpecs)&&v.modelSpecs.length===2))return false;
+ if(v.executionPolicy==='LOCAL_ONLY')return v.modelSpecs.every(isMax2LocalModelSpec)&&isMax2LocalModelSpec(v.implementationSpec)&&
+ v.modelSpecs[0].model.toLowerCase()!==v.modelSpecs[1].model.toLowerCase()&&v.modelSpecs[0].modelDigest!==v.modelSpecs[1].modelDigest&&
+ v.modelSpecs[0].deviceId===v.modelSpecs[1].deviceId&&v.modelSpecs[0].deviceId===v.implementationSpec.deviceId;
+ return v.executionPolicy==='METERED_CLOUD'&&v.modelSpecs.every(model)&&
+ v.modelSpecs[0].model!==v.modelSpecs[1].model&&model(v.implementationSpec)&&
  [...v.modelSpecs,v.implementationSpec].reduce((n,s)=>n+s.reservedNeurons,0)<=5400;
 }
-function fields(v){return {jobId:v.jobId,candidateSha:v.candidateSha,workerSha:v.workerSha,teacherRequestId:v.teacherRequestId,
- safetyReviewDigest:v.safetyReviewDigest,executionPolicy:v.executionPolicy,modelSpecs:v.modelSpecs.map(spec),implementationSpec:spec(v.implementationSpec)};}
+function fields(v){const map=v.executionPolicy==='LOCAL_ONLY'?localSpec:spec;
+ return {jobId:v.jobId,candidateSha:v.candidateSha,workerSha:v.workerSha,teacherRequestId:v.teacherRequestId,
+ safetyReviewDigest:v.safetyReviewDigest,executionPolicy:v.executionPolicy,modelSpecs:v.modelSpecs.map(map),implementationSpec:map(v.implementationSpec)};}
 export function normalizeMax2CutoverRequest(v){
  if(v?.schema!=='mel.max2.cutover-request/v1'||v.confirm!==true||!common(v)||!Number.isSafeInteger(v.ttlMinutes)||v.ttlMinutes<5||v.ttlMinutes>120)return null;
  return {...fields(v),ttlMinutes:v.ttlMinutes};
@@ -78,6 +87,7 @@ export async function verifyMax2BridgeAuthorization(db,job,{now=Date.now()}={}){
   const auth=await readMax2OwnerCutover(db,job,{now});
   if(!auth.allowed)return auth;
   const g=auth.grant,j=job.result_json,dag=j.work_dag,a=dag?.max2_authority,p=j.implementation_proposal,b=j.bridge_preparation;
+  if(g.executionPolicy==='LOCAL_ONLY')return {selected:true,allowed:false,code:'MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED'};
   const binding=a?.schema==='mel.max2.dag-authority/v1'&&a.jobId===g.jobId&&a.candidateSha===g.candidateSha&&
    a.workerSha===g.workerSha&&a.ownerControlVersion===g.ownerControlVersion&&a.teacherRequestId===g.teacherRequestId&&a.executionPolicy===g.executionPolicy;
   const proof=p?.max2_receipt_proof,receipt=b?.max2_receipt_proof;
