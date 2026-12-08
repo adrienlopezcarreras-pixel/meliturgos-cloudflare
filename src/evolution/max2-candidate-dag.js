@@ -9,6 +9,7 @@ import { runMax2CandidateProviderStep } from './max2-provider-step.js';
 import { createMax2LocalOperation,runMax2LocalCandidateStep } from './max2-local-step.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { workMissionReceipt } from '../work/work-dag.js';
+import { hasDistinctProviderAttempts } from './autonomy-provider-attempts.js';
 const wait=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
@@ -25,7 +26,7 @@ function validNode(node,policy){
    Number.isSafeInteger(p.reservedNeurons)&&p.reservedNeurons>0&&p.reservedNeurons<=5400&&p.outputLimit<=8192);
 }
 export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,ownerControlVersion,teacherRequestId,leaseOwner,
- executionPolicy,verifyOwnerCutover,verifyRuntimeFence,inputsByNode,signal,now=Date.now}={}){
+ executionPolicy,verifyOwnerCutover,verifyRuntimeFence,inputsByNode,signal,now=Date.now,planningEvidenceOnly=false,expectedPlanningMessages=null}={}){
  if(!env?.DB?.prepare||!id(jobId)||!sha(candidateSha)||!sha(workerSha)||!id(teacherRequestId)||
     !Number.isSafeInteger(ownerControlVersion)||ownerControlVersion<=0||!id(leaseOwner)||
     !['LOCAL_ONLY','METERED_CLOUD'].includes(executionPolicy)||
@@ -41,6 +42,18 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
   if(!dag||dag.candidate_branch!=='candidate/mel-clean-autonomy'||dag.candidate_sha!==candidateSha||
     dag.nodes.length>16||dag.nodes.filter(n=>n.status==='RUNNING').length>1||
     !dag.nodes.every(n=>validNode(n,executionPolicy)))return wait('MAX2_DAG_CONTRACT_INVALID');
+  if(planningEvidenceOnly===true){
+   if(dag.status!=='COMPLETED'||dag.nodes.some(n=>n.status!=='COMPLETED'||n.payload.phase!=='PLAN'))
+    return wait('MAX2_PLANNING_RECEIPTS_INCOMPLETE');
+   // The current planner counts independent adapter identities, not retries.
+   // Local aliases are not independent model provenance. Do not invent it.
+   if(executionPolicy!=='METERED_CLOUD')return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+   if(!Array.isArray(expectedPlanningMessages)||!expectedPlanningMessages.length||
+      dag.nodes.some(n=>JSON.stringify(inputsByNode[n.id]?.messages)!==JSON.stringify(expectedPlanningMessages)))
+    return wait('MAX2_PLANNING_CONTEXT_MISMATCH');
+   if(!hasDistinctProviderAttempts(dag.nodes.map(n=>'workers-ai:'+n.payload.model)))
+    return wait('IMPLEMENTATION_MULTI_AI_NOT_PROVEN');
+  }
   const expectedPlan=JSON.stringify(dag.nodes.map(n=>({id:n.id,kind:n.kind,idempotent:n.idempotent,depends_on:n.depends_on,payload:n.payload})));
   const verifyFence=async()=>{
    if(!await fence())return false;
@@ -80,6 +93,7 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
   // node against its original durable receipt before resuming or returning a
   // terminal receipt. Never allow this read to dispatch or reconcile.
   async function verifyCompleted(currentDag){
+   const observations=[];
    for(const node of currentDag.nodes.filter(n=>n.status==='COMPLETED')){
     const {local,result}=await executeReceipt(node,currentDag,{observeOnly:true});
     const expected={type:'MAX2_RECEIPT',lane:executionPolicy,receiptId:local?result.operationId:result.receiptId,resultDigest:result.resultDigest};
@@ -87,9 +101,16 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
     if(node.result?.resultDigest!==expected.resultDigest||node.artifacts?.length!==1||!same(node.artifacts[0])||
        currentDag.artifacts?.filter(a=>a.node_id===node.id).length!==1||
        !same(currentDag.artifacts.find(a=>a.node_id===node.id).artifact))throw deferred('MAX2_DAG_RECEIPT_MISMATCH');
+    observations.push({nodeId:node.id,model:node.payload.model,text:result.text,receiptId:expected.receiptId,resultDigest:expected.resultDigest});
    }
+   return observations;
   }
-  await verifyCompleted(dag);
+  const completed=await verifyCompleted(dag);
+  if(planningEvidenceOnly===true){
+   if(!await verifyFence()||(await workMissionReceipt(dag)).status!=='COMPLETED')return wait('MAX2_PLANNING_RECEIPTS_INCOMPLETE');
+   return {kind:'MAX2_PLANNING_EVIDENCE_OBSERVED',candidates:completed,
+    providersAttempted:completed.map(n=>'workers-ai:'+n.model),activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+  }
   // Terminal replay is genuinely read-only, including when a cloud binding
   // is unavailable. The outer authority fence still has to hold.
   const out=dag.status==='COMPLETED'&&dag.nodes.every(n=>n.status==='COMPLETED')?dag:await runMax2BoundedWorkDag({env,store,executors:{TASK:executor},candidateSha,jobId,verifyFence,
