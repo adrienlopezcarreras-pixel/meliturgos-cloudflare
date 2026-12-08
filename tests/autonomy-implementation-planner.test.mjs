@@ -797,7 +797,7 @@ test('local planning requires two distinct pinned local artifacts without reserv
  }
 });
 
-for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'owner-fenced runtime':'candidate')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])test('MAX2 LOCAL_ONLY '+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -807,8 +807,20 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
   const roadmap='MEL-AUDIT-07',contract=roadmapCodeContract(roadmap);
   const codePath=contract.code_paths[0],testPath=contract.test_paths[0];
   const initial=await approvedJob(f.repository,{candidateBranch:branch});
+  const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
+  const sourceLine='export function candidateRuntime(){ return true; }';
+  const testLine='import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),true));';
+  const padding=Array.from({length:100},(_,i)=>'// untouched padding '+i).join('\n');
+  const sourceFiles={[codePath]:padding+'\n'+sourceLine+'\n// preserve hidden tail\n',
+    [testPath]:padding+'\n'+testLine+'\n'};
+  const localFocus=focused?{schema:'mel.max2.local-focus/v1',candidateSha:HEAD_SHA,ranges:[
+    {path:codePath,startLine:101,endLine:101,excerptSha256:await planSha256(sourceLine)},
+    {path:testPath,startLine:101,endLine:101,excerptSha256:await planSha256(testLine)}]}:null;
+  const teacher=structuredClone(initial.result_json.teacher_bridge);
+  if(focused){teacher.request.spec={local_focus:localFocus};teacher.evidence.inspection_files=[codePath,testPath];}
   const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] fix boolean and regression',
-   optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'}});
+   optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'},
+   ...(focused?{result_json:{...initial.result_json,teacher_bridge:teacher}}:{})});
   const a={model:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
   const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
   const modelSpecs=[a,b],implementationSpec=a;
@@ -851,9 +863,14 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
     assert.equal((await f.repository.get(job.id)).result_json.max2_local_journal.filter(x=>x.commandId===row.id).length,1);
     calls.push(payload.model);
     const isCoder=payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    if(focused){
+     assert.ok(!payload.messages[0].content.includes('untouched padding')&&!payload.messages[0].content.includes('preserve hidden tail'));
+     assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
+    }
     const text=isCoder?JSON.stringify({summary:'Fix boolean',edits:[
       {path:codePath,find:'return true;',replace:'return false;'},
-      {path:testPath,find:'',replace:'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),false));'}
+      ...(focused?[{path:testPath,find:'actual(),true',replace:'actual(),false'}]:
+       [{path:testPath,find:'',replace:'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),false));'}])
      ],tests:['test']}):
      'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte';
     const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,
@@ -866,6 +883,10 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
   const fetchImpl=url=>{
    const target=String(url);
    if(target.startsWith('https://raw.githubusercontent.com/')&&target.endsWith('/prepared/'+roadmap+'.json'))return Promise.resolve(new Response('missing',{status:404}));
+   if(focused&&target.startsWith('https://raw.githubusercontent.com/')){
+    const path=Object.keys(sourceFiles).find(p=>target.endsWith('/'+p));
+    if(path)return Promise.resolve(new Response(sourceFiles[path],{status:200,headers:{etag:'source-etag'}}));
+   }
    return f.fetchImpl(target.replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
   };
   const env={...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_INFERENCE:'local-pc',
@@ -891,6 +912,11 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
   const terminal=await f.repository.get(job.id),p=terminal.result_json.implementation_proposal;
   assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,2);
   assert.equal(p.max2_receipt_proof.executionPolicy,'LOCAL_ONLY');
+  if(focused){
+   assert.deepEqual(p.max2_local_focus,localFocus);
+   assert.equal(terminal.files_json.find(x=>x.path===codePath).content,sourceFiles[codePath].replace('return true;','return false;'));
+   assert.equal(terminal.files_json.find(x=>x.path===testPath).content,sourceFiles[testPath].replace('actual(),true','actual(),false'));
+  }
   assert.equal(terminal.result_json.max2_provider_journal,undefined);
   assert.equal(terminal.result_json.max2_local_journal.length,3);
   assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.executionPolicy,'LOCAL_ONLY');
