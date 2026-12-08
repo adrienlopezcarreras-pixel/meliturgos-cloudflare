@@ -228,3 +228,38 @@ test('completed DAG refuses a changed provider journal without retrying the char
  assert.equal((await readNeuronBudget(db,{now})).calls,1);
  assert.deepEqual(await seed.load(),terminal);
 }));
+
+test('planning evidence requires two distinct models, exact context and durable terminal receipts without another charge',()=>stepFixture(async({db,repository,operation,args})=>{
+ const model2='@cf/zai-org/glm-4.7-flash';
+ const second=await createMax2ProviderOperation({...args,nodeId:'plan-2',model:model2});
+ let calls=0;
+ const env=withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',
+  MEL_WORKERS_AI_ZERO_COST_PROOF_JSON:max2ZeroCostFixture(now,[model,model2]),AI:{run:async()=>{calls++;return output;}}},
+  {background:true,buildSha:workerSha,now:()=>now});
+ const seed=new DevJobWorkDagStore(repository,operation.jobId);
+ await seed.save(createWorkDag({id:'multi-plan-dag',jobId:operation.jobId,goal:'independent plans',
+  candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[operation,second].map(o=>({id:o.nodeId,kind:'TASK',idempotent:true,
+   payload:{schema:'mel.max2.receipt-step/v1',policy:'METERED_CLOUD',phase:'PLAN',model:o.model,
+    outputLimit:inputs.max_tokens,reservedNeurons:o.reservedNeurons,requestDigest:o.requestDigest}}))}));
+ const run=(overrides={})=>runMax2CandidateDag({env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'max2-test',executionPolicy:'METERED_CLOUD',
+  verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>now,
+  inputsByNode:{[operation.nodeId]:inputs,[second.nodeId]:inputs},...overrides});
+ const read=(overrides={})=>run({planningEvidenceOnly:true,expectedPlanningMessages:inputs.messages,...overrides});
+ assert.equal((await read()).code,'MAX2_PLANNING_RECEIPTS_INCOMPLETE');
+ assert.equal(calls,0);
+ assert.equal((await run()).kind,'MAX2_DAG_STEP_PERSISTED');
+ assert.equal((await read()).code,'MAX2_PLANNING_RECEIPTS_INCOMPLETE');
+ assert.equal(calls,1);
+ assert.equal((await run()).kind,'MAX2_DAG_RECEIPT_OBSERVED');
+ const terminal=await seed.load();
+ const result=await read({env:{DB:db}});
+ assert.equal(result.kind,'MAX2_PLANNING_EVIDENCE_OBSERVED',JSON.stringify(result));
+ assert.deepEqual(result.providersAttempted,['workers-ai:'+model,'workers-ai:'+model2]);
+ assert.equal(result.candidates.length,2);
+ assert.equal(result.activationAuthorized,false);
+ assert.equal((await read({expectedPlanningMessages:[{role:'user',content:'changed context'}]})).code,'MAX2_PLANNING_CONTEXT_MISMATCH');
+ assert.equal(calls,2);
+ assert.equal((await readNeuronBudget(db,{now})).calls,2);
+ assert.deepEqual(await seed.load(),terminal);
+}));
