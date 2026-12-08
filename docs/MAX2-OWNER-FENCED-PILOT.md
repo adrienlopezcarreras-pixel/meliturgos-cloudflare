@@ -60,3 +60,6 @@ The existing owner-authenticated autonomy API exposes a disabled-by-default POST
 
 ## Explicit local repair grant
 The owner launch gate can accept a new LOCAL_ONLY repair cutover bound to `repairRevisionDigest` directly from explicit owner STOP in one control CAS. It rehashes the staged marker, signed feedback, request and bounded archive chain before issuing a grant and at subsequent runtime/command authorization checks. Initial grants cannot authorize a repair, and a repair cannot switch to METERED_CLOUD. A separate disabled-by-default `MEL_MAX2_REPAIR_RUNTIME_ENABLED` flag gates the API, runtime and Companion claim/revalidation. No live flag, launch, key, or repair execution has been enabled.
+
+## Rejected code replay prevention
+A staged repair is excluded from all legacy planner/Bridge entry points even before its new DAG exists. The repair candidate path does not reuse a prebuilt packet. It compares exact contract code bytes (ignoring order, test-only changes, and reason text) against all archived rejected revisions before publication or generated package reuse. The archive is verified again and identical failed code is refused.

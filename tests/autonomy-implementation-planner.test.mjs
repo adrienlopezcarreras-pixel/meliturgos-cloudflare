@@ -1116,6 +1116,16 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
     localPublication:true,repairRevisionDigest:revision.marker.revisionDigest,modelSpecs,implementationSpec,ttlMinutes:60};
    assert.equal(await canAuthorizeMax2RepairPilot(next,repairRequest),true);
    assert.equal(canAuthorizeMax2Pilot(next,repairRequest),false);
+   const {assertMax2RepairPackageNovelty}=await import('../src/evolution/max2-repair-package-guard.js');
+   const originalFiles=next.result_json.max2_repair_archive[0].snapshot.files_json;
+   await assert.rejects(assertMax2RepairPackageNovelty(next,originalFiles),{code:'MAX2_REPAIR_REJECTED_CODE_REPLAY'});
+   const reordered=originalFiles.map(f=>({...f,reason:'different reason',content:f.path===testPath?f.content+'\\n// new test only':f.content})).reverse();
+   await assert.rejects(assertMax2RepairPackageNovelty(next,reordered),{code:'MAX2_REPAIR_REJECTED_CODE_REPLAY'});
+   assert.equal(await assertMax2RepairPackageNovelty(next,originalFiles.map(f=>({...f,content:f.path===codePath?f.content+'\\n// changed code':f.content}))),true);
+   await assert.rejects(prepareApprovedImplementationProposal({env,repository:f.repository,job:next,fetchImpl}),{code:'MAX2_RECEIPT_RUNTIME_REQUIRED'});
+   const {prepareApprovedBridgePackage}=await import('../src/evolution/autonomy-bridge-preparer.js');
+   await assert.rejects(prepareApprovedBridgePackage({env,repository:f.repository,job:next,fetchImpl}),{code:'MAX2_RECEIPT_RUNTIME_REQUIRED'});
+
    assert.equal(await canAuthorizeMax2RepairPilot(next,{...repairRequest,repairRevisionDigest:'f'.repeat(64)}),false);
    const alteredArchive=structuredClone(next);alteredArchive.result_json.max2_repair_archive[0].snapshot.goal+=' altered';
    assert.equal(await canAuthorizeMax2RepairPilot(alteredArchive,repairRequest),false);
