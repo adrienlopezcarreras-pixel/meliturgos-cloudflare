@@ -103,6 +103,8 @@ export function evaluateQueuedOptionalComputeClaim({plan,device,now=Date.now()}=
  const engineHeartbeat=Number(metadata.engine_heartbeat_at);
  if(!Number.isFinite(engineHeartbeat)||engineHeartbeat>now||now-engineHeartbeat>=35000)
    return {ok:false,code:'LOCAL_AI_ENGINE_OFFLINE'};
+ if(steps[0]?.payload?.local_only===true&&metadata.local_only_ollama_contract!=='v1')
+   return {ok:false,code:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
  const requiredProfile=steps[0]?.payload?.required_compute_profile;
  if(requiredProfile!==undefined&&(
    requiredProfile!=='light'||metadata.local_compute_profile!=='light'||
@@ -191,6 +193,10 @@ export function evaluateOptionalAiResultProof({plan,result}={}){
     typeof output.model!=='string'||!output.model.trim()||
     output.model.length>240)
   return {ok:false,code:'LOCAL_AI_RESULT_PROOF_INVALID'};
+ if(steps[0]?.payload?.local_only===true&&
+    (output.ollama_cloud_disabled!==true||output.network_scope!=='localhost-only'||/cloud/i.test(output.model)||
+     Boolean(output.remote_host)||Boolean(output.remote_model)))
+  return {ok:false,code:'LOCAL_AI_CLOUD_DISABLED_UNVERIFIED'};
  const selected=steps[0]?.payload?.model;
  if(typeof selected==='string'&&selected.trim()&&selected.trim()!==output.model)
   return {ok:false,code:'LOCAL_AI_RESULT_MODEL_MISMATCH'};
