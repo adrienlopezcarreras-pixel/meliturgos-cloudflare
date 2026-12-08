@@ -32,3 +32,34 @@ test('local exact edits reuse the existing code and regression contract',async()
  await assert.rejects(validateMax2MentorResponse({raw:JSON.stringify({edits:[{path:code,find:'return true;',replace:'return false;'}]}),request,pathExists:async()=>true}),{code:'MENTOR_TEST_REQUIRED'});
  await assert.rejects(validateMax2MentorResponse({raw:JSON.stringify({edits:[{path:'src/outside.js',find:'return true;',replace:'return false;'}]}),request,pathExists:async()=>true}),{code:'MENTOR_UNINSPECTED_PATH'});
 });
+
+import {normalizeMax2LocalFocus,inspectMax2LocalFocus} from '../../src/evolution/max2-local-focus.js';
+import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
+test('exact approved source ranges let the local coder work on long files without exposing or editing hidden lines',async()=>{
+ const f=fixture(),sha='a'.repeat(40);
+ const padding=Array.from({length:100},(_,i)=>'// irrelevant padding '+i).join('\n');
+ f.inspectedFiles[0].content=padding+'\n'+f.inspectedFiles[0].content+'export const hidden = 17;\n';
+ f.inspectedFiles[1].content=padding+'\n'+f.inspectedFiles[1].content;
+ const ranges=await Promise.all(f.inspectedFiles.map(file=>({path:file.path,startLine:101,endLine:101})).map(async r=>({
+  ...r,excerptSha256:await planSha256(f.inspectedFiles.find(x=>x.path===r.path).content.split('\n')[100])})));
+ const value={schema:'mel.max2.local-focus/v1',candidateSha:sha,ranges};
+ const options={allowedPaths:f.allowedPaths,inspectedPaths:f.allowedPaths,candidateSha:sha};
+ const focus=normalizeMax2LocalFocus(value,options);
+ const visible=await inspectMax2LocalFocus(focus,f.inspectedFiles);
+ assert.throws(()=>createMax2LocalMentorRequest(f),{code:'MAX2_LOCAL_MENTOR_CONTEXT_TOO_LARGE'});
+ const request=createMax2LocalMentorRequest({...f,visibleFiles:visible});
+ assert.ok(request.focused);
+ assert.ok(request.prompt.includes('EXTRAITS PARTIELS AUTORISÉS'));
+ assert.ok(!request.prompt.includes('irrelevant padding')&&!request.prompt.includes('hidden'));
+ const raw=JSON.stringify({edits:[{path:code,find:'return true;',replace:'return false;'},
+  {path:reg,find:'actual(),true',replace:'actual(),false'}],tests:['test']});
+ const proposal=await validateMax2MentorResponse({raw,request,pathExists:async p=>f.allowedPaths.includes(p)});
+ assert.ok(proposal.changes[0].content.includes(padding)&&proposal.changes[0].content.includes('hidden = 17'));
+ for(const edits of [[{path:code,find:'hidden = 17',replace:'hidden = 0'}],
+   [{path:reg,find:'',replace:'test("outside",()=>{});'}]]){
+  await assert.rejects(validateMax2MentorResponse({raw:JSON.stringify({edits}),request,pathExists:async()=>true}),{code:'MENTOR_UNINSPECTED_EDIT'});
+ }
+ await assert.rejects(inspectMax2LocalFocus({...focus,ranges:[{...ranges[0],excerptSha256:'b'.repeat(64)},ranges[1]]},f.inspectedFiles),{code:'MAX2_LOCAL_FOCUS_EXCERPT_MISMATCH'});
+ assert.throws(()=>normalizeMax2LocalFocus(value,{...options,candidateSha:'b'.repeat(40)}),{code:'MAX2_LOCAL_FOCUS_CONTRACT_INVALID'});
+ assert.throws(()=>normalizeMax2LocalFocus(value,{...options,inspectedPaths:[code]}),{code:'MAX2_LOCAL_FOCUS_RANGE_INVALID'});
+});

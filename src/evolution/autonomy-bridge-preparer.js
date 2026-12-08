@@ -625,8 +625,20 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  const allowedPaths=[...contract.code_paths,...contract.test_paths];
  const code=await inspectSources(env,current.result_json.implementation_proposal,{fetchImpl});
  if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')return wait('MAX2_IMPLEMENTATION_CONTEXT_MISMATCH');
+ let inspectedFiles=code.files,visibleFiles;
+ if(local){
+  const {normalizeMax2LocalFocus,inspectMax2LocalFocus}=await import('./max2-local-focus.js');
+  const teacher=current.result_json.teacher_bridge,proposal=current.result_json.implementation_proposal;
+  const focus=normalizeMax2LocalFocus(teacher.request?.spec?.local_focus,{allowedPaths,
+   inspectedPaths:teacher.evidence?.inspection_files,candidateSha:authority.candidateSha});
+  if(JSON.stringify(focus)!==JSON.stringify(proposal.max2_local_focus??null))return wait('MAX2_LOCAL_FOCUS_CHANGED');
+  if(focus){
+   visibleFiles=await inspectMax2LocalFocus(focus,code.files);
+   inspectedFiles=code.files.filter(f=>visibleFiles.some(v=>v.path===f.path));
+  }
+ }
  const request=(local?createMax2LocalMentorRequest:createMax2MentorRequest)({goal:current.goal,approvedPlan:current.result_json.implementation_proposal.selected.text,
-   inspectedFiles:code.files,allowedPaths});
+   inspectedFiles,allowedPaths,...(visibleFiles?{visibleFiles}:{})});
  const inputs={messages:[{role:'user',content:request.prompt}],max_tokens:spec.outputLimit};
  const args={...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,model:spec.model,inputs};
  let operation,runStep;

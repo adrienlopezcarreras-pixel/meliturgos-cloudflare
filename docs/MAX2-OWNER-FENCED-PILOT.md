@@ -42,3 +42,6 @@ A repeated repair review draft now produces the same request ID and integrity-ch
 
 ## Legacy Teacher route containment
 Receipt-backed MAX2 missions are no longer exported through the legacy public work-package route that directs an external Teacher to apply candidate code. The legacy Teacher outbox/reply mutators refuse such missions, and the legacy pending list excludes them. This preserves the prior review and receipt archive while the dedicated repair review path is qualified. Normal pre-cutover Teacher and MAX1 workflows remain unchanged.
+
+## Explicit local focus for longer files
+An approved Teacher request may carry `spec.local_focus` with schema `mel.max2.local-focus/v1`, exact candidateSha and two to four unique ranges `{path,startLine,endLine,excerptSha256}`. Each path must be in the inspected roadmap contract; both source and regression are required. The exact contiguous line bytes (joined by LF without an appended newline) must match the SHA-256. Planner and coder reconstruct these ranges at the pinned candidate SHA; the complete source is kept for exact edit validation, but only approved ranges enter the light prompt. Empty-search append is prohibited in focus mode. No automatic broadening, truncation or cloud fallback; oversized goal/plan still waits for decomposition.

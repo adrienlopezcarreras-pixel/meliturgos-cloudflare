@@ -258,7 +258,7 @@ function assertPlanQualityContract(value) {
   return text;
 }
 
-async function collectCodeContext(env, job, bridge, { fetchImpl = fetch } = {}) {
+async function collectCodeContext(env, job, bridge, { fetchImpl = fetch,localOnly=false } = {}) {
   const { config, reader } = codeReader(env, fetchImpl, bridge);
   assertTeacherApprovedBranch(config, bridge);
   const snapshotPlanning = env?.MEL_IMMUTABLE_PLANNING_ENABLED === 'true';
@@ -325,24 +325,30 @@ async function collectCodeContext(env, job, bridge, { fetchImpl = fetch } = {}) 
     && Array.isArray(job?.result_json?.candidate_ci_failure?.files)
     ? job.result_json.candidate_ci_failure.files.filter(path => fromInspection.includes(path)) : [];
   const contract = codeContractForRoadmapJob(job);
-  const paths = uniquePaths([...(contract ? [...contract.code_paths, ...contract.test_paths] : []), ...repairPaths, ...goalPaths, ...fromSearch, ...fromInspection, ...fallbacks]);
-  const files = [];
+  const {normalizeMax2LocalFocus,inspectMax2LocalFocus}=await import('./max2-local-focus.js');
+  const focus=localOnly?normalizeMax2LocalFocus(bridge.request?.spec?.local_focus,{
+    allowedPaths:contract?[...contract.code_paths,...contract.test_paths]:[],inspectedPaths:fromInspection,candidateSha:headBefore.sha}):null;
+  const paths = focus?focus.ranges.map(r=>r.path):uniquePaths([...(contract ? [...contract.code_paths, ...contract.test_paths] : []), ...repairPaths, ...goalPaths, ...fromSearch, ...fromInspection, ...fallbacks]);
+  const files = [],full=[];
   for (const path of paths) {
     try {
       const source = await reader.read(path);
-      files.push({
+      if(focus)full.push({path:source.path,content:source.content,sha:source.sha||''});
+      else files.push({
         path: source.path,
         sha: source.sha || '',
         excerpt: String(source.content || '').slice(0, MAX_EXCERPT),
       });
-    } catch {}
+    } catch(error) {if(focus)throw error;}
   }
+  if(focus)for(const v of await inspectMax2LocalFocus(focus,full))
+    files.push({path:v.path,sha:full.find(f=>f.path===v.path).sha,excerpt:v.content,startLine:v.startLine,endLine:v.endLine});
   if (!files.length) throw Object.assign(new Error('APPROVED_IMPLEMENTATION_CODE_CONTEXT_REQUIRED'), { code: 'APPROVED_IMPLEMENTATION_CODE_CONTEXT_REQUIRED' });
   const headAfter = snapshotPlanning ? await readApprovedSnapshot(reader, bridge) : await readApprovedHead(reader, bridge, { movedCode: 'CANDIDATE_HEAD_CHANGED_DURING_INSPECTION' });
   if (headBefore.sha !== headAfter.sha) {
     throw Object.assign(new Error('CANDIDATE_HEAD_CHANGED_DURING_INSPECTION'), { code: 'CANDIDATE_HEAD_CHANGED_DURING_INSPECTION' });
   }
-  return { ...config, candidate_sha: headAfter.sha, files, reuse_search: reuseSearch };
+  return { ...config, candidate_sha: headAfter.sha, files, reuse_search: reuseSearch,...(focus?{local_focus:focus}:{}) };
 }
 
 async function reusableProposal(env, existing, bridge, { fetchImpl = fetch, job = null } = {}) {
@@ -683,7 +689,7 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
   'Teacher: '+String(bridge?.review?.feedback||''),
   'SHA: '+code.candidate_sha,
   'Extraits inspectés (partiels, ne pas inventer le reste):',
-  ...code.files.map(f=>f.path+' @ '+String(f.sha||'')+'\n'+f.excerpt)
+  ...code.files.map(f=>f.path+' @ '+String(f.sha||'')+(f.startLine?' L'+f.startLine+'-L'+f.endLine:'')+'\n'+f.excerpt)
  ].join('\n');
  if(new TextEncoder().encode(prompt).length>1900)fail('MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE');
  return [{role:'user',content:prompt}];
@@ -717,9 +723,9 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   if(!await fence())return fail('MAX2_PLANNING_FENCE_LOST');
   const current=await repository.get(job.id);
   const bridge=requireApproved(current);
-  const code=await collectCodeContext(env,current,bridge,{fetchImpl});
-  if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')return fail('MAX2_PLANNING_CONTEXT_MISMATCH');
   const local=authority.executionPolicy==='LOCAL_ONLY';
+  const code=await collectCodeContext(env,current,bridge,{fetchImpl,localOnly:local});
+  if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')return fail('MAX2_PLANNING_CONTEXT_MISMATCH');
   const messages=local?createMax2LocalPlanningMessages(current,bridge,code):[{role:'user',content:planningPrompt(current,bridge,code)}];
   const dag=current.result_json?.work_dag;
   if(!Array.isArray(dag?.nodes)||dag.nodes.length>16)return fail('MAX2_PLANNING_DAG_REQUIRED');
@@ -759,7 +765,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
       rankedCandidates,allProvidersAttempted:evidence.providersAttempted});
     // A truncated plan must still satisfy the existing quality contract.
     requireProvableImplementationDecision(implementationDecisionGoal(current),proposal.selected.text);
-    if(local)proposal.models_attempted=evidence.modelsAttempted;
+    if(local){proposal.models_attempted=evidence.modelsAttempted;if(code.local_focus)proposal.max2_local_focus=code.local_focus;}
     proposal.max2_receipt_proof={schema:'mel.max2.planning-publication/v1',dagId:dag.id,dagDigest:dag.integrity_sha256,
       ...(local?{executionPolicy:'LOCAL_ONLY'}:{}),
       receipts:evidence.candidates.map(n=>({nodeId:n.nodeId,model:n.model,receiptId:n.receiptId,resultDigest:n.resultDigest,
@@ -822,7 +828,7 @@ export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,
   if(local&&authority.localPublication===true&&JSON.stringify(modelSpecs)!==JSON.stringify(authority.modelSpecs))
    return fail('MAX2_LOCAL_MODEL_GRANT_MISMATCH');
   const bridge=requireApproved(current);
-  const code=await collectCodeContext(env,current,bridge,{fetchImpl});
+  const code=await collectCodeContext(env,current,bridge,{fetchImpl,localOnly:local});
   if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')
    return fail('MAX2_PLANNING_CONTEXT_MISMATCH');
   const messages=local?createMax2LocalPlanningMessages(current,bridge,code):[{role:'user',content:planningPrompt(current,bridge,code)}];
