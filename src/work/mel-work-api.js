@@ -50,7 +50,14 @@ export async function maybeHandleMelWorkApi(request, env, { repository = null, n
   // it in JSON. Owner credentials alone do not prove a live device identity.
   const permission = { owner: principal.owner, deviceId, grantId: body.grant_id ?? null, requireBoundDevice: true, requireJobOwner: true,
     ...(deviceMode ? { deviceCredentialHash:bound.credentialHash } : {}) };
-  const idempotencyKey = request.headers.get('idempotency-key') || body.idempotency_key || '';
+  const headerKey = request.headers.get('idempotency-key');
+  const bodyKey = body.idempotency_key;
+  // Reject ambiguous retries before any lease or job mutation. A gateway
+  // header must not silently override a different key in the payload.
+  if (headerKey !== null && bodyKey != null && headerKey !== bodyKey) {
+    return response({ ok: false, code: 'MEL_WORK_IDEMPOTENCY_KEY_CONFLICT' }, 400);
+  }
+  const idempotencyKey = headerKey ?? bodyKey ?? '';
   const repo = repository || new D1DevJobRepository(env.DB, { permissionEnv: env });
   if (repository && !repository.permissionEnv) repository.permissionEnv = env;
 

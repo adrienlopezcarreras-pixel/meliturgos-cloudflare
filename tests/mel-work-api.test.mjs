@@ -326,3 +326,37 @@ test('explicit job assignment is primary-only, generation-bound, opt-in, audited
   assert.ok(bindings.rows.some(b=>b.job_id===own.id&&b.owner_id==='adrien'&&b.job_created_at===own.created_at));
  }finally{db.close()}
 });
+
+test('MEL WORK rejects conflicting idempotency keys before any repository operation', async () => {
+  const e = env(null);
+  let calls = 0;
+  const capture = async (_jobId, options) => {
+    calls++;
+    return { key: options.idempotencyKey };
+  };
+  const repository = { permissionEnv: e, claimMelWork: capture, heartbeatMelWork: capture,
+    checkpointMelWork: capture, finalizeMelWork: capture };
+  const call = (operation, header, bodyKey) => {
+    const headers = { authorization: 'Basic ' + btoa('adrien:primary-test-secret'),
+      'content-type': 'application/json' };
+    if (header !== null) headers['idempotency-key'] = header;
+    return maybeHandleMelWorkApi(new Request('https://mel.test/api/mel/work/v1/jobs/job-01/' + operation, {
+      method: 'POST', headers,
+      body: JSON.stringify({ agent_id: 'via-01', device_id: 'VIA-PC-01',
+        idempotency_key: bodyKey }),
+    }), e, { repository });
+  };
+  for (const op of ['claim', 'heartbeat', 'checkpoint', 'complete', 'fail']) {
+    const conflict = await call(op, 'retry-header-0001', 'retry-payload-0002');
+    assert.equal(conflict.status, 400, op);
+    assert.equal((await conflict.json()).code, 'MEL_WORK_IDEMPOTENCY_KEY_CONFLICT');
+  }
+  assert.equal(calls, 0);
+  for (const [header, body] of [['retry-key-0001', undefined], [null, 'retry-key-0001'],
+    ['retry-key-0001', 'retry-key-0001']]) {
+    const accepted = await call('claim', header, body);
+    assert.equal(accepted.status, 200);
+    assert.equal((await accepted.json()).result.key, 'retry-key-0001');
+  }
+  assert.equal(calls, 3);
+});
