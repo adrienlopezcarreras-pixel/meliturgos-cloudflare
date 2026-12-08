@@ -7,6 +7,8 @@
 
 import { pcCanHandle } from '../models/pc-neuron-policy.js';
 import {admitTrackedLegacyCall,closeTrackedLegacyCall} from './neuron-cutover.js';
+import {workersAiRuntimeZeroCostProvenance} from './workers-ai-zero-cost-proof.js';
+import {ZeroEuroGovernor} from './zero-euro-governor.js';
 
 export const DEFAULT_DAILY_NEURON_CAP = 9000;
 // Background work (crons: MAX, mentor, watches) may only use this share of the
@@ -251,7 +253,15 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
       if (await verifyFence() !== true) throw budgetError('MAX2_TRACKED_FENCE_LOST');
       signal?.throwIfAborted();
     };
+    const assertZeroEuro = () => {
+      // Only a fresh deployment-controlled proof for this exact model is
+      // accepted. No registry label, test flag, or caller cost override.
+      const id = 'workers-ai:' + model;
+      const costProvenance = workersAiRuntimeZeroCostProvenance(env,{adapterId:id,modelId:model,now:now()});
+      new ZeroEuroGovernor().assertAllowed({id,providerId:'workers-ai',modelId:model,estimatedCost:0,costProvenance});
+    };
     await fence();
+    assertZeroEuro();
     const day = utcDay(now());
     // Strict headroom check in the existing atomic admission SQL. The
     // reserved bound is a plan input, not a proof of provider billing.
@@ -261,7 +271,7 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
     const permit = await admitTrackedLegacyCall(db,{workerSha:trackedCutoverSha,
       id:receiptId,now:now(),day,cap:admissionCap});
     if (permit.kind !== 'COMMITTED') throw budgetError('MAX2_TRACKED_ADMISSION_DENIED');
-    try { await fence(); }
+    try { await fence(); assertZeroEuro(); }
     catch (error) {
       await closeTrackedLegacyCall(db,{workerSha:trackedCutoverSha,id:receiptId,now:now(),state:'NOT_SENT'});
       throw error;
