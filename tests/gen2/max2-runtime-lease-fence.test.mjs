@@ -52,3 +52,13 @@ test('fails closed on unknown or malformed maintenance status while accepting re
     db: dbFor({ maintenance: 'RUNNING' }), owner: 'max2-owner', now,
   }), true);
 });
+
+test('lease rejects non-finite, non-integer and coerced timestamps',async()=>{
+ for(const lastSeen of [NaN,Infinity,'not-a-time',String(now+60000),now+0.5]){
+  assert.equal(await verifyMax2AutonomyLeaseFence({db:dbFor({lastSeen}),owner:'max2-owner',now}),false);
+ }
+ for(const at of [NaN,Infinity,0,String(now)]){
+  assert.equal(await verifyMax2AutonomyLeaseFence({db:dbFor(),owner:'max2-owner',now:at}),false);
+ }
+ assert.equal(await verifyMax2AutonomyLeaseFence({db:dbFor({metadata:{kind:'AUTONOMY_RUNTIME_LEASE',expires_at:String(now+60000)}}),owner:'max2-owner',now}),false);
+});
