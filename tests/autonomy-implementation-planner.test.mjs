@@ -1012,6 +1012,33 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    assert.equal(matched.kind,'MAX2_REPAIR_REVIEW_ANSWER_MATCHED',JSON.stringify(matched));
    assert.equal(matched.teacherAuthenticationVerified,false);assert.equal(matched.authorizationGranted,false);
    assert.match(matched.reviewAnswerDigest,/^[a-f0-9]{64}$/);
+   const {authenticateMax2RepairReviewAnswer}=await import('../src/evolution/max2-repair-evidence.js');
+   const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
+   const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+   const pub=await crypto.subtle.exportKey('jwk',keys.publicKey);
+   const kid=await planSha256(JSON.stringify({crv:'P-256',kty:'EC',x:pub.x,y:pub.y}));
+   const signed={schema:'mel.max2.repair-teacher-attestation/v1',keyId:kid,reviewAnswerDigest:matched.reviewAnswerDigest};
+   const bytes=new TextEncoder().encode(JSON.stringify(signed));
+   const signature=Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,bytes)).toString('base64url');
+   const attestation={...signed,signature};
+   const trustedEnv={...repairEnv,MEL_MAX2_REPAIR_TEACHER_PUBLIC_KEY_JWK:JSON.stringify(pub)};
+   const authenticate=(patch={})=>authenticateMax2RepairReviewAnswer({job:failed,env:trustedEnv,council,handoff:review.handoff,
+     reply,attestation,fetchImpl:repairFetch(),...patch});
+   const authenticated=await authenticate();
+   assert.equal(authenticated.kind,'MAX2_REPAIR_TEACHER_AUTHENTICATED',JSON.stringify(authenticated));
+   assert.equal(authenticated.teacherAuthenticationVerified,true);
+   assert.equal(authenticated.authorizationGranted,false);assert.equal(authenticated.reviewQueued,false);
+   assert.equal((await authenticate({env:repairEnv})).code,'MAX2_REPAIR_TEACHER_TRUST_KEY_REQUIRED');
+   assert.equal((await authenticate({reply:{...reply,feedback:'Altered signed feedback'}})).code,'MAX2_REPAIR_TEACHER_SIGNED_ANSWER_MISMATCH');
+   assert.equal((await authenticate({attestation:{...attestation,keyId:'a'.repeat(64)}})).code,'MAX2_REPAIR_TEACHER_ATTESTATION_INVALID');
+   const broken=Buffer.from(signature,'base64url');broken[0]^=1;
+   assert.equal((await authenticate({attestation:{...attestation,signature:broken.toString('base64url')}})).code,'MAX2_REPAIR_TEACHER_SIGNATURE_INVALID');
+   assert.equal((await authenticate({attestation:{...attestation,publicKey:pub}})).code,'MAX2_REPAIR_TEACHER_ATTESTATION_INVALID');
+   const wrongKeys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+   const wrongPub=await crypto.subtle.exportKey('jwk',wrongKeys.publicKey);
+   assert.equal((await authenticate({env:{...repairEnv,MEL_MAX2_REPAIR_TEACHER_PUBLIC_KEY_JWK:JSON.stringify(wrongPub)}})).code,'MAX2_REPAIR_TEACHER_ATTESTATION_INVALID');
+   assert.deepEqual(await f.repository.get(job.id),failed);
+
    assert.equal((await answer({reply:{...reply,target_sha:HEAD_SHA}})).code,'TEACHER_REVIEW_TARGET_SHA_MISMATCH');
    assert.equal((await answer({reply:{...reply,packet_digest:'f'.repeat(64)}})).code,'TEACHER_REVIEW_PACKET_DIGEST_MISMATCH');
    assert.equal((await answer({reply:{...reply,verdict:'REJECT'}})).code,'MAX2_REPAIR_TEACHER_REVIEW_NOT_APPROVED');

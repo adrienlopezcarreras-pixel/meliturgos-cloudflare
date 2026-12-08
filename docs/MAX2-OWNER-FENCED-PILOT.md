@@ -48,3 +48,6 @@ An approved Teacher request may carry `spec.local_focus` with schema `mel.max2.l
 
 ## CI rerun isolation
 Repair qualification reads jobs from the exact failed run attempt, validates every job's attempt, then rereads the workflow run to reject a concurrent rerun or changed conclusion. The attempt number is included in the repair proof digest. No raw logs, new grant or execution are involved.
+
+## Optional cryptographic Teacher authentication
+A separate read-only verifier accepts ES256/P-256 P1363 attestations of the exact reconstructed repair-answer digest, using only the explicitly configured server public JWK (`MEL_MAX2_REPAIR_TEACHER_PUBLIC_KEY_JWK`). Unknown/missing keys, malformed signatures, edited feedback and mismatched proofs fail closed. No trust key or signer is provisioned in production. This is a proposed authentication contract, not a deployment or authorization; no new repair queue or owner grant is issued.

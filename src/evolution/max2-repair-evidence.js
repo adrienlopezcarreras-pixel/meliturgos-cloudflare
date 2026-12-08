@@ -239,3 +239,45 @@ export async function inspectMax2RepairReviewAnswer({job,env,council,handoff,rep
    cloudFallbackAllowed:false,releaseAuthorized:false};
  }catch(error){return fail(typeof error?.code==='string'&&/^TEACHER_[A-Z0-9_]{1,100}$/.test(error.code)?error.code:'MAX2_REPAIR_REVIEW_ANSWER_UNCONFIRMED');}
 }
+
+
+// Optional authenticated review evidence. Trust comes only from the configured
+// server public key, not from a key or identity submitted with the reply.
+// A verified signature is not an owner grant or permission to mutate a job.
+const b64url=bytes=>btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+function decodeCanonicalB64url(value,length){
+ if(typeof value!=='string'||!/^[A-Za-z0-9_-]+$/.test(value)||value.length!==Math.ceil(length*8/6))return null;
+ const bytes=Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(value.length/4)*4,'=')),c=>c.charCodeAt(0));
+ return bytes.length===length&&b64url(bytes)===value?bytes:null;
+}
+export async function authenticateMax2RepairReviewAnswer({job,env,council,handoff,reply,attestation,fetchImpl=fetch}={}){
+ const fail=code=>({...wait(code),reviewQueued:false,teacherAuthenticationVerified:false});
+ try{
+  const configured=env?.MEL_MAX2_REPAIR_TEACHER_PUBLIC_KEY_JWK;
+  if(typeof configured!=='string'||configured.length>2048)return fail('MAX2_REPAIR_TEACHER_TRUST_KEY_REQUIRED');
+  const jwk=JSON.parse(configured);
+  if(jwk?.kty!=='EC'||jwk.crv!=='P-256'||Object.hasOwn(jwk,'d')||
+     !decodeCanonicalB64url(jwk.x,32)||!decodeCanonicalB64url(jwk.y,32)||
+     (jwk.alg!==undefined&&jwk.alg!=='ES256')||
+     (jwk.use!==undefined&&jwk.use!=='sig')||
+     (jwk.key_ops!==undefined&&JSON.stringify(jwk.key_ops)!=='["verify"]'))
+   return fail('MAX2_REPAIR_TEACHER_TRUST_KEY_INVALID');
+  const keyId=await planSha256(JSON.stringify({crv:'P-256',kty:'EC',x:jwk.x,y:jwk.y}));
+  if(attestation?.schema!=='mel.max2.repair-teacher-attestation/v1'||attestation.keyId!==keyId||
+     !digest(attestation.reviewAnswerDigest)||!Object.keys(attestation).every(k=>['schema','keyId','reviewAnswerDigest','signature'].includes(k)))
+   return fail('MAX2_REPAIR_TEACHER_ATTESTATION_INVALID');
+  const signature=decodeCanonicalB64url(attestation.signature,64);
+  if(!signature)return fail('MAX2_REPAIR_TEACHER_ATTESTATION_INVALID');
+  const key=await crypto.subtle.importKey('jwk',{kty:'EC',crv:'P-256',x:jwk.x,y:jwk.y,ext:true},
+    {name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+  const signed={schema:attestation.schema,keyId,reviewAnswerDigest:attestation.reviewAnswerDigest};
+  if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,signature,new TextEncoder().encode(JSON.stringify(signed))))
+   return fail('MAX2_REPAIR_TEACHER_SIGNATURE_INVALID');
+  const matched=await inspectMax2RepairReviewAnswer({job,env,council,handoff,reply,fetchImpl});
+  if(matched.kind!=='MAX2_REPAIR_REVIEW_ANSWER_MATCHED')return {...matched,teacherAuthenticationVerified:false};
+  if(matched.reviewAnswerDigest!==attestation.reviewAnswerDigest)return fail('MAX2_REPAIR_TEACHER_SIGNED_ANSWER_MISMATCH');
+  return {...matched,kind:'MAX2_REPAIR_TEACHER_AUTHENTICATED',teacherAuthenticationVerified:true,
+   teacherKeyId:keyId,teacherAttestationDigest:await planSha256(JSON.stringify({...signed,signature:attestation.signature})),
+   newOwnerGrantRequired:true,authorizationGranted:false,reviewQueued:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+ }catch{return fail('MAX2_REPAIR_TEACHER_AUTHENTICATION_UNCONFIRMED');}
+}
