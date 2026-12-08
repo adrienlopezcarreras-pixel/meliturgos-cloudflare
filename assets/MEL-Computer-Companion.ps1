@@ -4018,6 +4018,13 @@ function Assert-SovereigntyAiPreflight([string]$operation,$payload,[string]$prof
   # Older direct owner commands without deadlines retain their existing
   # behavior, while server-originated jobs always carry a bounded deadline.
   if ($operation -ne "invoke") { return }
+  # MAX2 may request the existing light profile, never elevate the saved
+  # owner profile. Recheck both before bootstrap and before local inference.
+  if ($null -ne $payload -and $payload.PSObject.Properties.Name -contains "required_compute_profile") {
+    if ([string]$payload.required_compute_profile -cne "light" -or $profile -cne "light") {
+      throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE"
+    }
+  }
   $deadline = 0L
   try { $deadline = [long]$payload.owner_inference_deadline_ms } catch {}
   if ($deadline -gt 0 -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $deadline) {
