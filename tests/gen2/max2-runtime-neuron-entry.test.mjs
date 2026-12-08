@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {max2ZeroCostFixture} from '../helpers/max2-zero-cost-fixture.mjs';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 import {withRuntimeNeuronMeter} from '../../src/augmentio/neuron-meter-entry.js';
 import {installNeuronCutoverSchema,initializeTrackedNeuronMeter,advanceNeuronCutover,readNeuronCutover,admitTrackedLegacyCall,closeTrackedLegacyCall} from '../../src/augmentio/neuron-cutover.js';
@@ -164,7 +165,7 @@ test('direct state initialization rejects preexisting orphan receipts',async()=>
 
 const max2Id='max2-'+'1'.repeat(64);
 const max2Input={messages:[{role:'user',content:'isolated test'}],max_tokens:512};
-const max2Env=(db,run,options={})=>withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',AI:{run}},{buildSha:sha,now:()=>t,background:true,...options});
+const max2Env=(db,run,options={},proof=max2ZeroCostFixture(t,[model]))=>withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',AI:{run},MEL_WORKERS_AI_ZERO_COST_PROOF_JSON:proof},{buildSha:sha,now:()=>t,background:true,...options});
 const max2Contract=(overrides={})=>({receiptId:max2Id,reservedNeurons:100,verifyFence:async()=>true,journalResult:async()=>true,...overrides});
 const receiptRow=(db)=>db.prepare('SELECT state,spent FROM mel_neuron_legacy_inflight WHERE id=?').bind(max2Id).first();
 
@@ -239,4 +240,23 @@ test('learned runtime preserves the tracked method while invalid wrapping cannot
  await learned.AI.runMax2Tracked(model,max2Input,max2Contract());
  assert.equal(calls,1);
  assert.equal((await readNeuronBudget(db,{now:t})).calls,1);
+}));
+
+test('MAX2 requires fresh model-bound zero-cost proof, even with ample quota',()=>fixture(async db=>{
+ let calls=0;
+ const run=async()=>{calls++;return result;};
+ for(const proof of [null,{},max2ZeroCostFixture(t,['other-model']),{...max2ZeroCostFixture(t,[model]),account_plan:'WORKERS_PAID'},{...max2ZeroCostFixture(t,[model]),expires_at:new Date(t-1).toISOString()}]){
+  await assert.rejects(max2Env(db,run,{},proof).AI.runMax2Tracked(model,max2Input,max2Contract()),{code:'ZERO_EURO_PROVENANCE_REQUIRED'});
+ }
+ assert.equal(calls,0);
+ assert.equal(await receiptRow(db),null);
+}));
+test('MAX2 rechecks zero-cost proof after reservation and closes NOT_SENT on expiry',()=>fixture(async db=>{
+ let calls=0,clock=t,checks=0;
+ const proof={...max2ZeroCostFixture(t,[model]),expires_at:new Date(t+1000).toISOString()};
+ const env=max2Env(db,async()=>{calls++;return result;},{now:()=>clock},proof);
+ await assert.rejects(env.AI.runMax2Tracked(model,max2Input,max2Contract({verifyFence:async()=>{if(++checks===2)clock=t+1000;return true;}})),{code:'ZERO_EURO_PROVENANCE_REQUIRED'});
+ assert.equal(calls,0);
+ assert.equal((await receiptRow(db)).state,'NOT_SENT');
+ assert.equal((await readNeuronBudget(db,{now:t})).calls,0);
 }));
