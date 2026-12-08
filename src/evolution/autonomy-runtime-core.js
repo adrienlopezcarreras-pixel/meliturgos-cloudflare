@@ -1,5 +1,6 @@
 import { runMax2RuntimeHandoff } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
+import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { objectiveVerificationProfile, isFounderVerificationGoal } from './objective-verification-profiles.js';
 import { isAcceptedRoadmapCodeJob } from '../roadmap/roadmap-code-acceptance.js';
 import { fetchObjectiveMissionTestEvidence } from './roadmap-test-evidence.js';
@@ -847,6 +848,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     const failed = await jobRepository.get(candidateCI.repaired[0].job_id);
     if (failed?.requested_by === 'mel-autonomy' && failed.status === 'REPAIR_REQUIRED') {
       if(isMax2ReceiptMission(failed))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',repairing:false,job:failed,candidate_ci:candidateCI,
+        max2_repair_evidence:await inspectMax2RepairEvidence(failed),
         progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,
           job_id:failed.id,job_status:failed.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       const control=await beginAutomaticRepair(env.DB,failed,await getAutonomyControl(env.DB));
@@ -937,7 +939,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
         implementation:pilot.implementation?{status:pilot.implementation.status}:null,bridge_preparation:pilot.bridgePreparation?{
           status:pilot.bridgePreparation.status,reused:pilot.bridgePreparation.reused===true,candidate_sha:pilot.bridgePreparation.candidate_sha,
           candidate_branch:pilot.bridgePreparation.candidate_branch,files:pilot.bridgePreparation.files,tests:pilot.bridgePreparation.tests}:null,
-        max2:{kind:pilot.kind,code:pilot.code,releaseAuthorized:false,cloudFallbackAllowed:false},next:state.next};
+        max2:{kind:pilot.kind,code:pilot.code,releaseAuthorized:false,cloudFallbackAllowed:false,...(pilot.repairEvidence?{repairEvidence:pilot.repairEvidence}:{})},next:state.next};
     }
   }
   // Admission into the passive D1 queue is not permission to run a model.

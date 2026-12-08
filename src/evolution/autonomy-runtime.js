@@ -1,5 +1,6 @@
 import { recoverVerificationEvidence } from './verification-evidence-repair.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
+import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { beginAutomaticRepair, repairLane, scopeRepairRepository } from './autonomy-repair.js';
 import {isAcceptedRoadmapCodeJob} from '../roadmap/roadmap-code-acceptance.js';
 import { jobActivityTimestamp } from './autonomy-job-epoch.js';
@@ -1341,7 +1342,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
         && jobActivityTimestamp(job)>=epochMs && job.status==='REPAIR_REQUIRED');
       invocation.signal.throwIfAborted();
       if (held && isMax2ReceiptMission(held))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
-        progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
+        max2_repair_evidence:await inspectMax2RepairEvidence(held),progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
           job_status:held.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
     }
@@ -1352,7 +1353,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       let held = await repository.get(repair.job_id);
       invocation.signal.throwIfAborted();
       if(isMax2ReceiptMission(held))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
-        progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
+        max2_repair_evidence:await inspectMax2RepairEvidence(held),progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
           job_status:held.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       if (held?.status === 'FAILED' && jobActivityTimestamp(held) >= epochMs) {
         const recovered = await recoverVerificationEvidence({ env, repository, job: held, control, deployedSha: deployedCandidateSha(env),

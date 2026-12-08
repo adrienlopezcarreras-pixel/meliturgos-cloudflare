@@ -1,6 +1,7 @@
 // Existing runtime calls this only for its selected canonical job. No new
 // scheduler, endpoint, lease, provider meter or production deployment.
 import { readMax2OwnerCutover,isMax2ReceiptMission } from './max2-owner-cutover.js';
+import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 import { isMax2LocalOnly } from './max2-local-only-policy.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
@@ -20,7 +21,7 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  if(isMax2ReceiptMission(job)&&(job.status==='REPAIR_REQUIRED'||
     (job.status==='READY_FOR_REVIEW'&&job.result_json?.dev_bridge?.needs_repair===true)||
     (job.status==='FAILED'&&(job.result_json?.candidate_ci_failure||job.result_json?.repair_cycle))))
-  return wait('MAX2_REPAIR_REAUTHORIZATION_REQUIRED');
+  return {...wait('MAX2_REPAIR_REAUTHORIZATION_REQUIRED'),repairEvidence:await inspectMax2RepairEvidence(job)};
  if(job.status!=='TEACHER_APPROVED')return wait('MAX2_AWAITING_CANONICAL_RECONCILIATION');
  const grant=selection.grant,workerSha=buildSha(env),leaseOwner=runtimeLeaseOwner;
  if(workerSha!==grant.workerSha||!leaseOwner||signal?.aborted)return wait('MAX2_RUNTIME_AUTHORITY_REQUIRED');

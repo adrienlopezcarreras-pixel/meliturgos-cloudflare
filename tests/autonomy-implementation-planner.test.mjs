@@ -909,6 +909,25 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
    assert.equal(await f.repository.claimPrepared(job.id),null);
    await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(row.result_json,receipt.commandId).run();
    assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
+   const {inspectMax2RepairEvidence}=await import('../src/evolution/max2-repair-evidence.js');
+   const failedSha='b'.repeat(40);
+   const failed=await f.repository.update(job.id,{status:'REPAIR_REQUIRED',result_json:{...terminal.result_json,
+     candidate_ci_failure:{run_id:42,failed_candidate_sha:failedSha,candidate_sha:failedSha,base_sha:HEAD_SHA,
+      teacher_request_id:'approved-request',files:[codePath,testPath],observed_at:new Date().toISOString()}}},{expected:terminal});
+   const evidence=await inspectMax2RepairEvidence(failed);
+   assert.equal(evidence.kind,'MAX2_REPAIR_REVIEW_EVIDENCE_READY',JSON.stringify(evidence));
+   assert.equal(evidence.executionPolicy,'LOCAL_ONLY');assert.equal(evidence.proposedReviewSha,failedSha);
+   assert.equal(evidence.source,'CANDIDATE_CI_FAILURE');assert.equal(evidence.newOwnerGrantRequired,true);
+   assert.equal(evidence.authorizationGranted,false);assert.equal(evidence.freshExternalFailureVerified,false);
+   assert.match(evidence.repairEvidenceDigest,/^[a-f0-9]{64}$/);
+   assert.deepEqual(await inspectMax2RepairEvidence(failed),evidence);
+   const tampered={...failed,files_json:[{...failed.files_json[0],content:'altered'},...failed.files_json.slice(1)]};
+   assert.equal((await inspectMax2RepairEvidence(tampered)).code,'MAX2_REPAIR_PRIOR_PACKAGE_UNVERIFIED');
+   const repairWait=await run();
+   assert.equal(repairWait.code,'MAX2_REPAIR_REAUTHORIZATION_REQUIRED');
+   assert.deepEqual(repairWait.repairEvidence,evidence);
+   assert.deepEqual(await f.repository.get(job.id),failed);
+   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
    await setAutonomyControl(db,{paused:true,source:'owner-ui',reason:'owner-stop'});
    assert.equal((await run()).kind,'WAIT');
    assert.equal(calls.length,3);assert.equal(cloudCalls,0);

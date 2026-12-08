@@ -28,3 +28,6 @@ Before a future claim can even be considered, the read-only verifier joins the t
 
 ## Receipt-preserving repair boundary
 The legacy repair lane, exhausted-repair sweep and stale-candidate CI recovery no longer remove MAX2 receipt-backed plans or packages. A failed MAX2 mission reports `MAX2_REPAIR_REAUTHORIZATION_REQUIRED`; a Bridge failure pauses and revokes the existing grant using its normal CAS rather than silently switching engines. The original job and receipts remain available for a separately reviewed repair revision. This is a containment boundary, not a claim that automatic MAX2 repair generation is complete.
+
+## Read-only repair revision evidence
+A failed receipt-backed package can produce a bounded deterministic repair handoff containing the prior DAG and package digests, exact stored failure identity, prior journal digest, proposed review SHA and remaining repair budget. No model is invoked and no prior receipt is removed. CI/Council evidence is explicitly labeled as stored rather than freshly verified. A new review and owner grant are mandatory; creation/execution of a new repair revision is not yet enabled.
