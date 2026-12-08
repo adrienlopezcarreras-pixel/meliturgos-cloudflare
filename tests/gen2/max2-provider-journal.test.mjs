@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {max2ZeroCostFixture} from '../helpers/max2-zero-cost-fixture.mjs';
 import {sqliteD1} from '../helpers/sqlite-d1.mjs';
 import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
 import {withRuntimeNeuronMeter} from '../../src/augmentio/neuron-meter-entry.js';
@@ -33,7 +34,7 @@ async function fixture(fn){
 
 test('actual canonical D1 journal joins the metered call and accounts exactly once',()=>fixture(async({db,repository,operation,journal})=>{
  let calls=0;
- const env=withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',AI:{run:async()=>{calls++;return output;}}},{background:true,buildSha:workerSha,now:()=>now});
+ const env=withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',MEL_WORKERS_AI_ZERO_COST_PROOF_JSON:max2ZeroCostFixture(now,[model]),AI:{run:async()=>{calls++;return output;}}},{background:true,buildSha:workerSha,now:()=>now});
  assert.equal((await journal.observe()).kind,'NOT_STARTED');
  const result=await env.AI.runMax2Tracked(model,inputs,{receiptId:operation.receiptId,reservedNeurons:operation.reservedNeurons,verifyFence:async()=>true,journalResult:journal.journalResult});
  assert.equal(result.measuredNeurons,measured);
@@ -126,7 +127,7 @@ async function stepFixture(fn){
     .bind('mel-autonomy-control',now,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
   assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-test',now})).acquired,true);
   let calls=0;
-  const env=withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',AI:{run:async()=>{calls++;return output;}}},{background:true,buildSha:workerSha,now:()=>now});
+  const env=withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',MEL_WORKERS_AI_ZERO_COST_PROOF_JSON:max2ZeroCostFixture(now,[model]),AI:{run:async()=>{calls++;return output;}}},{background:true,buildSha:workerSha,now:()=>now});
   const args={env,repository,leaseOwner:'max2-test',operation,inputs,executionPolicy:'METERED_CLOUD',
     verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>now};
   const run=(overrides={})=>runMax2CandidateProviderStep({...args,...overrides});
