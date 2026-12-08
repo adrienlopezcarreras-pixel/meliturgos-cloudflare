@@ -212,7 +212,7 @@ export class WorkDagRunner {
     return this.store.save(dag);
   }
 
-  async run(initialDag = null, { maxSteps = Infinity, assertActive = () => {} } = {}) {
+  async run(initialDag = null, { maxSteps = Infinity, assertActive = () => {}, deferIdempotent = false } = {}) {
     // A bounded number of nodes per invocation lets cron resume long jobs
     // without keeping a single HTTP request or Worker alive for the whole job.
     const budget = maxSteps === Infinity ? Infinity : Math.max(1, Math.min(16, Number(maxSteps) || 1));
@@ -323,6 +323,10 @@ export class WorkDagRunner {
         // RUNNING checkpoint for the next legitimate owner.
         assertActive();
         if (error?.code === 'WORK_DAG_LEASE_LOST') throw error;
+        // Opt-in only: a receipt-backed idempotent executor may report WAIT.
+        // Keep the durable RUNNING checkpoint, never invent completion or
+        // mark failure. Its next invocation must reconcile the same identity.
+        if (deferIdempotent === true && node.idempotent === true && error?.code === 'WORK_DAG_DEFERRED') throw error;
         node.status = WORK_NODE_STATUS.FAILED;
         node.error = String(error?.code || error?.message || error).slice(0, 1000);
         dag.status = WORK_DAG_STATUS.BLOCKED;
