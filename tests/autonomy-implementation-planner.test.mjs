@@ -962,6 +962,24 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
    assert.equal(review.request.spec.repair_evidence_digest,evidence.repairEvidenceDigest);
    assert.deepEqual(review.request.inspection.evidence.map(x=>x.path),[codePath,testPath]);
    assert.equal(review.reviewQueued,false);assert.equal(review.authorizationGranted,false);
+   const again=await draft();
+   assert.deepEqual(again.request,review.request);
+   assert.deepEqual(again.handoff,review.handoff);
+   assert.match(review.request.request_id,/^max2-repair-[a-f0-9]{64}$/);
+   const {inspectMax2RepairReviewAnswer}=await import('../src/evolution/max2-repair-evidence.js');
+   const reply={request_id:review.request.request_id,target_sha:failedSha,packet_digest:review.handoff.integrity.digest,
+    verdict:'APPROVE_PLAN',feedback:'Correct the exact regression'};
+   const answer=(patch={})=>inspectMax2RepairReviewAnswer({job:failed,env:repairEnv,council,handoff:review.handoff,reply,fetchImpl:repairFetch(),...patch});
+   const matched=await answer();
+   assert.equal(matched.kind,'MAX2_REPAIR_REVIEW_ANSWER_MATCHED',JSON.stringify(matched));
+   assert.equal(matched.teacherAuthenticationVerified,false);assert.equal(matched.authorizationGranted,false);
+   assert.match(matched.reviewAnswerDigest,/^[a-f0-9]{64}$/);
+   assert.equal((await answer({reply:{...reply,target_sha:HEAD_SHA}})).code,'TEACHER_REVIEW_TARGET_SHA_MISMATCH');
+   assert.equal((await answer({reply:{...reply,packet_digest:'f'.repeat(64)}})).code,'TEACHER_REVIEW_PACKET_DIGEST_MISMATCH');
+   assert.equal((await answer({reply:{...reply,verdict:'REJECT'}})).code,'MAX2_REPAIR_TEACHER_REVIEW_NOT_APPROVED');
+   const altered=structuredClone(review.handoff);altered.request.objective+=' changed';
+   assert.equal((await answer({handoff:altered})).code,'TEACHER_HANDOFF_INTEGRITY_MISMATCH');
+   assert.deepEqual(await f.repository.get(job.id),failed);
    assert.equal((await draft({...council,providers_attempted:['workers-ai:test']})).code,'MAX2_REPAIR_LOCAL_COUNCIL_CONTRACT_REQUIRED');
    assert.equal((await draft({...council,context:{...council.context,target_sha:HEAD_SHA}})).code,'MAX2_REPAIR_FRESH_COUNCIL_REQUIRED');
 

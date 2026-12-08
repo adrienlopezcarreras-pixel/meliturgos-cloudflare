@@ -172,6 +172,12 @@ export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fe
      repository:verified.external.repository,branch:verified.external.branch,source_ref:verified.proposedReviewSha});
   }
   if((await reader.head()).sha!==verified.proposedReviewSha)return fail('MAX2_REPAIR_CANDIDATE_STALE');
+  const {roadmapCodeContract,roadmapContractRevision}=await import('../roadmap/roadmap-code-contracts.js');
+  const roadmapId=job.optional_context?.roadmap_id,contract=roadmapCodeContract(roadmapId);
+  if(!contract||job.optional_context?.roadmap_contract_revision!==roadmapContractRevision(roadmapId)||
+     !paths.every(p=>[...contract.code_paths,...contract.test_paths].includes(p))||
+     !paths.some(p=>contract.code_paths.includes(p))||!paths.some(p=>contract.test_paths.includes(p)))
+   return fail('MAX2_REPAIR_ROADMAP_SCOPE_UNVERIFIED');
   const {createTeacherReviewRequest}=await import('../teachers/teacher-request.js');
   const request=createTeacherReviewRequest({goal:job.goal,council,
     inspection:{status:'COMPLETE',candidate_sha:verified.proposedReviewSha,evidence},
@@ -185,8 +191,43 @@ export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fe
     rollback:{strategy:'Preserve prior receipt archive; new reviewed revision only.'},
     provenance:{source:'MEL_MAX2_REPAIR_DRAFT',job_id:job.id,revision_of:verified.priorTeacherRequestId,
      target_sha:verified.proposedReviewSha,repair_evidence_digest:verified.repairEvidenceDigest,external_failure_digest:verified.externalDigest}});
-  return {kind:'MAX2_REPAIR_TEACHER_DRAFT_READY',request,repairEvidenceDigest:verified.repairEvidenceDigest,
+  // The standard request generator uses a fresh UUID/time. A repair draft
+  // is a durable identity instead: re-reading the same reviewed snapshot
+  // must not issue a second logical Teacher request.
+  request.created_at=new Date(job.updated_at).toISOString();
+  delete request.request_id;
+  request.request_id='max2-repair-'+await planSha256(JSON.stringify(request));
+  const {createTeacherHandoffPacket}=await import('../teachers/teacher-handoff-packet.js');
+  const handoff=await createTeacherHandoffPacket({request,job,transport:'max2-repair-candidate',
+   additionalEvidence:{repairEvidenceDigest:verified.repairEvidenceDigest,externalDigest:verified.externalDigest,
+    priorPublicationDigest:verified.priorPublicationDigest,authorizationGranted:false}});
+  return {kind:'MAX2_REPAIR_TEACHER_DRAFT_READY',request,handoff,repairEvidenceDigest:verified.repairEvidenceDigest,
     externalDigest:verified.externalDigest,reviewQueued:false,newOwnerGrantRequired:true,authorizationGranted:false,
     cloudFallbackAllowed:false,releaseAuthorized:false};
  }catch(error){return fail(error?.code==='CODE_HEAD_PIN_MISMATCH'?'MAX2_REPAIR_CANDIDATE_STALE':'MAX2_REPAIR_TEACHER_DRAFT_UNCONFIRMED');}
+}
+
+
+// Check the returned answer against the freshly reconstructed handoff and
+// candidate. This is a read-only evidence join, not Teacher authentication,
+// owner approval, queue admission, or permission to apply a repair.
+export async function inspectMax2RepairReviewAnswer({job,env,council,handoff,reply,fetchImpl=fetch}={}){
+ const fail=code=>({...wait(code),reviewQueued:false,teacherAuthenticationVerified:false});
+ try{
+  const fresh=await prepareMax2RepairReviewDraft({job,env,council,fetchImpl});
+  if(fresh.kind!=='MAX2_REPAIR_TEACHER_DRAFT_READY')return fresh;
+  const {verifyTeacherHandoffPacket,applyTeacherHandoffReview}=await import('../teachers/teacher-handoff-packet.js');
+  await verifyTeacherHandoffPacket(handoff);
+  if(handoff.integrity.digest!==fresh.handoff.integrity.digest||handoff.request_id!==fresh.request.request_id||
+     handoff.target?.sha!==fresh.request.target_sha)return fail('MAX2_REPAIR_HANDOFF_MISMATCH');
+  const review=await applyTeacherHandoffReview(handoff,reply);
+  if(review.development_allowed!==true||review.verdict!=='APPROVE_PLAN')return fail('MAX2_REPAIR_TEACHER_REVIEW_NOT_APPROVED');
+  const evidence={schema:'mel.max2.repair-review-answer/v1',jobId:job.id,jobRevision:job.updated_at,
+   repairEvidenceDigest:fresh.repairEvidenceDigest,externalDigest:fresh.externalDigest,
+   packetDigest:handoff.integrity.digest,requestId:review.request_id,targetSha:review.target_sha,
+   verdict:review.verdict,feedback:review.feedback};
+  return {kind:'MAX2_REPAIR_REVIEW_ANSWER_MATCHED',evidence,reviewAnswerDigest:await planSha256(JSON.stringify(evidence)),
+   teacherAuthenticationVerified:false,newOwnerGrantRequired:true,authorizationGranted:false,reviewQueued:false,
+   cloudFallbackAllowed:false,releaseAuthorized:false};
+ }catch(error){return fail(typeof error?.code==='string'&&/^TEACHER_[A-Z0-9_]{1,100}$/.test(error.code)?error.code:'MAX2_REPAIR_REVIEW_ANSWER_UNCONFIRMED');}
 }
