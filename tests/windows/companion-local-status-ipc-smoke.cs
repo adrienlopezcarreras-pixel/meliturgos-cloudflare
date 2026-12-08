@@ -59,6 +59,20 @@ internal static class ViaLocalStatusIpcSmoke
             digest[0]^=1;Check(!verifier.VerifyHash(digest,sig),"ALTERED_DIGEST_ACCEPTED");
         }
     }
+    static void RunGoProbe(string exe,string name,string serverHash,CngKey pub,string expected)
+    {
+        byte[] key=pub.Export(CngKeyBlobFormat.EccPublicBlob);
+        var x=new byte[32];var y=new byte[32];
+        Buffer.BlockCopy(key,8,x,0,32);Buffer.BlockCopy(key,40,y,0,32);
+        var current=Process.GetCurrentProcess();
+        string arguments=String.Join(" ",new[]{name,current.Id.ToString(),current.SessionId.ToString(),serverHash,Hex(x),Hex(y),expected});
+        using(var probe=Process.Start(new ProcessStartInfo(exe,arguments){UseShellExecute=false,CreateNoWindow=true})){
+            if(!probe.WaitForExit(15000)){
+                probe.Kill();probe.WaitForExit();throw new TimeoutException("GO_IPC_PROBE_TIMEOUT");
+            }
+            Check(probe.ExitCode==0,"GO_IPC_PROBE_FAILED:"+probe.ExitCode);
+        }
+    }
     public static int Main(string[] args)
     {
         try{
@@ -95,6 +109,17 @@ internal static class ViaLocalStatusIpcSmoke
                 }
                 Verify(Exchange(name,Request('a')),'a',"READY",pub3);
             }
+            if(args.Length==1) {
+                string goExe=Path.GetFullPath(args[0]);string goHash;
+                using(var sha=SHA256.Create())using(var file=File.OpenRead(goExe))goHash=Hex(sha.ComputeHash(file));
+                using(var goKey=CngKey.Create(CngAlgorithm.ECDsaP256))
+                using(var goPub=CngKey.Import(goKey.Export(CngKeyBlobFormat.EccPublicBlob),CngKeyBlobFormat.EccPublicBlob))
+                using(var goServer=new ViaLocalStatusIpc(name,goHash,goKey,()=>new[]{"1.5.43",state},Diagnostic)){
+                    state="READY";goServer.Start();RunGoProbe(goExe,name,hash,goPub,"READY");
+                    state="STOPPED";RunGoProbe(goExe,name,hash,goPub,"STOPPED");
+                    state="UNAVAILABLE";RunGoProbe(goExe,name,hash,goPub,"UNAVAILABLE");
+                }
+            } else if(args.Length!=0)throw new ArgumentException("Expected zero or one Go probe path");
             Console.WriteLine("IPC_INTERACTIVE_SMOKE_OK: identification, OS PID/session before/after, READY, STOPPED, UNAVAILABLE, P1363, replay, action, duplicate field, anonymous, client pin, disconnect/restart");return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}
     }
