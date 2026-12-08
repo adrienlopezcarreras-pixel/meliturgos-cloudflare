@@ -700,3 +700,25 @@ test('LOCAL_ONLY MCP profile never advertises or dispatches the remote tools', a
   assert.equal(reply.result.tools.length,4);
  }
 });
+
+test('Windows launcher local-only profile works without remote credentials and keeps remote validation', {skip:process.platform!=='win32'}, async()=>{
+ const run=async(mode)=>{
+  const env={...process.env,MEL_MCP_LOCAL_ONLY:mode};
+  delete env.MEL_MCP_SERVER_URL;
+  delete env.MEL_MCP_OWNER_TOKEN;
+  const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-File','windows-companion/Start-MEL-Companion-MCP.ps1'],{cwd:process.cwd(),env,stdio:['pipe','pipe','pipe']});
+  let stdout='',stderr='';
+  child.stdout.on('data',x=>stdout+=x);
+  child.stderr.on('data',x=>stderr+=x);
+  child.stdin.on('error',()=>{});
+  child.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n');
+  const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve)});
+  return {code,stdout,stderr};
+ };
+ const local=await run('1');
+ assert.equal(local.code,0,local.stderr);
+ assert.deepEqual(JSON.parse(local.stdout.trim()).result.tools,[]);
+ const remote=await run('0');
+ assert.notEqual(remote.code,0);
+ assert.match(remote.stderr,/MEL_MCP_CONFIGURATION_MISSING/);
+});
