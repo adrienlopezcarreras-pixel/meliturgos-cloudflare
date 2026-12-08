@@ -91,3 +91,27 @@ test('credential-shaped output is not retained and never becomes usable evidence
  const job=await repository.get(operation.jobId);
  assert.equal(job.result_json.max2_provider_journal[0].text,null);
 }));
+
+test('restart settles a journaled result exactly once without a provider binding',()=>fixture(async({db,journal,open,observed})=>{
+ assert.equal((await open()).kind,'COMMITTED');
+ assert.equal(await journal.journalResult(observed),true);
+ assert.equal((await journal.reconcile({verifyFence:async()=>false,now:()=>now})).code,'MAX2_PROVIDER_RECOVERY_FENCE_LOST');
+ assert.equal((await readNeuronBudget(db,{now})).calls,0);
+ const recover=()=>journal.reconcile({verifyFence:async()=>true,now:()=>now});
+ const first=await recover();
+ assert.equal(first.kind,'MAX2_PROVIDER_RESULT_OBSERVED');
+ assert.equal(first.text,output.response);
+ assert.equal((await recover()).resultDigest,first.resultDigest);
+ assert.equal((await readNeuronBudget(db,{now})).calls,1);
+}));
+test('recovery cannot settle unknown or tampered provider output',()=>fixture(async({db,journal,open,observed,repository,operation})=>{
+ await open();
+ const recover=()=>journal.reconcile({verifyFence:async()=>true,now:()=>now});
+ assert.equal((await recover()).code,'MAX2_PROVIDER_OUTCOME_UNKNOWN');
+ assert.equal(await journal.journalResult(observed),true);
+ const job=await repository.get(operation.jobId);
+ const [record]=job.result_json.max2_provider_journal;
+ await repository.update(job.id,{result_json:{...job.result_json,max2_provider_journal:[{...record,measuredNeurons:1}]}});
+ assert.equal((await recover()).code,'MAX2_PROVIDER_JOURNAL_INVALID');
+ assert.equal((await readNeuronBudget(db,{now})).calls,0);
+}));
