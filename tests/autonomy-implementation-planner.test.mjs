@@ -599,6 +599,12 @@ test('MAX2 approved planner prepares, advances and validates its own canonical p
   assert.equal(replay.proposalPersisted,true,JSON.stringify(replay));
   assert.equal(replay.reused,true);
   assert.deepEqual((await f.repository.get(job.id)).result_json,saved);
+  // No prepared contract exists for this fixture; the candidate bridge must
+  // wait without calling Mentor or overwriting the validated plan.
+  const missing=await prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl});
+  assert.equal(missing.code,'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED',JSON.stringify(missing));
+  assert.equal(calls.length,2);
+  assert.deepEqual((await f.repository.get(job.id)).result_json,saved);
   // A pre-existing different proposal must never be replaced.
   const current=await f.repository.get(job.id);
   const conflicting={...saved,implementation_proposal:{...saved.implementation_proposal,selected:{...saved.implementation_proposal.selected,text:'other proposal'}}};
@@ -611,7 +617,7 @@ test('MAX2 approved planner prepares, advances and validates its own canonical p
 });
 
 
-import {prepareApprovedBridgePackage} from '../src/evolution/autonomy-bridge-preparer.js';
+import {prepareApprovedBridgePackage,prepareApprovedMax2BridgePackage} from '../src/evolution/autonomy-bridge-preparer.js';
 test('legacy planner and bridge cannot take over a receipt-backed MAX2 mission', async()=>{
  const f=fixture();
  const job=await approvedJob(f.repository);

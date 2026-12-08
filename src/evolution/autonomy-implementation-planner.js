@@ -668,7 +668,7 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
 // Candidate-only read path. Reuse the exact current planner prompt, code
 // inspection and quality gate; no proposal publication, legacy fanout or
 // automatic fallback. The production caller is intentionally unchanged.
-export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl=fetch,persistProposal=false}={}){
+export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl=fetch,persistProposal=false,existingOnly=false}={}){
  const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false});
  try{
   if(!env?.DB?.prepare||!job?.id||authority?.jobId!==job.id)return fail('MAX2_PLANNING_AUTHORITY_REQUIRED');
@@ -721,6 +721,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
       if(comparable(existing)!==comparable(proposal))return fail('MAX2_EXISTING_PROPOSAL_RECONCILIATION_REQUIRED');
       return {...result,proposalPersisted:true,proposal:existing,reused:true};
     }
+    if(existingOnly===true)return fail('MAX2_PUBLISHED_PLAN_REQUIRED');
     if(fresh.result_json.bridge_preparation||fresh.result_json.bridge_preparation_attempt)
       return fail('MAX2_EXISTING_MISSION_RECONCILIATION_REQUIRED');
     const updated=await repository.update(current.id,{result_json:{...fresh.result_json,implementation_proposal:proposal}},{expected:fresh});
