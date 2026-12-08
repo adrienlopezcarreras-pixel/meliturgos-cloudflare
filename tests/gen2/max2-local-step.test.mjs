@@ -24,7 +24,7 @@ async function fixture(fn){
   assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'local-test',now})).acquired,true);
   await ensureCompanionSovereigntyTables(db);
   const telemetry={observed_at:now,cpu_percent:8,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0};
-  const metadata={engine_heartbeat_at:now,engine_version:'1.5.41',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,local_compute_telemetry:telemetry};
+  const metadata={engine_heartbeat_at:now,engine_version:'1.5.42',remote_access_enabled:true,local_only_ollama_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,local_compute_telemetry:telemetry};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
     .bind('pc-1','fixture','pc','windows','[]','[]',0,now,now,JSON.stringify(metadata)).run();
   let dispatches=0;
@@ -40,7 +40,7 @@ async function fixture(fn){
     assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata},now:Date.now()}).ok,true);
     const persisted=await repository.get(job.id);
     assert.equal(persisted.result_json.max2_local_journal[0].commandId,row.id);
-    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',model,text:'fixture answer'}]};
+    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,model,text:'fixture answer'}]};
     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
       .bind(JSON.stringify(output),Date.now(),row.id).run();
    }
@@ -158,4 +158,23 @@ test('local read-only observation cannot create a queue command and terminal DAG
  assert.equal((await tick()).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
  assert.equal(dispatches(),1);
  assert.deepEqual(await seed.load(),terminal);
+}));
+
+test('strict local admission refuses old engine and missing consent; cloud tags are invalid',()=>fixture(async({run,db,metadata,args,dispatches})=>{
+ await assert.rejects(createMax2LocalOperation({...args,model:'example:cloud'}),/MAX2_LOCAL_OPERATION_INVALID/);
+ for(const patch of [{local_only_ollama_contract:null},{remote_access_enabled:false}]){
+  await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify({...metadata,...patch}),'pc-1').run();
+  assert.equal((await run()).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ }
+ assert.equal(dispatches(),0);
+}));
+test('localhost alone does not establish a strict local result',()=>fixture(async({run,db,dispatches})=>{
+ const result=await run();
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
+ const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(result.commandId).first();
+ const value=JSON.parse(row.result_json);
+ value.outputs[0].ollama_cloud_disabled=false;
+ await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(value),result.commandId).run();
+ assert.equal((await run()).code,'MAX2_LOCAL_RESULT_UNVERIFIED');
+ assert.equal(dispatches(),1);
 }));
