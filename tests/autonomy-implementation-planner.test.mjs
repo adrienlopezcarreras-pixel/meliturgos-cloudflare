@@ -927,23 +927,43 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
    const repairRepo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
    const repairEnv={MEL_GITHUB_REPOSITORY:repairRepo,MEL_GITHUB_BRANCH:branch,MEL_GITHUB_TOKEN:'fixture-token-not-real'};
    let readCount=0;
-   const verifyFailure=(patch={},head=failedSha)=>verifyMax2RepairCandidateFailure({job:failed,env:repairEnv,
-    fetchImpl:async(url,init)=>{
+   const repairFetch=(patch={},head=failedSha,jobsPatch={})=>async(url,init)=>{
      readCount++;assert.equal(init.redirect,'manual');
      const u=String(url);
      if(u.endsWith('/actions/runs/42'))return Response.json({id:42,name:'full-candidate-ci',head_branch:branch,head_sha:failedSha,
       status:'completed',conclusion:'failure',repository:{full_name:repairRepo},head_repository:{full_name:repairRepo},...patch});
+     if(u.endsWith('/actions/runs/42/jobs?per_page=100'))return Response.json({total_count:1,jobs:[{
+      id:431,run_id:42,head_sha:failedSha,status:'completed',conclusion:'failure',name:'Linux regression',
+      steps:[{number:4,name:'Run tests',conclusion:'failure'}]}],...jobsPatch});
      if(u.endsWith('/git/ref/heads/candidate/mel-clean-autonomy'))return Response.json({object:{sha:head}});
      if(u.endsWith('/commits/candidate%2Fmel-clean-autonomy'))return Response.json({sha:head});
+     if(u.includes('/contents/')&&u.endsWith('?ref='+failedSha))return Response.json({type:'file',content:'ZXhwb3J0IGNvbnN0IGZpeHR1cmUgPSB0cnVlOw==',encoding:'base64',sha:'c'.repeat(40)});
      throw Error('unexpected network read');
-    }});
+    };
+   const verifyFailure=(patch={},head=failedSha,jobsPatch={})=>verifyMax2RepairCandidateFailure({job:failed,env:repairEnv,fetchImpl:repairFetch(patch,head,jobsPatch)});
    const freshProof=await verifyFailure();
    assert.equal(freshProof.kind,'MAX2_REPAIR_EXTERNAL_FAILURE_VERIFIED',JSON.stringify(freshProof));
    assert.equal(freshProof.freshExternalFailureVerified,true);assert.equal(freshProof.authorizationGranted,false);
-   assert.match(freshProof.externalDigest,/^[a-f0-9]{64}$/);assert.equal(readCount,2);
+   assert.match(freshProof.externalDigest,/^[a-f0-9]{64}$/);assert.equal(readCount,3);
+   assert.deepEqual(freshProof.external.diagnostics,[{jobId:431,name:'Linux regression',conclusion:'failure',steps:[{number:4,name:'Run tests',conclusion:'failure'}]}]);
+   assert.equal((await verifyFailure({},failedSha,{total_count:2})).code,'MAX2_REPAIR_CI_JOBS_UNVERIFIED');
    assert.equal((await verifyFailure({conclusion:'success'})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
    assert.equal((await verifyFailure({head_sha:HEAD_SHA})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
    assert.equal((await verifyFailure({},HEAD_SHA)).code,'MAX2_REPAIR_CANDIDATE_STALE');
+   const {prepareMax2RepairReviewDraft}=await import('../src/evolution/max2-repair-evidence.js');
+   const council={status:'DEGRADED',degraded:true,degraded_reason:'NOT_ENOUGH_ZERO_COST_PROVIDERS',
+    phase:'STATE_OF_PLAY_BEFORE_DEVELOPMENT',teacher_required:true,council_ready_for_teacher:true,development_allowed:false,
+    providers_attempted:[],providers_succeeded:[],responses:[],context:{target_sha:failedSha,job_id:job.id,repair_evidence_digest:evidence.repairEvidenceDigest}};
+   const draft=(c=council)=>prepareMax2RepairReviewDraft({job:failed,env:repairEnv,council:c,fetchImpl:repairFetch()});
+   const review=await draft();
+   assert.equal(review.kind,'MAX2_REPAIR_TEACHER_DRAFT_READY',JSON.stringify(review));
+   assert.equal(review.request.target_sha,failedSha);
+   assert.equal(review.request.provenance.revision_of,'approved-request');
+   assert.equal(review.request.spec.repair_evidence_digest,evidence.repairEvidenceDigest);
+   assert.deepEqual(review.request.inspection.evidence.map(x=>x.path),[codePath,testPath]);
+   assert.equal(review.reviewQueued,false);assert.equal(review.authorizationGranted,false);
+   assert.equal((await draft({...council,providers_attempted:['workers-ai:test']})).code,'MAX2_REPAIR_LOCAL_COUNCIL_CONTRACT_REQUIRED');
+   assert.equal((await draft({...council,context:{...council.context,target_sha:HEAD_SHA}})).code,'MAX2_REPAIR_FRESH_COUNCIL_REQUIRED');
 
    const badRequest=structuredClone(failed);
    badRequest.result_json.bridge_preparation.max2_receipt_proof.requestedTests[0].name='test:smoke';

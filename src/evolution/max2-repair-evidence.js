@@ -104,6 +104,24 @@ export async function verifyMax2RepairCandidateFailure({job,env,fetchImpl=fetch}
      run.head_sha!==e.failedSha||run.status!=='completed'||!['failure','timed_out'].includes(run.conclusion)||
      run.repository?.full_name!==repo||run.head_repository?.full_name!==repo)
    return fail('MAX2_REPAIR_CI_RUN_MISMATCH');
+  // Job/step identities locate the failure without downloading potentially
+  // sensitive raw logs. Reject partial pages and mismatched attempts.
+  const jr=await readRepairGitHubJson('actions/runs/'+e.runId+'/jobs?per_page=100',{token,fetchImpl});
+  if(!jr.ok)return fail('MAX2_REPAIR_CI_JOBS_READ_'+jr.code);
+  const rows=jr.data?.jobs,total=jr.data?.total_count;
+  if(!Number.isSafeInteger(total)||total<1||total>100||!Array.isArray(rows)||rows.length!==total||
+     new Set(rows.map(j=>j?.id)).size!==rows.length||
+     !rows.every(j=>Number.isSafeInteger(j?.id)&&j.id>0&&Number(j.run_id)===e.runId&&j.head_sha===e.failedSha&&
+      j.status==='completed'&&typeof j.conclusion==='string'))
+   return fail('MAX2_REPAIR_CI_JOBS_UNVERIFIED');
+  const safeLabel=v=>typeof v==='string'&&v.length>0&&v.length<=160&&/^[\p{L}\p{N} ._:/()+-]+$/u.test(v)?v:null;
+  const failedJobs=rows.filter(j=>['failure','timed_out'].includes(j.conclusion));
+  if(!failedJobs.length||failedJobs.length>12)return fail('MAX2_REPAIR_CI_FAILURE_DIAGNOSTIC_REQUIRED');
+  const diagnostics=failedJobs.map(j=>({jobId:j.id,name:safeLabel(j.name),conclusion:j.conclusion,
+   steps:(Array.isArray(j.steps)?j.steps:[]).filter(s=>['failure','timed_out'].includes(s?.conclusion))
+    .map(s=>({number:s.number,name:safeLabel(s.name),conclusion:s.conclusion}))}));
+  if(diagnostics.some(j=>!j.name||j.steps.length>12||j.steps.some(s=>!Number.isSafeInteger(s.number)||s.number<1||!s.name)))
+   return fail('MAX2_REPAIR_CI_FAILURE_DIAGNOSTIC_UNVERIFIED');
   if(e.proposedReviewSha!==e.failedSha){
    const proof=await diagnoseUnchangedRepairDescendant({acceptedSha:e.failedSha,deployedSha:e.proposedReviewSha,
      protectedPaths:job.result_json.bridge_preparation.files,token,fetchImpl});
@@ -114,8 +132,61 @@ export async function verifyMax2RepairCandidateFailure({job,env,fetchImpl=fetch}
   const head=await reader.head();
   if(head?.sha!==e.proposedReviewSha)return fail('MAX2_REPAIR_CANDIDATE_STALE');
   const external={schema:'mel.max2.repair-ci-proof/v1',repairEvidenceDigest:e.repairEvidenceDigest,
-   repository:repo,branch,runId:e.runId,failedSha:e.failedSha,reviewSha:e.proposedReviewSha,conclusion:run.conclusion};
+   repository:repo,branch,runId:e.runId,failedSha:e.failedSha,reviewSha:e.proposedReviewSha,conclusion:run.conclusion,diagnostics};
   return {...e,kind:'MAX2_REPAIR_EXTERNAL_FAILURE_VERIFIED',freshExternalFailureVerified:true,
    external,externalDigest:await planSha256(JSON.stringify(external)),authorizationGranted:false};
  }catch(error){return fail(error?.code==='CODE_HEAD_PIN_MISMATCH'?'MAX2_REPAIR_CANDIDATE_STALE':'MAX2_REPAIR_EXTERNAL_PROOF_UNCONFIRMED');}
+}
+
+
+// Prepare, but do not queue, a new standard Teacher request. Fresh Council
+// evidence must be supplied by a separately authorized review path; never
+// run the legacy cloud Council to fill a missing LOCAL_ONLY prerequisite.
+export async function prepareMax2RepairReviewDraft({job,env,council,fetchImpl=fetch}={}){
+ const fail=code=>({...wait(code),reviewQueued:false});
+ try{
+  const verified=await verifyMax2RepairCandidateFailure({job,env,fetchImpl});
+  if(verified.kind!=='MAX2_REPAIR_EXTERNAL_FAILURE_VERIFIED')return verified;
+  if(council?.context?.target_sha!==verified.proposedReviewSha||
+     council.context.job_id!==job.id||council.context.repair_evidence_digest!==verified.repairEvidenceDigest)
+   return fail('MAX2_REPAIR_FRESH_COUNCIL_REQUIRED');
+  if(verified.executionPolicy==='LOCAL_ONLY'&&
+     (!Array.isArray(council.providers_attempted)||council.providers_attempted.length!==0||
+      !Array.isArray(council.providers_succeeded)||council.providers_succeeded.length!==0||
+      (Array.isArray(council.responses)&&council.responses.length!==0)||
+      council.status!=='DEGRADED'||council.development_allowed!==false))
+   return fail('MAX2_REPAIR_LOCAL_COUNCIL_CONTRACT_REQUIRED');
+  const paths=job.result_json.bridge_preparation.files;
+  if(!Array.isArray(paths)||!paths.length||paths.length>8||new Set(paths).size!==paths.length||
+     paths.some(p=>typeof p!=='string'||p.length>240||! /^(?:src|tests)\/[A-Za-z0-9_./-]+$/.test(p)||p.split('/').some(s=>!s||s==='.'||s==='..')))
+   return fail('MAX2_REPAIR_SCOPE_INVALID');
+  const {createGitHubCodeReader}=await import('../capabilities/github-code-capabilities.js');
+  const reader=createGitHubCodeReader({repository:verified.external.repository,branch:verified.external.branch,
+    pinnedSha:verified.proposedReviewSha,token:env.MEL_GITHUB_TOKEN,
+    fetchImpl:(url,init={})=>fetchImpl(url,{...init,redirect:'manual',signal:init.signal||AbortSignal.timeout(15000)})});
+  const evidence=[];
+  for(const path of paths){
+   const f=await reader.read(path);
+   if(f.path!==path||typeof f.content!=='string'||!f.content.length)return fail('MAX2_REPAIR_SOURCE_UNVERIFIED');
+   evidence.push({kind:'CODE_READ',path,sha:await planSha256(f.content),bytes:new TextEncoder().encode(f.content).length,
+     repository:verified.external.repository,branch:verified.external.branch,source_ref:verified.proposedReviewSha});
+  }
+  if((await reader.head()).sha!==verified.proposedReviewSha)return fail('MAX2_REPAIR_CANDIDATE_STALE');
+  const {createTeacherReviewRequest}=await import('../teachers/teacher-request.js');
+  const request=createTeacherReviewRequest({goal:job.goal,council,
+    inspection:{status:'COMPLETE',candidate_sha:verified.proposedReviewSha,evidence},
+    candidate:{repository:verified.external.repository,branch:verified.external.branch,sha:verified.proposedReviewSha},
+    spec:{candidate_only:true,execution_policy:verified.executionPolicy,repair_evidence_digest:verified.repairEvidenceDigest,
+     external_failure_digest:verified.externalDigest,prior_publication_digest:verified.priorPublicationDigest,
+     prior_request_id:verified.priorTeacherRequestId,allowed_paths:paths,attempt:verified.attempts+1,max_attempts:verified.maxAttempts},
+    patchSummary:'Fresh review of failed candidate; no repair code generated or executed.',
+    tests:verified.external.diagnostics.map(j=>({name:j.name,passed:false,run_id:verified.runId,head_sha:verified.failedSha,steps:j.steps})),
+    security:{candidate_only:true,production_deploy_allowed:false,cloud_fallback_allowed:false,owner_grant_required:true},
+    rollback:{strategy:'Preserve prior receipt archive; new reviewed revision only.'},
+    provenance:{source:'MEL_MAX2_REPAIR_DRAFT',job_id:job.id,revision_of:verified.priorTeacherRequestId,
+     target_sha:verified.proposedReviewSha,repair_evidence_digest:verified.repairEvidenceDigest,external_failure_digest:verified.externalDigest}});
+  return {kind:'MAX2_REPAIR_TEACHER_DRAFT_READY',request,repairEvidenceDigest:verified.repairEvidenceDigest,
+    externalDigest:verified.externalDigest,reviewQueued:false,newOwnerGrantRequired:true,authorizationGranted:false,
+    cloudFallbackAllowed:false,releaseAuthorized:false};
+ }catch(error){return fail(error?.code==='CODE_HEAD_PIN_MISMATCH'?'MAX2_REPAIR_CANDIDATE_STALE':'MAX2_REPAIR_TEACHER_DRAFT_UNCONFIRMED');}
 }
