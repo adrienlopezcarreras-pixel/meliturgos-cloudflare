@@ -5,7 +5,7 @@
 import { createMax2ProviderOperation,createMax2ProviderJournal } from './max2-provider-journal.js';
 import { assertMax2MeteredRuntimeBindings } from './max2-runtime-binding-guard.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
-import { isMax2LocalOnly } from './max2-local-only-policy.js';
+import { isMax2LocalOnly, isMax2LocalMission } from './max2-local-only-policy.js';
 import { readNeuronCutover } from '../augmentio/neuron-cutover.js';
 
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,activationAuthorized:false});
@@ -30,7 +30,7 @@ export async function runMax2CandidateProviderStep({
   const db=env.DB;
   const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
   if(!await fence())return wait('MAX2_PROVIDER_STEP_FENCE_LOST');
-  if(isMax2LocalOnly(env,(await repository.get(op.jobId))?.result_json?.work_dag))return wait('MAX2_CLOUD_POLICY_DENIED');
+  if(isMax2LocalMission(env,await repository.get(op.jobId)))return wait('MAX2_CLOUD_POLICY_DENIED');
   const journal=createMax2ProviderJournal({db,repository,operation:op});
   const observed=await journal.observe();
   if(observed.kind==='MAX2_PROVIDER_RESULT_OBSERVED')
@@ -38,7 +38,7 @@ export async function runMax2CandidateProviderStep({
   // A read-only evidence consumer may neither settle a receipt nor dispatch.
   if(observeOnly===true)return observed.kind==='NOT_STARTED'?wait('MAX2_PROVIDER_RECEIPT_ABSENT'):observed;
   if(observed.code==='MAX2_PROVIDER_JOURNALED_UNSETTLED')
-   return journal.reconcile({verifyFence:fence,now});
+   return journal.reconcile({verifyFence:async()=>await fence()&&!isMax2LocalMission(env,await repository.get(op.jobId)),now});
   if(observed.kind!=='NOT_STARTED')return observed;
   // Require the real background tracked binding and exact cutover SHA.
   // Never create another wrapper or call generic run as a fallback.
@@ -51,12 +51,13 @@ export async function runMax2CandidateProviderStep({
   if(!await fence())return wait('MAX2_PROVIDER_STEP_FENCE_LOST');
   // Job revision must match immediately before the first metered admission.
   const current=await repository.get(op.jobId);
+  if(isMax2LocalMission(env,current))return wait('MAX2_CLOUD_POLICY_DENIED');
   if(current?.updated_at!==op.jobRevision)return wait('MAX2_PROVIDER_JOB_REVISION_CHANGED');
   let journalConfirmed=false;
   await cloud.runMax2Tracked(op.model,payload,{
    receiptId:op.receiptId,reservedNeurons:op.reservedNeurons,
    verifyFence:async()=>{
-    if(!await fence()||isMax2LocalOnly(env,(await repository.get(op.jobId))?.result_json?.work_dag))return false;
+    if(!await fence()||isMax2LocalMission(env,await repository.get(op.jobId)))return false;
     return journalConfirmed||(await repository.get(op.jobId))?.updated_at===op.jobRevision;
    },
    journalResult:async value=>{

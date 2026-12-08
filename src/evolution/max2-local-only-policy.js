@@ -9,6 +9,17 @@ export function isMax2LocalOnly(env, dag = null) {
     env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
 }
 
+// A locally bound mission stays local even if a stale caller has lost the
+// DAG or the PC mode marker. An unknown/malformed local journal is not
+// evidence that cloud execution is safe.
+export function isMax2LocalMission(env, job) {
+  const result = job?.result_json;
+  const journal = result?.max2_local_journal;
+  return isMax2LocalOnly(env, result?.work_dag) ||
+    result?.max2_implementation_intent?.executionPolicy === 'LOCAL_ONLY' ||
+    (journal != null && (!Array.isArray(journal) || journal.length > 0));
+}
+
 export async function readMax2LocalReadiness(env) {
   const wait = code => ({ ok: false, code });
   if (!env?.DB?.prepare) return wait('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
