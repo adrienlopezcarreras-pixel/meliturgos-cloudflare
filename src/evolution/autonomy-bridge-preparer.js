@@ -2,7 +2,7 @@ import { isCouncilRejectedPackage } from './council-rejected-package.js';
 import { assertRoadmapCodeChanges, roadmapCodeContract } from '../roadmap/roadmap-code-contracts.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { assertMentorCodeContract } from '../learning/mentor-code-contract.js';
-import { createMentorEngine } from '../learning/mentor-engine.js';
+import { createMentorEngine,createMax2MentorRequest,validateMax2MentorResponse } from '../learning/mentor-engine.js';
 
 const SHA40 = /^[0-9a-f]{40}$/i;
 const MAX_FILES = 8;
@@ -229,9 +229,9 @@ async function prepareBridgePackageInternal({
   const implementation = requireImplementationProposal(current, teacher);
   const code = await inspectSources(env, implementation, { fetchImpl });
   const cachedPrepared = current.result_json?.bridge_preparation?.mentor?.provenance;
-  const revalidatePrepared = cachedPrepared?.source === 'prepared-package';
+  const revalidatePrepared = cachedPrepared?.source === 'prepared-package' && !max2?.generated;
   const reused = reusablePackage(current, implementation);
-  const checkPreparedSource = revalidatePrepared || Boolean(reused);
+  const checkPreparedSource = !max2?.generated && (revalidatePrepared || Boolean(reused));
   // A prepared packet can change on main without changing the approved plan.
   // It may also first appear after a model proposal was cached. Prefer a valid
   // authorized packet; absence of an optional packet keeps the model cache.
@@ -242,13 +242,23 @@ async function prepareBridgePackageInternal({
   const preparedRevisionMatches = revalidatePrepared
     ? Boolean(checkedPrepared && checkedPrepared.proposal.provenance.package_sha256 === cachedPrepared.package_sha256)
     : !checkedPrepared;
-  if (max2 && reused && (cachedPrepared?.source !== 'prepared-package' || !preparedRevisionMatches || !checkedPrepared ||
+  if (max2 && !max2.generated && reused && (cachedPrepared?.source !== 'prepared-package' || !preparedRevisionMatches || !checkedPrepared ||
       checkedPrepared.all_already_applied || current.result_json.bridge_preparation?.max2_receipt_proof?.planDigest !== max2.planDigest ||
       current.result_json.bridge_preparation?.max2_receipt_proof?.packageDigest !== checkedPrepared.proposal.provenance.package_sha256 ||
       JSON.stringify(current.files_json) !== JSON.stringify(checkedPrepared.proposal.changes.map(change=>({
         path:String(change.path||''),content:String(change.content||''),reason:String(change.reason||'').slice(0,1200)}))) ||
       JSON.stringify(current.tests_json) !== JSON.stringify(normalizeTests(checkedPrepared.proposal.tests))))
     throw Object.assign(new Error('MAX2_BRIDGE_PACKAGE_RECONCILIATION_REQUIRED'), {code:'MAX2_BRIDGE_PACKAGE_RECONCILIATION_REQUIRED'});
+  if (max2?.generated && reused) {
+    const expected=max2.generated.proposal;
+    if(cachedPrepared?.source!=='max2-receipt-code'||current.result_json.bridge_preparation?.max2_receipt_proof?.planDigest!==max2.planDigest||
+       current.result_json.bridge_preparation?.max2_receipt_proof?.packageDigest!==expected.provenance.package_sha256||
+       JSON.stringify(current.files_json)!==JSON.stringify(expected.changes.map(change=>({path:change.path,content:change.content,reason:String(change.reason||'').slice(0,1200)})))||
+       JSON.stringify(current.tests_json)!==JSON.stringify(normalizeTests(expected.tests))||await isCouncilRejectedPackage(current,current.files_json)||!await max2.verify(current))
+      throw Object.assign(Error('MAX2_BRIDGE_PACKAGE_RECONCILIATION_REQUIRED'),{code:'MAX2_BRIDGE_PACKAGE_RECONCILIATION_REQUIRED'});
+    assertRoadmapCodeChanges(current,current.files_json);
+    return reused;
+  }
   if (reused && !checkedPrepared?.all_already_applied && preparedRevisionMatches && !(await isCouncilRejectedPackage(current, current.files_json))) {
     // An approved package that never touched both a contract file and its
     // regression used to throw on every tick, so the coder was never called
@@ -314,7 +324,7 @@ async function prepareBridgePackageInternal({
   // A revised package (new content hash) is applied again; the same package
   // that already failed is not, and the coders repair instead.
   const lastPrepared = current?.result_json?.bridge_preparation?.mentor?.provenance;
-  const candidatePackage = checkPreparedSource ? checkedPrepared
+  const candidatePackage = max2?.generated ? null : checkPreparedSource ? checkedPrepared
     : await preparedMissionPackage(env, code, current, inspectedFiles, fetchImpl);
   const prepared = candidatePackage?.all_already_applied ? null : repairFor && lastPrepared?.source === 'prepared-package'
     && lastPrepared?.package_sha256 === candidatePackage?.proposal?.provenance?.package_sha256 ? null : candidatePackage;
@@ -330,9 +340,9 @@ async function prepareBridgePackageInternal({
   }));
   const saved = current.result_json?.mentor_proposal_checkpoint;
   const resumed = saved?.key === checkpointKey && saved?.mentor?.proposal?.changes?.length ? saved.mentor : null;
-  if (max2 && (!prepared || resumed || current.result_json?.bridge_preparation))
+  if (max2 && ((!prepared && !max2.generated) || resumed || current.result_json?.bridge_preparation))
     throw Object.assign(new Error('MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED'), {code:'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED'});
-  const mentor = prepared || resumed || await engine.propose({
+  const mentor = max2?.generated || prepared || resumed || await engine.propose({
     env,
     jobId: current.id,
     goal: current.goal,
@@ -391,7 +401,7 @@ async function prepareBridgePackageInternal({
   }
   // Store a bounded model result before the final network check. Never publish
   // it as a bridge package until the existing candidate-head fence succeeds.
-  if (!prepared && !resumed && current.result_json?.bridge_preparation_attempt?.attempt_id) {
+  if (!max2 && !prepared && !resumed && current.result_json?.bridge_preparation_attempt?.attempt_id) {
     const checkpoint = { key: checkpointKey, mentor };
     if (JSON.stringify(checkpoint).length <= 200_000) {
       current = await repository.update(current.id, {
@@ -518,7 +528,7 @@ export { normalizeTests, repairMarker };
 // Candidate handoff: reuse the existing deterministic prepared-package route,
 // not the legacy Mentor fallback. All original planning receipts must still
 // match the published proposal. No production dispatch or release here.
-export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl=fetch}={}){
+export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl=fetch,implementationSpec=null}={}){
  const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  try{
   if(!env?.DB?.prepare||!job?.id||authority?.jobId!==job.id)return fail('MAX2_BRIDGE_AUTHORITY_REQUIRED');
@@ -547,8 +557,26 @@ export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchI
     JSON.stringify(fresh.files_json)===JSON.stringify(snapshot.files_json)&&JSON.stringify(fresh.tests_json)===JSON.stringify(snapshot.tests_json);
   };
   if(!await verify(current))return fail('MAX2_BRIDGE_FENCE_LOST');
-  const pkg=await prepareBridgePackageInternal({env,repository,job:current,fetchImpl},{verify,planDigest});
-  return {kind:'MAX2_BRIDGE_PACKAGE_PREPARED',package:pkg,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+  const options={env,repository,job:current,fetchImpl};
+  const success=packageValue=>({kind:'MAX2_BRIDGE_PACKAGE_PREPARED',package:packageValue,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
+  // Prefer existing deterministic packets until a generated operation has
+  // been durably selected. Once selected, never switch sources or models.
+  if(!current.result_json.max2_implementation_intent){
+   try{return success(await prepareBridgePackageInternal(options,{verify,planDigest}));}
+   catch(error){if(error?.code!=='MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED'||!implementationSpec)throw error;}
+  }
+  if(!implementationSpec)return fail('MAX2_IMPLEMENTATION_SPEC_REQUIRED');
+  const generated=await generateMax2Implementation({env,repository,current,authority,implementationSpec,fetchImpl,verify,planDigest});
+  if(generated.kind!=='MAX2_IMPLEMENTATION_RESULT_VALIDATED')return generated;
+  // Recheck the original planning proof after the provider's durable journal
+  // write. No generated package may rely on a stale or altered plan receipt.
+  const checked=await inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl,persistProposal:true,existingOnly:true});
+  if(checked.kind!=='MAX2_PLANNING_QUALITY_VALIDATED'||checked.reused!==true||JSON.stringify(checked.proposal)!==plan)
+    return fail('MAX2_BRIDGE_PLAN_REQUIRED');
+  const latest=await repository.get(job.id);
+  if(!await verify(latest)||JSON.stringify(latest.result_json.max2_implementation_intent)!==JSON.stringify(generated.intent))
+    return fail('MAX2_BRIDGE_FENCE_LOST');
+  return success(await prepareBridgePackageInternal({...options,job:latest,fetchImpl},{verify,planDigest,generated:generated.mentor}));
  }catch(error){return fail(typeof error?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_BRIDGE_PREPARATION_UNCONFIRMED');}
 }
 
@@ -556,7 +584,7 @@ export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchI
 // Single candidate tick across planning and prepared-only Bridge. The
 // scheduler, dispatch, claim, CI and release remain the existing MEL paths.
 // This is deliberately not registered as a production entry point.
-export async function runApprovedMax2MissionTick({env,job,authority,modelSpecs,fetchImpl=fetch}={}){
+export async function runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec=null,fetchImpl=fetch}={}){
  const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  try{
   const {runApprovedMax2PlanningTick}=await import('./autonomy-implementation-planner.js');
@@ -565,6 +593,62 @@ export async function runApprovedMax2MissionTick({env,job,authority,modelSpecs,f
   // Verification-only decisions must not turn into a code package.
   if(plan.proposal?.status==='VERIFY_EXISTING')return fail('MAX2_EXISTING_IMPLEMENTATION_EVIDENCE_REQUIRED');
   if(plan.proposal?.status!=='READY')return fail('MAX2_PUBLISHED_PLAN_REQUIRED');
-  return prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl});
+  return prepareApprovedMax2BridgePackage({env,job,authority,fetchImpl,implementationSpec:plan.reused===true?implementationSpec:null});
  }catch(error){return fail(typeof error?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_MISSION_TICK_UNCONFIRMED');}
+}
+
+
+// Initial implementation only. Repair rounds and rejected Council packages
+// require a separately qualified transition rather than replaying a coder.
+async function generateMax2Implementation({env,repository,current,authority,implementationSpec:spec,fetchImpl,verify,planDigest}){
+ const wait=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
+ const {isMax2LocalOnly}=await import('./max2-local-only-policy.js');
+ if(authority.executionPolicy!=='METERED_CLOUD'||isMax2LocalOnly(env,current.result_json.work_dag))return wait('MAX2_CODE_LOCAL_PROOF_REQUIRED');
+ if(repairMarker(current)||current.result_json.candidate_ci_failure||current.result_json.mentor_attempt_history?.length||
+    current.result_json.council_review?.decision==='REJECTED'||current.result_json.mentor_proposal_checkpoint||
+    current.result_json.bridge_preparation_attempt)return wait('MAX2_IMPLEMENTATION_RECONCILIATION_REQUIRED');
+ const existing=current.result_json.max2_implementation_intent;
+ if(current.result_json.bridge_preparation&&(!existing||current.result_json.bridge_preparation.mentor?.provenance?.source!=='max2-receipt-code'))
+   return wait('MAX2_EXISTING_MISSION_RECONCILIATION_REQUIRED');
+ const contract=roadmapCodeContract(String(current.optional_context?.roadmap_id||''));
+ if(!contract||current.optional_context?.roadmap_contract_revision!==(await import('../roadmap/roadmap-code-contracts.js')).roadmapContractRevision(current.optional_context.roadmap_id))
+   return wait('MAX2_IMPLEMENTATION_CONTRACT_REQUIRED');
+ const allowedPaths=[...contract.code_paths,...contract.test_paths];
+ const code=await inspectSources(env,current.result_json.implementation_proposal,{fetchImpl});
+ if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')return wait('MAX2_IMPLEMENTATION_CONTEXT_MISMATCH');
+ const request=createMax2MentorRequest({goal:current.goal,approvedPlan:current.result_json.implementation_proposal.selected.text,
+   inspectedFiles:code.files,allowedPaths});
+ const inputs={messages:[{role:'user',content:request.prompt}],max_tokens:spec.outputLimit};
+ const {createMax2ProviderOperation}=await import('./max2-provider-journal.js');
+ const {runMax2CandidateProviderStep}=await import('./max2-provider-step.js');
+ const operation=await createMax2ProviderOperation({...authority,nodeId:'max2-implement-1',jobRevision:current.updated_at,
+   model:spec.model,reservedNeurons:spec.reservedNeurons,inputs});
+ const intent={schema:'mel.max2.implementation-intent/v1',planDigest,requestDigest:operation.requestDigest,
+   receiptId:operation.receiptId,nodeId:operation.nodeId,model:operation.model,outputLimit:spec.outputLimit,reservedNeurons:operation.reservedNeurons};
+ if(!await verify(current))return wait('MAX2_BRIDGE_FENCE_LOST');
+ if(!existing){
+  if(current.result_json.max2_provider_journal?.some(r=>r.nodeId===operation.nodeId))return wait('MAX2_IMPLEMENTATION_RECONCILIATION_REQUIRED');
+  await repository.update(current.id,{result_json:{...current.result_json,max2_implementation_intent:intent}},{expected:current});
+  const persisted=await repository.get(current.id);
+  if(JSON.stringify(persisted?.result_json?.max2_implementation_intent)!==JSON.stringify(intent)||!await verify(persisted))
+   return wait('MAX2_IMPLEMENTATION_PREPARATION_UNCONFIRMED');
+  return {kind:'MAX2_IMPLEMENTATION_PREPARED',activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+ }
+ if(JSON.stringify(existing)!==JSON.stringify(intent))return wait('MAX2_IMPLEMENTATION_INTENT_CHANGED');
+ const verifyRuntimeFence=async()=>{
+  if(await authority.verifyRuntimeFence(operation)!==true)return false;
+  const fresh=await repository.get(current.id);
+  return JSON.stringify(fresh?.result_json?.max2_implementation_intent)===JSON.stringify(intent)&&await verify(fresh);
+ };
+ const result=await runMax2CandidateProviderStep({...authority,env,repository,operation,inputs,
+   verifyRuntimeFence,observeOnly:Boolean(current.result_json.bridge_preparation)});
+ if(result.kind!=='MAX2_PROVIDER_RESULT_OBSERVED')return result;
+ const reader=createGitHubCodeReader({...code,token:String(env?.MEL_GITHUB_TOKEN||''),pinnedSha:code.candidate_sha,fetchImpl});
+ const pathExists=async path=>{try{await reader.read(path);return true;}catch{return false;}};
+ const proposal=await validateMax2MentorResponse({raw:result.text,request,pathExists,provenance:{
+   source:'max2-receipt-code',model:operation.model,receiptId:result.receiptId,resultDigest:result.resultDigest}});
+ assertRoadmapCodeChanges(current,proposal.changes);
+ proposal.provenance.package_sha256=await sha256Hex(JSON.stringify({changes:proposal.changes,tests:proposal.tests}));
+ if(!await verifyRuntimeFence())return wait('MAX2_BRIDGE_FENCE_LOST');
+ return {kind:'MAX2_IMPLEMENTATION_RESULT_VALIDATED',intent,mentor:{mode:'implement',council:null,proposal}};
 }
