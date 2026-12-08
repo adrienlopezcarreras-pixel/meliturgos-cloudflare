@@ -39,8 +39,8 @@ async function fixture(fn){
     const plan=JSON.parse(row.plan_json);
     assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata},now:Date.now()}).ok,true);
     const persisted=await repository.get(job.id);
-    assert.equal(persisted.result_json.max2_local_journal[0].commandId,row.id);
-    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,model,...(plan.steps[0].payload.model_digest!==undefined?{model_digest:plan.steps[0].payload.model_digest}:{}),text:'fixture answer'}]};
+    assert.equal(persisted.result_json.max2_local_journal.filter(receipt=>receipt.commandId===row.id).length,1);
+    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,model:plan.steps[0].payload.model,...(plan.steps[0].payload.model_digest!==undefined?{model_digest:plan.steps[0].payload.model_digest}:{}),text:'fixture answer'}]};
     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
       .bind(JSON.stringify(output),Date.now(),row.id).run();
    }
@@ -108,7 +108,7 @@ test('MAX2 light-profile guard is present in both distributed engine copies befo
 });
 
 import {createWorkDag,DevJobWorkDagStore} from '../../src/work/work-dag.js';
-import {runMax2CandidateDag} from '../../src/evolution/max2-candidate-dag.js';
+import {runMax2CandidateDag,prepareMax2ReceiptDag} from '../../src/evolution/max2-candidate-dag.js';
 test('canonical local DAG waits without checkpoint churn, resumes once and never requires a cloud binding',()=>fixture(async({db,repository,operation,metadata,dispatches})=>{
  const seed=new DevJobWorkDagStore(repository,operation.jobId);
  await seed.save(createWorkDag({id:'local-dag',jobId:operation.jobId,goal:'local qualification',
@@ -201,4 +201,50 @@ test('pinned model identity binds the manifest digest and cannot use an older Co
  await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(changed),result.commandId).run();
  assert.equal((await run({operation:pinned})).code,'MAX2_LOCAL_RESULT_UNVERIFIED');
  assert.equal(dispatches(),1);
+}));
+
+test('two pinned local model manifests produce separate read-only planning evidence, never cloud provider proof',()=>fixture(async({db,metadata,operation,dispatches})=>{
+ metadata.local_only_model_digest_contract='v1';
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const env={DB:db,AI:{run:async()=>{throw Error('cloud must never run');}}};
+ const authority={env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',
+  verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
+ const steps=[{nodeId:'plan-1',phase:'PLAN',model,deviceId:operation.deviceId,modelDigest:'d'.repeat(64),inputs},
+  {nodeId:'plan-2',phase:'PLAN',model:'other-local:1b',deviceId:operation.deviceId,modelDigest:'e'.repeat(64),inputs}];
+ assert.equal((await prepareMax2ReceiptDag({...authority,steps})).kind,'MAX2_DAG_PREPARED');
+ const inputsByNode=Object.fromEntries(steps.map(s=>[s.nodeId,s.inputs]));
+ const tick=()=>runMax2CandidateDag({...authority,inputsByNode});
+ const evidence=()=>runMax2CandidateDag({...authority,inputsByNode,planningEvidenceOnly:true,expectedPlanningMessages:inputs.messages});
+ assert.equal((await evidence()).code,'MAX2_PLANNING_RECEIPTS_INCOMPLETE');
+ let result;
+ for(let i=0;i<4;i++){result=await tick();if(result.kind==='MAX2_DAG_RECEIPT_OBSERVED')break;}
+ assert.equal(result.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(result));
+ assert.equal(dispatches(),2);
+ const proof=await evidence();
+ assert.equal(proof.kind,'MAX2_LOCAL_PLANNING_EVIDENCE_OBSERVED',JSON.stringify(proof));
+ assert.deepEqual(proof.modelsAttempted,steps.map(s=>({model:s.model,modelDigest:s.modelDigest})));
+ assert.deepEqual(proof.providersAttempted,[]);
+ assert.equal(proof.cloudFallbackAllowed,false);
+ assert.equal(proof.activationAuthorized,false);
+ assert.equal(proof.cloudConsumptionVerified,false);
+ assert.equal((await evidence()).kind,proof.kind);
+ assert.equal(dispatches(),2);
+}));
+test('different Ollama names with the same manifest digest cannot qualify local planning evidence',()=>fixture(async({db,metadata,operation,dispatches})=>{
+ metadata.local_only_model_digest_contract='v1';
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const authority={env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',
+  verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
+ const steps=[{nodeId:'plan-1',phase:'PLAN',model,deviceId:operation.deviceId,modelDigest:'d'.repeat(64),inputs},
+  {nodeId:'plan-2',phase:'PLAN',model:'alias-local:1b',deviceId:operation.deviceId,modelDigest:'d'.repeat(64),inputs}];
+ assert.equal((await prepareMax2ReceiptDag({...authority,steps})).kind,'MAX2_DAG_PREPARED');
+ const inputsByNode=Object.fromEntries(steps.map(s=>[s.nodeId,s.inputs]));
+ let result;
+ for(let i=0;i<4;i++){result=await runMax2CandidateDag({...authority,inputsByNode});if(result.kind==='MAX2_DAG_RECEIPT_OBSERVED')break;}
+ assert.equal(result.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(result));
+ const proof=await runMax2CandidateDag({...authority,inputsByNode,planningEvidenceOnly:true,expectedPlanningMessages:inputs.messages});
+ assert.equal(proof.code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+ assert.equal(dispatches(),2);
 }));
