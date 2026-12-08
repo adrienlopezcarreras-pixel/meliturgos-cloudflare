@@ -9,7 +9,7 @@ import { createMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 export async function runMax2BoundedWorkDag({
   env, store, executors, candidateSha, jobId, verifyFence, leaseDb, leaseOwner,
-  signal, maxSteps = 1,
+  signal, maxSteps = 1, executionPolicy = 'METERED_CLOUD', deferIdempotent = false,
 } = {}) {
   if (!store || typeof store.load !== 'function')
     fail('MAX2_DURABLE_WORK_DAG_STORE_REQUIRED');
@@ -22,7 +22,9 @@ export async function runMax2BoundedWorkDag({
     fail('MAX2_CANDIDATE_SHA_REQUIRED');
   if (typeof jobId !== 'string' || !jobId.trim()) fail('MAX2_MISSION_ID_REQUIRED');
   if (!Number.isSafeInteger(maxSteps) || maxSteps !== 1) fail('MAX2_SINGLE_STEP_REQUIRED');
-  assertMax2MeteredRuntimeBindings(env);
+  if (executionPolicy === 'METERED_CLOUD') assertMax2MeteredRuntimeBindings(env);
+  else if (executionPolicy !== 'LOCAL_ONLY' || !env?.DB?.prepare || leaseDb !== env.DB)
+    fail('MAX2_EXECUTION_POLICY_INVALID');
   const assertSignal = () => {
     if (signal?.aborted) fail('MAX2_EXECUTION_ABORTED');
   };
@@ -61,5 +63,5 @@ export async function runMax2BoundedWorkDag({
   // Runner checks the abort signal synchronously before every persisted
   // transition. The authoritative async fence is re-read around provider
   // actions; one node per tick limits exposure to changing ownership.
-  return runner.run(dag, { maxSteps: 1, assertActive: assertSignal });
+  return runner.run(dag, { maxSteps: 1, assertActive: assertSignal, deferIdempotent });
 }
