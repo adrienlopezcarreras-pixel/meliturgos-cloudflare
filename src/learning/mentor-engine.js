@@ -320,7 +320,7 @@ function applyInspectedEdits(edits, inspectedFiles, repairReferences = [], visib
     // A unique trim match in the whole inspected file is the same line, even
     // when the excerpt did not show it. Guessed or repeated text still fails.
     const find = resolveFind(realSource, String(edit?.find ?? ''));
-    const verbatimInFile = find.trim().length >= 20 && realSource.indexOf(find) >= 0 && realSource.indexOf(find, realSource.indexOf(find) + find.length) < 0;
+    const verbatimInFile = find.trim().length >= 20 && realSource.indexOf(find) >= 0 && realSource.indexOf(find, realSource.indexOf(find) + 1) < 0;
     if (!verbatimInFile && !visibleFiles.some(file => file.path === path && file.content.includes(find))) {
       // Name the first SEARCH line the model did not copy verbatim; a bare code
       // let it resend the same guessed SEARCH (×9 on 25/10).
@@ -334,7 +334,7 @@ function applyInspectedEdits(edits, inspectedFiles, repairReferences = [], visib
     }
     const source = byPath.get(path);
     const at = source.indexOf(find);
-    if (at < 0 || source.indexOf(find, at + find.length) >= 0) {
+    if (at < 0 || source.indexOf(find, at + 1) >= 0) {
       throw Object.assign(new Error(`MENTOR_INVALID_CHANGE:${path} — SEARCH absent du fichier ou présent plusieurs fois : copie un extrait exact et unique`), { code: 'MENTOR_INVALID_CHANGE' });
     }
     const content = source.slice(0, at) + replace + source.slice(at + find.length);
@@ -1143,6 +1143,13 @@ export async function validateMax2MentorResponse({raw,request,provenance,pathExi
    const find=String(edit.find??'');
    if(find&&!request.visible.some(f=>f.path===edit.path&&f.content.includes(find)))fail('MENTOR_UNINSPECTED_EDIT');
    if(!find&&(request.focused===true||!/^tests\/.+\.test\.mjs$/.test(edit.path)))fail('MENTOR_UNINSPECTED_EDIT');
+   // The original occurrence must be unique, even outside the excerpt
+   // and for overlapping matches of a short SEARCH string.
+   if(request.focused===true){
+    const original=request.files.find(f=>f.path===edit.path)?.content;
+    const at=original?.indexOf(find)??-1;
+    if(at<0||original.indexOf(find,at+1)>=0)fail('MENTOR_UNINSPECTED_EDIT');
+   }
  }
  const proposal=await assertImportsResolve(normalizeProposal(parsed,provenance,request.files,[],[],request.visible),pathExists,request.files);
  return assertTestIncluded(proposal,'implement',true,scope);

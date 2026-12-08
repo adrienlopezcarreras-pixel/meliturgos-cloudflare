@@ -63,3 +63,13 @@ test('exact approved source ranges let the local coder work on long files withou
  assert.throws(()=>normalizeMax2LocalFocus(value,{...options,candidateSha:'b'.repeat(40)}),{code:'MAX2_LOCAL_FOCUS_CONTRACT_INVALID'});
  assert.throws(()=>normalizeMax2LocalFocus(value,{...options,inspectedPaths:[code]}),{code:'MAX2_LOCAL_FOCUS_RANGE_INVALID'});
 });
+
+test('focused exact edits reject overlapping anchors and copies outside the approved line range',async()=>{
+ const f=fixture();
+ f.inspectedFiles[0].content='export const value = "aaaa";\nexport function actual(){return true;}\n// return true;\n';
+ const visibleFiles=f.inspectedFiles.map(file=>({path:file.path,startLine:1,endLine:file.path===code?2:1,content:file.content.split('\n').slice(0,file.path===code?2:1).join('\n')}));
+ const request=createMax2LocalMentorRequest({...f,visibleFiles});
+ for(const find of ['aaa','return true;']){
+  await assert.rejects(validateMax2MentorResponse({raw:JSON.stringify({edits:[{path:code,find,replace:'false'},{path:reg,find:'actual(),true',replace:'actual(),false'}],tests:['test']}),request,pathExists:async()=>true}),{code:'MENTOR_UNINSPECTED_EDIT'});
+ }
+});
