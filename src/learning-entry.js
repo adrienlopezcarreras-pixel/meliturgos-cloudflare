@@ -9,6 +9,13 @@ function learnedEnvironment(env) {
     ...env,
     AI: {
       ...base,
+      // Proxy metadata is not necessarily enumerable. Preserve only the
+      // already-installed tracked entrypoint; its payload is exact-SHA bound
+      // and must not be rewritten by learned inference preferences.
+      ...(base.__melNeuronBudget===true?{__melNeuronBudget:true}:{}),
+      ...(base.__melTrackedCutover===true?{__melTrackedCutover:true}:{}),
+      ...(base.__melTrackedCutover===true&&typeof base.runMax2Tracked==='function'
+        ?{runMax2Tracked:base.runMax2Tracked.bind(base)}:{}),
       async run(model, input = {}, ...rest) {
         const signal = rest[0]?.signal;
         signal?.throwIfAborted();
