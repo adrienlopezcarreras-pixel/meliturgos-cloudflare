@@ -2,11 +2,12 @@
 // receipts. The caller must own the existing autonomy lease and provide a
 // fresh, authoritative async fence check; never infer permission from a lab
 // preflight, or create a parallel dispatcher.
-import { WorkDagRunner } from '../work/work-dag.js';
+import { isMax2LocalOnly, readMax2LocalReadiness } from './max2-local-only-policy.js';
+import { WorkDagRunner, verifyWorkDag } from '../work/work-dag.js';
 import { assertMax2MeteredRuntimeBindings } from './max2-runtime-binding-guard.js';
 import { createCompanionSovereigntyExecutor } from '../portability/companion-sovereignty-executor.js';
 import { evaluateOptionalAiResultProof } from '../devices/companion-compute-admission.js';
-import { localPcModelReady, LOCAL_PC_CODER_MODEL } from '../models/local-pc-model.js';
+import { LOCAL_PC_CODER_MODEL } from '../models/local-pc-model.js';
 import { createMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
@@ -27,9 +28,7 @@ export async function runMax2BoundedWorkDag({
   if (!Number.isSafeInteger(maxSteps) || maxSteps !== 1) fail('MAX2_SINGLE_STEP_REQUIRED');
   // Reuse the existing MEL runtime mode set by bindLocalPcWorkersAi.
   // Never run its cloud-fallback adapter from this MAX2 lane.
-  const localOnly = env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
-  if (!localOnly) assertMax2MeteredRuntimeBindings(env);
-  else if (!env?.DB?.prepare || leaseDb !== env.DB) fail('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
+  const selectedLocal = isMax2LocalOnly(env);
   const assertSignal = () => {
     if (signal?.aborted) fail('MAX2_EXECUTION_ABORTED');
   };
@@ -40,7 +39,10 @@ export async function runMax2BoundedWorkDag({
     assertSignal();
   };
   await fence();
-  const dag = await store.load();
+  let dag = await store.load();
+  const localOnly = selectedLocal || isMax2LocalOnly(env, dag);
+  if (!localOnly) assertMax2MeteredRuntimeBindings(env);
+  else if (!env?.DB?.prepare || leaseDb !== env.DB) fail('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
   if (!dag || dag.job_id !== jobId || dag.candidate_sha !== candidateSha)
     fail('MAX2_WORK_DAG_BINDING_MISMATCH');
   await fence();
@@ -62,6 +64,20 @@ export async function runMax2BoundedWorkDag({
   };
   if (localOnly && dag.nodes.some(node => !['AUGMENTIO','TEACHER'].includes(node.kind)))
     fail('MAX2_LOCAL_ONLY_NODE_UNSUPPORTED');
+  if (localOnly) {
+    await verifyWorkDag(dag);
+    // Persist the policy before START, so removing the green marker or
+    // restarting a Worker cannot silently convert a mission to cloud.
+    if (!dag.max2_execution_policy && dag.status !== 'COMPLETED' && dag.status !== 'BLOCKED') {
+      dag = await fencedStore.save({ ...dag, max2_execution_policy: 'LOCAL_ONLY' });
+    }
+    // A verified terminal checkpoint must remain readable even while offline.
+    if (dag.status !== 'COMPLETED' && dag.status !== 'BLOCKED' &&
+        !dag.nodes.some(node => node.status === 'WAITING_TEACHER')) {
+      const ready = await readMax2LocalReadiness(env);
+      if (!ready.ok) fail('MAX2_LOCAL_PC_NOT_READY');
+    }
+  }
   const localExecutor = async (node, currentDag) => {
     const input = node.payload?.input;
     if (typeof input !== 'string' || !input.trim() || input.length > 12000)
@@ -69,7 +85,7 @@ export async function runMax2BoundedWorkDag({
     // Recheck the existing PC readiness and pin the same device. The
     // canonical Companion executor additionally checks fresh compute
     // telemetry, local consent, engine version and claim-time admission.
-    const ready = await localPcModelReady(env);
+    const ready = await readMax2LocalReadiness(env);
     if (!ready?.ok || !ready.device_id) fail('MAX2_LOCAL_PC_NOT_READY');
     await fence();
     const execute = createCompanionSovereigntyExecutor({ DB: env.DB }, {

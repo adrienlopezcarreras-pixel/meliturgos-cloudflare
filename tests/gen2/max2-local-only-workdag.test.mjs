@@ -50,8 +50,9 @@ test('existing green PC route executes through Companion with durable receipt, z
 });
 test('revoked PC consent and wrong backend never trigger cloud fallback',async()=>{
  for(const config of [{enabled:false},{backend:'cloud'}]){
-  const f=await fixture(config);const result=await runMax2BoundedWorkDag(f.opts);
-  assert.equal(result.status,'BLOCKED');assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
+  const f=await fixture(config);
+  if(config.enabled===false) await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
+  else assert.equal((await runMax2BoundedWorkDag(f.opts)).status,'BLOCKED');assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
   assert.equal(f.commands,config.enabled===false?0:1);
  }
 });
@@ -60,4 +61,14 @@ test('owner fence, maintenance and arbitrary task stay blocked in existing PC mo
   const f=await fixture(config);await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'WORK_DAG_LEASE_LOST'});assert.equal(f.commands,0);
  }
  const t=await fixture({kind:'TASK'});await assert.rejects(runMax2BoundedWorkDag(t.opts),{code:'MAX2_LOCAL_ONLY_NODE_UNSUPPORTED'});assert.equal(t.commands,0);
+});
+
+test('local policy persists before dispatch and survives loss of the green marker',async()=>{
+ const f=await fixture({enabled:false});
+ await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
+ assert.equal(f.dag.max2_execution_policy,'LOCAL_ONLY');
+ assert.equal(f.dag.nodes[0].status,'PENDING');
+ delete f.opts.env.MEL_INFERENCE; delete f.opts.env.AI;
+ await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
+ assert.equal(f.cloud,0); assert.equal(f.commands,0);assert.equal(f.neuronAccess,0);
 });
