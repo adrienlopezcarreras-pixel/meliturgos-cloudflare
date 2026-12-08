@@ -126,3 +126,18 @@ test('canonical D1 CAS store runs and resumes a bounded DAG without unsafe legac
     assert.equal(executions,2);
   } finally { db.close(); }
 });
+
+test('bounded runner uses the invocation clock for every canonical lease check',async()=>{
+ const acquiredAt=Date.parse('2026-12-03T10:00:00Z');
+ let clock=acquiredAt;
+ const expires=acquiredAt+90000;
+ const db={prepare(){return {bind(key){return {first:async()=>key===AUTONOMY_RUNTIME_LEASE_KEY?
+  {status:'LEASED:max2-owner',last_seen:expires,metadata_json:JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:expires})}:null};}};}};
+ let reads=0;
+ const s={atomicCompareAndSwap:true,load:async()=>{reads++;return null;},saveIfUnchanged:async()=>{throw Error('unexpected write');}};
+ await assert.rejects(call({leaseDb:db,store:s,now:()=>clock}),{code:'MAX2_WORK_DAG_BINDING_MISMATCH'});
+ assert.equal(reads,1);
+ clock=expires;
+ await assert.rejects(call({leaseDb:db,store:s,now:()=>clock}),{code:'WORK_DAG_LEASE_LOST'});
+ assert.equal(reads,1);
+});
