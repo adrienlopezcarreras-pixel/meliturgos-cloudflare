@@ -22,3 +22,6 @@ The optional candidate-only publication authority now joins two pinned local pla
 
 ## Owner-fenced local candidate publication
 A LOCAL_ONLY grant may explicitly select `localPublication: true`, in addition to the local runtime and local publication feature flags. Default remains evidence-only. The canonical runtime can prepare a candidate package using the existing three-receipt local workflow, but the Bridge claim gate continues to deny LOCAL_ONLY. Both queue claim and active-command revalidation check the publication flag; implementation commands require the exact publication grant. No live flag or approval was set.
+
+## Independent local publication proof
+Before a future claim can even be considered, the read-only verifier joins the terminal integrity-checked DAG and published candidate to all exact stored local commands. It checks hashes, pinned model identities, operation IDs, deadlines, owner grant, selected plan text and package publication digest. A changed receipt fails closed. Even verified simulated or live stored bytes do not themselves authorize claim, application, or release, and do not prove a measured production neuron delta. The Bridge claim remains disabled for LOCAL_ONLY.

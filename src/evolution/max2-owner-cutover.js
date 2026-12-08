@@ -87,7 +87,7 @@ export async function verifyMax2BridgeAuthorization(db,job,{now=Date.now()}={}){
   const auth=await readMax2OwnerCutover(db,job,{now});
   if(!auth.allowed)return auth;
   const g=auth.grant,j=job.result_json,dag=j.work_dag,a=dag?.max2_authority,p=j.implementation_proposal,b=j.bridge_preparation;
-  if(g.executionPolicy==='LOCAL_ONLY')return {selected:true,allowed:false,code:'MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED'};
+  if(g.executionPolicy==='LOCAL_ONLY'&&!g.localPublication)return {selected:true,allowed:false,code:'MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED'};
   const binding=a?.schema==='mel.max2.dag-authority/v1'&&a.jobId===g.jobId&&a.candidateSha===g.candidateSha&&
    a.workerSha===g.workerSha&&a.ownerControlVersion===g.ownerControlVersion&&a.teacherRequestId===g.teacherRequestId&&a.executionPolicy===g.executionPolicy;
   const proof=p?.max2_receipt_proof,receipt=b?.max2_receipt_proof;
@@ -99,6 +99,13 @@ export async function verifyMax2BridgeAuthorization(db,job,{now=Date.now()}={}){
     receipt.publicationDigest!==await hash({files:job.files_json,tests:job.tests_json})||
     b.production_deploy_allowed!==false||b.human_release_approval_required!==true)
     return {selected:true,allowed:false,code:'MAX2_BRIDGE_RECEIPT_UNVERIFIED'};
+  if(g.executionPolicy==='LOCAL_ONLY'){
+   const {verifyMax2LocalPublicationReceipts}=await import('./max2-local-publication-proof.js');
+   const localProof=await verifyMax2LocalPublicationReceipts(db,job,g);
+   if(!localProof.ok)return {selected:true,allowed:false,code:localProof.code};
+   // Even verified candidate bytes are not a live qualification or release.
+   return {selected:true,allowed:false,code:'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED',localProofVerified:true};
+  }
   return auth;
  }catch{return {selected:true,allowed:false,code:'MAX2_BRIDGE_RECEIPT_UNVERIFIED'};}
 }

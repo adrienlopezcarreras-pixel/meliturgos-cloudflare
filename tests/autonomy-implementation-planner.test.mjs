@@ -890,12 +890,25 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
   assert.equal(terminal.result_json.max2_local_journal.length,3);
   assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.executionPolicy,'LOCAL_ONLY');
   assert.equal(terminal.result_json.bridge_preparation.production_deploy_allowed,false);
-  assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).allowed,false);
+  const auth=await verifyMax2BridgeAuthorization(db,terminal);
+  assert.equal(auth.allowed,false);
+  if(runtimePilot){
+   assert.equal(auth.code,'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED',JSON.stringify(auth));
+   assert.equal(auth.localProofVerified,true);
+  }
   const replay=await run();assert.equal(replay.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(replay));
   assert.equal(replay.package.reused,true);assert.deepEqual(await f.repository.get(job.id),terminal);
   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
   if(runtimePilot){
    assert.equal(await f.repository.claimPrepared(job.id),null);
+   const receipt=terminal.result_json.max2_local_journal[2];
+   const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
+   const changed=JSON.parse(row.result_json);changed.outputs[0].text+=' tampered';
+   await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(changed),receipt.commandId).run();
+   assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).code,'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID');
+   assert.equal(await f.repository.claimPrepared(job.id),null);
+   await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(row.result_json,receipt.commandId).run();
+   assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
    await setAutonomyControl(db,{paused:true,source:'owner-ui',reason:'owner-stop'});
    assert.equal((await run()).kind,'WAIT');
    assert.equal(calls.length,3);assert.equal(cloudCalls,0);
