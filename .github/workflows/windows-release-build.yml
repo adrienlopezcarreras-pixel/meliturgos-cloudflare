@@ -375,7 +375,14 @@ jobs:
           $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalStatusIpcSmoke.exe'
           & $csc /nologo /target:exe /main:ViaLocalStatusIpcSmoke /out:$test /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $native $smoke
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_IPC_COMPILE_FAILED' }
-          & $test
+          $goProbe = Join-Path $env:RUNNER_TEMP 'VIA-LocalStatusGoProbe.exe'
+          $env:GOPROXY='off'
+          $env:GOSUMDB='off'
+          $env:GOTOOLCHAIN='local'
+          $env:CGO_ENABLED='0'
+          & go build -trimpath -o $goProbe tests/windows/companion-local-status-ipc-go-probe.go
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_IPC_GO_COMPILE_FAILED' }
+          & $test $goProbe
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_IPC_SMOKE_FAILED' }
       - name: Construct native Permission Center without credentials or network
         if: needs.contract.outputs.ui == 'true'
