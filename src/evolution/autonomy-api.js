@@ -455,6 +455,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       return Response.json({ok:false,code:'MAX2_LOCAL_RUNTIME_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
     if(max2Requested&&body.max2_cutover?.executionPolicy==='LOCAL_ONLY'&&body.max2_cutover?.localPublication===true&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')
       return Response.json({ok:false,code:'MAX2_LOCAL_PUBLICATION_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
+    if(max2Requested&&body.max2_cutover?.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')
+      return Response.json({ok:false,code:'MAX2_REPAIR_RUNTIME_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
     if (enabled && current.max_autonomy === true && current.paused !== true && !max2Requested) {
       const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });

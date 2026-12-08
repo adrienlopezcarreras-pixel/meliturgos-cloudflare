@@ -45,7 +45,7 @@ export async function prepareMax2RepairRevision({job,env,council,handoff,reply,a
   const marker={schema:'mel.max2.repair-revision/v1',jobId:job.id,sourceRevision:job.updated_at,attempt:archive.attempt,
     executionPolicy:prior.executionPolicy,candidateSha:matched.evidence.targetSha,teacherRequestId:matched.evidence.requestId,
     repairEvidenceDigest:prior.repairEvidenceDigest,externalDigest:matched.evidence.externalDigest,
-    reviewAnswerDigest:matched.reviewAnswerDigest,teacherKeyId:matched.teacherKeyId,
+    reviewAnswerDigest:matched.reviewAnswerDigest,packetDigest:matched.evidence.packetDigest,requestDigest:await planSha256(JSON.stringify(request)),teacherKeyId:matched.teacherKeyId,
     teacherAttestationDigest:matched.teacherAttestationDigest,archiveDigest:archive.archiveDigest};
   marker.revisionDigest=await planSha256(JSON.stringify(marker));
   // Persist only the signed review fields. The answer's unsignatured

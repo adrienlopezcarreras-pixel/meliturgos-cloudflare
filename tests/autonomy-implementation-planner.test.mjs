@@ -1110,6 +1110,30 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    assert.equal((await run()).kind,'WAIT');
    assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_SOURCE_REQUIRED');
    assert.equal((await (await import('../src/evolution/autonomy-control.js')).getAutonomyControl(db)).paused,true);
+   const {canAuthorizeMax2RepairPilot,canAuthorizeMax2Pilot,readMax2OwnerCutover,normalizeMax2CutoverRequest}=await import('../src/evolution/max2-owner-cutover.js');
+   const repairRequest={schema:'mel.max2.cutover-request/v1',confirm:true,safetyReviewDigest:'c'.repeat(64),
+    jobId:job.id,candidateSha:failedSha,teacherRequestId:revision.marker.teacherRequestId,workerSha,executionPolicy:'LOCAL_ONLY',
+    localPublication:true,repairRevisionDigest:revision.marker.revisionDigest,modelSpecs,implementationSpec,ttlMinutes:60};
+   assert.equal(await canAuthorizeMax2RepairPilot(next,repairRequest),true);
+   assert.equal(canAuthorizeMax2Pilot(next,repairRequest),false);
+   assert.equal(await canAuthorizeMax2RepairPilot(next,{...repairRequest,repairRevisionDigest:'f'.repeat(64)}),false);
+   const alteredArchive=structuredClone(next);alteredArchive.result_json.max2_repair_archive[0].snapshot.goal+=' altered';
+   assert.equal(await canAuthorizeMax2RepairPilot(alteredArchive,repairRequest),false);
+   const alteredFeedback=structuredClone(next);alteredFeedback.result_json.teacher_bridge.review.feedback+=' altered';
+   assert.equal(await canAuthorizeMax2RepairPilot(alteredFeedback,repairRequest),false);
+   assert.equal(normalizeMax2CutoverRequest({...repairRequest,executionPolicy:'METERED_CLOUD'}),null);
+   // Explicit owner launch and the repair grant share one CAS; no ungranted
+   // intermediate running state is required.
+   const launch={enabled:true,paused:false,source:'owner-ui-launch-gate',launch_approved_sha:workerSha,
+    launch_approved_at:new Date().toISOString(),launch_gate_digest:'f'.repeat(64)};
+   const granted=await setOwnerMaxAutonomy(db,{...launch,expected_updated_at:stop.updated_at,max2_cutover_request:repairRequest});
+   assert.equal(granted.max2_cutover.repairRevisionDigest,revision.marker.revisionDigest);
+   assert.equal((await readMax2OwnerCutover(db,next)).allowed,true);
+   assert.equal((await readMax2OwnerCutover(db,alteredArchive)).allowed,false);
+   const blocked=await runMax2RuntimeHandoff({env,job:next,runtimeLeaseOwner:'fixture-repair',fetchImpl});
+   assert.equal(blocked.code,'MAX2_REPAIR_RUNTIME_DISABLED');
+   await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
+   assert.equal((await readMax2OwnerCutover(db,next)).allowed,false);
    assert.equal(calls.length,3);assert.equal(cloudCalls,0);
   }
  }finally{db.close();}

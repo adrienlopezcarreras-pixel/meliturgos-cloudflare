@@ -32,12 +32,13 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  const local=async()=>isMax2LocalOnly(env,job.result_json?.work_dag)||(await localPcModelReady(env)).ok===true;
  if(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')return wait('MAX2_LOCAL_RUNTIME_DISABLED');
  const localPublication=localGrant&&grant.localPublication===true;
+ if(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')return wait('MAX2_REPAIR_RUNTIME_DISABLED');
  if(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')return wait('MAX2_LOCAL_PUBLICATION_DISABLED');
  if(!localGrant&&await local())return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
  const repository=new D1DevJobRepository(env.DB);
  const same=JSON.stringify(grant);
  const verify=async()=>{
-  if(signal?.aborted||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(!localGrant&&await local())||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true'))return false;
+  if(signal?.aborted||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(!localGrant&&await local())||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
   const current=await repository.get(job.id);
   const live=await readMax2OwnerCutover(env.DB,current);
   return live.allowed&&JSON.stringify(live.grant)===same;

@@ -41,6 +41,7 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    .bind('mel-autonomy-control').first();
   const g=normalizeMax2OwnerCutover(JSON.parse(control?.metadata_json||'{}').max2_cutover);
   if(!g||g.executionPolicy!=='LOCAL_ONLY')return reject();
+  if(g.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')return reject('MAX2_REPAIR_RUNTIME_DISABLED');
   if(g.localPublication===true&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')return reject('MAX2_LOCAL_PUBLICATION_DISABLED');
   const worker=String(env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
   if(worker!==g.workerSha)return reject();

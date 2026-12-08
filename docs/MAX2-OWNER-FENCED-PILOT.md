@@ -57,3 +57,6 @@ A deterministic, signed repair revision can now archive the full prior job paylo
 
 ## Authenticated repair staging route
 The existing owner-authenticated autonomy API exposes a disabled-by-default POST `/api/gen2/autonomy/max2-repair` with `draft`, `preview` and `stage` actions. The preview returns only a revision marker and observed STOP/version, not the full archive. Stage requires exact explicit confirmation. No launch check or tick is invoked; the old grant remains revoked. The staging flag is not set in live configuration.
+
+## Explicit local repair grant
+The owner launch gate can accept a new LOCAL_ONLY repair cutover bound to `repairRevisionDigest` directly from explicit owner STOP in one control CAS. It rehashes the staged marker, signed feedback, request and bounded archive chain before issuing a grant and at subsequent runtime/command authorization checks. Initial grants cannot authorize a repair, and a repair cannot switch to METERED_CLOUD. A separate disabled-by-default `MEL_MAX2_REPAIR_RUNTIME_ENABLED` flag gates the API, runtime and Companion claim/revalidation. No live flag, launch, key, or repair execution has been enabled.

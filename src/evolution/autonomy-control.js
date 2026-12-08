@@ -1,4 +1,4 @@
-import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot } from './max2-owner-cutover.js';
+import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot,canAuthorizeMax2RepairPilot } from './max2-owner-cutover.js';
 import { migrate } from '../persistence/migrations.js';
 
 const storedCas = Symbol('autonomy-control-stored-cas');
@@ -302,13 +302,15 @@ export async function setAutonomyControl(db, {
   if(max2_cutover_request!==undefined){
     const req=normalizeMax2CutoverRequest(max2_cutover_request);
     const reject=()=>{throw Object.assign(Error('MAX2_CUTOVER_AUTHORITY_REQUIRED'),{code:'MAX2_CUTOVER_AUTHORITY_REQUIRED',status:409});};
+    const repairGrant=req?.repairRevisionDigest!==undefined;
+    const priorAuthorized=repairGrant?(current.paused===true&&current.max_autonomy===false&&ownerStopped):
+      (current.paused===false&&current.max_autonomy===true&&current.owner_stopped!==true&&current.launch_approved_sha===req?.workerSha);
     if(!db||!req||source!=='owner-ui-launch-gate'||expected_updated_at===undefined||current.updated_at===null||
-       current.paused!==false||current.max_autonomy!==true||current.owner_stopped===true||current.repair||current.repair_invalid||
-       current.launch_approved_sha!==req.workerSha||next.paused!==false||next.max_autonomy!==true||
+       !priorAuthorized||current.repair||current.repair_invalid||next.paused!==false||next.max_autonomy!==true||
        next.launch_approved_sha!==req.workerSha||!next.launch_gate_digest||current.max2_cutover)reject();
     const row=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(req.jobId).first();
     const job=row?{...row,result_json:JSON.parse(row.result_json||'{}')}:null;
-    if(!canAuthorizeMax2Pilot(job,req))reject();
+    if(repairGrant?!await canAuthorizeMax2RepairPilot(job,req):!canAuthorizeMax2Pilot(job,req))reject();
     const grant=sealMax2OwnerCutover(req,next);if(!grant)reject();
     next.max2_cutover=grant;
     pilotFence=" AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat' AND status LIKE 'LEASED:%' AND last_seen>?)"+

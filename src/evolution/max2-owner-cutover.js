@@ -15,16 +15,16 @@ const localSpec=v=>({model:v.model,modelDigest:v.modelDigest,deviceId:v.deviceId
 function common(v){
  if(!(v&&exact(v.jobId,ID)&&exact(v.candidateSha,SHA)&&exact(v.workerSha,SHA)&&exact(v.teacherRequestId,ID)&&
  exact(v.safetyReviewDigest,DIGEST)&&Array.isArray(v.modelSpecs)&&v.modelSpecs.length===2))return false;
- if(v.executionPolicy==='LOCAL_ONLY')return (v.localPublication===undefined||typeof v.localPublication==='boolean')&&v.modelSpecs.every(isMax2LocalModelSpec)&&isMax2LocalModelSpec(v.implementationSpec)&&
+ if(v.executionPolicy==='LOCAL_ONLY')return (v.repairRevisionDigest===undefined||exact(v.repairRevisionDigest,DIGEST))&&(v.localPublication===undefined||typeof v.localPublication==='boolean')&&v.modelSpecs.every(isMax2LocalModelSpec)&&isMax2LocalModelSpec(v.implementationSpec)&&
  v.modelSpecs[0].model.toLowerCase()!==v.modelSpecs[1].model.toLowerCase()&&v.modelSpecs[0].modelDigest!==v.modelSpecs[1].modelDigest&&
  v.modelSpecs[0].deviceId===v.modelSpecs[1].deviceId&&v.modelSpecs[0].deviceId===v.implementationSpec.deviceId;
- return v.executionPolicy==='METERED_CLOUD'&&v.localPublication===undefined&&v.modelSpecs.every(model)&&
+ return v.executionPolicy==='METERED_CLOUD'&&v.repairRevisionDigest===undefined&&v.localPublication===undefined&&v.modelSpecs.every(model)&&
  v.modelSpecs[0].model!==v.modelSpecs[1].model&&model(v.implementationSpec)&&
  [...v.modelSpecs,v.implementationSpec].reduce((n,s)=>n+s.reservedNeurons,0)<=5400;
 }
 function fields(v){const map=v.executionPolicy==='LOCAL_ONLY'?localSpec:spec;
  return {jobId:v.jobId,candidateSha:v.candidateSha,workerSha:v.workerSha,teacherRequestId:v.teacherRequestId,
- safetyReviewDigest:v.safetyReviewDigest,executionPolicy:v.executionPolicy,...(v.executionPolicy==='LOCAL_ONLY'?{localPublication:v.localPublication===true}:{}),modelSpecs:v.modelSpecs.map(map),implementationSpec:map(v.implementationSpec)};}
+ safetyReviewDigest:v.safetyReviewDigest,executionPolicy:v.executionPolicy,...(v.repairRevisionDigest!==undefined?{repairRevisionDigest:v.repairRevisionDigest}:{}),...(v.executionPolicy==='LOCAL_ONLY'?{localPublication:v.localPublication===true}:{}),modelSpecs:v.modelSpecs.map(map),implementationSpec:map(v.implementationSpec)};}
 export function normalizeMax2CutoverRequest(v){
  if(v?.schema!=='mel.max2.cutover-request/v1'||v.confirm!==true||!common(v)||!Number.isSafeInteger(v.ttlMinutes)||v.ttlMinutes<5||v.ttlMinutes>120)return null;
  return {...fields(v),ttlMinutes:v.ttlMinutes};
@@ -54,10 +54,48 @@ function jobMatches(job,grant){
  b.request?.candidate?.branch==='candidate/mel-clean-autonomy'&&b.request?.candidate?.sha===grant.candidateSha;
 }
 export function canAuthorizeMax2Pilot(job,request){
- return jobMatches(job,request)&&job.status==='TEACHER_APPROVED'&&!isMax2ReceiptMission(job)&&
+ return request?.repairRevisionDigest===undefined&&jobMatches(job,request)&&job.status==='TEACHER_APPROVED'&&!isMax2ReceiptMission(job)&&
  !job.result_json?.work_dag&&!job.result_json?.implementation_proposal&&!job.result_json?.bridge_preparation&&
  !job.result_json?.bridge_preparation_attempt&&!job.result_json?.mentor_proposal_checkpoint&&
  !job.result_json?.candidate_ci_failure&&!job.result_json?.repair_cycle&&!job.result_json?.runtime_retry;
+}
+export async function canAuthorizeMax2RepairPilot(job,request){
+ if(!jobMatches(job,request)||job.status!=='TEACHER_APPROVED'||!request?.repairRevisionDigest||
+    job.result_json?.work_dag||job.result_json?.implementation_proposal||job.result_json?.bridge_preparation||
+    job.result_json?.max2_local_journal?.length||job.result_json?.max2_provider_journal?.length||
+    job.result_json?.max2_implementation_intent||job.result_json?.candidate_ci_failure||job.result_json?.repair_cycle||job.result_json?.runtime_retry)return false;
+ return verifyMax2RepairGrantBinding(job,request);
+}
+async function verifyMax2RepairGrantBinding(job,grant){
+ try{
+  const j=job?.result_json,m=j?.max2_repair_revision,archive=j?.max2_repair_archive,b=j?.teacher_bridge;
+  if(!m&&!archive?.length)return grant.repairRevisionDigest===undefined;
+  if(!m||m.schema!=='mel.max2.repair-revision/v1'||grant.executionPolicy!=='LOCAL_ONLY'||m.executionPolicy!==grant.executionPolicy||
+     m.revisionDigest!==grant.repairRevisionDigest||!exact(m.revisionDigest,DIGEST)||m.jobId!==grant.jobId||
+     m.candidateSha!==grant.candidateSha||m.teacherRequestId!==grant.teacherRequestId||
+     !pos(m.attempt)||!Array.isArray(archive)||archive.length!==m.attempt||archive.length>8||
+     ![m.repairEvidenceDigest,m.externalDigest,m.reviewAnswerDigest,m.packetDigest,m.requestDigest,m.teacherKeyId,m.teacherAttestationDigest,m.archiveDigest].every(v=>exact(v,DIGEST)))return false;
+  const {revisionDigest,...marker}=m;
+  if(await hash(marker)!==revisionDigest)return false;
+  let previousDigest=null;
+  for(let i=0;i<archive.length;i++){
+   const entry=archive[i];
+   if(entry?.schema!=='mel.max2.repair-archive/v1'||entry.attempt!==i+1||entry.previousDigest!==previousDigest||
+      entry.snapshot?.id!==job.id||await hash(entry.snapshot)!==entry.snapshotDigest||
+      await hash({schema:entry.schema,attempt:entry.attempt,previousDigest:entry.previousDigest,snapshotDigest:entry.snapshotDigest})!==entry.archiveDigest)return false;
+   previousDigest=entry.archiveDigest;
+  }
+  if(previousDigest!==m.archiveDigest||archive.at(-1).snapshot.updated_at!==m.sourceRevision||
+     b.evidence?.repairRevisionDigest!==m.revisionDigest||b.review?.provenance?.source!=='MAX2_PINNED_TEACHER_SIGNATURE'||
+     b.review.provenance.teacherKeyId!==m.teacherKeyId||b.review.provenance.reviewAnswerDigest!==m.reviewAnswerDigest||
+     b.request?.spec?.repair_evidence_digest!==m.repairEvidenceDigest||b.request.spec.external_failure_digest!==m.externalDigest||
+     b.request.spec.execution_policy!==m.executionPolicy||b.request.spec.attempt!==m.attempt||
+     b.request.target_sha!==m.candidateSha||b.review.target_sha!==m.candidateSha||
+     await hash(b.request)!==m.requestDigest)return false;
+  return await hash({schema:'mel.max2.repair-review-answer/v1',jobId:job.id,jobRevision:m.sourceRevision,
+   repairEvidenceDigest:m.repairEvidenceDigest,externalDigest:m.externalDigest,packetDigest:m.packetDigest,
+   requestId:m.teacherRequestId,targetSha:m.candidateSha,verdict:b.review.verdict,feedback:b.review.feedback})===m.reviewAnswerDigest;
+ }catch{return false;}
 }
 export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false}={}){
  const marked=isMax2ReceiptMission(job);
@@ -69,7 +107,7 @@ export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false
   const selected=marked||stored?.jobId===job.id;
   if(!selected)return {selected:false,allowed:false,code:null};
   const grant=normalizeMax2OwnerCutover(stored);
-  if(!grant||!jobMatches(job,grant))return wait('MAX2_OWNER_CUTOVER_REQUIRED',true);
+  if(!grant||!jobMatches(job,grant)||!await verifyMax2RepairGrantBinding(job,grant))return wait('MAX2_OWNER_CUTOVER_REQUIRED',true);
   if(!['RUNNING','MAX_AUTONOMY'].includes(row?.status)||raw.paused!==false||raw.max_autonomy!==true||
     (raw.owner_stopped!==undefined&&raw.owner_stopped!==false)||raw.repair!=null||raw.repair_invalid===true||
     raw.owner_control_version!==grant.ownerControlVersion||raw.launch_approved_sha!==grant.workerSha||
