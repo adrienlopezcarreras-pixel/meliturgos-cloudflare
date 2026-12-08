@@ -247,7 +247,7 @@ export class WorkDagRunner {
       dag.status = WORK_DAG_STATUS.BLOCKED;
       return this.persist(dag, 'WORK_DAG_FAIL_CLOSED_ON_INTERRUPTED_NODE', { node_id: unsafe.id });
     }
-    const interruptedIds = dag.nodes.filter(node => node.status === WORK_NODE_STATUS.RUNNING).map(node => node.id);
+    const interruptedIds = deferIdempotent === true ? [] : dag.nodes.filter(node => node.status === WORK_NODE_STATUS.RUNNING).map(node => node.id);
     for (const id of interruptedIds) {
       assertActive();
       const node = dag.nodes.find(candidate => candidate.id === id);
@@ -274,17 +274,21 @@ export class WorkDagRunner {
         return this.store.save(dag);
       }
 
-      const ready = dag.nodes.find((node) => node.status === WORK_NODE_STATUS.PENDING &&
+      const ready = (deferIdempotent === true ? dag.nodes.find(node => node.status === WORK_NODE_STATUS.RUNNING && node.idempotent === true) : null) || dag.nodes.find((node) => node.status === WORK_NODE_STATUS.PENDING &&
         (node.depends_on || []).every((dep) => dag.nodes.find((candidate) => candidate.id === dep)?.status === WORK_NODE_STATUS.COMPLETED));
       if (!ready) {
         dag.status = WORK_DAG_STATUS.BLOCKED;
         return this.persist(dag, 'WORK_DAG_NO_RUNNABLE_NODE');
       }
 
-      ready.status = WORK_NODE_STATUS.RUNNING;
-      ready.attempts += 1;
-      dag.status = WORK_DAG_STATUS.RUNNING;
-      dag = await this.persist(dag, 'WORK_NODE_STARTED', { node_id: ready.id, kind: ready.kind, attempt: ready.attempts });
+      // Receipt-backed deferrals retain the exact STARTED checkpoint across
+      // polling ticks. No repeated STARTED writes while waiting for evidence.
+      if (ready.status !== WORK_NODE_STATUS.RUNNING) {
+        ready.status = WORK_NODE_STATUS.RUNNING;
+        ready.attempts += 1;
+        dag.status = WORK_DAG_STATUS.RUNNING;
+        dag = await this.persist(dag, 'WORK_NODE_STARTED', { node_id: ready.id, kind: ready.kind, attempt: ready.attempts });
+      }
       const node = dag.nodes.find((candidate) => candidate.id === ready.id);
 
       try {
