@@ -975,7 +975,7 @@ export class D1DevJobRepository {
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work?.lease;
-      if (!row || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
+      if (!row || !['QUEUED', 'CLAIMED'].includes(row.status) || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), lease: { ...latest, expires_at: Math.max(Number(latest.expires_at), renewed.expires_at) } } };
       this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
       return result_json.mel_work.lease;
@@ -1016,7 +1016,7 @@ export class D1DevJobRepository {
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work?.lease;
-      if (!row || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
+      if (!row || !['QUEUED', 'CLAIMED'].includes(row.status) || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), outcome: final, lease: { ...latest, expires_at: now } } };
       const updated = { ...row, status: outcome, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) };
       this.memory.set(id, updated);
@@ -1056,7 +1056,7 @@ export class D1DevJobRepository {
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work;
-      if (!row || !matchesIdentity(latest?.lease) || latest?.lease?.agent_id !== agent_id || latest?.lease?.idempotency_key !== idempotency_key || Number(latest?.lease?.expires_at) <= now) return null;
+      if (!row || !['QUEUED', 'CLAIMED'].includes(row.status) || !matchesIdentity(latest?.lease) || latest?.lease?.agent_id !== agent_id || latest?.lease?.idempotency_key !== idempotency_key || Number(latest?.lease?.expires_at) <= now) return null;
       if (Number(latest?.checkpoint?.sequence || 0) !== Number(previous?.sequence || 0)) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...latest, checkpoint: next } };
       this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
