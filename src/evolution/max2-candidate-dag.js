@@ -8,7 +8,7 @@ import { createMax2ProviderOperation } from './max2-provider-journal.js';
 import { runMax2CandidateProviderStep } from './max2-provider-step.js';
 import { createMax2LocalOperation,runMax2LocalCandidateStep } from './max2-local-step.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
-import { workMissionReceipt } from '../work/work-dag.js';
+import { createWorkDag, signWorkDagCheckpoint, verifyWorkDag, workMissionReceipt } from '../work/work-dag.js';
 import { isMax2LocalOnly } from './max2-local-only-policy.js';
 import { hasDistinctProviderAttempts } from './autonomy-provider-attempts.js';
 const wait=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
@@ -44,6 +44,7 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
     dag.nodes.length>16||dag.nodes.filter(n=>n.status==='RUNNING').length>1||
     !dag.nodes.every(n=>validNode(n,executionPolicy)))return wait('MAX2_DAG_CONTRACT_INVALID');
   if(executionPolicy==='METERED_CLOUD'&&isMax2LocalOnly(env,dag))return wait('MAX2_CLOUD_POLICY_DENIED');
+  if(dag.max2_authority&&Object.entries(authority).some(([k,v])=>dag.max2_authority[k]!==v))return wait('MAX2_DAG_AUTHORITY_CHANGED');
   if(planningEvidenceOnly===true){
    if(dag.status!=='COMPLETED'||dag.nodes.some(n=>n.status!=='COMPLETED'||n.payload.phase!=='PLAN'))
     return wait('MAX2_PLANNING_RECEIPTS_INCOMPLETE');
@@ -122,4 +123,63 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
   const receipt=await workMissionReceipt(out);
   return {kind:receipt.status==='COMPLETED'?'MAX2_DAG_RECEIPT_OBSERVED':'MAX2_DAG_STEP_PERSISTED',receipt,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
  }catch(e){return wait(e?.code==='WORK_DAG_DEFERRED'?e.reason:'MAX2_DAG_EXECUTION_UNCONFIRMED');}
+}
+
+
+// Create the first checkpoint in the canonical job, using the same CAS as
+// subsequent transitions. Never replace an existing MAX1 or MAX2 DAG.
+export async function prepareMax2ReceiptDag({env,jobId,candidateSha,workerSha,ownerControlVersion,teacherRequestId,leaseOwner,
+ executionPolicy,verifyOwnerCutover,verifyRuntimeFence,steps,signal,now=Date.now}={}){
+ if(!env?.DB?.prepare||!id(jobId)||!sha(candidateSha)||!sha(workerSha)||!id(teacherRequestId)||
+    !Number.isSafeInteger(ownerControlVersion)||ownerControlVersion<=0||!id(leaseOwner)||
+    !['LOCAL_ONLY','METERED_CLOUD'].includes(executionPolicy)||
+    typeof verifyOwnerCutover!=='function'||typeof verifyRuntimeFence!=='function'||
+    !Array.isArray(steps)||!steps.length||steps.length>16)return wait('MAX2_DAG_AUTHORITY_REQUIRED');
+ try{
+  const repository=new D1DevJobRepository(env.DB);
+  const authority={jobId,candidateSha,workerSha,ownerControlVersion,teacherRequestId,executionPolicy};
+  const fence=createMax2CanonicalFence({db:env.DB,repository,leaseOwner,operation:authority,verifyOwnerCutover,verifyRuntimeFence,signal,now});
+  if(!await fence())return wait('MAX2_DAG_FENCE_LOST');
+  const current=await repository.get(jobId);
+  if(!current)return wait('MAX2_DAG_CONTRACT_INVALID');
+  const previous=current.result_json?.work_dag;
+  if(executionPolicy==='METERED_CLOUD'&&isMax2LocalOnly(env,previous))return wait('MAX2_CLOUD_POLICY_DENIED');
+  const nodes=[];
+  for(const step of structuredClone(steps)){
+   if(!id(step?.nodeId)||!['PLAN','IMPLEMENT'].includes(step.phase)||
+      !Array.isArray(step.dependsOn??[])||!(step.dependsOn??[]).every(id))return wait('MAX2_DAG_CONTRACT_INVALID');
+   const args={...authority,nodeId:step.nodeId,jobRevision:current.updated_at,model:step.model,inputs:step.inputs};
+   const local=executionPolicy==='LOCAL_ONLY';
+   const op=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:step.phase,deviceId:step.deviceId}):
+    await createMax2ProviderOperation({...args,reservedNeurons:step.reservedNeurons});
+   nodes.push({id:step.nodeId,kind:'TASK',idempotent:true,depends_on:step.dependsOn??[],
+    payload:{schema:'mel.max2.receipt-step/v1',policy:executionPolicy,phase:step.phase,model:op.model,
+      outputLimit:step.inputs.max_tokens,requestDigest:op.requestDigest,
+      ...(local?{deviceId:op.deviceId}:{reservedNeurons:op.reservedNeurons})}});
+  }
+  const plan=nodes.map(n=>({id:n.id,kind:n.kind,idempotent:n.idempotent,depends_on:n.depends_on,payload:n.payload}));
+  const binding={schema:'mel.max2.dag-authority/v1',...authority};
+  if(previous){
+   await verifyWorkDag(previous);
+   const p=previous.nodes.map(n=>({id:n.id,kind:n.kind,idempotent:n.idempotent,depends_on:n.depends_on,payload:n.payload}));
+   const stable=v=>JSON.stringify(v,Object.keys(v).sort()); // top-level binding has scalar fields only
+   if(previous.job_id!==jobId||previous.candidate_branch!=='candidate/mel-clean-autonomy'||previous.candidate_sha!==candidateSha||
+      !previous.max2_authority||stable(previous.max2_authority)!==stable(binding)||JSON.stringify(p)!==JSON.stringify(plan))
+    return wait('MAX2_EXISTING_DAG_RECONCILIATION_REQUIRED');
+   return {kind:'MAX2_DAG_ALREADY_PREPARED',dagId:previous.id,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+  }
+  if(current.result_json?.max2_provider_journal?.length||current.result_json?.max2_local_journal?.length||
+     current.result_json?.implementation_proposal||current.result_json?.bridge_preparation||
+     current.result_json?.bridge_preparation_attempt)return wait('MAX2_EXISTING_MISSION_RECONCILIATION_REQUIRED');
+  const dag=await signWorkDagCheckpoint({...createWorkDag({jobId,goal:current.goal,
+    candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes}),
+    max2_execution_policy:executionPolicy,max2_authority:binding});
+  if(!await fence()||(executionPolicy==='METERED_CLOUD'&&isMax2LocalOnly(env)))return wait('MAX2_DAG_FENCE_LOST');
+  await repository.update(jobId,{result_json:{...current.result_json,work_dag:dag}},{expected:current});
+  const persisted=await repository.get(jobId);
+  if(persisted?.result_json?.work_dag?.integrity_sha256!==dag.integrity_sha256||!await fence())
+    return wait('MAX2_DAG_PREPARATION_UNCONFIRMED');
+  await verifyWorkDag(persisted.result_json.work_dag);
+  return {kind:'MAX2_DAG_PREPARED',dagId:dag.id,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
+ }catch{return wait('MAX2_DAG_PREPARATION_UNCONFIRMED');}
 }
