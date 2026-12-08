@@ -268,3 +268,37 @@ test('green PC mode denies explicitly metered candidate dispatch',()=>stepFixtur
  assert.equal((await run({env:{...env,MEL_INFERENCE:'local-pc'}})).code,'MAX2_CLOUD_POLICY_DENIED');
  assert.equal(calls(),0);assert.equal((await readNeuronBudget(db,{now})).calls,0);
 }));
+
+import {prepareMax2ReceiptDag} from '../../src/evolution/max2-candidate-dag.js';
+test('approved candidate creates exactly one canonical DAG without a provider call; resumes with same identity',()=>stepFixture(async({env,db,repository,operation,calls})=>{
+ const authority={env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'max2-test',executionPolicy:'METERED_CLOUD',
+  verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>now};
+ const steps=[{nodeId:operation.nodeId,phase:'PLAN',model,inputs,reservedNeurons:100}];
+ const seed=(overrides={})=>prepareMax2ReceiptDag({...authority,steps,...overrides});
+ assert.equal((await seed({verifyOwnerCutover:async()=>false})).code,'MAX2_DAG_FENCE_LOST');
+ assert.equal((await seed({env:{...env,MEL_INFERENCE:'local-pc'}})).code,'MAX2_CLOUD_POLICY_DENIED');
+ assert.equal((await repository.get(operation.jobId)).result_json.work_dag,undefined);
+ const first=await seed();
+ assert.equal(first.kind,'MAX2_DAG_PREPARED',JSON.stringify(first));
+ const checkpoint=(await repository.get(operation.jobId)).result_json.work_dag;
+ assert.equal(checkpoint.max2_authority.workerSha,workerSha);
+ assert.equal(checkpoint.nodes[0].payload.requestDigest,operation.requestDigest);
+ const again=await seed();
+ assert.equal(again.kind,'MAX2_DAG_ALREADY_PREPARED');assert.equal(again.dagId,first.dagId);
+ assert.equal((await seed({steps:[{...steps[0],inputs:{...inputs,max_tokens:513}}]})).code,'MAX2_EXISTING_DAG_RECONCILIATION_REQUIRED');
+ assert.deepEqual((await repository.get(operation.jobId)).result_json.work_dag,checkpoint);
+ assert.equal(calls(),0);
+ const result=await runMax2CandidateDag({...authority,inputsByNode:{[operation.nodeId]:inputs}});
+ assert.equal(result.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(result));assert.equal(calls(),1);
+ assert.equal((await readNeuronBudget(db,{now})).calls,1);
+}));
+test('candidate seeding cannot replace an existing legacy DAG',()=>stepFixture(async({env,repository,operation,calls})=>{
+ const store=new DevJobWorkDagStore(repository,operation.jobId);
+ const legacy=await store.save(createWorkDag({id:'legacy',jobId:operation.jobId,goal:'legacy',
+  candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[{id:'one',kind:'AUGMENTIO',idempotent:true}]}));
+ const result=await prepareMax2ReceiptDag({env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'max2-test',executionPolicy:'METERED_CLOUD',verifyOwnerCutover:async()=>true,
+  verifyRuntimeFence:async()=>true,now:()=>now,steps:[{nodeId:operation.nodeId,phase:'PLAN',model,inputs,reservedNeurons:100}]});
+ assert.equal(result.code,'MAX2_EXISTING_DAG_RECONCILIATION_REQUIRED');assert.deepEqual(await store.load(),legacy);assert.equal(calls(),0);
+}));
