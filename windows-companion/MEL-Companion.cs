@@ -3267,10 +3267,10 @@ internal sealed class ViaLocalStatusIpc : IDisposable
                 using(var pipe=OpenPipe()) {
                     lock(gate){if(stopping.WaitOne(0))return;active=pipe;}
                     var wait=pipe.BeginWaitForConnection(null,null);
-                    using(var wh=wait.AsyncWaitHandle) {
-                        if(WaitHandle.WaitAny(new WaitHandle[]{stopping,wh})!=1)return;
-                        pipe.EndWaitForConnection(wait);
-                    }
+                    // The .NET Framework pipe APM implementation owns the event:
+                    // EndWaitForConnection must consume it before it can be closed.
+                    if(WaitHandle.WaitAny(new WaitHandle[]{stopping,wait.AsyncWaitHandle})!=1)return;
+                    pipe.EndWaitForConnection(wait);
                     try { Serve(pipe); } catch(Exception ex) { Report("LOCAL_IPC_EXCEPTION:"+ex.GetType().Name+":"+ex.HResult.ToString("X8")); }
                 }
             } catch(Exception ex) { Report("LOCAL_PIPE_EXCEPTION:"+ex.GetType().Name+":"+ex.HResult.ToString("X8")); if(stopping.WaitOne(1000))return; }
@@ -3281,9 +3281,10 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     static int Remaining(Stopwatch clock) { return Math.Max(0,8000-(int)Math.Min(8000,clock.ElapsedMilliseconds)); }
     void Await(IAsyncResult ar,Stopwatch clock)
     {
-        using(var wh=ar.AsyncWaitHandle) {
-            if(WaitHandle.WaitAny(new WaitHandle[]{stopping,wh},Remaining(clock))!=1)throw new TimeoutException("LOCAL_IPC_TIMEOUT");
-        }
+        // Do not dispose AsyncWaitHandle here. PipeStream.EndRead/EndWrite
+        // still use it and close it themselves on .NET Framework 4.x.
+        // On timeout the enclosing pipe is disposed to cancel the pending I/O.
+        if(WaitHandle.WaitAny(new WaitHandle[]{stopping,ar.AsyncWaitHandle},Remaining(clock))!=1)throw new TimeoutException("LOCAL_IPC_TIMEOUT");
     }
     string ReadRequest(System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock)
     {
