@@ -3,6 +3,13 @@ $source = Get-Content -Raw -Encoding UTF8 -LiteralPath 'assets/MEL-Computer-Comp
 $packaged = Get-Content -Raw -Encoding UTF8 -LiteralPath 'dist/MEL-Computer-Companion.ps1'
 if ($source -cne $packaged) { throw 'UNATTENDED_COMPANION_SOURCE_DIST_DIVERGENCE' }
 
+# Administrative MMC launches must return a completed receipt only after a
+# live mmc.exe process exposes a real top-level window.
+if (-not $source.Contains('Start-Process -FilePath $current.id -ArgumentList $current.arguments -PassThru -ErrorAction Stop')) { throw 'ADMIN_MMC_LAUNCH_MISSING_PROCESS_HANDLE' }
+if (-not $source.Contains('$adminProcess.MainWindowHandle -ne [IntPtr]::Zero')) { throw 'ADMIN_MMC_WINDOW_HANDLE_NOT_VERIFIED' }
+if (-not $source.Contains('SIGNED_PROPOSAL_ADMIN_WINDOW_NOT_CONFIRMED')) { throw 'ADMIN_MMC_UNCONFIRMED_LAUNCH_NOT_FAILED' }
+if (-not $source.Contains('$localVerification="matched"')) { throw 'ADMIN_MMC_VERIFICATION_SUCCESS_MARKER_MISSING' }
+
 $start = $source.IndexOf('function Assert-LocalRemoteAccess {')
 $end = $source.IndexOf('function Perform-Step(', $start)
 if ($start -lt 0 -or $end -le $start) { throw 'UNATTENDED_COMPANION_GUARDS_MISSING' }

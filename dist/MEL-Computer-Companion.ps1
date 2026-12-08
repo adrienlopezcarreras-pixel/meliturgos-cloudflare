@@ -1507,11 +1507,37 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if($current['item']){
         $current['item'].InvokeVerb()
       }elseif($current['admin_tool']){
-        Start-Process -FilePath $current.id -ArgumentList $current.arguments -ErrorAction Stop
+        # Administrative MMC consoles must not be reported as successful merely
+        # because Start-Process accepted the request. Confirm the launched MMC
+        # process owns a real top-level window before issuing a completed receipt.
+        $adminProcess=Start-Process -FilePath $current.id -ArgumentList $current.arguments -PassThru -ErrorAction Stop
+        $localVerification="unconfirmed"
+        $adminWindowClock=[System.Diagnostics.Stopwatch]::StartNew()
+        do {
+          Assert-LocalRemoteAccess
+          if($script:MelExitRequested){throw "SIGNED_PROPOSAL_STOP_REQUESTED"}
+          try {
+            $adminProcess.Refresh()
+            if(-not $adminProcess.HasExited -and
+               $adminProcess.ProcessName -ceq "mmc" -and
+               $adminProcess.MainWindowHandle -ne [IntPtr]::Zero -and
+               -not [string]::IsNullOrWhiteSpace($adminProcess.MainWindowTitle)){
+              $localVerification="matched"
+              break
+            }
+          } catch {
+            if($_.Exception.Message -like "SIGNED_PROPOSAL_*"){throw}
+          }
+          [System.Windows.Forms.Application]::DoEvents()
+          Start-Sleep -Milliseconds 100
+        } while($adminWindowClock.ElapsedMilliseconds -lt 12000)
+        if($localVerification -cne "matched"){
+          throw "SIGNED_PROPOSAL_ADMIN_WINDOW_NOT_CONFIRMED"
+        }
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
+        $localVerification="unconfirmed"
       }
-      $localVerification="unconfirmed"
     }elseif($action -eq "windows.input.drag"){
       Assert-SignedDragPoint $foreground $dragStart
       Assert-SignedDragPoint $foreground $dragEnd
