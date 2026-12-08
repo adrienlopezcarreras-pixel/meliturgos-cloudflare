@@ -115,3 +115,58 @@ test('recovery cannot settle unknown or tampered provider output',()=>fixture(as
  assert.equal((await recover()).code,'MAX2_PROVIDER_JOURNAL_INVALID');
  assert.equal((await readNeuronBudget(db,{now})).calls,0);
 }));
+
+import {runMax2CandidateProviderStep} from '../../src/evolution/max2-provider-step.js';
+import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
+
+async function stepFixture(fn){
+ return fixture(async context=>{
+  const {db,repository,operation}=context;
+  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+    .bind('mel-autonomy-control',now,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-test',now})).acquired,true);
+  let calls=0;
+  const env=withRuntimeNeuronMeter({DB:db,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',AI:{run:async()=>{calls++;return output;}}},{background:true,buildSha:workerSha,now:()=>now});
+  const args={env,repository,leaseOwner:'max2-test',operation,inputs,executionPolicy:'METERED_CLOUD',
+    verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>now};
+  const run=(overrides={})=>runMax2CandidateProviderStep({...args,...overrides});
+  await fn({...context,run,env,calls:()=>calls});
+ });
+}
+
+test('candidate provider step uses canonical owner, lease, job, meter and journal; terminal replay is read only',()=>stepFixture(async({run,calls,db})=>{
+ const first=await run();
+ assert.equal(first.kind,'MAX2_PROVIDER_RESULT_OBSERVED',JSON.stringify(first));
+ assert.equal(first.text,output.response);
+ const next=await run({env:{DB:db}});
+ assert.equal(next.resultDigest,first.resultDigest);
+ assert.equal(calls(),1);
+ assert.equal((await readNeuronBudget(db,{now})).calls,1);
+}));
+test('local-only and missing explicit cutover cannot use cloud step',()=>stepFixture(async({run,calls,db})=>{
+ assert.equal((await run({executionPolicy:'LOCAL_ONLY'})).code,'MAX2_CLOUD_POLICY_DENIED');
+ assert.equal((await run({verifyOwnerCutover:undefined})).code,'MAX2_PROVIDER_AUTHORITY_REQUIRED');
+ assert.equal((await run({verifyOwnerCutover:async()=>false})).code,'MAX2_PROVIDER_STEP_FENCE_LOST');
+ assert.equal((await run({leaseOwner:'other'})).code,'MAX2_PROVIDER_STEP_FENCE_LOST');
+ assert.equal(calls(),0);
+ assert.equal((await readNeuronBudget(db,{now})).calls,0);
+}));
+test('candidate step rejects owner stop and unknown control before any provider invocation',()=>stepFixture(async({run,calls,db})=>{
+ await db.prepare("UPDATE dev_bridge_state SET status='UNKNOWN' WHERE bridge_id='mel-autonomy-control'").run();
+ assert.equal((await run()).code,'MAX2_PROVIDER_STEP_FENCE_LOST');
+ await db.prepare("UPDATE dev_bridge_state SET status='MAX_AUTONOMY',metadata_json=json_set(metadata_json,'$.owner_stopped',json('true')) WHERE bridge_id='mel-autonomy-control'").run();
+ assert.equal((await run()).code,'MAX2_PROVIDER_STEP_FENCE_LOST');
+ assert.equal(calls(),0);
+}));
+test('candidate step resumes unsettled durable journal without a provider binding',()=>stepFixture(async({run,calls,db,open,journal,observed})=>{
+ await open();assert.equal(await journal.journalResult(observed),true);
+ assert.equal((await run({env:{DB:db}})).kind,'MAX2_PROVIDER_RESULT_OBSERVED');
+ assert.equal(calls(),0);
+ assert.equal((await readNeuronBudget(db,{now})).calls,1);
+}));
+test('candidate step refuses changed request and revision before dispatch',()=>stepFixture(async({run,calls,repository,operation})=>{
+ assert.equal((await run({inputs:{...inputs,max_tokens:513}})).code,'MAX2_PROVIDER_OPERATION_MISMATCH');
+ await repository.update(operation.jobId,{goal:'new revision'});
+ assert.equal((await run()).code,'MAX2_PROVIDER_JOB_REVISION_CHANGED');
+ assert.equal(calls(),0);
+}));
