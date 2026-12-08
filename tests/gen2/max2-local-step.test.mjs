@@ -106,3 +106,34 @@ test('MAX2 light-profile guard is present in both distributed engine copies befo
  assert.ok(invoke.indexOf('Assert-SovereigntyAiPreflight')<invoke.indexOf('Get-SovereigntyLocalAiState'));
  assert.equal(invoke.split('Assert-SovereigntyAiPreflight').length-1,2);
 });
+
+import {createWorkDag,DevJobWorkDagStore} from '../../src/work/work-dag.js';
+import {runMax2CandidateDag} from '../../src/evolution/max2-candidate-dag.js';
+test('canonical local DAG waits without checkpoint churn, resumes once and never requires a cloud binding',()=>fixture(async({db,repository,operation,metadata,dispatches})=>{
+ const seed=new DevJobWorkDagStore(repository,operation.jobId);
+ await seed.save(createWorkDag({id:'local-dag',jobId:operation.jobId,goal:'local qualification',
+  candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[{id:operation.nodeId,kind:'TASK',idempotent:true,
+   payload:{schema:'mel.max2.receipt-step/v1',policy:'LOCAL_ONLY',phase:'PLAN',model,deviceId:operation.deviceId,
+    outputLimit:inputs.max_tokens,requestDigest:operation.requestDigest}}]}));
+ const run=(overrides={})=>runMax2CandidateDag({env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',verifyOwnerCutover:async()=>true,
+  verifyRuntimeFence:async()=>true,inputsByNode:{[operation.nodeId]:inputs},...overrides});
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify({...metadata,local_compute_profile:'balanced'}),'pc-1').run();
+ assert.equal((await run()).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ const waiting=await seed.load();
+ assert.equal(waiting.nodes[0].status,'RUNNING');
+ assert.equal(waiting.nodes[0].attempts,1);
+ assert.equal((await run()).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ assert.deepEqual(await seed.load(),waiting);
+ assert.equal(dispatches(),0);
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const done=await run();
+ assert.equal(done.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(done));
+ assert.equal(done.receipt.status,'COMPLETED');
+ assert.equal(done.activationAuthorized,false);
+ const terminal=await seed.load();
+ assert.equal(terminal.nodes[0].attempts,1);
+ assert.equal((await run()).kind,'MAX2_DAG_RECEIPT_OBSERVED');
+ assert.deepEqual(await seed.load(),terminal);
+ assert.equal(dispatches(),1);
+}));
