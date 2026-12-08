@@ -473,6 +473,54 @@ function planningPrompt(job, bridge, code) {
  * the approval and fails closed; the autonomy runtime must obtain a fresh
  * Teacher review before implementation planning can resume.
  */
+function buildImplementationProposal({current,bridge,code,selectedText,selectedCandidate,rankedCandidates,allProvidersAttempted,repairFanout=null,qualityScaffoldApplied=false}) {
+  return {
+    status: classifyImplementationDecision(selectedText) === 'VERIFY_EXISTING' ? 'VERIFY_EXISTING' : 'READY',
+    decision: classifyImplementationDecision(selectedText),
+    // [Codex] A plan never constitutes verified implementation evidence.
+    objective_assessment: classifyImplementationDecision(selectedText) === 'VERIFY_EXISTING'
+      ? 'ALREADY_IMPLEMENTED_UNVERIFIED' : 'DEVELOPMENT_REQUIRED',
+    schema: 'mel.approved-implementation-proposal',
+    version: 2,
+    created_at: new Date().toISOString(),
+    teacher_request_id: bridge.request.request_id,
+    candidate_branch: code.branch,
+    candidate_sha: code.candidate_sha,
+    roadmap_id: current.optional_context?.roadmap_id || null,
+    inspected_files: code.files.map((file) => ({ path: file.path, sha: file.sha || '' })),
+    inspection: { goal_terms: inspectionGoalTerms(current) },
+    providers_attempted: allProvidersAttempted.slice(0, 8),
+    consolidation: {
+      policy: 'SINGLE_CANONICAL_CANDIDATE',
+      canonical_branch: code.branch,
+      alternate_candidate_allowed: false,
+      duplicate_module_allowed: false,
+      quality_repair_attempted: Boolean(repairFanout),
+      quality_scaffold_applied: qualityScaffoldApplied,
+      reuse_search: {
+        query: code.reuse_search.query,
+        searched_files: code.reuse_search.searched_files,
+        match_paths: [...new Set(code.reuse_search.matches.map((match) => match.path))].slice(0, 20),
+      },
+    },
+    selected: {
+      provider: selectedCandidate.provider,
+      model: selectedCandidate.model,
+      text: String(selectedText).slice(0, MAX_PLAN_TEXT),
+    },
+    alternatives: rankedCandidates.filter((candidate) => candidate !== selectedCandidate).slice(0, 2).map((candidate) => ({
+      provider: candidate.provider,
+      model: candidate.model,
+      text: String(candidate.text || '').slice(0, 4000),
+    })),
+    production_touched: false,
+    candidate_write_performed: false,
+    next: classifyImplementationDecision(selectedText) === 'VERIFY_EXISTING'
+      ? 'RUN_REAL_TESTS_COLLECT_EVIDENCE_AND_REQUEST_COUNCIL_REVIEW'
+      : 'EXTERNAL_TEACHER_APPLY_SMALLEST_CANDIDATE_DIFF_AND_VERIFY_FULL_CI',
+  };
+}
+
 export async function prepareApprovedImplementationProposal({ env, repository, job, fetchImpl = fetch } = {}) {
   if (!repository || !job) throw Object.assign(new Error('AUTONOMY_IMPLEMENTATION_INPUT_REQUIRED'), { code: 'AUTONOMY_IMPLEMENTATION_INPUT_REQUIRED' });
   const current = await repository.get(job.id);
@@ -586,51 +634,7 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
     throw Object.assign(new Error('IMPLEMENTATION_MULTI_AI_NOT_PROVEN'), { code: 'IMPLEMENTATION_MULTI_AI_NOT_PROVEN' });
   }
 
-  const proposal = {
-    status: classifyImplementationDecision(selectedText) === 'VERIFY_EXISTING' ? 'VERIFY_EXISTING' : 'READY',
-    decision: classifyImplementationDecision(selectedText),
-    // [Codex] A plan never constitutes verified implementation evidence.
-    objective_assessment: classifyImplementationDecision(selectedText) === 'VERIFY_EXISTING'
-      ? 'ALREADY_IMPLEMENTED_UNVERIFIED' : 'DEVELOPMENT_REQUIRED',
-    schema: 'mel.approved-implementation-proposal',
-    version: 2,
-    created_at: new Date().toISOString(),
-    teacher_request_id: bridge.request.request_id,
-    candidate_branch: code.branch,
-    candidate_sha: code.candidate_sha,
-    roadmap_id: current.optional_context?.roadmap_id || null,
-    inspected_files: code.files.map((file) => ({ path: file.path, sha: file.sha || '' })),
-    inspection: { goal_terms: inspectionGoalTerms(current) },
-    providers_attempted: allProvidersAttempted.slice(0, 8),
-    consolidation: {
-      policy: 'SINGLE_CANONICAL_CANDIDATE',
-      canonical_branch: code.branch,
-      alternate_candidate_allowed: false,
-      duplicate_module_allowed: false,
-      quality_repair_attempted: Boolean(repairFanout),
-      quality_scaffold_applied: qualityScaffoldApplied,
-      reuse_search: {
-        query: code.reuse_search.query,
-        searched_files: code.reuse_search.searched_files,
-        match_paths: [...new Set(code.reuse_search.matches.map((match) => match.path))].slice(0, 20),
-      },
-    },
-    selected: {
-      provider: selectedCandidate.provider,
-      model: selectedCandidate.model,
-      text: String(selectedText).slice(0, MAX_PLAN_TEXT),
-    },
-    alternatives: rankedCandidates.filter((candidate) => candidate !== selectedCandidate).slice(0, 2).map((candidate) => ({
-      provider: candidate.provider,
-      model: candidate.model,
-      text: String(candidate.text || '').slice(0, 4000),
-    })),
-    production_touched: false,
-    candidate_write_performed: false,
-    next: classifyImplementationDecision(selectedText) === 'VERIFY_EXISTING'
-      ? 'RUN_REAL_TESTS_COLLECT_EVIDENCE_AND_REQUEST_COUNCIL_REVIEW'
-      : 'EXTERNAL_TEACHER_APPLY_SMALLEST_CANDIDATE_DIFF_AND_VERIFY_FULL_CI',
-  };
+  const proposal = buildImplementationProposal({current,bridge,code,selectedText,selectedCandidate,rankedCandidates,allProvidersAttempted,repairFanout,qualityScaffoldApplied});
 
   const result = current.result_json && typeof current.result_json === 'object' ? { ...current.result_json } : {};
   result.implementation_proposal = proposal;
@@ -656,7 +660,7 @@ export async function prepareApprovedImplementationProposal({ env, repository, j
 // Candidate-only read path. Reuse the exact current planner prompt, code
 // inspection and quality gate; no proposal publication, legacy fanout or
 // automatic fallback. The production caller is intentionally unchanged.
-export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl=fetch}={}){
+export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl=fetch,persistProposal=false}={}){
  const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false});
  try{
   if(!env?.DB?.prepare||!job?.id||authority?.jobId!==job.id)return fail('MAX2_PLANNING_AUTHORITY_REQUIRED');
@@ -684,9 +688,38 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   for(const candidate of evidence.candidates){
    try{
     const text=requireProvableImplementationDecision(implementationDecisionGoal(current),candidate.text);
-    return {kind:'MAX2_PLANNING_QUALITY_VALIDATED',jobId:current.id,candidateSha:code.candidate_sha,
-     selected:{provider:'workers-ai:'+candidate.model,model:candidate.model,text,receiptId:candidate.receiptId,resultDigest:candidate.resultDigest},
-     providersAttempted:evidence.providersAttempted,activationAuthorized:false,releaseAuthorized:false,proposalPersisted:false};
+    const selected={provider:'workers-ai:'+candidate.model,model:candidate.model,text,receiptId:candidate.receiptId,resultDigest:candidate.resultDigest};
+    const result={kind:'MAX2_PLANNING_QUALITY_VALIDATED',jobId:current.id,candidateSha:code.candidate_sha,
+     selected,providersAttempted:evidence.providersAttempted,activationAuthorized:false,releaseAuthorized:false,proposalPersisted:false};
+    if(persistProposal!==true)return result;
+    // The same approved snapshot and terminal DAG must still own the
+    // canonical job. A CAS conflict is a wait, never a new provider call.
+    if(!dag.max2_authority||!await fence())return fail('MAX2_PLANNING_PUBLICATION_FENCE_REQUIRED');
+    const rankedCandidates=evidence.candidates.map(n=>({provider:'workers-ai:'+n.model,model:n.model,text:n.text}));
+    const selectedCandidate=rankedCandidates[evidence.candidates.indexOf(candidate)];
+    const proposal=buildImplementationProposal({current,bridge,code,selectedText:text,selectedCandidate,
+      rankedCandidates,allProvidersAttempted:evidence.providersAttempted});
+    // A truncated plan must still satisfy the existing quality contract.
+    requireProvableImplementationDecision(implementationDecisionGoal(current),proposal.selected.text);
+    proposal.max2_receipt_proof={schema:'mel.max2.planning-publication/v1',dagId:dag.id,dagDigest:dag.integrity_sha256,
+      receipts:evidence.candidates.map(n=>({nodeId:n.nodeId,model:n.model,receiptId:n.receiptId,resultDigest:n.resultDigest}))};
+    const fresh=await repository.get(current.id);
+    if(!fresh||fresh.updated_at!==current.updated_at||JSON.stringify(fresh.result_json)!==JSON.stringify(current.result_json)||
+       fresh.goal!==current.goal||fresh.status!==current.status||!await fence())
+      return fail('MAX2_PLANNING_PUBLICATION_CONFLICT');
+    const existing=fresh.result_json.implementation_proposal;
+    if(existing){
+      const comparable=p=>JSON.stringify({...p,created_at:null});
+      if(comparable(existing)!==comparable(proposal))return fail('MAX2_EXISTING_PROPOSAL_RECONCILIATION_REQUIRED');
+      return {...result,proposalPersisted:true,proposal:existing,reused:true};
+    }
+    if(fresh.result_json.bridge_preparation||fresh.result_json.bridge_preparation_attempt)
+      return fail('MAX2_EXISTING_MISSION_RECONCILIATION_REQUIRED');
+    const updated=await repository.update(current.id,{result_json:{...fresh.result_json,implementation_proposal:proposal}},{expected:fresh});
+    const saved=updated?.result_json?.implementation_proposal;
+    if(JSON.stringify(saved)!==JSON.stringify(proposal)||!await fence())
+      return fail('MAX2_PLANNING_PUBLICATION_UNCONFIRMED');
+    return {...result,proposalPersisted:true,proposal:saved};
    }catch(error){
     if(!['IMPLEMENTATION_QUALITY_CONTRACT_MISSING','IMPLEMENTATION_UNPROVABLE_VERIFY_EXISTING'].includes(error?.code))throw error;
    }
@@ -700,7 +733,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
 // prompt, not an externally supplied plan. Each tick either prepares the
 // canonical checkpoint, advances one receipt, or validates the completed plan.
 // No implicit fallback, automatic release, or production scheduler hook.
-export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,fetchImpl=fetch}={}){
+export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,fetchImpl=fetch,persistProposal=false}={}){
  const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  try{
   if(!env?.DB?.prepare||!job?.id||authority?.jobId!==job.id||
@@ -735,6 +768,6 @@ export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,
   const inputsByNode=Object.fromEntries(steps.map(s=>[s.nodeId,s.inputs]));
   const result=await runMax2CandidateDag({...options,inputsByNode});
   if(result.kind!=='MAX2_DAG_RECEIPT_OBSERVED')return result;
-  return inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl});
+  return inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl,persistProposal});
  }catch(error){return fail(typeof error?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_PLANNING_TICK_UNCONFIRMED');}
 }
