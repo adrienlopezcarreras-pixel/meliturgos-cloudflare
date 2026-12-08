@@ -7,7 +7,7 @@ import { authorizeGitHubActionsOidcRequest } from "../security/github-actions-oi
 import { evaluateComputerUsePlan } from "./computer-use.js";
 import { getVerifiedShardVaultCodeArchive } from "../continuity/shardvault-runtime.js";
 import { isLocalSovereigntyAction } from "../portability/local-sovereignty-actions.js";
-import {readMax2LocalCommandClaimFence} from "../evolution/max2-local-command-fence.js";
+import {isMax2PinnedCommand,readMax2LocalCommandClaimFence} from "../evolution/max2-local-command-fence.js";
 import {
  evaluateMeasuredOptionalCompute,
  shouldInvalidateOptionalComputeTelemetryOnHeartbeat,
@@ -1195,10 +1195,19 @@ async function controlState(request,env,a,url){
  // A new opt-in does not revive a command cancelled by a prior STOP.
  const id=safe(url.searchParams.get("command_id"));
  if(!id)return json({ok:false,code:"COMPUTER_CONTROL_COMMAND_REQUIRED"},400);
- const command=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
+ const command=await env.DB.prepare("SELECT id,device_id,session_id,status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
   .bind(id,a.device.id).first();
  if(!command)return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
  const plan=parse(command.plan_json,{});
+ if(isMax2PinnedCommand(plan)){
+  if(command.status!=="RUNNING")return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
+  try{
+   const fence=await readMax2LocalCommandClaimFence({env,row:command,plan,mode:'running'});
+   const live=fence.ok&&await env.DB.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='RUNNING'"+fence.sql)
+    .bind(id,a.device.id,...fence.bindings).first();
+   if(!live)return json({ok:true,permitted:false,code:fence.code||"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});
+  }catch{return json({ok:true,permitted:false,code:"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});}
+ }
  if(requiresPowerShellPermission(plan)){
   const grant=await checkPowerShellGrant(env,a.device.id,plan);
   if(!grant.ok){

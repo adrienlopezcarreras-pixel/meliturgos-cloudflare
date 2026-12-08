@@ -103,6 +103,21 @@ ExpectCode 'SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED' {CallMock 1600 ([DateTimeOffse
 $script:Checks=0
 $script:RevokeOnCheck=0
 ExpectCode 'SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED' {CallMock 1800 ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+350)}
+# Verify the actual transport cancels a claimed MAX2 command when its
+# authority disappears. The authorization function is mocked, no server.
+$script:AuthorityChecks=0
+function Assert-ActiveRemoteCommand([string]$commandId) {
+  if($commandId -cne 'fixture-max2'){throw 'UNEXPECTED_COMMAND_ID'}
+  $script:AuthorityChecks++
+  if($script:AuthorityChecks -ge 2){throw 'COMPUTER_REMOTE_COMMAND_REVOKED'}
+}
+$authorityServer=[MelMockOllama]::new(3800)
+try {
+  ExpectCode 'SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED' {
+    Invoke-OllamaWithCooperativeCancel -uri ("http://127.0.0.1:"+$authorityServer.Port+"/api/chat") -json '{"model":"mock","stream":false}' -timeoutSec 6 -profile 'light' -gpuConsent $false -deadlineMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5500) -commandId 'fixture-max2'
+  }
+  if($script:AuthorityChecks -lt 2){throw 'ACTIVE_OWNER_AUTHORITY_NOT_RECHECKED'}
+} finally {$authorityServer.Dispose()}
 Write-Output 'Ollama cancellable HTTP loopback tests PASS (synthetic only)'
 
 # Exercise the actual shared POST helper under Windows PowerShell 5.1. No

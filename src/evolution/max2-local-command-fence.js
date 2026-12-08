@@ -22,9 +22,10 @@ export function isMax2PinnedCommand(plan){
   s.payload&&Object.hasOwn(s.payload,'model_digest'));
 }
 
-export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now()}={}){
+export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(),mode='claim'}={}){
  if(!isMax2PinnedCommand(plan))return {ok:true,required:false,sql:'',bindings:[]};
  try{
+  if(!['claim','running'].includes(mode))return reject();
   const db=env?.DB;
   if(!db?.prepare||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')
    return reject('MAX2_LOCAL_RUNTIME_DISABLED');
@@ -97,8 +98,19 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
   if(lease?.status!=='LEASED:'+record.leaseOwner||lease.last_seen<=now)return reject();
   const device=await db.prepare('SELECT id,platform,halted,metadata FROM computer_devices WHERE id=?').bind(row.device_id).first();
   const metadata=JSON.parse(device?.metadata||'{}');
-  if(device?.platform!=='windows'||metadata.remote_access_enabled!==true||
-     !evaluateQueuedOptionalComputeClaim({plan,device,now}).ok)return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
+  if(device?.platform!=='windows'||Number(device.halted)!==0||metadata.remote_access_enabled!==true)
+   return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
+  if(mode==='claim'){
+   if(!evaluateQueuedOptionalComputeClaim({plan,device,now}).ok)return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
+  }else{
+   // A running inference itself consumes the one light slot. Do not treat
+   // active_jobs=1 as a new claim; verify continuing owner consent instead.
+   const beat=metadata.engine_heartbeat_at;
+   if(metadata.local_compute_enabled!==true||metadata.local_compute_profile!=='light'||
+      metadata.local_only_ollama_contract!=='v1'||metadata.local_only_model_digest_contract!=='v1'||
+      !Number.isSafeInteger(beat)||beat>now||now-beat>=35000)
+    return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
+  }
   // Recheck the exact snapshots and real SQLite time in the actual claim
   // UPDATE. A concurrent STOP, maintenance, new job, changed lease, plan,
   // or local heartbeat cannot reuse an earlier positive read.

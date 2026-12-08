@@ -4026,7 +4026,7 @@ function Get-LocalGpuConsent {
   } catch { return $false }
 }
 
-function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs,[bool]$strictLocal=$false) {
+function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs,[bool]$strictLocal=$false,[string]$commandId="") {
   # Native PowerShell Invoke-RestMethod is blocking. Use cancellable local
   # HttpClient I/O and re-check the owner's config while Ollama generates.
   # Cancellation is requested at the HTTP transport, not falsely asserted
@@ -4057,7 +4057,12 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED"
     }
     if ($strictLocal) { Assert-OllamaCloudDisabled }
+    if ($commandId) {
+      try { Assert-ActiveRemoteCommand $commandId }
+      catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+    }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) { throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" }
+    $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
     $pending = $client.PostAsync($uri,$content,$cts.Token)
     while (-not $pending.IsCompleted) {
       $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -4071,12 +4076,21 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
         $cts.Cancel()
         throw "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED"
       }
+      if ($commandId -and $nowMs -ge $nextAuthorityCheck) {
+        try { Assert-ActiveRemoteCommand $commandId }
+        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+        $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
+      }
       Start-Sleep -Milliseconds 300
     }
     $httpResponse = $pending.GetAwaiter().GetResult()
     try {
       if (-not $httpResponse.IsSuccessStatusCode) { throw "SOVEREIGNTY_AI_LOCAL_HTTP_FAILED" }
       $responseText = $httpResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+      if ($commandId) {
+        try { Assert-ActiveRemoteCommand $commandId }
+        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+      }
       # The network task may finish between two 300ms polls. A completed
       # HTTP request must not bypass the same owner and deadline checks.
       if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) {
@@ -4118,7 +4132,7 @@ function Assert-SovereigntyAiPreflight([string]$operation,$payload,[string]$prof
   if ((Get-LocalComputeProfile) -ne $profile) { throw "LOCAL_COMPUTE_PROFILE_CHANGED" }
 }
 
-function Perform-SovereigntyAi([string]$operation,$payload) {
+function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId="") {
   # Check owner consent and any deadline before Ollama bootstrap/install.
   $profile = Get-LocalComputeProfile
   Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
@@ -4135,6 +4149,7 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
     }
     $pinnedDigest = [string]$payload.model_digest
     $pinnedModel = [string]$payload.model
+    Assert-ActiveRemoteCommand $commandId
   }
   $state = Get-SovereigntyLocalAiState -NoBootstrap:($operation -eq "invoke") -Profile $profile -RequireLocalOnly:$strictLocal -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest
   # Bootstrap is a separate operation and can take time: do not begin
@@ -4201,10 +4216,10 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
       $deadlineMs = 0L
       try { $deadlineMs = [long]$payload.owner_inference_deadline_ms } catch {}
       try {
-        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal
+        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal -commandId $(if ($pinnedDigest) { $commandId } else { "" })
       } catch {
         $code = [string]$_.Exception.Message
-        if ($code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED") { throw $code }
+        if ($code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED") { throw $code }
         throw "SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED"
       }
       if ($strictLocal) {
@@ -4274,6 +4289,7 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
         }
       }
       if ($pinnedDigest) {
+        Assert-ActiveRemoteCommand $commandId
         Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
         if ((Get-LocalGpuConsent) -ne $gpuConsent) { throw "LOCAL_GPU_CONSENT_CHANGED" }
         $result.model_digest = $pinnedDigest
@@ -5094,7 +5110,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     if ($planSchema -ne "mel.sovereignty.local-command/v1") { throw "SOVEREIGNTY_COMMAND_SCHEMA_REQUIRED" }
     if ($action.StartsWith("sovereignty.ai.")) {
       $op = $action.Substring("sovereignty.ai.".Length)
-      return Perform-SovereigntyAi $op $step.payload
+      return Perform-SovereigntyAi $op $step.payload $commandId
     }
     if ($action.StartsWith("sovereignty.runtime.")) {
       $op = $action.Substring("sovereignty.runtime.".Length)

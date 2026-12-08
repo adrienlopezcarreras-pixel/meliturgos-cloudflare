@@ -322,3 +322,19 @@ test('pinned local claim fails closed on changed session, disabled feature, lost
  assert.equal((await read()).ok,false);
  assert.equal((await readMax2LocalCommandClaimFence({plan:{steps:[{action:'sovereignty.ai.invoke',payload:{}}]}})).required,false);
 }));
+
+
+test('running pinned local command checks continuing owner authorization, not a second idle-slot claim',()=>pinnedClaimFixture(async({read,claim,db,row,metadata,control})=>{
+ const f=await read();assert.equal(f.ok,true,JSON.stringify(f));
+ assert.equal(await claim(f),1);
+ const runningMetadata={...metadata,local_compute_telemetry:{...metadata.local_compute_telemetry,active_jobs:1}};
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(runningMetadata),row.device_id).run();
+ assert.equal((await read()).ok,false);
+ const active=await read({mode:'running'});
+ assert.equal(active.ok,true,JSON.stringify(active));
+ await db.prepare("UPDATE dev_bridge_state SET status='PAUSED',metadata_json=? WHERE bridge_id='mel-autonomy-control'")
+  .bind(JSON.stringify({...control,paused:true,owner_stopped:true})).run();
+ assert.equal((await read({mode:'running'})).ok,false);
+ assert.equal(await db.prepare("SELECT id FROM computer_commands WHERE id=? AND status='RUNNING'"+active.sql)
+   .bind(row.id,...active.bindings).first(),null);
+}));
