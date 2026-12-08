@@ -440,8 +440,11 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   if (isMax) {
     const body = await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
+    const max2Requested=Object.hasOwn(body||{},'max2_cutover');
+    if(max2Requested&&(!enabled||env.MEL_MAX2_RUNTIME_ENABLED!=='true'))
+      return Response.json({ok:false,code:'MAX2_CUTOVER_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
-    if (enabled && current.max_autonomy === true && current.paused !== true) {
+    if (enabled && current.max_autonomy === true && current.paused !== true && !max2Requested) {
       const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
       return Response.json({
         ok: true,
@@ -477,7 +480,9 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       launch_gate_digest: prepared?.readiness?.gate_digest,
       memoryState: autonomyControlState,
       ...(enabled ? { expected_updated_at: current.updated_at } : {}),
+      ...(max2Requested?{max2_cutover_request:body.max2_cutover}:{}),
     }); } catch (error) {
+      if(error?.code==='MAX2_CUTOVER_AUTHORITY_REQUIRED')return Response.json({ok:false,code:error.code},{status:409,headers:{'cache-control':'no-store'}});
       if (error?.code !== 'AUTONOMY_CONTROL_CHANGED') throw error;
       return Response.json({ok:false,code:'AUTONOMY_CONTROL_CHANGED'}, {status:409,headers:{'cache-control':'no-store'}});
     }

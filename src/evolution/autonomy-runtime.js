@@ -1377,7 +1377,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       leaseLost,
       (globalThis.__melTickStage = 'pre-ensure', runAutonomyRuntimeTickUnlocked)(env, {
         ...options, epochMs, budgetWait, repository: repository || options.repository,
-        runtimeSignal: invocation.signal, runtimeDeadline, fetchImpl: runtimeScopedFetch(options.fetchImpl || fetch, invocation.signal),
+        runtimeSignal: invocation.signal, runtimeLeaseOwner:owner, runtimeDeadline, fetchImpl: runtimeScopedFetch(options.fetchImpl || fetch, invocation.signal),
       }, control),
       new Promise(resolve => { timer = setTimeout(() => {
         // Settle the public timeout first, then cancel its transport and
