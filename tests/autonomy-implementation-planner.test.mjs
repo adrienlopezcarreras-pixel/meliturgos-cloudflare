@@ -958,26 +958,33 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
    const repairRepo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
    const repairEnv={MEL_GITHUB_REPOSITORY:repairRepo,MEL_GITHUB_BRANCH:branch,MEL_GITHUB_TOKEN:'fixture-token-not-real'};
    let readCount=0;
-   const repairFetch=(patch={},head=failedSha,jobsPatch={})=>async(url,init)=>{
+   const repairFetch=(patch={},head=failedSha,jobsPatch={},latestPatch={})=>{
+    let runReads=0;
+    return async(url,init)=>{
      readCount++;assert.equal(init.redirect,'manual');
      const u=String(url);
      if(u.endsWith('/actions/runs/42'))return Response.json({id:42,name:'full-candidate-ci',head_branch:branch,head_sha:failedSha,
-      status:'completed',conclusion:'failure',repository:{full_name:repairRepo},head_repository:{full_name:repairRepo},...patch});
-     if(u.endsWith('/actions/runs/42/jobs?per_page=100'))return Response.json({total_count:1,jobs:[{
-      id:431,run_id:42,head_sha:failedSha,status:'completed',conclusion:'failure',name:'Linux regression',
+      status:'completed',conclusion:'failure',run_attempt:2,repository:{full_name:repairRepo},head_repository:{full_name:repairRepo},...patch,...(++runReads>1?latestPatch:{})});
+     if(u.endsWith('/actions/runs/42/attempts/2/jobs?per_page=100'))return Response.json({total_count:1,jobs:[{
+      id:431,run_id:42,run_attempt:2,head_sha:failedSha,status:'completed',conclusion:'failure',name:'Linux regression',
       steps:[{number:4,name:'Run tests',conclusion:'failure'}]}],...jobsPatch});
      if(u.endsWith('/git/ref/heads/candidate/mel-clean-autonomy'))return Response.json({object:{sha:head}});
      if(u.endsWith('/commits/candidate%2Fmel-clean-autonomy'))return Response.json({sha:head});
      if(u.includes('/contents/')&&u.endsWith('?ref='+failedSha))return Response.json({type:'file',content:'ZXhwb3J0IGNvbnN0IGZpeHR1cmUgPSB0cnVlOw==',encoding:'base64',sha:'c'.repeat(40)});
      throw Error('unexpected network read');
-    };
-   const verifyFailure=(patch={},head=failedSha,jobsPatch={})=>verifyMax2RepairCandidateFailure({job:failed,env:repairEnv,fetchImpl:repairFetch(patch,head,jobsPatch)});
+    };};
+   const verifyFailure=(patch={},head=failedSha,jobsPatch={},latestPatch={})=>verifyMax2RepairCandidateFailure({job:failed,env:repairEnv,fetchImpl:repairFetch(patch,head,jobsPatch,latestPatch)});
    const freshProof=await verifyFailure();
    assert.equal(freshProof.kind,'MAX2_REPAIR_EXTERNAL_FAILURE_VERIFIED',JSON.stringify(freshProof));
    assert.equal(freshProof.freshExternalFailureVerified,true);assert.equal(freshProof.authorizationGranted,false);
-   assert.match(freshProof.externalDigest,/^[a-f0-9]{64}$/);assert.equal(readCount,3);
+   assert.match(freshProof.externalDigest,/^[a-f0-9]{64}$/);assert.equal(readCount,4);
+   assert.equal(freshProof.external.runAttempt,2);
    assert.deepEqual(freshProof.external.diagnostics,[{jobId:431,name:'Linux regression',conclusion:'failure',steps:[{number:4,name:'Run tests',conclusion:'failure'}]}]);
    assert.equal((await verifyFailure({},failedSha,{total_count:2})).code,'MAX2_REPAIR_CI_JOBS_UNVERIFIED');
+   assert.equal((await verifyFailure({run_attempt:undefined})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
+   assert.equal((await verifyFailure({},failedSha,{}, {run_attempt:3,status:'in_progress',conclusion:null})).code,'MAX2_REPAIR_CI_ATTEMPT_CHANGED');
+   const wrongAttempt={id:431,run_id:42,run_attempt:1,head_sha:failedSha,status:'completed',conclusion:'failure',name:'Linux regression'};
+   assert.equal((await verifyFailure({},failedSha,{jobs:[wrongAttempt]})).code,'MAX2_REPAIR_CI_JOBS_UNVERIFIED');
    assert.equal((await verifyFailure({conclusion:'success'})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
    assert.equal((await verifyFailure({head_sha:HEAD_SHA})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
    assert.equal((await verifyFailure({},HEAD_SHA)).code,'MAX2_REPAIR_CANDIDATE_STALE');

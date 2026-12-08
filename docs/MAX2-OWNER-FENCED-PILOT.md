@@ -45,3 +45,6 @@ Receipt-backed MAX2 missions are no longer exported through the legacy public wo
 
 ## Explicit local focus for longer files
 An approved Teacher request may carry `spec.local_focus` with schema `mel.max2.local-focus/v1`, exact candidateSha and two to four unique ranges `{path,startLine,endLine,excerptSha256}`. Each path must be in the inspected roadmap contract; both source and regression are required. The exact contiguous line bytes (joined by LF without an appended newline) must match the SHA-256. Planner and coder reconstruct these ranges at the pinned candidate SHA; the complete source is kept for exact edit validation, but only approved ranges enter the light prompt. Empty-search append is prohibited in focus mode. No automatic broadening, truncation or cloud fallback; oversized goal/plan still waits for decomposition.
+
+## CI rerun isolation
+Repair qualification reads jobs from the exact failed run attempt, validates every job's attempt, then rereads the workflow run to reject a concurrent rerun or changed conclusion. The attempt number is included in the repair proof digest. No raw logs, new grant or execution are involved.

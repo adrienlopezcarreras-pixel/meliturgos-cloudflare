@@ -102,17 +102,18 @@ export async function verifyMax2RepairCandidateFailure({job,env,fetchImpl=fetch}
   const run=read.data;
   if(Number(run?.id)!==e.runId||run.name!=='full-candidate-ci'||run.head_branch!==branch||
      run.head_sha!==e.failedSha||run.status!=='completed'||!['failure','timed_out'].includes(run.conclusion)||
-     run.repository?.full_name!==repo||run.head_repository?.full_name!==repo)
+     run.repository?.full_name!==repo||run.head_repository?.full_name!==repo||
+     !Number.isSafeInteger(run.run_attempt)||run.run_attempt<1)
    return fail('MAX2_REPAIR_CI_RUN_MISMATCH');
   // Job/step identities locate the failure without downloading potentially
   // sensitive raw logs. Reject partial pages and mismatched attempts.
-  const jr=await readRepairGitHubJson('actions/runs/'+e.runId+'/jobs?per_page=100',{token,fetchImpl});
+  const jr=await readRepairGitHubJson('actions/runs/'+e.runId+'/attempts/'+run.run_attempt+'/jobs?per_page=100',{token,fetchImpl});
   if(!jr.ok)return fail('MAX2_REPAIR_CI_JOBS_READ_'+jr.code);
   const rows=jr.data?.jobs,total=jr.data?.total_count;
   if(!Number.isSafeInteger(total)||total<1||total>100||!Array.isArray(rows)||rows.length!==total||
      new Set(rows.map(j=>j?.id)).size!==rows.length||
      !rows.every(j=>Number.isSafeInteger(j?.id)&&j.id>0&&Number(j.run_id)===e.runId&&j.head_sha===e.failedSha&&
-      j.status==='completed'&&typeof j.conclusion==='string'))
+      j.run_attempt===run.run_attempt&&j.status==='completed'&&typeof j.conclusion==='string'))
    return fail('MAX2_REPAIR_CI_JOBS_UNVERIFIED');
   const safeLabel=v=>typeof v==='string'&&v.length>0&&v.length<=160&&/^[\p{L}\p{N} ._:/()+-]+$/u.test(v)?v:null;
   const failedJobs=rows.filter(j=>['failure','timed_out'].includes(j.conclusion));
@@ -120,7 +121,7 @@ export async function verifyMax2RepairCandidateFailure({job,env,fetchImpl=fetch}
   const diagnostics=failedJobs.map(j=>({jobId:j.id,name:safeLabel(j.name),conclusion:j.conclusion,
    steps:(Array.isArray(j.steps)?j.steps:[]).filter(s=>['failure','timed_out'].includes(s?.conclusion))
     .map(s=>({number:s.number,name:safeLabel(s.name),conclusion:s.conclusion}))}));
-  if(diagnostics.some(j=>!j.name||j.steps.length>12||j.steps.some(s=>!Number.isSafeInteger(s.number)||s.number<1||!s.name)))
+  if(diagnostics.some(j=>!j.name||j.steps.length>12||new Set(j.steps.map(s=>s.number)).size!==j.steps.length||j.steps.some(s=>!Number.isSafeInteger(s.number)||s.number<1||!s.name)))
    return fail('MAX2_REPAIR_CI_FAILURE_DIAGNOSTIC_UNVERIFIED');
   if(e.proposedReviewSha!==e.failedSha){
    const proof=await diagnoseUnchangedRepairDescendant({acceptedSha:e.failedSha,deployedSha:e.proposedReviewSha,
@@ -131,8 +132,15 @@ export async function verifyMax2RepairCandidateFailure({job,env,fetchImpl=fetch}
    fetchImpl:(url,init={})=>fetchImpl(url,{...init,redirect:'manual',signal:init.signal||AbortSignal.timeout(15000)})});
   const head=await reader.head();
   if(head?.sha!==e.proposedReviewSha)return fail('MAX2_REPAIR_CANDIDATE_STALE');
+  // A concurrent rerun can supersede an otherwise valid failed attempt.
+  const latest=await readRepairGitHubJson('actions/runs/'+e.runId,{token,fetchImpl});
+  if(!latest.ok||latest.data?.id!==run.id||latest.data?.run_attempt!==run.run_attempt||
+     latest.data?.head_sha!==run.head_sha||latest.data?.head_branch!==branch||
+     latest.data?.repository?.full_name!==repo||latest.data?.head_repository?.full_name!==repo||
+     latest.data?.name!==run.name||latest.data?.status!==run.status||latest.data?.conclusion!==run.conclusion)
+   return fail('MAX2_REPAIR_CI_ATTEMPT_CHANGED');
   const external={schema:'mel.max2.repair-ci-proof/v1',repairEvidenceDigest:e.repairEvidenceDigest,
-   repository:repo,branch,runId:e.runId,failedSha:e.failedSha,reviewSha:e.proposedReviewSha,conclusion:run.conclusion,diagnostics};
+   repository:repo,branch,runId:e.runId,runAttempt:run.run_attempt,failedSha:e.failedSha,reviewSha:e.proposedReviewSha,conclusion:run.conclusion,diagnostics};
   return {...e,kind:'MAX2_REPAIR_EXTERNAL_FAILURE_VERIFIED',freshExternalFailureVerified:true,
    external,externalDigest:await planSha256(JSON.stringify(external)),authorizationGranted:false};
  }catch(error){return fail(error?.code==='CODE_HEAD_PIN_MISMATCH'?'MAX2_REPAIR_CANDIDATE_STALE':'MAX2_REPAIR_EXTERNAL_PROOF_UNCONFIRMED');}
