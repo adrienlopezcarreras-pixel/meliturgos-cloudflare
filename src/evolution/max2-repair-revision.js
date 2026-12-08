@@ -54,7 +54,7 @@ export async function prepareMax2RepairRevision({job,env,council,handoff,reply,a
    status:'ANSWERED',request,review:{ok:true,request_id:marker.teacherRequestId,target_sha:marker.candidateSha,
     verdict:'APPROVE_PLAN',development_allowed:true,feedback:matched.evidence.feedback,
     provenance:{source:'MAX2_PINNED_TEACHER_SIGNATURE',teacherKeyId:marker.teacherKeyId,reviewAnswerDigest:marker.reviewAnswerDigest}},
-   evidence:{repairRevisionDigest:marker.revisionDigest},queued_at:request.created_at,reviewed_at:request.created_at}};
+   evidence:{repairRevisionDigest:marker.revisionDigest,inspection_files:request.spec.allowed_paths,candidate_sha:marker.candidateSha},queued_at:request.created_at,reviewed_at:request.created_at}};
   if(bytes(next)>512*1024)return wait('MAX2_REPAIR_ARCHIVE_SIZE_LIMIT');
   return {kind:'MAX2_REPAIR_REVISION_PREPARED',marker,result_json:next,authorizationGranted:false,cloudFallbackAllowed:false,releaseAuthorized:false};
  }catch{return wait('MAX2_REPAIR_REVISION_UNCONFIRMED');}

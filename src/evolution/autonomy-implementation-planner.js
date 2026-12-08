@@ -18,7 +18,7 @@ export function classifyImplementationDecision(plan) {
     ? 'VERIFY_EXISTING' : 'IMPLEMENT';
 }
 export function implementationDecisionGoal(job) {
-  return String(job?.goal || '') + (job?.result_json?.verify_existing_rejection?.repair_required === true ? '\nVERIFY_EXISTING_INTERDIT' : '');
+  return String(job?.goal || '') + (job?.result_json?.verify_existing_rejection?.repair_required === true || job?.result_json?.max2_repair_revision ? '\nVERIFY_EXISTING_INTERDIT' : '');
 }
 // GPT6: a no-code verdict must have objective-relevant functional checks.
 // Otherwise it can only stall in VERIFY_EXISTING_NO_FUNCTIONAL_PROOF after
@@ -280,6 +280,17 @@ async function collectCodeContext(env, job, bridge, { fetchImpl = fetch,localOnl
     throw Object.assign(new Error('IMPLEMENTATION_ROADMAP_ID_REQUIRED'), { code: 'IMPLEMENTATION_ROADMAP_ID_REQUIRED' });
   }
 
+  if(job.result_json?.max2_repair_revision){
+    if(!localOnly)throw Object.assign(Error('MAX2_REPAIR_LOCAL_ONLY_REQUIRED'),{code:'MAX2_REPAIR_LOCAL_ONLY_REQUIRED'});
+    const {max2RepairScope,assertMax2RepairSourceBytes}=await import('./max2-repair-scope.js');
+    const scope=max2RepairScope(job),full=[];
+    for(const f of scope.files)full.push(await reader.read(f.path));
+    await assertMax2RepairSourceBytes(scope,full);
+    const headAfter=await readApprovedHead(reader,bridge);
+    if(headAfter.sha!==headBefore.sha)throw Object.assign(Error('CANDIDATE_HEAD_CHANGED_DURING_INSPECTION'),{code:'CANDIDATE_HEAD_CHANGED_DURING_INSPECTION'});
+    return {...config,candidate_sha:headAfter.sha,files:full.map(f=>({path:f.path,sha:f.sha||'',excerpt:f.content})),
+      reuse_search:{query:reuseQuery,searched_files:full.length,matches:[]},repair_scope:scope};
+  }
   const fromInspection = Array.isArray(bridge?.evidence?.inspection_files) ? bridge.evidence.inspection_files : [];
   const fromSearch = [];
   let reuseSearch;
@@ -686,6 +697,7 @@ export function createMax2LocalPlanningMessages(job,bridge,code){
   'Objectif: '+job.goal,
   'Roadmap: '+String(job.optional_context?.roadmap_id||''),
   'Teacher: '+String(bridge?.review?.feedback||''),
+  ...(job.result_json?.max2_repair_revision?['Réparation: IMPLEMENT obligatoire. Échecs CI revus: '+JSON.stringify(bridge.request.tests)]:[]),
   'SHA: '+code.candidate_sha,
   'Extraits inspectés (partiels, ne pas inventer le reste):',
   ...code.files.map(f=>f.path+' @ '+String(f.sha||'')+(f.startLine?' L'+f.startLine+'-L'+f.endLine:'')+'\n'+f.excerpt)
@@ -764,7 +776,7 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
       rankedCandidates,allProvidersAttempted:evidence.providersAttempted});
     // A truncated plan must still satisfy the existing quality contract.
     requireProvableImplementationDecision(implementationDecisionGoal(current),proposal.selected.text);
-    if(local){proposal.models_attempted=evidence.modelsAttempted;if(code.local_focus)proposal.max2_local_focus=code.local_focus;}
+    if(local){proposal.models_attempted=evidence.modelsAttempted;if(code.local_focus)proposal.max2_local_focus=code.local_focus;if(code.repair_scope)proposal.max2_repair_scope=code.repair_scope;}
     proposal.max2_receipt_proof={schema:'mel.max2.planning-publication/v1',dagId:dag.id,dagDigest:dag.integrity_sha256,
       ...(local?{executionPolicy:'LOCAL_ONLY'}:{}),
       receipts:evidence.candidates.map(n=>({nodeId:n.nodeId,model:n.model,receiptId:n.receiptId,resultDigest:n.resultDigest,

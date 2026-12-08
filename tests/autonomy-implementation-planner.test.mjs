@@ -1115,6 +1115,13 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
     jobId:job.id,candidateSha:failedSha,teacherRequestId:revision.marker.teacherRequestId,workerSha,executionPolicy:'LOCAL_ONLY',
     localPublication:true,repairRevisionDigest:revision.marker.revisionDigest,modelSpecs,implementationSpec,ttlMinutes:60};
    assert.equal(await canAuthorizeMax2RepairPilot(next,repairRequest),true);
+   const {max2RepairScope,assertMax2RepairSourceBytes}=await import('../src/evolution/max2-repair-scope.js');
+   const repairScope=max2RepairScope(next);
+   assert.deepEqual(repairScope.files.map(f=>f.path),[codePath,testPath]);
+   const reviewedSource=repairScope.files.map(f=>({path:f.path,content:'export const fixture = true;'}));
+   assert.equal(await assertMax2RepairSourceBytes(repairScope,reviewedSource),true);
+   await assert.rejects(assertMax2RepairSourceBytes(repairScope,[...reviewedSource,{path:'src/extra.js',content:'x'}]),{code:'MAX2_REPAIR_SOURCE_SCOPE_CHANGED'});
+   await assert.rejects(assertMax2RepairSourceBytes(repairScope,[{...reviewedSource[0],content:'export const fixture = false;'},reviewedSource[1]]),{code:'MAX2_REPAIR_SOURCE_SCOPE_CHANGED'});
    assert.equal(canAuthorizeMax2Pilot(next,repairRequest),false);
    const {assertMax2RepairPackageNovelty}=await import('../src/evolution/max2-repair-package-guard.js');
    const originalFiles=next.result_json.max2_repair_archive[0].snapshot.files_json;

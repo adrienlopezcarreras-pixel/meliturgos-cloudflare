@@ -63,3 +63,6 @@ The owner launch gate can accept a new LOCAL_ONLY repair cutover bound to `repai
 
 ## Rejected code replay prevention
 A staged repair is excluded from all legacy planner/Bridge entry points even before its new DAG exists. The repair candidate path does not reuse a prebuilt packet. It compares exact contract code bytes (ignoring order, test-only changes, and reason text) against all archived rejected revisions before publication or generated package reuse. The archive is verified again and identical failed code is refused.
+
+## Signed repair source scope
+Staged repairs bypass broad source discovery and re-read only the exact Teacher-reviewed existing files. Both planning and coder verify full SHA-256 and UTF-8 byte lengths. The request's bounded CI failure diagnostics enter the local planning prompt, VERIFY_EXISTING is forbidden for an observed failure, and old prepared packages are not selected for a repair. Overlarge repair sources remain fail-closed pending a separately signed focused repair contract.

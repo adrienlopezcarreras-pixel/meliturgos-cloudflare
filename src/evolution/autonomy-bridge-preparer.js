@@ -111,13 +111,15 @@ async function inspectSources(env, proposal, { fetchImpl = fetch } = {}) {
 
   const files = [];
   const contract = roadmapCodeContract(String(proposal?.roadmap_id || ''));
-  for (const path of uniquePaths(proposal)) {
+  const repairScope=proposal.max2_repair_scope;
+  for (const path of repairScope?repairScope.files.map(f=>f.path):uniquePaths(proposal)) {
     try {
       const source = await reader.read(path);
       const content = String(source.content || '');
-      if (content.length > MAX_SOURCE) continue;
+      if (content.length > MAX_SOURCE) {if(repairScope)throw Object.assign(Error('MAX2_REPAIR_SOURCE_SCOPE_CHANGED'),{code:'MAX2_REPAIR_SOURCE_SCOPE_CHANGED'});continue;}
       files.push({ path: source.path, content });
     } catch (error) {
+      if(repairScope)throw Object.assign(Error('MAX2_REPAIR_SOURCE_SCOPE_CHANGED'),{code:'MAX2_REPAIR_SOURCE_SCOPE_CHANGED'});
       // A new contract test is a known, empty creation target only after an
       // immutable 404. A timeout/503 never authorizes overwriting unknown code.
       if (contract?.test_paths.includes(path)) {
@@ -126,6 +128,7 @@ async function inspectSources(env, proposal, { fetchImpl = fetch } = {}) {
       }
     }
   }
+  if(repairScope){const {assertMax2RepairSourceBytes}=await import('./max2-repair-scope.js');await assertMax2RepairSourceBytes(repairScope,files);}
   if (!files.length) throw Object.assign(new Error('BRIDGE_PREPARATION_SOURCE_REQUIRED'), { code: 'BRIDGE_PREPARATION_SOURCE_REQUIRED' });
 
   let headAfter;
@@ -565,11 +568,11 @@ export async function prepareApprovedMax2BridgePackage({env,job,authority,fetchI
   const success=packageValue=>({kind:'MAX2_BRIDGE_PACKAGE_PREPARED',package:packageValue,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
   // Prefer existing deterministic packets until a generated operation has
   // been durably selected. Once selected, never switch sources or models.
-  if(!current.result_json.max2_implementation_intent){
+  if(!current.result_json.max2_implementation_intent&&!current.result_json.max2_repair_revision){
    try{return success(await prepareBridgePackageInternal(options,{verify,planDigest}));}
    catch(error){if(error?.code!=='MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED'||!implementationSpec)throw error;}
   }
-  if(!implementationSpec)return fail('MAX2_IMPLEMENTATION_SPEC_REQUIRED');
+  if(!implementationSpec)return fail(current.result_json.max2_repair_revision?'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED':'MAX2_IMPLEMENTATION_SPEC_REQUIRED');
   const generated=await generateMax2Implementation({env,repository,current,authority,implementationSpec,fetchImpl,verify,planDigest});
   if(generated.kind!=='MAX2_IMPLEMENTATION_RESULT_VALIDATED')return generated;
   // Recheck the original planning proof after the provider's durable journal
@@ -625,7 +628,11 @@ async function generateMax2Implementation({env,repository,current,authority,impl
  const contract=roadmapCodeContract(String(current.optional_context?.roadmap_id||''));
  if(!contract||current.optional_context?.roadmap_contract_revision!==(await import('../roadmap/roadmap-code-contracts.js')).roadmapContractRevision(current.optional_context.roadmap_id))
    return wait('MAX2_IMPLEMENTATION_CONTRACT_REQUIRED');
- const allowedPaths=[...contract.code_paths,...contract.test_paths];
+ const {max2RepairScope}=await import('./max2-repair-scope.js');
+ const repairScope=max2RepairScope(current);
+ if(repairScope&&(!local||JSON.stringify(repairScope)!==JSON.stringify(current.result_json.implementation_proposal?.max2_repair_scope)))
+  return wait('MAX2_REPAIR_SIGNED_SCOPE_INVALID');
+ const allowedPaths=repairScope?repairScope.files.map(f=>f.path):[...contract.code_paths,...contract.test_paths];
  const code=await inspectSources(env,current.result_json.implementation_proposal,{fetchImpl});
  if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')return wait('MAX2_IMPLEMENTATION_CONTEXT_MISMATCH');
  let inspectedFiles=code.files,visibleFiles;
