@@ -28,7 +28,7 @@ export async function createMax2LocalOperation(args={}){
 }
 
 export async function runMax2LocalCandidateStep({env,repository,operation,inputs,leaseOwner,
- verifyOwnerCutover,verifyRuntimeFence,signal,now=Date.now}={}){
+ verifyOwnerCutover,verifyRuntimeFence,signal,now=Date.now,observeOnly=false}={}){
  if(!env?.DB?.prepare||typeof repository?.get!=='function'||typeof repository?.update!=='function'||
     typeof verifyOwnerCutover!=='function'||typeof verifyRuntimeFence!=='function')return wait('MAX2_LOCAL_AUTHORITY_REQUIRED');
  try{
@@ -85,6 +85,8 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
     cloudFallbackAllowed:false,cloudConsumptionVerified:false,activationAuthorized:false};
   }
   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
+  // Read-only evidence consumers must never reach the queue preparation.
+  if(observeOnly===true)return observe();
   const initial=await current();
   if(initial.record)return observe();
   if(initial.job.updated_at!==op.jobRevision)return wait('MAX2_LOCAL_REVISION_CHANGED');
