@@ -28,9 +28,16 @@ export async function inspectMax2RepairEvidence(job){
   if(!Array.isArray(local)||!Array.isArray(metered)||local.length>32||metered.length>32||
      (a.executionPolicy==='LOCAL_ONLY'&&metered.length)||(a.executionPolicy==='METERED_CLOUD'&&local.length))
    return wait('MAX2_REPAIR_RECEIPT_HISTORY_UNVERIFIED');
+  // Bridge results replace tests_json with executed results. Keep the
+  // original requested tests separately; the original publication digest
+  // authenticates the exact stored request together with unchanged files.
+  const requestedTests=b?.max2_receipt_proof?.requestedTests??job.tests_json;
+  if(!Array.isArray(requestedTests)||!requestedTests.length||requestedTests.length>4||
+     !requestedTests.every(t=>t&&typeof t.name==='string'&&t.command===t.name&&t.passed===false))
+   return wait('MAX2_REPAIR_PRIOR_TEST_REQUEST_UNVERIFIED');
   if(b?.status!=='READY'||p?.status!=='READY'||p.max2_receipt_proof?.dagDigest!==dag.integrity_sha256||
      p.max2_receipt_proof?.dagId!==dag.id||b.max2_receipt_proof?.planDigest!==await planSha256(JSON.stringify(p))||
-     b.max2_receipt_proof?.publicationDigest!==await planSha256(JSON.stringify({files:job.files_json,tests:job.tests_json})))
+     b.max2_receipt_proof?.publicationDigest!==await planSha256(JSON.stringify({files:job.files_json,tests:requestedTests})))
    return wait('MAX2_REPAIR_PRIOR_PACKAGE_UNVERIFIED');
   const count=Number(j.repair_cycle?.attempts??j.runtime_retry?.attempts??0);
   if(!Number.isSafeInteger(count)||count<0)return wait('MAX2_REPAIR_BUDGET_UNVERIFIED');

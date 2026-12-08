@@ -31,3 +31,5 @@ The legacy repair lane, exhausted-repair sweep and stale-candidate CI recovery n
 
 ## Read-only repair revision evidence
 A failed receipt-backed package can produce a bounded deterministic repair handoff containing the prior DAG and package digests, exact stored failure identity, prior journal digest, proposed review SHA and remaining repair budget. No model is invoked and no prior receipt is removed. CI/Council evidence is explicitly labeled as stored rather than freshly verified. A new review and owner grant are mandatory; creation/execution of a new repair revision is not yet enabled.
+
+The publication proof retains the original bounded requested test list because Bridge replaces `tests_json` with executed test outcomes. Repair evidence rechecks the original publication digest against unchanged source bytes and the original request, rather than confusing test outcomes with the requested test manifest. Legacy packets lacking the manifest fail closed if their request can no longer be reconstructed from the current row.
