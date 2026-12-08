@@ -16,6 +16,10 @@ on:
       - 'src/dev/runtime-api.js'
       - 'src/evolution/cloud-bridge-dispatch.js'
       - 'tests/autonomy-implementation-planner.test.mjs'
+      - 'src/teachers/runtime-teacher-bridge.js'
+      - 'src/teachers/public-teacher-api.js'
+      - 'tests/runtime-teacher-bridge.test.mjs'
+      - 'tests/public-teacher-work.test.mjs'
       - 'src/portability/companion-sovereignty-executor.js'
       - 'scripts/read-max2-worker-budget-cap.mjs'
       - 'tests/gen2/max2-*.test.mjs'
@@ -57,4 +61,4 @@ jobs:
       - name: Run existing planner and MAX2 bounded integration with Node-only mock provenance
         env:
           MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS: '1'
-        run: node --test tests/autonomy-implementation-planner.test.mjs
+        run: node --test tests/autonomy-implementation-planner.test.mjs tests/runtime-teacher-bridge.test.mjs tests/public-teacher-work.test.mjs

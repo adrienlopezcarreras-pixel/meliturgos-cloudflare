@@ -153,3 +153,15 @@ test('unmatched Teacher reply is rejected and cannot unlock another job', async 
   );
   assert.equal((await repo.get(job.id)).status, 'WAITING_TEACHER');
 });
+test('legacy Teacher outbox and replies cannot replace MAX2 receipt-backed review state',async()=>{
+ const repo=new D1DevJobRepository(null,{memoryStore:new Map()});
+ const job=await repo.create({id:'max2-teacher-guard',goal:'Keep receipt state'});
+ const request=requestFor(job.id);
+ await queueRuntimeTeacherRequest(repo,job.id,request);
+ const pending=await repo.get(job.id);
+ const marked=await repo.update(job.id,{result_json:{...pending.result_json,max2_local_journal:[{operationId:'local-proof'}]}},{expected:pending});
+ assert.deepEqual(await listPendingRuntimeTeacherRequests(repo),[]);
+ await assert.rejects(queueRuntimeTeacherRequest(repo,job.id,requestFor(job.id)),{code:'MAX2_TEACHER_REPAIR_ROUTE_REQUIRED'});
+ await assert.rejects(applyRuntimeTeacherReply(repo,{request_id:request.request_id,target_sha:TEST_SHA,verdict:'APPROVE_PLAN'}),{code:'MAX2_TEACHER_REPAIR_ROUTE_REQUIRED'});
+ assert.deepEqual(await repo.get(job.id),marked);
+});
