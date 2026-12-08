@@ -33,3 +33,8 @@ The PowerShell route is separate: it requires owner authentication, an online no
 5. Verify the reported output and authorization denial tests on the physical candidate. STOP, missing or revoked authorization, offline engine, and expired grants must not allow new execution.
 
 The local adapter has four tools; it does not replace the hosted connector's observation, Windows control, receipt and emergency STOP tools. Keep the existing hosted connector until its independently authorized PowerShell integration is qualified. Do not claim a live ChatGPT connection solely from a package build or local stdio handshake.
+
+
+## LOCAL_ONLY supervision boundary
+
+This stdio adapter runs locally but all four tools use the remote HTTPS service. It is not a local Windows execution transport and must not be used by LOCAL_ONLY supervision. A dedicated launcher must set `MEL_MCP_LOCAL_ONLY=1` in the child process environment. If the variable is present, only the explicit values `0` and `false` preserve the remote profile; all other values disable it. In LOCAL_ONLY, tools/list returns no remote tools and direct calls return `MEL_MCP_REMOTE_TRANSPORT_DISABLED_LOCAL_ONLY` before dispatch. Existing launches with the variable unset retain their normal behavior. This is a defensive adapter guard, not a local transport implementation or proof that the supervision launcher has wired the variable. Use the existing authorized local Companion interface when available; otherwise report unavailable and retain the request. Do not retry via a remote provider.
