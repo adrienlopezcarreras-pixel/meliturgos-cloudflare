@@ -3,6 +3,7 @@
 // The caller owns the canonical runtime fence. Only the exact tracked receipt
 // may be journaled or observed; test doubles do not prove live qualification.
 import { measureTextNeurons } from '../augmentio/neuron-budget.js';
+import { closeTrackedLegacyCall } from '../augmentio/neuron-cutover.js';
 import { extractWorkersAIText } from '../augmentio/workers-ai-adapter.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
 const sha = v => typeof v==='string' && /^[a-f0-9]{40}$/.test(v);
@@ -115,5 +116,32 @@ export function createMax2ProviderJournal({db,repository,operation:op}={}) {
      saved.some(r=>r.resultDigest===record.resultDigest)&&await recordValid(saved.find(r=>r.nodeId===op.nodeId),op,row);
   }catch{return false;}
  }
- return Object.freeze({observe,journalResult});
+ // Reconcile only an already durable, measured result. The canonical meter
+ // performs its idempotent settlement; no provider binding is needed.
+ async function reconcile({verifyFence,now=Date.now}={}){
+  if(typeof verifyFence!=='function'||typeof now!=='function')return wait('MAX2_PROVIDER_RECOVERY_FENCE_REQUIRED');
+  try{
+   if(await verifyFence()!==true)return wait('MAX2_PROVIDER_RECOVERY_FENCE_LOST');
+   const existing=await observe();
+   if(existing.code!=='MAX2_PROVIDER_JOURNALED_UNSETTLED')return existing;
+   const job=await repository.get(op.jobId);
+   if(!boundJob(job,op))return wait('MAX2_PROVIDER_JOB_FENCE_LOST');
+   const records=entries(job);
+   if(!Array.isArray(records)||records.length>32)return wait('MAX2_PROVIDER_JOURNAL_INVALID');
+   const matches=records.filter(r=>r?.nodeId===op.nodeId);
+   const row=await meterRow(db,op);
+   if(matches.length!==1||!rowMatches(row,op)||row.state!=='OPEN'||row.spent!==null||
+      !await recordValid(matches[0],op,row))return wait('MAX2_PROVIDER_RECOVERY_EVIDENCE_CHANGED');
+   if(await verifyFence()!==true)return wait('MAX2_PROVIDER_RECOVERY_FENCE_LOST');
+   const latest=await repository.get(op.jobId);
+   if(!boundJob(latest,op)||latest.updated_at!==job.updated_at||
+      JSON.stringify(entries(latest))!==JSON.stringify(records))return wait('MAX2_PROVIDER_RECOVERY_EVIDENCE_CHANGED');
+   const settled=await closeTrackedLegacyCall(db,{workerSha:op.workerSha,id:op.receiptId,
+    now:now(),state:'ACCOUNTED',spent:matches[0].measuredNeurons});
+   if(!['COMMITTED','OBSERVED'].includes(settled.kind))return wait('MAX2_PROVIDER_SETTLEMENT_UNCONFIRMED');
+   if(await verifyFence()!==true)return wait('MAX2_PROVIDER_RECOVERY_FENCE_LOST');
+   return observe();
+  }catch{return wait('MAX2_PROVIDER_RECOVERY_UNAVAILABLE');}
+ }
+ return Object.freeze({observe,journalResult,reconcile});
 }
