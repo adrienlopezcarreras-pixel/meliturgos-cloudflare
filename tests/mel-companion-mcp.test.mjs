@@ -675,3 +675,28 @@ test('PowerShell request-key lookup reads existing command without submitting ag
  assert.equal(both.result.isError,true);
  assert.match(both.result.content[0].text,/INVALID_POWERSHELL_WAIT_ARGUMENTS/);
 });
+
+test('LOCAL_ONLY MCP profile never advertises or dispatches the remote tools', async()=>{
+ const calls=[
+  ['mel_companion_status',{}],
+  ['mel_companion_propose',{computer_id:'win-1',action:'windows.input.click',payload:{x:1,y:1}}],
+  ['mel_companion_powershell_exec',{computer_id:'win-1',command:'Get-Date'}],
+  ['mel_companion_powershell_wait',{computer_id:'win-1',command_id:'00000000-0000-0000-0000-000000000001',wait_ms:0}]
+ ];
+ for(const mode of ['1','true','LOCAL_ONLY','']){
+  const replies=await request([
+   {jsonrpc:'2.0',id:1,method:'tools/list'},
+   ...calls.map(([name,args],i)=>({jsonrpc:'2.0',id:i+2,method:'tools/call',params:{name,arguments:args}}))
+  ],{MEL_MCP_LOCAL_ONLY:mode,MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'local-fixture-secret',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-fetch-mock.mjs'});
+  assert.deepEqual(replies[0].result.tools,[]);
+  for(const reply of replies.slice(1)){
+   assert.equal(reply.result.isError,true);
+   assert.equal(reply.result.content[0].text,'MEL_MCP_REMOTE_TRANSPORT_DISABLED_LOCAL_ONLY');
+  }
+ }
+ for(const mode of ['0','false']){
+  const [reply]=await request([{jsonrpc:'2.0',id:1,method:'tools/list'}],{MEL_MCP_LOCAL_ONLY:mode});
+  assert.equal(reply.result.tools.length,4);
+ }
+});
