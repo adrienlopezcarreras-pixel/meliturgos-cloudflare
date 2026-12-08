@@ -103,6 +103,13 @@ export function evaluateQueuedOptionalComputeClaim({plan,device,now=Date.now()}=
  const engineHeartbeat=Number(metadata.engine_heartbeat_at);
  if(!Number.isFinite(engineHeartbeat)||engineHeartbeat>now||now-engineHeartbeat>=35000)
    return {ok:false,code:'LOCAL_AI_ENGINE_OFFLINE'};
+ const requiredProfile=steps[0]?.payload?.required_compute_profile;
+ if(requiredProfile!==undefined&&(
+   requiredProfile!=='light'||metadata.local_compute_profile!=='light'||
+   !Number.isFinite(metadata.local_compute_telemetry?.cpu_percent)||
+   metadata.local_compute_telemetry.cpu_percent>=15||
+   metadata.local_compute_telemetry.active_jobs!==0))
+  return {ok:false,code:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'};
  const admission=evaluateMeasuredOptionalCompute({
    enabled:metadata.local_compute_enabled===true,
    profile:metadata.local_compute_profile||'off',online:true,
