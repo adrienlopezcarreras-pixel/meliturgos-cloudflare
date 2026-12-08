@@ -1060,8 +1060,13 @@ jobs:
             fi
           done
           echo "MEDIA_PROOF_DUE=$MEDIA_PROOF_DUE" >> "$GITHUB_ENV"
+          if [ "$MEDIA_PROOF_DUE" = "true" ]; then
+            echo "MEDIA_PROOF_VERIFIED=false" >> "$GITHUB_ENV"
+          else
+            echo "MEDIA_PROOF_VERIFIED=true" >> "$GITHUB_ENV"
+          fi
 
-      - name: Prove MEL-MEDIA-02 12/12 live on exact deployed SHA
+      - name: Verify MEL-MEDIA-02 exact SHA (12/12 or explicit provider-capacity deferral)
         if: env.MEDIA_PROOF_DUE == 'true'
         timeout-minutes: 20
         shell: bash
@@ -1418,7 +1423,7 @@ jobs:
       # running: MAX on before a push deploy is restored after the same verified
       # checks. An owner pause stays a pause.
       - name: Keep MAX disabled after hardening release
-        if: success() && !(env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true')
+        if: success() && (env.MEDIA_PROOF_VERIFIED != 'true' || !(env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true'))
         shell: bash
         run: |
           set -euo pipefail
@@ -1445,7 +1450,7 @@ jobs:
 
       - name: Re-enable MAX 100% after verified autonomous release
         id: restore_max
-        if: success() && (env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true')
+        if: success() && env.MEDIA_PROOF_VERIFIED == 'true' && (env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true')
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

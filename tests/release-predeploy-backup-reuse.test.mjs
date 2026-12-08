@@ -265,8 +265,8 @@ test('automatic releases preserve owner MAX state and manual releases can reques
   const max = source.indexOf('      - name: Re-enable MAX 100% after verified autonomous release');
   assert.ok(browser >= 0 && safeStop > browser && max > safeStop, 'safe-stop must run after live proofs and before any optional MAX re-enable');
   const restore = "(env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true')";
-  assert.ok(source.includes("if: success() && !" + restore), 'safe stop unless MAX is restored');
-  assert.equal(source.split("if: success() && " + restore).length - 1, 1);
+  assert.ok(source.includes("if: success() && (env.MEDIA_PROOF_VERIFIED != 'true' || !" + restore + ")"), 'safe stop unless MAX is restored and media proof is verified');
+  assert.equal(source.split("if: success() && env.MEDIA_PROOF_VERIFIED == 'true' && " + restore).length - 1, 1);
   assert.match(source, /if: success\(\) && steps\.restore_max\.outputs\.restored == 'true'/, 'kick only after an actual restore');
   assert.match(source, /'PREVIOUS_MAX_AUTONOMY='\+String\(maxAutonomy\)/, 'pre-deploy MAX state comes from the captured control (a paused owner stays paused)');
   assert.match(source, /paused=true, max_autonomy=false/);
