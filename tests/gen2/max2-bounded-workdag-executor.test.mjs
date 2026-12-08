@@ -97,3 +97,32 @@ test('rejects loss of canonical D1 lease even when caller fence claims success',
   }), { code: 'WORK_DAG_LEASE_LOST' });
   assert.equal(reads, 0);
 });
+
+import { Max2D1WorkDagCasStore } from '../../src/evolution/max2-d1-workdag-cas-store.js';
+import { D1DevJobRepository } from '../../src/dev/d1-dev-job-repository.js';
+import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
+
+test('canonical D1 CAS store runs and resumes a bounded DAG without unsafe legacy save', async () => {
+  const db = sqliteD1();
+  try {
+    const repo = new D1DevJobRepository(db);
+    const job = await repo.create({id:'max2-cas-integration',goal:'isolated bounded DAG'});
+    await repo.update(job.id,{status:'TEACHER_APPROVED',candidate_branch:'candidate/mel-clean-autonomy'});
+    const seed = new DevJobWorkDagStore(repo,job.id);
+    await seed.save(createWorkDag({id:'dag-cas-integration',jobId:job.id,goal:'two local steps',
+      candidateBranch:'candidate/mel-clean-autonomy',candidateSha:sha,
+      nodes:[{id:'one',kind:'TASK',idempotent:true},{id:'two',kind:'TASK',depends_on:['one'],idempotent:true}]}));
+    const cas = new Max2D1WorkDagCasStore(repo,job.id);
+    assert.equal(typeof cas.save,'undefined');
+    let executions=0;
+    const run=()=>call({jobId:job.id,store:cas,executors:{TASK:async()=>({artifacts:[{type:'test',n:++executions}]})}});
+    const first=await run();
+    assert.equal(first.nodes[0].status,'COMPLETED');
+    assert.equal(first.nodes[1].status,'PENDING');
+    const second=await run();
+    assert.equal(second.status,'COMPLETED');
+    const third=await run();
+    assert.equal(third.status,'COMPLETED');
+    assert.equal(executions,2);
+  } finally { db.close(); }
+});
