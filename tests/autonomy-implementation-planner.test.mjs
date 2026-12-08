@@ -578,5 +578,34 @@ test('MAX2 approved planner prepares, advances and validates its own canonical p
   assert.equal((await run()).kind,'MAX2_PLANNING_QUALITY_VALIDATED');
   assert.deepEqual((await f.repository.get(job.id)).result_json,terminal);
   assert.equal(calls.length,2);assert.equal((await readNeuronBudget(db,{now:t})).calls,2);
+  // Only an explicitly authorized candidate publication may attach the
+  // canonical proposal. The existing read-only entry stays unchanged.
+  const published=await run({persistProposal:true});
+  assert.equal(published.kind,'MAX2_PLANNING_QUALITY_VALIDATED',JSON.stringify(published));
+  assert.equal(published.proposalPersisted,true);
+  assert.equal(published.proposal.schema,'mel.approved-implementation-proposal');
+  assert.equal(published.proposal.version,2);
+  assert.equal(published.proposal.status,'READY');
+  assert.equal(published.proposal.teacher_request_id,'approved-request');
+  assert.equal(published.proposal.candidate_sha,HEAD_SHA);
+  assert.equal(published.proposal.candidate_branch,branch);
+  assert.equal(published.proposal.max2_receipt_proof.receipts.length,2);
+  assert.equal(published.proposal.production_touched,false);
+  assert.equal(published.activationAuthorized,false);
+  const saved=(await f.repository.get(job.id)).result_json;
+  assert.deepEqual(saved.implementation_proposal,published.proposal);
+  assert.deepEqual(saved.work_dag,terminal.work_dag);
+  const replay=await run({persistProposal:true});
+  assert.equal(replay.proposalPersisted,true,JSON.stringify(replay));
+  assert.equal(replay.reused,true);
+  assert.deepEqual((await f.repository.get(job.id)).result_json,saved);
+  // A pre-existing different proposal must never be replaced.
+  const current=await f.repository.get(job.id);
+  const conflicting={...saved,implementation_proposal:{...saved.implementation_proposal,selected:{...saved.implementation_proposal.selected,text:'other proposal'}}};
+  await f.repository.update(job.id,{result_json:conflicting},{expected:current});
+  assert.equal((await run({persistProposal:true})).code,'MAX2_EXISTING_PROPOSAL_RECONCILIATION_REQUIRED');
+  assert.deepEqual((await f.repository.get(job.id)).result_json,conflicting);
+  assert.equal(calls.length,2);
+  assert.equal((await readNeuronBudget(db,{now:t})).calls,2);
  }finally{db.close();}
 });
