@@ -933,6 +933,7 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
      const u=String(url);
      if(u.endsWith('/actions/runs/42'))return Response.json({id:42,name:'full-candidate-ci',head_branch:branch,head_sha:failedSha,
       status:'completed',conclusion:'failure',repository:{full_name:repairRepo},head_repository:{full_name:repairRepo},...patch});
+     if(u.endsWith('/git/ref/heads/candidate/mel-clean-autonomy'))return Response.json({object:{sha:head}});
      if(u.endsWith('/commits/candidate%2Fmel-clean-autonomy'))return Response.json({sha:head});
      throw Error('unexpected network read');
     }});
