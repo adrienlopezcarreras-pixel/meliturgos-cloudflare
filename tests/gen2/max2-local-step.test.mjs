@@ -137,3 +137,25 @@ test('canonical local DAG waits without checkpoint churn, resumes once and never
  assert.deepEqual(await seed.load(),terminal);
  assert.equal(dispatches(),1);
 }));
+
+test('local read-only observation cannot create a queue command and terminal DAG rechecks its source',()=>fixture(async({run,db,repository,operation,dispatches})=>{
+ assert.equal((await run({observeOnly:true})).code,'MAX2_LOCAL_RECEIPT_ABSENT');
+ assert.equal(dispatches(),0);
+ const seed=new DevJobWorkDagStore(repository,operation.jobId);
+ await seed.save(createWorkDag({id:'local-proof-dag',jobId:operation.jobId,goal:'terminal local evidence',
+  candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[{id:operation.nodeId,kind:'TASK',idempotent:true,
+   payload:{schema:'mel.max2.receipt-step/v1',policy:'LOCAL_ONLY',phase:'PLAN',model,deviceId:operation.deviceId,
+    outputLimit:inputs.max_tokens,requestDigest:operation.requestDigest}}]}));
+ const tick=()=>runMax2CandidateDag({env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',verifyOwnerCutover:async()=>true,
+  verifyRuntimeFence:async()=>true,inputsByNode:{[operation.nodeId]:inputs}});
+ const first=await tick();
+ assert.equal(first.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(first));
+ const terminal=await seed.load();
+ const current=await repository.get(operation.jobId);
+ const [record]=current.result_json.max2_local_journal;
+ await db.prepare("UPDATE computer_commands SET session_id='different-session' WHERE id=?").bind(record.commandId).run();
+ assert.equal((await tick()).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ assert.equal(dispatches(),1);
+ assert.deepEqual(await seed.load(),terminal);
+}));
