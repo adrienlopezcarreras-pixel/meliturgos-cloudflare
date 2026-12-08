@@ -823,6 +823,11 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
    const granted=await setOwnerMaxAutonomy(db,{...launch,expected_updated_at:active.updated_at,max2_cutover_request:request});
    ownerControlVersion=granted.owner_control_version;
    assert.equal(granted.max2_cutover.localPublication,true);
+   // Control CAS timestamps are monotonic and may be one millisecond ahead
+   // of the current wall clock. Do not weaken the production grant fence.
+   const clockWait=Math.max(0,granted.max2_cutover.approvedAt-Date.now());
+   assert.ok(clockWait<=10,'fixture grant timestamp unexpectedly far in future');
+   if(clockWait)await new Promise(resolve=>setTimeout(resolve,clockWait+1));
   }else{
    await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
     .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
