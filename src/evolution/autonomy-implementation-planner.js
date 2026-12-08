@@ -694,3 +694,47 @@ export async function inspectApprovedMax2PlanningEvidence({env,job,authority,fet
   return fail('MAX2_PLANNING_QUALITY_NOT_PROVEN');
  }catch(error){return fail(typeof error?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_PLANNING_INSPECTION_UNCONFIRMED');}
 }
+
+
+// Candidate-only bounded planning entry. Uses the real approved planner's
+// prompt, not an externally supplied plan. Each tick either prepares the
+// canonical checkpoint, advances one receipt, or validates the completed plan.
+// No implicit fallback, automatic release, or production scheduler hook.
+export async function runApprovedMax2PlanningTick({env,job,authority,modelSpecs,fetchImpl=fetch}={}){
+ const fail=code=>({kind:'WAIT',code,activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false});
+ try{
+  if(!env?.DB?.prepare||!job?.id||authority?.jobId!==job.id||
+     typeof authority.verifyOwnerCutover!=='function'||typeof authority.verifyRuntimeFence!=='function')
+   return fail('MAX2_PLANNING_AUTHORITY_REQUIRED');
+  const {D1DevJobRepository}=await import('../dev/d1-dev-job-repository.js');
+  const {createMax2CanonicalFence}=await import('./max2-canonical-fence.js');
+  const {prepareMax2ReceiptDag,runMax2CandidateDag}=await import('./max2-candidate-dag.js');
+  const {isMax2LocalOnly}=await import('./max2-local-only-policy.js');
+  const repository=new D1DevJobRepository(env.DB);
+  const fence=createMax2CanonicalFence({db:env.DB,repository,leaseOwner:authority.leaseOwner,operation:authority,
+    verifyOwnerCutover:authority.verifyOwnerCutover,verifyRuntimeFence:authority.verifyRuntimeFence,
+    signal:authority.signal,now:authority.now||Date.now});
+  if(!await fence())return fail('MAX2_PLANNING_FENCE_LOST');
+  const current=await repository.get(job.id);
+  if(authority.executionPolicy==='LOCAL_ONLY'||isMax2LocalOnly(env,current?.result_json?.work_dag))
+   return fail('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+  if(authority.executionPolicy!=='METERED_CLOUD'||!Array.isArray(modelSpecs)||modelSpecs.length!==2||
+     !modelSpecs.every(s=>typeof s?.model==='string'&&Number.isSafeInteger(s.outputLimit)&&s.outputLimit>0&&s.outputLimit<=8192&&
+       Number.isSafeInteger(s.reservedNeurons)&&s.reservedNeurons>0&&s.reservedNeurons<=5400)||
+     modelSpecs[0].model===modelSpecs[1].model)return fail('MAX2_PLANNING_MODEL_SELECTION_REQUIRED');
+  const bridge=requireApproved(current);
+  const code=await collectCodeContext(env,current,bridge,{fetchImpl});
+  if(code.candidate_sha!==authority.candidateSha||code.branch!=='candidate/mel-clean-autonomy')
+   return fail('MAX2_PLANNING_CONTEXT_MISMATCH');
+  const messages=[{role:'user',content:planningPrompt(current,bridge,code)}];
+  const steps=modelSpecs.map((s,i)=>({nodeId:'max2-plan-'+(i+1),phase:'PLAN',model:s.model,
+    reservedNeurons:s.reservedNeurons,inputs:{messages,max_tokens:s.outputLimit}}));
+  const options={...authority,env};
+  const prepared=await prepareMax2ReceiptDag({...options,steps});
+  if(prepared.kind!=='MAX2_DAG_ALREADY_PREPARED')return prepared;
+  const inputsByNode=Object.fromEntries(steps.map(s=>[s.nodeId,s.inputs]));
+  const result=await runMax2CandidateDag({...options,inputsByNode});
+  if(result.kind!=='MAX2_DAG_RECEIPT_OBSERVED')return result;
+  return inspectApprovedMax2PlanningEvidence({env,job,authority,fetchImpl});
+ }catch(error){return fail(typeof error?.code==='string'&&/^[A-Z0-9_]{1,120}$/.test(error.code)?error.code:'MAX2_PLANNING_TICK_UNCONFIRMED');}
+}
