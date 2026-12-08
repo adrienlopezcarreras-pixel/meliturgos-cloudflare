@@ -78,3 +78,44 @@ export async function inspectMax2RepairEvidence(job){
    newOwnerGrantRequired:true,authorizationGranted:false,cloudFallbackAllowed:false,releaseAuthorized:false};
  }catch{return wait('MAX2_REPAIR_EVIDENCE_UNCONFIRMED');}
 }
+
+
+// Explicit read-only qualification; no scheduling or retry on transport
+// failure. Bind the stored failure to the actual GitHub run, current head
+// and unchanged protected paths before constructing a new review request.
+export async function verifyMax2RepairCandidateFailure({job,env,fetchImpl=fetch}={}){
+ const fail=code=>({...wait(code),freshExternalFailureVerified:false});
+ try{
+  const e=await inspectMax2RepairEvidence(job);
+  if(e.kind!=='MAX2_REPAIR_REVIEW_EVIDENCE_READY')return e;
+  if(e.source!=='CANDIDATE_CI_FAILURE')return fail('MAX2_REPAIR_EXTERNAL_FAILURE_ADAPTER_REQUIRED');
+  const repo='adrienlopezcarreras-pixel/meliturgos-cloudflare',branch='candidate/mel-clean-autonomy';
+  if(env?.MEL_GITHUB_REPOSITORY!==repo||env.MEL_GITHUB_BRANCH!==branch||
+     typeof env.MEL_GITHUB_TOKEN!=='string'||!env.MEL_GITHUB_TOKEN)
+   return fail('MAX2_REPAIR_CANONICAL_GITHUB_REQUIRED');
+  const {readRepairGitHubJson}=await import('./repair-github-json.js');
+  const {diagnoseUnchangedRepairDescendant}=await import('./autonomy-repair.js');
+  const {createGitHubCodeReader}=await import('../capabilities/github-code-capabilities.js');
+  const token=env.MEL_GITHUB_TOKEN;
+  const read=await readRepairGitHubJson('actions/runs/'+e.runId,{token,fetchImpl});
+  if(!read.ok)return fail('MAX2_REPAIR_CI_READ_'+read.code);
+  const run=read.data;
+  if(Number(run?.id)!==e.runId||run.name!=='full-candidate-ci'||run.head_branch!==branch||
+     run.head_sha!==e.failedSha||run.status!=='completed'||!['failure','timed_out'].includes(run.conclusion)||
+     run.repository?.full_name!==repo||run.head_repository?.full_name!==repo)
+   return fail('MAX2_REPAIR_CI_RUN_MISMATCH');
+  if(e.proposedReviewSha!==e.failedSha){
+   const proof=await diagnoseUnchangedRepairDescendant({acceptedSha:e.failedSha,deployedSha:e.proposedReviewSha,
+     protectedPaths:job.result_json.bridge_preparation.files,token,fetchImpl});
+   if(proof.ok!==true)return fail('MAX2_REPAIR_CANDIDATE_DIVERGED');
+  }
+  const reader=createGitHubCodeReader({repository:repo,branch,token,pinnedSha:e.proposedReviewSha,
+   fetchImpl:(url,init={})=>fetchImpl(url,{...init,redirect:'manual',signal:init.signal||AbortSignal.timeout(15000)})});
+  const head=await reader.head();
+  if(head?.sha!==e.proposedReviewSha)return fail('MAX2_REPAIR_CANDIDATE_STALE');
+  const external={schema:'mel.max2.repair-ci-proof/v1',repairEvidenceDigest:e.repairEvidenceDigest,
+   repository:repo,branch,runId:e.runId,failedSha:e.failedSha,reviewSha:e.proposedReviewSha,conclusion:run.conclusion};
+  return {...e,kind:'MAX2_REPAIR_EXTERNAL_FAILURE_VERIFIED',freshExternalFailureVerified:true,
+   external,externalDigest:await planSha256(JSON.stringify(external)),authorizationGranted:false};
+ }catch(error){return fail(error?.code==='CODE_HEAD_PIN_MISMATCH'?'MAX2_REPAIR_CANDIDATE_STALE':'MAX2_REPAIR_EXTERNAL_PROOF_UNCONFIRMED');}
+}

@@ -923,6 +923,27 @@ for(const runtimePilot of [false,true])test('MAX2 LOCAL_ONLY '+(runtimePilot?'ow
    assert.equal(evidence.authorizationGranted,false);assert.equal(evidence.freshExternalFailureVerified,false);
    assert.match(evidence.repairEvidenceDigest,/^[a-f0-9]{64}$/);
    assert.deepEqual(await inspectMax2RepairEvidence(failed),evidence);
+   const {verifyMax2RepairCandidateFailure}=await import('../src/evolution/max2-repair-evidence.js');
+   const repairRepo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
+   const repairEnv={MEL_GITHUB_REPOSITORY:repairRepo,MEL_GITHUB_BRANCH:branch,MEL_GITHUB_TOKEN:'fixture-token-not-real'};
+   let readCount=0;
+   const verifyFailure=(patch={},head=failedSha)=>verifyMax2RepairCandidateFailure({job:failed,env:repairEnv,
+    fetchImpl:async(url,init)=>{
+     readCount++;assert.equal(init.redirect,'manual');
+     const u=String(url);
+     if(u.endsWith('/actions/runs/42'))return Response.json({id:42,name:'full-candidate-ci',head_branch:branch,head_sha:failedSha,
+      status:'completed',conclusion:'failure',repository:{full_name:repairRepo},head_repository:{full_name:repairRepo},...patch});
+     if(u.endsWith('/commits/candidate%2Fmel-clean-autonomy'))return Response.json({sha:head});
+     throw Error('unexpected network read');
+    }});
+   const freshProof=await verifyFailure();
+   assert.equal(freshProof.kind,'MAX2_REPAIR_EXTERNAL_FAILURE_VERIFIED',JSON.stringify(freshProof));
+   assert.equal(freshProof.freshExternalFailureVerified,true);assert.equal(freshProof.authorizationGranted,false);
+   assert.match(freshProof.externalDigest,/^[a-f0-9]{64}$/);assert.equal(readCount,2);
+   assert.equal((await verifyFailure({conclusion:'success'})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
+   assert.equal((await verifyFailure({head_sha:HEAD_SHA})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
+   assert.equal((await verifyFailure({},HEAD_SHA)).code,'MAX2_REPAIR_CANDIDATE_STALE');
+
    const badRequest=structuredClone(failed);
    badRequest.result_json.bridge_preparation.max2_receipt_proof.requestedTests[0].name='test:smoke';
    badRequest.result_json.bridge_preparation.max2_receipt_proof.requestedTests[0].command='test:smoke';
