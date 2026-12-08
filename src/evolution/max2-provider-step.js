@@ -33,6 +33,13 @@ export async function runMax2CandidateProviderStep({
    try{
     if(signal?.aborted)return false;
     if(await verifyMax2AutonomyLeaseFence({db,owner:leaseOwner,now:now()})!==true)return false;
+    const raw=await db.prepare('SELECT status,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
+    if(!['RUNNING','MAX_AUTONOMY'].includes(raw?.status))return false;
+    const metadata=JSON.parse(raw.metadata_json);
+    if(metadata?.paused!==false||metadata.max_autonomy!==true||
+       (metadata.owner_stopped!==undefined&&metadata.owner_stopped!==false)||
+       metadata.owner_control_version!==op.ownerControlVersion||
+       metadata.launch_approved_sha!==op.workerSha)return false;
     const c=await readAutonomyControl(db);
     if(c.paused!==false||c.owner_stopped===true||c.max_autonomy!==true||
        c.repair_invalid!==false||c.repair!==null||
@@ -72,9 +79,17 @@ export async function runMax2CandidateProviderStep({
   // Job revision must match immediately before the first metered admission.
   const current=await repository.get(op.jobId);
   if(current?.updated_at!==op.jobRevision)return wait('MAX2_PROVIDER_JOB_REVISION_CHANGED');
+  let journalConfirmed=false;
   await cloud.runMax2Tracked(op.model,payload,{
    receiptId:op.receiptId,reservedNeurons:op.reservedNeurons,
-   verifyFence:fence,journalResult:journal.journalResult,signal
+   verifyFence:async()=>{
+    if(!await fence())return false;
+    return journalConfirmed||(await repository.get(op.jobId))?.updated_at===op.jobRevision;
+   },
+   journalResult:async value=>{
+    journalConfirmed=await journal.journalResult(value)===true;
+    return journalConfirmed;
+   },signal
   });
   if(!await fence())return wait('MAX2_PROVIDER_STEP_FENCE_LOST');
   return journal.observe();
