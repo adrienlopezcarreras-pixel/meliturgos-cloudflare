@@ -2102,16 +2102,19 @@ function Publish-DevExecutorView {
   $target = Join-Path $MelDir 'dev-executor-view.json'
   try {
     $view = Get-DevExecutorDisplay
-    # Read-only IPC snapshot for the existing native Companion. No new network call.
-    $view.local_status_contract = 'v1'
-    $view.local_status_engine_version = $Version
-    $view.local_status_engine_start_ms = [DateTimeOffset]::new((Get-Process -Id $PID).StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+    # Optional IPC enrichment must never suppress the existing liveness view.
+    # Older/test contexts can lack the IPC state; report unavailable, not READY.
     $view.local_status_state = 'UNAVAILABLE'
-    if ($script:MelExitRequested -or $script:LocalStatusRemoteHalted -or -not (Get-SignedControlGrant -Extended)) {
-      $view.local_status_state = 'STOPPED'
-    } elseif (-not $Headless -and [Environment]::UserInteractive) {
-      try { Assert-LocalRemoteAccess; $view.local_status_state = 'READY' } catch {}
-    }
+    try {
+      $view.local_status_engine_version = $Version
+      $view.local_status_engine_start_ms = [DateTimeOffset]::new((Get-Process -Id $PID -ErrorAction Stop).StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+      $view.local_status_contract = 'v1'
+      if ($script:MelExitRequested -or $script:LocalStatusRemoteHalted -eq $true -or -not (Get-SignedControlGrant -Extended)) {
+        $view.local_status_state = 'STOPPED'
+      } elseif ($script:LocalStatusRemoteHalted -eq $false -and -not $Headless -and [Environment]::UserInteractive) {
+        try { Assert-LocalRemoteAccess; $view.local_status_state = 'READY' } catch {}
+      }
+    } catch { $view.local_status_state = 'UNAVAILABLE' }
     $view.engine_pid = $PID
     $view.observed_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $view.request_id = $script:DevExecutorLastRequest
@@ -5675,7 +5678,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
 $script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
 $script:SignedReceiptJournal = $script:ResultJournal + ".signed"
 $script:CommandQueueState = "starting"
-$script:LocalStatusRemoteHalted = $false
+$script:LocalStatusRemoteHalted = $null
 $script:SignedReceiptRetryAt = [DateTime]::MinValue
 function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
