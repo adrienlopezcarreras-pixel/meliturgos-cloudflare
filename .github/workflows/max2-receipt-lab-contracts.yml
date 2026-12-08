@@ -6,9 +6,21 @@ on:
       - '.github/workflows/max2-receipt-lab-contracts.yml'
       - 'src/evolution/max2-*.js'
       - 'tests/helpers/sqlite-d1.mjs'
+      - 'tests/helpers/max2-zero-cost-fixture.mjs'
+      - 'src/evolution/autonomy-implementation-planner.js'
+      - 'tests/autonomy-implementation-planner.test.mjs'
+      - 'src/portability/companion-sovereignty-executor.js'
       - 'scripts/read-max2-worker-budget-cap.mjs'
       - 'tests/gen2/max2-*.test.mjs'
       - 'src/work/work-dag.js'
+      - 'src/augmentio/neuron-budget.js'
+      - 'src/portability/periodic-companion-receipt-store.js'
+      - 'src/devices/companion-compute-admission.js'
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'src/augmentio/neuron-meter-entry.js'
+      - 'src/augmentio/neuron-cutover.js'
+      - 'src/learning-entry.js'
       - 'tests/work-dag-resume.test.mjs'
 
 permissions:
@@ -34,4 +46,8 @@ jobs:
       - name: Install exact lockfile dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Run isolated MAX2 receipt and durable-journal contracts
-        run: node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs tests/gen2/max2-bridge-handoff-contract-lab.test.mjs tests/gen2/max2-runtime-neuron-entry.test.mjs tests/gen2/max2-workdag-receipt-contract-lab.test.mjs tests/gen2/max2-mission-evidence-join-lab.test.mjs tests/gen2/max2-runtime-admission-preflight-lab.test.mjs tests/gen2/max2-worker-budget-cap-read.test.mjs tests/gen2/max2-runtime-binding-guard.test.mjs tests/gen2/max2-runtime-candidate-admission.test.mjs tests/gen2/max2-bounded-workdag-executor.test.mjs tests/gen2/max2-d1-workdag-cas-store.test.mjs tests/gen2/max2-runtime-lease-fence.test.mjs tests/gen2/max2-local-only-workdag.test.mjs tests/work-dag-resume.test.mjs
+        run: node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs tests/gen2/max2-bridge-handoff-contract-lab.test.mjs tests/gen2/max2-runtime-neuron-entry.test.mjs tests/gen2/max2-workdag-receipt-contract-lab.test.mjs tests/gen2/max2-mission-evidence-join-lab.test.mjs tests/gen2/max2-runtime-admission-preflight-lab.test.mjs tests/gen2/max2-worker-budget-cap-read.test.mjs tests/gen2/max2-runtime-binding-guard.test.mjs tests/gen2/max2-runtime-candidate-admission.test.mjs tests/gen2/max2-bounded-workdag-executor.test.mjs tests/gen2/max2-d1-workdag-cas-store.test.mjs tests/gen2/max2-runtime-lease-fence.test.mjs tests/gen2/max2-local-only-workdag.test.mjs tests/work-dag-resume.test.mjs tests/gen2/max2-local-only-contract.test.mjs tests/gen2/max2-provider-journal.test.mjs tests/gen2/max2-local-step.test.mjs tests/gen2/max2-policy.test.mjs tests/gen2/max2-snapshot.test.mjs
+      - name: Run existing planner and MAX2 bounded integration with Node-only mock provenance
+        env:
+          MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS: '1'
+        run: node --test tests/autonomy-implementation-planner.test.mjs

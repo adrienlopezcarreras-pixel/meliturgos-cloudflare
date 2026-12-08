@@ -1,0 +1,180 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {sqliteD1} from '../helpers/sqlite-d1.mjs';
+import {D1DevJobRepository} from '../../src/dev/d1-dev-job-repository.js';
+import {ensureCompanionSovereigntyTables} from '../../src/portability/companion-sovereignty-executor.js';
+import {tryAcquireAutonomyRuntimeLease} from '../../src/evolution/autonomy-runtime-lease.js';
+import {createMax2LocalOperation,runMax2LocalCandidateStep} from '../../src/evolution/max2-local-step.js';
+import {evaluateQueuedOptionalComputeClaim} from '../../src/devices/companion-compute-admission.js';
+const workerSha='a'.repeat(40),candidateSha='b'.repeat(40),model='qwen2.5:1.5b';
+const inputs={messages:[{role:'user',content:'isolated test'}],max_tokens:64};
+async function fixture(fn){
+ const db=sqliteD1();
+ try{
+  const now=Date.now();
+  const repository=new D1DevJobRepository(db);
+  const job=await repository.create({id:'job-local',goal:'local test',requested_by:'mel-autonomy'});
+  const approved=await repository.update(job.id,{status:'TEACHER_APPROVED',result_json:{teacher_bridge:{status:'ANSWERED',
+   request:{request_id:'teacher-1',candidate:{branch:'candidate/mel-clean-autonomy',sha:candidateSha}},
+   review:{request_id:'teacher-1',development_allowed:true,verdict:'APPROVE_PLAN'}}}});
+  const args={jobId:job.id,nodeId:'plan-1',candidateSha,ownerControlVersion:1,phase:'PLAN',policy:'LOCAL_ONLY',jobRevision:approved.updated_at,workerSha,teacherRequestId:'teacher-1',deviceId:'pc-1',model,inputs};
+  const operation=await createMax2LocalOperation(args);
+  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+    .bind('mel-autonomy-control',now,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'local-test',now})).acquired,true);
+  await ensureCompanionSovereigntyTables(db);
+  const telemetry={observed_at:now,cpu_percent:8,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0};
+  const metadata={engine_heartbeat_at:now,engine_version:'1.5.42',remote_access_enabled:true,local_only_ollama_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,local_compute_telemetry:telemetry};
+  await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .bind('pc-1','fixture','pc','windows','[]','[]',0,now,now,JSON.stringify(metadata)).run();
+  let dispatches=0;
+  // Real atomic SQLite queue; simulated device completion only AFTER commit.
+  // Never connect to a real PC or invoke Ollama or Workers AI.
+  const batch=db.batch.bind(db);
+  db.batch=async statements=>{
+   const result=await batch(statements);
+   const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
+   for(const row of rows){
+    dispatches++;
+    const plan=JSON.parse(row.plan_json);
+    assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata},now:Date.now()}).ok,true);
+    const persisted=await repository.get(job.id);
+    assert.equal(persisted.result_json.max2_local_journal[0].commandId,row.id);
+    const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,model,text:'fixture answer'}]};
+    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
+      .bind(JSON.stringify(output),Date.now(),row.id).run();
+   }
+   return result;
+  };
+  const env={DB:db,AI:{run:async()=>{throw Error('cloud must never run');}}};
+  const run=(overrides={})=>runMax2LocalCandidateStep({env,repository,operation,inputs,leaseOwner:'local-test',verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,...overrides});
+  await fn({run,db,repository,operation,metadata,dispatches:()=>dispatches,args});
+ }finally{db.close();}
+}
+test('local candidate binds durable receipt before atomic Companion dispatch and reuses result without replay',()=>fixture(async({run,dispatches,db})=>{
+ const result=await run();
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
+ assert.equal(result.text,'fixture answer');
+ assert.equal(result.cloudFallbackAllowed,false);
+ assert.equal(result.cloudConsumptionVerified,false);
+ assert.equal((await run()).resultDigest,result.resultDigest);
+ assert.equal(dispatches(),1);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
+}));
+test('local candidate refuses busy CPU, missing cutover and changed request without dispatch',()=>fixture(async({run,dispatches,db,metadata})=>{
+ assert.equal((await run({verifyOwnerCutover:async()=>false})).code,'MAX2_LOCAL_FENCE_BLOCKED');
+ assert.equal((await run({inputs:{...inputs,max_tokens:65}})).code,'MAX2_LOCAL_OPERATION_MISMATCH');
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify({...metadata,local_compute_profile:'balanced'}),'pc-1').run();
+ assert.equal((await run()).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ assert.equal(dispatches(),0);
+}));
+test('unknown or altered local command never triggers a replacement command',()=>fixture(async({run,dispatches,db})=>{
+ const result=await run();
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ await db.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=?").bind(result.commandId).run();
+ assert.equal((await run()).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',session_id='wrong-session' WHERE id=?").bind(result.commandId).run();
+ assert.equal((await run()).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ assert.equal(dispatches(),1);
+}));
+test('explicit light claim refuses increased profile or load but preserves other commands',()=>{
+ const now=Date.now();
+ const device={halted:0,metadata:{engine_heartbeat_at:now,local_compute_enabled:true,local_compute_profile:'light',
+ local_compute_telemetry:{observed_at:now,cpu_percent:8,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}}};
+ const plan={schema:'mel.sovereignty.local-command/v1',steps:[{action:'sovereignty.ai.invoke',payload:{required_compute_profile:'light',owner_inference_deadline_ms:now+12000}}]};
+ assert.equal(evaluateQueuedOptionalComputeClaim({plan,device,now}).ok,true);
+ for(const patch of [{local_compute_profile:'balanced'},{local_compute_telemetry:{...device.metadata.local_compute_telemetry,cpu_percent:15}}]){
+  assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{...device,metadata:{...device.metadata,...patch}},now}).ok,false);
+ }
+});
+
+// The two shipped engine copies must retain the same owner-profile guard.
+import {readFile} from 'node:fs/promises';
+test('MAX2 light-profile guard is present in both distributed engine copies before Ollama bootstrap',async()=>{
+ const a=await readFile(new URL('../../assets/MEL-Computer-Companion.ps1',import.meta.url));
+ const d=await readFile(new URL('../../dist/MEL-Computer-Companion.ps1',import.meta.url));
+ assert.deepEqual(a,d);
+ const source=a.toString('utf8');
+ const start=source.indexOf('function Assert-SovereigntyAiPreflight(');
+ const end=source.indexOf('function Perform-SovereigntyAi(',start);
+ assert.ok(start>=0&&end>start);
+ const guard=source.slice(start,end);
+ assert.match(guard,/required_compute_profile/);
+ assert.match(guard,/\$profile -cne "light"/);
+ assert.match(guard,/throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE"/);
+ const invoke=source.slice(end,source.indexOf('switch ($operation)',end));
+ assert.ok(invoke.indexOf('Assert-SovereigntyAiPreflight')<invoke.indexOf('Get-SovereigntyLocalAiState'));
+ assert.equal(invoke.split('Assert-SovereigntyAiPreflight').length-1,2);
+});
+
+import {createWorkDag,DevJobWorkDagStore} from '../../src/work/work-dag.js';
+import {runMax2CandidateDag} from '../../src/evolution/max2-candidate-dag.js';
+test('canonical local DAG waits without checkpoint churn, resumes once and never requires a cloud binding',()=>fixture(async({db,repository,operation,metadata,dispatches})=>{
+ const seed=new DevJobWorkDagStore(repository,operation.jobId);
+ await seed.save(createWorkDag({id:'local-dag',jobId:operation.jobId,goal:'local qualification',
+  candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[{id:operation.nodeId,kind:'TASK',idempotent:true,
+   payload:{schema:'mel.max2.receipt-step/v1',policy:'LOCAL_ONLY',phase:'PLAN',model,deviceId:operation.deviceId,
+    outputLimit:inputs.max_tokens,requestDigest:operation.requestDigest}}]}));
+ const run=(overrides={})=>runMax2CandidateDag({env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',verifyOwnerCutover:async()=>true,
+  verifyRuntimeFence:async()=>true,inputsByNode:{[operation.nodeId]:inputs},...overrides});
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify({...metadata,local_compute_profile:'balanced'}),'pc-1').run();
+ assert.equal((await run()).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ const waiting=await seed.load();
+ assert.equal(waiting.nodes[0].status,'RUNNING');
+ assert.equal(waiting.nodes[0].attempts,1);
+ assert.equal((await run()).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ assert.deepEqual(await seed.load(),waiting);
+ assert.equal(dispatches(),0);
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ const done=await run();
+ assert.equal(done.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(done));
+ assert.equal(done.receipt.status,'COMPLETED');
+ assert.equal(done.activationAuthorized,false);
+ const terminal=await seed.load();
+ assert.equal(terminal.nodes[0].attempts,1);
+ assert.equal((await run()).kind,'MAX2_DAG_RECEIPT_OBSERVED');
+ assert.deepEqual(await seed.load(),terminal);
+ assert.equal(dispatches(),1);
+}));
+
+test('local read-only observation cannot create a queue command and terminal DAG rechecks its source',()=>fixture(async({run,db,repository,operation,dispatches})=>{
+ assert.equal((await run({observeOnly:true})).code,'MAX2_LOCAL_RECEIPT_ABSENT');
+ assert.equal(dispatches(),0);
+ const seed=new DevJobWorkDagStore(repository,operation.jobId);
+ await seed.save(createWorkDag({id:'local-proof-dag',jobId:operation.jobId,goal:'terminal local evidence',
+  candidateBranch:'candidate/mel-clean-autonomy',candidateSha,nodes:[{id:operation.nodeId,kind:'TASK',idempotent:true,
+   payload:{schema:'mel.max2.receipt-step/v1',policy:'LOCAL_ONLY',phase:'PLAN',model,deviceId:operation.deviceId,
+    outputLimit:inputs.max_tokens,requestDigest:operation.requestDigest}}]}));
+ const tick=()=>runMax2CandidateDag({env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
+  teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',verifyOwnerCutover:async()=>true,
+  verifyRuntimeFence:async()=>true,inputsByNode:{[operation.nodeId]:inputs}});
+ const first=await tick();
+ assert.equal(first.kind,'MAX2_DAG_RECEIPT_OBSERVED',JSON.stringify(first));
+ const terminal=await seed.load();
+ const current=await repository.get(operation.jobId);
+ const [record]=current.result_json.max2_local_journal;
+ await db.prepare("UPDATE computer_commands SET session_id='different-session' WHERE id=?").bind(record.commandId).run();
+ assert.equal((await tick()).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ assert.equal(dispatches(),1);
+ assert.deepEqual(await seed.load(),terminal);
+}));
+
+test('strict local admission refuses old engine and missing consent; cloud tags are invalid',()=>fixture(async({run,db,metadata,args,dispatches})=>{
+ await assert.rejects(createMax2LocalOperation({...args,model:'example:cloud'}),/MAX2_LOCAL_OPERATION_INVALID/);
+ for(const patch of [{local_only_ollama_contract:null},{remote_access_enabled:false}]){
+  await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify({...metadata,...patch}),'pc-1').run();
+  assert.equal((await run()).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ }
+ assert.equal(dispatches(),0);
+}));
+test('localhost alone does not establish a strict local result',()=>fixture(async({run,db,dispatches})=>{
+ const result=await run();
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
+ const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(result.commandId).first();
+ const value=JSON.parse(row.result_json);
+ value.outputs[0].ollama_cloud_disabled=false;
+ await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(value),result.commandId).run();
+ assert.equal((await run()).code,'MAX2_LOCAL_RESULT_UNVERIFIED');
+ assert.equal(dispatches(),1);
+}));

@@ -1,0 +1,116 @@
+// Dormant local MAX2 candidate step. Reuses paired Companion, its existing
+// atomic receipt slot and the canonical job. No AI cloud binding, new queue,
+// scheduler or automatic fallback. Physical zero-cost proof remains separate.
+import { createPeriodicCompanionReceiptStore } from '../portability/periodic-companion-receipt-store.js';
+import { planSha256 } from '../portability/atomic-dispatch.mjs';
+import { evaluateOptionalAiResultProof,getOwnerCompanionComputeReadiness } from '../devices/companion-compute-admission.js';
+import { createMax2CanonicalFence } from './max2-canonical-fence.js';
+import { validateMax2LocalOperation,evaluateMax2LocalAdmission } from './max2-local-only-contract.js';
+const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
+const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
+const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
+const field='max2_local_journal';
+
+export async function createMax2LocalOperation(args={}){
+ const {jobId,nodeId,candidateSha,ownerControlVersion,phase,policy,jobRevision,workerSha,teacherRequestId,deviceId,model,inputs}=args;
+ const base={jobId,nodeId,candidateSha,ownerControlVersion,phase,policy};
+ if(validateMax2LocalOperation(base).kind==='WAIT'||!sha(workerSha)||!id(teacherRequestId)||!id(deviceId)||
+    typeof model!=='string'||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(model)||/cloud/i.test(model)||
+    !Number.isSafeInteger(jobRevision)||jobRevision<=0||
+    !inputs||!Array.isArray(inputs.messages)||!inputs.messages.length||inputs.messages.length>8||
+    !inputs.messages.every(m=>m&&['system','assistant','user'].includes(m.role)&&typeof m.content==='string'&&m.content.trim()&&Object.keys(m).every(k=>['role','content'].includes(k)))||
+    inputs.messages.reduce((n,m)=>n+m.content.length,0)>2400||
+    !Number.isSafeInteger(inputs.max_tokens)||inputs.max_tokens<1||inputs.max_tokens>512||
+    Object.keys(inputs).some(k=>!['messages','max_tokens'].includes(k)))throw Error('MAX2_LOCAL_OPERATION_INVALID');
+ const requestDigest=await planSha256(JSON.stringify({model,messages:inputs.messages.map(m=>({role:m.role,content:m.content})),max_tokens:inputs.max_tokens}));
+ const identity={...base,workerSha,teacherRequestId,deviceId,model,requestDigest};
+ return Object.freeze({...identity,jobRevision,operationId:'local-'+await planSha256(JSON.stringify(identity))});
+}
+
+export async function runMax2LocalCandidateStep({env,repository,operation,inputs,leaseOwner,
+ verifyOwnerCutover,verifyRuntimeFence,signal,now=Date.now,observeOnly=false}={}){
+ if(!env?.DB?.prepare||typeof repository?.get!=='function'||typeof repository?.update!=='function'||
+    typeof verifyOwnerCutover!=='function'||typeof verifyRuntimeFence!=='function')return wait('MAX2_LOCAL_AUTHORITY_REQUIRED');
+ try{
+  const payload=structuredClone(inputs);
+  const op=await createMax2LocalOperation({...operation,inputs:payload});
+  if(op.operationId!==operation.operationId)return wait('MAX2_LOCAL_OPERATION_MISMATCH');
+  const db=env.DB;
+  const fence=createMax2CanonicalFence({db,repository,leaseOwner,operation:op,verifyOwnerCutover,verifyRuntimeFence,signal,now});
+  async function localReady(){
+   if(!await fence())return false;
+   const d=await db.prepare('SELECT id,platform,halted,last_seen_at,metadata FROM computer_devices WHERE id=? LIMIT 1').bind(op.deviceId).first();
+   if(!d||d.platform!=='windows')return false;
+   const m=JSON.parse(d.metadata);
+   if(m.local_only_ollama_contract!=='v1'||m.remote_access_enabled!==true)return false;
+   const readiness=getOwnerCompanionComputeReadiness({...d,metadata:m},{now:now()});
+   if(!readiness.allowed||readiness.profile!=='light'||readiness.effective_profile!=='light')return false;
+   return evaluateMax2LocalAdmission(op,{ownerPaused:false,safetyStop:false,ownerControlVersion:op.ownerControlVersion,
+    jobId:op.jobId,candidateSha:op.candidateSha,canonicalHolder:true,leaseValid:true,maintenanceClear:true,
+    localComputeEnabled:m.local_compute_enabled,profile:m.local_compute_profile,backend:'ollama-localhost',
+    authenticated:true,activeJobs:m.local_compute_telemetry?.active_jobs,cpuPercent:m.local_compute_telemetry?.cpu_percent,
+    observedAt:m.local_compute_telemetry?.observed_at,gpuAuthorized:readiness.gpu_consent},now()).kind==='LOCAL_ADMISSION_VALIDATED';
+  }
+  async function current(){
+   const job=await repository.get(op.jobId), records=job?.result_json?.[field]??[];
+   if(!job||!Array.isArray(records)||records.length>32)throw Error('MAX2_LOCAL_JOURNAL_INVALID');
+   const found=records.filter(r=>r?.nodeId===op.nodeId);
+   if(found.length>1)throw Error('MAX2_LOCAL_JOURNAL_CONFLICT');
+   return {job,records,record:found[0]};
+  }
+  async function observe(){
+   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
+   const {record}=await current();
+   if(!record)return wait('MAX2_LOCAL_RECEIPT_ABSENT');
+   if(record.schema!=='mel.max2.local-receipt/v1'||record.operationId!==op.operationId||record.deviceId!==op.deviceId||!id(record.commandId)||
+      !Number.isSafeInteger(record.deadlineAt)||record.deadlineAt<=0||
+      !id(record.sessionId)||typeof record.planDigest!=='string'||!/^[a-f0-9]{64}$/.test(record.planDigest))
+    return wait('MAX2_LOCAL_RECEIPT_MISMATCH');
+   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1').bind(record.commandId,op.deviceId).first();
+   if(!row||row.status!=='SUCCEEDED'||row.session_id!==record.sessionId||
+      typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_OUTCOME_UNKNOWN');
+   const plan=JSON.parse(row.plan_json), result=JSON.parse(row.result_json);
+   if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
+      plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||
+      plan.steps[0].payload?.model!==op.model||plan.steps[0].payload?.local_only!==true||plan.steps[0].payload?.required_compute_profile!=='light'||
+      JSON.stringify(plan.steps[0].payload?.messages)!==JSON.stringify(payload.messages)||
+      plan.steps[0].payload?.max_tokens!==payload.max_tokens||plan.steps[0].payload?.owner_inference_deadline_ms!==record.deadlineAt||
+      !Number.isSafeInteger(row.created_at)||row.created_at<=0||
+      !Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at||row.finished_at>=record.deadlineAt||
+      evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false||
+      result.outputs[0].network_scope!=='localhost-only')return wait('MAX2_LOCAL_RESULT_UNVERIFIED');
+   const resultDigest=await planSha256(row.result_json);
+   if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
+   return {kind:'MAX2_LOCAL_RESULT_OBSERVED',operationId:op.operationId,commandId:record.commandId,
+    resultDigest,text:result.outputs[0].text,model:op.model,replayAllowed:false,
+    cloudFallbackAllowed:false,cloudConsumptionVerified:false,activationAuthorized:false};
+  }
+  if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
+  // Read-only evidence consumers must never reach the queue preparation.
+  if(observeOnly===true)return observe();
+  const initial=await current();
+  if(initial.record)return observe();
+  if(initial.job.updated_at!==op.jobRevision)return wait('MAX2_LOCAL_REVISION_CHANGED');
+  if(!await localReady())return wait('MAX2_LOCAL_COMPUTE_WAIT');
+  const store=createPeriodicCompanionReceiptStore(db,'ai');
+  const execute=store.createExecutor({DB:db},{sourceSha:op.workerSha,deviceId:op.deviceId,timeoutMs:40000,
+   beforeDispatch:async(receipt,{sessionId,planJson})=>{
+    if(receipt.device_id!==op.deviceId||receipt.action!=='sovereignty.ai.invoke'||!await localReady())return false;
+    const plan=JSON.parse(planJson), p=plan.steps?.[0]?.payload;
+    if(p?.model!==op.model||p.local_only!==true||p.required_compute_profile!=='light'||
+       JSON.stringify(p.messages)!==JSON.stringify(payload.messages)||p.max_tokens!==payload.max_tokens)return false;
+    const {job,records,record}=await current();
+    if(record||records.length>=32||job.updated_at!==op.jobRevision)return false;
+    const next={schema:'mel.max2.local-receipt/v1',operationId:op.operationId,nodeId:op.nodeId,deviceId:op.deviceId,
+      commandId:receipt.command_id,sessionId,planDigest:await planSha256(planJson),deadlineAt:receipt.deadline_at};
+    await repository.update(op.jobId,{result_json:{...job.result_json,[field]:[...records,next]}},{expected:job});
+    const saved=(await current()).record;
+    // Once a durable command binding exists, never create another command
+    // for the node, including an unknown or unacknowledged queue write.
+    return JSON.stringify(saved)===JSON.stringify(next)&&await localReady();
+   }});
+  await execute({capability:'sovereignty.ai',action:'invoke',signal,
+   payload:{model:op.model,messages:payload.messages,max_tokens:payload.max_tokens,temperature:0,local_only:true,required_compute_profile:'light'}});
+  return observe();
+ }catch{return wait('MAX2_LOCAL_STEP_UNCONFIRMED');}
+}

@@ -23,7 +23,7 @@ function localResult(result, commandId) {
 }
 export async function runMax2BoundedWorkDag({
   env, store, executors, candidateSha, jobId, verifyFence, leaseDb, leaseOwner,
-  signal, maxSteps = 1,
+  signal, maxSteps = 1, executionPolicy = null, deferIdempotent = false, now = Date.now,
 } = {}) {
   if (!store || typeof store.load !== 'function')
     fail('MAX2_DURABLE_WORK_DAG_STORE_REQUIRED');
@@ -31,7 +31,7 @@ export async function runMax2BoundedWorkDag({
   // Require an explicit compare-and-swap contract before any mutation.
   if (store.atomicCompareAndSwap !== true || typeof store.saveIfUnchanged !== 'function') fail('MAX2_ATOMIC_WORK_DAG_STORE_REQUIRED');
   if (typeof verifyFence !== 'function') fail('MAX2_AUTHORITATIVE_FENCE_REQUIRED');
-  const verifyCanonicalLease = createMax2AutonomyLeaseFence({ db: leaseDb, owner: leaseOwner });
+  const verifyCanonicalLease = createMax2AutonomyLeaseFence({ db: leaseDb, owner: leaseOwner, now });
   if (typeof candidateSha !== 'string' || !/^[a-f0-9]{40}$/i.test(candidateSha))
     fail('MAX2_CANDIDATE_SHA_REQUIRED');
   if (typeof jobId !== 'string' || !jobId.trim()) fail('MAX2_MISSION_ID_REQUIRED');
@@ -50,7 +50,15 @@ export async function runMax2BoundedWorkDag({
   };
   await fence();
   let dag = await store.load();
-  const localOnly = selectedLocal || isMax2LocalOnly(env, dag);
+  const receiptBacked = deferIdempotent === true;
+  if (receiptBacked && (!['LOCAL_ONLY','METERED_CLOUD'].includes(executionPolicy) ||
+      leaseDb !== env?.DB || !dag?.nodes?.length ||
+      !dag.nodes.every(n=>n.kind==='TASK'&&n.idempotent===true&&
+        n.payload?.schema==='mel.max2.receipt-step/v1'&&n.payload.policy===executionPolicy)))
+    fail('MAX2_RECEIPT_BACKED_DAG_REQUIRED');
+  if (!receiptBacked && executionPolicy !== null) fail('MAX2_EXECUTION_POLICY_INVALID');
+  const localOnly = selectedLocal || isMax2LocalOnly(env, dag) || executionPolicy === 'LOCAL_ONLY';
+  if (localOnly && executionPolicy === 'METERED_CLOUD') fail('MAX2_CLOUD_POLICY_DENIED');
   if (!localOnly) assertMax2MeteredRuntimeBindings(env);
   else if (!env?.DB?.prepare || leaseDb !== env.DB) fail('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
   if (!dag || dag.job_id !== jobId || dag.candidate_sha !== candidateSha)
@@ -59,7 +67,7 @@ export async function runMax2BoundedWorkDag({
   // A generic idempotent Work-DAG node is not proof of provider idempotency.
   // Until durable provider receipts can be joined to this node, never replay
   // a previously started MAX2 invocation on the next supervisor tick.
-  if (!localOnly && dag.nodes?.some(node => node.status === 'RUNNING' && node.idempotent === true))
+  if (!localOnly && !receiptBacked && dag.nodes?.some(node => node.status === 'RUNNING' && node.idempotent === true))
     fail('MAX2_INTERRUPTED_NODE_RECONCILIATION_REQUIRED');
   let expected = structuredClone(dag);
   const fencedStore = {
@@ -72,9 +80,9 @@ export async function runMax2BoundedWorkDag({
       return saved;
     },
   };
-  if (localOnly && dag.nodes.some(node => !['AUGMENTIO','TEACHER'].includes(node.kind)))
+  if (localOnly && !receiptBacked && dag.nodes.some(node => !['AUGMENTIO','TEACHER'].includes(node.kind)))
     fail('MAX2_LOCAL_ONLY_NODE_UNSUPPORTED');
-  if (localOnly) {
+  if (localOnly && !receiptBacked) {
     await verifyWorkDag(dag);
     // Persist the policy before START, so removing the green marker or
     // restarting a Worker cannot silently convert a mission to cloud.
@@ -170,7 +178,7 @@ export async function runMax2BoundedWorkDag({
     return localResult(result, result.command_id);
   };
   // No arbitrary executor or cloud adapter in the PC-only lane.
-  if (localOnly) executors = { AUGMENTIO: localExecutor };
+  if (localOnly && !receiptBacked) executors = { AUGMENTIO: localExecutor };
   const wrapped = Object.fromEntries(Object.entries(executors || {}).map(([kind, executor]) => {
     if (typeof executor !== 'function') fail('MAX2_EXECUTOR_INVALID');
     return [kind, async (node, currentDag) => {
@@ -184,5 +192,5 @@ export async function runMax2BoundedWorkDag({
   // Runner checks the abort signal synchronously before every persisted
   // transition. The authoritative async fence is re-read around provider
   // actions; one node per tick limits exposure to changing ownership.
-  return runner.run(dag, { maxSteps: 1, assertActive: assertSignal });
+  return runner.run(dag, { maxSteps: 1, assertActive: assertSignal, deferIdempotent: receiptBacked });
 }

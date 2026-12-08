@@ -7,6 +7,8 @@
 
 import { pcCanHandle } from '../models/pc-neuron-policy.js';
 import {admitTrackedLegacyCall,closeTrackedLegacyCall} from './neuron-cutover.js';
+import {workersAiRuntimeZeroCostProvenance} from './workers-ai-zero-cost-proof.js';
+import {ZeroEuroGovernor} from './zero-euro-governor.js';
 
 export const DEFAULT_DAILY_NEURON_CAP = 9000;
 // Background work (crons: MAX, mentor, watches) may only use this share of the
@@ -222,9 +224,82 @@ export function withNeuronBudget(env, { now = () => Date.now(), background = fal
     }
     return output;
   };
+  // Dormant, internal MAX2 entrypoint. Uses the same D1 tracked receipt,
+  // accounting trigger and background cap as ordinary MEL. No fallback,
+  // bonus, second meter or public API. Only a fenced caller may supply the
+  // durable result journal. An ambiguous call leaves OPEN and blocks replay.
+  const runMax2Tracked = async (model, inputs, contract = {}) => {
+    const {receiptId, reservedNeurons, verifyFence, journalResult, signal} = contract;
+    if (!background || !trackedCutoverSha ||
+        typeof receiptId !== 'string' || !/^max2-[a-f0-9]{64}$/.test(receiptId) ||
+        !Number.isSafeInteger(reservedNeurons) || reservedNeurons <= 0 ||
+        !Object.hasOwn(TEXT_RATES, model) ||
+        typeof verifyFence !== 'function' || typeof journalResult !== 'function')
+      throw budgetError('MAX2_TRACKED_CONTRACT_INVALID');
+    // Keep the accepted request narrow; no local substitution, LoRA,
+    // streaming, or options that can increase the requested output bound.
+    if (!inputs || !Array.isArray(inputs.messages) || !inputs.messages.length ||
+        inputs.messages.length > 32 ||
+        !inputs.messages.every(m => m && ['system','user','assistant'].includes(m.role) &&
+          typeof m.content === 'string' && m.content.length > 0 &&
+          Object.keys(m).every(k => ['role','content'].includes(k))) ||
+        inputs.messages.reduce((n,m)=>n+m.content.length,0)>64000 ||
+        !Number.isSafeInteger(inputs.max_tokens) || inputs.max_tokens < 1 ||
+        inputs.max_tokens > 8192 || Object.keys(inputs).some(k=>!['messages','max_tokens'].includes(k)))
+      throw budgetError('MAX2_TRACKED_INPUT_INVALID');
+    const payload = structuredClone(inputs);
+    const fence = async () => {
+      signal?.throwIfAborted();
+      if (await verifyFence() !== true) throw budgetError('MAX2_TRACKED_FENCE_LOST');
+      signal?.throwIfAborted();
+    };
+    const assertZeroEuro = () => {
+      // Only a fresh deployment-controlled proof for this exact model is
+      // accepted. No registry label, test flag, or caller cost override.
+      const id = 'workers-ai:' + model;
+      const costProvenance = workersAiRuntimeZeroCostProvenance(env,{adapterId:id,modelId:model,now:now()});
+      new ZeroEuroGovernor().assertAllowed({id,providerId:'workers-ai',modelId:model,estimatedCost:0,costProvenance});
+    };
+    await fence();
+    assertZeroEuro();
+    const day = utcDay(now());
+    // Strict headroom check in the existing atomic admission SQL. The
+    // reserved bound is a plan input, not a proof of provider billing.
+    const admissionCap = cap - reservedNeurons;
+    if (!Number.isSafeInteger(admissionCap) || admissionCap <= 0)
+      throw budgetError('MAX2_TRACKED_HEADROOM_EXHAUSTED');
+    const permit = await admitTrackedLegacyCall(db,{workerSha:trackedCutoverSha,
+      id:receiptId,now:now(),day,cap:admissionCap});
+    if (permit.kind !== 'COMMITTED') throw budgetError('MAX2_TRACKED_ADMISSION_DENIED');
+    try { await fence(); assertZeroEuro(); }
+    catch (error) {
+      await closeTrackedLegacyCall(db,{workerSha:trackedCutoverSha,id:receiptId,now:now(),state:'NOT_SENT'});
+      throw error;
+    }
+    // Never retry on thrown/aborted transport: execution may have occurred.
+    const output = await ai.run(model,payload,signal ? {signal} : undefined);
+    const spent = measureTextNeurons(model,output?.usage);
+    if (spent === null || output?.local === true || output?.provider === 'local-pc')
+      throw budgetError('MAX2_TRACKED_USAGE_UNVERIFIED');
+    // Journal the observed result before settling the exact existing receipt.
+    // The caller must implement an acknowledged durable write, not a log.
+    if (await journalResult({receiptId,workerSha:trackedCutoverSha,day,model,
+      output:structuredClone(output),measuredNeurons:spent}) !== true)
+      throw budgetError('MAX2_TRACKED_JOURNAL_UNCONFIRMED');
+    const settled = await closeTrackedLegacyCall(db,{workerSha:trackedCutoverSha,
+      id:receiptId,now:now(),state:'ACCOUNTED',spent});
+    if (!['COMMITTED','OBSERVED'].includes(settled.kind))
+      throw budgetError('MAX2_TRACKED_SETTLEMENT_UNCONFIRMED');
+    // Account actual observed use even if the estimate was insufficient.
+    // Never claim that a bound supplied by a caller is a provider guarantee.
+    if (spent > reservedNeurons) throw budgetError('MAX2_TRACKED_BOUND_EXCEEDED');
+    await fence();
+    return {output,receiptId,workerSha:trackedCutoverSha,day,measuredNeurons:spent};
+  };
   const metered = new Proxy(ai, {
     get(target, prop) {
       if (prop === 'run') return run;
+      if (prop === 'runMax2Tracked') return background && trackedCutoverSha ? runMax2Tracked : undefined;
       if (prop === '__melNeuronBudget') return true;
       if (prop === '__melTrackedCutover') return trackedCutoverSha !== null;
       const value = Reflect.get(target, prop);

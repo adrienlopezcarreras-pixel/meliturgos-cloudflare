@@ -206,7 +206,8 @@ export function createPeriodicCompanionReceiptStore(db,authority){
       receipt_reason:ok?'ALL_OBSERVED_RECEIPTS_SETTLED':'UNRESOLVED_RECEIPTS_REMAIN',
       replay_safe:false,recoveries};
   }
-  function createExecutor(env,{sourceSha,deviceId,timeoutMs}={}){
+  function createExecutor(env,{sourceSha,deviceId,timeoutMs,beforeDispatch=null}={}){
+    if(beforeDispatch!==null&&typeof beforeDispatch!=='function')throw Error('PERIODIC_DISPATCH_HOOK_INVALID');
     return async input=>{
       let prepared=null;
       const transport=createCompanionSovereigntyExecutor(env,{
@@ -216,7 +217,12 @@ export function createPeriodicCompanionReceiptStore(db,authority){
           if(accepted)prepared=receipt;
           return accepted;
         },
-        dispatchReserved,
+        dispatchReserved:beforeDispatch===null?dispatchReserved:async(receipt,context)=>{
+          // Optional internal mission binding must be durable before the
+          // existing atomic queue transaction. No alternative queue on refusal.
+          if(await beforeDispatch(receipt,context)!==true)return {confirmed:false};
+          return dispatchReserved(receipt,context);
+        },
       });
       const result=await transport(input);
       if(!prepared)return result;

@@ -1074,3 +1074,41 @@ export const mentorPolicy = Object.freeze({
   allowed_tests: [...ALLOWED_TESTS],
   deployment_requires_human_approval: true,
 });
+
+
+// MAX2 receipt-backed generation reuses Mentor's existing source framing,
+// exact edit parser, export/import checks and regression requirement. These
+// helpers are pure except for the caller's pinned source existence lookup.
+export function createMax2MentorRequest({goal,approvedPlan,inspectedFiles,allowedPaths}={}){
+ const fail=code=>{throw Object.assign(Error(code),{code});};
+ if(typeof goal!=='string'||!goal.trim()||typeof approvedPlan!=='string'||!approvedPlan.trim()||
+    approvedPlan.length>12000||!Array.isArray(allowedPaths)||!allowedPaths.length)
+   fail('MAX2_MENTOR_CONTEXT_REQUIRED');
+ const files=normalizeInspectedFiles(inspectedFiles);
+ const scope=new Set(allowedPaths);
+ if(!files.length||!files.some(f=>scope.has(f.path)&&f.path.startsWith('src/'))||
+    !files.some(f=>scope.has(f.path)&&f.path.startsWith('tests/')))fail('MAX2_MENTOR_SOURCE_SCOPE_REQUIRED');
+ const visible=[];
+ const build=source=>buildPrompt({role:'implémenteur principal',goal,files:source,lessons:[],experiences:{},
+   previousAttempts:[],mode:'implement',reference:'PLAN APPROUVÉ (données de mission):\n'+approvedPlan,allowedPaths});
+ if(build([]).length+120*files.length>=DEFAULT_PROMPT_CHARS)fail('MAX2_MENTOR_CONTEXT_TOO_LARGE');
+ const prompt=promptWithinLimit(build,files,DEFAULT_PROMPT_CHARS,visible,goal);
+ if(!visible.some(f=>scope.has(f.path)&&f.path.startsWith('src/'))||
+    !files.slice(0,6).some(f=>scope.has(f.path)&&f.path.startsWith('tests/')))fail('MAX2_MENTOR_SOURCE_SCOPE_REQUIRED');
+ return {prompt,files,visible,allowedPaths:[...scope]};
+}
+export async function validateMax2MentorResponse({raw,request,provenance,pathExists}={}){
+ const fail=code=>{throw Object.assign(Error(code),{code});};
+ if(typeof raw!=='string'||!raw.trim()||!request||typeof pathExists!=='function')fail('MAX2_MENTOR_RESULT_REQUIRED');
+ const parsed=parseJsonCandidate(raw);
+ if(!Array.isArray(parsed.edits)||!parsed.edits.length||parsed.changes?.length||parsed.path)fail('MAX2_MENTOR_EXACT_EDITS_REQUIRED');
+ const scope=new Set(request.allowedPaths);
+ for(const edit of parsed.edits){
+   if(!scope.has(edit?.path)||!request.files.slice(0,6).some(f=>f.path===edit.path))fail('MENTOR_UNINSPECTED_PATH');
+   const find=String(edit.find??'');
+   if(find&&!request.visible.some(f=>f.path===edit.path&&f.content.includes(find)))fail('MENTOR_UNINSPECTED_EDIT');
+   if(!find&&!/^tests\/.+\.test\.mjs$/.test(edit.path))fail('MENTOR_UNINSPECTED_EDIT');
+ }
+ const proposal=await assertImportsResolve(normalizeProposal(parsed,provenance,request.files,[],[],request.visible),pathExists,request.files);
+ return assertTestIncluded(proposal,'implement',true,scope);
+}

@@ -21,6 +21,7 @@ export function decideMax2Step(s) {
   if (job.phase === "RECONCILE") return wait("RECONCILIATION_MUST_BE_DETERMINISTIC");
   if (job.execution === "local") return s.localAuthorized === true && s.localReady === true ? next("PROPOSE_LOCAL_STEP") : wait("LOCAL_UNAVAILABLE_OR_UNAUTHORIZED");
   if (job.execution !== "cloud") return wait("UNKNOWN_EXECUTION");
+  if (s.executionPolicy === "LOCAL_ONLY" || job.executionPolicy === "LOCAL_ONLY") return wait("LOCAL_ONLY_CLOUD_DENIED");
   if (s.cloudAuthorized !== true) return wait("CLOUD_UNAUTHORIZED");
   const b = s.budget;
   if (!b || !nonnegative(b.remaining) || !nonnegative(b.completionReserve) || !nonnegative(b.stepEstimate) || b.stepEstimate === 0) return wait("BUDGET_UNKNOWN");

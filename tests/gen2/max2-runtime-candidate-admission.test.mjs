@@ -64,10 +64,14 @@ test('legacy synchronous preflight cannot silently use the cloud for a selected 
   assert.equal(result.code, 'MAX2_LOCAL_READINESS_REQUIRED');
 });
 function localEnv({enabled=true,stale=false,strict=true}={}) {
-  const row=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:Date.now()-1,
+  // Snapshot the fixture before the readiness check captures its clock.
+  // Repeated Date.now() calls inside asynchronous DB mocks can otherwise
+  // fabricate a heartbeat in the future relative to the selection time.
+  const observed=Date.now()-100;
+  const row=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:observed,
     metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:enabled,
-      local_compute_profile:'light',local_only_ollama_contract:strict?'v1':null,engine_heartbeat_at:Date.now()-1,
-      local_compute_telemetry:{observed_at:Date.now()-(stale?20000:1),cpu_percent:10,free_ram_mb:8192,
+      local_compute_profile:'light',local_only_ollama_contract:strict?'v1':null,engine_heartbeat_at:observed,
+      local_compute_telemetry:{observed_at:observed-(stale?20000:0),cpu_percent:10,free_ram_mb:8192,
         on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}})});
   const db={prepare(sql){
     assert.doesNotMatch(sql,/mel_ai_neuron|INSERT|UPDATE|CREATE/);
