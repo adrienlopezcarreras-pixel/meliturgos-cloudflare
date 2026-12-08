@@ -13,6 +13,10 @@ on:
       - 'src/portability/periodic-companion-receipt-store.js'
       - 'src/devices/companion-compute-admission.js'
       - 'assets/MEL-Computer-Companion.ps1'
+      - 'dist/MEL-Computer-Companion.ps1'
+      - 'src/augmentio/neuron-meter-entry.js'
+      - 'src/augmentio/neuron-cutover.js'
+      - 'src/learning-entry.js'
       - 'tests/work-dag-resume.test.mjs'
 
 permissions:
