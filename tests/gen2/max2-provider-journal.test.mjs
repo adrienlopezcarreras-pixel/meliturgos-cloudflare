@@ -152,6 +152,18 @@ test('local-only and missing explicit cutover cannot use cloud step',()=>stepFix
  assert.equal(calls(),0);
  assert.equal((await readNeuronBudget(db,{now})).calls,0);
 }));
+test('durable local binding blocks cloud even without DAG or current PC flag',()=>stepFixture(async({run,calls,db,repository,operation,args})=>{
+ const job=await repository.get(operation.jobId);
+ for(const local of [{max2_local_journal:[{operationId:'local-bound'}]},{max2_local_journal:{invalid:true}},{max2_implementation_intent:{executionPolicy:'LOCAL_ONLY'}}]){
+  await repository.update(job.id,{result_json:{...job.result_json,...local}});
+  const updated=await repository.get(job.id);
+  const op=await createMax2ProviderOperation({...args,jobRevision:updated.updated_at});
+  assert.equal((await run({operation:op})).code,'MAX2_CLOUD_POLICY_DENIED');
+  assert.equal((await run({operation:op,observeOnly:true})).code,'MAX2_CLOUD_POLICY_DENIED');
+ }
+ assert.equal(calls(),0);
+ assert.equal((await readNeuronBudget(db,{now})).calls,0);
+}));
 test('candidate step rejects owner stop and unknown control before any provider invocation',()=>stepFixture(async({run,calls,db})=>{
  await db.prepare("UPDATE dev_bridge_state SET status='UNKNOWN' WHERE bridge_id='mel-autonomy-control'").run();
  assert.equal((await run()).code,'MAX2_PROVIDER_STEP_FENCE_LOST');
