@@ -161,3 +161,21 @@ test('cloud quota banner does not describe a pause of local MAX', async () => {
   await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
   assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
 });
+
+test('cycle feedback separates runtime veto, no progress and reported progress', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const start = source.indexOf('function autonomyCycleFeedback(');
+  const end = source.indexOf('async function autonomyAction(', start);
+  assert.ok(start >= 0 && end > start);
+  const feedback = runInNewContext(source.slice(start, end) + '\nautonomyCycleFeedback');
+  const label = 'Cycle MEL';
+  assert.equal(feedback(label, {ok:true,status:'MAX2_RUNTIME_DISABLED',advanced:false,progress:{block_reason:'MAX2_RUNTIME_DISABLED'}}),
+    'Cycle MEL : bloqué / en attente (MAX2_RUNTIME_DISABLED)');
+  assert.equal(feedback(label, {status:'MAX2_LOCAL_RUNTIME_DISABLED',max2:{kind:'WAIT'}}),
+    'Cycle MEL : bloqué / en attente (MAX2_LOCAL_RUNTIME_DISABLED)');
+  assert.equal(feedback(label, {status:'OK',advanced:false}), 'Cycle MEL : aucune progression confirmée (OK)');
+  assert.equal(feedback(label, {advanced:true,status:'RUNNING'}), 'Cycle MEL : progression signalée (RUNNING)');
+  assert.equal(feedback(label, undefined), 'Cycle MEL : aucune progression confirmée');
+  assert.ok(source.includes("if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)"));
+  assert.match(source, /exécution IPC et Ollama à confirmer par une preuve de travail/);
+});
