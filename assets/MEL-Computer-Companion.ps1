@@ -6242,6 +6242,7 @@ try {
 while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
   $executionCycle = $null
+  $retryDelayMs = 0
   try {
     $failureState = "supervision_failed"
     Update-CompanionSupervision
@@ -6249,7 +6250,7 @@ while (-not $script:MelExitRequested) {
     $executionCycle = Enter-ViaExecutionCycle
     if ($null -eq $executionCycle) {
       $script:CommandQueueState = "execution_cycle_unavailable"
-      Start-Sleep -Seconds 2
+      $retryDelayMs = 2000
       continue
     }
     $failureState = "proposal_poll_failed"
@@ -6264,31 +6265,31 @@ while (-not $script:MelExitRequested) {
     Complete-ViaExecutionIntent
     if (-not $genericReceiptReady -or -not $signedReceiptReady) {
       $script:CommandQueueState = "receipt_pending"
-      Start-Sleep -Seconds 2
+      $retryDelayMs = 2000
       continue
     }
     if (Test-ViaExecutionIntentPending) {
       $script:CommandQueueState = "execution_intent_pending"
-      Start-Sleep -Seconds 2
+      $retryDelayMs = 2000
       continue
     }
     Poll-SignedProposalOnce $proposalWait
     # A signed action may have produced a new unacknowledged receipt.
     if (-not (Flush-SignedProposalReceipt)) {
       $script:CommandQueueState = "receipt_pending"
-      Start-Sleep -Seconds 2
+      $retryDelayMs = 2000
       continue
     }
-    if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
+    if (-not (Flush-CommandResult)) { $retryDelayMs = 2000; continue }
     Complete-ViaExecutionIntent
     if (Test-ViaExecutionIntentPending) {
       $script:CommandQueueState = "execution_intent_pending"
-      Start-Sleep -Seconds 2
+      $retryDelayMs = 2000
       continue
     }
     if (Test-ViaLocalSlotQuarantined) {
       $script:CommandQueueState = "local_slot_quarantined"
-      Start-Sleep -Seconds 2
+      $retryDelayMs = 2000
       continue
     }
     $failureState = "claim_failed"
@@ -6298,7 +6299,7 @@ while (-not $script:MelExitRequested) {
     if ($script:LocalStatusRemoteHalted) {
       $script:CommandQueueState = "halted"
       Publish-DevExecutorView
-      Start-Sleep -Seconds 2
+      $retryDelayMs = 2000
       continue
     }
     if ($null -ne $reply.command) {
@@ -6313,9 +6314,12 @@ while (-not $script:MelExitRequested) {
     $script:CommandQueueState = "idle"
   } catch {
     $script:CommandQueueState = $failureState
-    Start-Sleep -Seconds 3
+    $retryDelayMs = 3000
   } finally {
+    # Never reserve the PC while waiting to retry a claim or receipt.
+    # The durable intent/journals and quarantine veto remain authoritative.
     if ($null -ne $executionCycle) { $executionCycle.Dispose() }
+    if ($retryDelayMs -gt 0) { Start-Sleep -Milliseconds $retryDelayMs }
   }
   $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
   Wait-ProposalWake $idleDelay
