@@ -1481,7 +1481,7 @@ static class MelApp
     // yet. Only the local client handler may call this private method
     // with its live OS Process and independently retained window.
     // The existing status/action pipes never dispatch it.
-    static ViaObservationExchangeResult ReadLocalObservationPreview(Process litePeer,IDictionary<string,string> ticket,IDictionary<string,string> expectedWindow,long revision)
+    static ViaObservationExchangeResult ReadLocalObservationPreview(Process litePeer,IDictionary<string,string> ticket,IDictionary<string,string> expectedWindow,long revision,ViaObservationClientRequest request)
     {
         try {
             if(litePeer==null||ticket==null||expectedWindow==null||!CanConfigureObservation()||
@@ -1493,6 +1493,7 @@ static class MelApp
                 if(engine==null||engine.HasExited||litePeer.HasExited||engine.SessionId!=session||litePeer.SessionId!=session||
                     ViaLocalStatusIpc.ProcessSid(engine)!=sid||ViaLocalStatusIpc.ProcessSid(litePeer)!=sid)return ViaObservationExchangeResult.Unbound();
                 long created=engine.StartTime.ToUniversalTime().ToFileTimeUtc();
+                if(request==null||!request.MatchesGeneration(desktop.Id,desktop.StartTime.ToUniversalTime().ToFileTimeUtc(),engine.Id,created))return ViaObservationExchangeResult.Unbound();
                 long peerCreated=litePeer.StartTime.ToUniversalTime().ToFileTimeUtc();
                 string native=ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName),engineHash=ViaLocalStatusIpc.BinaryHash(CompanionPath),
                     client=ViaLocalStatusIpc.BinaryHash(litePeer.MainModule.FileName);
@@ -1574,10 +1575,10 @@ static class MelApp
     // The client must independently verify the native server process and
     // its approved hash before sending anything. No listener is started here.
     internal static ViaObservationExchangeResult ReadLocalObservationFromClient(System.IO.Pipes.NamedPipeServerStream pipe,
-        IDictionary<string,string> proposedTicket,IDictionary<string,string> clientWindow)
+        IDictionary<string,string> proposedTicket,IDictionary<string,string> clientWindow,ViaObservationClientRequest request=null)
     {
         try {
-            if(pipe==null||!pipe.IsConnected||!CanConfigureObservation()||proposedTicket==null||clientWindow==null)return ViaObservationExchangeResult.Unbound();
+            if(pipe==null||!pipe.IsConnected||!CanConfigureObservation()||proposedTicket==null||clientWindow==null||request==null)return ViaObservationExchangeResult.Unbound();
             long revision=LocalObservationSession.Revision;
             using(var desktop=Process.GetCurrentProcess())using(var owner=System.Security.Principal.WindowsIdentity.GetCurrent()) {
                 string sid=owner.User.Value;
@@ -1589,6 +1590,7 @@ static class MelApp
                     Process engine=CompanionProcess;
                     if(engine==null||engine.HasExited||engine.Id==peer.Id||engine.SessionId!=session||ViaLocalStatusIpc.ProcessSid(engine)!=sid)return ViaObservationExchangeResult.Unbound();
                     long engineCreated=engine.StartTime.ToUniversalTime().ToFileTimeUtc();
+                    if(!request.MatchesGeneration(desktop.Id,desktop.StartTime.ToUniversalTime().ToFileTimeUtc(),engine.Id,engineCreated))return ViaObservationExchangeResult.Unbound();
                     string nativeHash=ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName),engineHash=ViaLocalStatusIpc.BinaryHash(CompanionPath);
                     var ticket=new Dictionary<string,string>(proposedTicket,StringComparer.Ordinal);
                     var claimed=new Dictionary<string,string>(clientWindow,StringComparer.Ordinal);
@@ -1601,7 +1603,7 @@ static class MelApp
                     var retained=ViaObservationWindow.CaptureForeground(session);
                     if(!ViaObservationWindow.MatchesIdentity(claimed,retained)||
                         !ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,peerCreated,sid,session,clientHash))return ViaObservationExchangeResult.Unbound();
-                    var result=ReadLocalObservationPreview(peer,ticket,retained,revision);
+                    var result=ReadLocalObservationPreview(peer,ticket,retained,revision,request);
                     if(!ViaObservationExchangeResult.MatchesExchange(result,ticket,revision,desktop.Id,desktop.StartTime.ToUniversalTime().ToFileTimeUtc(),engine.Id,engineCreated)||
                         !ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,peerCreated,sid,session,clientHash))return ViaObservationExchangeResult.Unbound();
                     if(result.Outcome==ViaObservationExchangeResult.PartialPreviewDrained&&
@@ -1613,6 +1615,28 @@ static class MelApp
                 }
             }
         } catch { return ViaObservationExchangeResult.Unbound(); }
+    }
+
+    // Called only after the dedicated handler has returned; never authorizes
+    // a second read. Revocation/expiry suppresses bytes, not a proven drain.
+    internal static bool MayPublishObservationPreview(ViaObservationClientRequest request,ViaObservationExchangeResult result,Process peer)
+    {
+        try {
+            if(request==null||result==null||result.Lease==null||peer==null||peer.HasExited||
+                !CanConfigureObservation()||!ViaObservationWindow.ValidTicketInterval(request.Ticket))return false;
+            using(var desktop=Process.GetCurrentProcess())using(var owner=System.Security.Principal.WindowsIdentity.GetCurrent()) {
+                Process engine=CompanionProcess;
+                if(engine==null||engine.HasExited||!request.MatchesGeneration(desktop.Id,desktop.StartTime.ToUniversalTime().ToFileTimeUtc(),
+                    engine.Id,engine.StartTime.ToUniversalTime().ToFileTimeUtc()))return false;
+                string sid=owner.User.Value;
+                int session=desktop.SessionId;
+                return peer.SessionId==session&&engine.SessionId==session&&ViaLocalStatusIpc.ProcessSid(peer)==sid&&
+                    ViaLocalStatusIpc.ProcessSid(engine)==sid&&ViaObservationWindow.MatchesForeground(request.Window,session)&&
+                    LocalObservationSession.Matches(result.Lease.Mission,result.Lease.Url,ViaLocalStatusIpc.BinaryHash(peer.MainModule.FileName),
+                        ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName),ViaLocalStatusIpc.BinaryHash(CompanionPath),sid,
+                        session,engine.Id,request.EngineCreated,result.Lease.ScopeRevision);
+            }
+        }catch{return false;}
     }
 
     static bool CanConfigureObservation()
@@ -3633,6 +3657,109 @@ internal sealed class ViaObservationExchangeResult
     }
     internal byte[] CopyPreview()
     { return preview==null?null:(byte[])preview.Clone(); }
+}
+
+// Dedicated client transport, NOT the private desktop-engine pipe.
+// Strict canonical request avoids duplicate keys, type coercion and escapes.
+internal sealed class ViaObservationClientRequest
+{
+    internal const string Protocol="via.companion.local-observation-client.v1";
+    internal const string PipeName="VIA.Companion.LocalObservation.v1";
+    internal const int MaxRequest=4096,MaxResponse=400000;
+    static readonly System.Text.RegularExpressions.Regex Pattern=new System.Text.RegularExpressions.Regex(
+        @"\A\{""protocol"":""via\.companion\.local-observation-client\.v1"",""ticket"":\{""ticket_id"":""(?<id>[0-9a-f]{64})"",""mission"":""(?<mission>COMPANION|MEL_MAX|VIA_ONE)"",""url"":""(?<url>https://chatgpt\.com/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"",""issued_unix_ms"":""(?<issued>[1-9][0-9]{0,18})"",""expires_unix_ms"":""(?<expires>[1-9][0-9]{0,18})""\},""window"":\{""hwnd"":""(?<hwnd>[1-9][0-9]{0,18})"",""pid"":""(?<pid>[1-9][0-9]{0,18})"",""thread"":""(?<thread>[1-9][0-9]{0,18})"",""session"":""(?<session>[1-9][0-9]{0,18})"",""creation_filetime"":""(?<created>[1-9][0-9]{0,18})""\},""desktop_pid"":""(?<dpid>[1-9][0-9]{0,9})"",""desktop_creation_filetime"":""(?<dcreated>[1-9][0-9]{0,18})"",""engine_pid"":""(?<epid>[1-9][0-9]{0,9})"",""engine_creation_filetime"":""(?<ecreated>[1-9][0-9]{0,18})""\}\z",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    internal readonly int DesktopPid,EnginePid;
+    internal readonly long DesktopCreated,EngineCreated;
+    readonly Dictionary<string,string> ticket,window;
+    internal IDictionary<string,string> Ticket {get{return new Dictionary<string,string>(ticket,StringComparer.Ordinal);}}
+    internal IDictionary<string,string> Window {get{return new Dictionary<string,string>(window,StringComparer.Ordinal);}}
+    ViaObservationClientRequest(Dictionary<string,string> t,Dictionary<string,string> w,int dp,long dc,int ep,long ec)
+    {ticket=t;window=w;DesktopPid=dp;DesktopCreated=dc;EnginePid=ep;EngineCreated=ec;}
+    internal static ViaObservationClientRequest Parse(byte[] frame)
+    {
+        if(frame==null||frame.Length==0||frame.Length>MaxRequest||frame.Any(b=>b<32||b>126))return null;
+        var m=Pattern.Match(Encoding.ASCII.GetString(frame));
+        if(!m.Success||m.Groups["id"].Value==new string('0',64))return null;
+        var inv=System.Globalization.CultureInfo.InvariantCulture;
+        var none=System.Globalization.NumberStyles.None;
+        int dp,ep;long dc,ec;
+        if(!Int32.TryParse(m.Groups["dpid"].Value,none,inv,out dp)||!Int32.TryParse(m.Groups["epid"].Value,none,inv,out ep)||dp==ep||
+            !Int64.TryParse(m.Groups["dcreated"].Value,none,inv,out dc)||!Int64.TryParse(m.Groups["ecreated"].Value,none,inv,out ec))return null;
+        var t=new Dictionary<string,string>(StringComparer.Ordinal){{"ticket_id",m.Groups["id"].Value},{"mission",m.Groups["mission"].Value},
+            {"url",m.Groups["url"].Value},{"issued_unix_ms",m.Groups["issued"].Value},{"expires_unix_ms",m.Groups["expires"].Value}};
+        var w=new Dictionary<string,string>(StringComparer.Ordinal){{"hwnd",m.Groups["hwnd"].Value},{"pid",m.Groups["pid"].Value},
+            {"thread",m.Groups["thread"].Value},{"session",m.Groups["session"].Value},{"creation_filetime",m.Groups["created"].Value}};
+        if(!ViaObservationWindow.ValidTicketInterval(t))return null;
+        return new ViaObservationClientRequest(t,w,dp,dc,ep,ec);
+    }
+    internal bool MatchesGeneration(int dp,long dc,int ep,long ec)
+    {return DesktopPid==dp&&DesktopCreated==dc&&EnginePid==ep&&EngineCreated==ec;}
+    internal bool MatchesResult(ViaObservationExchangeResult result)
+    {
+        return result!=null&&result.Lease!=null&&ViaObservationExchangeResult.MatchesExchange(result,ticket,result.Lease.ScopeRevision,
+            DesktopPid,DesktopCreated,EnginePid,EngineCreated);
+    }
+    internal byte[] EncodeResult(ViaObservationExchangeResult result,bool permitPreview)
+    {
+        if(!MatchesResult(result))return null;
+        byte[] preview=result.CopyPreview();
+        string outcome=result.Outcome;
+        if(outcome==ViaObservationExchangeResult.PartialPreviewDrained&&!permitPreview) {
+            outcome=ViaObservationExchangeResult.RefusedDrained;preview=null;
+        }
+        if(outcome==ViaObservationExchangeResult.PartialPreviewDrained) {
+            if(preview==null||preview.Length==0||preview.Length>262144||preview[preview.Length-1]!=10)return null;
+        }else if((outcome!=ViaObservationExchangeResult.RefusedDrained&&outcome!=ViaObservationExchangeResult.UncertainNotDrained)||preview!=null)return null;
+        string digest="";
+        if(preview!=null)using(var sha=SHA256.Create())digest=BitConverter.ToString(sha.ComputeHash(preview)).Replace("-","").ToLowerInvariant();
+        var inv=System.Globalization.CultureInfo.InvariantCulture;
+        var response=new Dictionary<string,string>{{"protocol","via.companion.local-observation-client-result.v1"},{"outcome",outcome},
+            {"ticket_id",ticket["ticket_id"]},{"mission",ticket["mission"]},{"url",ticket["url"]},{"scope_revision",result.Lease.ScopeRevision.ToString(inv)},
+            {"desktop_pid",DesktopPid.ToString(inv)},{"desktop_creation_filetime",DesktopCreated.ToString(inv)},
+            {"engine_pid",EnginePid.ToString(inv)},{"engine_creation_filetime",EngineCreated.ToString(inv)},
+            {"preview_b64",preview==null?"":Convert.ToBase64String(preview)},{"sha256",digest}};
+        byte[] bytes=Encoding.ASCII.GetBytes(new JavaScriptSerializer{MaxJsonLength=MaxResponse}.Serialize(response));
+        return bytes.Length<=MaxResponse?bytes:null;
+    }
+}
+
+internal static class ViaObservationClientTransport
+{
+    // One connected pipe, one transaction. The future attended listener
+    // must create it with OpenProtectedPipe and wait without a polling loop.
+    // No listener is started by this candidate. This routine never resends.
+    internal static void ServeOne(System.IO.Pipes.NamedPipeServerStream pipe)
+    {
+        try {
+            if(pipe==null||!pipe.IsConnected||!Environment.UserInteractive)return;
+            var request=ViaObservationClientRequest.Parse(ViaLocalStatusIpc.ReadPreviewFrame(pipe,Stopwatch.StartNew(),ViaObservationClientRequest.MaxRequest));
+            if(request==null)return;
+            using(var self=Process.GetCurrentProcess())using(var owner=System.Security.Principal.WindowsIdentity.GetCurrent()) {
+                int session=self.SessionId;string sid=owner.User.Value;
+                using(var peer=ViaLocalStatusIpc.OpenObservationClientPeer(pipe,sid,session)) {
+                    if(peer==null||peer.Id==self.Id)return;
+                    long created=peer.StartTime.ToUniversalTime().ToFileTimeUtc();
+                    string hash=ViaLocalStatusIpc.BinaryHash(peer.MainModule.FileName);
+                    var result=MelApp.ReadLocalObservationFromClient(pipe,request.Ticket,request.Window,request);
+                    if(!request.MatchesResult(result)||!ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,created,sid,session,hash))return;
+                    bool permit=result.Outcome==ViaObservationExchangeResult.PartialPreviewDrained&&MelApp.MayPublishObservationPreview(request,result,peer);
+                    byte[] response=request.EncodeResult(result,permit);
+                    if(response==null||!ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,created,sid,session,hash))return;
+                    if(permit&&!MelApp.MayPublishObservationPreview(request,result,peer))response=request.EncodeResult(result,false);
+                    if(response==null)return;
+                    var clock=Stopwatch.StartNew();
+                    byte[] frame=new byte[response.Length+4];
+                    Buffer.BlockCopy(BitConverter.GetBytes(response.Length),0,frame,0,4);Buffer.BlockCopy(response,0,frame,4,response.Length);
+                    var write=pipe.BeginWrite(frame,0,frame.Length,null,null);ViaLocalStatusIpc.WaitPreviewIo(write,clock);pipe.EndWrite(write);
+                    // Keep the OS peer available for client post-read verification.
+                    // Client closes the connection after settling its own I/O.
+                    byte[] extra=new byte[1];var close=pipe.BeginRead(extra,0,1,null,null);
+                    ViaLocalStatusIpc.WaitPreviewIo(close,clock);pipe.EndRead(close);
+                }
+            }
+        }catch { /* EOF/timeout never implies drainage. Do not log preview text. */ }
+    }
 }
 
 internal sealed class ViaLocalStatusIpc : IDisposable

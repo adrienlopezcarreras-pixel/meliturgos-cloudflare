@@ -169,6 +169,24 @@ internal static class ViaLocalStatusIpcSmoke
             Check(!ViaObservationExchangeResult.MatchesExchange(partial,retainedExchangeTicket,7,10,101,20,202),"OBSERVATION_CLIENT_WRONG_TICKET_DENIED");
             Check(MelApp.ReadLocalObservationFromClient(null,null,null).Outcome==ViaObservationExchangeResult.UncertainNotDrained,"OBSERVATION_CLIENT_NO_PIPE_DENIED");
             Console.WriteLine("PASS OBSERVATION_CLIENT_RESULT_BINDING");
+            string wireTicket=resultLease.TicketId;
+            string clientWire="{\"protocol\":\"via.companion.local-observation-client.v1\",\"ticket\":{\"ticket_id\":\""+wireTicket+
+                "\",\"mission\":\"COMPANION\",\"url\":\""+url+"\",\"issued_unix_ms\":\""+(nowMs-1000).ToString(System.Globalization.CultureInfo.InvariantCulture)+
+                "\",\"expires_unix_ms\":\""+(nowMs+10000).ToString(System.Globalization.CultureInfo.InvariantCulture)+
+                "\"},\"window\":{\"hwnd\":\"10\",\"pid\":\"20\",\"thread\":\"30\",\"session\":\"2\",\"creation_filetime\":\"123\"},\"desktop_pid\":\"10\",\"desktop_creation_filetime\":\"101\",\"engine_pid\":\"20\",\"engine_creation_filetime\":\"202\"}";
+            var clientRequest=ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire));
+            Check(clientRequest!=null&&clientRequest.MatchesGeneration(10,101,20,202)&&!clientRequest.MatchesGeneration(10,101,20,203),"OBSERVATION_TRANSPORT_EXACT_GENERATION");
+            Check(ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire.Replace("\"engine_pid\":\"20\"","\"engine_pid\":\"20\",\"engine_pid\":\"20\"")))==null&&
+                ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire+" "))==null&&
+                ViaObservationClientRequest.Parse(new byte[4097])==null,"OBSERVATION_TRANSPORT_STRICT_REQUEST");
+            Check(clientRequest.MatchesResult(partial)&&!clientRequest.MatchesResult(unbound)&&clientRequest.EncodeResult(unbound,false)==null,"OBSERVATION_TRANSPORT_UNBOUND_EOF");
+            var revokedReply=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(Encoding.ASCII.GetString(clientRequest.EncodeResult(partial,false)));
+            Check(revokedReply["outcome"]==ViaObservationExchangeResult.RefusedDrained&&revokedReply["preview_b64"]==""&&revokedReply["sha256"]=="","OBSERVATION_TRANSPORT_REVOKED_CONTENT_DENIED");
+            var uncertainReply=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(Encoding.ASCII.GetString(clientRequest.EncodeResult(uncertain,true)));
+            Check(uncertainReply["outcome"]==ViaObservationExchangeResult.UncertainNotDrained&&uncertainReply["preview_b64"]=="","OBSERVATION_TRANSPORT_UNCERTAIN_NO_CONTENT");
+            var partialReply=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(Encoding.ASCII.GetString(clientRequest.EncodeResult(partial,true)));
+            Check(partialReply["outcome"]==ViaObservationExchangeResult.PartialPreviewDrained&&Convert.FromBase64String(partialReply["preview_b64"])[0]==42&&partialReply["sha256"].Length==64,"OBSERVATION_TRANSPORT_PARTIAL_BOUND");
+            Console.WriteLine("PASS OBSERVATION_DEDICATED_TRANSPORT_CODEC");
 
             bool missingSourceDenied=false;
             try { using(var invalid=ViaLocalStatusIpc.CreateReceiptConsultation(hash,hash,hash,hash,hash,hash,hash,null)){} }
