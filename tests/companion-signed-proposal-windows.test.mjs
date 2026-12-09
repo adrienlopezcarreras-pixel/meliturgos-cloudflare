@@ -754,3 +754,23 @@ test('execution cycle releases exclusive native lease before every retry delay',
   assert.ok(body.includes('if ($script:LocalStatusRemoteHalted)'));
   assert.ok(body.indexOf('Complete-ViaExecutionIntent') < body.indexOf('Poll-SignedProposalOnce'));
 });
+
+test('native signed receipt cleanup follows exact durable ACK archive readback', () => {
+  const start = asset.indexOf('function Flush-SignedProposalReceipt');
+  const end = asset.indexOf('function Poll-SignedProposalOnce',start);
+  const flush = asset.slice(start,end);
+  const ack = flush.indexOf('SIGNED_PROPOSAL_RECEIPT_ACK_INVALID');
+  const archive = flush.indexOf('Save-CommandResult $record $archive');
+  const readback = flush.indexOf('SIGNED_PROPOSAL_ARCHIVE_READBACK_MISMATCH');
+  const original = flush.indexOf('SIGNED_PROPOSAL_ARCHIVE_ACTIVE_JOURNAL_CHANGED');
+  const retire = flush.indexOf('[IO.File]::Delete($journal)');
+  const settled = flush.indexOf('$script:LastSignedReceiptAckId =');
+  assert.ok(ack >= 0 && ack < archive && archive < readback && readback < original && original < retire && retire < settled);
+  assert.match(flush,/receipt_ciphertext_b64=\[Convert\]::ToBase64String\(\$encrypted\)/);
+  assert.match(flush,/if \(!\$archivePresent\) \{ Save-CommandResult \$record \$archive \}/);
+  assert.match(flush,/\$saved\.ack_executed -isnot \[bool\]/);
+  assert.match(flush,/\$saved\.receipt_ciphertext_b64 -cne \$record\.receipt_ciphertext_b64/);
+  assert.match(flush,/ProtectedData\]::Unprotect\(\[IO.File\]::ReadAllBytes\(\$archive\)/);
+  assert.doesNotMatch(flush,/\[IO.File\]::Delete\(\$archive\)|Remove-Item[^\n]*\$archive/);
+  assert.equal(asset,packaged);
+});
