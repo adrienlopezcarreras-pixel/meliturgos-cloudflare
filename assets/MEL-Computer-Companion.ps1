@@ -5998,6 +5998,71 @@ function Enter-ViaExecutionCycle {
     return $null
   }
 }
+# Local-only preparation primitive for the future authenticated adapter.
+# No production caller yet: this is NOT admission, consent, execution,
+# terminal evidence, or permission to clear the quarantine marker.
+# The adapter must independently bind the original action bytes, authenticate
+# the peer and recheck STOP/consent/slot/target before any native side effect.
+# This function owns the actual shared lane lock; caller owns the returned
+# live handle, and must dispose it on every exit. The marker survives disposal.
+function New-ViaLocalPendingBinding([string]$ActionId,[int]$Attempt,[string]$PayloadHash,[string]$TargetHash,[string]$ContextHash) {
+  foreach ($value in @($ActionId,$PayloadHash,$TargetHash,$ContextHash)) {
+    if ($value -cnotmatch '\A[0-9a-f]{64}\z') { throw 'VIA_LOCAL_BINDING_HASH_INVALID' }
+  }
+  if ($Attempt -lt 1 -or $Attempt -gt 4 -or [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
+  # Use the same fixed local directory and file names as the existing engine.
+  if (Test-ViaLocalSlotQuarantined) { throw 'VIA_LOCAL_BINDING_QUARANTINED' }
+  $directory=[IO.Path]::GetFullPath($MelDir)
+  if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory -or
+      $script:SignedReceiptJournal -cne ($script:ResultJournal+'.signed')) { throw 'VIA_LOCAL_BINDING_JOURNAL_PATH' }
+  $lease=Enter-ViaExecutionCycle
+  if ($null -eq $lease) { throw 'VIA_LOCAL_BINDING_LANE_BUSY' }
+  $handedOff=$false
+  try {
+    if ((Test-ViaLocalSlotQuarantined) -or (Test-ViaExecutionIntentPending)) { throw 'VIA_LOCAL_BINDING_PENDING' }
+    foreach ($pending in @($script:ResultJournal,$script:SignedReceiptJournal,($script:SignedReceiptJournal+'.invalid'))) {
+      try { [void][IO.File]::GetAttributes($pending); throw 'VIA_LOCAL_BINDING_PENDING' }
+      catch { if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { throw } }
+    }
+    $leaf=[IO.Path]::GetFileName($script:ResultJournal)
+    $quarantine=[IO.Directory]::EnumerateFileSystemEntries($directory,($leaf+'.quarantine-*'),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
+    try { if ($quarantine.MoveNext()) { throw 'VIA_LOCAL_BINDING_PENDING' } }
+    finally { $quarantine.Dispose() }
+    $session=[Diagnostics.Process]::GetCurrentProcess()
+    try { $engineSession=$session.SessionId } finally { $session.Dispose() }
+    if ($engineSession -le 0) { throw 'VIA_LOCAL_BINDING_SESSION' }
+    $record=[ordered]@{
+      schema='via.native-local-pending-binding.v1'; state='PREPARED_UNCERTAIN_NO_REPLAY'
+      device_id=[string]$ComputerId; action_id=$ActionId; attempt=$Attempt
+      payload_sha256=$PayloadHash; target_sha256=$TargetHash; context_sha256=$ContextHash
+      native_nonce=[Guid]::NewGuid().ToString('N'); engine_pid=[int]$PID; engine_session=[int]$engineSession
+      issued_unix=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); mode='LOCAL_ONLY'
+    }
+    $marker=Join-Path $directory 'via-local-slot-unreconciled.v1'
+    # Existing create-only DPAPI journal writer; preserve any partial/conflicting
+    # marker. Never delete or retry an uncertain binding in this primitive.
+    Save-CommandResult $record $marker
+    if ([IO.File]::GetAttributes($marker) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { throw 'VIA_LOCAL_BINDING_MARKER_PATH' }
+    $stream=[IO.FileStream]::new($marker,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+      if ($stream.Length -le 0 -or $stream.Length -gt 65536) { throw 'VIA_LOCAL_BINDING_MARKER_SIZE' }
+      $cipher=New-Object 'byte[]' ([int]$stream.Length); $offset=0
+      while ($offset -lt $cipher.Length) {
+        $count=$stream.Read($cipher,$offset,$cipher.Length-$offset)
+        if ($count -le 0) { throw 'VIA_LOCAL_BINDING_MARKER_TRUNCATED' }
+        $offset+=$count
+      }
+      $encoding=[Text.UTF8Encoding]::new($false,$true)
+      $saved=$encoding.GetString([Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+      $expected=$record | ConvertTo-Json -Depth 12 -Compress
+      if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
+    } finally { $stream.Dispose() }
+    $result=[pscustomobject]@{lease=$lease;binding=$record}
+    $handedOff=$true
+    return $result
+  } finally { if (-not $handedOff) { $lease.Dispose() } }
+}
+
 # A single durable pre-action intent is shared by the two polling lanes.
 # Only its creating process can retire it on a matching terminal ACK.
 # A restarted process must preserve it pending authorized reconciliation.

@@ -506,6 +506,65 @@ try {
   [IO.Directory]::Delete($gatePath)
   Write-Host 'PASS: exclusive execution cycle blocks a distinct process, releases on disposal, preserves lock path and denies directories.'
 
+  # Exercise the new native binding primitive using actual DPAPI and lane lock,
+  # without invoking any action, remote call, or terminal reconciliation.
+  & {
+    foreach ($name in @('New-ViaLocalPendingBinding','Test-ViaExecutionIntentPending','Test-ViaLocalSlotQuarantined','Save-CommandResult','Enter-ViaExecutionCycle')) {
+      $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+      if (-not $fn) { throw "LOCAL_BINDING_FUNCTION_MISSING:$name" }
+      . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $MelDir=Join-Path $root 'native-binding'
+    [void][IO.Directory]::CreateDirectory($MelDir)
+    $ComputerId='native-binding-fixture'
+    $script:ResultJournal=Join-Path $MelDir 'result-native.bin'
+    $script:SignedReceiptJournal=$script:ResultJournal+'.signed'
+    $marker=Join-Path $MelDir 'via-local-slot-unreconciled.v1'
+    $inputArgs=@(('a'*64),2,('b'*64),('c'*64),('d'*64))
+    $refused=$false
+    try { New-ViaLocalPendingBinding ('A'*64) 2 ('b'*64) ('c'*64) ('d'*64) | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_HASH_INVALID') { throw }; $refused=$true }
+    if (-not $refused -or [IO.File]::Exists($marker)) { throw 'LOCAL_BINDING_BAD_HASH_ACCEPTED' }
+    $busy=Enter-ViaExecutionCycle
+    if ($null -eq $busy) { throw 'LOCAL_BINDING_FIXTURE_LANE_MISSING' }
+    try {
+      $refused=$false
+      try { New-ViaLocalPendingBinding @inputArgs | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_LANE_BUSY') { throw }; $refused=$true }
+      if (-not $refused -or [IO.File]::Exists($marker)) { throw 'LOCAL_BINDING_BUSY_ACCEPTED' }
+    } finally { $busy.Dispose() }
+    Save-CommandResult @{fixture=$true} $script:SignedReceiptJournal
+    $refused=$false
+    try { New-ViaLocalPendingBinding @inputArgs | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_PENDING') { throw }; $refused=$true }
+    if (-not $refused -or [IO.File]::Exists($marker)) { throw 'LOCAL_BINDING_PENDING_ACCEPTED' }
+    [IO.File]::Delete($script:SignedReceiptJournal) # isolated fixture
+    $process=[Diagnostics.Process]::GetCurrentProcess()
+    try { $sessionId=$process.SessionId } finally { $process.Dispose() }
+    if ($sessionId -le 0) {
+      $refused=$false
+      try { New-ViaLocalPendingBinding @inputArgs | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_SESSION') { throw }; $refused=$true }
+      if (-not $refused -or [IO.File]::Exists($marker)) { throw 'LOCAL_BINDING_SESSION_ZERO_ACCEPTED' }
+      Write-Host 'PASS: native binding rejects bad hashes, busy lane, pending receipt and session zero; positive interactive case not exercised.'
+    } else {
+      $prepared=New-ViaLocalPendingBinding @inputArgs
+      try {
+        $record=$prepared.binding
+        if ($record.action_id -cne ('a'*64) -or $record.attempt -ne 2 -or $record.native_nonce -cnotmatch '\A[0-9a-f]{32}\z' -or
+            $record.state -cne 'PREPARED_UNCERTAIN_NO_REPLAY' -or -not (Test-ViaLocalSlotQuarantined)) { throw 'LOCAL_BINDING_READBACK_INVALID' }
+        $other=Enter-ViaExecutionCycle
+        if ($null -ne $other) { $other.Dispose(); throw 'LOCAL_BINDING_LOST_LANE' }
+        $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker))
+      } finally { $prepared.lease.Dispose() }
+      $refused=$false
+      try { New-ViaLocalPendingBinding @inputArgs | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_QUARANTINED') { throw }; $refused=$true }
+      if (-not $refused -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -cne $before) { throw 'LOCAL_BINDING_REPLAY_OR_CHANGE' }
+      Write-Host 'PASS: native binding persists before handoff, holds actual lane, preserves marker and refuses retry.'
+    }
+  }
+
   # Execute the actual engine loop in a child scope with synthetic callbacks.
   # No real network, no input, no supervision service and no real sleep.
   & {
