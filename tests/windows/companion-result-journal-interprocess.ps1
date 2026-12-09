@@ -506,6 +506,112 @@ try {
   [IO.Directory]::Delete($gatePath)
   Write-Host 'PASS: exclusive execution cycle blocks a distinct process, releases on disposal, preserves lock path and denies directories.'
 
+  # Exercise the new native binding primitive using actual DPAPI and lane lock,
+  # without invoking any action, remote call, or terminal reconciliation.
+  & {
+    foreach ($name in @('Get-ViaLocalBindingDigest','Get-ViaLocalActivationBinding','New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalPreflight','Consume-ViaLocalPreflight','New-ViaLocalPendingBinding','Test-ViaExecutionIntentPending','Test-ViaLocalSlotQuarantined','Save-CommandResult','Enter-ViaExecutionCycle')) {
+      $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+      if (-not $fn) { throw "LOCAL_BINDING_FUNCTION_MISSING:$name" }
+      . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $MelDir=Join-Path $root 'native-binding'
+    [void][IO.Directory]::CreateDirectory($MelDir)
+    $ComputerId='native-binding-fixture'
+    $script:ResultJournal=Join-Path $MelDir 'result-native.bin'
+    $script:SignedReceiptJournal=$script:ResultJournal+'.signed'
+    $marker=Join-Path $MelDir 'via-local-slot-unreconciled.v1'
+    $fields=[ordered]@{
+      hwnd='12345';pid='42';thread='43';session='1';creation_filetime='134000000000000000'
+      image_sha256=('1'*64);title_sha256=('2'*64);action_id=('a'*64);attempt='1'
+      slot_id=('c'*64);slot_revision='7';slot_until_unix_ms='1796820030000'
+      observed_unix_ms='1796820000000';valid_until_unix_ms='1796820005000'
+      grant_evidence_sha256=('d'*64);client_sha256=('e'*64);native_sha256=('f'*64);engine_sha256=('3'*64)
+      foreground_hwnd='54321';foreground_pid='51';foreground_thread='52';foreground_creation_filetime='134000000000000100'
+    }
+    $vector=Get-ViaLocalActivationBinding $fields ('b'*32)
+    if ($vector.payload_sha256 -cne '18820c410fd4e8818af1ec0ad40c05b31575eb1952f13e7ce4bb2c4dc2bae3cc' -or
+        $vector.target_sha256 -cne '055f2f29464da24f8696e9467dca608801f185a59b1c8b527c6d1cf892dffa68' -or
+        $vector.context_sha256 -cne 'b291f9e53832c5c22ac834ecd6daaff5a935679f0f848ac4e0c8d50b1ba4ba18' -or
+        (Get-ViaLocalActivationBinding $fields ('c'*32)).context_sha256 -ceq $vector.context_sha256) { throw 'LOCAL_BINDING_LITE_VECTOR' }
+    Write-Host 'PASS: exact LITE activation vectors and nonce-bound context.'
+    $script:ViaLocalPreflight=$null
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $fields.observed_unix_ms=$now.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $fields.valid_until_unix_ms=($now+5000).ToString([Globalization.CultureInfo]::InvariantCulture)
+    $fields.slot_until_unix_ms=($now+30000).ToString([Globalization.CultureInfo]::InvariantCulture)
+    $nonce=New-ViaLocalPreflightNonce
+    $fields.action_id=('A'*64)
+    $refused=$false
+    try { Seal-ViaLocalPreflight $fields $nonce | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_HASH_INVALID') { throw }; $refused=$true }
+    if (-not $refused -or [IO.File]::Exists($marker)) { throw 'LOCAL_BINDING_BAD_HASH_ACCEPTED' }
+    $fields.action_id=('a'*64)
+    $proof=Seal-ViaLocalPreflight $fields $nonce
+    if ([IO.File]::Exists($marker)) { throw 'LOCAL_PREFLIGHT_WROTE_MARKER' }
+    $refused=$false
+    try { Consume-ViaLocalPreflight $fields ('f'*32) $proof.context_sha256 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_PREFLIGHT_UNKNOWN_OR_EXPIRED') { throw }; $refused=$true }
+    if (-not $refused) { throw 'LOCAL_PREFLIGHT_SUBSTITUTED_NONCE_ACCEPTED' }
+    $refused=$false
+    try { Consume-ViaLocalPreflight $fields $nonce ('f'*64) | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_PREFLIGHT_BINDING_MISMATCH') { throw }; $refused=$true }
+    if (-not $refused) { throw 'LOCAL_PREFLIGHT_SUBSTITUTED_CONTEXT_ACCEPTED' }
+    $verified=Consume-ViaLocalPreflight $fields $nonce $proof.context_sha256
+    if ($verified.context_sha256 -cne $proof.context_sha256 -or [IO.File]::Exists($marker)) { throw 'LOCAL_PREFLIGHT_PURE_CONSUME_FAILED' }
+    $refused=$false
+    try { Consume-ViaLocalPreflight $fields $nonce $proof.context_sha256 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_PREFLIGHT_UNKNOWN_OR_EXPIRED') { throw }; $refused=$true }
+    if (-not $refused) { throw 'LOCAL_PREFLIGHT_NONCE_REUSED' }
+    Write-Host 'PASS: preflight never writes marker, substituted nonce/context rejected, exact nonce consumed once.'
+    $busy=Enter-ViaExecutionCycle
+    if ($null -eq $busy) { throw 'LOCAL_BINDING_FIXTURE_LANE_MISSING' }
+    try {
+      $refused=$false
+      try { New-ViaLocalPendingBinding $fields $nonce $proof.context_sha256 | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_LANE_BUSY') { throw }; $refused=$true }
+      if (-not $refused -or [IO.File]::Exists($marker)) { throw 'LOCAL_BINDING_BUSY_ACCEPTED' }
+    } finally { $busy.Dispose() }
+    Save-CommandResult @{fixture=$true} $script:SignedReceiptJournal
+    $refused=$false
+    try { New-ViaLocalPendingBinding $fields $nonce $proof.context_sha256 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_PENDING') { throw }; $refused=$true }
+    if (-not $refused -or [IO.File]::Exists($marker)) { throw 'LOCAL_BINDING_PENDING_ACCEPTED' }
+    [IO.File]::Delete($script:SignedReceiptJournal) # isolated fixture
+    $process=[Diagnostics.Process]::GetCurrentProcess()
+    try { $sessionId=$process.SessionId } finally { $process.Dispose() }
+    $fields.session=([Math]::Max(1,$sessionId)).ToString([Globalization.CultureInfo]::InvariantCulture)
+    if ($sessionId -le 0) {
+      $refused=$false
+      try { New-ViaLocalPendingBinding $fields $nonce $proof.context_sha256 | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_SESSION') { throw }; $refused=$true }
+      if (-not $refused -or [IO.File]::Exists($marker)) { throw 'LOCAL_BINDING_SESSION_ZERO_ACCEPTED' }
+      Write-Host 'PASS: native binding rejects bad hashes, busy lane, pending receipt and session zero; positive interactive case not exercised.'
+    } else {
+      $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      $fields.observed_unix_ms=$now.ToString([Globalization.CultureInfo]::InvariantCulture)
+      $fields.valid_until_unix_ms=($now+5000).ToString([Globalization.CultureInfo]::InvariantCulture)
+      $fields.slot_until_unix_ms=($now+30000).ToString([Globalization.CultureInfo]::InvariantCulture)
+      $nonce=New-ViaLocalPreflightNonce
+      $proof=Seal-ViaLocalPreflight $fields $nonce
+      if ([IO.File]::Exists($marker)) { throw 'LOCAL_PREFLIGHT_WROTE_MARKER' }
+      $prepared=New-ViaLocalPendingBinding $fields $nonce $proof.context_sha256
+      try {
+        $record=$prepared.binding
+        if ($record.action_id -cne ('a'*64) -or $record.attempt -ne 1 -or $record.native_nonce -cnotmatch '\A[0-9a-f]{32}\z' -or
+            $record.state -cne 'PREPARED_UNCERTAIN_NO_REPLAY' -or -not (Test-ViaLocalSlotQuarantined)) { throw 'LOCAL_BINDING_READBACK_INVALID' }
+        if ((Get-ViaLocalActivationBinding $record.activation_fields $record.native_nonce).context_sha256 -cne $record.context_sha256) { throw 'LOCAL_BINDING_NONCE_NOT_PERSISTED' }
+        $other=Enter-ViaExecutionCycle
+        if ($null -ne $other) { $other.Dispose(); throw 'LOCAL_BINDING_LOST_LANE' }
+        $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker))
+      } finally { $prepared.lease.Dispose() }
+      $refused=$false
+      try { New-ViaLocalPendingBinding $fields $nonce $proof.context_sha256 | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_QUARANTINED') { throw }; $refused=$true }
+      if (-not $refused -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -cne $before) { throw 'LOCAL_BINDING_REPLAY_OR_CHANGE' }
+      Write-Host 'PASS: native binding persists before handoff, holds actual lane, preserves marker and refuses retry.'
+    }
+  }
+
   # Execute the actual engine loop in a child scope with synthetic callbacks.
   # No real network, no input, no supervision service and no real sleep.
   & {
