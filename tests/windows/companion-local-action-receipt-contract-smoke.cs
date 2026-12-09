@@ -3,6 +3,8 @@ using System.Text;
 using System.Globalization;
 using System.Threading;
 using System.Security.Cryptography;
+using System.IO;
+using System.Security.AccessControl;
 
 internal static class ViaLocalActionReceiptContractSmoke
 {
@@ -86,6 +88,35 @@ internal static class ViaLocalActionReceiptContractSmoke
                     Reject(()=>ViaLocalActionReceiptContract.OpenPinnedReceiptKey(x,y,x,y),"DISTINCT_PINS_REQUIRED_BEFORE_KEY_OPEN");
                     using(var ephemeral=CngKey.Create(CngAlgorithm.ECDsaP256))
                         Reject(()=>ViaLocalActionReceiptContract.ValidateKey(ephemeral,fixtureName,x,y,sx,sy),"EPHEMERAL_KEY_REFUSED");
+                    // Actual CNG + public ACL, isolated fixture names only.
+                    string provisionName=fixtureName+"-action";
+                    string directory=Path.Combine(Path.GetTempPath(),"VIA-key-fixture-"+Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(directory);
+                    try {
+                        string publicPath=ViaLocalActionReceiptContract.ProvisionNewKey(directory,provisionName,fixture,fixtureName,H('4'),x,y);
+                        string publicJson=File.ReadAllText(publicPath);
+                        using(var provisioned=CngKey.Open(provisionName)) {
+                            byte[] p=provisioned.Export(CngKeyBlobFormat.EccPublicBlob);
+                            string px=BitConverter.ToString(p,8,32).Replace("-","").ToLowerInvariant();
+                            string py=BitConverter.ToString(p,40,32).Replace("-","").ToLowerInvariant();
+                            ViaLocalActionReceiptContract.ValidateKey(provisioned,provisionName,px,py,x,y);
+                            Check(publicJson.Contains("\"x\":\""+px+"\"")&&publicJson.Contains("\"y\":\""+py+"\"")&&
+                                publicJson.Contains("\"client_sha256\":\""+H('4')+"\""),"PROVISION_PUBLIC_PINS_MATCH_ACTUAL_KEY");
+                        }
+                        Check(File.GetAccessControl(publicPath).AreAccessRulesProtected,"PROVISION_PUBLIC_ACL_NOT_INHERITED");
+                        bool refused=false;
+                        try { ViaLocalActionReceiptContract.ProvisionNewKey(directory,provisionName,fixture,fixtureName,H('4'),x,y); }
+                        catch(IOException) { refused=true; }
+                        Check(refused&&File.ReadAllText(publicPath)==publicJson,"PROVISION_NO_PIN_REPLACEMENT");
+                        File.Delete(publicPath); // isolated fault-injection only
+                        refused=false;
+                        try { ViaLocalActionReceiptContract.ProvisionNewKey(directory,provisionName,fixture,fixtureName,H('4'),x,y); }
+                        catch(IOException) { refused=true; }
+                        Check(refused&&!File.Exists(publicPath)&&CngKey.Exists(provisionName),"PROVISION_ORPHAN_KEY_REFUSED");
+                    } finally {
+                        if(CngKey.Exists(provisionName))using(var cleanup=CngKey.Open(provisionName))cleanup.Delete();
+                        Directory.Delete(directory,true);
+                    }
                     // Interop primitive only: synthetic receipt digest, no
                     // production signer or verified native terminal authority.
                     byte[] signature;
