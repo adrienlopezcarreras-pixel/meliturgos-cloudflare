@@ -1049,6 +1049,14 @@ async function loadAutonomy(){
   })();
   return autonomyRefreshFlight;
 }
+function autonomyCycleFeedback(label,tick){
+  const reason=tick?.progress?.block_reason||tick?.max2?.code||'';
+  const status=tick?.status||tick?.job?.status||'';
+  const detail=reason||status;
+  if(tick?.paused===true||reason||tick?.max2?.kind==='WAIT'||/DISABLED|BLOCKED|REQUIRED|FAILED|EXHAUSTED/.test(String(status)))return label+' : bloqué / en attente'+(detail?' ('+detail+')':'');
+  if(tick?.advanced===true||tick?.progress?.advanced===true)return label+' : progression signalée'+(status?' ('+status+')':'');
+  return label+' : aucune progression confirmée'+(detail?' ('+detail+')':'');
+}
 async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomyFeedback')){
   if(!button)return null;
   const previous=button.textContent;
@@ -1060,7 +1068,7 @@ async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomy
       const on=d?.control?.max_autonomy===true;
       const text=!d?.control?'État inconnu, relecture nécessaire':d?.tick?.status==='ALREADY_ACTIVE'?'MAX déjà activé':on?'MAX activé':'MAX arrêté';
       if(feedback)feedback.textContent=text;
-    }else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
+    }else if(String(url).includes('/api/gen2/autonomy/tick')){if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)}else{const st=d?.tick?.status||d?.tick?.job?.status||d?.control?.status||'';if(feedback)feedback.textContent=label+' : OK'+(st?' ('+st+')':'')}if(qs('#desktopActivityPanel')&&!qs('#desktopActivityPanel').hidden)showActivity(qs('#desktopActivityBody'));return d;
   }catch(e){if(feedback){feedback.textContent=label+' : '+e.message;feedback.title=feedback.textContent}throw e}
   finally{button.disabled=false;if(!['melFullMax','melFullStop','mobilePauseAutonomy'].includes(button.id))button.textContent=previous;renderAutonomy(autonomyControl)}
 }
@@ -1072,7 +1080,7 @@ function renderPcMode(pc){
   button.setAttribute('aria-pressed',on?'true':'false');
   const dot=qs('#pcModeDot');if(dot)dot.className='dot '+(on?'good':'bad');
   const label=qs('#pcModeLabel');if(label)label.textContent=on?'Mode PC : vert':'Mode PC : rouge';
-  button.title=on?'Le codeur local est prêt. MAX lui envoie deux travaux à la fois, sans neurones tant qu’il répond.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
+  button.title=on?'Connexion PC et autorisation locale détectées ; exécution IPC et Ollama à confirmer par une preuve de travail.':('Mode PC arrêté'+(pc?.local_coder_reason?' : '+pc.local_coder_reason:pc?.online===false?' : Companion hors ligne':''));
 }
 async function refreshPcMode(){
   try{const d=await jfetch('/api/gen2/autonomy/activity');renderPcMode(d?.pc_executor)}catch{renderPcMode(null)}
