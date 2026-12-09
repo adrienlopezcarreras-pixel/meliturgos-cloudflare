@@ -1864,6 +1864,7 @@ function Flush-SignedProposalReceipt {
       throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
     }
     [IO.File]::Delete($journal)
+    $script:LastSignedReceiptAckId = [string]$body.request_id
     $script:SignedReceiptRetryAt = [DateTime]::MinValue
     $script:SignedReceiptDeliveryState = "acknowledged"
     $script:SignedReceiptFailure = $null
@@ -1907,6 +1908,7 @@ function Poll-SignedProposalOnce([int]$WaitMs = 0) {
     if([string]::IsNullOrWhiteSpace($json)){return}
     $proposal=ConvertFrom-Json -InputObject $json -ErrorAction Stop
     if($null -ne $proposal -and [string]$proposal.nonce -cmatch '^[0-9a-f]{32}$'){
+      Start-ViaExecutionIntent "signed" ([string]$proposal.nonce)
       Invoke-SignedProposal $proposal $script:SignedProposalKey
       $script:SignedProposalActiveUntil = [DateTime]::UtcNow.AddSeconds(10)
     }
@@ -5843,7 +5845,81 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
     if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
   }
 }
+# One exclusive file handle covers both lanes, receipt drains and claims.
+# Keep the lock file permanently; deleting it would allow split ownership.
+# An inaccessible or ambiguous lock path never grants admission.
+function Enter-ViaExecutionCycle {
+  $path = $script:ResultJournal + ".lane-lock"
+  $lease = $null
+  try {
+    try {
+      $attributes = [IO.File]::GetAttributes($path)
+      if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $null }
+    } catch {
+      if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { return $null }
+    }
+    $lease = [IO.FileStream]::new($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    $attributes = [IO.File]::GetAttributes($path)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { $lease.Dispose(); return $null }
+    return $lease
+  } catch {
+    if ($null -ne $lease) { $lease.Dispose() }
+    return $null
+  }
+}
+# A single durable pre-action intent is shared by the two polling lanes.
+# Only its creating process can retire it on a matching terminal ACK.
+# A restarted process must preserve it pending authorized reconciliation.
+function Test-ViaExecutionIntentPending {
+  try {
+    [void][IO.File]::GetAttributes($script:ResultJournal + ".intent")
+    return $true
+  } catch {
+    return ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException])
+  }
+}
+function Start-ViaExecutionIntent([string]$Lane,[string]$RequestId) {
+  if ($Lane -cnotin @("generic","signed") -or [string]::IsNullOrWhiteSpace($RequestId)) { throw "EXECUTION_INTENT_ID_INVALID" }
+  if (Test-ViaExecutionIntentPending) { throw "EXECUTION_INTENT_PENDING" }
+  $intent = @{schema="via.execution-intent.v1";device_id=$ComputerId;lane=$Lane;request_id=$RequestId;token=[Guid]::NewGuid().ToString("N")}
+  Save-CommandResult $intent ($script:ResultJournal + ".intent")
+  $script:LastGenericReceiptAckId = $null
+  $script:LastSignedReceiptAckId = $null
+  $script:OwnedExecutionIntent = $intent
+}
+function Complete-ViaExecutionIntent {
+  $intent = $script:OwnedExecutionIntent
+  if ($null -eq $intent) { return }
+  $ackId = if ($intent.lane -ceq "generic") { $script:LastGenericReceiptAckId } else { $script:LastSignedReceiptAckId }
+  if ([string]$ackId -cne [string]$intent.request_id) { return }
+  $path = $script:ResultJournal + ".intent"
+  $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $stored = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+  if ($stored.schema -cne $intent.schema -or $stored.device_id -cne $intent.device_id -or $stored.lane -cne $intent.lane -or
+      $stored.request_id -cne $intent.request_id -or $stored.token -cne $intent.token) { throw "EXECUTION_INTENT_MISMATCH" }
+  [IO.File]::Delete($path)
+  $script:OwnedExecutionIntent = $null
+}
+$script:OwnedExecutionIntent = $null
+$script:LastGenericReceiptAckId = $null
+$script:LastSignedReceiptAckId = $null
 function Flush-CommandResult {
+  # Historical quarantine is unresolved execution evidence. A missing active
+  # journal alone cannot authorize another claim after a restart.
+  try {
+    $journalFolder = [IO.Path]::GetDirectoryName($script:ResultJournal)
+    $journalLeaf = [IO.Path]::GetFileName($script:ResultJournal)
+    $quarantine = [IO.Directory]::EnumerateFileSystemEntries($journalFolder,($journalLeaf + ".quarantine-*"),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
+    try {
+      if ($quarantine.MoveNext()) {
+        $script:CommandQueueState = "historical_quarantine"
+        return $false
+      }
+    } finally { $quarantine.Dispose() }
+  } catch {
+    $script:CommandQueueState = "journal_read_failed"
+    return $false
+  }
   try {
     $attributes = [IO.File]::GetAttributes($script:ResultJournal)
     if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
@@ -5889,10 +5965,12 @@ function Flush-CommandResult {
       }
       $archive = $script:ResultJournal + ".quarantine-" + [Guid]::NewGuid().ToString("N")
       [System.IO.File]::Move($script:ResultJournal,$archive)
+      $script:CommandQueueState = "historical_quarantine"
       Write-Warning "MEL_RESULT_QUARANTINED_TERMINAL"
-      return $true
+      return $false
     }
     [System.IO.File]::Delete($script:ResultJournal)
+    $script:LastGenericReceiptAckId = [string]$body.command_id
     return $true
   } catch {
     $script:CommandQueueState = $failureState
@@ -6163,18 +6241,34 @@ $script:ExpressUiWatch = $null
 try {
 while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+  $executionCycle = $null
   try {
     $failureState = "supervision_failed"
     Update-CompanionSupervision
+    $failureState = "execution_cycle_unavailable"
+    $executionCycle = Enter-ViaExecutionCycle
+    if ($null -eq $executionCycle) {
+      $script:CommandQueueState = "execution_cycle_unavailable"
+      Start-Sleep -Seconds 2
+      continue
+    }
     $failureState = "proposal_poll_failed"
     $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
     # Drain both journals before either lane can claim a new action.
     # Evaluate independently so one pending receipt cannot starve the other.
+    $script:LastGenericReceiptAckId = $null
+    $script:LastSignedReceiptAckId = $null
     $genericReceiptReady = Flush-CommandResult
     $signedReceiptReady = Flush-SignedProposalReceipt
+    Complete-ViaExecutionIntent
     if (-not $genericReceiptReady -or -not $signedReceiptReady) {
       $script:CommandQueueState = "receipt_pending"
+      Start-Sleep -Seconds 2
+      continue
+    }
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
       Start-Sleep -Seconds 2
       continue
     }
@@ -6186,6 +6280,12 @@ while (-not $script:MelExitRequested) {
       continue
     }
     if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
+    Complete-ViaExecutionIntent
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
+      Start-Sleep -Seconds 2
+      continue
+    }
     if (Test-ViaLocalSlotQuarantined) {
       $script:CommandQueueState = "local_slot_quarantined"
       Start-Sleep -Seconds 2
@@ -6204,7 +6304,9 @@ while (-not $script:MelExitRequested) {
     if ($null -ne $reply.command) {
       $failureState = "processing_failed"
       $script:CommandQueueState = "executing"
+      Start-ViaExecutionIntent "generic" ([string]$reply.command.id)
       Process-Command $reply.command
+      Complete-ViaExecutionIntent
       if ($script:CommandQueueState -eq "executing") { $script:CommandQueueState = "completed" }
       continue
     }
@@ -6212,6 +6314,8 @@ while (-not $script:MelExitRequested) {
   } catch {
     $script:CommandQueueState = $failureState
     Start-Sleep -Seconds 3
+  } finally {
+    if ($null -ne $executionCycle) { $executionCycle.Dispose() }
   }
   $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
   Wait-ProposalWake $idleDelay

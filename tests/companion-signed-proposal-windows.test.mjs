@@ -103,7 +103,25 @@ test('signed receipt uses the server receipt v1 canonical field order', () => {
 });
 
 test('signed proposal polling runs inside the existing Companion supervision loop', () => {
-  assert.match(asset, /Update-CompanionSupervision\s+\$failureState = "proposal_poll_failed"\s+\$proposalWait[\s\S]*?Poll-SignedProposalOnce \$proposalWait/);
+  const start = asset.lastIndexOf('while (-not $script:MelExitRequested) {');
+  assert.ok(start >= 0, 'main supervision loop missing');
+  const loop = asset.slice(start);
+  const ordered = ['Update-CompanionSupervision', '$executionCycle = Enter-ViaExecutionCycle',
+    '$genericReceiptReady = Flush-CommandResult', '$signedReceiptReady = Flush-SignedProposalReceipt',
+    'if (Test-ViaExecutionIntentPending)', 'Poll-SignedProposalOnce $proposalWait',
+    'if (-not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
+    'if (Test-ViaExecutionIntentPending)', 'Invoke-MelJson -Path "/api/computer/v1/commands"',
+    'Start-ViaExecutionIntent "generic"', 'Process-Command $reply.command',
+    'finally {', '$executionCycle.Dispose()'];
+  let prior = -1;
+  for (const step of ordered) {
+    const pos = loop.indexOf(step, prior + 1);
+    assert.ok(pos > prior, 'missing or misordered supervision step: ' + step);
+    prior = pos;
+  }
+  assert.match(loop, /if \(\$null -eq \$executionCycle\) \{[^}]*continue\s*\}/);
+  const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Get-ExpressUiSnapshot'));
+  assert.match(poll, /Start-ViaExecutionIntent "signed" \(\[string\]\$proposal\.nonce\)\s+Invoke-SignedProposal/);
 });
 
 test('signed Windows input requires an STA PowerShell thread and C# launches it with -STA', async () => {
