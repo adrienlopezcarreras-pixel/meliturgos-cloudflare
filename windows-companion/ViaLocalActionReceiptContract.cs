@@ -1,4 +1,8 @@
 using System;
+using System.IO;
+using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -97,6 +101,8 @@ internal static class ViaLocalActionReceiptContract
     internal static CngKey OpenPinnedReceiptKey(string x,string y,string statusX,string statusY)
     {
         ValidateDistinctPins(x,y,statusX,statusY);
+        using(var status=CngKey.Open(StatusKeyName,CngProvider.MicrosoftSoftwareKeyStorageProvider,CngKeyOpenOptions.None))
+            ValidateKeyPolicy(status,StatusKeyName,statusX,statusY);
         var key=CngKey.Open(ReceiptKeyName,CngProvider.MicrosoftSoftwareKeyStorageProvider,CngKeyOpenOptions.None);
         try {
             ValidateKey(key,ReceiptKeyName,x,y,statusX,statusY);
@@ -115,18 +121,94 @@ internal static class ViaLocalActionReceiptContract
     internal static void ValidateKey(CngKey key,string expectedName,string x,string y,string statusX,string statusY)
     {
         ValidateDistinctPins(x,y,statusX,statusY);
-        if(key==null||String.IsNullOrEmpty(expectedName)||expectedName==StatusKeyName||
+        if(expectedName==StatusKeyName)throw new ArgumentException("LOCAL_RECEIPT_KEY_POLICY");
+        ValidateKeyPolicy(key,expectedName,x,y);
+    }
+
+    static void ValidateKeyPolicy(CngKey key,string expectedName,string x,string y)
+    {
+        if(!Hex64(x)||!Hex64(y)||key==null||String.IsNullOrEmpty(expectedName)||
            key.IsEphemeral||key.IsMachineKey||key.KeyName!=expectedName||
            key.Provider.Provider!=CngProvider.MicrosoftSoftwareKeyStorageProvider.Provider||
            key.Algorithm.Algorithm!=CngAlgorithm.ECDsaP256.Algorithm||
            key.KeyUsage!=CngKeyUsages.Signing||key.ExportPolicy!=CngExportPolicies.None)
             throw new ArgumentException("LOCAL_RECEIPT_KEY_POLICY");
+        string[] coordinates=PublicCoordinates(key);
+        if(coordinates[0]!=x||coordinates[1]!=y)throw new ArgumentException("LOCAL_RECEIPT_KEY_PIN_MISMATCH");
+    }
+
+    static string[] PublicCoordinates(CngKey key)
+    {
         byte[] blob=key.Export(CngKeyBlobFormat.EccPublicBlob);
         if(blob.Length!=72||BitConverter.ToUInt32(blob,0)!=0x31534345||BitConverter.ToInt32(blob,4)!=32)
             throw new ArgumentException("LOCAL_RECEIPT_KEY_FORMAT");
-        string actualX=BitConverter.ToString(blob,8,32).Replace("-","").ToLowerInvariant();
-        string actualY=BitConverter.ToString(blob,40,32).Replace("-","").ToLowerInvariant();
-        if(actualX!=x||actualY!=y)throw new ArgumentException("LOCAL_RECEIPT_KEY_PIN_MISMATCH");
+        return new[]{BitConverter.ToString(blob,8,32).Replace("-","").ToLowerInvariant(),
+            BitConverter.ToString(blob,40,32).Replace("-","").ToLowerInvariant()};
+    }
+
+    internal const string ReceiptPublicFileName="via-local-action-receipt-public.json";
+
+    // Called only after attended confirmation in the native desktop.
+    // Requires an already provisioned exact status key. Never a startup
+    // action, remote command, IPC listener or action grant.
+    internal static string ProvisionOwnerReceiptKey(string directory,string clientHash,string statusX,string statusY)
+    {
+        using(var process=Process.GetCurrentProcess())
+            if(!Environment.UserInteractive||process.SessionId<=0)throw new InvalidOperationException("LOCAL_RECEIPT_INTERACTIVE_REQUIRED");
+        using(var status=CngKey.Open(StatusKeyName,CngProvider.MicrosoftSoftwareKeyStorageProvider,CngKeyOpenOptions.None))
+            return ProvisionNewKey(directory,ReceiptKeyName,status,StatusKeyName,clientHash,statusX,statusY);
+    }
+
+    // Same material writer exercised with random isolated fixture keys.
+    // Never adopt, replace, rotate or delete an existing key or pin file.
+    // A crash between key creation and publication leaves an orphan which
+    // is deliberately refused, for explicit owner reconciliation.
+    internal static string ProvisionNewKey(string directory,string receiptName,CngKey status,string statusName,
+        string clientHash,string statusX,string statusY)
+    {
+        if(!Hex64(clientHash)||String.IsNullOrEmpty(receiptName)||receiptName==statusName||receiptName==StatusKeyName)
+            throw new ArgumentException("LOCAL_RECEIPT_PROVISION_ARGUMENT");
+        ValidateKeyPolicy(status,statusName,statusX,statusY);
+        if(String.IsNullOrEmpty(directory)||!Path.IsPathRooted(directory))
+            throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
+        directory=Path.GetFullPath(directory);
+        string drive=Path.GetPathRoot(directory);
+        if(drive==null||drive.Length!=3||drive[1]!=':'||drive[2]!=Path.DirectorySeparatorChar||new DriveInfo(drive).DriveType!=DriveType.Fixed)
+            throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
+        for(var part=new DirectoryInfo(directory);part!=null;part=part.Parent)
+            if(!part.Exists||(part.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
+        string path=Path.Combine(directory,ReceiptPublicFileName);
+        try { File.GetAttributes(path);throw new IOException("LOCAL_RECEIPT_PUBLIC_ALREADY_PRESENT"); }
+        catch(FileNotFoundException) { }
+        var provider=CngProvider.MicrosoftSoftwareKeyStorageProvider;
+        if(CngKey.Exists(receiptName,provider,CngKeyOpenOptions.None))
+            throw new IOException("LOCAL_RECEIPT_KEY_ALREADY_PRESENT");
+        var parameters=new CngKeyCreationParameters{Provider=provider,KeyUsage=CngKeyUsages.Signing,ExportPolicy=CngExportPolicies.None};
+        using(var key=CngKey.Create(CngAlgorithm.ECDsaP256,receiptName,parameters)) {
+            string[] xy=PublicCoordinates(key);
+            ValidateKey(key,receiptName,xy[0],xy[1],statusX,statusY);
+            byte[] data=Encoding.ASCII.GetBytes("{\"protocol\":\""+ReceiptProtocol+"\",\"x\":\""+xy[0]+
+                "\",\"y\":\""+xy[1]+"\",\"client_sha256\":\""+clientHash+
+                "\",\"status_x\":\""+statusX+"\",\"status_y\":\""+statusY+"\"}\n");
+            var security=new FileSecurity();
+            using(var identity=WindowsIdentity.GetCurrent()) {
+                security.SetOwner(identity.User);
+                security.SetAccessRuleProtection(true,false);
+                security.AddAccessRule(new FileSystemAccessRule(identity.User,FileSystemRights.FullControl,AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null),FileSystemRights.FullControl,AccessControlType.Allow));
+            }
+            // CreateNew, durable flush and exact readback. Do not repair or
+            // remove a partial file; no automatic recovery of key material.
+            using(var stream=new FileStream(path,FileMode.CreateNew,FileSystemRights.FullControl,FileShare.None,4096,FileOptions.WriteThrough,security)) {
+                stream.Write(data,0,data.Length);stream.Flush(true);stream.Position=0;
+                byte[] saved=new byte[data.Length];int offset=0;
+                while(offset<saved.Length) { int n=stream.Read(saved,offset,saved.Length-offset);if(n==0)throw new EndOfStreamException();offset+=n; }
+                if(stream.Length!=data.Length||!String.Equals(Encoding.ASCII.GetString(saved),Encoding.ASCII.GetString(data),StringComparison.Ordinal))
+                    throw new IOException("LOCAL_RECEIPT_PUBLIC_READBACK");
+            }
+        }
+        return path;
     }
 
     internal static byte[] Digest(byte[] canonical)
