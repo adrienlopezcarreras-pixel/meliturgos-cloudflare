@@ -6176,6 +6176,52 @@ function Get-ViaLocalConversationObservation([IntPtr]$Window,[string]$ExpectedUr
   }
 }
 
+# Proposed internal ticket envelope for the LITE observation adapter.
+# RetainedMissions and RetainedTicket must come from the authoritative local
+# owner/session controller, not an incoming request. This function does not
+# provision that controller, authorize reads, or expose a transport.
+# The resulting bytes remain local; they contain untrusted conversation data.
+function Get-ViaLocalTicketedObservation([System.Collections.IDictionary]$RetainedMissions,[System.Collections.IDictionary]$RetainedTicket) {
+  $fields=@('ticket_id','mission','url','issued_unix_ms','expires_unix_ms')
+  if ($null -eq $RetainedMissions -or $null -eq $RetainedTicket -or $RetainedTicket.Count -ne $fields.Count) { throw 'VIA_OBSERVATION_TICKET' }
+  foreach ($name in $fields) {
+    if ($RetainedTicket.Keys -cnotcontains $name -or $RetainedTicket[$name] -isnot [string]) { throw 'VIA_OBSERVATION_TICKET_FIELDS' }
+  }
+  $ticket=[string]$RetainedTicket.ticket_id;$mission=[string]$RetainedTicket.mission;$url=[string]$RetainedTicket.url
+  if ($ticket -cnotmatch '\A[0-9a-f]{64}\z' -or $ticket -ceq ('0'*64) -or
+      $mission -cnotin @('COMPANION','MEL_MAX','VIA_ONE') -or
+      $RetainedMissions.Keys -cnotcontains $mission -or [string]$RetainedMissions[$mission] -cne $url -or
+      $url -cnotmatch '\Ahttps://chatgpt\.com/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z') { throw 'VIA_OBSERVATION_MISSION_BINDING' }
+  [long]$issued=0;[long]$expires=0;$inv=[Globalization.CultureInfo]::InvariantCulture
+  if ($RetainedTicket.issued_unix_ms -cnotmatch '\A[1-9][0-9]{0,18}\z' -or $RetainedTicket.expires_unix_ms -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+      -not [long]::TryParse($RetainedTicket.issued_unix_ms,[Globalization.NumberStyles]::None,$inv,[ref]$issued) -or
+      -not [long]::TryParse($RetainedTicket.expires_unix_ms,[Globalization.NumberStyles]::None,$inv,[ref]$expires) -or
+      $expires -le $issued -or $expires-$issued -gt 30000) { throw 'VIA_OBSERVATION_TICKET_INTERVAL' }
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ($now -lt $issued -or $now -ge $expires) { throw 'VIA_OBSERVATION_TICKET_EXPIRED' }
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $window=[MelNative]::GetForegroundWindow()
+  $observation=Get-ViaLocalConversationObservation $window $url
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ($clock.ElapsedMilliseconds -ge 5000 -or $now -lt $issued -or $now -ge $expires -or
+      $observation.url -cne $url -or $observation.observed_unix_ms -lt $issued -or $observation.observed_unix_ms -gt $now -or
+      $RetainedMissions.Keys -cnotcontains $mission -or [string]$RetainedMissions[$mission] -cne $url) { throw 'VIA_OBSERVATION_TICKET_STALE' }
+  # The source cannot set COMPLETE, generate a relaunch, or establish that a
+  # restriction is absent. A caller must not promote this partial envelope.
+  $body=[ordered]@{
+    protocol='via.companion.local-observation-preview.v1';ticket_id=$ticket;mission=$mission;url=$url
+    issued_unix_ms=$issued;expires_unix_ms=$expires;observed_unix_ms=$observation.observed_unix_ms
+    source='FIREFOX_UIA_DOCUMENT';coverage='PARTIAL_UNVERIFIED';generation_state='UNKNOWN';restriction_state='UNKNOWN';complete=$false
+    window=$observation.window;limit_reached=$observation.limit_reached;elements=$observation.elements
+  }
+  $bytes=[Text.UTF8Encoding]::new($false,$true).GetBytes(($body | ConvertTo-Json -Depth 10 -Compress)+"`n")
+  if ($bytes.Length -le 0 -or $bytes.Length -gt 262144) { throw 'VIA_OBSERVATION_ENVELOPE_SIZE' }
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { $digest=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+  return [pscustomobject]@{bytes=$bytes;sha256=$digest;complete=$false}
+}
+
 function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
   $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','action_id','attempt',
     'slot_id','slot_revision','slot_until_unix_ms','observed_unix_ms','valid_until_unix_ms','grant_evidence_sha256',
