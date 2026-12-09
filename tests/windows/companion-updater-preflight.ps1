@@ -22,7 +22,7 @@ function Snapshot([string]$path) {
     $_.FullName + '|' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
   }) -join "`n")
 }
-function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false,[bool]$missingInstalled = $false) {
+function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false,[bool]$missingInstalled = $false,[bool]$changeNative = $false) {
   $caseRoot = Join-Path $root $label
   $env:LOCALAPPDATA = Join-Path $caseRoot 'local'
   $mel = Join-Path $env:LOCALAPPDATA 'MEL'
@@ -38,6 +38,7 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
       Set-Content -LiteralPath (Join-Path $dir $name) -Value '# fixture script' -Encoding ASCII
     }
   }
+  if ($changeNative) { Set-Content -LiteralPath (Join-Path $package 'MEL-Companion.exe') -Value 'different unsigned fixture' -Encoding ASCII }
   if ($missing) { Remove-Item -LiteralPath (Join-Path $package $missing) }
   if ($malformed) { Set-Content -LiteralPath (Join-Path $package 'MEL-PowerShell-Engine.psm1') -Value 'function broken {' -Encoding ASCII }
   $worker = 'MEL-PowerShell-Worker.ps1'
@@ -86,7 +87,8 @@ try {
   Run-Case 'owner-declines-support-update' '' $false 'COMPANION_UPDATE_NOT_APPROVED' 'REFUSER' $true
   Run-Case 'owner-approves-support-only-update' '' $false '' 'METTRE_A_JOUR' $true
   Run-Case 'owner-restores-missing-installed-worker' '' $false '' 'METTRE_A_JOUR' $true $true
-  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=8/8'
+  Run-Case 'reject-unsigned-native-package' '' $false 'COMPANION_NATIVE_PACKAGE_SIGNATURE_INVALID' '' $false $false $true
+  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=9/9'
 } finally {
   $env:LOCALAPPDATA = $oldLocal
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
