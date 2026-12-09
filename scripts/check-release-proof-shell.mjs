@@ -12,9 +12,10 @@ if (start < 0) throw new Error('RELEASE_PROOF_STEP_NOT_FOUND');
 // health must be verified before slower post-deployment autonomy probes.
 const shaGate = source.indexOf('      - name: Verify owner auth binding and exact deployment immediately');
 const httpGate = source.indexOf('      - name: Verify production HTTP');
-const downstreamDispatch = source.indexOf('      - name: Dispatch decoupled downstream production proofs');
+const modeGate = source.indexOf('      - name: Select routine publication or explicit full certification');
+const certificationGate = source.indexOf('      - name: Record full functional certification for this release');
 if (shaGate < 0 || httpGate < 0) throw new Error('RELEASE_PRIMARY_GATES_MISSING');
-if (!(shaGate < httpGate && httpGate < downstreamDispatch && downstreamDispatch < start)) {
+if (!(shaGate < modeGate && modeGate < httpGate && httpGate < start && start < certificationGate)) {
   throw new Error('RELEASE_PRIMARY_GATES_MUST_PRECEDE_DEEP_PROOFS');
 }
 
@@ -35,7 +36,11 @@ if (proofStep.indexOf(invocation) > proofStep.indexOf('        env:')) throw new
 if (!proofStep.includes('        shell: bash')) throw new Error('RELEASE_PROOF_SHELL_MISSING');
 if (!proofStep.includes('          set -euo pipefail')) throw new Error('RELEASE_PROOF_FAIL_CLOSED_SHELL_MISSING');
 const body = await fs.readFile(scriptPath, 'utf8');
-if (!body.includes('MEL_RELEASE_EVIDENCE_PHASE=ALL_PROOFS_COMPLETE')) throw new Error('RELEASE_PROOF_END_MARKER_MISSING');
+if (!body.includes('MEL_RELEASE_EVIDENCE_PHASE=ALL_PROOFS_COMPLETE') ||
+    !body.includes('MEL_RELEASE_EVIDENCE_PHASE=PUBLICATION_PROOFS_COMPLETE_EXTERNAL_AI_DEFERRED')) throw new Error('RELEASE_PROOF_END_MARKER_MISSING');
+if (source.includes('      - name: Dispatch decoupled downstream production proofs')) throw new Error('RELEASE_DUPLICATE_DOWNSTREAM_DISPATCH');
+if (!source.includes("steps.certification.outputs.verified == 'true'") ||
+    !source.includes("needs.full-autonomy-certification.result == 'success'")) throw new Error('RELEASE_CERTIFICATION_GATE_MISSING');
 const tmp = path.join(os.tmpdir(), 'mel-release-proof-bash-n.sh');
 await fs.writeFile(tmp, body, 'utf8');
 const result = spawnSync('bash', ['-n', tmp], { encoding: 'utf8' });
