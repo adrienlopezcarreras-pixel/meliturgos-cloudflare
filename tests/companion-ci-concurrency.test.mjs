@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import {families} from '../scripts/ci/linux-contracts-plan.mjs';
 
 const workflows = [
   '.github/workflows/companion-auth-bootstrap-ci.yml',
@@ -18,8 +19,14 @@ test('Companion validation workflows coalesce pending runs per PR without cancel
 
 test('OAuth bootstrap runs on pull requests that change dependency or deploy preflight inputs', () => {
   const text = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
-  const push = text.slice(text.indexOf('  push:'), text.indexOf('  pull_request:'));
-  const pull = text.slice(text.indexOf('  pull_request:'), text.indexOf('  workflow_dispatch:'));
+  const push = text.slice(text.indexOf('  push:'), text.indexOf('  workflow_call:'));
+  const entry = readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml', import.meta.url), 'utf8');
+  const family = families.find(f=>f.name==='companion-auth-bootstrap-ci');
+  assert.ok(family);
+  const pull = family.paths.map(p=>"      - '"+p+"'").join('\n');
+  assert.doesNotMatch(text,/^  pull_request:/m);
+  assert.match(text,/^  workflow_call:/m);
+  for(const p of family.paths)assert.ok(entry.includes("      - '"+p+"'"),p);
   for (const path of ['scripts/check-companion-auth-deploy.mjs', 'scripts/check-companion-powershell-discovery.mjs', 'package.json', 'package-lock.json']) {
     assert.ok(push.includes("'" + path + "'"), 'push path missing: ' + path);
     assert.ok(pull.includes("'" + path + "'"), 'pull_request path missing: ' + path);
@@ -28,8 +35,14 @@ test('OAuth bootstrap runs on pull requests that change dependency or deploy pre
 
 test('OAuth automatic qualification runs once per feature PR and retains main pushes and manual recovery', () => {
   const text = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
-  const push = text.slice(text.indexOf('  push:'), text.indexOf('  pull_request:'));
-  const pull = text.slice(text.indexOf('  pull_request:'), text.indexOf('  workflow_dispatch:'));
+  const push = text.slice(text.indexOf('  push:'), text.indexOf('  workflow_call:'));
+  const entry = readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml', import.meta.url), 'utf8');
+  const family = families.find(f=>f.name==='companion-auth-bootstrap-ci');
+  assert.ok(family);
+  const pull = family.paths.map(p=>"      - '"+p+"'").join('\n');
+  assert.doesNotMatch(text,/^  pull_request:/m);
+  assert.match(text,/^  workflow_call:/m);
+  for(const p of family.paths)assert.ok(entry.includes("      - '"+p+"'"),p);
   const paths = s => [...s.matchAll(/^      - '([^']+)'$/gm)].map(m => m[1]).sort();
   assert.match(push, /^  push:\n    branches: \[main\]\n    paths:/);
   assert.doesNotMatch(pull, /branches(?:-ignore)?:/);

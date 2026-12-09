@@ -1,7 +1,7 @@
 name: Companion OAuth bootstrap CI
 
 on:
-  # Feature branches qualify via pull_request; avoid duplicate push + PR runs.
+  # Feature PRs qualify via the shared Linux caller; retain Node 24 here.
   # Main retains independent post-merge qualification; manual audit stays available.
   push:
     branches: [main]
@@ -34,37 +34,8 @@ on:
       - 'tests/companion-mcp-cloudflare-oauth.test.mjs'
       - 'tests/companion-ci-concurrency.test.mjs'
       - '.github/workflows/companion-auth-bootstrap-ci.yml'
-  pull_request:
-    paths:
-      - 'src/companion-auth/**'
-      - 'src/devices/companion-mcp-oauth.js'
-      - 'src/devices/companion-mcp-integration.js'
-      - 'wrangler.companion-auth.jsonc'
-      - 'wrangler.jsonc'
-      - 'package-lock.json'
-      - 'package.json'
-      - 'scripts/check-companion-auth-deploy.mjs'
-      - 'scripts/check-companion-powershell-discovery.mjs'
-      - 'scripts/check-companion-resource-stage.mjs'
-      - 'scripts/verify-production-companion-mcp.mjs'
-      - 'tests/release-weekly-heavy-proofs.test.mjs'
-      - 'scripts/ci/companion-oauth-scope.mjs'
-      - 'tests/companion-mcp-oauth.test.mjs'
-      - 'scripts/prepare-companion-auth-release.mjs'
-      - 'scripts/read-production-provenance.mjs'
-      - 'tests/companion-auth-bootstrap.test.mjs'
-      - 'tests/companion-auth-consent-page.test.mjs'
-      - 'tests/companion-auth-consent-scopes.test.mjs'
-      - 'tests/companion-auth-github-owner.test.mjs'
-      - 'tests/companion-auth-github-json.test.mjs'
-      - 'tests/companion-auth-github-client-id.test.mjs'
-      - 'tests/companion-auth-github-pkce.test.mjs'
-      - 'tests/companion-auth-github-exchange.test.mjs'
-      - 'tests/companion-auth-github-authorize.test.mjs'
-      - 'tests/companion-auth-github-ready.test.mjs'
-      - 'tests/companion-mcp-cloudflare-oauth.test.mjs'
-      - 'tests/companion-ci-concurrency.test.mjs'
-      - '.github/workflows/companion-auth-bootstrap-ci.yml'
+  # Automatic PR qualification is called by Linux Contracts CI.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:

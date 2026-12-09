@@ -2,6 +2,31 @@ name: Linux Contracts CI
 on:
   pull_request:
     paths:
+      - 'src/companion-auth/**'
+      - 'src/devices/companion-mcp-oauth.js'
+      - 'src/devices/companion-mcp-integration.js'
+      - 'wrangler.companion-auth.jsonc'
+      - 'scripts/check-companion-auth-deploy.mjs'
+      - 'scripts/check-companion-powershell-discovery.mjs'
+      - 'scripts/check-companion-resource-stage.mjs'
+      - 'scripts/verify-production-companion-mcp.mjs'
+      - 'scripts/ci/companion-oauth-scope.mjs'
+      - 'tests/companion-mcp-oauth.test.mjs'
+      - 'scripts/prepare-companion-auth-release.mjs'
+      - 'scripts/read-production-provenance.mjs'
+      - 'tests/companion-auth-bootstrap.test.mjs'
+      - 'tests/companion-auth-consent-page.test.mjs'
+      - 'tests/companion-auth-consent-scopes.test.mjs'
+      - 'tests/companion-auth-github-owner.test.mjs'
+      - 'tests/companion-auth-github-json.test.mjs'
+      - 'tests/companion-auth-github-client-id.test.mjs'
+      - 'tests/companion-auth-github-pkce.test.mjs'
+      - 'tests/companion-auth-github-exchange.test.mjs'
+      - 'tests/companion-auth-github-authorize.test.mjs'
+      - 'tests/companion-auth-github-ready.test.mjs'
+      - 'tests/companion-mcp-cloudflare-oauth.test.mjs'
+      - 'tests/companion-ci-concurrency.test.mjs'
+      - '.github/workflows/companion-auth-bootstrap-ci.yml'
       - 'src/media/**'
       - 'src/capabilities/creative-media-capabilities.js'
       - 'browser-companion/runtime/**'
@@ -572,6 +597,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     outputs:
+      oauth: ${{ steps.plan.outputs.oauth }}
       evidence_roadmap: ${{ steps.plan.outputs.evidence_roadmap }}
       evidence_binder: ${{ steps.plan.outputs.evidence_binder }}
       evidence_r2: ${{ steps.plan.outputs.evidence_r2 }}
@@ -616,7 +642,7 @@ jobs:
           if(evidence.length&&!plan.routingTests.includes('tests/ci-mel-evidence-plan.test.mjs'))plan.routingTests.push('tests/ci-mel-evidence-plan.test.mjs');
           plan.tests=plan.tests.filter(t=>!plan.routingTests.includes(t));
           writeFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json',JSON.stringify(plan));
-          appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\nignore_scripts='+plan.ignoreScripts+'\nprofessor_browser='+plan.professorBrowser+'\nmax2_lab='+(plan.max2Lab===true)+'\n');
+          appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\nignore_scripts='+plan.ignoreScripts+'\nprofessor_browser='+plan.professorBrowser+'\nmax2_lab='+(plan.max2Lab===true)+'\noauth='+(plan.oauth===true)+'\n');
           console.log(JSON.stringify(plan,null,2));
           // Routing assertions only import Node built-ins and repository-local planners.
           if(plan.routingTests.length)execFileSync(process.execPath,['--test',...plan.routingTests],{stdio:'inherit'});
@@ -646,7 +672,7 @@ jobs:
           if(plan.check)run('npm',['run','check','--',...plan.syntax]);
           else for(const file of plan.syntax)run(process.execPath,['--check',file]);
           if(plan.proof)run(process.execPath,['scripts/check-release-proof-shell.mjs']);
-          if(!plan.tests.length&&!plan.max2Lab)throw Error('empty selected test suite');
+          if(!plan.tests.length&&!plan.max2Lab&&!plan.oauth)throw Error('empty selected test suite');
           if(plan.tests.length)run(process.execPath,['--test',...plan.tests]);
           // Keep the mock-provider flag confined to its original test environment.
           if(plan.zeroCostTests.length)execFileSync(process.execPath,['--test',...plan.zeroCostTests],{stdio:'inherit',env:{...process.env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'}});
@@ -733,3 +759,9 @@ jobs:
     needs: contracts
     if: ${{ !cancelled() && needs.contracts.outputs.evidence_r2 == 'true' }}
     uses: ./.github/workflows/gen2-47-r2-byte-backup-ci.yml
+
+  # Keep the original Node 24 OAuth environment and read-only dry-run.
+  oauth:
+    needs: contracts
+    if: ${{ !cancelled() && needs.contracts.outputs.oauth == 'true' }}
+    uses: ./.github/workflows/companion-auth-bootstrap-ci.yml

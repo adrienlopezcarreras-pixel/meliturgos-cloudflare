@@ -5,6 +5,41 @@ import {selectPlan as selectRuntime} from './mel-runtime-plan.mjs';
 import {selectPlan as selectAutonomy} from './mel-autonomy-plan.mjs';
 export const families = [
   {
+    "name": "companion-auth-bootstrap-ci",
+    "paths": [
+      "src/companion-auth/**",
+      "src/devices/companion-mcp-oauth.js",
+      "src/devices/companion-mcp-integration.js",
+      "wrangler.companion-auth.jsonc",
+      "wrangler.jsonc",
+      "package-lock.json",
+      "package.json",
+      "scripts/check-companion-auth-deploy.mjs",
+      "scripts/check-companion-powershell-discovery.mjs",
+      "scripts/check-companion-resource-stage.mjs",
+      "scripts/verify-production-companion-mcp.mjs",
+      "tests/release-weekly-heavy-proofs.test.mjs",
+      "scripts/ci/companion-oauth-scope.mjs",
+      "tests/companion-mcp-oauth.test.mjs",
+      "scripts/prepare-companion-auth-release.mjs",
+      "scripts/read-production-provenance.mjs",
+      "tests/companion-auth-bootstrap.test.mjs",
+      "tests/companion-auth-consent-page.test.mjs",
+      "tests/companion-auth-consent-scopes.test.mjs",
+      "tests/companion-auth-github-owner.test.mjs",
+      "tests/companion-auth-github-json.test.mjs",
+      "tests/companion-auth-github-client-id.test.mjs",
+      "tests/companion-auth-github-pkce.test.mjs",
+      "tests/companion-auth-github-exchange.test.mjs",
+      "tests/companion-auth-github-authorize.test.mjs",
+      "tests/companion-auth-github-ready.test.mjs",
+      "tests/companion-mcp-cloudflare-oauth.test.mjs",
+      "tests/companion-ci-concurrency.test.mjs",
+      ".github/workflows/companion-auth-bootstrap-ci.yml"
+    ],
+    "tests": []
+  },
+  {
     "name": "mel-media-02-ci",
     "paths": [
       "src/media/**",
@@ -1236,7 +1271,7 @@ export function pathMatches(pattern,path) {
 export const isolatedFixturePaths = ['tests/cloud-bridge-execution.test.mjs'];
 export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
- if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false};
+ if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
  const eligible=families.filter(f=>manual||!f.branches||f.branches.includes(baseRef));
  const matched=eligible.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
@@ -1299,7 +1334,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser,mediaBrowser};
+ return {oauth:!manual&&active.some(f=>f.name==='companion-auth-bootstrap-ci'),max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser,mediaBrowser};
 }
 
 export const evolutionPaths = [
