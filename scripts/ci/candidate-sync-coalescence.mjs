@@ -3,13 +3,14 @@
 import {execFileSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
+import {appendFileSync} from 'node:fs';
 export const QUIET_MS = 180_000;
 export const MAX_WAIT_MS = 300_000;
 export const POLL_MS = 15_000;
 export const ADVANCED_RUN_AGE_MS = 240_000;
 export const FINISH_GRACE_MS = 120_000;
 const SHA = /^[a-f0-9]{40}$/;
-export async function awaitStableMain({readRefs, sleep=delay, now=Date.now, quietMs=QUIET_MS, maxWaitMs=MAX_WAIT_MS, pollMs=POLL_MS, readActiveRuns=async()=>[], graceMs=FINISH_GRACE_MS, advancedAgeMs=ADVANCED_RUN_AGE_MS}){
+export async function awaitStableMain({readRefs, sleep=delay, now=Date.now, quietMs=QUIET_MS, maxWaitMs=MAX_WAIT_MS, pollMs=POLL_MS, readActiveRuns=async()=>[], readRelation=async()=>null, graceMs=FINISH_GRACE_MS, advancedAgeMs=ADVANCED_RUN_AGE_MS}){
  if(![quietMs,maxWaitMs,pollMs].every(x=>Number.isSafeInteger(x)&&x>0)||quietMs>maxWaitMs||pollMs>quietMs)throw Error('invalid coalescence bounds');
  const read=async()=>{const refs=await readRefs();if(!SHA.test(refs?.main||'')||!SHA.test(refs?.candidate||''))throw Error('candidate sync refs unavailable');return refs;};
  if(![graceMs,advancedAgeMs].every(x=>Number.isSafeInteger(x)&&x>0))throw Error('invalid grace bounds');
@@ -19,6 +20,17 @@ export async function awaitStableMain({readRefs, sleep=delay, now=Date.now, quie
  while(true){
   const elapsed=now()-start;
   if(refs.main===refs.candidate)return {reason:'already-synchronized',main:refs.main,elapsed};
+  // Advisory optimization only. Verify both remote refs again before
+  // returning early; the actual writer rechecks ancestry independently.
+  if(!graceDeadline && elapsed===0){
+   let relation=null;
+   try{relation=await readRelation(refs);}catch{}
+   if(relation==='contains-main'||relation==='diverged'){
+    const confirmed=await read();
+    if(confirmed.main===refs.main&&confirmed.candidate===refs.candidate)return {reason:'proven-noop-'+relation,main:refs.main,candidate:refs.candidate,elapsed:now()-start};
+    refs=confirmed;last=refs.main;changedAt=now();continue;
+   }
+  }
   const ready=elapsed>=maxWaitMs||now()-changedAt>=quietMs;
   if(ready||graceDeadline!==null){
    const reason=elapsed>=maxWaitMs?'bounded':'quiet';
@@ -59,7 +71,17 @@ function readRemoteRefs(){
  const rows=new Map(output.trim().split('\n').map(line=>line.trim().split(/\s+/).reverse()));
  return {main:rows.get('refs/heads/main'),candidate:rows.get('refs/heads/candidate/mel-clean-autonomy')};
 }
+function readVerifiedRelation(refs){
+ execFileSync('git',['fetch','--quiet','origin','main','candidate/mel-clean-autonomy'],{encoding:'utf8',timeout:30000});
+ const rev=name=>execFileSync('git',['rev-parse',name],{encoding:'utf8',timeout:10000}).trim();
+ if(rev('origin/main')!==refs.main||rev('origin/candidate/mel-clean-autonomy')!==refs.candidate)return null;
+ const ancestor=(a,b)=>{try{execFileSync('git',['merge-base','--is-ancestor',a,b],{stdio:'ignore',timeout:10000});return true;}catch(error){if(error.status===1)return false;throw error;}};
+ if(ancestor(refs.main,refs.candidate))return 'contains-main';
+ if(ancestor(refs.candidate,refs.main))return 'fast-forward';
+ return 'diverged';
+}
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
- const result=await awaitStableMain({readRefs:readRemoteRefs,readActiveRuns});
+ const result=await awaitStableMain({readRefs:readRemoteRefs,readActiveRuns,readRelation:readVerifiedRelation});
  console.log('CANDIDATE_MAIN_COALESCENCE '+JSON.stringify(result));
+ if(process.env.GITHUB_OUTPUT&&result.reason.startsWith('proven-noop-'))appendFileSync(process.env.GITHUB_OUTPUT,'noop_main='+result.main+'\nnoop_candidate='+result.candidate+'\n');
 }
