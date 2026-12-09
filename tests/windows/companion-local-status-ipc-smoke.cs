@@ -115,7 +115,21 @@ internal static class ViaLocalStatusIpcSmoke
                     long newRev=gateScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,gateScope.Revision);
                     Check(gateScope.TryBeginRead(new string('d',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,newRev)==null,"OBSERVATION_CONSUMED_TICKET_REPLAY");
                     var fresh=gateScope.TryBeginRead(new string('e',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,newRev);
-                    Check(fresh!=null&&gateScope.FinishDrained(fresh),"OBSERVATION_FRESH_TICKET_AFTER_DRAIN");
+                    int dispatchCount=0,deliveryCount=0;
+                    Check(fresh!=null&&!gateScope.TryStartEngineDispatch(fresh,()=>false,()=>dispatchCount++),"OBSERVATION_STALE_DISPATCH_DENIED");
+                    Check(gateScope.TryStartEngineDispatch(fresh,()=>true,()=>dispatchCount++)&&dispatchCount==1&&
+                        !gateScope.TryStartEngineDispatch(fresh,()=>true,()=>dispatchCount++),"OBSERVATION_ENGINE_DISPATCH_ONCE");
+                    Check(!gateScope.TryStartPreviewDelivery(fresh,()=>true,()=>deliveryCount++),"OBSERVATION_UNDRAINED_DELIVERY_DENIED");
+                    Check(gateScope.FinishDrained(fresh),"OBSERVATION_FRESH_TICKET_AFTER_DRAIN");
+                    Check(!gateScope.TryStartPreviewDelivery(fresh,()=>false,()=>deliveryCount++),"OBSERVATION_EXPIRED_DELIVERY_DENIED");
+                    Check(gateScope.TryStartPreviewDelivery(fresh,()=>true,()=>deliveryCount++)&&deliveryCount==1&&
+                        !gateScope.TryStartPreviewDelivery(fresh,()=>true,()=>deliveryCount++),"OBSERVATION_PREVIEW_DELIVERY_ONCE");
+                    var later=gateScope.TryBeginRead(new string('f',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,newRev);
+                    Check(later!=null&&!gateScope.TryStartPreviewDelivery(fresh,()=>true,()=>deliveryCount++),"OBSERVATION_OLD_DRAIN_NO_DELIVERY");
+                    gateScope.Revoke();
+                    Check(!gateScope.TryStartEngineDispatch(later,()=>true,()=>dispatchCount++)&&gateScope.FinishDrained(later)&&
+                        !gateScope.TryStartPreviewDelivery(later,()=>true,()=>deliveryCount++),"OBSERVATION_REVOKED_IO_DENIED");
+                    newRev=gateScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,gateScope.Revision);
                     Check(gateScope.TryBeginRead(new string('e',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,newRev)==null,"OBSERVATION_SAME_SCOPE_REPLAY");
                     Console.WriteLine("PASS OBSERVATION_SINGLE_EXCHANGE_DRAIN_FENCE");
                 }
@@ -208,6 +222,11 @@ internal static class ViaLocalStatusIpcSmoke
             Check(wrongRevision!=null&&wrongRevision.ScopeRevision==8&&!wrongRevision.MatchesResult(partial)&&wrongRevision.EncodeResult(partial,true)==null,"OBSERVATION_TRANSPORT_WRONG_SCOPE_DENIED");
             Check(ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire.Replace("\"scope_revision\":\"7\",","")))==null&&
                 ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire.Replace("\"scope_revision\":\"7\"","\"scope_revision\":\"0\"")))==null,"OBSERVATION_TRANSPORT_SCOPE_REQUIRED");
+            byte[] maxFrame=ViaLocalStatusIpc.MakePreviewFrame(new byte[400000],400000);
+            Check(maxFrame.Length==400004&&BitConverter.ToInt32(maxFrame,0)==400000,"OBSERVATION_FRAME_MAX_BOUND");
+            bool oversizeRejected=false;
+            try{ViaLocalStatusIpc.MakePreviewFrame(new byte[4097],4096);}catch(InvalidDataException){oversizeRejected=true;}
+            Check(oversizeRejected,"OBSERVATION_FRAME_OVERSIZE_DENIED");
             Console.WriteLine("PASS OBSERVATION_DEDICATED_TRANSPORT_CODEC");
 
             bool missingSourceDenied=false;
