@@ -296,16 +296,69 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if ($script:SignedNetworkCalls -ne 0) { throw 'UNCERTAIN_SIGNED_RECEIPT_SENT' }
   Save-CommandResult $signedBody $script:SignedReceiptJournal
   $before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal))
+  $signedArchive = $script:SignedReceiptJournal + '.acked-' + $signedBody.request_id + '.bin'
   foreach ($invalid in @($null,$false,'true',1)) {
     $script:SignedAck = @{status='acknowledged';request_id=$signedBody.request_id;executed=$invalid}
     $script:SignedReceiptRetryAt=[DateTime]::MinValue
     if (Flush-SignedProposalReceipt) { throw 'MALFORMED_SIGNED_ACK_ACCEPTED' }
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal)) -cne $before) { throw 'MALFORMED_SIGNED_ACK_CHANGED_EVIDENCE' }
+    if ([IO.File]::Exists($signedArchive)) { throw 'MALFORMED_ACK_CREATED_ARCHIVE' }
   }
   $script:SignedAck = @{status='acknowledged';request_id=$signedBody.request_id;executed=$true} | ConvertTo-Json -Compress | ConvertFrom-Json
   $script:SignedReceiptRetryAt=[DateTime]::MinValue
   if (-not (Flush-SignedProposalReceipt) -or [IO.File]::Exists($script:SignedReceiptJournal)) { throw 'VALID_SIGNED_ACK_NOT_SETTLED' }
   Write-Host 'PASS: signed uncertain receipts retain ciphertext and block claims; strict boolean ACK required.'
+  # Archive must exist with exact original ciphertext and strict ACK fields.
+  $archivedCipher = [IO.File]::ReadAllBytes($signedArchive)
+  $archivePlain = [Security.Cryptography.ProtectedData]::Unprotect($archivedCipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $record = [Text.Encoding]::UTF8.GetString($archivePlain) | ConvertFrom-Json
+  if ($record.schema -cne 'via.signed-receipt-ack-archive.v1' -or
+      $record.computer_id -cne $ComputerId -or $record.request_id -cne $signedBody.request_id -or
+      $record.receipt_ciphertext_b64 -cne $before -or $record.ack_status -cne 'acknowledged' -or
+      $record.ack_executed -isnot [bool] -or !$record.ack_executed) { throw 'SIGNED_ARCHIVE_EVIDENCE_MISMATCH' }
+  # Simulate crash after durable archive but before active cleanup. Same
+  # receipt can be acknowledged again, never execute a Windows action.
+  [IO.File]::WriteAllBytes($script:SignedReceiptJournal,[Convert]::FromBase64String($before))
+  $script:SignedReceiptRetryAt=[DateTime]::MinValue
+  if (!(Flush-SignedProposalReceipt) -or [IO.File]::Exists($script:SignedReceiptJournal)) {
+    throw 'EXACT_EXISTING_ARCHIVE_NOT_RECOVERED'
+  }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($signedArchive)) -cne [Convert]::ToBase64String($archivedCipher)) {
+    throw 'EXISTING_SIGNED_ARCHIVE_REWRITTEN'
+  }
+  # The same request id with different receipt ciphertext is not the same
+  # archived evidence, even when the ACK fields match.
+  Save-CommandResult $signedBody $script:SignedReceiptJournal
+  $different = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal))
+  if ($different -ceq $before) { throw 'DPAPI_FIXTURE_NOT_DISTINCT' }
+  $script:SignedReceiptRetryAt=[DateTime]::MinValue
+  if (Flush-SignedProposalReceipt) { throw 'CONFLICTING_SIGNED_ARCHIVE_ACCEPTED' }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal)) -cne $different -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($signedArchive)) -cne [Convert]::ToBase64String($archivedCipher)) {
+    throw 'CONFLICTING_SIGNED_ARCHIVE_CHANGED_EVIDENCE'
+  }
+  [IO.File]::Delete($script:SignedReceiptJournal) # isolated fixture only
+  foreach ($obstruction in @('corrupt','directory')) {
+    $fixtureBody = $signedBody.Clone()
+    $fixtureBody.request_id = if ($obstruction -ceq 'corrupt') { 'c'*32 } else { 'd'*32 }
+    $fixtureArchive = $script:SignedReceiptJournal + '.acked-' + $fixtureBody.request_id + '.bin'
+    if ($obstruction -ceq 'corrupt') { [IO.File]::WriteAllBytes($fixtureArchive,[byte[]]@(1,2,3)) }
+    else { [void][IO.Directory]::CreateDirectory($fixtureArchive) }
+    Save-CommandResult $fixtureBody $script:SignedReceiptJournal
+    $pending = [Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal))
+    $script:SignedAck = @{status='acknowledged';request_id=$fixtureBody.request_id;executed=$true}
+    $script:SignedReceiptRetryAt=[DateTime]::MinValue
+    if (Flush-SignedProposalReceipt) { throw "OBSTRUCTED_SIGNED_ARCHIVE_ACCEPTED:$obstruction" }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal)) -cne $pending) {
+      throw 'OBSTRUCTED_SIGNED_ARCHIVE_LOST_PENDING_EVIDENCE'
+    }
+    if ($obstruction -ceq 'corrupt') {
+      if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($fixtureArchive)) -cne 'AQID') { throw 'CORRUPT_ARCHIVE_REWRITTEN' }
+    } elseif (![IO.Directory]::Exists($fixtureArchive)) { throw 'ARCHIVE_DIRECTORY_REMOVED' }
+    [IO.File]::Delete($script:SignedReceiptJournal) # isolated fixture only
+  }
+  $script:SignedAck = @{status='acknowledged';request_id=$signedBody.request_id;executed=$true}
+  Write-Host 'PASS: exact signed ciphertext and ACK are archived before cleanup; retry readback is idempotent and conflicting/obstructed archives preserve pending evidence.'
   # Legacy invalid receipts and ambiguous filesystem states must veto claims.
   $legacyInvalid = $script:SignedReceiptJournal + '.invalid'
   [IO.File]::WriteAllBytes($legacyInvalid,[byte[]]@(7,8,9))
