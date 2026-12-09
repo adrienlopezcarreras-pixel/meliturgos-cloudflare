@@ -16,13 +16,15 @@ export async function awaitStableMain({readRefs, sleep=delay, now=Date.now, quie
  if(![graceMs,advancedAgeMs].every(x=>Number.isSafeInteger(x)&&x>0))throw Error('invalid grace bounds');
  const start=now();
  let graceDeadline=null, graceCandidate=null;
+ let relationChecked=false;
  let refs=await read(),last=refs.main,changedAt=start;
  while(true){
   const elapsed=now()-start;
   if(refs.main===refs.candidate)return {reason:'already-synchronized',main:refs.main,elapsed};
   // Advisory optimization only. Verify both remote refs again before
   // returning early; the actual writer rechecks ancestry independently.
-  if(!graceDeadline && elapsed===0){
+  if(!relationChecked){
+   relationChecked=true;
    let relation=null;
    try{relation=await readRelation(refs);}catch{}
    if(relation==='contains-main'||relation==='diverged'){
@@ -81,7 +83,7 @@ function readVerifiedRelation(refs){
  return 'diverged';
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
- const result=await awaitStableMain({readRefs:readRemoteRefs,readActiveRuns,readRelation:readVerifiedRelation});
+ const result=await awaitStableMain({readRefs:readRemoteRefs,readActiveRuns,readRelation:process.env.CANDIDATE_FORCE_DEBOUNCE==='1'?async()=>null:readVerifiedRelation});
  console.log('CANDIDATE_MAIN_COALESCENCE '+JSON.stringify(result));
  if(process.env.GITHUB_OUTPUT&&result.reason.startsWith('proven-noop-'))appendFileSync(process.env.GITHUB_OUTPUT,'noop_main='+result.main+'\nnoop_candidate='+result.candidate+'\n');
 }
