@@ -33,7 +33,7 @@ export async function evaluateMax2LocalCandidateAdmission(env, evidence, dag = n
   if (!isMax2LocalOnly(env, dag)) return wait('MAX2_LOCAL_MODE_NOT_SELECTED');
   const preflight = evaluateMax2RuntimeAdmissionPreflight(evidence, { localOnly: true });
   if (preflight.kind !== 'MAX2_ADMISSION_PREFLIGHT_VALIDATED') return wait(preflight.code);
-  const local = await readMax2LocalReadiness(env);
+  const local = await readMax2LocalReadiness(env, { requirePinnedModel: true });
   if (!local.ok) return wait(local.code);
   return { kind: 'MAX2_LOCAL_CANDIDATE_ADMISSION_VALIDATED',
     jobId: preflight.jobId, candidateSha: preflight.candidateSha,
