@@ -8,6 +8,7 @@ import { requireAuth } from '../core/security.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
+import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { getAutonomyReadiness } from './autonomy-readiness.js';
 import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isReleaseAutonomyPause, isRollbackAutonomyPause, isOwnerAutonomyStop } from './autonomy-control.js';
 import { AUTONOMY_RUNTIME_CRON } from './autonomy-schedule.js';
@@ -199,7 +200,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       updated_at: control.updated_at,
       owner_control_version: control.owner_control_version,
       max_remembered: control.max_remembered === true,
-      max2_release_reauthorization_required: control.max2_release_reauthorization_required === true || control.max2_cutover != null,
+      max2_release_reauthorization_required: max2OnlyRuntime(env) || control.max2_release_reauthorization_required === true || control.max2_cutover != null,
       owner_stopped: isOwnerAutonomyStop(control),
       repairing: Boolean(control.repair) && !control.repair_invalid,
       repair_state_invalid: control.repair_invalid === true,
@@ -417,6 +418,8 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   }
 
   if (isResume) {
+    const disabled=max2OnlyDisabledReason(env);
+    if(disabled)return Response.json({ok:false,code:disabled},{status:409,headers:{'cache-control':'no-store'}});
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
     const prepared = await prepareLaunch(env, repo);
     if (!prepared.ok || prepared.readiness?.launch_ready !== true) {
@@ -450,6 +453,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const body = await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
     const max2Requested=Object.hasOwn(body||{},'max2_cutover');
+    const disabled=max2OnlyDisabledReason(env);
+    if(enabled&&disabled)return Response.json({ok:false,code:disabled},{status:409,headers:{'cache-control':'no-store'}});
+    if(enabled&&max2OnlyRuntime(env)&&max2Requested&&body.max2_cutover?.executionPolicy!=='LOCAL_ONLY')
+      return Response.json({ok:false,code:'MAX2_LOCAL_ONLY_REQUIRED'},{status:409,headers:{'cache-control':'no-store'}});
     if(max2Requested&&(!enabled||env.MEL_MAX2_RUNTIME_ENABLED!=='true'))
       return Response.json({ok:false,code:'MAX2_CUTOVER_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
     if(max2Requested&&body.max2_cutover?.executionPolicy==='LOCAL_ONLY'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')
