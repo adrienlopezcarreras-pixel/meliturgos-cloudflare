@@ -129,3 +129,79 @@ export function requireFreshDecryptedSnapshot(snapshot, {
     fail('ISOLATED_R2_SNAPSHOT_STALE');
   return true;
 }
+
+// A complete R2 listing is preferable. If the REST API omits pagination
+// metadata, use the canonical registered backup index as a distinct source.
+// This proves neither complete R2 listing nor the latest unregistered object.
+const REGISTERED_BACKUP_SQL = `SELECT id, object_key, created_at,
+ json_extract(metadata_json, '$.createdAt') AS snapshot_created_at,
+ json_extract(metadata_json, '$.integritySha256') AS integrity_sha256,
+ json_extract(metadata_json, '$.restoreIntegritySha256') AS restore_integrity_sha256,
+ json_extract(metadata_json, '$.verified') AS verified,
+ json_extract(metadata_json, '$.encrypted') AS encrypted,
+ json_extract(metadata_json, '$.restoreVerified') AS restore_verified
+ FROM backup_objects
+ WHERE object_key = 'backups/system/' || id || '.enc.json'
+ ORDER BY created_at DESC, id DESC LIMIT 1`;
+
+export async function discoverLatestRegisteredEncryptedSnapshot({
+ accountId, apiToken, databaseId, fetchImpl=fetch,
+ now=Date.now(), maxAgeMs=DEFAULT_AUTO_RESTORE_MAX_AGE_MS,
+}={}) {
+ if (!/^[a-f0-9]{32}$/i.test(String(accountId||'')) || !String(apiToken||'').trim() ||
+     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(String(databaseId||'')) ||
+     !Number.isFinite(now) || !Number.isSafeInteger(maxAgeMs) || maxAgeMs<=0 || maxAgeMs>7*24*60*60*1000)
+  fail('ISOLATED_REGISTERED_BACKUP_CONFIG_INVALID');
+ let response;
+ try {
+  response=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+accountId+'/d1/database/'+databaseId+'/query',{
+   method:'POST',redirect:'error',signal:AbortSignal.timeout(30000),
+   headers:{authorization:'Bearer '+apiToken,'content-type':'application/json'},
+   body:JSON.stringify({sql:REGISTERED_BACKUP_SQL}),
+  });
+ } catch {fail('ISOLATED_REGISTERED_BACKUP_TRANSPORT_FAILED');}
+ if(!response?.ok)fail([401,403].includes(response?.status)?'ISOLATED_REGISTERED_BACKUP_ACCESS_DENIED':'ISOLATED_REGISTERED_BACKUP_QUERY_FAILED');
+ if(!response.body)fail('ISOLATED_REGISTERED_BACKUP_RESPONSE_INVALID');
+ const parts=[];let total=0;
+ try {
+  for await(const part of response.body){
+   total+=part.byteLength;
+   if(total>65536)fail('ISOLATED_REGISTERED_BACKUP_RESPONSE_TOO_LARGE');
+   parts.push(Buffer.from(part));
+  }
+ } catch(error) {
+  if(error?.code==='ISOLATED_REGISTERED_BACKUP_RESPONSE_TOO_LARGE')throw error;
+  fail('ISOLATED_REGISTERED_BACKUP_TRANSPORT_FAILED');
+ }
+ let data;
+ try{data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts,total)));}
+ catch{fail('ISOLATED_REGISTERED_BACKUP_RESPONSE_INVALID');}
+ const result=data?.result?.[0];
+ if(data?.success!==true||!Array.isArray(data.result)||data.result.length!==1||
+    result?.success!==true||!Array.isArray(result.results)||result.results.length>1||
+    (result.meta?.changed_db!==undefined&&result.meta.changed_db!==false)||
+    (result.meta?.changes!==undefined&&result.meta.changes!==0)||
+    (result.meta?.rows_written!==undefined&&result.meta.rows_written!==0))
+  fail('ISOLATED_REGISTERED_BACKUP_RESPONSE_INVALID');
+ if(!result.results.length)fail('ISOLATED_REGISTERED_BACKUP_NOT_FOUND');
+ const row=result.results[0];
+ if(typeof row?.id!=='string'||!/^[A-Za-z0-9._-]{1,160}$/.test(row.id)||
+    row.object_key!=='backups/system/'+row.id+'.enc.json'||
+    !ENCRYPTED_SNAPSHOT_KEY.test(row.object_key)||
+    row.verified!==1||row.encrypted!==1||row.restore_verified!==1||
+    typeof row.integrity_sha256!=='string'||!/^[a-f0-9]{64}$/.test(row.integrity_sha256)||
+    row.restore_integrity_sha256!==row.integrity_sha256||
+    !Number.isSafeInteger(row.created_at)||Date.parse(row.snapshot_created_at)!==row.created_at)
+  fail('ISOLATED_REGISTERED_BACKUP_METADATA_INVALID');
+ requireFreshDecryptedSnapshot({createdAt:row.snapshot_created_at},{now,maxAgeMs});
+ return {key:row.object_key,integritySha256:row.integrity_sha256,selectionSource:'REGISTERED_D1_INDEX'};
+}
+
+export async function discoverAutomaticEncryptedSnapshot(options={}, {discoverRegistered}={}) {
+ try{
+  return {key:await discoverLatestEncryptedSnapshotKey(options),integritySha256:null,selectionSource:'COMPLETE_R2_LIST'};
+ }catch(error){
+  if(!['ISOLATED_R2_LIST_PAGINATION_METADATA_MISSING','ISOLATED_R2_LIST_TRUNCATION_UNCONFIRMED'].includes(error?.code)||typeof discoverRegistered!=='function')throw error;
+  return discoverRegistered();
+ }
+}
