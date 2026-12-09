@@ -334,3 +334,20 @@ test('MAX2_ONLY rejects an explicit metered cutover even with both flags enabled
  assert.equal(r.status,409);assert.equal((await r.json()).code,'MAX2_LOCAL_ONLY_REQUIRED');
  assert.equal(options.autonomyControlState.control,null);assert.equal(calls,0);
 });
+
+test('authenticated state observes MAX2 configuration without starting a cycle', async () => {
+  for (const [flags, reason] of [[{},'MAX2_RUNTIME_DISABLED'],[{MEL_MAX2_RUNTIME_ENABLED:'true'},'MAX2_LOCAL_RUNTIME_DISABLED'],[{MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'},null]]) {
+    const f=fixture();
+    const env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_DEPLOYED_GIT_SHA:CANDIDATE_HEAD_SHA,...flags};
+    const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/state',{headers:{authorization:authHeader()}}),env,{repository:f.repository,roadmap:TEST_ROADMAP});
+    assert.equal(response.status,200);
+    const d=(await response.json()).runtime_configuration;
+    assert.equal(d.engine,'MAX2_ONLY');
+    assert.equal(d.runtime_enabled,flags.MEL_MAX2_RUNTIME_ENABLED==='true');
+    assert.equal(d.local_runtime_enabled,flags.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true');
+    assert.equal(d.disabled_reason,reason);
+    assert.equal(d.deployed_sha,CANDIDATE_HEAD_SHA);
+    assert.equal(d.local_execution_proven,false);
+    assert.equal(f.aiCalls.length,0);
+  }
+});
