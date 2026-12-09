@@ -84,7 +84,7 @@ jobs:
         shell: powershell
         run: .\tests\windows\companion-inference-no-bootstrap-smoke.ps1
       - if: steps.scope.outputs.runtime == 'true'
-        - run: node --test tests/gen2/companion-inference-no-bootstrap.test.mjs tests/gen2/companion-ai-prevalidation-runtime.test.mjs tests/gen2/companion-prebootstrap-deadline.test.mjs
+        run: node --test tests/gen2/companion-inference-no-bootstrap.test.mjs tests/gen2/companion-ai-prevalidation-runtime.test.mjs tests/gen2/companion-prebootstrap-deadline.test.mjs
       - name: Check real cooperative HTTP transport against local fake server
         if: steps.scope.outputs.runtime == 'true'
         shell: powershell
