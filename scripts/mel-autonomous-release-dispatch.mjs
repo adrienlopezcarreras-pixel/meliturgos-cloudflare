@@ -78,6 +78,9 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
   }
   // A push-triggered request keeps releases batched: at most one per window.
   const window = Number(batchWindowMs) || 0;
+  if (window > 0 && releaseRuns.some(row => !Number.isFinite(Date.parse(row?.created_at || '')))) {
+    throw new Error('RELEASE_HISTORY_TIMESTAMP_INVALID');
+  }
   if (window > 0 && releaseRuns.some(row => now - Date.parse(row?.created_at || '') < window)) {
     return { accepted: false, reason: 'RELEASE_BATCH_WINDOW', main_sha: mainSha, release_branch: RELEASE_BRANCH };
   }
