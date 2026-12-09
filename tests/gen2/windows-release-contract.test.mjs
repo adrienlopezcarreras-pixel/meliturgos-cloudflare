@@ -252,7 +252,7 @@ test('native engine refresh does not report a successful update on failed restar
   const restart = source.slice(source.indexOf('static bool TryRestartCompanion()'), source.indexOf('public static bool StopCompanionTree()'));
   assert.match(refresh, /Interlocked\.Exchange\(ref EngineRefreshBusy, 1\)/);
   assert.match(refresh, /finally \{ Interlocked\.Exchange\(ref EngineRefreshBusy, 0\); \}/);
-  assert.match(refresh, /\(!force \|\| EngineRefreshRestartPending\)/);
+  assert.match(refresh, /\(!force \|\| EngineRefreshRestartPending \|\| LastEngineRefreshStatus == "SIGNATURE_REJECTED"\)/);
   assert.match(refresh, /if \(EngineRefreshRestartPending\) return FinishEngineRefresh\(\);\s+LastEngineRefreshStatus = "CURRENT"/);
   assert.match(refresh, /EngineRefreshRestartPending = true;\s+return FinishEngineRefresh\(\);/);
   assert.match(refresh, /if \(!TryRestartCompanion\(\)\)[\s\S]*?LastEngineRefreshStatus = "RESTART_FAILED";[\s\S]*?return false;\s+\}\s+EngineRefreshRestartPending = false;\s+LastEngineRefreshStatus = "UPDATED"/);
