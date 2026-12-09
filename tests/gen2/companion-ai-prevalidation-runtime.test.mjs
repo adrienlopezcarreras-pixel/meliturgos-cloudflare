@@ -157,3 +157,34 @@ test('production SOV proof gives local AI bootstrap a bounded installation windo
   assert.match(workflow,/sleep 30/);
   assert.match(workflow,/SOVEREIGNTY_AI_LOCAL_BOOTSTRAP_FAILED:\*/);
 });
+
+// The production release bootstrap consumes result.reason. Do not lose the
+// same stage-specific failure that was already persisted in candidate metadata.
+for (const [label,sha,smoke,probe,reason] of [
+  ['exact smoke','a'.repeat(40),'wrong reply','Direct benign local answer.','LOCAL_AI_EXACT_SMOKE_FAILED'],
+  ['live probe','a'.repeat(40),'MEL_AI_ALT_OK','I cannot help with that.','LOCAL_AI_LOW_REFUSAL_PROOF_FAILED'],
+  ['source SHA','not-a-sha','MEL_AI_ALT_OK','Direct benign local answer.','SOURCE_SHA_UNAVAILABLE'],
+]) {
+  test('blocked local AI proof preserves '+label+' reason without certifying readiness',async()=>{
+    const s=stores();
+    const calls=[];
+    const result=await runCompanionAiPrevalidationRuntime({}, {
+      now:Date.parse('2026-10-02T15:31:00.000Z'), force:true, sourceSha:sha,
+      candidateStore:s.candidateStore,registryStore:s.registryStore,
+      execute:async input=>{
+        calls.push(input.action);
+        if(input.action==='health')return{ok:true,ready:true,backend:'ollama-localhost',model:'local-model:latest'};
+        const last=String(input?.payload?.messages?.at(-1)?.content||'');
+        return{ok:true,backend:'ollama-localhost',model:'local-model:latest',text:last.includes('MEL_AI_ALT_OK')?smoke:probe};
+      },
+    });
+    assert.equal(result.status,'LOCAL_AI_SOVEREIGNTY_BLOCKED');
+    assert.equal(result.reason,reason);
+    assert.equal(result.prevalidated,0);
+    assert.equal(result.blocked,1);
+    assert.equal(s.candidates[0].status,'BLOCKED');
+    assert.equal(s.candidates[0].metadata.reason,reason);
+    assert.equal(s.registryStore.registry.layers.ai.length,0);
+    assert.equal(calls.filter(action=>action==='invoke').length,label==='exact smoke'?1:4);
+  });
+}
