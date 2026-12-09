@@ -1,38 +1,49 @@
 name: capture-candidate-preview
 
 on:
-  push:
-    branches:
-      - candidate/mel-clean-autonomy
-    paths:
-      - 'src/**'
-      - 'worker.js'
-      - 'wrangler.jsonc'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'public/**'
-      - 'assets/**'
-      - 'index.html'
-      - 'vite.config.*'
-      - 'scripts/**'
-      - '!scripts/github-action-relay-runner.mjs'
-      - '!scripts/github-action-relay-stale-queue.mjs'
+  workflow_run:
+    workflows: [deploy-candidate-preview]
+    types: [completed]
+    branches: [candidate/mel-clean-autonomy]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: meliturgos-preview-capture
+  group: meliturgos-preview-capture-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: true
 
 jobs:
   capture:
+    # Never grant secrets to fork, repair branch or failed workflow_run code.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/candidate/mel-clean-autonomy') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'candidate/mel-clean-autonomy' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/deploy-candidate-preview.yml' &&
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch'))
+    env:
+      CAPTURE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout exact candidate SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CAPTURE_SHA }}
+          persist-credentials: false
+      - name: Verify canonical candidate is still current before accessing credentials
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$CAPTURE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$CAPTURE_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/candidate/mel-clean-autonomy" --jq '.object.sha')" = "$CAPTURE_SHA"
 
       - name: Derive isolated preview credential
         shell: bash
@@ -49,6 +60,17 @@ jobs:
           echo "MEL_PREVIEW_PASSWORD=${PREVIEW_PASSWORD}" >> "$GITHUB_ENV"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+      - name: Verify live isolated Preview matches exact capture SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --max-time 20 \
+            --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
+            --header 'Cache-Control: no-cache' \
+            'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/api/gen2/shardvault/code-source/expectation' | \
+            node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const p=JSON.parse(s);if(p.ok!==true||p.status!=="EXACT_DEPLOYMENT_EXPECTATION"||p.deployed_sha!==process.env.CAPTURE_SHA)process.exit(1)})'
+          echo "PREVIEW_CAPTURE_EXACT_SHA_VERIFIED $CAPTURE_SHA"
 
       - name: Verify deployed browser login surface
         shell: bash
@@ -115,7 +137,7 @@ jobs:
           NODE
           test -s preview-root.html
           test -s normal-runtime.js
-          echo "Exact candidate UI rendered from ${GITHUB_SHA}."
+          echo "Exact candidate UI rendered from ${CAPTURE_SHA}."
       - name: Prepare faithful browser renders for every theme
         shell: bash
         run: |
@@ -178,10 +200,21 @@ jobs:
           done
           ls -lh theme-screenshots
 
+      - name: Reverify live Preview SHA before publishing screenshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail --max-time 20 \
+            --header "Authorization: Bearer ${MEL_PREVIEW_PASSWORD}" \
+            --header 'Cache-Control: no-cache' \
+            'https://meliturgos-preview.adrien-lopezcarreras.workers.dev/api/gen2/shardvault/code-source/expectation' | \
+            node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const p=JSON.parse(s);if(p.ok!==true||p.status!=="EXACT_DEPLOYMENT_EXPECTATION"||p.deployed_sha!==process.env.CAPTURE_SHA)process.exit(1)})'
+          echo "PREVIEW_CAPTURE_EXACT_SHA_VERIFIED $CAPTURE_SHA"
+
       - name: Upload all preview theme screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: mel-preview-themes-${{ github.sha }}
+          name: mel-preview-themes-${{ env.CAPTURE_SHA }}
           path: theme-screenshots/*.png
           if-no-files-found: error
           retention-days: 3
