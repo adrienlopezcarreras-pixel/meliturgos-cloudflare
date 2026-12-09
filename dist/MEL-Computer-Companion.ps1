@@ -1274,6 +1274,32 @@ function Get-SignedActivationTitle([IntPtr]$Window,[string]$ExpectedProcess) {
   return $title.ToString()
 }
 
+# Read-only veto for both existing remote execution lanes. The marker is
+# never a permission grant; the future authenticated local adapter must
+# share the actual native execution boundary before creating it in MEL.
+# Do not delete it during restart, receipt delivery or ordinary polling.
+function Test-ViaLocalSlotQuarantined {
+  try {
+    if ([string]::IsNullOrWhiteSpace($MelDir) -or -not [IO.Path]::IsPathRooted($MelDir)) { return $true }
+    $directory = [IO.Path]::GetFullPath($MelDir)
+    $root = [IO.Path]::GetPathRoot($directory)
+    if ($root -cnotmatch '^[A-Za-z]:\\$' -or ([IO.DriveInfo]::new($root)).DriveType -ne [IO.DriveType]::Fixed) { return $true }
+    $part = [IO.DirectoryInfo]::new($directory)
+    while ($null -ne $part) {
+      if (-not $part.Exists -or ($part.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+      $part = $part.Parent
+    }
+    $marker = Join-Path $directory 'via-local-slot-unreconciled.v1'
+    try {
+      [void][IO.File]::GetAttributes($marker)
+      return $true
+    } catch {
+      # Only a genuinely absent leaf in the checked directory is open.
+      return ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException])
+    }
+  } catch { return $true }
+}
+
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""; $consentPath="not_evaluated"
   try {
@@ -1285,6 +1311,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
+    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $action=[string]$Proposal.action; $payload=$Proposal.payload
     $isAltTab=$action -ceq "windows.input.key" -and [string]$payload.key -eq "ALT+TAB"
     $isTaskbarClick=$action -ceq "windows.taskbar.click"
@@ -1481,6 +1508,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $stage="server_authorize"
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
     $auth=Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
@@ -1500,6 +1528,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($useSession -and -not (Test-SignedControlSession $session $grantTarget $action $launch -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)){
       throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
     }
+    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $stage="execute"
     if($action -eq "windows.app.open"){
       $current=Resolve-SignedApp $app
@@ -1776,7 +1805,31 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
 $script:SignedProposalActiveUntil = [DateTime]::MinValue
 function Flush-SignedProposalReceipt {
   $journal = $script:SignedReceiptJournal
-  if (-not [IO.File]::Exists($journal)) { return $true }
+  # The old engine archived unreadable receipts at this fixed sibling path.
+  # Their presence is unresolved evidence, not proof of non-execution.
+  try {
+    [void][IO.File]::GetAttributes($journal + ".invalid")
+    $script:SignedReceiptDeliveryState = "historical_quarantine"
+    return $false
+  } catch {
+    if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {
+      $script:SignedReceiptDeliveryState = "journal_unavailable"
+      return $false
+    }
+  }
+  # File.Exists also returns false for inaccessible paths and directories.
+  # Only an absent leaf may be interpreted as no pending signed receipt.
+  try {
+    $attributes = [IO.File]::GetAttributes($journal)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      $script:SignedReceiptDeliveryState = "journal_unavailable"
+      return $false
+    }
+  } catch {
+    if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return $true }
+    $script:SignedReceiptDeliveryState = "journal_unavailable"
+    return $false
+  }
   if ([DateTime]::UtcNow -lt $script:SignedReceiptRetryAt) { return $false }
   $script:SignedReceiptRetryAt = [DateTime]::UtcNow.AddSeconds(5)
   try {
@@ -1790,27 +1843,24 @@ function Flush-SignedProposalReceipt {
         throw "SIGNED_PROPOSAL_RECEIPT_JOURNAL_INVALID"
       }
     } catch {
-      $quarantine = $journal + ".invalid"
-      if ([IO.File]::Exists($quarantine)) {
-        [IO.File]::Replace($journal,$quarantine,[NullString]::Value)
-      } else {
-        [IO.File]::Move($journal,$quarantine)
-      }
-      $script:SignedReceiptRetryAt = [DateTime]::MinValue
+      # Keep the original encrypted evidence in place. An unreadable
+      # receipt is not a settled action; both execution lanes must wait.
       $script:SignedReceiptDeliveryState = "quarantined"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_QUARANTINED"
-      return $true
+      return $false
     }
     if ($body.computer_id -cne $ComputerId -or
         [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
-      [IO.File]::Delete($journal)
+      # Expiry or a changed device is not proof of non-execution.
+      # Preserve the ciphertext until an authorized reconciliation exists.
       $script:SignedReceiptDeliveryState = "expired_or_device_changed"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_EXPIRED_OR_DEVICE_CHANGED"
-      return $true
+      return $false
     }
     Assert-LocalRemoteAccess
     $ack = Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 2
-    if ($ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or $ack.executed -cne $body.executed) {
+    if ($null -eq $ack -or $ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or
+        $ack.executed -isnot [bool] -or $ack.executed -cne $body.executed) {
       throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
     }
     [IO.File]::Delete($journal)
@@ -1839,6 +1889,7 @@ function Flush-SignedProposalReceipt {
 function Poll-SignedProposalOnce([int]$WaitMs = 0) {
   try {
     if (-not (Flush-SignedProposalReceipt)) { return }
+    if (Test-ViaLocalSlotQuarantined) { return }
     if(((Get-Date)-$script:SignedProposalCapabilitiesAt).TotalSeconds -ge 30){
       $caps=Invoke-MelJson -Path "/api/computer/v1/proposals/capabilities" -Method "GET" -TimeoutSec 8
       if($caps.ok -ne $true -or $caps.schema -ne "vi.companion.proposal-capabilities.v1" -or $caps.computer_id -cne $ComputerId){throw "SIGNED_PROPOSAL_CAPABILITIES_INVALID"}
@@ -4759,6 +4810,7 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
   # the connection or authorization probe cannot be verified.
   if ($script:MelExitRequested) { throw "COMPUTER_LOCAL_STOP_ACTIVE" }
   Assert-LocalRemoteAccess
+  if (Test-ViaLocalSlotQuarantined) { throw "COMPUTER_LOCAL_SLOT_QUARANTINED" }
   if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
   try {
     $uri = "$Server/api/computer/v1/control-state?command_id=$([uri]::EscapeDataString($commandId))"
@@ -5792,7 +5844,17 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   }
 }
 function Flush-CommandResult {
-  if (-not [System.IO.File]::Exists($script:ResultJournal)) { return $true }
+  try {
+    $attributes = [IO.File]::GetAttributes($script:ResultJournal)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      $script:CommandQueueState = "journal_read_failed"
+      return $false
+    }
+  } catch {
+    if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return $true }
+    $script:CommandQueueState = "journal_read_failed"
+    return $false
+  }
   $failureState = "journal_read_failed"
   try {
     $encrypted = [System.IO.File]::ReadAllBytes($script:ResultJournal)
@@ -5998,6 +6060,7 @@ function Process-Command($command) {
   $script:CommandAppCleanup = $null
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
+    if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
     if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
       if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
         throw "CLEANUP_SESSION_MISMATCH"
@@ -6032,6 +6095,7 @@ function Process-Command($command) {
       return
     }
     foreach ($step in @($command.plan.steps)) {
+      if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
       if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
       $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
     }
@@ -6105,9 +6169,28 @@ while (-not $script:MelExitRequested) {
     $failureState = "proposal_poll_failed"
     $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
+    # Drain both journals before either lane can claim a new action.
+    # Evaluate independently so one pending receipt cannot starve the other.
+    $genericReceiptReady = Flush-CommandResult
+    $signedReceiptReady = Flush-SignedProposalReceipt
+    if (-not $genericReceiptReady -or -not $signedReceiptReady) {
+      $script:CommandQueueState = "receipt_pending"
+      Start-Sleep -Seconds 2
+      continue
+    }
     Poll-SignedProposalOnce $proposalWait
-    # Do not claim another action while a completed action has no receipt.
+    # A signed action may have produced a new unacknowledged receipt.
+    if (-not (Flush-SignedProposalReceipt)) {
+      $script:CommandQueueState = "receipt_pending"
+      Start-Sleep -Seconds 2
+      continue
+    }
     if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
+    if (Test-ViaLocalSlotQuarantined) {
+      $script:CommandQueueState = "local_slot_quarantined"
+      Start-Sleep -Seconds 2
+      continue
+    }
     $failureState = "claim_failed"
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
     if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }
