@@ -125,12 +125,18 @@ test('Windows runtime validation retains actual PowerShell and Windows Node cove
   assert.match(old,/^on:\n  workflow_dispatch:/m);
   assert.doesNotMatch(old,/^  pull_request:/m);
  }
- const originalBootstrap = bootstrap.slice(bootstrap.indexOf('      - name: Validate PowerShell AST')).trimEnd();
+ const originalBootstrap = bootstrap.slice(bootstrap.indexOf('      - name: Verify no-bootstrap model selection')).trimEnd();
+ const normalized = runtime.replace(/^        if: steps\.scope\.outputs\.runtime == 'true'\n/gm,'').replace(/^      - if: steps\.scope\.outputs\.runtime == 'true'\n        run:/gm,'      - run:');
  const originalCooperative = cooperative.slice(cooperative.indexOf('      - name: Parse Windows Companion')).trimEnd();
  assert.ok(originalBootstrap.startsWith('      - name:'));
  assert.ok(originalCooperative.startsWith('      - name:'));
- assert.ok(runtime.includes(originalBootstrap),'Windows bootstrap steps lost');
- assert.ok(runtime.includes(originalCooperative),'Windows cooperative cancellation steps lost');
+ assert.ok(normalized.includes(originalBootstrap),'Windows bootstrap steps lost');
+ const cooperativeParse = originalCooperative.slice(0, originalCooperative.indexOf('      - name: Check real cooperative HTTP')).trimEnd();
+ const cooperativeRest = originalCooperative.slice(originalCooperative.indexOf('      - name: Check real cooperative HTTP'));
+ assert.ok(normalized.includes(cooperativeParse),'Windows AST/native parse lost');
+ assert.ok(normalized.includes(cooperativeRest),'Windows cooperative cancellation steps lost');
+ assert.ok(normalized.indexOf(cooperativeParse)<normalized.indexOf(originalBootstrap),'AST must precede execution');
+ assert.doesNotMatch(runtime, /- name: Validate PowerShell AST without executing agent/);
  const paths = [
   ".github/workflows/companion-inference-no-bootstrap-ci.yml",
   ".github/workflows/companion-ollama-cooperative-cancel-ci.yml",
@@ -158,4 +164,22 @@ test('Windows runtime validation retains actual PowerShell and Windows Node cove
 ]) assert.ok(entry.includes("      - '"+path+"'"),path);
  assert.match(runtime,/runs-on: windows-latest/);
  assert.match(runtime,/cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
+});
+
+
+test('native fence and runtime share one automatic Windows runner with independent manual fallback', async()=>{
+ const {selectWindowsRuntimeScope}=await import('../scripts/ci/companion-windows-runtime-scope.mjs');
+ const runtime=read('companion-windows-runtime-ci'), fence=read('companion-local-execution-fence');
+ const paths=[".github/workflows/companion-inference-no-bootstrap-ci.yml",".github/workflows/companion-ollama-cooperative-cancel-ci.yml",".github/workflows/companion-windows-runtime-ci.yml","assets/MEL-Computer-Companion.ps1","dist/MEL-Computer-Companion.ps1","src/portability/companion-sovereignty-executor.js","tests/gen2/companion-inference-no-bootstrap.test.mjs","tests/gen2/companion-ollama-cooperative-cancel.test.mjs","tests/windows/companion-inference-no-bootstrap-smoke.ps1","tests/windows/companion-ollama-http-cancel-smoke.ps1","tests/windows/companion-system-exec-liveness-smoke.ps1","windows-companion/ViaLocalExecutionFence.cs","tests/windows/companion-local-slot-quarantine.ps1","tests/windows/companion-local-execution-fence-smoke.cs",".github/workflows/companion-local-execution-fence.yml","tests/ci-validation-policy.test.mjs","scripts/ci/companion-windows-runtime-scope.mjs"];
+ for(const path of paths)assert.ok(runtime.includes("      - '"+path+"'"),path);
+ assert.doesNotMatch(fence,/^  pull_request:/m);assert.match(fence,/^  workflow_dispatch:/m);
+ const normalized=runtime.replace(/^        if: steps\.scope\.outputs\.fence == 'true'\n/gm,'');
+ assert.ok(normalized.includes(fence.slice(fence.indexOf('      - name: Compile isolated native fence')).trimEnd()));
+ assert.deepEqual(selectWindowsRuntimeScope(['assets/MEL-Computer-Companion.ps1']),{runtime:true,fence:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs']),{runtime:false,fence:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-inference-no-bootstrap-smoke.ps1']),{runtime:true,fence:false});
+ for(const path of [".github/workflows/companion-windows-runtime-ci.yml",".github/workflows/companion-local-execution-fence.yml","tests/ci-validation-policy.test.mjs","scripts/ci/companion-windows-runtime-scope.mjs"])assert.deepEqual(selectWindowsRuntimeScope([path]),{runtime:true,fence:true});
+ assert.deepEqual(selectWindowsRuntimeScope([]),{runtime:true,fence:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['unknown']),{runtime:true,fence:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs'],{manual:true}),{runtime:true,fence:true});
 });
