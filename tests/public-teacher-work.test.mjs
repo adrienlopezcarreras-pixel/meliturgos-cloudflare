@@ -98,3 +98,18 @@ test('receipt-backed MAX2 plans never enter legacy public work even with valid T
  marked.result_json.implementation_proposal.max2_receipt_proof={schema:'mel.max2.planning-publication/v1'};
  assert.equal(safeInternalWorkPackage([marked]),null);
 });
+
+test('MAX2_ONLY public Teacher surfaces never advertise legacy internal work packages',async()=>{
+  const {maybeHandlePublicTeacherBridge}=await import('../src/teachers/public-teacher-api.js');
+  const job=approvedJob();
+  const env={MEL_AUTONOMY_ENGINE:'MAX2_ONLY'};
+  const repository={list:async()=>[job]};
+  for(const path of ['work','status','bridge.txt']){
+    const response=await maybeHandlePublicTeacherBridge(new Request('https://mel.test/api/teacher/'+path),env,{repository});
+    const body=JSON.parse(await response.text());
+    if(path==='status')assert.equal(body.internal_work_package_ready,false);
+    else{assert.equal(body.work,null);assert.equal(body.work_available,false);}
+    assert.equal(body.mutation_allowed,false);
+  }
+  assert.ok(safeInternalWorkPackage([job]));
+});

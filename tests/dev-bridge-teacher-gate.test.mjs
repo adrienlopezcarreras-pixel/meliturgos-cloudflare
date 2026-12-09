@@ -203,3 +203,28 @@ test('legacy Teacher transports cannot read, queue, answer or requeue dedicated 
     }
   }
 });
+
+test('MAX2_ONLY closes legacy autonomous Council and Teacher mutation routes without touching owner-chat',async()=>{
+  const {devRuntime}=await import('../src/dev/runtime-api.js');
+  const repo=new D1DevJobRepository(null,{memoryStore:new Map()});
+  const env={MEL_DEV_BRIDGE_TOKEN:'test-bridge-key',MEL_AUTONOMY_ENGINE:'MAX2_ONLY'};
+  Object.defineProperties(env,{AI:{get(){throw Error('UNEXPECTED_AI');}},MEL_CLOUD_AI:{get(){throw Error('UNEXPECTED_CLOUD');}}});
+  const sha='a'.repeat(40);
+  async function pending(id,requested_by){
+    const job=await repo.create({id,requested_by,goal:'Review fixture'});
+    return repo.update(id,{status:'WAITING_TEACHER',result_json:{teacher_bridge:{status:'WAITING_TEACHER',request:{type:'MEL_TEACHER_REVIEW_REQUEST',request_id:id+'-review',target_sha:sha}}}},{expected:job});
+  }
+  const old=await pending('legacy-max','mel-autonomy');
+  const owner=await pending('independent','owner-chat');
+  const call=(path,body)=>devRuntime(new Request('https://mel.test/api/dev-bridge/'+path,{
+    method:'POST',headers:{authorization:'Bearer test-bridge-key','content-type':'application/json'},body:JSON.stringify(body)
+  }),env,{repository:repo});
+  const deny={code:'MAX2_CANONICAL_TEACHER_ROUTE_REQUIRED'};
+  await assert.rejects(call('council',{job_id:old.id}),deny);
+  await assert.rejects(call('teacher/request',{job_id:old.id}),deny);
+  const review=id=>({request_id:id+'-review',target_sha:sha,verdict:'APPROVE_PLAN'});
+  await assert.rejects(call('teacher/reply',review(old.id)),deny);
+  assert.deepEqual(await repo.get(old.id),old);
+  assert.equal((await call('teacher/reply',review(owner.id))).status,200);
+  assert.equal((await repo.get(owner.id)).status,'TEACHER_APPROVED');
+});
