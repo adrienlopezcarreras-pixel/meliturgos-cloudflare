@@ -1,0 +1,26 @@
+name: Companion native closure manifest contract
+on:
+  pull_request:
+    paths:
+      - 'windows-companion/ViaNativeClosureManifest.cs'
+      - 'tests/windows/companion-native-closure-manifest-smoke.cs'
+      - '.github/workflows/companion-native-closure-manifest.yml'
+permissions:
+  contents: read
+jobs:
+  manifest-contract:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Compile and exercise isolated manifest
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-NativeClosureManifestSmoke.exe'
+          $native = (Resolve-Path 'windows-companion\ViaNativeClosureManifest.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-native-closure-manifest-smoke.cs').Path
+          & $csc /nologo /target:exe /main:ViaNativeClosureManifestSmoke /out:$test $native $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'NATIVE_CLOSURE_MANIFEST_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'NATIVE_CLOSURE_MANIFEST_CONTRACT_FAILED' }
