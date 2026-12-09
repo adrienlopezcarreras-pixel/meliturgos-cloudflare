@@ -27,16 +27,20 @@ async function runFile(file) {
   // Node 22+'s test runner can finish after all tests complete even when
   // a fixture leaves an event-loop handle open. The parent still enforces a
   // hard per-file deadline and treats every nonzero exit as a failure.
+  const env = {
+    ...process.env,
+    NODE_OPTIONS: "--no-warnings",
+    // The test suite uses mocked Workers AI bindings. This flag is consumed
+    // only by Node test execution; production Worker environments cannot use
+    // it to bypass the fail-closed zero-cost provenance requirement.
+    MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS: "1",
+  };
+  // An independent child must emit TAP, not the enclosing node:test runner's
+  // private binary IPC protocol when invoked by a nested regression fixture.
+  delete env.NODE_TEST_CONTEXT;
   const cp = spawn(process.execPath, ["--test-force-exit", file], {
     stdio: ["inherit", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      NODE_OPTIONS: "--no-warnings",
-      // The test suite uses mocked Workers AI bindings. This flag is consumed
-      // only by Node test execution; production Worker environments cannot use
-      // it to bypass the fail-closed zero-cost provenance requirement.
-      MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS: "1",
-    }
+    env
   });
   // [GPT6] TAP summaries fit in a bounded tail; never retain the whole test log.
   let out = "";
