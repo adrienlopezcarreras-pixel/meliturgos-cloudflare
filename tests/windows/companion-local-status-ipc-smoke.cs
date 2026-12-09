@@ -120,6 +120,24 @@ internal static class ViaLocalStatusIpcSmoke
                     Console.WriteLine("PASS OBSERVATION_SINGLE_EXCHANGE_DRAIN_FENCE");
                 }
             }
+            var listenerScope=new ViaObservationSession();
+            long listenerRevision=listenerScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,listenerScope.Revision);
+            using(var stopSignal=new ManualResetEvent(false))using(var competingSignal=new ManualResetEvent(false)){
+                Check(listenerScope.AttachListener(listenerRevision,stopSignal)&&!listenerScope.AttachListener(listenerRevision,competingSignal),"OBSERVATION_SINGLE_LISTENER");
+                listenerScope.Revoke();
+                Check(stopSignal.WaitOne(0)&&listenerScope.RemainingListenerMilliseconds(listenerRevision)==0,"OBSERVATION_LISTENER_REVOKE_WAKE");
+                bool renewDenied=false;
+                try{listenerScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,listenerScope.Revision);}
+                catch(InvalidOperationException){renewDenied=true;}
+                Check(renewDenied,"OBSERVATION_LISTENER_RENEW_BEFORE_EXIT_DENIED");
+                listenerScope.CloseListener(listenerRevision,stopSignal);
+                long nextRevision=listenerScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,listenerScope.Revision);
+                Check(listenerScope.AttachListener(nextRevision,competingSignal),"OBSERVATION_LISTENER_RENEW_AFTER_EXIT");
+                listenerScope.CloseListener(listenerRevision,stopSignal);
+                Check(!competingSignal.WaitOne(0)&&listenerScope.RemainingListenerMilliseconds(nextRevision)>0,"OBSERVATION_STALE_LISTENER_CLEANUP_DENIED");
+                listenerScope.CloseListener(nextRevision,competingSignal);
+                Check(competingSignal.WaitOne(0)&&listenerScope.RemainingListenerMilliseconds(nextRevision)==0,"OBSERVATION_LISTENER_EXIT_REVOKES");
+            }
             Console.WriteLine("PASS OBSERVATION_SCOPE_MATCH_AND_REVOCATION");
             // Exercise the outcome classifier even on a session-zero runner.
             // Synthetic lease/payload: not a real IPC or drainage proof.
@@ -173,9 +191,9 @@ internal static class ViaLocalStatusIpcSmoke
             string clientWire="{\"protocol\":\"via.companion.local-observation-client.v1\",\"ticket\":{\"ticket_id\":\""+wireTicket+
                 "\",\"mission\":\"COMPANION\",\"url\":\""+url+"\",\"issued_unix_ms\":\""+(nowMs-1000).ToString(System.Globalization.CultureInfo.InvariantCulture)+
                 "\",\"expires_unix_ms\":\""+(nowMs+10000).ToString(System.Globalization.CultureInfo.InvariantCulture)+
-                "\"},\"window\":{\"hwnd\":\"10\",\"pid\":\"20\",\"thread\":\"30\",\"session\":\"2\",\"creation_filetime\":\"123\"},\"desktop_pid\":\"10\",\"desktop_creation_filetime\":\"101\",\"engine_pid\":\"20\",\"engine_creation_filetime\":\"202\"}";
+                "\"},\"window\":{\"hwnd\":\"10\",\"pid\":\"20\",\"thread\":\"30\",\"session\":\"2\",\"creation_filetime\":\"123\"},\"scope_revision\":\"7\",\"desktop_pid\":\"10\",\"desktop_creation_filetime\":\"101\",\"engine_pid\":\"20\",\"engine_creation_filetime\":\"202\"}";
             var clientRequest=ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire));
-            Check(clientRequest!=null&&clientRequest.MatchesGeneration(10,101,20,202)&&!clientRequest.MatchesGeneration(10,101,20,203),"OBSERVATION_TRANSPORT_EXACT_GENERATION");
+            Check(clientRequest!=null&&clientRequest.ScopeRevision==7&&clientRequest.MatchesGeneration(10,101,20,202)&&!clientRequest.MatchesGeneration(10,101,20,203),"OBSERVATION_TRANSPORT_EXACT_GENERATION");
             Check(ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire.Replace("\"engine_pid\":\"20\"","\"engine_pid\":\"20\",\"engine_pid\":\"20\"")))==null&&
                 ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire+" "))==null&&
                 ViaObservationClientRequest.Parse(new byte[4097])==null,"OBSERVATION_TRANSPORT_STRICT_REQUEST");
@@ -186,6 +204,10 @@ internal static class ViaLocalStatusIpcSmoke
             Check(uncertainReply["outcome"]==ViaObservationExchangeResult.UncertainNotDrained&&uncertainReply["preview_b64"]=="","OBSERVATION_TRANSPORT_UNCERTAIN_NO_CONTENT");
             var partialReply=new JavaScriptSerializer().Deserialize<Dictionary<string,string>>(Encoding.ASCII.GetString(clientRequest.EncodeResult(partial,true)));
             Check(partialReply["outcome"]==ViaObservationExchangeResult.PartialPreviewDrained&&Convert.FromBase64String(partialReply["preview_b64"])[0]==42&&partialReply["sha256"].Length==64,"OBSERVATION_TRANSPORT_PARTIAL_BOUND");
+            var wrongRevision=ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire.Replace("\"scope_revision\":\"7\"","\"scope_revision\":\"8\"")));
+            Check(wrongRevision!=null&&wrongRevision.ScopeRevision==8&&!wrongRevision.MatchesResult(partial)&&wrongRevision.EncodeResult(partial,true)==null,"OBSERVATION_TRANSPORT_WRONG_SCOPE_DENIED");
+            Check(ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire.Replace("\"scope_revision\":\"7\",","")))==null&&
+                ViaObservationClientRequest.Parse(Encoding.ASCII.GetBytes(clientWire.Replace("\"scope_revision\":\"7\"","\"scope_revision\":\"0\"")))==null,"OBSERVATION_TRANSPORT_SCOPE_REQUIRED");
             Console.WriteLine("PASS OBSERVATION_DEDICATED_TRANSPORT_CODEC");
 
             bool missingSourceDenied=false;
