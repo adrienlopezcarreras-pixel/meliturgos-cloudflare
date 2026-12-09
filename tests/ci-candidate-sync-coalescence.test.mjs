@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {awaitStableMain,QUIET_MS,MAX_WAIT_MS,POLL_MS,FINISH_GRACE_MS,hasAdvancedQualification} from '../scripts/ci/candidate-sync-coalescence.mjs';
+import {awaitStableMain,QUIET_MS,MAX_WAIT_MS,POLL_MS,FINISH_GRACE_MS,MAX_RELATION_CHECKS,hasAdvancedQualification} from '../scripts/ci/candidate-sync-coalescence.mjs';
 const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40);
 async function simulate(readRefs,opts={}){
  let time=0;const sleeps=[];
@@ -98,4 +98,28 @@ test('initial ancestry proof still runs when the first remote read consumes time
  let time=0;
  const result=await awaitStableMain({readRefs:async()=>{time+=300;return {main:b,candidate:a};},now:()=>time,sleep:async ms=>{time+=ms;},readRelation:async()=>{time+=100;return 'diverged';}});
  assert.equal(result.reason,'proven-noop-diverged');assert.equal(result.elapsed,700);
+});
+
+
+test('candidate movement during coalescence can prove a no-op immediately',async()=>{
+ let checks=0;
+ const result=await simulate(time=>({main:b,candidate:time<45_000?a:c}),{
+  readRelation:async refs=>{checks++;return refs.candidate===a?'fast-forward':'diverged';}
+ });
+ assert.equal(result.reason,'proven-noop-diverged');
+ assert.equal(result.main,b);assert.equal(result.candidate,c);
+ assert.equal(result.elapsed,45_000);assert.equal(checks,2);
+});
+test('candidate movement rechecks ancestry with a fixed fetch budget',async()=>{
+ let checks=0;
+ const result=await simulate(time=>({main:b,candidate:Math.floor(time/POLL_MS)%2?a:c}),{
+  readRelation:async()=>{checks++;return 'fast-forward';}
+ });
+ assert.equal(result.reason,'quiet');assert.equal(result.elapsed,QUIET_MS);
+ assert.equal(checks,MAX_RELATION_CHECKS);
+ let mainChecks=0;
+ const storm=await simulate(time=>({main:Math.floor(time/POLL_MS)%2?b:c,candidate:a}),{
+  readRelation:async()=>{mainChecks++;return 'fast-forward';}
+ });
+ assert.equal(storm.reason,'bounded');assert.equal(storm.elapsed,MAX_WAIT_MS);assert.equal(mainChecks,1);
 });

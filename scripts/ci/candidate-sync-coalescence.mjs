@@ -9,6 +9,7 @@ export const MAX_WAIT_MS = 300_000;
 export const POLL_MS = 15_000;
 export const ADVANCED_RUN_AGE_MS = 240_000;
 export const FINISH_GRACE_MS = 120_000;
+export const MAX_RELATION_CHECKS = 3;
 const SHA = /^[a-f0-9]{40}$/;
 export async function awaitStableMain({readRefs, sleep=delay, now=Date.now, quietMs=QUIET_MS, maxWaitMs=MAX_WAIT_MS, pollMs=POLL_MS, readActiveRuns=async()=>[], readRelation=async()=>null, graceMs=FINISH_GRACE_MS, advancedAgeMs=ADVANCED_RUN_AGE_MS}){
  if(![quietMs,maxWaitMs,pollMs].every(x=>Number.isSafeInteger(x)&&x>0)||quietMs>maxWaitMs||pollMs>quietMs)throw Error('invalid coalescence bounds');
@@ -16,15 +17,19 @@ export async function awaitStableMain({readRefs, sleep=delay, now=Date.now, quie
  if(![graceMs,advancedAgeMs].every(x=>Number.isSafeInteger(x)&&x>0))throw Error('invalid grace bounds');
  const start=now();
  let graceDeadline=null, graceCandidate=null;
- let relationChecked=false;
+ let relationCandidate=null,relationChecks=0;
  let refs=await read(),last=refs.main,changedAt=start;
  while(true){
   const elapsed=now()-start;
   if(refs.main===refs.candidate)return {reason:'already-synchronized',main:refs.main,elapsed};
   // Advisory optimization only. Verify both remote refs again before
   // returning early; the actual writer rechecks ancestry independently.
-  if(!relationChecked){
-   relationChecked=true;
+  // A candidate update can make the pending fast-forward unnecessary.
+  // Recheck only on candidate movement, with a fixed budget: a main-only
+  // merge storm must never cause unbounded fetches or extend the debounce.
+  if(refs.candidate!==relationCandidate&&relationChecks<MAX_RELATION_CHECKS){
+   relationCandidate=refs.candidate;
+   relationChecks++;
    let relation=null;
    try{relation=await readRelation(refs);}catch{}
    if(relation==='contains-main'||relation==='diverged'){

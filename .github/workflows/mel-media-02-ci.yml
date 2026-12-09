@@ -31,7 +31,6 @@ on:
       - 'src/pages/chat-rich-renderer.js'
       - 'src/visual-final-entry.js'
       - '.github/workflows/workers-ai-zero-cost-proof-refresh.yml'
-      - '.github/workflows/mel-media-02-ci.yml'
 
 permissions:
   contents: read
