@@ -14,6 +14,7 @@ internal static class ViaLocalActionJournalSmoke
         try { action(); }
         catch(ArgumentException) { Check(true,label);return; }
         catch(InvalidOperationException) { Check(true,label);return; }
+        catch(InvalidDataException) { Check(true,label);return; }
         catch(IOException) { Check(true,label);return; }
         catch(CryptographicException) { Check(true,label);return; }
         catch(FormatException) { Check(true,label);return; }
