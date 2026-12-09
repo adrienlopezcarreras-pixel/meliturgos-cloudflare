@@ -68,3 +68,27 @@ test('only an advanced active run on the exact candidate SHA receives bounded fi
  assert.equal(synchronized.reason,'already-synchronized');
  assert.equal(synchronized.elapsed,QUIET_MS+POLL_MS);
 });
+
+
+test('verified no-op ancestry avoids quiet wait without affecting actual fast-forwards',async()=>{
+ for(const relation of ['contains-main','diverged']){
+  const p=await simulate(()=>({main:b,candidate:a}),{readRelation:async()=>relation});
+  assert.equal(p.reason,'proven-noop-'+relation);
+  assert.equal(p.elapsed,0);assert.equal(p.main,b);assert.equal(p.candidate,a);assert.deepEqual(p.sleeps,[]);
+ }
+ const ff=await simulate(()=>({main:b,candidate:a}),{readRelation:async()=>'fast-forward'});
+ assert.equal(ff.elapsed,QUIET_MS);
+ const unavailable=await simulate(()=>({main:b,candidate:a}),{readRelation:async()=>{throw Error('fetch unavailable')}});
+ assert.equal(unavailable.elapsed,QUIET_MS);
+ let reads=0,relations=0;
+ const changed=await simulate(()=>({main:++reads===1?b:c,candidate:a}),{readRelation:async()=>++relations===1?'diverged':'fast-forward'});
+ assert.equal(changed.reason,'quiet');assert.equal(changed.main,c);assert.equal(changed.elapsed,QUIET_MS);
+});
+test('writer rechecks no-op shortcut snapshot before existing ancestry and proof gates',()=>{
+ const w=readFileSync(new URL('../.github/workflows/candidate-fast-forward.yml',import.meta.url),'utf8');
+ assert.match(w,/NOOP_MAIN: .*steps\.coalesce\.outputs\.noop_main/);
+ assert.match(w,/NOOP_CANDIDATE: .*steps\.coalesce\.outputs\.noop_candidate/);
+ assert.ok(w.indexOf('CANDIDATE_NOOP_PROOF_SUPERSEDED')<w.indexOf('git merge-base --is-ancestor'));
+ assert.match(w,/CANDIDATE_NOOP_PROOF_SUPERSEDED; restoring coalescence"\n            node scripts\/ci\/candidate-sync-coalescence\.mjs/);
+ assert.match(w,/git push origin origin\/main:refs\/heads\/candidate\/mel-clean-autonomy/);
+});
