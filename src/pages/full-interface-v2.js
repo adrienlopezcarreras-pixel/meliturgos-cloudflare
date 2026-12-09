@@ -980,6 +980,7 @@ function renderAutonomy(state){
   autonomyControl={...autonomyControl,...control};
   const watchdog=state?.progress_watchdog||state?.watchdog||{};
   const maxEnabled=autonomyControl.paused!==true&&autonomyControl.max_autonomy===true;
+  const runtimeBlock=state?.runtime_configuration?.disabled_reason||null;
   const wdStatus=String(watchdog?.status||'UNKNOWN').toUpperCase();
   const tripped=watchdog?.tripped===true;
   const badge=qs('#autonomyBadge');
@@ -989,6 +990,7 @@ function renderAutonomy(state){
   if(awaitingOwnerLaunch){badgeText='À ACTIVER';modeText='Release terminée. Active MAX ou reprends MEL.'}
   else if(releasePause){badgeText='MISE EN PROD';modeText='Pause de release · validation requise'+(autonomyControl.max_remembered?' · choix MAX conservé':'')}
   else if(autonomyControl.paused===true){badgeText='PAUSE';modeText='En pause'+(autonomyControl.reason?' · '+autonomyControl.reason:'')}
+  else if(maxEnabled&&runtimeBlock){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='Moteur désactivé · '+runtimeBlock}
   else if(maxEnabled&&autonomyControl.repairing){badgeText='MAX RÉPARE';modeText='Réparation automatique · autres missions en pause'}
   else if(maxEnabled&&tripped){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='MAX 100 % bloqué'}
   else if(maxEnabled&&wdStatus==='ADVANCING'){badgeText='MAX AVANCE';badgeKind='good';modeText='MAX 100 % · progression mesurée'}
@@ -1001,7 +1003,7 @@ function renderAutonomy(state){
   const counters=watchdog?.counters&&typeof watchdog.counters==='object'?watchdog.counters:null;
   const progress=qs('#autonomyProgress');
   if(progress){
-    progress.textContent=!maxEnabled?'—':tripped
+    progress.textContent=!maxEnabled?'—':runtimeBlock?'BLOQUÉ · '+runtimeBlock:tripped
       ?'BLOQUÉ · '+String(watchdog.last_block_reason||'aucun progrès mesurable')
       :wdStatus==='ADVANCING'
         ?'AVANCE · dernier progrès '+String(watchdog.last_advanced_at||'mesuré')
@@ -1015,12 +1017,20 @@ function renderAutonomy(state){
     :'—';
   const next=state?.next;
   qs('#autonomyNext').textContent=next?.id?(next.id+' · '+next.title):'Aucune nouvelle étape sélectionnée';
-  const maxWaiting=autonomyControl.paused===true&&autonomyControl.max_remembered===true;const maxLabel=maxEnabled?'MAX actif · Arrêter':maxWaiting?'MAX en attente (pause)':'Activer MAX 100%';const max=qs('#melFullMax');if(max){max.disabled=releasePause;max.classList.toggle('max-active',maxEnabled||maxWaiting);max.textContent=maxLabel;max.title=maxEnabled?'MAX est actif : MEL se développe seule. Cliquer l’arrête.':maxWaiting?'MAX est choisi mais MEL est en pause'+(releasePause?' ; sa reprise exige une release entièrement vérifiée.':' ; « Reprendre MEL » le relance.'):'MAX est arrêté. Cliquer l’active.';}
+  const maxWaiting=autonomyControl.paused===true&&autonomyControl.max_remembered===true;const maxLabel=maxEnabled?(runtimeBlock?'MAX bloqué · Arrêter':!tripped&&wdStatus==='ADVANCING'?'MAX actif · Arrêter':'MAX armé · Arrêter'):maxWaiting?'MAX en attente (pause)':'Activer MAX 100%';const max=qs('#melFullMax');if(max){max.disabled=releasePause;max.classList.toggle('max-active',maxEnabled||maxWaiting);max.textContent=maxLabel;max.title=maxEnabled?'MAX est autorisé par le contrôle propriétaire ; cela ne prouve pas une exécution. Cliquer l’arrête.':maxWaiting?'MAX est choisi mais MEL est en pause'+(releasePause?' ; sa reprise exige une release entièrement vérifiée.':' ; « Reprendre MEL » le relance.'):'MAX est arrêté. Cliquer l’active.';}
   if(qs('#mobileMaxAutonomy')){qs('#mobileMaxAutonomy').textContent=maxLabel;qs('#mobileMaxAutonomy').disabled=releasePause}
   const pause=qs('#melFullStop');if(pause){pause.textContent=releasePause?'Pause de mise en prod…':autonomyControl.paused===true?'Reprendre MEL':'Mettre MEL en pause';pause.disabled=releasePause;pause.title=releasePause?'Une release interrompue reste en pause jusqu’à une nouvelle validation complète.':autonomyControl.paused===true?'Relancer l’autonomie (avec MAX si choisi).':'Arrêter tout développement autonome jusqu’à reprise.';}
   for(const id of ['#melFullCycle','#mobileStartCycle']){const b=qs(id);if(b){b.disabled=autonomyControl.paused===true;b.title=autonomyControl.paused===true?'MEL est en pause : aucun cycle ne peut s’exécuter.':'Lance tout de suite un cycle (sinon il tourne seul chaque minute).'}}
   const act=qs('#melFullActivity');if(act)act.title='Tout ce que MEL fait : travaux, étapes, journal, pont cloud, MEL WORK.';const watch=document.querySelector('.canonical-watch-link');if(watch)watch.title='Ce que la veille a trouvé et ce qu’elle propose de développer.';
   const mobilePause=qs('#mobilePauseAutonomy');if(mobilePause){mobilePause.textContent=releasePause?'Pause de mise en prod…':autonomyControl.paused===true?'Reprendre MEL':'Mettre MEL en pause';mobilePause.disabled=releasePause}
+}
+function runtimeConfigurationText(runtime){
+  if(!runtime)return 'Configuration effective du moteur : inconnue.';
+  const state=value=>value===true?'activé':value===false?'désactivé':'inconnu';
+  return 'Moteur : '+runtime.engine+' · runtime '+state(runtime.runtime_enabled)+' · local '+state(runtime.local_runtime_enabled)
+    +' · SHA déployé : '+(runtime.deployed_sha||'inconnu')+' · SHA autorisé : '+(runtime.launch_approved_sha||'inconnu')
+    +(runtime.sha_match===false?' · SHA distincts':'')+(runtime.disabled_reason?' · '+runtime.disabled_reason:'')
+    +' · configuration seule, sans preuve de travail local.';
 }
 let autonomyRefreshFlight=null;
 async function loadAutonomy(){
@@ -1040,10 +1050,11 @@ async function loadAutonomy(){
           :blockers.length
             ?'Readiness : '+blockers.length+' blocage(s) explicite(s) · '+blockers.slice(0,3).join(' · ')
             :'Boucle prête · candidate uniquement · production verrouillée.';
+    qs('#autonomyNote').textContent=runtimeConfigurationText(d?.runtime_configuration)+' · '+(d?.runtime_configuration?.disabled_reason?'Moteur bloqué.':qs('#autonomyNote').textContent);
     refreshPcMode();
     return d;
   }catch(e){
-    try{const d=await jfetch('/api/gen2/autonomy/control');renderAutonomy(d);return d}
+    try{const d=await jfetch('/api/gen2/autonomy/control');renderAutonomy(d);qs('#autonomyNote').textContent=runtimeConfigurationText(null);return d}
     catch{qs('#autonomyNote').textContent='État autonomie indisponible : '+e.message;return null}
   }finally{autonomyRefreshFlight=null}
   })();
