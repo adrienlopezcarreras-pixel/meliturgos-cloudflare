@@ -236,6 +236,49 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>torn.RecordAdmission(held,Binding('a',1,1)),"TORN_INDEX_REFUSES_ADMISSION");
                 Check(before==Snapshot(tornDir),"TORN_INDEX_PRESERVED");
             }
+            // The producer adapter binds admission and completion to the exact
+            // original engine handle/thread and selects revisions internally.
+            string producerDir=Path.Combine(root,"producer-evidence");
+            Directory.CreateDirectory(producerDir);
+            var producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
+            using(var held=OpenLane(lane)) {
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2')),
+                    "PRODUCER_REQUIRES_PROVISION");
+                Check(Directory.GetFiles(producerDir).Length==0,"PRODUCER_NO_IMPLICIT_PROVISION");
+                producerJournal.ProvisionRevisionLedger(held);
+                var producer=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2'));
+                Check(producer.Intent.Revision==1&&producerJournal.NextRevision(held)==2,"PRODUCER_ADMISSION_DURABLE_BEFORE_RETURN");
+                string before=Snapshot(producerDir);
+                Reject(()=>producerJournal.ReadTerminal(Query('a',1),H('1'),H('2')),"PRODUCER_ADMISSION_IS_NOT_TERMINAL");
+                Exception crossThread=null;
+                var worker=new System.Threading.Thread(()=>{try{producer.Complete(evidence);}catch(Exception ex){crossThread=ex;}});
+                worker.Start();worker.Join();
+                Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_PRODUCER_WRONG_THREAD","PRODUCER_WRONG_THREAD_REJECTED");
+                Check(before==Snapshot(producerDir),"PRODUCER_WRONG_THREAD_NO_WRITE");
+                Check(producer.Complete(evidence)==2,"PRODUCER_TERMINAL_DURABLE");
+                Check(producerJournal.ReadTerminal(Query('a',1),H('1'),H('2')).Revision==2,"PRODUCER_HISTORICAL_READ");
+                string committed=Snapshot(producerDir);
+                Reject(()=>producer.Complete(evidence),"PRODUCER_NO_DUPLICATE_TERMINAL");
+                Check(committed==Snapshot(producerDir),"PRODUCER_NO_REPLAY_WRITE");
+                var interrupted=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('b'),1,H('c'),H('d'),H('e'),new string('b',32),H('1'),H('2'));
+                string pendingSnapshot=Snapshot(producerDir);
+                Reject(()=>interrupted.Complete(new byte[0]),"PRODUCER_INVALID_TERMINAL_REFUSED");
+                Reject(()=>interrupted.Complete(evidence),"PRODUCER_NO_RETRY_AFTER_FAILED_TERMINAL");
+                Check(pendingSnapshot==Snapshot(producerDir),"PRODUCER_FAILED_TERMINAL_PRESERVES_ADMISSION");
+            }
+            ViaLocalActionJournal.ProducerAdmission stale;
+            using(var held=OpenLane(lane))
+                stale=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2'));
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(producerDir);
+                Reject(()=>stale.Complete(evidence),"PRODUCER_CANNOT_REBIND_CLOSED_HANDLE");
+                Check(before==Snapshot(producerDir),"PRODUCER_CLOSED_HANDLE_NO_WRITE");
+                var interleaved=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2'));
+                producerJournal.RecordAdmission(held,Binding('e',1,producerJournal.NextRevision(held)));
+                before=Snapshot(producerDir);
+                Reject(()=>interleaved.Complete(evidence),"PRODUCER_INTERLEAVED_REVISION_REJECTED");
+                Check(before==Snapshot(producerDir),"PRODUCER_INTERLEAVED_NO_WRITE");
+            }
             Console.WriteLine("LOCAL_ACTION_JOURNAL_CONTRACT_PASS="+checks);
             return 0;
         } catch(Exception e) { Console.Error.WriteLine(e);return 1; }
