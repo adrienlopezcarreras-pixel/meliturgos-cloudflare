@@ -65,8 +65,15 @@ export function isLegacyOwnerMaxStop(control) {
     && (control?.reason === null || control?.reason === undefined || control?.reason === 'owner-stop');
 }
 
+// A paused MAX2 grant is bound to the previous Worker SHA. A release must
+// not restore the generic MAX switch as if it were a new MAX2 grant.
+export function requiresMax2ReleaseReauthorization(control) {
+  return control?.max2_release_reauthorization_required === true ||
+    (control?.paused === true && control?.max2_cutover != null);
+}
+
 export function shouldResumeAfterRollback(control) {
-  return isRollbackAutonomyPause(control) && control?.max_remembered === true;
+  return !requiresMax2ReleaseReauthorization(control) && isRollbackAutonomyPause(control) && control?.max_remembered === true;
 }
 
 // The owner asked for one rule: MAX comes back by itself after any pause that
@@ -76,6 +83,7 @@ export function shouldResumeAfterRollback(control) {
 // control row can hide those labels. A rollback pause also resumes when that
 // flag was wiped: a second rollback used to be treated as a protected stop.
 export function shouldRestoreOwnerMax(control) {
+  if (requiresMax2ReleaseReauthorization(control)) return false;
   if (control?.paused !== true) return false;
   if (control?.reason === 'predeploy-release-safety') return false;
   if (isOwnerAutonomyStop(control) || isMissionRepairAutonomyPause(control)) return false;
@@ -201,6 +209,7 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
     launch_approved_at: metadata.launch_approved_at || null,
     launch_gate_digest: /^[a-f0-9]{64}$/i.test(String(metadata.launch_gate_digest || '')) ? String(metadata.launch_gate_digest).toLowerCase() : null,
     ...(metadata.max2_cutover ? {max2_cutover:normalizeMax2OwnerCutover(metadata.max2_cutover)} : {}),
+    ...(metadata.max2_release_reauthorization_required === true || (paused && metadata.max2_cutover != null) || (metadata.max2_cutover != null && !normalizeMax2OwnerCutover(metadata.max2_cutover)) ? { max2_release_reauthorization_required: true } : {}),
   };
   Object.defineProperty(control, storedCas, { value: [CONTROL_ID, row.last_seen, row.status, metadata.source] });
   return control;
@@ -255,6 +264,13 @@ export async function setAutonomyControl(db, {
     ? max_autonomy
     : (typeof owner_override === 'boolean' ? owner_override : current.max_autonomy === true);
   const nextMax = nextPaused ? false : requestedMax;
+  const max2Reauth = requiresMax2ReleaseReauthorization(current) || (releasePause && current.max2_cutover != null);
+  if (max2Reauth && !ownerActor && !nextPaused) {
+    throw Object.assign(new Error('MAX2_RELEASE_REAUTHORIZATION_REQUIRED'), {code:'MAX2_RELEASE_REAUTHORIZATION_REQUIRED',status:409});
+  }
+  // Reuse the explicit-owner latch for compatibility with the older Worker
+  // during rollback: it must not auto-resume a generic MAX switch either.
+  const retainMax2Reauth = max2Reauth && !(ownerActor && !nextPaused);
   // Initial supervised mode is not an emergency shutdown. Latch a MAX-off
   // decision only when it actually disables a previously enabled/remembered MAX.
   const ownerDisabledMax = (max_autonomy === false || owner_override === false)
@@ -271,10 +287,11 @@ export async function setAutonomyControl(db, {
   const updatedAt = Math.max(Date.now(), Number(current.updated_at || 0) + 1);
   const next = {
     paused: nextPaused,
-    ...((ownerActor ? nextPaused || ownerDisabledMax : ownerStopped) ? { owner_stopped: true } : {}),
+    ...((retainMax2Reauth || (ownerActor ? nextPaused || ownerDisabledMax : ownerStopped)) ? { owner_stopped: true } : {}),
+    ...(retainMax2Reauth ? { max2_release_reauthorization_required: true } : {}),
     repair: nextRepair, repair_invalid: false,
     max_autonomy: nextMax,
-    max_remembered: nextMax || (releasePause && !protectedPause && rememberedReleaseMax(current)),
+    max_remembered: !retainMax2Reauth && (nextMax || (releasePause && !protectedPause && rememberedReleaseMax(current))),
     owner_override: nextMax,
     // Counts consecutive rollbacks so a flaky release probe cannot loop. Any
     // state the owner sets by hand clears it, because they have looked.

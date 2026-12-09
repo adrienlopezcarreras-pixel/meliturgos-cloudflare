@@ -11,7 +11,7 @@ import {
   prepareAutonomyLaunchBackup,
   prepareAutonomyLaunchCodeSync,
 } from './launch-readiness.js';
-import { setAutonomyControl, getAutonomyControl, isReleaseAutonomyPause, ownerControlVersion } from './autonomy-control.js';
+import { setAutonomyControl, getAutonomyControl, isReleaseAutonomyPause, ownerControlVersion, requiresMax2ReleaseReauthorization } from './autonomy-control.js';
 import { D1SkillRegistryStore } from './d1-skill-registry-store.js';
 import { SkillRegistry } from './skill-registry.js';
 import { D1PluginVersionStore } from '../plugins/d1-version-store.js';
@@ -918,6 +918,12 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     // pause wins, including an owner action while readiness is being checked.
     const releaseRestore = url.searchParams.get('release_restore') === 'true';
     const beforeRestore = releaseRestore ? await readControl(env?.DB) : null;
+    if (releaseRestore && (requiresMax2ReleaseReauthorization(beforeRestore) || beforeRestore?.max2_cutover != null)) {
+      return Response.json({ok:true,status:'RELEASE_OWNER_CONTROL_PRESERVED',restore_skipped:true,
+        restore_skip_reasons:['MAX2_RELEASE_REAUTHORIZATION_REQUIRED'],
+        paused:beforeRestore.paused,max_autonomy:beforeRestore.max_autonomy,autonomy_started:false},
+        {headers:{'cache-control':'no-store'}});
+    }
     // A release opt-in is an explicit owner instruction. Do not mistake a
     // pre-existing non-safety pause for a later owner intervention.
     // The trusted release flow may resume an existing pause, but never a
