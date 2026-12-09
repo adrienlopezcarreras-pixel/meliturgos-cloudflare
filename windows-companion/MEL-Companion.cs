@@ -3187,6 +3187,19 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     readonly CngKey key;
     readonly Func<string[]> snapshot;
     readonly Action<string> diagnostic;
+    // A separate instance and pipe, never the existing status endpoint.
+    // The future producer must supply already durable authoritative terminal
+    // evidence from the native journal. No runtime source is wired here.
+    Func<ViaLocalActionReceiptContract.Query,LocalTerminalEvidence> terminalSource;
+    string receiptNativeHash,receiptEngineHash;
+    internal sealed class LocalTerminalEvidence
+    {
+        internal readonly string ActionId,PayloadHash,TargetHash,ContextHash,EvidenceHash,NativeHash,EngineHash;
+        internal readonly int Attempt;
+        internal readonly long Revision;
+        internal LocalTerminalEvidence(string actionId,int attempt,string payload,string target,string context,string evidence,long revision,string nativeHash,string engineHash)
+        { ActionId=actionId;Attempt=attempt;PayloadHash=payload;TargetHash=target;ContextHash=context;EvidenceHash=evidence;Revision=revision;NativeHash=nativeHash;EngineHash=engineHash; }
+    }
     readonly ManualResetEvent stopping = new ManualResetEvent(false);
     readonly object gate = new object();
     readonly Dictionary<string,long> seen = new Dictionary<string,long>();
@@ -3340,7 +3353,31 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         using(var id=System.Security.Principal.WindowsIdentity.GetCurrent()){sid=id.User.Value;}
         if(session<=0||!IsHex(approvedHash,64))throw new InvalidOperationException("LOCAL_SESSION_OR_PIN_INVALID");
     }
-    internal void Start() { thread=new Thread(Loop){IsBackground=true,Name="VIA read-only local status"};thread.Start(); }
+    // Factory only: not called by startup. Pins are independently approved,
+    // never taken as authority from the public key document or the query.
+    internal static ViaLocalStatusIpc CreateReceiptConsultation(string clientHash,string x,string y,string statusX,string statusY,
+        string nativeHash,string engineHash,Func<ViaLocalActionReceiptContract.Query,LocalTerminalEvidence> source,Action<string> report=null)
+    {
+        if(source==null||!Environment.UserInteractive||!IsHex(nativeHash,64)||!IsHex(engineHash,64))
+            throw new InvalidOperationException("LOCAL_RECEIPT_SOURCE_OR_PINS_REQUIRED");
+        using(var current=Process.GetCurrentProcess()) {
+            if(current.SessionId<=0||BinaryHash(current.MainModule.FileName)!=nativeHash||BinaryHash(MelApp.CompanionPath)!=engineHash)
+                throw new InvalidOperationException("LOCAL_RECEIPT_BINARY_PIN_MISMATCH");
+        }
+        var k=ViaLocalActionReceiptContract.OpenApprovedReceiptKey(MelApp.MelDir,clientHash,x,y,statusX,statusY);
+        try {
+            var server=new ViaLocalStatusIpc(ViaLocalActionReceiptContract.PipeName,clientHash,k,null,report);
+            server.terminalSource=source;server.receiptNativeHash=nativeHash;server.receiptEngineHash=engineHash;
+            return server;
+        } catch { k.Dispose();throw; }
+    }
+    internal void Start()
+    {
+        if(thread!=null||((name==ViaLocalActionReceiptContract.PipeName)!=(terminalSource!=null))||
+            (terminalSource==null&&snapshot==null))throw new InvalidOperationException("LOCAL_IPC_SOURCE_OR_STATE");
+        thread=new Thread(Loop){IsBackground=true,Name=terminalSource==null?"VIA read-only local status":"VIA read-only terminal receipt"};
+        thread.Start();
+    }
     System.IO.Pipes.NamedPipeServerStream OpenPipe()
     {
         // Protected DACL, current user only; REJECT_REMOTE_CLIENTS at kernel level.
@@ -3374,7 +3411,11 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         }
     }
     void Report(string code) { if(diagnostic!=null)try{diagnostic(code);}catch{} }
-    static int Remaining(Stopwatch clock) { return Math.Max(0,8000-(int)Math.Min(8000,clock.ElapsedMilliseconds)); }
+    int Remaining(Stopwatch clock)
+    {
+        int limit=terminalSource==null?8000:5000;
+        return Math.Max(0,limit-(int)Math.Min(limit,clock.ElapsedMilliseconds));
+    }
     void Await(IAsyncResult ar,Stopwatch clock)
     {
         // Do not dispose AsyncWaitHandle here. PipeStream.EndRead/EndWrite
@@ -3385,7 +3426,8 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     string ReadRequest(System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock)
     {
         var bytes=new List<byte>();var one=new byte[1];
-        while(bytes.Count<512&&Remaining(clock)>0) {
+        int limit=terminalSource==null?512:ViaLocalActionReceiptContract.MaxFrame;
+        while(bytes.Count<limit&&Remaining(clock)>0) {
             var ar=pipe.BeginRead(one,0,1,null,null);Await(ar,clock);
             if(pipe.EndRead(ar)!=1)throw new IOException("LOCAL_IPC_EOF");
             if(one[0]==10)return Encoding.ASCII.GetString(bytes.ToArray());
@@ -3407,6 +3449,7 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         using(var process=Process.GetProcessById((int)client)) {
             var started=process.StartTime;string image=process.MainModule.FileName;
             if(process.SessionId!=session||ProcessSid(process)!=sid||BinaryHash(image)!=approvedHash||Remaining(clock)==0){Report("LOCAL_CLIENT_BINARY_OR_IDENTITY_DENIED");return;}
+            if(terminalSource!=null) { ServeTerminal(pipe,clock,process,started,client,request);return; }
             var json=new JavaScriptSerializer{MaxJsonLength=512};
             var match=System.Text.RegularExpressions.Regex.Match(request,@"\A *\{ *""challenge"" *: *""([a-f0-9]{64})"" *\} *\z");
             if(!match.Success)return;
@@ -3425,6 +3468,12 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             if(signature.Length!=64||Now()-issued>=10||Remaining(clock)==0){Report("LOCAL_SIGNATURE_OR_DEADLINE_INVALID");return;}
             var reply=new Dictionary<string,object>{{"protocol",Protocol},{"challenge",challenge},{"pid",pid},{"session",session},{"engine_version",status[0]},{"mode","LOCAL_ONLY"},{"state",status[1]},{"issued_unix",issued},{"signature",Hex(signature)}};
             byte[] response=Encoding.ASCII.GetBytes(json.Serialize(reply)+"\n");
+            WriteReply(pipe,clock,response);
+        }
+    }
+    void WriteReply(System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,byte[] response)
+    {
+            if(Remaining(clock)==0||stopping.WaitOne(0))return;
             var write=pipe.BeginWrite(response,0,response.Length,null,null);Await(write,clock);pipe.EndWrite(write);
             // The client must be able to verify OS server PID/session after reading.
             // Keep the handle connected until client close, but never block indefinitely
@@ -3436,7 +3485,34 @@ internal sealed class ViaLocalStatusIpc : IDisposable
                 if(pipe.EndRead(closing)!=0)Report("LOCAL_IPC_EXTRA_DATA_DENIED");
             } catch(IOException) { /* Normal broken pipe after client disconnect. */ }
             catch(TimeoutException) { Report("LOCAL_IPC_CLOSE_TIMEOUT"); }
-        }
+    }
+    // Read-only historical consultation. Missing, mismatched or uncertain
+    // evidence yields no frame, never a fabricated terminal or non-admission.
+    void ServeTerminal(System.IO.Pipes.NamedPipeServerStream pipe,Stopwatch clock,Process process,DateTime started,uint client,string request)
+    {
+        var q=ViaLocalActionReceiptContract.ParseQuery(Encoding.ASCII.GetBytes(request+"\n"));
+        long issued=Now();
+        foreach(var expired in seen.Where(x=>issued-x.Value>=10).Select(x=>x.Key).ToArray())seen.Remove(expired);
+        if(seen.ContainsKey(q.Challenge)||seen.Count>=256||Remaining(clock)==0)return;
+        seen.Add(q.Challenge,issued);
+        var evidence=terminalSource(q);
+        if(evidence==null||evidence.NativeHash!=receiptNativeHash||evidence.EngineHash!=receiptEngineHash||Remaining(clock)==0)return;
+        using(var current=Process.GetCurrentProcess())
+            if(BinaryHash(current.MainModule.FileName)!=receiptNativeHash||BinaryHash(MelApp.CompanionPath)!=receiptEngineHash)return;
+        uint again;
+        if(process.HasExited||process.StartTime!=started||process.SessionId!=session||ProcessSid(process)!=sid||
+            !GetNamedPipeClientProcessId(pipe.SafePipeHandle,out again)||again!=client||Remaining(clock)==0||stopping.WaitOne(0))return;
+        byte[] canonical=ViaLocalActionReceiptContract.CanonicalTerminal(q,evidence.ActionId,evidence.Attempt,
+            evidence.PayloadHash,evidence.TargetHash,evidence.ContextHash,evidence.EvidenceHash,evidence.Revision,pid,session,
+            evidence.NativeHash,evidence.EngineHash,issued);
+        byte[] signature;
+        using(var signer=new ECDsaCng(key))signature=signer.SignHash(ViaLocalActionReceiptContract.Digest(canonical));
+        long age=Now()-issued;
+        if(signature.Length!=64||age<0||age>=5||Remaining(clock)==0||stopping.WaitOne(0))return;
+        byte[] response=ViaLocalActionReceiptContract.EncodeTerminalResponse(q,evidence.ActionId,evidence.Attempt,
+            evidence.PayloadHash,evidence.TargetHash,evidence.ContextHash,evidence.EvidenceHash,evidence.Revision,pid,session,
+            evidence.NativeHash,evidence.EngineHash,issued,signature);
+        WriteReply(pipe,clock,response);
     }
     public void Dispose()
     {
