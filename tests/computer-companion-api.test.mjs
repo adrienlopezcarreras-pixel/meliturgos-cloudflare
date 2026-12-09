@@ -1199,3 +1199,47 @@ test('terminal receipt quarantine is explicit, device-bound, immutable and never
   assert.equal((await post('unknown','quarantine-v1')).status,409);
  }finally{DB.close();}
 });
+
+test('historical plan review recognizes only the exact loopback template and never returns authority or prompt',async()=>{
+ const {localPcCommand}=await import('../src/models/local-pc-model.js');
+ const {classifyHistoricalLocalModelPlan}=await import('../src/devices/computer-companion-api.js');
+ const DB=sqliteD1();
+ try{
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+  await DB.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
+  const id='00000000-0000-0000-0000-000000000001',device='review-fixture';
+  const at=Date.now()-10000;
+  const plan={schema:'mel.devices.pc-control.v1',owner_authorized:true,expires_at:at+210000,
+   steps:[{id:'pc-control-1',action:'system.exec',payload:localPcCommand({model:'qwen2.5-coder:7b',messages:[{role:'user',content:'PRIVATE_PROMPT_FIXTURE'}]})}]};
+  const row={id,device_id:device,session_id:'local-model-'+id,status:'FAILED',created_at:at,claimed_at:at+1,finished_at:at+10,error_code:'PERMISSION_GRANT_ID_MISSING',plan_json:JSON.stringify(plan)};
+  await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code) VALUES(?,?,?,?,?,?,?,?,?)')
+   .bind(id,device,row.session_id,row.plan_json,row.status,at,at+1,at+10,row.error_code).run();
+  assert.equal(classifyHistoricalLocalModelPlan(row),'EXACT_LEGACY_OLLAMA_LOOPBACK_TEMPLATE');
+  for(const altered of [
+   {...row,session_id:'another-session'},
+   {...row,error_code:'OTHER'},
+   {...row,plan_json:JSON.stringify({...plan,steps:[...plan.steps,...plan.steps]})},
+   {...row,plan_json:JSON.stringify({...plan,steps:[{...plan.steps[0],payload:{...plan.steps[0].payload,command:plan.steps[0].payload.command.replace('127.0.0.1','example.org')}}]})},
+   {...row,plan_json:JSON.stringify({...plan,steps:[{...plan.steps[0],payload:{...plan.steps[0].payload,command:plan.steps[0].payload.command+'\nWrite-Output changed'}}]})}
+  ])assert.equal(classifyHistoricalLocalModelPlan(altered),'UNRECOGNIZED_HISTORICAL_PLAN');
+  const route='/api/computer/v1/status?historical_plan_review=1&computer_id='+device+'&command_id='+id;
+  assert.equal((await maybeHandleComputerApi(new Request('https://mel.test'+route),env)).status,403);
+  const resp=await maybeHandleComputerApi(ownerRequest(route),env);
+  assert.equal(resp.status,200);
+  assert.equal(resp.headers.get('cache-control'),'no-store');
+  const review=await resp.json();
+  assert.equal(review.classification,'EXACT_LEGACY_OLLAMA_LOOPBACK_TEMPLATE');
+  assert.match(review.plan_sha256,/^[a-f0-9]{64}$/);
+  for(const field of ['native_quiescence_proven','persistent_effects_reviewed','reconciliation_authorized','replay_fence_installed'])assert.equal(review[field],false);
+  assert.doesNotMatch(JSON.stringify(review),/PRIVATE_PROMPT_FIXTURE|FromBase64String|qwen2.5|plan_json|stdout|stderr/);
+  assert.equal((await maybeHandleComputerApi(ownerRequest(route+'&computer_id=other'),env)).status,400);
+  assert.equal((await maybeHandleComputerApi(ownerRequest(route.replace('computer_id='+device,'computer_id=other')),env)).status,404);
+  assert.equal((await maybeHandleComputerApi(ownerRequest(route),{...env,MEL_PERMISSION_SECONDARY_DEVICE_IDS:device})).status,403);
+  const same=await DB.prepare('SELECT * FROM computer_commands WHERE id=?').bind(id).first();
+  assert.equal(same.plan_json,row.plan_json);
+  assert.equal(same.status,'FAILED');
+  assert.equal(same.finished_at,at+10);
+  await DB.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=?").bind(id).run();
+  assert.equal((await maybeHandleComputerApi(ownerRequest(route),env)).status,409);
+ }finally{DB.close()}
+});
