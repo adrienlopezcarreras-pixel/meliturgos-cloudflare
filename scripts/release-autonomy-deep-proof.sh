@@ -871,6 +871,7 @@ else
   # Use 15s per model here; keep >=2 actual independent critiques
   # plus synthesis mandatory. This proof only reads model answers,
   # so one bounded retry is safe on transient transport failure.
+  rm -f -- production-mel-council-02.json
   COUNCIL_CODE="$(curl --silent --show-error --max-time 115 --retry 1 --retry-all-errors --retry-delay 2 \
     --header "x-mel-release-smoke: 1" \
     --header "x-mel-launch-bootstrap: ${BOOTSTRAP_TOKEN}" \
@@ -881,7 +882,11 @@ else
     "${BASE_URL}/api/gen2/capabilities/execute")" || COUNCIL_CODE=000
   if [ "${COUNCIL_CODE}" != "200" ]; then
     echo "MEL-COUNCIL-02 production Council returned HTTP ${COUNCIL_CODE}."
-    node scripts/check-release-council-proof.mjs production-mel-council-02.json --http-failure || true
+    if [[ "${COUNCIL_CODE}" =~ ^[1-5][0-9]{2}$ ]]; then
+      node scripts/check-release-council-proof.mjs production-mel-council-02.json --http-failure || true
+    else
+      echo 'MEL-COUNCIL-02 transport failed; response body not classified.'
+    fi
     echo 'Production autonomy proof response withheld from CI logs; see sanitized HTTP/status evidence.'
     exit 52
   fi
