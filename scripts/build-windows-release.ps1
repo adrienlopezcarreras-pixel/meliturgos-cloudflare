@@ -75,18 +75,36 @@ if ($PackagePreparedUnsigned) {
   if ($proof.version -cne $Version -or $proof.source_sha -cne $SourceSha.ToLowerInvariant()) { throw "WINDOWS_EXTERNAL_SIGN_PROVENANCE_MISMATCH" }
   # The external signer may modify EXE/PS1 bytes only. Pin the full staged
   # file inventory and all non-signable file hashes to the preparation record.
-  $actualFiles = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name)
+  # Preparation and local finalization can run under different PowerShell
+  # versions/cultures. Compare the exact inventory, not its sorting order.
+  $actualFiles = @(Get-ChildItem -LiteralPath $stage -Force)
   $recordedFiles = @($proof.files)
-  if ($recordedFiles.Count -ne $actualFiles.Count) { throw "WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH" }
-  for ($i = 0; $i -lt $actualFiles.Count; $i++) {
-    $file = $actualFiles[$i]
-    $record = $recordedFiles[$i]
-    if ($record.name -cne $file.Name) { throw "WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH" }
+  if ($recordedFiles.Count -ne $actualFiles.Count -or $actualFiles.Count -eq 0) { throw "WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH" }
+  $recordsByName = [System.Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+  $caseAliases = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($record in $recordedFiles) {
+    if ($null -eq $record -or $record.name -isnot [string] -or
+        [string]::IsNullOrWhiteSpace($record.name) -or
+        $record.name -cne [IO.Path]::GetFileName($record.name) -or
+        $record.sha256 -isnot [string] -or $record.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        -not $caseAliases.Add($record.name)) {
+      throw "WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH"
+    }
+    $recordsByName.Add($record.name, $record)
+  }
+  foreach ($file in $actualFiles) {
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        -not $recordsByName.ContainsKey($file.Name)) {
+      throw "WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH"
+    }
+    $record = $recordsByName[$file.Name]
+    [void]$recordsByName.Remove($file.Name)
     if ($file.Extension -notin @('.ps1', '.exe')) {
       $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
       if ($record.sha256 -cne $digest) { throw "WINDOWS_EXTERNAL_SIGN_ASSET_CHANGED:$($file.Name)" }
     }
   }
+  if ($recordsByName.Count -ne 0) { throw "WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH" }
   $filesToVerify = @(
     Get-ChildItem -LiteralPath $stage -Filter '*.ps1' -File
     Get-ChildItem -LiteralPath $stage -Filter '*.exe' -File

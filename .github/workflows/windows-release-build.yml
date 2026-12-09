@@ -831,12 +831,15 @@ jobs:
               }
             }
           )
-          [ordered]@{
-            version = $env:RELEASE_VERSION
-            source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
-            files = $inventory
-          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proof -Encoding UTF8
           try {
+            # Same inventory, reversed order: must reach signature validation,
+            # never reject merely because the preparation sort differs.
+            [Array]::Reverse($inventory)
+            [ordered]@{
+              version = $env:RELEASE_VERSION
+              source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
+              files = $inventory
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proof -Encoding UTF8
             $caught = $null
             try {
               ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
@@ -844,7 +847,24 @@ jobs:
               $caught = $_.Exception.Message
             }
             if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVALID:') {
-              throw "WINDOWS_EXTERNAL_SIGN_UNSIGNED_EXE_NOT_REJECTED:$caught"
+              throw "WINDOWS_EXTERNAL_SIGN_REORDERED_UNSIGNED_NOT_REJECTED:$caught"
+            }
+            # Same count but a duplicate (missing a real filename) must fail
+            # inventory validation, not be silently deduplicated.
+            $inventory[1] = $inventory[0]
+            [ordered]@{
+              version = $env:RELEASE_VERSION
+              source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
+              files = $inventory
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proof -Encoding UTF8
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH') {
+              throw "WINDOWS_EXTERNAL_SIGN_DUPLICATE_INVENTORY_NOT_REJECTED:$caught"
             }
           } finally {
             Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue
