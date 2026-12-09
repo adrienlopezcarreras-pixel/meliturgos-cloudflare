@@ -3192,6 +3192,7 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     // evidence from the native journal. No runtime source is wired here.
     Func<ViaLocalActionReceiptContract.Query,LocalTerminalEvidence> terminalSource;
     string receiptNativeHash,receiptEngineHash;
+    Func<FileStream> receiptPinCheck;
     internal sealed class LocalTerminalEvidence
     {
         internal readonly string ActionId,PayloadHash,TargetHash,ContextHash,EvidenceHash,NativeHash,EngineHash;
@@ -3368,6 +3369,7 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         try {
             var server=new ViaLocalStatusIpc(ViaLocalActionReceiptContract.PipeName,clientHash,k,null,report);
             server.terminalSource=source;server.receiptNativeHash=nativeHash;server.receiptEngineHash=engineHash;
+            server.receiptPinCheck=()=>ViaLocalActionReceiptContract.OpenApprovedPublicFile(MelApp.MelDir,clientHash,x,y,statusX,statusY);
             return server;
         } catch { k.Dispose();throw; }
     }
@@ -3502,6 +3504,10 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         uint again;
         if(process.HasExited||process.StartTime!=started||process.SessionId!=session||ProcessSid(process)!=sid||
             !GetNamedPipeClientProcessId(pipe.SafePipeHandle,out again)||again!=client||Remaining(clock)==0||stopping.WaitOne(0))return;
+        // Revalidate the independently approved pin file, including its ACL.
+        // Hold the protected read handle through signing and delivery.
+        if(receiptPinCheck==null)return;
+        using(var pins=receiptPinCheck()) {
         byte[] canonical=ViaLocalActionReceiptContract.CanonicalTerminal(q,evidence.ActionId,evidence.Attempt,
             evidence.PayloadHash,evidence.TargetHash,evidence.ContextHash,evidence.EvidenceHash,evidence.Revision,pid,session,
             evidence.NativeHash,evidence.EngineHash,issued);
@@ -3513,6 +3519,7 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             evidence.PayloadHash,evidence.TargetHash,evidence.ContextHash,evidence.EvidenceHash,evidence.Revision,pid,session,
             evidence.NativeHash,evidence.EngineHash,issued,signature);
         WriteReply(pipe,clock,response);
+        }
     }
     public void Dispose()
     {
