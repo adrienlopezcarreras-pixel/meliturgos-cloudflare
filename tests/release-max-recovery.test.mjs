@@ -48,7 +48,7 @@ test('successful release with MAX deliberately off does not remember an automati
  assert.equal(rememberedReleaseMax(await getAutonomyControl(db)),false);
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  assert.match(workflow,/const maxAutonomy=rememberedReleaseMax\(d\) \|\| d\.max_remembered===true/);
- assert.match(workflow,/if: success\(\) && env\.MEDIA_PROOF_VERIFIED == 'true' && \(env\.OWNER_MAX_AUTORELEASE == 'true' \|\| env\.PREVIOUS_MAX_AUTONOMY == 'true'\)/);
+ assert.match(workflow,/id: restore_max\s+if: success\(\) && steps\.certification\.outputs\.verified == 'true' && env\.MEDIA_PROOF_VERIFIED == 'true' && \(env\.OWNER_MAX_AUTORELEASE == 'true' \|\| env\.PREVIOUS_MAX_AUTONOMY == 'true'\) && env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
 }));
 
 test('cancellation before deployment keeps execution paused and retains MAX for a subsequent verified release',()=>usingDb(async db=>{
