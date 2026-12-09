@@ -57,7 +57,9 @@ export const uiPaths = [
 ];
 export const sharedPaths = [
   "scripts/ci/windows-validation-plan.mjs",
-  "tests/ci-windows-validation-plan.test.mjs"
+  "tests/ci-windows-validation-plan.test.mjs",
+  "scripts/ci/windows-postmerge-validation-reuse.mjs",
+  "tests/ci-windows-postmerge-validation-reuse.test.mjs"
 ];
 export function matches(pattern,path){
  const re=pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[|\\{}()[\]^$+?.]/g,'\\$&')).join('');
