@@ -191,3 +191,55 @@ test('newest snapshot above old memory cap is selected; over-limit newest never 
  const over=entry('over','2026-11-03T21:30:00Z',4*1024**3+1);
  await assert.rejects(discoverLatestEncryptedSnapshotKey({...options,fetchImpl:async()=>page([older,recent,over])}),/ISOLATED_R2_SNAPSHOT_SIZE_LIMIT/);
 });
+
+test('automatic discovery uses the distinct registered index only for ambiguous R2 pagination',async()=>{
+ const {discoverAutomaticEncryptedSnapshot}=await import('../../release-tools/predeploy-backup-refresh/r2-snapshot-discovery.mjs');
+ let fallbacks=0;
+ const known={key:'backups/system/registered.enc.json',integritySha256:'a'.repeat(64),selectionSource:'REGISTERED_D1_INDEX'};
+ const fallback={discoverRegistered:async()=>{fallbacks++;return known;}};
+ for(const info of [undefined,{}]){
+  const result=await discoverAutomaticEncryptedSnapshot({...options,fetchImpl:async()=>new Response(JSON.stringify({success:true,result:[],result_info:info}))},fallback);
+  assert.deepEqual(result,known);
+ }
+ const complete=await discoverAutomaticEncryptedSnapshot({...options,fetchImpl:async()=>page([entry('recent','2026-11-03T20:30:00Z')])},fallback);
+ assert.equal(complete.selectionSource,'COMPLETE_R2_LIST');assert.equal(complete.integritySha256,null);
+ for(const response of [new Response('',{status:403}),page([]),page([],{is_truncated:false,cursor:'next'})]){
+  await assert.rejects(discoverAutomaticEncryptedSnapshot({...options,fetchImpl:async()=>response},fallback));
+ }
+ assert.equal(fallbacks,2);
+});
+test('registered fallback selects exactly one fresh encrypted verified row with fixed read-only SQL',async()=>{
+ const {discoverLatestRegisteredEncryptedSnapshot}=await import('../../release-tools/predeploy-backup-refresh/r2-snapshot-discovery.mjs');
+ const date='2026-11-03T21:00:00.000Z';
+ const row={id:'registered',object_key:'backups/system/registered.enc.json',created_at:Date.parse(date),snapshot_created_at:date,integrity_sha256:'a'.repeat(64),restore_integrity_sha256:'a'.repeat(64),verified:1,encrypted:1,restore_verified:1};
+ const db={...options,databaseId:'a'.repeat(8)+'-aaaa-aaaa-aaaa-'+'a'.repeat(12)};
+ const body=(rows,meta={changes:0,rows_written:0,changed_db:false})=>new Response(JSON.stringify({success:true,result:[{success:true,results:rows,meta}]}));
+ const result=await discoverLatestRegisteredEncryptedSnapshot({...db,fetchImpl:async(url,init)=>{
+  assert.equal(new URL(url).hostname,'api.cloudflare.com');
+  assert.match(new URL(url).pathname,/\/d1\/database\/[^/]+\/query$/);
+  assert.equal(init.method,'POST');assert.equal(init.redirect,'error');
+  const sql=JSON.parse(init.body).sql;
+  assert.match(sql,/^SELECT id, object_key, created_at/);
+  assert.match(sql,/ORDER BY created_at DESC, id DESC LIMIT 1$/);
+  assert.doesNotMatch(sql,/;|\b(?:UPDATE|DELETE|INSERT|CREATE|DROP|PRAGMA)\b/i);
+  return body([row]);
+ }});
+ assert.deepEqual(result,{key:row.object_key,integritySha256:row.integrity_sha256,selectionSource:'REGISTERED_D1_INDEX'});
+ for(const invalid of [{...row,object_key:'backups/system/other.enc.json'},{...row,verified:0},{...row,restore_verified:0},{...row,restore_integrity_sha256:'b'.repeat(64)},{...row,created_at:row.created_at+1}]){
+  await assert.rejects(discoverLatestRegisteredEncryptedSnapshot({...db,fetchImpl:async()=>body([invalid])}),/ISOLATED_REGISTERED_BACKUP_METADATA_INVALID/);
+ }
+ const stale='2026-10-29T21:00:00.000Z';
+ await assert.rejects(discoverLatestRegisteredEncryptedSnapshot({...db,fetchImpl:async()=>body([{...row,snapshot_created_at:stale,created_at:Date.parse(stale)}])}),/ISOLATED_R2_SNAPSHOT_STALE/);
+ await assert.rejects(discoverLatestRegisteredEncryptedSnapshot({...db,fetchImpl:async()=>body([row,row])}),/ISOLATED_REGISTERED_BACKUP_RESPONSE_INVALID/);
+ await assert.rejects(discoverLatestRegisteredEncryptedSnapshot({...db,fetchImpl:async()=>body([row],{rows_written:1})}),/ISOLATED_REGISTERED_BACKUP_RESPONSE_INVALID/);
+});
+test('registered automatic fallback retains authenticated snapshot binding and explicitly labels the source',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const runner=await readFile(new URL('../../release-tools/predeploy-backup-refresh/isolated-restore-runner.mjs',import.meta.url),'utf8');
+ const pipeline=await readFile(new URL('../../release-tools/predeploy-backup-refresh/restore-encrypted-system.mjs',import.meta.url),'utf8');
+ assert.match(runner,/restoreEncryptedSystemSnapshot\(\{reader,key,autoSelected,expectedIntegritySha256,/);
+ assert.match(runner,/complete_r2_listing_verified:selectionSource==='COMPLETE_R2_LIST'/);
+ assert.match(runner,/automatic_freshness_enforced:autoSelected/);
+ assert.match(pipeline,/snapshot\.integritySha256!==expectedIntegritySha256/);
+ assert.ok(pipeline.indexOf('ISOLATED_REGISTERED_BACKUP_INTEGRITY_MISMATCH')<pipeline.indexOf("stage('RESTORE')"));
+});
