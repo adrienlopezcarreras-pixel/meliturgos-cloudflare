@@ -89,6 +89,13 @@ test('writer rechecks no-op shortcut snapshot before existing ancestry and proof
  assert.match(w,/NOOP_MAIN: .*steps\.coalesce\.outputs\.noop_main/);
  assert.match(w,/NOOP_CANDIDATE: .*steps\.coalesce\.outputs\.noop_candidate/);
  assert.ok(w.indexOf('CANDIDATE_NOOP_PROOF_SUPERSEDED')<w.indexOf('git merge-base --is-ancestor'));
- assert.match(w,/CANDIDATE_NOOP_PROOF_SUPERSEDED; restoring coalescence"\n            node scripts\/ci\/candidate-sync-coalescence\.mjs/);
+ assert.match(w,/CANDIDATE_NOOP_PROOF_SUPERSEDED; restoring coalescence"\n            CANDIDATE_FORCE_DEBOUNCE=1 node scripts\/ci\/candidate-sync-coalescence\.mjs/);
  assert.match(w,/git push origin origin\/main:refs\/heads\/candidate\/mel-clean-autonomy/);
+});
+
+
+test('initial ancestry proof still runs when the first remote read consumes time',async()=>{
+ let time=0;
+ const result=await awaitStableMain({readRefs:async()=>{time+=300;return {main:b,candidate:a};},now:()=>time,sleep:async ms=>{time+=ms;},readRelation:async()=>{time+=100;return 'diverged';}});
+ assert.equal(result.reason,'proven-noop-diverged');assert.equal(result.elapsed,700);
 });
