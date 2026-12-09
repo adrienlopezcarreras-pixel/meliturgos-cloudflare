@@ -90,7 +90,7 @@ export async function runCompanionAiPrevalidationRuntime(env={},{
     return{ok:true,skipped:true,reason:'COMPANION_LOCAL_AI_MODEL_REQUIRED',processed:0,prevalidated:0,blocked:1};
   }
 
-  const adapter=createCompanionLocalAiAdapter({execute:executor,model});
+  const adapter=createCompanionLocalAiAdapter({execute:executor,model,requireStrictLocalProof:true});
   let smoke;
   try{
     smoke=await adapter.invoke({
@@ -101,14 +101,27 @@ export async function runCompanionAiPrevalidationRuntime(env={},{
       },
     });
   }catch(error){
-    smoke={error:clean(error?.code||error?.message,180)};
+    // Never persist raw provider messages or arbitrary uppercase codes.
+    const known=new Set(['LOCAL_AI_STRICT_MODEL_REQUIRED','LOCAL_AI_STRICT_RESULT_UNVERIFIED',
+      'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+      'LOCAL_COMPUTE_PROFILE_CHANGED','LOCAL_COMPUTE_DISABLED','LOCAL_AI_STRICT_ENGINE_REQUIRED',
+      'COMPANION_LOCAL_AI_EMPTY_RESPONSE','COMPANION_LOCAL_AI_FAILED',
+      'SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED','SOVEREIGNTY_AI_LOCAL_EMPTY_RESPONSE',
+      'SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED','SOVEREIGNTY_AI_LOCAL_ONLY_REMOTE_RESULT',
+      'SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED','SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED',
+      'SOVEREIGNTY_AI_MODEL_NOT_ALLOWED','PERIODIC_REMOTE_RECEIPT_PENDING',
+      'COMPANION_SOVEREIGNTY_RESULT_UNVERIFIED','COMPANION_SOVEREIGNTY_RECEIPT_CORRELATION_MISMATCH',
+      'COMPUTER_OFFLINE','LOCAL_COMPUTE_PC_CPU_BUSY','LOCAL_COMPUTE_COMPUTE_BUSY',
+      'LOCAL_COMPUTE_COMPUTE_TELEMETRY_STALE','LOCAL_COMPUTE_INSUFFICIENT_FREE_RAM']);
+    smoke={error:known.has(error?.code)?error.code:'LOCAL_AI_INVOKE_FAILURE_REDACTED'};
   }
   if(!exactSmoke(smoke?.text)){
+    const reason=smoke?.error||'LOCAL_AI_EXACT_SMOKE_FAILED';
     await candidates.setStatus({
       layer:'ai',id:COMPANION_LOCAL_AI_CANDIDATE_ID,status:'BLOCKED',
-      metadata:{reason:'LOCAL_AI_EXACT_SMOKE_FAILED',code:smoke?.error||null,secret_values_exposed:false},
+      metadata:{reason,code:smoke?.error||null,secret_values_exposed:false},
     });
-    return{ok:true,skipped:false,status:'LOCAL_AI_SOVEREIGNTY_BLOCKED',reason:'LOCAL_AI_EXACT_SMOKE_FAILED',processed:1,prevalidated:0,blocked:1};
+    return{ok:true,skipped:false,status:'LOCAL_AI_SOVEREIGNTY_BLOCKED',reason,processed:1,prevalidated:0,blocked:1};
   }
 
   const lowRefusal=await probeLowRefusalAdapter(adapter);
