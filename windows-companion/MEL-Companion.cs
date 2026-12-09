@@ -82,6 +82,10 @@ static class MelApp
     public const string HotKeyLabel = "Ctrl+Alt+M";
     public static MainForm Main;
     public static bool Exiting;
+    // Local read-only observation authority is in-memory and independent of
+    // remote grants. Never restore it from an incoming ticket or a disk file.
+    internal static readonly ViaObservationSession LocalObservationSession = new ViaObservationSession();
+
     const string CompanionB64 = "__COMPANION_B64__";
     const string AdbWifiB64 = "__ADB_WIFI_B64__";
 
@@ -646,6 +650,7 @@ static class MelApp
     // engine restart/exit. Target only the engine process owned by this EXE.
     public static bool StopCompanionTree()
     {
+        LocalObservationSession.Revoke();
         try {
             if (CompanionProcess == null || CompanionProcess.HasExited) return true;
             var stop = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"taskkill.exe"));
@@ -1443,17 +1448,66 @@ static class MelApp
         catch (Exception ex) { error = ex.Message; return false; }
     }
 
+    // Explicit, local, read-only setup. Never called by IPC or remote
+    // command handling. Refuse setup while remote access is enabled, so
+    // a remote grant is not treated as consent for this local session.
+    static bool CanConfigureObservation()
+    {
+        if(Exiting||!Environment.UserInteractive||!LoadConfig()||ConfigBool("remote_access_enabled")||HasSignedControlGrant())return false;
+        using(var current=Process.GetCurrentProcess())return current.SessionId>0&&CompanionRunning()&&CompanionProcess.SessionId==current.SessionId;
+    }
+    static void ConfigureLocalObservationSession()
+    {
+        if(!CanConfigureObservation())throw new InvalidOperationException("VIA_OBSERVATION_LOCAL_SETUP_UNAVAILABLE");
+        using(var picker=new OpenFileDialog{Title="Sélectionner le binaire LITE approuvé",Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
+            if(picker.ShowDialog()!=DialogResult.OK)return;
+            string client=ViaLocalStatusIpc.BinaryHash(picker.FileName);
+            using(var form=new Form{Text="VIA LITE — lecture locale uniquement",StartPosition=FormStartPosition.CenterScreen,Width=740,Height=310,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false}) {
+                var layout=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=8,Padding=new Padding(12)};
+                form.Controls.Add(layout);
+                var missions=new[]{"COMPANION","MEL_MAX","VIA_ONE"};
+                var editors=new Dictionary<string,TextBox>(StringComparer.Ordinal);
+                foreach(var mission in missions) {
+                    layout.Controls.Add(new Label{Text=mission+" — URL ChatGPT exacte",AutoSize=true});
+                    var field=new TextBox{Dock=DockStyle.Top};editors.Add(mission,field);layout.Controls.Add(field);
+                }
+                layout.Controls.Add(new Label{Text="Session de lecture seulement (60 min maximum). Aucun envoi, clic, relance ni droit distant.",AutoSize=true});
+                var buttons=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft};
+                var cancel=new Button{Text="Annuler",DialogResult=DialogResult.Cancel,AutoSize=true};
+                var approve=new Button{Text="Autoriser la lecture locale",DialogResult=DialogResult.OK,AutoSize=true};
+                buttons.Controls.Add(cancel);buttons.Controls.Add(approve);layout.Controls.Add(buttons);form.CancelButton=cancel;
+                if(form.ShowDialog()!=DialogResult.OK)return;
+                var urls=new Dictionary<string,string>(StringComparer.Ordinal);
+                foreach(var item in editors)if(!String.IsNullOrEmpty(item.Value.Text))urls.Add(item.Key,item.Value.Text);
+                if(!CanConfigureObservation()||ViaLocalStatusIpc.BinaryHash(picker.FileName)!=client)throw new InvalidOperationException("VIA_OBSERVATION_SETUP_CHANGED");
+                using(var current=Process.GetCurrentProcess())using(var owner=System.Security.Principal.WindowsIdentity.GetCurrent()) {
+                    LocalObservationSession.OpenReadOnly(urls,client,ViaLocalStatusIpc.BinaryHash(current.MainModule.FileName),
+                        ViaLocalStatusIpc.BinaryHash(CompanionPath),owner.User.Value,current.SessionId,CompanionProcess.Id,CompanionProcess.StartTime.ToUniversalTime().ToFileTimeUtc());
+                }
+                MessageBox.Show("Périmètre local enregistré pour cette session. Le canal de lecture LITE n'est pas encore raccordé. Aucun droit d'action accordé.","VIA LITE");
+            }
+        }
+    }
+
     public static void BuildTray()
     {
         Tray = new NotifyIcon(); Tray.Icon = MakeIcon(); Tray.Text = "MEL Companion"; Tray.Visible = true;
         var menu = new ContextMenuStrip(); menu.BackColor = Panel; menu.ForeColor = Text; menu.Font = new Font("Segoe UI", 10);
         var open = menu.Items.Add("Ouvrir MEL"); var show = menu.Items.Add("Afficher le compagnon");
         var permissions = menu.Items.Add("Autorisations");
+        var localObservation = menu.Items.Add("LITE — configurer une session de lecture locale");
+        var revokeObservation = menu.Items.Add("LITE — révoquer la session de lecture locale");
         var centralPermissions = menu.Items.Add("Permission Center — droits centraux");
         var webPermissions = menu.Items.Add("Permission Center — interface web");
         menu.Items.Add("-"); var quit = menu.Items.Add("Quitter MEL Companion");
         open.Click += delegate { OpenMel(); }; show.Click += delegate { ShowMain(); };
         permissions.Click += delegate { using (var form = new PermissionsForm()) form.ShowDialog(); };
+        localObservation.Click += delegate {
+            try { ConfigureLocalObservationSession(); }
+            catch(Exception ex) { MessageBox.Show("Session de lecture refusée : "+ex.GetType().Name,"VIA LITE",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
+        };
+        revokeObservation.Click += delegate { LocalObservationSession.Revoke(); };
+
         centralPermissions.Click += delegate { using(var form=new BrokerPermissionsForm()) form.ShowDialog(); };
         webPermissions.Click += delegate { OpenPermissionCenter(); };
         quit.Click += delegate { Exit(); };
@@ -3177,6 +3231,53 @@ class Program
 }
 
  // Read-only, owner-provisioned local status IPC. No action, cloud client or token access.
+// Read-only authority owned by the native desktop, not the client or an
+// incoming observation. No listener or grant for Windows input. The bridge
+// must revalidate real OS identities and STOP before obtaining a binding.
+internal sealed class ViaObservationSession
+{
+    readonly object gate=new object();
+    Dictionary<string,string> missions;
+    string clientHash,nativeHash,engineHash,ownerSid;
+    int session,enginePid;
+    long engineCreated;
+    Stopwatch lifetime;
+    internal void Revoke()
+    {
+        lock(gate) { missions=null;clientHash=nativeHash=engineHash=ownerSid=null;session=enginePid=0;engineCreated=0;lifetime=null; }
+    }
+    static bool Hash(string value)
+    { return value!=null&&value.Length==64&&value.Any(c=>c!='0')&&value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')); }
+    internal void OpenReadOnly(IDictionary<string,string> approved,string client,string native,string engine,string sid,int ownerSession,int pid,long created)
+    {
+        if(approved==null||approved.Count<1||approved.Count>3||!Hash(client)||!Hash(native)||!Hash(engine)||
+            String.IsNullOrEmpty(sid)||ownerSession<=0||pid<=0||created<=0)throw new ArgumentException("VIA_OBSERVATION_POLICY");
+        var copy=new Dictionary<string,string>(StringComparer.Ordinal);
+        var urls=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var item in approved) {
+            if(!new[]{"COMPANION","MEL_MAX","VIA_ONE"}.Contains(item.Key)||
+                !System.Text.RegularExpressions.Regex.IsMatch(item.Value??"",@"\Ahttps://chatgpt\.com/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z")||
+                !urls.Add(item.Value))throw new ArgumentException("VIA_OBSERVATION_MISSION");
+            copy.Add(item.Key,item.Value);
+        }
+        lock(gate) {
+            missions=copy;clientHash=client;nativeHash=native;engineHash=engine;ownerSid=sid;
+            session=ownerSession;enginePid=pid;engineCreated=created;lifetime=Stopwatch.StartNew();
+        }
+    }
+    // A caller supplies independently checked OS peer/engine identities,
+    // never request fields. This is a read-only scope check, not admission.
+    internal bool Matches(string mission,string url,string client,string native,string engine,string sid,int ownerSession,int pid,long created)
+    {
+        lock(gate) {
+            string target;
+            return missions!=null&&lifetime!=null&&lifetime.ElapsedMilliseconds<3600000&&
+                missions.TryGetValue(mission??"",out target)&&target==url&&clientHash==client&&nativeHash==native&&
+                engineHash==engine&&ownerSid==sid&&session==ownerSession&&enginePid==pid&&engineCreated==created;
+        }
+    }
+}
+
 internal sealed class ViaLocalStatusIpc : IDisposable
 {
     internal const string Protocol = "via.companion.local-status.v1";
@@ -3246,7 +3347,7 @@ internal sealed class ViaLocalStatusIpc : IDisposable
     }
     static string Hex(byte[] value) { return BitConverter.ToString(value).Replace("-","").ToLowerInvariant(); }
     static bool IsHex(string value,int length) { return value!=null && value.Length==length && value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')); }
-    static string BinaryHash(string path)
+    internal static string BinaryHash(string path)
     {
         var full=Path.GetFullPath(path);
         if (new DriveInfo(Path.GetPathRoot(full)).DriveType!=DriveType.Fixed) throw new InvalidDataException("LOCAL_BINARY_REQUIRED");
