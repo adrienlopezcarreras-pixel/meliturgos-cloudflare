@@ -5,6 +5,31 @@ import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatche
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
+test('Platform Connectors shares automatic main PR validation without losing its security or full regression',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/gen2-36-platform-connectors-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const f=families.find(x=>x.name==='gen2-36-platform-connectors-ci');
+ assert.ok(f);
+ assert.deepEqual(f.branches,['main']);
+ assert.equal(f.paths.length,15);
+ assert.deepEqual(f.tests,legacy.match(/^        run: node --test (.+)$/m)[1].split(' '));
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.ok(legacy.includes("'candidate/gen2-36-*'"));
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const p=select([path]);
+  assert.ok(p.families.includes(f.name),path);
+  assert.ok(p.install&&p.full&&p.check&&p.security);
+  for(const file of f.tests)assert.ok(p.tests.includes(file),file);
+ }
+ const p=select(['wrangler.jsonc','src/evolution/max2-policy.js']);
+ assert.ok(p.full&&p.security&&p.max2Lab);
+ assert.equal(p.tests.length,new Set(p.tests).size);
+ assert.ok(!select(['wrangler.jsonc'],{baseRef:'integration'}).families.includes(f.name));
+ assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
+});
 test('benchmark-only and compute-only changes avoid npm installation and unrelated gates',()=>{
  const b=select(['tests/gen2/companion-benchmark-ui.test.mjs']);
  assert.deepEqual(b.families,['companion-benchmark-ui-ci']);
