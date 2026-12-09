@@ -7,27 +7,7 @@ on:
         description: 'Read-only public image/audio/video retrieval from the CI network (no AI or storage writes)'
         type: boolean
         default: false
-  pull_request:
-    paths:
-      - 'src/media/**'
-      - 'src/capabilities/creative-media-capabilities.js'
-      - 'src/capabilities/default-bus.js'
-      - 'browser-companion/runtime/**'
-      - 'wrangler.jsonc'
-      - 'src/roadmap/master-roadmap.js'
-      - 'tests/*media*.test.mjs'
-      - 'tests/procedural-audio-capabilities.test.mjs'
-      - 'tests/chat-audio-video-execution.test.mjs'
-      - 'scripts/verify-chat-media-browser.mjs'
-      - 'scripts/verify-public-media-provider.mjs'
-      - 'tests/fixtures/media/**'
-      - 'src/api/*media*.js'
-      - 'src/search/image-search.js'
-      - 'tests/image-subject-resolution.test.mjs'
-      - 'src/pages/chat-rich-renderer.js'
-      - 'src/visual-final-entry.js'
-      - '.github/workflows/workers-ai-zero-cost-proof-refresh.yml'
-      - '.github/workflows/mel-media-02-ci.yml'
+  # Automatic PR qualification is owned by Linux Contracts CI.
   push:
     branches:
       - main

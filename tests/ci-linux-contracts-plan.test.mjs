@@ -435,3 +435,34 @@ test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only 
  assert.ok(script.includes("CLOUDFLARE_API_TOKEN='' CLOUDFLARE_API_KEY='' CLOUDFLARE_ACCOUNT_ID=''"));
  assert.ok(script.includes('MAX2_WORKER_DRY_RUN_OK source_sha=$SHA deployed=false live_proof=false'));
 });
+
+test('Media PRs share the same Linux installation and regression while preserving all browser and media contracts',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/mel-media-02-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const f=families.find(x=>x.name==='mel-media-02-ci');
+ assert.ok(f);
+ assert.equal(f.paths.length,19);
+ assert.equal(f.tests.length,14);
+ assert.equal(f.syntax.length,5);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/^  push:/m);
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const concrete=path.endsWith('/**')?path.slice(0,-2)+'example.js':path.replace('*','media');
+  const p=select([concrete]);
+  assert.ok(p.families.includes(f.name),path);
+  assert.ok(p.install&&p.full&&p.check&&p.mediaBrowser);
+  for(const file of f.tests)assert.ok(p.tests.includes(file),file);
+  for(const file of f.syntax)assert.ok(p.syntax.includes(file),file);
+ }
+ const p=select(['wrangler.jsonc','src/evolution/max2-policy.js']);
+ assert.ok(p.full&&p.mediaBrowser&&p.max2Lab);
+ assert.equal(p.tests.length,new Set(p.tests).size);
+ assert.ok(!select(['tests/gen2/companion-benchmark-ui.test.mjs']).mediaBrowser);
+ for(const file of [...f.tests,...f.syntax])assert.ok(legacy.includes(file),file);
+ assert.ok(entry.includes("['scripts/verify-chat-media-browser.mjs']"));
+ assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
+ assert.ok(legacy.includes("public_provider_probe"));
+});

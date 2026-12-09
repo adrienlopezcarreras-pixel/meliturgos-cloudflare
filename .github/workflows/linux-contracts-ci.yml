@@ -2,6 +2,21 @@ name: Linux Contracts CI
 on:
   pull_request:
     paths:
+      - 'src/media/**'
+      - 'src/capabilities/creative-media-capabilities.js'
+      - 'browser-companion/runtime/**'
+      - 'tests/*media*.test.mjs'
+      - 'tests/procedural-audio-capabilities.test.mjs'
+      - 'tests/chat-audio-video-execution.test.mjs'
+      - 'scripts/verify-chat-media-browser.mjs'
+      - 'scripts/verify-public-media-provider.mjs'
+      - 'tests/fixtures/media/**'
+      - 'src/api/*media*.js'
+      - 'src/search/image-search.js'
+      - 'tests/image-subject-resolution.test.mjs'
+      - 'src/visual-final-entry.js'
+      - '.github/workflows/workers-ai-zero-cost-proof-refresh.yml'
+      - '.github/workflows/mel-media-02-ci.yml'
       - '.github/workflows/max2-receipt-lab-contracts.yml'
       - 'src/evolution/max2-*.js'
       - 'tests/helpers/max2-zero-cost-fixture.mjs'
@@ -615,6 +630,9 @@ jobs:
           if(plan.families.includes('mel-autonomy-contracts-ci'))console.log('MEL autonomy qualification: unit/integration only. Independent live gates remain mandatory.');
           if(plan.professorBrowser){
             execFileSync(process.execPath,['scripts/verify-interface-browser.mjs'],{stdio:'inherit',env:{...process.env,MEL_TEST_BROWSER_PATH:'/usr/bin/google-chrome',MEL_UI_AUDIT_OUTPUT:process.env.RUNNER_TEMP+'/mel-interface-browser-proof'}});
+          }
+          if(plan.mediaBrowser){
+            execFileSync(process.execPath,['scripts/verify-chat-media-browser.mjs'],{stdio:'inherit',env:{...process.env,MEL_TEST_BROWSER_PATH:'/usr/bin/google-chrome'}});
           }
           if(plan.full){
             run('git',['switch','-c','candidate/linux-contracts-ci']);
