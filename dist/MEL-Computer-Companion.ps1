@@ -1805,7 +1805,31 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
 $script:SignedProposalActiveUntil = [DateTime]::MinValue
 function Flush-SignedProposalReceipt {
   $journal = $script:SignedReceiptJournal
-  if (-not [IO.File]::Exists($journal)) { return $true }
+  # The old engine archived unreadable receipts at this fixed sibling path.
+  # Their presence is unresolved evidence, not proof of non-execution.
+  try {
+    [void][IO.File]::GetAttributes($journal + ".invalid")
+    $script:SignedReceiptDeliveryState = "historical_quarantine"
+    return $false
+  } catch {
+    if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {
+      $script:SignedReceiptDeliveryState = "journal_unavailable"
+      return $false
+    }
+  }
+  # File.Exists also returns false for inaccessible paths and directories.
+  # Only an absent leaf may be interpreted as no pending signed receipt.
+  try {
+    $attributes = [IO.File]::GetAttributes($journal)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      $script:SignedReceiptDeliveryState = "journal_unavailable"
+      return $false
+    }
+  } catch {
+    if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return $true }
+    $script:SignedReceiptDeliveryState = "journal_unavailable"
+    return $false
+  }
   if ([DateTime]::UtcNow -lt $script:SignedReceiptRetryAt) { return $false }
   $script:SignedReceiptRetryAt = [DateTime]::UtcNow.AddSeconds(5)
   try {
@@ -5820,7 +5844,17 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   }
 }
 function Flush-CommandResult {
-  if (-not [System.IO.File]::Exists($script:ResultJournal)) { return $true }
+  try {
+    $attributes = [IO.File]::GetAttributes($script:ResultJournal)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      $script:CommandQueueState = "journal_read_failed"
+      return $false
+    }
+  } catch {
+    if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return $true }
+    $script:CommandQueueState = "journal_read_failed"
+    return $false
+  }
   $failureState = "journal_read_failed"
   try {
     $encrypted = [System.IO.File]::ReadAllBytes($script:ResultJournal)

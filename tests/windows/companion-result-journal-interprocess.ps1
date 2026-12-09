@@ -298,6 +298,45 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   $script:SignedReceiptRetryAt=[DateTime]::MinValue
   if (-not (Flush-SignedProposalReceipt) -or [IO.File]::Exists($script:SignedReceiptJournal)) { throw 'VALID_SIGNED_ACK_NOT_SETTLED' }
   Write-Host 'PASS: signed uncertain receipts retain ciphertext and block claims; strict boolean ACK required.'
+  # Legacy invalid receipts and ambiguous filesystem states must veto claims.
+  $legacyInvalid = $script:SignedReceiptJournal + '.invalid'
+  [IO.File]::WriteAllBytes($legacyInvalid,[byte[]]@(7,8,9))
+  $legacyBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyInvalid))
+  $callsBefore = $script:SignedNetworkCalls
+  foreach ($attempt in @(1,2)) {
+    if (Flush-SignedProposalReceipt) { throw 'LEGACY_SIGNED_QUARANTINE_IGNORED' }
+    if ($script:SignedReceiptDeliveryState -cne 'historical_quarantine') { throw 'LEGACY_SIGNED_STATE_WRONG' }
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($legacyInvalid)) -cne $legacyBytes) { throw 'LEGACY_SIGNED_EVIDENCE_CHANGED' }
+  }
+  # Even a new valid receipt cannot silently release the old uncertainty.
+  Save-CommandResult $signedBody $script:SignedReceiptJournal
+  if (Flush-SignedProposalReceipt) { throw 'LEGACY_SIGNED_QUARANTINE_RELEASED_BY_NEW_RECEIPT' }
+  if (-not [IO.File]::Exists($script:SignedReceiptJournal)) { throw 'NEW_SIGNED_EVIDENCE_REMOVED' }
+  [IO.File]::Delete($legacyInvalid) # fixture cleanup, not a production recovery path
+  [IO.File]::Delete($script:SignedReceiptJournal)
+  [void][IO.Directory]::CreateDirectory($legacyInvalid)
+  if (Flush-SignedProposalReceipt) { throw 'LEGACY_SIGNED_DIRECTORY_IGNORED' }
+  [IO.Directory]::Delete($legacyInvalid)
+  [void][IO.Directory]::CreateDirectory($script:SignedReceiptJournal)
+  if (Flush-SignedProposalReceipt) { throw 'SIGNED_JOURNAL_DIRECTORY_IGNORED' }
+  [IO.Directory]::Delete($script:SignedReceiptJournal)
+  $cleanSignedPath = $script:SignedReceiptJournal
+  $script:SignedReceiptJournal = Join-Path (Join-Path $root 'missing-parent') 'receipt.bin'
+  if (Flush-SignedProposalReceipt) { throw 'SIGNED_MISSING_PARENT_IGNORED' }
+  $script:SignedReceiptJournal = $cleanSignedPath
+  if (-not (Flush-SignedProposalReceipt)) { throw 'CLEAN_SIGNED_PATH_BLOCKED' }
+  if ($script:SignedNetworkCalls -ne $callsBefore) { throw 'AMBIGUOUS_SIGNED_PATH_SENT_NETWORK' }
+  $script:ResultJournal = Join-Path $root 'generic-path-fixture.bin'
+  [void][IO.Directory]::CreateDirectory($script:ResultJournal)
+  if (Flush-CommandResult) { throw 'GENERIC_JOURNAL_DIRECTORY_IGNORED' }
+  [IO.Directory]::Delete($script:ResultJournal)
+  $cleanGenericPath = $script:ResultJournal
+  $script:ResultJournal = Join-Path (Join-Path $root 'missing-parent') 'generic.bin'
+  if (Flush-CommandResult) { throw 'GENERIC_MISSING_PARENT_IGNORED' }
+  $script:ResultJournal = $cleanGenericPath
+  if (-not (Flush-CommandResult)) { throw 'CLEAN_GENERIC_PATH_BLOCKED' }
+  if ($script:SignedNetworkCalls -ne $callsBefore) { throw 'AMBIGUOUS_GENERIC_PATH_SENT_NETWORK' }
+  Write-Host 'PASS: historical signed quarantine and ambiguous paths veto both lanes without deleting evidence or calling network.'
   Write-Host 'COMPANION_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
