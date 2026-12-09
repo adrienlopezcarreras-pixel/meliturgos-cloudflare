@@ -52,6 +52,23 @@ internal static class ViaLocalActionReceiptContractSmoke
             string digest=BitConverter.ToString(ViaLocalActionReceiptContract.Digest(bytes)).Replace("-","").ToLowerInvariant();
             Check(digest=="87730fe6750688d0a843bc72d50281ef39507c9fe61aa261bc12f0021cd1f984","INDEPENDENT_PYTHON_SHA256_VECTOR");
             Console.WriteLine("CANONICAL_TERMINAL_SHA256="+digest);
+            // Independent expected wire fixture, not a production signature.
+            byte[] mockSig=new byte[64]; for(int i=0;i<mockSig.Length;i++)mockSig[i]=0xab;
+            Func<byte[],byte[]> wire=sig=>ViaLocalActionReceiptContract.EncodeTerminalResponse(
+                q,H('b'),2,H('c'),H('d'),H('e'),H('f'),9,42,1,H('1'),H('2'),1796820000,sig);
+            string expectedWire="{\"protocol\":\"via.companion.local-action-receipt.v1\",\"challenge\":\""+H('a')+
+                "\",\"action_id\":\""+H('b')+"\",\"attempt\":2,\"payload_sha256\":\""+H('c')+
+                "\",\"target_sha256\":\""+H('d')+"\",\"context_sha256\":\""+H('e')+
+                "\",\"outcome\":\"TERMINAL_DURABLE\",\"never_admitted\":false,\"evidence_sha256\":\""+H('f')+
+                "\",\"revision\":9,\"pid\":42,\"session\":1,\"native_sha256\":\""+H('1')+
+                "\",\"engine_sha256\":\""+H('2')+"\",\"mode\":\"LOCAL_ONLY\",\"issued_unix\":1796820000,\"signature\":\""+
+                "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"+"\"}\n";
+            Check(Encoding.ASCII.GetString(wire(mockSig))==expectedWire,"EXACT_18_FIELD_RESPONSE_WIRE");
+            Reject(()=>wire(null),"RESPONSE_NO_SIGNATURE");
+            Reject(()=>wire(new byte[63]),"RESPONSE_TRUNCATED_SIGNATURE");
+            Reject(()=>wire(new byte[70]),"RESPONSE_NON_P1363_LENGTH");
+            Reject(()=>ViaLocalActionReceiptContract.EncodeTerminalResponse(q,H('3'),2,H('c'),H('d'),H('e'),H('f'),9,42,1,H('1'),H('2'),1796820000,mockSig),"RESPONSE_ACTION_BINDING");
+
             var prior=Thread.CurrentThread.CurrentCulture;
             try {
                 Thread.CurrentThread.CurrentCulture=new CultureInfo("ar-SA");
