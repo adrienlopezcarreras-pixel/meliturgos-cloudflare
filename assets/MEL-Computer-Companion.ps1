@@ -6219,6 +6219,14 @@ function Get-ViaLocalTicketedObservation([System.Collections.IDictionary]$Retain
   $sha=[Security.Cryptography.SHA256]::Create()
   try { $digest=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() }
   finally { $sha.Dispose() }
+  # Serialization and hashing are part of the freshness budget as well.
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ($clock.ElapsedMilliseconds -ge 5000 -or $now -lt $issued -or $now -ge $expires -or
+      [MelNative]::GetForegroundWindow() -ne $window -or
+      $RetainedMissions.Keys -cnotcontains $mission -or [string]$RetainedMissions[$mission] -cne $url -or
+      [string]$RetainedTicket.ticket_id -cne $ticket -or [string]$RetainedTicket.mission -cne $mission -or
+      [string]$RetainedTicket.url -cne $url -or [string]$RetainedTicket.issued_unix_ms -cne $issued.ToString($inv) -or
+      [string]$RetainedTicket.expires_unix_ms -cne $expires.ToString($inv)) { throw 'VIA_OBSERVATION_DELIVERY_STALE' }
   return [pscustomobject]@{bytes=$bytes;sha256=$digest;complete=$false}
 }
 

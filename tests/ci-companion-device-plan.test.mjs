@@ -84,7 +84,11 @@ test('cloud bridge and Companion share one exact-main runner without losing manu
  assert.doesNotMatch(legacy,/^  push:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.deepEqual(cloudBridgeTests,legacy.match(/^        run: node --test (.+)$/m)[1].split(/\s+/));
- for(const path of cloudBridgePaths){assert.ok(entry.includes("      - '"+path+"'"),path);assert.ok(selectMainPlan([path]).cloudBridge,path);}
+ for(const path of cloudBridgePaths){
+  if(path==='tests/mel-autonomous-release-dispatch.test.mjs')assert.ok(!entry.includes("      - '"+path+"'"),path);
+  else assert.ok(entry.includes("      - '"+path+"'"),path);
+  assert.ok(selectMainPlan([path]).cloudBridge,path);
+ }
  const isolated=selectMainPlan(['tests/cloud-bridge-output-contract.test.mjs']);
  assert.ok(isolated.cloudBridge&&!isolated.mcp&&!isolated.proposal);
  assert.deepEqual(isolated.tests,cloudBridgeTests);
@@ -112,7 +116,13 @@ test('MCP test-only merges avoid the redundant main runner but preserve PR, full
  assert.equal(triggered([file,'src/devices/companion-mcp-control.js']),true);
  assert.equal(triggered(['src/devices/computer-companion-api.js']),true);
  assert.equal(triggered(['tests/computer-companion-api.test.mjs']),true);
- assert.equal(triggered(['tests/mel-autonomous-release-dispatch.test.mjs']),true);
+ const releaseTest='tests/mel-autonomous-release-dispatch.test.mjs';
+ assert.equal(triggered([releaseTest]),false);
+ assert.equal(triggered([releaseTest,'.github/workflows/mel-autonomous-production-release.yml']),false);
+ assert.equal(triggered([releaseTest,'scripts/mel-autonomous-release-dispatch.mjs']),true);
+ assert.equal(triggered([releaseTest,'src/core/dev-bridge-auth.js']),true);
+ assert.ok(linux.includes("      - '"+releaseTest+"'"));
+ assert.ok(selectMainPlan([releaseTest]).tests.includes(releaseTest));
  assert.ok(linux.includes("      - 'tests/companion-mcp-*.test.mjs'"));
  const pr=selectPlan([file],{files:[...fixtures,file]});
  assert.ok(pr.suites.includes('companion-mcp-readonly'));
