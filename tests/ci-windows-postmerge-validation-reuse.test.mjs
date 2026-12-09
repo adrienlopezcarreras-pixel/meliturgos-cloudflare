@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {findPriorWindowsValidation,validationOnlyPaths,syntaxProofKey} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
+import {findPriorWindowsValidation,validationOnlyPaths,syntaxProofKey,hasSuccessfulQualificationJob} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
 const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',sha='a'.repeat(40),before='b'.repeat(40),head='c'.repeat(40),qualified='d'.repeat(40),tree='e'.repeat(40);
 const repo={full_name:repository};
 const ok={status:'completed',conclusion:'success'};
@@ -67,4 +67,27 @@ test('parser runtime proof is conservative on dirty checkouts, other runtimes an
  }
  assert.equal(syntaxProofKey({...opts,expectedSha:sha}),'');
  assert.equal(syntaxProofKey({...opts,runtime:{...runtime,platform:'win32'}}),'');
+});
+
+
+test('shared evidence rejects duplicate job names, duplicate required steps and incomplete run identity',()=>{
+ const f=fixture();
+ assert.equal(hasSuccessfulQualificationJob([f.job],f.run,'package',['Prove exact checkout']),true);
+ assert.equal(hasSuccessfulQualificationJob([f.job,f.job],f.run,'package',['Prove exact checkout']),false);
+ const duplicate={...f.job,steps:[...f.job.steps,f.job.steps[0]]};
+ assert.equal(hasSuccessfulQualificationJob([duplicate],f.run,'package',['Prove exact checkout']),false);
+ assert.equal(hasSuccessfulQualificationJob([{...f.job,run_id:10}],f.run,'package',['Prove exact checkout']),false);
+ assert.equal(hasSuccessfulQualificationJob([{...f.job,status:'in_progress'}],f.run,'package',['Prove exact checkout']),false);
+});
+test('canonical verifier fails closed on incomplete API pages or ambiguous merged PRs',async()=>{
+ for(const patch of [
+  (url,value)=>url.includes('/actions/workflows/')?{...value,total_count:2}:value,
+  (url,value)=>url.includes('/jobs?')?{...value,total_count:3}:value,
+  (url,value)=>url.includes('/artifacts?')?{...value,total_count:2}:value,
+  (url,value)=>url.includes('/pulls?')?[...value,...value]:value
+ ]){
+  const f=fixture(),original=f.args.fetchImpl;
+  f.args.fetchImpl=async url=>{const r=await original(url);return {ok:true,json:async()=>patch(url,await r.json())};};
+  assert.equal((await findPriorWindowsValidation(f.args)).reused,false);
+ }
 });
