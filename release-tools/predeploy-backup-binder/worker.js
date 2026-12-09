@@ -234,11 +234,13 @@ async function pauseAutonomyForRelease(db){
   const previous={...metadata,paused:String(current?.status||'').toUpperCase()==='PAUSED'||metadata.paused===true};
   const protectedPause=previous.paused&&!isReleaseAutonomyPause(previous);
   const maxAutonomy=!protectedPause&&(rememberedReleaseMax(previous)||metadata?.max_autonomy===true||metadata?.owner_override===true||String(current?.status||'').toUpperCase()==='MAX_AUTONOMY');
+  const max2Reauth=metadata.max2_release_reauthorization_required===true||metadata.max2_cutover!=null;
   const next={
     ...metadata,
+    ...(max2Reauth?{max2_release_reauthorization_required:true,owner_stopped:true}:{}),
     paused:true,
     max_autonomy:false,
-    max_remembered:maxAutonomy,
+    max_remembered:!max2Reauth&&maxAutonomy,
     owner_override:false,
     status:'PAUSED',
     updated_at:now,
@@ -269,6 +271,7 @@ async function pauseAutonomyForRelease(db){
     status:'PAUSED',
     max_autonomy:storedMeta?.max_autonomy===true,
     max_remembered:storedMeta?.max_remembered===true,
+    max2_release_reauthorization_required:storedMeta?.max2_release_reauthorization_required===true,
     source:'release-predeploy-binder',
   };
 }
