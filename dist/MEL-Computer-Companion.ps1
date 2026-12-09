@@ -1819,27 +1819,24 @@ function Flush-SignedProposalReceipt {
         throw "SIGNED_PROPOSAL_RECEIPT_JOURNAL_INVALID"
       }
     } catch {
-      $quarantine = $journal + ".invalid"
-      if ([IO.File]::Exists($quarantine)) {
-        [IO.File]::Replace($journal,$quarantine,[NullString]::Value)
-      } else {
-        [IO.File]::Move($journal,$quarantine)
-      }
-      $script:SignedReceiptRetryAt = [DateTime]::MinValue
+      # Keep the original encrypted evidence in place. An unreadable
+      # receipt is not a settled action; both execution lanes must wait.
       $script:SignedReceiptDeliveryState = "quarantined"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_QUARANTINED"
-      return $true
+      return $false
     }
     if ($body.computer_id -cne $ComputerId -or
         [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
-      [IO.File]::Delete($journal)
+      # Expiry or a changed device is not proof of non-execution.
+      # Preserve the ciphertext until an authorized reconciliation exists.
       $script:SignedReceiptDeliveryState = "expired_or_device_changed"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_EXPIRED_OR_DEVICE_CHANGED"
-      return $true
+      return $false
     }
     Assert-LocalRemoteAccess
     $ack = Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 2
-    if ($ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or $ack.executed -cne $body.executed) {
+    if ($null -eq $ack -or $ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or
+        $ack.executed -isnot [bool] -or $ack.executed -cne $body.executed) {
       throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
     }
     [IO.File]::Delete($journal)
