@@ -20,7 +20,26 @@ function stepScript(workflow, name) {
 test('cloud workflow writes approved bytes, runs real syntax/tests and publishes one commit with no PC', async t => {
   const root = await mkdtemp(path.join(tmpdir(), 'mel-cloud-execution-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const bridge = new LocalDevBridge({ repoRoot: process.cwd(), candidateRoot: path.join(root, 'candidates') });
+  // This integration test checks the actual workflow on a controlled candidate.
+  // The full repository already has its own syntax and regression gates.
+  // Copy the real checker and bridge dependency closure, not substitute mocks.
+  const source = path.join(root, 'source');
+  for (const dir of ['src/dev','src/capabilities','src/security','src/core','scripts','tests','browser-companion/chatgpt-collector']) {
+    await mkdir(path.join(source,dir),{recursive:true});
+  }
+  for (const file of ['scripts/check-syntax.mjs','src/dev/dev-bridge.js','src/capabilities/capability-bus.js','src/security/permissions.js','src/security/validation.js','src/security/approval-gates.js','src/core/contracts.js','.gitignore']) {
+    await writeFile(path.join(source,file),await readFile(new URL('../'+file,import.meta.url)));
+  }
+  const realPackage = JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
+  await writeFile(path.join(source,'package.json'),JSON.stringify({type:'module',scripts:{check:realPackage.scripts.check}}));
+  await writeFile(path.join(source,'worker.js'),'void 0;\n');
+  // Empty directories are not tracked by Git; preserve the real parser roots.
+  await writeFile(path.join(source,'tests/.gitkeep'),'');
+  await writeFile(path.join(source,'browser-companion/chatgpt-collector/.gitkeep'),'');
+  for (const args of [['init','-q','-b','main'],['config','user.email','fixture@localhost'],['config','user.name','Cloud fixture'],['add','--all'],['commit','-qm','minimal real-source fixture']]) {
+    execFileSync('git',args,{cwd:source});
+  }
+  const bridge = new LocalDevBridge({ repoRoot: source, candidateRoot: path.join(root, 'candidates') });
   const candidate = await bridge.createCandidate('cloud-fixture');
   const cwd = candidate.dir;
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -40,13 +59,22 @@ test('cloud workflow writes approved bytes, runs real syntax/tests and publishes
   const jobFile = path.join(root, 'job.json');
   await writeFile(jobFile, JSON.stringify({ id: 'cloud-fixture', files_json: [{ path: 'src/__cloud_value.js', content: 'export const value=2;\n' }], tests_json: [{ name: 'real-value', command: 'test:smoke' }] }));
   const workflow = await readFile(new URL('../.github/workflows/gen2-42-apply-ready-bridge.yml', import.meta.url), 'utf8');
-  const env = { ...process.env, BRIDGE_JOB_FILE: jobFile, GITHUB_OUTPUT: path.join(root, 'outputs'), JOB_ID: 'cloud-fixture', CANDIDATE_BRANCH: 'candidate/cloud-fixture', CANDIDATE_SHA: before, RUNNER_TEMP: process.env.RUNNER_TEMP || root };
+  const env = { ...process.env, BRIDGE_JOB_FILE: jobFile, GITHUB_OUTPUT: path.join(root, 'outputs'), JOB_ID: 'cloud-fixture', CANDIDATE_BRANCH: 'candidate/cloud-fixture', CANDIDATE_SHA: before, RUNNER_TEMP: root };
   function run(script) {
     const result = spawnSync('bash', ['-c', script], { cwd, env, encoding: 'utf8', timeout: 120_000, maxBuffer: 4 * 1024 * 1024 });
     assert.equal(result.status, 0, String(result.stdout) + String(result.stderr));
   }
   run(stepScript(workflow, 'Apply bounded approved files'));
   assert.equal(await readFile(path.join(cwd, 'src/__cloud_value.js'), 'utf8'), 'export const value=2;\n');
+  // Exercise the real mandatory parser gate on an invalid candidate before
+  // restoring the approved bytes. A failing check must never produce approval.
+  await writeFile(path.join(cwd,'src/__cloud_value.js'),'export const = ;\n');
+  run(stepScript(workflow, 'Run exact bounded requested tests'));
+  const invalid = JSON.parse(await readFile(path.join(cwd,'bridge-apply-result.json'),'utf8'));
+  assert.equal(invalid.needs_repair,true);
+  assert.equal(invalid.status,'REPAIR_REQUIRED');
+  assert.ok(invalid.tests.some(row=>row.command==='check' && row.executed===true && row.passed===false && row.exit_code!==0));
+  run(stepScript(workflow, 'Apply bounded approved files'));
   run(stepScript(workflow, 'Run exact bounded requested tests'));
   const receipt = JSON.parse(await readFile(path.join(cwd, 'bridge-apply-result.json'), 'utf8'));
   assert.equal(receipt.mode, 'GITHUB_CLOUD_BRIDGE');
