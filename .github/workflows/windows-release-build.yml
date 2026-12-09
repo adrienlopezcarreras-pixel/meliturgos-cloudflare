@@ -55,6 +55,8 @@ on:
       - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
       - 'scripts/ci/windows-validation-plan.mjs'
       - 'tests/ci-windows-validation-plan.test.mjs'
+      - 'scripts/ci/windows-postmerge-validation-reuse.mjs'
+      - 'tests/ci-windows-postmerge-validation-reuse.test.mjs'
       - '.github/workflows/android-apk-build.yml'
       - '.github/workflows/android-companion-maintenance-ci.yml'
       - '.github/workflows/android-release-build.yml'
@@ -208,6 +210,10 @@ concurrency:
 jobs:
   contract:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     timeout-minutes: 20
     outputs:
       package: ${{ steps.route.outputs.package }}
@@ -242,12 +248,14 @@ jobs:
           CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CI_BASE_REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node --test tests/ci-windows-validation-plan.test.mjs
+          node --test tests/ci-windows-validation-plan.test.mjs tests/ci-windows-postmerge-validation-reuse.test.mjs
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync} from 'node:fs';
           import {selectUnifiedPlan} from './scripts/ci/windows-validation-plan.mjs';
+          import {findPriorWindowsValidation} from './scripts/ci/windows-postmerge-validation-reuse.mjs';
           const event=process.env.CI_EVENT;
           let changed=[];
           if(event==='pull_request'){
@@ -262,6 +270,12 @@ jobs:
             catch{console.log('Push base unavailable: run conservative qualification');}
           }
           const plan=selectUnifiedPlan(changed,{event,baseRef:process.env.CI_BASE_REF});
+          if(event==='push' && plan.package && !plan.triad){
+            const evidence=await findPriorWindowsValidation({event,branch:process.env.CI_BASE_REF,changed,sha:process.env.CI_HEAD,before:process.env.CI_BASE,repository:process.env.GITHUB_REPOSITORY,token:process.env.GH_TOKEN});
+            console.log(JSON.stringify({windows_postmerge_validation:evidence}));
+            // No package is created or relabelled for this SHA when only CI changed.
+            if(evidence.reused)plan.package=false;
+          }
           for(const [key,value] of Object.entries(plan))appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');
           console.log(JSON.stringify(plan));
           JS
