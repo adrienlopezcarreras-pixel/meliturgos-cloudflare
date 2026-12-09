@@ -12,11 +12,21 @@ on:
         description: "Exact deployed SHA to prove; defaults to current ref"
         required: false
         type: string
+      native_core_only:
+        description: "Require native Google connections; record optional mail/storage degradation without Pipedream calls"
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       expected_sha:
         required: true
         type: string
+      native_core_only:
+        description: "Require native Google connections; record optional mail/storage degradation without Pipedream calls"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,9 +68,11 @@ jobs:
         env:
           PROOF_KEY_B64: ${{ secrets.MEL_BACKUP_ENCRYPTION_KEY_B64 }}
           EXPECTED_SHA: ${{ inputs.expected_sha || github.sha }}
+          NATIVE_CORE_ONLY: ${{ inputs.native_core_only && 'true' || 'false' }}
         run: |
           set -euo pipefail
           BASE_URL="https://meliturgos.adrien-lopezcarreras.workers.dev"
+          case "${NATIVE_CORE_ONLY}" in true|false) ;; *) exit 2 ;; esac
           EXPECTED_SHA="${{ inputs.expected_sha || github.sha }}"
           TOKEN="$(PROOF_KEY_B64="${PROOF_KEY_B64}" TARGET_SHA="${EXPECTED_SHA}" node - <<'NODE'
           const crypto=require('crypto');
@@ -149,6 +161,7 @@ jobs:
           # sanitized account/app health before accepting it as a fallback.
           PIPEDREAM_OK=0
           PIPEDREAM_APPS=""
+          if [ "${NATIVE_CORE_ONLY}" = "false" ]; then
           PD_STATUS_CODE="$(curl --silent --show-error --max-time 30               --header "x-mel-release-smoke: 1"               --header "x-mel-parallel-proof: ${TOKEN}"               --output /tmp/pipedream_status.json               --write-out '%{http_code}'               "${BASE_URL}/api/gen2/connections/pipedream/status" || true)"
           if [ "${PD_STATUS_CODE}" = "200" ]; then
             node -e 'const d=require("/tmp/pipedream_status.json");console.log("pipedream_status: "+JSON.stringify({ok:d?.ok===true,configured:d?.configured===true,environment:d?.environment||null,client_id_present:d?.client_id_present===true,client_secret_present:d?.client_secret_present===true}))'
@@ -194,6 +207,10 @@ jobs:
           fi
           if ! probe pipedream_catalog /api/gen2/connections/pipedream/test '{}'; then
             echo "Pipedream component-catalogue diagnostic is unavailable; linked-account proof remains authoritative."
+          fi
+
+          else
+            echo '::notice title=Native core publication::Pipedream checks deferred; optional connectors require independent certification.'
           fi
 
           has_pd_app() {
@@ -258,13 +275,20 @@ jobs:
 
           # Paid Vercel integration is intentionally excluded from zero-cost production probes.
 
-          GOOGLE_GMAIL_OK="${GOOGLE_GMAIL_OK}" GOOGLE_CALENDAR_OK="${GOOGLE_CALENDAR_OK}" GOOGLE_TASKS_OK="${GOOGLE_TASKS_OK}" GOOGLE_DRIVE_OK="${GOOGLE_DRIVE_OK}" MICROSOFT_MAIL_OK="${MICROSOFT_MAIL_OK}" MICROSOFT_ONEDRIVE_OK="${MICROSOFT_ONEDRIVE_OK}" YAHOO_OK="${YAHOO_OK}" FAILURES="${FAILURES}" node - <<'NODE'
+          REQUIRED_FAILURES=$((4-GOOGLE_GMAIL_OK-GOOGLE_CALENDAR_OK-GOOGLE_TASKS_OK-GOOGLE_DRIVE_OK))
+          REQUIRED_FAILURES="${REQUIRED_FAILURES}" NATIVE_CORE_ONLY="${NATIVE_CORE_ONLY}" GOOGLE_GMAIL_OK="${GOOGLE_GMAIL_OK}" GOOGLE_CALENDAR_OK="${GOOGLE_CALENDAR_OK}" GOOGLE_TASKS_OK="${GOOGLE_TASKS_OK}" GOOGLE_DRIVE_OK="${GOOGLE_DRIVE_OK}" MICROSOFT_MAIL_OK="${MICROSOFT_MAIL_OK}" MICROSOFT_ONEDRIVE_OK="${MICROSOFT_ONEDRIVE_OK}" YAHOO_OK="${YAHOO_OK}" FAILURES="${FAILURES}" node - <<'NODE'
           const fs=require('fs');
           const proof={
             schema:'mel.live-connections-production-proof/v1',
             source_sha:process.env.EXPECTED_SHA || null,
             complete:Number(process.env.FAILURES||0)===0,
             failure_count:Number(process.env.FAILURES||0),
+            certification_scope:process.env.NATIVE_CORE_ONLY==='true'?'native_core_only':'all_connections',
+            required_failure_count:Number(process.env.REQUIRED_FAILURES),
+            required_complete:Number(process.env.REQUIRED_FAILURES)===0,
+            optional_degraded:Number(process.env.FAILURES)>Number(process.env.REQUIRED_FAILURES),
+            pipedream_proof_attempted:process.env.NATIVE_CORE_ONLY!=='true',
+            full_certification_eligible:process.env.NATIVE_CORE_ONLY!=='true'&&Number(process.env.FAILURES)===0,
             google:{
               gmail:process.env.GOOGLE_GMAIL_OK==='1',
               calendar:process.env.GOOGLE_CALENDAR_OK==='1',
@@ -288,9 +312,18 @@ jobs:
           console.log(JSON.stringify(proof,null,2));
           NODE
 
-          if [ "${FAILURES}" != "0" ]; then
-            echo "Live connection proof failures: ${FAILURES}"
+          # Required Google checks and exact-SHA authentication remain hard gates.
+          if [ "${REQUIRED_FAILURES}" != "0" ]; then
+            echo "Required connection proof failures: ${REQUIRED_FAILURES}"
             exit 1
+          fi
+          if [ "${FAILURES}" != "0" ]; then
+            if [ "${NATIVE_CORE_ONLY}" = "true" ]; then
+              echo "::warning title=OPTIONAL_CONNECTORS_DEGRADED::${FAILURES} optional connector checks failed; full certification NOT granted."
+            else
+              echo "Live connection proof failures: ${FAILURES}"
+              exit 1
+            fi
           fi
       - name: Upload sanitized live proof
         if: always()

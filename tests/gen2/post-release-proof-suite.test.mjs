@@ -138,3 +138,13 @@ test('an official release retains its serving SHA until downstream proofs finish
   assert.match(source, /Require explicit production approval/);
   assert.doesNotMatch(parent, /cancel-in-progress:\s*true/);
 });
+
+
+test('routine release allows native core scope only; full and owner-start requests retain strict connector gates',async()=>{
+  const [deploy,suite]=await Promise.all([readFile(new URL('../../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8'),readFile(new URL('../../.github/workflows/post-release-proof-suite.yml',import.meta.url),'utf8')]);
+  assert.ok(deploy.includes("native_core_only: ${{ needs.deploy.outputs.full_certification != 'true' && (github.event_name != 'workflow_dispatch' || (!inputs.full_certification && !inputs.owner_max_autorelease && !inputs.owner_start_after_verified_release)) }}"));
+  assert.ok(suite.includes('if [[ "$FULL" == "true" && "$NATIVE_CORE_ONLY" == "true" ]]; then exit 1; fi'));
+  assert.ok(suite.includes("full_connector_certification:process.env.NATIVE_CORE_ONLY==='false'&&process.env.CONNECTIONS==='success'"));
+  assert.ok(suite.includes("native_core_only: ${{ needs.resolve.outputs.native_core_only == 'true' }}"));
+  assert.match(deploy,/resume-verified-repair:[\s\S]*?if: needs\.full-autonomy-certification\.result == 'success'/);
+});

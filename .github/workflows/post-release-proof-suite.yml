@@ -11,6 +11,11 @@ on:
         required: false
         default: false
         type: boolean
+      native_core_only:
+        description: "Require native Google connections; record optional mail/storage degradation without Pipedream calls"
+        required: false
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -56,6 +61,7 @@ jobs:
     outputs:
       expected_sha: ${{ steps.sha.outputs.expected_sha }}
       full: ${{ steps.sha.outputs.full }}
+      native_core_only: ${{ steps.sha.outputs.native_core_only }}
     steps:
       - id: sha
         shell: bash
@@ -63,6 +69,7 @@ jobs:
           INPUT_SHA: ${{ inputs.expected_sha }}
           FALLBACK_SHA: ${{ github.sha }}
           INPUT_FULL: ${{ inputs.full }}
+          NATIVE_CORE_ONLY: ${{ inputs.native_core_only && 'true' || 'false' }}
           WEEKLY: ${{ github.event_name == 'schedule' && github.workflow == 'post-release-proof-suite' }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -76,7 +83,9 @@ jobs:
           fi
           [[ "${SHA}" =~ ^[0-9a-fA-F]{40}$ ]]
           echo "expected_sha=${SHA,,}" >> "$GITHUB_OUTPUT"
+          if [[ "$FULL" == "true" && "$NATIVE_CORE_ONLY" == "true" ]]; then exit 1; fi
           echo "full=${FULL}" >> "$GITHUB_OUTPUT"
+          echo "native_core_only=${NATIVE_CORE_ONLY}" >> "$GITHUB_OUTPUT"
 
   platform:
     needs: resolve
@@ -116,6 +125,7 @@ jobs:
     uses: ./.github/workflows/live-connections-production-proof.yml
     with:
       expected_sha: ${{ needs.resolve.outputs.expected_sha }}
+      native_core_only: ${{ needs.resolve.outputs.native_core_only == 'true' }}
     secrets: inherit
 
   sovereignty:
@@ -141,6 +151,7 @@ jobs:
           COUNCIL_RICH_UI: ${{ needs.council-rich-ui.result }}
           FULL: ${{ needs.resolve.outputs.full }}
           CONNECTIONS: ${{ needs.connections.result }}
+          NATIVE_CORE_ONLY: ${{ needs.resolve.outputs.native_core_only }}
           SOVEREIGNTY: ${{ needs.sovereignty.result }}
         run: |
           set -euo pipefail
@@ -153,10 +164,13 @@ jobs:
             workers_ai_proof_refresh:process.env.WORKERS_AI_PROOF_REFRESH||'unknown',
             council_rich_ui:process.env.COUNCIL_RICH_UI||'unknown',
             connections:process.env.CONNECTIONS||'unknown',
+            connections_scope:process.env.NATIVE_CORE_ONLY==='true'?'native_core_only':'all_connections',
+            full_connector_certification:process.env.NATIVE_CORE_ONLY==='false'&&process.env.CONNECTIONS==='success',
             sovereignty:process.env.SOVEREIGNTY||'unknown',
           };
-          console.log(JSON.stringify(proof,null,2));
           proof.full=process.env.FULL==='true';
+          console.log(JSON.stringify(proof,null,2));
+          if(!['true','false'].includes(process.env.NATIVE_CORE_ONLY)||(proof.full&&process.env.NATIVE_CORE_ONLY==='true')) process.exit(1);
           // A light (per-release) run must skip exactly the weekly heavy proofs.
           const heavy=[proof.persistent_stress,proof.council_rich_ui,proof.sovereignty];
           if(!proof.full&&heavy.some(value=>value!=='skipped')) process.exit(1);
