@@ -19,9 +19,19 @@ async function collect(dir) {
   return files;
 }
 
-const files = [...ROOT_FILES];
-for (const dir of ROOT_DIRS) files.push(...await collect(dir));
-files.sort();
+const discovered = [...ROOT_FILES];
+for (const dir of ROOT_DIRS) discovered.push(...await collect(dir));
+// Linux CI may add targeted files outside the standard roots. Check each
+// exact path once; invalid or missing extra files must never be dropped.
+const extra = process.argv.slice(2);
+for (const file of extra) {
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:js|mjs)$/.test(file) ||
+      file.split('/').some(part => part === '..' || part === '.' || !part)) {
+    throw new Error('Invalid additional syntax path: ' + file);
+  }
+}
+const files = [...new Set([...discovered, ...extra])].sort();
+if (extra.length) console.log('Combined syntax inventory: ' + files.length + ' unique files.');
 
 let failures = 0;
 for (const file of files) {
