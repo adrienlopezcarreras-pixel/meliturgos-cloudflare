@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'windows-companion/ViaLocalExecutionFence.cs'
+      - 'assets/MEL-Computer-Companion.ps1'
+      - 'tests/windows/companion-local-slot-quarantine.ps1'
       - 'tests/windows/companion-local-execution-fence-smoke.cs'
       - '.github/workflows/companion-local-execution-fence.yml'
 permissions:
@@ -24,3 +26,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_EXECUTION_FENCE_COMPILE_FAILED' }
           & $test
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_EXECUTION_FENCE_CONTRACT_FAILED' }
+      - name: Exercise actual engine quarantine veto
+        shell: powershell
+        run: .\tests\windows\companion-local-slot-quarantine.ps1
