@@ -10,17 +10,17 @@ const shaOk=s=>/^[a-f0-9]{40}$/.test(s||'')&&!/^0+$/.test(s);
 const success=x=>x?.status==='completed'&&x?.conclusion==='success';
 const pos=n=>Number.isSafeInteger(n)&&n>0;
 const complete=(x,k)=>Array.isArray(x?.[k])&&x.total_count===x[k].length;
-export function syntaxProofKey({expectedSha,git=(args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024}),runtime=process,readBinary=()=>readFileSync(process.execPath)}={}){
+export function syntaxProofKey({expectedSha,git=(args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024}),runtime=process,readBinary=()=>readFileSync(process.execPath),onUnavailable=()=>{}}={}){
  try{
-  if(!shaOk(expectedSha)||git(['rev-parse','HEAD']).trim()!==expectedSha)return '';
+  if(!shaOk(expectedSha)||git(['rev-parse','HEAD']).trim()!==expectedSha){onUnavailable('CHECKOUT_SHA_MISMATCH');return '';}
   const dirty=git(['status','--porcelain','--untracked-files=all','--ignored=matching','-z']).split('\0').filter(Boolean);
-  if(dirty.some(entry=>entry!=='!! node_modules/'))return '';
-  if(runtime.platform!=='linux'||!/^v22\.\d+\.\d+$/.test(runtime.version))return '';
+  if(dirty.some(entry=>entry!=='!! node_modules/')){onUnavailable('WORKTREE_NOT_CLEAN');return '';}
+  if(runtime.platform!=='linux'||!/^v22\.\d+\.\d+$/.test(runtime.version)){onUnavailable('UNSUPPORTED_NODE_RUNTIME');return '';}
   const hash=createHash('sha256');
   hash.update(JSON.stringify([runtime.version,runtime.platform,runtime.arch,runtime.env?.NODE_OPTIONS||'',runtime.env?.NODE_PATH||'']));
   hash.update(readBinary());
   return hash.digest('hex');
- }catch{return '';}
+ }catch{onUnavailable('RUNTIME_PROOF_UNAVAILABLE');return '';}
 }
 const required=['Prove exact checkout','Parse PowerShell sources','Build unsigned package','Verify release package','Prove archive metadata matches the packaged SHA','Upload Windows release artifacts'];
 export async function findPriorWindowsValidation({event,branch,changed,sha,before,repository,token,syntaxKey=null,fetchImpl=fetch}={}){
