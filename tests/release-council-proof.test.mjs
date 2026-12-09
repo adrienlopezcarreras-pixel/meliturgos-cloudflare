@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { evaluateCouncilReleaseProof } from '../scripts/check-release-council-proof.mjs';
+import { evaluateCouncilReleaseProof, classifyCouncilHttpFailure } from '../scripts/check-release-council-proof.mjs';
 
 const crit = (provider, model) => ({
   identity: provider + '::' + model,
@@ -88,4 +88,18 @@ test('release still calls the strict verifier instead of accepting degraded Coun
   const wf = canonical.replace(entry, script.split('\n').map(line => '          ' + line).join('\n'));
   assert.match(wf, /node scripts\/check-release-council-proof\.mjs production-mel-council-02\.json/);
   assert.match(wf, /MEL_RELEASE_DEEP_AI_PROOFS_PAUSED/);
+});
+
+test('HTTP failure emits only a fixed Council diagnostic code and never verifies', () => {
+  for (const code of ['COUNCIL_NO_ELIGIBLE_PROVIDER', 'COUNCIL_ALL_PROVIDERS_FAILED', 'COUNCIL_SYNTHESIS_FAILED', 'AI_BINDING_MISSING']) {
+    assert.deepEqual(classifyCouncilHttpFailure({ error: { code, message: 'secret-token-abc' } }), {
+      ok: false, code: 'MEL_COUNCIL_02_HTTP_FAILURE', diagnostic_code: code,
+    });
+  }
+  for (const body of [null, {}, { code: 'PRIVATE_TOKEN_ABC' }, { error: 'secret-token-abc' }, valid()]) {
+    const diagnostic = classifyCouncilHttpFailure(body);
+    assert.equal(diagnostic.ok, false);
+    assert.equal(diagnostic.diagnostic_code, 'UNAVAILABLE');
+    assert.doesNotMatch(JSON.stringify(diagnostic), /secret-token-abc|PRIVATE_TOKEN_ABC|A real synthesis/);
+  }
 });
