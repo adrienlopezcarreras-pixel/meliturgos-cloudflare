@@ -347,11 +347,13 @@ test('MAX2_ONLY does not retire independently approved owner-chat packages',asyn
   await repository.update(manual.id,{
     status:'TEACHER_APPROVED',files_json:job.files_json,tests_json:job.tests_json,result_json:job.result_json
   });
+  const enqueued=[];
   const result=await maybeDispatchCloudBridge({DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY'},{},{
-    relay:{async enqueue(){return {id:'independent-receipt'};}}
+    relay:{async enqueue(request){enqueued.push(request.inputs.job_id);return {id:'independent-receipt'};}}
   });
   assert.equal(result.status,'DISPATCH_QUEUED');
-  assert.equal(result.job_id,manual.id);
+  assert.equal(result.relay_job_id,'independent-receipt');
+  assert.deepEqual(enqueued,[manual.id]);
   assert.equal((await repository.claim({requireLocal:true}))?.id,manual.id);
   assert.equal((await repository.get(job.id)).status,'TEACHER_APPROVED');
 });
