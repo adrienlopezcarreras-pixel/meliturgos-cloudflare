@@ -283,3 +283,75 @@ test('valid existing grant cannot treat malformed repair archives or markers as 
   assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,true);
  }
 });
+
+test('green PC without a pilot grant cannot fall through to the legacy cloud Council when feature flags are missing',async()=>{
+ for(const marker of [{MEL_INFERENCE:'local-pc'},{AI:{__melLocalPc:true,run(){throw Error('UNEXPECTED_INFERENCE')}}}]){
+  for(const flags of [{},{MEL_MAX2_RUNTIME_ENABLED:'false'},{MEL_MAX2_RUNTIME_ENABLED:'true'},
+    {MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'}]){
+   const {job,db,control}=fixture();
+   delete control.max2_cutover;
+   job.status='PLANNING';
+   const before=structuredClone(job);
+   let calls=0;
+   const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+   const result=await runMax2RuntimeHandoff({env:{DB:db,AI:cloud,MEL_CLOUD_AI:cloud,...marker,...flags},job});
+   assert.equal(result.handled,true);
+   assert.equal(result.kind,'WAIT');
+   assert.equal(result.code,flags.MEL_MAX2_RUNTIME_ENABLED!=='true'?'MAX2_RUNTIME_DISABLED':
+      flags.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'?'MAX2_LOCAL_RUNTIME_DISABLED':'MAX2_OWNER_CUTOVER_REQUIRED');
+   assert.equal(result.cloudFallbackAllowed,false);
+   assert.equal(result.advanced,false);
+   assert.equal(calls,0);
+   assert.deepEqual(job,before);
+  }
+ }
+});
+
+test('production MAX2_ONLY disables legacy regardless of PC availability, including missing flags',async()=>{
+ for(const flags of [{},{MEL_MAX2_RUNTIME_ENABLED:'true'},{MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'}]){
+  const {job,db,control}=fixture();
+  delete control.max2_cutover;
+  job.status='PLANNING';
+  const before=structuredClone(job);
+  let calls=0;
+  const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+  const result=await runMax2RuntimeHandoff({env:{DB:db,AI:cloud,MEL_CLOUD_AI:cloud,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',...flags},job});
+  assert.equal(result.handled,true);
+  assert.equal(result.kind,'WAIT');
+  assert.equal(result.code,flags.MEL_MAX2_RUNTIME_ENABLED!=='true'?'MAX2_RUNTIME_DISABLED':
+    flags.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'?'MAX2_LOCAL_RUNTIME_DISABLED':'MAX2_OWNER_CUTOVER_REQUIRED');
+  assert.equal(result.cloudFallbackAllowed,false);
+  assert.equal(calls,0);assert.deepEqual(job,before);
+ }
+});
+test('MAX2_ONLY never admits a metered grant even if the PC is offline',async()=>{
+ const {job,db}=fixture();
+ let calls=0;
+ const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+ const result=await runMax2RuntimeHandoff({env:{DB:db,AI:cloud,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
+  MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha},job,runtimeLeaseOwner:'lease-1'});
+ assert.equal(result.code,'MAX2_LOCAL_ONLY_REQUIRED');
+ assert.equal(result.handled,true);assert.equal(calls,0);
+});
+test('direct autonomous core tick with production mode and disabled engine performs no legacy operations',async()=>{
+ const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
+ let calls=0;
+ const forbidden=()=>{calls++;throw Error('UNEXPECTED_LEGACY_OPERATION')};
+ for(const flags of [{},{MEL_MAX2_RUNTIME_ENABLED:'true'}]){
+  const r=await runAutonomyRuntimeTick({MEL_AUTONOMY_ENGINE:'MAX2_ONLY',...flags,AI:{run:forbidden},DB:{prepare:forbidden}},
+    {repository:{get:forbidden,list:forbidden,update:forbidden},fetchImpl:forbidden});
+  assert.equal(r.status,flags.MEL_MAX2_RUNTIME_ENABLED?'MAX2_LOCAL_RUNTIME_DISABLED':'MAX2_RUNTIME_DISABLED');
+  assert.equal(r.advanced,false);assert.equal(r.max2.cloudFallbackAllowed,false);
+ }
+ assert.equal(calls,0);
+});
+test('direct legacy Teacher entry cannot start an autonomous cloud council in MAX2_ONLY',async()=>{
+ const {prepareAutonomyTeacherRequest}=await import('../../src/evolution/autonomy-runtime-core.js');
+ const {job}=fixture();
+ job.status='PLANNING';delete job.result_json.teacher_bridge;
+ const before=structuredClone(job);let calls=0;
+ const forbidden=()=>{calls++;throw Error('UNEXPECTED_LEGACY_OPERATION')};
+ await assert.rejects(prepareAutonomyTeacherRequest({env:{MEL_AUTONOMY_ENGINE:'MAX2_ONLY',AI:{run:forbidden}},
+  job,repository:{get:async()=>job,update:forbidden},fetchImpl:forbidden}),{code:'MAX2_LOCAL_PRETEACHER_REQUIRED'});
+ assert.equal(calls,0);assert.deepEqual(job,before);
+});
