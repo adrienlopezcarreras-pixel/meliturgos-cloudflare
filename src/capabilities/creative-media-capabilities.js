@@ -73,7 +73,15 @@ async function health(env, definition) {
 
 async function execute(env, definition, input) {
   const local = env?.MEL_LOCAL_MEDIA?.[definition.id];
-  if (input?.provider === 'pc' && typeof local === 'function') return local(input);
+  if (input?.provider === 'pc') {
+    // Explicit PC selection is a boundary, not a provider preference.
+    // Missing local support must never dispatch a cloud or generic adapter.
+    if (typeof local === 'function') return local(input);
+    const error = new Error('MEDIA_LOCAL_PC_ADAPTER_UNAVAILABLE');
+    error.code = 'MEDIA_LOCAL_PC_ADAPTER_UNAVAILABLE';
+    error.status = 503;
+    throw error;
+  }
   const adapter = directAdapter(env, definition.id);
   if (adapter) return adapter(input);
 
