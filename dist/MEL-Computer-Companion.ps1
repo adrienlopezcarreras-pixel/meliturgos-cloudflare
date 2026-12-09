@@ -1863,6 +1863,61 @@ function Flush-SignedProposalReceipt {
         $ack.executed -isnot [bool] -or $ack.executed -cne $body.executed) {
       throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
     }
+    # Retain exact original DPAPI ciphertext and the validated ACK fields
+    # before retiring the active journal. This historical archive is not a
+    # LITE action binding or proof that a failed/blocked action never ran.
+    # A partial/conflicting archive vetoes cleanup; never overwrite it.
+    if ($encrypted.Length -le 0 -or $encrypted.Length -gt 65536) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_RECEIPT_SIZE'
+    }
+    $archive = $journal + ".acked-" + [string]$body.request_id + ".bin"
+    $record = [ordered]@{
+      schema='via.signed-receipt-ack-archive.v1'
+      computer_id=[string]$ComputerId
+      request_id=[string]$body.request_id
+      receipt_ciphertext_b64=[Convert]::ToBase64String($encrypted)
+      ack_status='acknowledged'
+      ack_executed=[bool]$ack.executed
+    }
+    # Keep the existing single engine lane lock and protected journal root.
+    # Reject ambiguous/reparse ancestors rather than following an alias.
+    for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($archive))); $null -ne $dir; $dir=$dir.Parent) {
+      if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'SIGNED_PROPOSAL_ARCHIVE_PATH_UNTRUSTED'
+      }
+    }
+    $archivePresent = $false
+    try {
+      $attributes = [IO.File]::GetAttributes($archive)
+      if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+        throw 'SIGNED_PROPOSAL_ARCHIVE_PATH_UNTRUSTED'
+      }
+      $archivePresent = $true
+    } catch {
+      if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { throw }
+    }
+    if (!$archivePresent) { Save-CommandResult $record $archive }
+    $attributes = [IO.File]::GetAttributes($archive)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_PATH_UNTRUSTED'
+    }
+    $archiveInfo = [IO.FileInfo]::new($archive)
+    if ($archiveInfo.Length -le 0 -or $archiveInfo.Length -gt 131072) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_SIZE'
+    }
+    $archiveBytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($archive),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $saved = [Text.Encoding]::UTF8.GetString($archiveBytes) | ConvertFrom-Json
+    if ($null -eq $saved -or @($saved.PSObject.Properties).Count -ne 6 -or
+        $saved.schema -cne $record.schema -or $saved.computer_id -cne $record.computer_id -or
+        $saved.request_id -cne $record.request_id -or $saved.receipt_ciphertext_b64 -cne $record.receipt_ciphertext_b64 -or
+        $saved.ack_status -cne $record.ack_status -or $saved.ack_executed -isnot [bool] -or
+        $saved.ack_executed -cne $record.ack_executed) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_READBACK_MISMATCH'
+    }
+    # Do not retire a journal that changed during the acknowledgement/archive.
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($journal)) -cne $record.receipt_ciphertext_b64) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_ACTIVE_JOURNAL_CHANGED'
+    }
     [IO.File]::Delete($journal)
     $script:LastSignedReceiptAckId = [string]$body.request_id
     $script:SignedReceiptRetryAt = [DateTime]::MinValue
