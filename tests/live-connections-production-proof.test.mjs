@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 
 const workflowUrl=new URL('../.github/workflows/live-connections-production-proof.yml',import.meta.url);
 
@@ -115,4 +116,34 @@ test('Pipedream gateway retry remains bounded and preserves strict connector evi
   assert.ok(source.includes('if [ "${PD_GATEWAY_RETRIES}" = "1" ]; then sleep 5; else sleep 15; fi'));
   assert.ok(source.includes('failure_count:Number(process.env.FAILURES||0)'));
   assert.ok(source.includes('test "${FAILURES}" = "0"') || source.includes('exit 1') || source.includes('test "${FAILURES}" -eq 0'));
+});
+
+
+test('native core proof never calls the Pipedream inventory or catalogue and retains strict default',async()=>{
+  const source=await readFile(workflowUrl,'utf8');
+  assert.match(source,/native_core_only:[\s\S]*?default: false/);
+  const block=source.split('if [ "${NATIVE_CORE_ONLY}" = "false" ]; then')[1].split('else\n            echo \'::notice title=Native core publication')[0];
+  assert.ok(block.includes('/connections/pipedream/accounts'));
+  assert.ok(block.includes('/connections/pipedream/test'));
+  assert.ok(source.includes('PIPEDREAM_OK=0'));
+  assert.ok(source.includes("full_certification_eligible:process.env.NATIVE_CORE_ONLY!=='true'&&Number(process.env.FAILURES)===0"));
+  assert.ok(source.includes('optional_degraded:Number(process.env.FAILURES)>Number(process.env.REQUIRED_FAILURES)'));
+});
+
+test('actual shell exit gate accepts optional degradation only in native core mode',async()=>{
+  const source=await readFile(workflowUrl,'utf8');
+  const gate=source.split('# Required Google checks and exact-SHA authentication remain hard gates.')[1].split('      - name: Upload sanitized live proof')[0];
+  const count=source.split('          REQUIRED_FAILURES=$((4-GOOGLE_GMAIL_OK-GOOGLE_CALENDAR_OK-GOOGLE_TASKS_OK-GOOGLE_DRIVE_OK))')[0];
+  assert.ok(count.length<source.length);
+  for(const [core,gmail,calendar,tasks,drive,failures,expected] of [
+    ['true',1,1,1,1,3,0],['false',1,1,1,1,3,1],
+    ['true',0,1,1,1,1,1],['true',1,0,1,1,1,1],
+    ['true',1,1,0,1,1,1],['true',1,1,1,0,1,1],
+    ['false',1,1,1,1,0,0],['true',1,1,1,1,0,0],
+  ]){
+    const env={...process.env,NATIVE_CORE_ONLY:core,GOOGLE_GMAIL_OK:String(gmail),GOOGLE_CALENDAR_OK:String(calendar),GOOGLE_TASKS_OK:String(tasks),GOOGLE_DRIVE_OK:String(drive),FAILURES:String(failures)};
+    const result=spawnSync('bash',['-euc','REQUIRED_FAILURES=$((4-GOOGLE_GMAIL_OK-GOOGLE_CALENDAR_OK-GOOGLE_TASKS_OK-GOOGLE_DRIVE_OK))\n'+gate],{env,encoding:'utf8'});
+    assert.equal(result.status,expected,JSON.stringify({core,gmail,calendar,tasks,drive,failures,stderr:result.stderr}));
+    if(core==='true'&&failures===3)assert.match(result.stdout,/full certification NOT granted/);
+  }
 });
