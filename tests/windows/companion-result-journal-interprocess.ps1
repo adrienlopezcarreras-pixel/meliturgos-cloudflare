@@ -415,6 +415,73 @@ try {
   if ($null -ne $badGate) { $badGate.Dispose(); throw 'CYCLE_DIRECTORY_ACCEPTED' }
   [IO.Directory]::Delete($gatePath)
   Write-Host 'PASS: exclusive execution cycle blocks a distinct process, releases on disposal, preserves lock path and denies directories.'
+
+  # Execute the actual engine loop in a child scope with synthetic callbacks.
+  # No real network, no input, no supervision service and no real sleep.
+  & {
+    $loops = @($ast.FindAll({param($n)
+      $n -is [Management.Automation.Language.WhileStatementAst] -and
+      $n.Extent.Text.StartsWith('while (-not $script:MelExitRequested) {',[StringComparison]::Ordinal)
+    },$true))
+    if ($loops.Count -eq 0) { throw 'DEMAND_EXECUTION_LOOP_MISSING' }
+    $loopScript = [scriptblock]::Create($loops[-1].Extent.Text)
+    $script:ResultJournal = Join-Path $root 'demand-cycle-fixture.bin'
+    $demandPath = $script:ResultJournal + '.lane-lock'
+    $script:ProposalWakeSocket = @{State=[System.Net.WebSockets.WebSocketState]::Closed}
+    $script:SignedProposalActiveUntil = [DateTime]::MinValue
+    $ParentPid = 0
+    function Update-CompanionSupervision {}
+    function Enter-ViaExecutionCycle {
+      if ($script:DemandScenario -eq 'busy') { return $null }
+      return [IO.FileStream]::new($demandPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    }
+    function Flush-CommandResult {
+      if ($script:DemandScenario -eq 'exception') { throw 'SYNTHETIC_CYCLE_FAILURE' }
+      return ($script:DemandScenario -ne 'receipt')
+    }
+    function Flush-SignedProposalReceipt { return $true }
+    function Complete-ViaExecutionIntent {}
+    function Test-ViaExecutionIntentPending { return ($script:DemandScenario -eq 'intent') }
+    function Test-ViaLocalSlotQuarantined { return ($script:DemandScenario -eq 'quarantine') }
+    function Poll-SignedProposalOnce([int]$WaitMs) {}
+    function Invoke-MelJson {
+      param([string]$Path,[string]$Method)
+      $script:DemandClaims++
+      return @{ok=$true;halted=($script:DemandScenario -eq 'halted');command=$null}
+    }
+    function Publish-DevExecutorView {}
+    function Start-ViaExecutionIntent { throw 'DEMAND_TEST_UNEXPECTED_INTENT' }
+    function Process-Command { throw 'DEMAND_TEST_UNEXPECTED_EXECUTION' }
+    function Wait-ProposalWake { throw 'DEMAND_TEST_UNEXPECTED_WAKE' }
+    function Start-Sleep {
+      param([int]$Milliseconds)
+      $script:DemandWaits++
+      $script:DemandDelay = $Milliseconds
+      try {
+        # Opening the same exclusive path succeeds only if the real cycle
+        # disposed its handle before entering the delay.
+        $probe = [IO.FileStream]::new($demandPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        $probe.Dispose()
+        $script:DemandReleased = $true
+      } finally { $script:MelExitRequested = $true }
+    }
+    foreach ($scenario in @('busy','receipt','intent','quarantine','halted','exception')) {
+      $script:DemandScenario = $scenario
+      $script:DemandWaits = 0
+      $script:DemandDelay = 0
+      $script:DemandClaims = 0
+      $script:DemandReleased = $false
+      $script:MelExitRequested = $false
+      & $loopScript
+      $expectedDelay = if ($scenario -eq 'exception') { 3000 } else { 2000 }
+      $expectedClaims = if ($scenario -eq 'halted') { 1 } else { 0 }
+      if (-not $script:DemandReleased -or $script:DemandWaits -ne 1 -or
+          $script:DemandDelay -ne $expectedDelay -or $script:DemandClaims -ne $expectedClaims) {
+        throw "DEMAND_RETRY_CONTRACT_FAILED:$scenario"
+      }
+    }
+    Write-Host 'PASS: six real-loop retry paths release the exclusive lease before waiting; no uncertain execution or action replay.'
+  }
   Write-Host 'COMPANION_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
