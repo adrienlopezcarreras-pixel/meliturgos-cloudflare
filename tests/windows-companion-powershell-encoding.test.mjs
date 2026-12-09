@@ -66,7 +66,7 @@ test('the GitHub cleanup reads the repository without a trailing slash', () => {
 
 test('native Companion updater starts the installed executable, not the extracted ZIP copy', () => {
   const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
-  assert.match(update, /\$stagedExe = \$installedExe \+ '\.new'/);
+  assert.match(update, /\$stagedExe = \$installedExe \+ '\.new\.exe'/);
   assert.match(update, /\[System\.IO\.File\]::Replace\(\$stagedExe,\$installedExe,\[NullString\]::Value\)/);
   assert.match(update, /Start-Process -FilePath \$installedExe -PassThru/);
   assert.doesNotMatch(update, /Start-Process -FilePath \$packageExe/);
@@ -149,4 +149,48 @@ test('native updater requires and validates all three diagnostic engine files be
   assert.ok(update.indexOf('COMPANION_PACKAGE_ENGINE_BUNDLE_INCOMPLETE') < update.indexOf('Read-Host'));
   assert.ok(update.indexOf('COMPANION_PACKAGE_SCRIPT_INVALID') < update.indexOf('Read-Host'));
   assert.match(update, /Install-SupportUpdates -names \$supportUpdates/);
+});
+
+test('native updater verifies publisher and installs the exact signed engine before startup', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  const signature = update.indexOf('COMPANION_NATIVE_PACKAGE_SIGNATURE_INVALID');
+  const consent = update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'");
+  const stop = update.indexOf('COMPANION_ENGINE_STOP_UNCONFIRMED');
+  const stage = update.indexOf('COMPANION_ENGINE_STAGING_HASH_MISMATCH');
+  const install = update.indexOf('[System.IO.File]::Replace($stagedEngine,$installedEngine,[NullString]::Value)');
+  const launch = update.indexOf('$started = Start-Process -FilePath $installedExe');
+  const finalHash = update.indexOf('COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH');
+  assert.ok(signature > 0 && signature < consent && consent < stop && stop < stage &&
+    stage < install && install < launch && launch < finalHash);
+  assert.match(update, /Get-AuthenticodeSignature -LiteralPath \$Path/);
+  assert.match(update, /@\(\$PSCommandPath,\$packageExe,\$packageEngine\)/);
+  assert.match(update, /COMPANION_NATIVE_PACKAGE_SIGNER_MISMATCH/);
+  assert.equal((update.match(/\$expectedEngineHash = \(Get-FileHash -LiteralPath \$packageEngine -Algorithm SHA256\)\.Hash/g)||[]).length,1);
+  assert.match(update, /Copy-Item -LiteralPath \$backupEngine -Destination \$installedEngine -Force/);
+});
+
+test('native updater pins an independently approved publisher and rechecks staged and installed bytes', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  assert.match(update, /param\(\[string\]\$ExpectedSignerThumbprint = ''\)/);
+  assert.match(update, /\$approvedPublisher = Get-ValidPublisher \$installedExe/);
+  assert.match(update, /COMPANION_NATIVE_PUBLISHER_PIN_REQUIRED/);
+  assert.match(update, /\$packageSigner -cne \$approvedPublisher/);
+  const check = update.slice(update.indexOf('function Assert-PinnedPackageFile'),update.indexOf('$nativeUpdateNeeded ='));
+  const hash = 'Get-FileHash -LiteralPath $Path -Algorithm SHA256';
+  const signature = check.indexOf('Get-ValidPublisher $Path');
+  assert.ok(check.indexOf(hash) < signature && signature < check.lastIndexOf(hash));
+  const consent = update.indexOf("if ($approval -cne 'METTRE_A_JOUR')");
+  const backup = update.indexOf('Copy-Item -LiteralPath $installedExe -Destination $backupExe');
+  const nativeStage = update.indexOf('Assert-PinnedPackageFile $stagedExe $newHash $approvedPublisher');
+  const engineStage = update.indexOf('Assert-PinnedPackageFile $stagedEngine $expectedEngineHash $approvedPublisher');
+  const nativeReplace = update.indexOf('[System.IO.File]::Replace($stagedExe,$installedExe');
+  const engineReplace = update.indexOf('[System.IO.File]::Replace($stagedEngine,$installedEngine');
+  const launch = update.indexOf('$started = Start-Process -FilePath $installedExe');
+  assert.ok(consent < update.lastIndexOf('Assert-PinnedPackageFile $packageExe $newHash $approvedPublisher'));
+  assert.ok(update.lastIndexOf('Assert-PinnedPackageFile $packageExe $newHash $approvedPublisher') < backup);
+  assert.ok(nativeStage < nativeReplace && engineStage < engineReplace);
+  assert.ok(engineReplace < update.indexOf('Assert-PinnedPackageFile $installedEngine $expectedEngineHash $approvedPublisher') &&
+    update.indexOf('Assert-PinnedPackageFile $installedEngine $expectedEngineHash $approvedPublisher') < launch);
+  assert.ok(nativeReplace < update.indexOf('Assert-PinnedPackageFile $installedExe $newHash $approvedPublisher') &&
+    update.indexOf('Assert-PinnedPackageFile $installedExe $newHash $approvedPublisher') < launch);
 });

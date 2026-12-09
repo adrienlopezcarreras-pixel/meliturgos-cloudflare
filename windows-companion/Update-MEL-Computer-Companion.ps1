@@ -2,6 +2,7 @@
 # Explicit backups are already made before replacement; NullString avoids empty-path coercion.
 # Owner-attended native Companion upgrade. The native executable embeds and supervises
 # the PowerShell engine; updating only the .ps1 is not a complete upgrade.
+param([string]$ExpectedSignerThumbprint = '')
 $ErrorActionPreference = 'Stop'
 $melDir = Join-Path $env:LOCALAPPDATA 'MEL'
 $configPath = Join-Path $melDir 'computer.json'
@@ -117,7 +118,46 @@ function Install-SupportUpdates([string[]]$names) {
   return $changed.Count
 }
 
+function Get-ValidPublisher([string]$Path) {
+  $signature = Get-AuthenticodeSignature -LiteralPath $Path
+  if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
+      [string]$signature.SignerCertificate.Thumbprint -notmatch '^[0-9A-Fa-f]{40}$') {
+    throw 'COMPANION_NATIVE_PACKAGE_SIGNATURE_INVALID'
+  }
+  return $signature.SignerCertificate.Thumbprint.ToUpperInvariant()
+}
+function Assert-PinnedPackageFile([string]$Path,[string]$Hash,[string]$Publisher) {
+  if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -cne $Hash) {
+    throw 'COMPANION_NATIVE_PACKAGE_BYTES_CHANGED'
+  }
+  if ((Get-ValidPublisher $Path) -cne $Publisher) {
+    throw 'COMPANION_NATIVE_PACKAGE_SIGNER_MISMATCH'
+  }
+  if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -cne $Hash) {
+    throw 'COMPANION_NATIVE_PACKAGE_BYTES_CHANGED'
+  }
+}
 $nativeUpdateNeeded = ($previousHash -ne $newHash -or !$engineCurrent)
+if ($nativeUpdateNeeded) {
+  $packageSigner = $null
+  foreach ($signedPath in @($PSCommandPath,$packageExe,$packageEngine)) {
+    $thumbprint = Get-ValidPublisher $signedPath
+    if ($null -eq $packageSigner) { $packageSigner = $thumbprint }
+    elseif ($packageSigner -cne $thumbprint) { throw 'COMPANION_NATIVE_PACKAGE_SIGNER_MISMATCH' }
+  }
+  # Unsigned legacy installations or certificate rotations require an
+  # independently approved publisher pin, never one derived from the candidate.
+  if ($ExpectedSignerThumbprint) {
+    if ($ExpectedSignerThumbprint -notmatch '^[0-9A-Fa-f]{40}$') { throw 'COMPANION_NATIVE_PUBLISHER_PIN_INVALID' }
+    $approvedPublisher = $ExpectedSignerThumbprint.ToUpperInvariant()
+  } else {
+    try { $approvedPublisher = Get-ValidPublisher $installedExe }
+    catch { throw 'COMPANION_NATIVE_PUBLISHER_PIN_REQUIRED' }
+  }
+  if ($packageSigner -cne $approvedPublisher) { throw 'COMPANION_NATIVE_PACKAGE_SIGNER_MISMATCH' }
+  Assert-PinnedPackageFile $packageExe $newHash $approvedPublisher
+  Assert-PinnedPackageFile $packageEngine $expectedEngineHash $approvedPublisher
+}
 if (!$nativeUpdateNeeded -and $supportUpdates.Count -eq 0) {
   Write-Host 'Application native, moteur et scripts deja a jour. Appairage conserve.'
   return
@@ -132,6 +172,11 @@ if (!$nativeUpdateNeeded) {
   Write-Host 'Ressources mises a jour. Application native, moteur et appairage conserves.'
   return
 }
+Assert-PinnedPackageFile $packageExe $newHash $approvedPublisher
+Assert-PinnedPackageFile $packageEngine $expectedEngineHash $approvedPublisher
+if ((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -cne $previousHash) {
+  throw 'COMPANION_NATIVE_INSTALLED_BYTES_CHANGED'
+}
 Write-Host 'La mise a jour native redemarre MEL Companion.'
 $backupExe = Join-Path $melDir 'MEL-Companion.exe.previous'
 $backupEngine = Join-Path $melDir 'MEL-Computer-Companion.ps1.previous'
@@ -145,7 +190,8 @@ if (Test-Path -LiteralPath $installedEngine) {
 # Never stop arbitrary user PowerShell or other desktop applications.
 $exePath = [IO.Path]::GetFullPath($installedExe)
 $started = $null
-$stagedExe = $installedExe + '.new'
+$stagedExe = $installedExe + '.new.exe'
+$stagedEngine = $installedEngine + '.new.ps1'
 $nativeReplaced = $false
 $portraitReplaced = $false
 $hadBackupPortrait = $false
@@ -175,6 +221,7 @@ try {
   if ((Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash -ne $newHash) {
     throw 'COMPANION_NATIVE_STAGING_HASH_MISMATCH'
   }
+  Assert-PinnedPackageFile $stagedExe $newHash $approvedPublisher
   [System.IO.File]::Replace($stagedExe,$installedExe,[NullString]::Value)
   $nativeReplaced = $true
   # Install the portrait before process startup: the tray icon and initial forms
@@ -197,7 +244,21 @@ try {
     $portraitReplaced = $true
     $supportUpdates = @($supportUpdates | Where-Object { $_ -ne 'MEL-portrait.png' })
   }
-  # Start the installed copy, which embeds and installs the matching PowerShell engine.
+  # The signed standalone script contains an Authenticode block added after
+  # the unsigned engine bytes were embedded in the EXE. Install the exact
+  # validated package engine before startup; version-only embedding cannot
+  # install a same-version signed release and must not overwrite this copy.
+  Copy-Item -LiteralPath $packageEngine -Destination $stagedEngine -Force
+  if ((Get-FileHash -LiteralPath $stagedEngine -Algorithm SHA256).Hash -ne $expectedEngineHash) {
+    throw 'COMPANION_ENGINE_STAGING_HASH_MISMATCH'
+  }
+  Assert-PinnedPackageFile $stagedEngine $expectedEngineHash $approvedPublisher
+  if (Test-Path -LiteralPath $installedEngine -PathType Leaf) {
+    [System.IO.File]::Replace($stagedEngine,$installedEngine,[NullString]::Value)
+  } else { Move-Item -LiteralPath $stagedEngine -Destination $installedEngine -Force }
+  # Start the installed copy with the exact signed package engine already present.
+  Assert-PinnedPackageFile $installedExe $newHash $approvedPublisher
+  Assert-PinnedPackageFile $installedEngine $expectedEngineHash $approvedPublisher
   $started = Start-Process -FilePath $installedExe -PassThru
   Start-Sleep -Seconds 4
   $started.Refresh()
@@ -212,7 +273,6 @@ try {
   }
   # F5/F6 require that the installed engine matches the native binary's embedded
   # engine. An EXE-only hash is not proof that the actual command runner upgraded.
-  $expectedEngineHash = (Get-FileHash -LiteralPath $packageEngine -Algorithm SHA256).Hash
   if (!(Test-Path -LiteralPath $installedEngine -PathType Leaf) -or
       (Get-FileHash -LiteralPath $installedEngine -Algorithm SHA256).Hash -ne $expectedEngineHash) {
     throw 'COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH'
@@ -255,6 +315,7 @@ try {
   if (Test-Path -LiteralPath $stagedPortrait) { Remove-Item -LiteralPath $stagedPortrait -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $backupPortrait) { Remove-Item -LiteralPath $backupPortrait -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $stagedEngine) { Remove-Item -LiteralPath $stagedEngine -Force -ErrorAction SilentlyContinue }
   # If failure happened before replacement, the previous installed binary is
   # untouched. Restart it only when the old process was stopped successfully.
   $currentNative = @(Get-CimInstance Win32_Process -Filter "Name = 'MEL-Companion.exe'" |
