@@ -157,3 +157,36 @@ test('runtime refuses metered handoff for sticky local evidence even without PC 
   assert.equal(calls,0);
  }
 });
+
+test('damaged or partial MAX2 receipt identity cannot fall through to legacy without a grant',async()=>{
+ for(const evidence of [
+  {max2_local_journal:{invalid:true}},
+  {max2_provider_journal:{}},
+  {max2_repair_archive:{}},
+  {work_dag:{max2_execution_policy:'LOCAL_ONLY'}},
+  {work_dag:{max2_execution_policy:'METERED_CLOUD',nodes:{some:'invalid'}}},
+  {work_dag:{nodes:[{local_receipt:{id:'prior'}}]}},
+ ]){
+  const {job,db,control,request}=fixture();
+  delete control.max2_cutover;
+  Object.assign(job.result_json,evidence);
+  const before=structuredClone(job);
+  assert.equal(canAuthorizeMax2Pilot(job,request),false);
+  assert.equal((await readMax2OwnerCutover(db,job)).selected,true);
+  assert.equal((await verifyMax2BridgeAuthorization(db,job)).allowed,false);
+  for(const enabled of ['true','false']){
+   const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:enabled},job});
+   assert.equal(result.handled,true);
+   assert.equal(result.kind,'WAIT');
+   assert.equal(result.cloudFallbackAllowed,false);
+  }
+  assert.deepEqual(job,before);
+ }
+});
+test('clean legacy mission with empty journals is not retroactively claimed by MAX2',async()=>{
+ const {job,db,control,request}=fixture();
+ delete control.max2_cutover;
+ Object.assign(job.result_json,{max2_local_journal:[],max2_provider_journal:[],max2_repair_archive:[]});
+ assert.equal(canAuthorizeMax2Pilot(job,request),true);
+ assert.equal((await readMax2OwnerCutover(db,job)).selected,false);
+});
