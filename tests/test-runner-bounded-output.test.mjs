@@ -54,11 +54,12 @@ test('full runner emits bounded real file timings without changing failure statu
  writeFileSync(runner,fs.readFileSync('scripts/run-tests.mjs','utf8'));
  writeFileSync(join(cwd,'tests/a.test.mjs'),"import test from 'node:test'; test('pass',()=>{});\n");
  writeFileSync(join(cwd,'tests/b.test.mjs'),"import test from 'node:test'; test('fail',()=>{throw Error('fixture failure')});\n");
- const run=spawnSync(process.execPath,[runner],{cwd,encoding:'utf8',timeout:15000,maxBuffer:2*1024*1024});
+ // Explicitly reproduce the outer node:test private IPC environment.
+ const run=spawnSync(process.execPath,[runner],{cwd,encoding:'utf8',env:{...process.env,NODE_TEST_CONTEXT:'child-v8'},timeout:15000,maxBuffer:2*1024*1024});
  assert.ifError(run.error);
  assert.equal(run.status,1,run.stdout+run.stderr);
  const rows=run.stdout.split('\n').filter(l=>l.startsWith('CI_TEST_FILE_TIMING ')).map(l=>JSON.parse(l.slice('CI_TEST_FILE_TIMING '.length)));
- assert.deepEqual(rows.map(r=>[r.file,r.status]),[['tests/a.test.mjs','passed'],['tests/b.test.mjs','failed']]);
+ assert.deepEqual(rows.map(r=>[r.file,r.status]),[['tests/a.test.mjs','passed'],['tests/b.test.mjs','failed']],run.stdout.slice(-3000));
  assert.ok(rows.every(r=>Number.isSafeInteger(r.duration_ms)&&r.duration_ms>=0&&r.timed_out===false));
  const summary=JSON.parse(run.stdout.split('\n').find(l=>l.startsWith('CI_TEST_TIMING_SUMMARY ')).slice('CI_TEST_TIMING_SUMMARY '.length));
  assert.equal(summary.files,2);assert.equal(summary.passed,1);assert.equal(summary.failed,1);
