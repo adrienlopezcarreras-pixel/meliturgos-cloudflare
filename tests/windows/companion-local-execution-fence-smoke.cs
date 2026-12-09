@@ -66,6 +66,32 @@ internal static class ViaLocalExecutionFenceSmoke
             Check(f.RecordDurableOutcome(ticket),"STOPPED_RECEIPT");
             Console.WriteLine("PASS separate pre-execution veto and cancellation");
 
+            // Cancellation consumes the reservation nonce even without input.
+            f=NewFence();
+            ticket=f.TryEnter(Id,"companion",7,N('b'),101);
+            Check(ticket!=null && f.CancelBeforeExecution(ticket),"CANCEL_RESERVATION");
+            Check(!f.CancelBeforeExecution(ticket),"DOUBLE_CANCEL");
+            Check(f.TryEnter(Id,"companion",7,N('b'),102)==null,"CANCELLED_NONCE_REPLAY");
+            var replacement=f.TryEnter(Id,"companion",7,N('c'),103);
+            Check(replacement!=null && !f.TryBeginExecution(ticket,103),"STALE_TICKET_BEGIN");
+            Check(!f.CancelBeforeExecution(ticket),"STALE_TICKET_CANCEL");
+            Check(f.TryBeginExecution(replacement,104),"REPLACEMENT_BEGIN");
+            Check(!f.RecordDurableOutcome(ticket),"STALE_TICKET_RECEIPT");
+            Check(f.RecordDurableOutcome(replacement),"REPLACEMENT_RECEIPT");
+
+            // Exhaustion must latch closure, never evict a consumed nonce.
+            f=NewFence();
+            for(int i=0;i<4096;i++) {
+                string nonce=i.ToString("x64",System.Globalization.CultureInfo.InvariantCulture);
+                ticket=f.TryEnter(Id,"companion",7,nonce,101+i);
+                Check(ticket!=null && f.CancelBeforeExecution(ticket),"NONCE_CAP_PREMATURE");
+            }
+            Check(f.TryEnter(Id,"companion",7,N('f'),5000)==null,"NONCE_CAP_BYPASS");
+            Check(f.Inspect(5001).Closing && !f.Inspect(5001).CanFinalize,"NONCE_CAP_NOT_LATCHED");
+            Check(f.TryEnter(Id,"companion",7,new string('0',64),5002)==null,"NONCE_CAP_REOPENED");
+            Console.WriteLine("PASS cancellation replay, stale tickets and nonce exhaustion");
+
+
             for (int i=0;i<100;i++) {
                 f=NewFence();
                 ViaLocalExecutionFence.Ticket a=null,b=null;
