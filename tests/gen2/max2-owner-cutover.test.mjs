@@ -190,3 +190,22 @@ test('clean legacy mission with empty journals is not retroactively claimed by M
  assert.equal(canAuthorizeMax2Pilot(job,request),true);
  assert.equal((await readMax2OwnerCutover(db,job)).selected,false);
 });
+
+test('unreadable DAG nodes deny metered handoff with an explicit WAIT rather than throwing',async()=>{
+ for(const dag of [{nodes:{}},{nodes:null},{nodes:[null]},{nodes:[42]},'invalid']){
+  const {job,db}=fixture();
+  job.result_json.work_dag=dag;
+  let calls=0;
+  const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+  const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'true',
+    MEL_DEPLOYED_GIT_SHA:workerSha,AI:cloud,MEL_CLOUD_AI:cloud},job,runtimeLeaseOwner:'lease-1'});
+  assert.equal(result.handled,true);
+  assert.equal(result.kind,'WAIT');
+  assert.equal(result.code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+  assert.equal(result.cloudFallbackAllowed,false);
+  assert.equal(calls,0);
+ }
+ const {isMax2LocalOnly}=await import('../../src/evolution/max2-local-only-policy.js');
+ assert.equal(isMax2LocalOnly({},null),false);
+ assert.equal(isMax2LocalOnly({},{max2_execution_policy:'METERED_CLOUD',nodes:[{payload:{policy:'METERED_CLOUD'}}]}),false);
+});
