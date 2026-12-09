@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using System.Globalization;
 using System.Threading;
+using System.Security.Cryptography;
 
 internal static class ViaLocalActionReceiptContractSmoke
 {
@@ -66,6 +67,37 @@ internal static class ViaLocalActionReceiptContractSmoke
             Reject(()=>Terminal(q,H('b'),2,H('c'),H('d'),H('e'),H('f'),9,42,1,"bad",H('2'),1796820000),"NATIVE_HASH_INVALID");
             Reject(()=>Terminal(q,H('b'),2,H('c'),H('d'),H('e'),H('f'),9,42,1,H('1'),"bad",1796820000),"ENGINE_HASH_INVALID");
             Reject(()=>Terminal(q,H('b'),2,H('c'),H('d'),H('e'),H('f'),9,42,1,H('1'),H('2'),0),"ISSUED_INVALID");
+            // Actual persisted Windows CNG keys in isolated CI only. Random
+            // fixture names never create or change the real owner key.
+            string fixtureName="VIA.Receipt.Fixture."+Guid.NewGuid().ToString("N");
+            var parameters=new CngKeyCreationParameters{Provider=CngProvider.MicrosoftSoftwareKeyStorageProvider,ExportPolicy=CngExportPolicies.None,KeyUsage=CngKeyUsages.Signing};
+            using(var fixture=CngKey.Create(CngAlgorithm.ECDsaP256,fixtureName,parameters)) {
+                try {
+                    byte[] pub=fixture.Export(CngKeyBlobFormat.EccPublicBlob);
+                    string x=BitConverter.ToString(pub,8,32).Replace("-","").ToLowerInvariant();
+                    string y=BitConverter.ToString(pub,40,32).Replace("-","").ToLowerInvariant();
+                    string sx=x==H('1')?H('2'):H('1'),sy=H('3');
+                    ViaLocalActionReceiptContract.ValidateKey(fixture,fixtureName,x,y,sx,sy);
+                    Check(true,"RECEIPT_KEY_NONEXPORTABLE_USER_P256_PINNED");
+                    Reject(()=>ViaLocalActionReceiptContract.ValidateKey(fixture,fixtureName,x,y,x,y),"STATUS_ACTION_PUBLIC_KEY_REUSE_REFUSED");
+                    Reject(()=>ViaLocalActionReceiptContract.ValidateKey(fixture,ViaLocalActionReceiptContract.StatusKeyName,x,y,sx,sy),"STATUS_KEY_NAME_REFUSED");
+                    Reject(()=>ViaLocalActionReceiptContract.ValidateKey(fixture,fixtureName+"-wrong",x,y,sx,sy),"WRONG_KEY_NAME_REFUSED");
+                    Reject(()=>ViaLocalActionReceiptContract.ValidateKey(fixture,fixtureName,sx,y,sx,sy),"WRONG_PUBLIC_PIN_REFUSED");
+                    Reject(()=>ViaLocalActionReceiptContract.OpenPinnedReceiptKey(x,y,x,y),"DISTINCT_PINS_REQUIRED_BEFORE_KEY_OPEN");
+                    using(var ephemeral=CngKey.Create(CngAlgorithm.ECDsaP256))
+                        Reject(()=>ViaLocalActionReceiptContract.ValidateKey(ephemeral,fixtureName,x,y,sx,sy),"EPHEMERAL_KEY_REFUSED");
+                    // Interop primitive only: synthetic receipt digest, no
+                    // production signer or verified native terminal authority.
+                    byte[] signature;
+                    using(var signer=new ECDsaCng(fixture)) signature=signer.SignHash(ViaLocalActionReceiptContract.Digest(bytes));
+                    using(var publicKey=CngKey.Import(pub,CngKeyBlobFormat.EccPublicBlob))
+                    using(var verifier=new ECDsaCng(publicKey)) {
+                        Check(signature.Length==64&&verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(bytes),signature),"P1363_SYNTHETIC_RECEIPT_SIGNATURE");
+                        byte[] altered=(byte[])bytes.Clone();altered[0]^=1;
+                        Check(!verifier.VerifyHash(ViaLocalActionReceiptContract.Digest(altered),signature),"ALTERED_RECEIPT_SIGNATURE_REJECTED");
+                    }
+                } finally { fixture.Delete(); }
+            }
             Console.WriteLine("LOCAL_RECEIPT_CODEC_CONTRACT_PASS="+checks);
             return 0;
         } catch(Exception e) { Console.Error.WriteLine(e); return 1; }
