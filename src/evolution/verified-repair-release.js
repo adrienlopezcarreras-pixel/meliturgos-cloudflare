@@ -4,6 +4,7 @@ import { readRepairGitHubJson } from './repair-github-json.js';
 const REPOSITORY = 'adrienlopezcarreras-pixel/meliturgos-cloudflare';
 export const REPAIR_RELEASE_GATES = Object.freeze([
   'deploy',
+  'full-autonomy-certification',
   'post-release-health-gate / resolve',
   'post-release-health-gate / platform / activate-and-prove',
   'post-release-health-gate / connections / production-proof',
