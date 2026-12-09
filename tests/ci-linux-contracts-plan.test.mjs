@@ -501,7 +501,9 @@ test('Media workflow-definition-only changes qualify before merge, without repea
  assert.ok(entry.includes("      - '"+path+"'"));
  assert.ok(select([path]).mediaBrowser);
  const push=legacy.slice(legacy.indexOf('  push:\n'),legacy.indexOf('\npermissions:'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const pathSection=push.slice(push.indexOf('    paths:\n'));
+ assert.ok(pathSection.startsWith('    paths:\n'));
+ const patterns=[...pathSection.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
  assert.deepEqual(patterns,family.paths.filter(p=>p!==path));
  assert.match(push,/branches:\n      - main\n/);
  assert.match(legacy,/^  workflow_dispatch:/m);
