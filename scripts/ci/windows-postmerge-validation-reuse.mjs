@@ -28,6 +28,21 @@ export async function findPriorWindowsValidation({event,branch,changed,sha,befor
  const parseOnly=typeof syntaxKey==='string'&&/^[a-f0-9]{64}$/.test(syntaxKey);
  if(syntaxKey!==null&&!parseOnly)return no('SYNTAX_RUNTIME_PROOF_INVALID');
  if(event!=='push'||branch!=='main'||repository!=='adrienlopezcarreras-pixel/meliturgos-cloudflare'||!token||!shaOk(sha)||!shaOk(before)||!Array.isArray(changed)||!changed.length||changed.some(p=>typeof p!=='string'||(!parseOnly&&!validationOnlyPaths.includes(p))))return no('NOT_ISOLATED_MAIN_VALIDATION_CHANGE');
+ return verifyExactMergedPrQualification({sha,before,repository,token,fetchImpl,
+  missingReason:'EXACT_TREE_EVIDENCE_UNAVAILABLE',
+  jobPolicy:(jobs,run)=>hasSuccessfulQualificationJob(jobs,run,'package',required)&&(!parseOnly||hasSuccessfulQualificationJob(jobs,run,'contract',['Repository syntax [proof '+syntaxKey+']'])),
+  artifactPolicy:a=>a.name?.match(/^MEL-Windows-pull_request-\d+\.\d+\.\d+-([a-f0-9]{40})$/)?.[1],
+  makeEvidence:({sha,checked,tree,run,pr})=>parseOnly?
+   {reused:true,reason:'IDENTICAL_TREE_PR_SOURCE_PARSE_ONLY',main_sha:sha,qualified_sha:checked,tree,run_id:run.id,pr:pr.number,syntax_key:syntaxKey}:
+   {reused:true,reason:'IDENTICAL_TREE_PR_QUALIFICATION_ONLY',main_sha:sha,qualified_sha:checked,tree,run_id:run.id,pr:pr.number,package_created:false}
+ });
+}
+
+// Canonical shared evidence reader. It checks identity and provenance only;
+// callers retain their own narrow eligibility and required job policies.
+export async function verifyExactMergedPrQualification({sha,before,repository,token,fetchImpl=fetch,jobPolicy,artifactPolicy,makeEvidence,missingReason}={}){
+ const no=reason=>({reused:false,reason});
+ if(repository!=='adrienlopezcarreras-pixel/meliturgos-cloudflare'||!shaOk(sha)||!shaOk(before)||!token||typeof jobPolicy!=='function'||typeof artifactPolicy!=='function'||typeof makeEvidence!=='function')return no('CONTEXT_NOT_ELIGIBLE');
  const root='https://api.github.com/repos/'+repository;
  async function get(path){
   const res=await fetchImpl(root+path,{headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},redirect:'error',signal:AbortSignal.timeout(15000)});
@@ -45,28 +60,24 @@ export async function findPriorWindowsValidation({event,branch,changed,sha,befor
   const runs=list.workflow_runs.filter(r=>success(r)&&r.path===workflow&&r.event==='pull_request'&&r.head_sha===pr.head.sha&&r.repository?.full_name===repository&&r.head_repository?.full_name===repository&&pos(r.id)&&pos(r.run_attempt)).sort((a,b)=>b.id-a.id);
   for(const run of runs.slice(0,3)){
    const jobs=await get('/actions/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=100');
-   if(!complete(jobs,'jobs'))continue;
-   const packages=jobs.jobs.filter(j=>j.name==='package');
-   if(packages.length!==1||!success(packages[0])||packages[0].run_id!==run.id||!Array.isArray(packages[0].steps)||!required.every(name=>{const steps=packages[0].steps.filter(s=>s.name===name);return steps.length===1&&success(steps[0]);}))continue;
-   if(parseOnly){
-    const contracts=jobs.jobs.filter(j=>j.name==='contract');
-    if(contracts.length!==1||!success(contracts[0])||contracts[0].run_id!==run.id||!Array.isArray(contracts[0].steps))continue;
-    const proof=contracts[0].steps.filter(s=>s.name==='Repository syntax [proof '+syntaxKey+']');
-    if(proof.length!==1||!success(proof[0]))continue;
-   }
+   if(!complete(jobs,'jobs')||!jobPolicy(jobs.jobs,run))continue;
    const artifacts=await get('/actions/runs/'+run.id+'/artifacts?per_page=100');
    if(!complete(artifacts,'artifacts'))continue;
    for(const a of artifacts.artifacts){
-    const checked=a.name?.match(/^MEL-Windows-pull_request-\d+\.\d+\.\d+-([a-f0-9]{40})$/)?.[1];
+    const checked=artifactPolicy(a);
     if(!shaOk(checked)||a.expired!==false||!pos(a.size_in_bytes))continue;
     const commit=await get('/git/commits/'+checked);
-    // PR qualification checked the synthetic merge commit, not the PR head.
-    // Same parent base and full tree; never reuse on a rebased or changed tree.
     if(commit?.sha!==checked||commit.tree?.sha!==main.tree.sha||commit.parents?.length!==2||commit.parents[0].sha!==before||commit.parents[1].sha!==pr.head.sha)continue;
-    if(parseOnly)return {reused:true,reason:'IDENTICAL_TREE_PR_SOURCE_PARSE_ONLY',main_sha:sha,qualified_sha:checked,tree:main.tree.sha,run_id:run.id,pr:pr.number,syntax_key:syntaxKey};
-    return {reused:true,reason:'IDENTICAL_TREE_PR_QUALIFICATION_ONLY',main_sha:sha,qualified_sha:checked,tree:main.tree.sha,run_id:run.id,pr:pr.number,package_created:false};
+    return makeEvidence({sha,checked,tree:main.tree.sha,run,pr,artifact:a});
    }
   }
-  return no('EXACT_TREE_EVIDENCE_UNAVAILABLE');
+  return no(missingReason);
  }catch{return no('GITHUB_EVIDENCE_UNAVAILABLE');}
+}
+export function hasSuccessfulQualificationJob(jobs,run,name,required){
+ const matches=jobs.filter(j=>j.name===name);
+ return matches.length===1&&success(matches[0])&&matches[0].run_id===run.id&&Array.isArray(matches[0].steps)&&required.every(name=>{
+  const steps=matches[0].steps.filter(s=>s.name===name);
+  return steps.length===1&&success(steps[0]);
+ });
 }
