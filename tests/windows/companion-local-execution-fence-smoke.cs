@@ -13,6 +13,8 @@ internal static class ViaLocalExecutionFenceSmoke
             var f=NewFence();
             var ticket=f.TryEnter(Id,"companion",7,N('b'),101);
             Check(ticket!=null,"INITIAL_VETO");
+            Check(f.TryBeginExecution(ticket,101),"INITIAL_BEGIN");
+            Check(!f.TryBeginExecution(ticket,101),"DOUBLE_BEGIN");
             Check(f.TryEnter(Id,"companion",7,N('c'),102)==null,"OVERLAPPING_ENTRY");
             Check(f.RequestRelease(Id,"companion",7,120100),"EARLY_RELEASE");
             Check(f.Inspect(120101).Closing && f.Inspect(120101).HasUnsettledExecution,"UNCERTAIN_LOST");
@@ -29,7 +31,7 @@ internal static class ViaLocalExecutionFenceSmoke
             Check(f.TryEnter(Id,"mel-max",7,N('b'),102)==null,"WRONG_MISSION");
             Check(f.TryEnter(Id,"companion",6,N('b'),103)==null,"WRONG_GENERATION");
             ticket=f.TryEnter(Id,"companion",7,N('b'),104);
-            Check(ticket!=null && f.RecordDurableOutcome(ticket),"VALID_OUTCOME");
+            Check(ticket!=null && f.TryBeginExecution(ticket,104) && f.RecordDurableOutcome(ticket),"VALID_OUTCOME");
             Check(f.TryEnter(Id,"companion",7,N('b'),105)==null,"NONCE_REPLAY");
             Check(f.TryEnter(Id,"companion",7,N('c'),1800100)==null,"EXPIRED");
             Check(f.Inspect(1800101).Closing,"EXPIRY_NOT_LATCHED");
@@ -41,6 +43,24 @@ internal static class ViaLocalExecutionFenceSmoke
             Check(f.TryEnter(Id,"companion",7,N('b'),199)==null && f.Inspect(201).Closing,"CLOCK_REGRESSION");
             Console.WriteLine("PASS STOP and monotonic clock");
 
+            foreach(string cause in new[]{"release","stop","expiry"}) {
+                f=NewFence(); ticket=f.TryEnter(Id,"companion",7,N('b'),101);
+                Check(ticket!=null && !f.RecordDurableOutcome(ticket),"UNSTARTED_RECEIPT");
+                long now=102;
+                if(cause=="release")Check(f.RequestRelease(Id,"companion",7,now),"RELEASE_REQUEST");
+                else if(cause=="stop")f.OwnerStop();
+                else now=1800100;
+                Check(!f.TryBeginExecution(ticket,now),"BEGIN_AFTER_"+cause);
+                Check(!f.Inspect(now).DrainCandidate,"UNSETTLED_RESERVATION");
+                Check(f.CancelBeforeExecution(ticket),"CANCEL_UNSTARTED");
+                Check(f.Inspect(now).DrainCandidate && !f.Inspect(now).CanFinalize,"CANCEL_IS_NOT_FINALIZATION");
+            }
+            f=NewFence();ticket=f.TryEnter(Id,"companion",7,N('b'),101);
+            Check(f.TryBeginExecution(ticket,102),"BEGIN_BEFORE_STOP");f.OwnerStop();
+            Check(!f.CancelBeforeExecution(ticket) && f.Inspect(103).HasUnsettledExecution,"STOP_DROPPED_STARTED_TICKET");
+            Check(f.RecordDurableOutcome(ticket),"STOPPED_RECEIPT");
+            Console.WriteLine("PASS separate pre-execution veto and cancellation");
+
             for (int i=0;i<100;i++) {
                 f=NewFence();
                 ViaLocalExecutionFence.Ticket a=null,b=null;
@@ -50,6 +70,7 @@ internal static class ViaLocalExecutionFenceSmoke
                     t1.Start(); t2.Start(); start.Set(); t1.Join(); t2.Join();
                 }
                 Check((a==null)!=(b==null),"CONCURRENT_ADMISSION");
+                Check(f.TryBeginExecution(a??b,102),"RACE_BEGIN");
                 Check(f.RequestRelease(Id,"companion",7,102),"RACE_RELEASE");
                 Check(!f.Inspect(103).DrainCandidate,"RACE_DRAIN_PREMATURE");
                 Check(f.RecordDurableOutcome(a??b) && f.Inspect(104).DrainCandidate && !f.Inspect(104).CanFinalize,"RACE_RECONCILIATION");
