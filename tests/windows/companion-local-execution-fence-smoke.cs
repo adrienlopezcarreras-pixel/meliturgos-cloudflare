@@ -1,5 +1,7 @@
 using System;
 using System.Threading;
+using System.IO;
+using System.Diagnostics;
 
 internal static class ViaLocalExecutionFenceSmoke
 {
@@ -7,9 +9,12 @@ internal static class ViaLocalExecutionFenceSmoke
     static string N(char c) { return new string(c,64); }
     static void Check(bool ok,string reason) { if (!ok) throw new Exception(reason); }
     static ViaLocalExecutionFence NewFence() { return new ViaLocalExecutionFence(Id,"companion",7,100,1800100); }
-    public static int Main()
+    public static int Main(string[] args)
     {
         try {
+            if(args.Length==2 && args[0]=="--marker-child")
+                return ViaLocalSlotRecoveryMarker.TryCreate(args[1],Id,"companion",7)?0:3;
+            if(args.Length!=0)return 9;
             var f=NewFence();
             var ticket=f.TryEnter(Id,"companion",7,N('b'),101);
             Check(ticket!=null,"INITIAL_VETO");
@@ -76,6 +81,30 @@ internal static class ViaLocalExecutionFenceSmoke
                 Check(f.RecordDurableOutcome(a??b) && f.Inspect(104).DrainCandidate && !f.Inspect(104).CanFinalize,"RACE_RECONCILIATION");
             }
             Console.WriteLine("PASS 100 concurrent admission races");
+            // Actual filesystem persistence across independent process starts.
+            string root=Path.Combine(Path.GetTempPath(),"via-marker-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(root);
+            try {
+                string exe=Process.GetCurrentProcess().MainModule.FileName;
+                string marker=Path.Combine(root,ViaLocalSlotRecoveryMarker.FileName);
+                var psi=new ProcessStartInfo(exe,"--marker-child \""+root+"\""){UseShellExecute=false,CreateNoWindow=true};
+                using(var p1=Process.Start(psi))
+                using(var p2=Process.Start(psi)) {
+                    Check(p1.WaitForExit(10000) && p2.WaitForExit(10000),"MARKER_CHILD_TIMEOUT");
+                    Check((p1.ExitCode==0 && p2.ExitCode==3)||(p1.ExitCode==3 && p2.ExitCode==0),"MARKER_TWO_WINNERS_OR_NO_WINNER");
+                }
+                Check(File.ReadAllText(marker)=="via.local-slot-recovery.v1\n"+Id+"\ncompanion\n7\n","MARKER_CONTENT");
+                using(var p3=Process.Start(psi)) {
+                    Check(p3.WaitForExit(10000)&&p3.ExitCode==3,"RESTART_REOPENED_SLOT");
+                }
+                Check(!ViaLocalSlotRecoveryMarker.TryCreate(root,N('f'),"mel-max",8),"NEW_GENERATION_BYPASS");
+                // Fault fixture only: a truncated marker is still a veto.
+                File.WriteAllBytes(marker,new byte[0]);
+                Check(!ViaLocalSlotRecoveryMarker.TryCreate(root,Id,"companion",7),"EMPTY_MARKER_BYPASS");
+                Check(!ViaLocalSlotRecoveryMarker.TryCreate(Path.Combine(root,"missing"),Id,"companion",7),"MISSING_STORAGE_BYPASS");
+                Check(!ViaLocalSlotRecoveryMarker.TryCreate(root,Id,"companion",0),"INVALID_GENERATION");
+                Console.WriteLine("PASS persistent recovery marker: competing processes, restart, new generation and incomplete marker");
+            } finally { Directory.Delete(root,true); }
             Console.WriteLine("LOCAL_EXECUTION_FENCE_CONTRACT_OK; isolated model, no physical input or terminal release");
             return 0;
         } catch(Exception e) { Console.Error.WriteLine(e); return 1; }
