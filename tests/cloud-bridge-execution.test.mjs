@@ -27,7 +27,7 @@ test('cloud workflow writes approved bytes, runs real syntax/tests and publishes
   for (const dir of ['src/dev','src/capabilities','src/security','src/core','scripts','tests','browser-companion/chatgpt-collector']) {
     await mkdir(path.join(source,dir),{recursive:true});
   }
-  for (const file of ['scripts/check-syntax.mjs','src/dev/dev-bridge.js','src/capabilities/capability-bus.js','src/security/permissions.js','src/security/validation.js','src/security/approval-gates.js','src/core/contracts.js','.gitignore']) {
+  for (const file of ['scripts/check-syntax.mjs','src/dev/dev-bridge.js','src/dev/exact-candidate-snapshot.js','src/capabilities/capability-bus.js','src/security/permissions.js','src/security/validation.js','src/security/approval-gates.js','src/core/contracts.js','.gitignore']) {
     await writeFile(path.join(source,file),await readFile(new URL('../'+file,import.meta.url)));
   }
   const realPackage = JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
