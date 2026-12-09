@@ -6315,6 +6315,7 @@ while (-not $script:MelExitRequested) {
   } catch {
     $script:CommandQueueState = $failureState
     $retryDelayMs = 3000
+    continue
   } finally {
     # Never reserve the PC while waiting to retry a claim or receipt.
     # The durable intent/journals and quarantine veto remain authoritative.
