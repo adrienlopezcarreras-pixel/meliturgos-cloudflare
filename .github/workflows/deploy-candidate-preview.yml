@@ -45,6 +45,7 @@ jobs:
     # write is restricted by scripts/fulfill-preview-code-mirror.mjs.
     permissions:
       contents: write
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -71,10 +72,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
           echo "Preparing isolated candidate preview for exact SHA ${GITHUB_SHA}"
 
+      - name: Reuse original full candidate qualification only for exact source
+        id: candidate_proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/preview-full-candidate-proof.mjs
+
       - name: Syntax gate
+        if: steps.candidate_proof.outputs.reuse != 'true'
         run: npm run check
 
       - name: Test gate
+        if: steps.candidate_proof.outputs.reuse != 'true'
         shell: bash
         run: |
           set -euo pipefail

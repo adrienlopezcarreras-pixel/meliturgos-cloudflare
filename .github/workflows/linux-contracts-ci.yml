@@ -177,6 +177,8 @@ on:
       - 'scripts/run-tests.mjs'
       - 'scripts/runtime-security-gate.mjs'
       - 'scripts/sanitize-preview-watch-http.mjs'
+      - 'scripts/ci/preview-full-candidate-proof.mjs'
+      - 'tests/ci-preview-full-candidate-proof.test.mjs'
       - 'scripts/ui-production-audit.mjs'
       - 'scripts/verify-downstream-proof-attestation.mjs'
       - 'scripts/verify-github-downstream-run.mjs'
