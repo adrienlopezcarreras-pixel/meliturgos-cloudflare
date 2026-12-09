@@ -1105,6 +1105,40 @@ export const families = [
   ]
 },
 {
+  "name": "gen2-36-platform-connectors-ci",
+  "paths": [
+    "src/capabilities/platform-read-capabilities.js",
+    "src/capabilities/platform-control-capabilities.js",
+    "src/capabilities/default-bus.js",
+    "src/connectors/github.js",
+    "src/connectors/cloudflare.js",
+    "src/connectors/vercel.js",
+    "src/roadmap/master-roadmap.js",
+    "wrangler.jsonc",
+    ".github/workflows/gen2-36-provider-write-smoke.yml",
+    ".github/workflows/gen2-36-authenticated-provider-smokes.yml",
+    "tests/gen2/platform-read-capabilities.test.mjs",
+    "tests/gen2/platform-control-capabilities.test.mjs",
+    "tests/gen2/platform-auth-smoke-workflow.test.mjs",
+    "tests/approval-gates.test.mjs",
+    ".github/workflows/gen2-36-platform-connectors-ci.yml"
+  ],
+  "branches": [
+    "main"
+  ],
+  "tests": [
+    "tests/gen2/platform-read-capabilities.test.mjs",
+    "tests/gen2/platform-control-capabilities.test.mjs",
+    "tests/gen2/platform-auth-smoke-workflow.test.mjs",
+    "tests/connectors-security.test.mjs",
+    "tests/approval-gates.test.mjs"
+  ],
+  "install": true,
+  "check": true,
+  "security": true,
+  "full": true
+},
+{
   "name": "candidate-fast-forward",
   "paths": [
     ".github/workflows/candidate-fast-forward.yml",
