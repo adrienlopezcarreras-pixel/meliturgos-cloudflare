@@ -1,4 +1,5 @@
 import {isMax2ReceiptMission} from '../evolution/max2-owner-cutover.js';
+import {isMax2LocalTeacherRequest} from '../evolution/max2-preteacher-admission.js';
 import { applyTeacherReview } from './teacher-request.js';
 import { isDedicatedMelWorkJob } from '../dev/d1-dev-job-repository.js';
 import { createTeacherHandoffPacket, applyTeacherHandoffReview } from './teacher-handoff-packet.js';
@@ -31,10 +32,14 @@ function bridgeState(job) {
   return job?.result_json?.teacher_bridge || null;
 }
 
-export async function queueRuntimeTeacherRequest(repository, jobId, request, evidence = {}) {
+export async function queueRuntimeTeacherRequest(repository, jobId, request, evidence = {}, {expected=null,beforeWrite=null} = {}) {
   const job = await repository.get(jobId);
   if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND', status: 404 });
   assertLegacyTeacherJob(job);
+  if (expected && (expected.id !== job.id || expected.updated_at !== job.updated_at || expected.status !== job.status ||
+      JSON.stringify(expected.plan_json) !== JSON.stringify(job.plan_json) ||
+      JSON.stringify(expected.result_json) !== JSON.stringify(job.result_json)))
+    throw Object.assign(new Error('JOB_UPDATE_CONFLICT'),{code:'JOB_UPDATE_CONFLICT',status:409});
   if (!request || request.type !== 'MEL_TEACHER_REVIEW_REQUEST' || !request.request_id || !request.target_sha) {
     throw Object.assign(new Error('TEACHER_REQUEST_REQUIRED'), { code: 'TEACHER_REQUEST_REQUIRED', status: 422 });
   }
@@ -55,15 +60,21 @@ export async function queueRuntimeTeacherRequest(repository, jobId, request, evi
     reviewed_at: null,
   };
   result.teacher_bridge = state;
-  await repository.update(job.id, { status: 'WAITING_TEACHER', result_json: result });
+  if (beforeWrite) await beforeWrite(job);
+  const persisted = await repository.update(job.id, { status: 'WAITING_TEACHER', result_json: result }, { expected: job });
+  // A cancellation can win the repository's CAS without throwing. Never
+  // report an outbox receipt for a request that was not actually persisted.
+  if (persisted?.status !== 'WAITING_TEACHER' ||
+      persisted?.result_json?.teacher_bridge?.request?.request_id !== request.request_id)
+    throw Object.assign(new Error('TEACHER_REQUEST_NOT_PERSISTED'), {code:'TEACHER_REQUEST_NOT_PERSISTED',status:409});
   return state;
 }
 
-export async function listPendingRuntimeTeacherRequests(repository, { limit = 20 } = {}) {
+export async function listPendingRuntimeTeacherRequests(repository, { limit = 20, localOnly=false } = {}) {
   const jobs = await repository.list();
   const pending = [];
   for (const job of jobs) {
-    if (isDedicatedMelWorkJob(job) || isMax2ReceiptMission(job)) continue;
+    if (isDedicatedMelWorkJob(job) || isMax2ReceiptMission(job) || (localOnly && !isMax2LocalTeacherRequest(job))) continue;
     const state = bridgeState(job);
     if (state?.status !== 'WAITING_TEACHER' || !state?.request?.request_id) continue;
     const request = state.request;
@@ -87,7 +98,7 @@ export async function listPendingRuntimeTeacherRequests(repository, { limit = 20
   return pending;
 }
 
-export async function applyRuntimeTeacherReply(repository, reply) {
+export async function applyRuntimeTeacherReply(repository, reply, {localOnly=false,beforeWrite=null}={}) {
   const requestId = String(reply?.request_id || '');
   if (!requestId) throw Object.assign(new Error('TEACHER_REPLY_ID_REQUIRED'), { code: 'TEACHER_REPLY_ID_REQUIRED', status: 422 });
 
@@ -95,6 +106,7 @@ export async function applyRuntimeTeacherReply(repository, reply) {
   const job = jobs.find((candidate) => bridgeState(candidate)?.request?.request_id === requestId);
   if (!job) throw Object.assign(new Error('TEACHER_REQUEST_NOT_FOUND'), { code: 'TEACHER_REQUEST_NOT_FOUND', status: 404 });
   assertLegacyTeacherJob(job);
+  if(localOnly&&!isMax2LocalTeacherRequest(job))throw Object.assign(new Error('MAX2_LOCAL_TEACHER_REVIEW_REQUIRED'),{code:'MAX2_LOCAL_TEACHER_REVIEW_REQUIRED',status:409});
   const state = bridgeState(job);
   if (state.status === 'ANSWERED' && state.review?.request_id === requestId) return { job, state, duplicate: true };
   if (state.status !== 'WAITING_TEACHER') {
@@ -110,6 +122,7 @@ export async function applyRuntimeTeacherReply(repository, reply) {
     reviewed_at: new Date().toISOString(),
   };
 
+  if(beforeWrite)await beforeWrite(job);
   if (review.development_allowed) {
     result.teacher_bridge = answeredState;
     result.last_teacher_review = clean({
@@ -120,7 +133,7 @@ export async function applyRuntimeTeacherReply(repository, reply) {
       evidence: review.evidence || [],
       reviewed_at: answeredState.reviewed_at,
     });
-    const updated = await repository.update(job.id, { status: 'TEACHER_APPROVED', result_json: result });
+    const updated = await repository.update(job.id, { status: 'TEACHER_APPROVED', result_json: result }, {expected:job});
     return { job: updated, state: answeredState, duplicate: false, revision_required: false, terminal: false };
   }
 
@@ -151,14 +164,14 @@ export async function applyRuntimeTeacherReply(repository, reply) {
       plan_json: plan,
       result_json: result,
       error: null,
-    });
+    }, {expected:job});
     return { job: updated, state: answeredState, duplicate: false, revision_required: true, terminal: false };
   }
 
   result.teacher_bridge = answeredState;
   result.autonomy_blocked = true;
   result.autonomy_block_reason = 'TEACHER_REJECT';
-  const updated = await repository.update(job.id, { status: 'FAILED', result_json: result, error: 'TEACHER_REJECT' });
+  const updated = await repository.update(job.id, { status: 'FAILED', result_json: result, error: 'TEACHER_REJECT' }, {expected:job});
   return { job: updated, state: answeredState, duplicate: false, revision_required: false, terminal: true };
 }
 

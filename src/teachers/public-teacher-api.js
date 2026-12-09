@@ -256,8 +256,8 @@ function safeLaunchReadiness(readiness) {
   };
 }
 
-function bridgeSnapshot(pending, jobs) {
-  const work = safeInternalWorkPackage(jobs);
+function bridgeSnapshot(pending, jobs, localOnly=false) {
+  const work = localOnly ? null : safeInternalWorkPackage(jobs);
   return {
     ok: true,
     channel: 'github-teacher-bridge',
@@ -334,15 +334,16 @@ export async function maybeHandlePublicTeacherBridge(request, env, { repository 
   }
 
   const repo = repository || new D1DevJobRepository(env?.DB);
+  const localOnly=env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
   const [pendingRows, jobs] = await Promise.all([
-    listPendingRuntimeTeacherRequests(repo, { limit: 20 }),
+    listPendingRuntimeTeacherRequests(repo, { limit: 20,localOnly }),
     repo.list(),
   ]);
   const pending = minimizePending(pendingRows);
   const autonomy = summarizeAutonomyJobs(jobs);
 
   if (url.pathname === '/api/teacher/bridge.txt') {
-    const snapshot = bridgeSnapshot(pending, jobs);
+    const snapshot = bridgeSnapshot(pending, jobs,localOnly);
     return new Response(`${JSON.stringify(snapshot, null, 2)}\n`, {
       status: 200,
       headers: {
@@ -359,7 +360,7 @@ export async function maybeHandlePublicTeacherBridge(request, env, { repository 
       channel: 'github-teacher-bridge',
       pending_count: pending.length,
       autonomy,
-      internal_work_package_ready: Boolean(safeInternalWorkPackage(jobs)),
+      internal_work_package_ready: !localOnly && Boolean(safeInternalWorkPackage(jobs)),
       exposes_secrets: false,
       exposes_goals: false,
       exposes_implementation_text: false,
@@ -369,7 +370,7 @@ export async function maybeHandlePublicTeacherBridge(request, env, { repository 
   }
 
   if (url.pathname === '/api/teacher/work') {
-    const work = safeInternalWorkPackage(jobs);
+    const work = localOnly ? null : safeInternalWorkPackage(jobs);
     return new Response(JSON.stringify({
       ok: true,
       channel: 'github-teacher-bridge',

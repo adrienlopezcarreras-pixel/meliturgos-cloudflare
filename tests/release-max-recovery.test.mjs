@@ -226,3 +226,28 @@ test('MAX2 migration release gates suppress both generic restart and rollback re
  assert.match(workflow,/if: success\(\).*env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
  assert.ok(workflow.includes('${PREDEPLOY_MAX2_REAUTH_REQUIRED:-false}'));
 });
+
+test('MAX2_ONLY rejects the generic release restart even without a prior MAX2 grant',()=>usingDb(async db=>{
+ await owner(db);await pause(db,true);
+ const before=await getAutonomyControl(db);
+ let calls=0;
+ const forbidden=async()=>{calls++;throw Error('UNEXPECTED_LEGACY_RELEASE_LAUNCH');};
+ for(const flags of [{},{MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'}]){
+   const localEnv={...env(db),MEL_AUTONOMY_ENGINE:'MAX2_ONLY',...flags};
+   const options={prepare:forbidden,runAutonomyTick:forbidden};
+   const result=await maybeHandleReleaseLaunchBootstrap(request(),localEnv,options);
+   assert.equal(result.status,200);
+   const payload=await result.json();
+   assert.deepEqual(payload.restore_skip_reasons,['MAX2_RELEASE_REAUTHORIZATION_REQUIRED']);
+   assert.equal(payload.autonomy_started,false);assert.equal(payload.restore_skipped,true);
+   const generic=new Request('https://mel.test/api/internal/release-launch-bootstrap',{
+      method:'POST',headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},
+      body:JSON.stringify({phase:'gen2-42-owner-max'})});
+   const refused=await maybeHandleReleaseLaunchBootstrap(generic,localEnv,options);
+   assert.equal(refused.status,409);assert.equal((await refused.json()).code,'MAX2_RELEASE_REAUTHORIZATION_REQUIRED');
+   const publicState=await (await maybeHandleAutonomyApi(new Request('https://mel.test/api/gen2/autonomy/control'),localEnv)).json();
+   assert.equal(publicState.max2_release_reauthorization_required,true);
+   assert.deepEqual(await getAutonomyControl(db),before);
+ }
+ assert.equal(calls,0);
+}));

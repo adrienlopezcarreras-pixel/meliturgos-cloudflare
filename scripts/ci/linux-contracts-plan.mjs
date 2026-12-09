@@ -5,6 +5,129 @@ import {selectPlan as selectRuntime} from './mel-runtime-plan.mjs';
 import {selectPlan as selectAutonomy} from './mel-autonomy-plan.mjs';
 export const families = [
   {
+    "name": "companion-auth-bootstrap-ci",
+    "paths": [
+      "src/companion-auth/**",
+      "src/devices/companion-mcp-oauth.js",
+      "src/devices/companion-mcp-integration.js",
+      "wrangler.companion-auth.jsonc",
+      "wrangler.jsonc",
+      "package-lock.json",
+      "package.json",
+      "scripts/check-companion-auth-deploy.mjs",
+      "scripts/check-companion-powershell-discovery.mjs",
+      "scripts/check-companion-resource-stage.mjs",
+      "scripts/verify-production-companion-mcp.mjs",
+      "tests/release-weekly-heavy-proofs.test.mjs",
+      "scripts/ci/companion-oauth-scope.mjs",
+      "tests/companion-mcp-oauth.test.mjs",
+      "scripts/prepare-companion-auth-release.mjs",
+      "scripts/read-production-provenance.mjs",
+      "tests/companion-auth-bootstrap.test.mjs",
+      "tests/companion-auth-consent-page.test.mjs",
+      "tests/companion-auth-consent-scopes.test.mjs",
+      "tests/companion-auth-github-owner.test.mjs",
+      "tests/companion-auth-github-json.test.mjs",
+      "tests/companion-auth-github-client-id.test.mjs",
+      "tests/companion-auth-github-pkce.test.mjs",
+      "tests/companion-auth-github-exchange.test.mjs",
+      "tests/companion-auth-github-authorize.test.mjs",
+      "tests/companion-auth-github-ready.test.mjs",
+      "tests/companion-mcp-cloudflare-oauth.test.mjs",
+      "tests/companion-ci-concurrency.test.mjs",
+      ".github/workflows/companion-auth-bootstrap-ci.yml"
+    ],
+    "tests": []
+  },
+  {
+    "name": "mel-media-02-ci",
+    "paths": [
+      "src/media/**",
+      "src/capabilities/creative-media-capabilities.js",
+      "src/capabilities/default-bus.js",
+      "browser-companion/runtime/**",
+      "wrangler.jsonc",
+      "src/roadmap/master-roadmap.js",
+      "tests/*media*.test.mjs",
+      "tests/procedural-audio-capabilities.test.mjs",
+      "tests/chat-audio-video-execution.test.mjs",
+      "scripts/verify-chat-media-browser.mjs",
+      "scripts/verify-public-media-provider.mjs",
+      "tests/fixtures/media/**",
+      "src/api/*media*.js",
+      "src/search/image-search.js",
+      "tests/image-subject-resolution.test.mjs",
+      "src/pages/chat-rich-renderer.js",
+      "src/visual-final-entry.js",
+      ".github/workflows/workers-ai-zero-cost-proof-refresh.yml",
+      ".github/workflows/mel-media-02-ci.yml"
+    ],
+    "tests": [
+      "tests/mel-media-02-full-matrix.test.mjs",
+      "tests/workers-ai-media-capabilities.test.mjs",
+      "tests/browser-run-video-capabilities.test.mjs",
+      "tests/browser-run-media-surface-contract.test.mjs",
+      "tests/procedural-audio-capabilities.test.mjs",
+      "tests/media-capability-truth-matrix.test.mjs",
+      "tests/creative-media-capabilities.test.mjs",
+      "tests/release-launch-bootstrap.test.mjs",
+      "tests/chat-audio-video-execution.test.mjs",
+      "tests/image-subject-resolution.test.mjs",
+      "tests/chat-media-chain.test.mjs",
+      "tests/chat-media-request-object.test.mjs",
+      "tests/chat-media-understanding.test.mjs",
+      "tests/site-hardening-cleanup.test.mjs"
+    ],
+    "syntax": [
+      "src/media/workers-ai-media-capabilities.js",
+      "src/media/procedural-audio-capabilities.js",
+      "src/media/browser-run-zero-cost-proof.js",
+      "src/media/media-roadmap-proof.js",
+      "browser-companion/runtime/worker.js"
+    ],
+    "install": true,
+    "check": true,
+    "full": true,
+    "mediaBrowser": true
+  },
+  {
+    "name": "max2-receipt-lab-contracts",
+    "paths": [
+      ".github/workflows/max2-receipt-lab-contracts.yml",
+      "src/evolution/max2-*.js",
+      "tests/helpers/sqlite-d1.mjs",
+      "tests/helpers/max2-zero-cost-fixture.mjs",
+      "src/evolution/autonomy-implementation-planner.js",
+      "src/evolution/autonomy-bridge-preparer.js",
+      "src/evolution/autonomy-runtime*.js",
+      "src/evolution/autonomy-api.js",
+      "src/evolution/autonomy-control.js",
+      "src/dev/d1-dev-job-repository.js",
+      "src/dev/runtime-api.js",
+      "src/evolution/cloud-bridge-dispatch.js",
+      "tests/autonomy-implementation-planner.test.mjs",
+      "src/teachers/runtime-teacher-bridge.js",
+      "src/teachers/public-teacher-api.js",
+      "tests/runtime-teacher-bridge.test.mjs",
+      "tests/public-teacher-work.test.mjs",
+      "src/portability/companion-sovereignty-executor.js",
+      "scripts/read-max2-worker-budget-cap.mjs",
+      "tests/gen2/max2-*.test.mjs",
+      "src/work/work-dag.js",
+      "src/augmentio/neuron-budget.js",
+      "src/portability/periodic-companion-receipt-store.js",
+      "src/devices/companion-compute-admission.js",
+      "assets/MEL-Computer-Companion.ps1",
+      "dist/MEL-Computer-Companion.ps1",
+      "src/augmentio/neuron-meter-entry.js",
+      "src/augmentio/neuron-cutover.js",
+      "src/learning-entry.js",
+      "tests/work-dag-resume.test.mjs",
+      "scripts/ci/run-max2-receipt-lab.sh"
+    ],
+    "tests": []
+  },
+  {
     "name": "companion-compute-contracts-ci",
     "paths": [
       ".github/workflows/companion-compute-claim-ci.yml",
@@ -1017,6 +1140,78 @@ export const families = [
   ]
 },
 {
+  "name": "gen2-36-platform-connectors-ci",
+  "paths": [
+    "src/capabilities/platform-read-capabilities.js",
+    "src/capabilities/platform-control-capabilities.js",
+    "src/capabilities/default-bus.js",
+    "src/connectors/github.js",
+    "src/connectors/cloudflare.js",
+    "src/connectors/vercel.js",
+    "src/roadmap/master-roadmap.js",
+    "wrangler.jsonc",
+    ".github/workflows/gen2-36-provider-write-smoke.yml",
+    ".github/workflows/gen2-36-authenticated-provider-smokes.yml",
+    "tests/gen2/platform-read-capabilities.test.mjs",
+    "tests/gen2/platform-control-capabilities.test.mjs",
+    "tests/gen2/platform-auth-smoke-workflow.test.mjs",
+    "tests/approval-gates.test.mjs",
+    ".github/workflows/gen2-36-platform-connectors-ci.yml"
+  ],
+  "branches": [
+    "main"
+  ],
+  "tests": [
+    "tests/gen2/platform-read-capabilities.test.mjs",
+    "tests/gen2/platform-control-capabilities.test.mjs",
+    "tests/gen2/platform-auth-smoke-workflow.test.mjs",
+    "tests/connectors-security.test.mjs",
+    "tests/approval-gates.test.mjs"
+  ],
+  "install": true,
+  "check": true,
+  "security": true,
+  "full": true
+},
+{
+  "name": "shardvault-ci",
+  "paths": [
+    "src/continuity/shardvault-runtime.js",
+    "tests/gen2/sovereign-regeneration-bundle.test.mjs",
+    "src/portability/system-bundle.js",
+    "src/continuity/sovereign-regeneration-bundle.js",
+    "src/continuity/shardvault-memory-export.js",
+    "src/continuity/autonomous-repositories.js",
+    "shardvault/**",
+    "tests/shardvault-*.test.mjs",
+    ".github/workflows/deploy-cloudflare-release.yml",
+    ".github/workflows/shardvault-ci.yml",
+    ".github/workflows/shardvault-github-code-mirror.yml",
+    "src/platform/github-action-relay.js",
+    "wrangler.jsonc",
+    "src/continuity/shardvault-code-target-policy.js",
+    "src/evolution/launch-readiness.js",
+    "scripts/fulfill-preview-code-mirror.mjs",
+    "scripts/release-autonomy-deep-proof.sh",
+    ".github/workflows/deploy-candidate-preview.yml",
+    "tests/release-shardvault-prep.test.mjs",
+    "package.json",
+    "package-lock.json"
+  ],
+  "tests": [
+    "tests/shardvault-*.test.mjs",
+    "tests/release-shardvault-prep.test.mjs",
+    "tests/gen2/sovereign-regeneration-bundle.test.mjs"
+  ],
+  "syntax": [
+    "src/continuity/shardvault-runtime.js",
+    "src/continuity/shardvault-memory-export.js",
+    "src/continuity/sovereign-regeneration-bundle.js"
+  ],
+  "install": true,
+  "security": true
+},
+{
   "name": "candidate-fast-forward",
   "paths": [
     ".github/workflows/candidate-fast-forward.yml",
@@ -1073,15 +1268,17 @@ export function pathMatches(pattern,path) {
  const re=pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[|\\{}()[\]^$+?.]/g,'\\$&')).join('');
  return new RegExp('^'+re+'$').test(path);
 }
+export const isolatedFixturePaths = ['tests/cloud-bridge-execution.test.mjs'];
 export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
+ if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
  const eligible=families.filter(f=>manual||!f.branches||f.branches.includes(baseRef));
  const matched=eligible.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
  const active=matched.length?matched:eligible;
  const force=all||!matched.length;
  const tests=new Set(),zeroCostTests=new Set(),syntax=new Set(),routingTests=new Set();
- let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false,npmAudit=false,professorBrowser=false;
+ let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false,npmAudit=false,professorBrowser=false,mediaBrowser=false;
  for(const f of active) {
   if(f.name==='companion-compute-contracts-ci') {
    for(const t of computeTests)tests.add(t);
@@ -1120,6 +1317,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
    for(const t of f.syntax||[])syntax.add(t);
    full ||= !!f.full; npmAudit ||= !!f.npmAudit;
    professorBrowser ||= !!f.professorBrowser;
+   mediaBrowser ||= !!f.mediaBrowser;
    if(f.professorBrowser)routingTests.add('tests/ci-mel-evidence-plan.test.mjs');
    install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
    check ||= !!f.check;security ||= !!f.security;
@@ -1133,9 +1331,10 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
   if(max2Changed&&!max2Tests.length)throw Error('missing MAX2 laboratory tests');
   for(const t of max2Tests)tests.add(t);
  }
+ for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser};
+ return {oauth:!manual&&active.some(f=>f.name==='companion-auth-bootstrap-ci'),max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser,mediaBrowser};
 }
 
 export const evolutionPaths = [
@@ -1166,7 +1365,7 @@ export function selectEvidenceCampaigns(changed,{manual=false,baseRef='main'}={}
 export function selectCampaigns(changed,{manual=false}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(manual)return {linux:true,evolution:false};
- const linux=changed.some(p=>sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
+ const linux=changed.some(p=>isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
  const evolution=changed.some(p=>evolutionPaths.some(g=>pathMatches(g,p)));
  // Unexpected or empty change sets fail closed rather than silently dropping a gate.
  const evidence=changed.some(p=>evidencePaths.some(g=>pathMatches(g,p)));

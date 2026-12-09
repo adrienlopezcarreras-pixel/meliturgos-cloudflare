@@ -1,0 +1,138 @@
+// Read-only admission for preparation of a local Teacher request.
+// This is NOT a cutover grant, an inference permission, or a release gate.
+import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
+import { isMax2ReceiptMission } from './max2-owner-cutover.js';
+
+const SHA = /^[a-f0-9]{40}$/;
+const DIGEST = /^[a-f0-9]{64}$/;
+const STAGES = new Set(['PLANNING', 'COUNCIL_COMPLETE']);
+const wait = code => ({ allowed: false, code, executionPolicy: 'LOCAL_ONLY',
+  inferenceAllowed: false, developmentAllowed: false, releaseAuthorized: false });
+function deployedSha(env) {
+  try {
+    const sha = String(env?.MEL_DEPLOYED_GIT_SHA ||
+      (typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : '')).toLowerCase();
+    return SHA.test(sha) ? sha : null;
+  } catch { return null; }
+}
+async function controlSnapshot(db, sha) {
+  const row = await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
+    .bind('mel-autonomy-control').first();
+  const raw = JSON.parse(row?.metadata_json || '{}');
+  if (!['RUNNING', 'MAX_AUTONOMY'].includes(row?.status) ||
+      raw.paused !== false || raw.max_autonomy !== true ||
+      (raw.owner_stopped !== undefined && raw.owner_stopped !== false) ||
+      raw.repair != null || raw.repair_invalid === true ||
+      raw.max2_release_reauthorization_required === true ||
+      raw.max2_cutover != null ||
+      !Number.isSafeInteger(raw.owner_control_version) || raw.owner_control_version <= 0 ||
+      raw.launch_approved_sha !== sha || !DIGEST.test(raw.launch_gate_digest || '')) return null;
+  return { version: raw.owner_control_version, lastSeen: row.last_seen,
+    status: row.status, metadata: row.metadata_json };
+}
+export function isMax2LocalTeacherRequest(job) {
+  const b = job?.result_json?.teacher_bridge, p = job?.plan_json?.preflight;
+  return Boolean(b?.request?.type === 'MEL_TEACHER_REVIEW_REQUEST' &&
+    typeof b.request.request_id === 'string' && b.request.request_id.length &&
+    SHA.test(b.request.target_sha || '') &&
+    b.request.candidate?.sha === b.request.target_sha &&
+    b.request.provenance?.job_id === job.id &&
+    b.request.spec?.execution_policy === 'LOCAL_ONLY' &&
+    b.request.spec?.code_generation_allowed === false &&
+    b.evidence?.execution_policy === 'LOCAL_ONLY' &&
+    b.evidence?.candidate_sha === b.request.target_sha &&
+    b.request.council?.status === 'DEGRADED' &&
+    b.request.council?.development_allowed === false &&
+    job.plan_json?.max2_execution_policy === 'LOCAL_ONLY' &&
+    p?.execution_policy === 'LOCAL_ONLY' &&
+    p.provider_invocation_attempted === false && p.cloud_fallback_allowed === false &&
+    p.council?.degraded === true && p.council?.development_allowed === false);
+}
+// A production initial grant must bind the actual local review and its
+// matching SHA. A repair grant uses its separately signed repair protocol.
+export function isMax2LocalTeacherApproval(job) {
+  const b=job?.result_json?.teacher_bridge;
+  return isMax2LocalTeacherRequest(job) && b.status==='ANSWERED' &&
+    b.review?.request_id===b.request.request_id &&
+    b.review?.target_sha===b.request.target_sha &&
+    b.review?.verdict==='APPROVE_PLAN' && b.review?.development_allowed===true;
+}
+// Only untouched pre-implementation legacy reviews can be retired here.
+// Anything with a package, repair, handoff or execution receipt needs its
+// dedicated recovery route, never an automatic reset.
+export function isRetirableMax1TeacherReview(job) {
+  const j=job?.result_json,b=j?.teacher_bridge;
+  return Boolean(job?.requested_by==='mel-autonomy' &&
+    ['WAITING_TEACHER','TEACHER_APPROVED'].includes(job.status) &&
+    ['WAITING_TEACHER','ANSWERED'].includes(b?.status) &&
+    b?.request?.request_id && !isMax2LocalTeacherRequest(job) &&
+    !isMax2ReceiptMission(job) &&
+    !j.teacher_handoff && !j.last_teacher_handoff && !j.dev_bridge &&
+    !j.bridge_package && !j.bridge_preparation_attempt &&
+    !j.mentor_proposal_checkpoint && !j.candidate_ci_failure &&
+    !j.autonomy_completion && !j.council_review &&
+    !j.work_dag && !j.implementation_proposal && !j.bridge_preparation &&
+    !j.repair_cycle && !j.runtime_retry &&
+    Array.isArray(job.files_json) && job.files_json.length===0 &&
+    !job.patch_json && Array.isArray(job.tests_json) && job.tests_json.length===0 &&
+    (j.max2_legacy_teacher_archive==null || Array.isArray(j.max2_legacy_teacher_archive)));
+}
+function preparable(job, purpose) {
+  const stage = purpose === 'claim' ? job?.status === 'QUEUED' :
+    purpose === 'mirror' ? job?.status === 'WAITING_TEACHER' &&
+      job.result_json?.teacher_bridge?.status === 'WAITING_TEACHER' &&
+      isMax2LocalTeacherRequest(job) :
+    purpose === 'retire' ? isRetirableMax1TeacherReview(job) :
+    purpose === 'prepare' && STAGES.has(job?.status);
+  return typeof job?.id === 'string' && job.id.length > 0 &&
+    job.requested_by === 'mel-autonomy' && stage &&
+    job.optional_context?.work_mode !== 'VERIFY_RUNTIME' &&
+    (purpose === 'mirror' || purpose === 'retire' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
+    !job.result_json?.work_dag && !job.result_json?.implementation_proposal &&
+    !job.result_json?.bridge_preparation && !job.result_json?.repair_cycle &&
+    !job.result_json?.runtime_retry;
+}
+
+// The caller must be the canonical scheduler holding its existing lease,
+// pass its canonical repository, and claim QUEUED jobs through its existing
+// atomic claim first. Call again immediately before any guarded write;
+// use the repository's existing expected-revision CAS. No writes here.
+export async function inspectMax2PreTeacherAdmission({
+  env, repository, job, runtimeLeaseOwner, signal, purpose = 'prepare', now = Date.now
+} = {}) {
+  if (signal?.aborted) return wait('MAX2_PRETEACHER_ABORTED');
+  if (env?.MEL_AUTONOMY_ENGINE !== 'MAX2_ONLY' ||
+      env?.MEL_MAX2_RUNTIME_ENABLED !== 'true' ||
+      env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED !== 'true')
+    return wait('MAX2_PRETEACHER_DISABLED');
+  const sha = deployedSha(env);
+  if (!sha || !env?.DB?.prepare || !repository?.get || !preparable(job, purpose) ||
+      job.updated_at == null || typeof runtimeLeaseOwner !== 'string' || !runtimeLeaseOwner.trim())
+    return wait('MAX2_PRETEACHER_CANONICAL_INPUT_REQUIRED');
+  try {
+    const before = await controlSnapshot(env.DB, sha);
+    if (!before) return wait('MAX2_PRETEACHER_OWNER_AUTHORITY_REQUIRED');
+    if (!await verifyMax2AutonomyLeaseFence({ db: env.DB, owner: runtimeLeaseOwner, now: now() }))
+      return wait('MAX2_PRETEACHER_LEASE_REQUIRED');
+    const current = await repository.get(job.id);
+    if (!preparable(current, purpose) || current.id !== job.id ||
+        current.updated_at !== job.updated_at || current.status !== job.status ||
+        JSON.stringify(current.plan_json) !== JSON.stringify(job.plan_json) ||
+        JSON.stringify(current.result_json) !== JSON.stringify(job.result_json))
+      return wait('MAX2_PRETEACHER_JOB_CHANGED');
+    if (!await verifyMax2AutonomyLeaseFence({ db: env.DB, owner: runtimeLeaseOwner, now: now() }))
+      return wait('MAX2_PRETEACHER_LEASE_REQUIRED');
+    const after = await controlSnapshot(env.DB, sha);
+    if (signal?.aborted) return wait('MAX2_PRETEACHER_ABORTED');
+    if (!after || JSON.stringify(after) !== JSON.stringify(before))
+      return wait('MAX2_PRETEACHER_OWNER_AUTHORITY_CHANGED');
+    if (env.MEL_AUTONOMY_ENGINE !== 'MAX2_ONLY' ||
+        env.MEL_MAX2_RUNTIME_ENABLED !== 'true' ||
+        env.MEL_MAX2_LOCAL_RUNTIME_ENABLED !== 'true' || deployedSha(env) !== sha)
+      return wait('MAX2_PRETEACHER_DISABLED');
+    return { allowed: true, code: 'MAX2_PRETEACHER_PREPARATION_ONLY',
+      executionPolicy: 'LOCAL_ONLY', jobId: current.id,
+      jobRevision: current.updated_at, workerSha: sha, ownerControlVersion: before.version,
+      inferenceAllowed: false, developmentAllowed: false, releaseAuthorized: false };
+  } catch { return wait('MAX2_PRETEACHER_AUTHORITY_UNAVAILABLE'); }
+}

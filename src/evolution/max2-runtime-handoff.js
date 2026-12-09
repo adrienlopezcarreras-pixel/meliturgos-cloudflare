@@ -4,6 +4,7 @@ import { readMax2OwnerCutover,isMax2ReceiptMission } from './max2-owner-cutover.
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
+import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { runApprovedMax2MissionTick } from './autonomy-bridge-preparer.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
@@ -11,13 +12,27 @@ function buildSha(env){
  try{const sha=String(env?.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
  return /^[a-f0-9]{40}$/.test(sha)?sha:'';}catch{return '';}
 }
+// The production retirement switch is independent of MAX2 readiness.
+export const max2OnlyRuntime=env=>env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
+export function max2OnlyDisabledReason(env){
+ if(!max2OnlyRuntime(env))return null;
+ if(env.MEL_MAX2_RUNTIME_ENABLED!=='true')return 'MAX2_RUNTIME_DISABLED';
+ if(env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')return 'MAX2_LOCAL_RUNTIME_DISABLED';
+ return null;
+}
 export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fetchImpl=fetch}={}){
  const enabled=env?.MEL_MAX2_RUNTIME_ENABLED==='true';
- const selection=await readMax2OwnerCutover(env?.DB,job,{required:enabled&&Boolean(job?.id)});
- if(!selection.selected)return {handled:false};
+ // Green PC and persisted local evidence are a veto on the legacy lane
+ // even when a deployment forgot to enable the MAX2 pilot. Never reinterpret
+ // a missing flag or grant as permission for the old cloud Council.
+ const only=max2OnlyRuntime(env);
+ const localRequired=isMax2LocalMission(env,job);
+ const selection=await readMax2OwnerCutover(env?.DB,job,{required:(enabled||localRequired||only)&&Boolean(job?.id)});
+ if(!selection.selected&&!only)return {handled:false};
  const wait=code=>({handled:true,kind:'WAIT',code,advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false});
+ if(max2OnlyDisabledReason(env))return wait(max2OnlyDisabledReason(env));
  if(!enabled)return wait('MAX2_RUNTIME_DISABLED');
- if(!selection.allowed)return wait(selection.code);
+ if(!selection.allowed)return wait(localRequired&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'?'MAX2_LOCAL_RUNTIME_DISABLED':selection.code);
  if(isMax2ReceiptMission(job)&&(job.status==='REPAIR_REQUIRED'||
     (job.status==='READY_FOR_REVIEW'&&job.result_json?.dev_bridge?.needs_repair===true)||
     (job.status==='FAILED'&&(job.result_json?.candidate_ci_failure||job.result_json?.repair_cycle))))
@@ -29,6 +44,8 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  // call the cloud adapter even when the device goes offline. The local
  // step checks fresh idle resources before dispatch, not while observing.
  const localGrant=grant.executionPolicy==='LOCAL_ONLY';
+ if(only&&!localGrant)return wait('MAX2_LOCAL_ONLY_REQUIRED');
+ if(only&&grant.repairRevisionDigest===undefined&&!isMax2LocalTeacherApproval(job))return wait('MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');
  const local=async(current=job)=>isMax2LocalMission(env,current)||(await localPcModelReady(env)).ok===true;
  if(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')return wait('MAX2_LOCAL_RUNTIME_DISABLED');
  const localPublication=localGrant&&grant.localPublication===true;
@@ -41,6 +58,7 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   if(signal?.aborted||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
   const current=await repository.get(job.id);
   if(!localGrant&&await local(current))return false;
+  if(only&&grant.repairRevisionDigest===undefined&&!isMax2LocalTeacherApproval(current))return false;
   const live=await readMax2OwnerCutover(env.DB,current);
   return live.allowed&&JSON.stringify(live.grant)===same;
  };

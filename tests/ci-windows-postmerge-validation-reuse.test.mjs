@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {findPriorWindowsValidation,validationOnlyPaths,syntaxProofKey,hasSuccessfulQualificationJob} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
+const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',sha='a'.repeat(40),before='b'.repeat(40),head='c'.repeat(40),qualified='d'.repeat(40),tree='e'.repeat(40);
+const repo={full_name:repository};
+const ok={status:'completed',conclusion:'success'};
+function fixture(){
+ const commit={sha,tree:{sha:tree},parents:[{sha:before}]};
+ const pr={number:1,merged_at:'2026-12-09',state:'closed',merge_commit_sha:sha,base:{ref:'main',repo},head:{sha:head,repo}};
+ const run={...ok,id:9,run_attempt:1,event:'pull_request',path:'.github/workflows/windows-release-build.yml',head_sha:head,repository:repo,head_repository:repo};
+ const job={...ok,name:'package',run_id:9,steps:['Prove exact checkout','Parse PowerShell sources','Build unsigned package','Verify release package','Prove archive metadata matches the packaged SHA','Upload Windows release artifacts'].map(name=>({...ok,name}))};
+ const contract={...ok,name:'contract',run_id:9,steps:[{...ok,name:'Repository syntax [proof '+'f'.repeat(64)+']'}]};
+ const artifact={name:'MEL-Windows-pull_request-1.2.3-'+qualified,expired:false,size_in_bytes:100};
+ const merge={sha:qualified,tree:{sha:tree},parents:[{sha:before},{sha:head}]};
+ const page=(k,x)=>({total_count:1,[k]:[x]});
+ const fetchImpl=async url=>{
+  let value;
+  const path=url.split('/repos/'+repository)[1];
+  if(path==='/git/commits/'+sha)value=commit;
+  else if(path.startsWith('/commits/'+sha+'/pulls?'))value=[pr];
+  else if(path.startsWith('/actions/workflows/windows-release-build.yml/runs?'))value=page('workflow_runs',run);
+  else if(path.startsWith('/actions/runs/9/attempts/1/jobs?'))value={total_count:2,jobs:[job,contract]};
+  else if(path.startsWith('/actions/runs/9/artifacts?'))value=page('artifacts',artifact);
+  else if(path==='/git/commits/'+qualified)value=merge;
+  else throw Error('unexpected '+path);
+  return {ok:true,json:async()=>value};
+ };
+ return {args:{event:'push',branch:'main',changed:[...validationOnlyPaths],sha,before,repository,token:'fixture',fetchImpl},commit,pr,run,job,contract,artifact,merge};
+}
+test('exact merged PR tree may skip CI-only unsigned package rebuild without asserting a new artifact',async()=>{
+ const f=fixture();
+ const r=await findPriorWindowsValidation(f.args);
+ assert.equal(r.reused,true);assert.equal(r.qualified_sha,qualified);assert.equal(r.main_sha,sha);assert.equal(r.package_created,false);
+});
+test('manual, product, mixed and ambiguous changes always build',async()=>{
+ for(const patch of [{event:'workflow_dispatch'},{event:'pull_request'},{branch:'other'},{changed:[]},{changed:['assets/MEL-Computer-Companion.ps1']},{changed:[...validationOnlyPaths,'src/index.js']},{token:''}]){
+  const f=fixture();assert.equal((await findPriorWindowsValidation({...f.args,...patch})).reused,false);
+ }
+});
+test('missing, skipped, changed-tree, different-base or foreign evidence always builds',async()=>{
+ for(const change of [f=>f.merge.tree.sha='f'.repeat(40),f=>f.merge.parents[0].sha='f'.repeat(40),f=>f.pr.merge_commit_sha=head,f=>f.run.head_repository={full_name:'foreign/repo'},f=>f.job.steps[2].conclusion='skipped',f=>f.artifact.expired=true,f=>f.args.fetchImpl=async()=>({ok:false})]){
+  const f=fixture();change(f);assert.equal((await findPriorWindowsValidation(f.args)).reused,false);
+ }
+});
+
+
+test('only an exact runtime-tagged PR source parser proof can be reused on product merges',async()=>{
+ const f=fixture(), args={...f.args,changed:['assets/MEL-Computer-Companion.ps1'],syntaxKey:'f'.repeat(64)};
+ const evidence=await findPriorWindowsValidation(args);
+ assert.equal(evidence.reused,true);
+ assert.equal(evidence.reason,'IDENTICAL_TREE_PR_SOURCE_PARSE_ONLY');
+ assert.equal('package_created' in evidence,false);
+ assert.equal((await findPriorWindowsValidation({...args,syntaxKey:'a'.repeat(64)})).reused,false);
+ assert.equal((await findPriorWindowsValidation({...args,syntaxKey:'unverified'})).reused,false);
+ f.contract.steps[0].conclusion='skipped';
+ assert.equal((await findPriorWindowsValidation(args)).reused,false);
+});
+test('parser runtime proof is conservative on dirty checkouts, other runtimes and mismatches',()=>{
+ const runtime={version:'v22.23.5',platform:'linux',arch:'x64',env:{}};
+ const opts={expectedSha:qualified,runtime,readBinary:()=>Buffer.from('node'),git:args=>args[0]==='rev-parse'?qualified+'\n':'!! node_modules/\0'};
+ const key=syntaxProofKey(opts);
+ assert.match(key,/^[a-f0-9]{64}$/);
+ assert.notEqual(syntaxProofKey({...opts,runtime:{...runtime,version:'v22.23.6'}}),key);
+ assert.notEqual(syntaxProofKey({...opts,readBinary:()=>Buffer.from('different binary')}),key);
+ for(const status of [' M src/index.js\0','?? scripts/untracked.mjs\0','!! scripts/ignored.js\0']){
+  assert.equal(syntaxProofKey({...opts,git:args=>args[0]==='rev-parse'?qualified:status}),'');
+ }
+ assert.equal(syntaxProofKey({...opts,expectedSha:sha}),'');
+ assert.equal(syntaxProofKey({...opts,runtime:{...runtime,platform:'win32'}}),'');
+});
+
+
+test('shared evidence rejects duplicate job names, duplicate required steps and incomplete run identity',()=>{
+ const f=fixture();
+ assert.equal(hasSuccessfulQualificationJob([f.job],f.run,'package',['Prove exact checkout']),true);
+ assert.equal(hasSuccessfulQualificationJob([f.job,f.job],f.run,'package',['Prove exact checkout']),false);
+ const duplicate={...f.job,steps:[...f.job.steps,f.job.steps[0]]};
+ assert.equal(hasSuccessfulQualificationJob([duplicate],f.run,'package',['Prove exact checkout']),false);
+ assert.equal(hasSuccessfulQualificationJob([{...f.job,run_id:10}],f.run,'package',['Prove exact checkout']),false);
+ assert.equal(hasSuccessfulQualificationJob([{...f.job,status:'in_progress'}],f.run,'package',['Prove exact checkout']),false);
+});
+test('canonical verifier fails closed on incomplete API pages or ambiguous merged PRs',async()=>{
+ for(const patch of [
+  (url,value)=>url.includes('/actions/workflows/')?{...value,total_count:2}:value,
+  (url,value)=>url.includes('/jobs?')?{...value,total_count:3}:value,
+  (url,value)=>url.includes('/artifacts?')?{...value,total_count:2}:value,
+  (url,value)=>url.includes('/pulls?')?[...value,...value]:value
+ ]){
+  const f=fixture(),original=f.args.fetchImpl;
+  f.args.fetchImpl=async url=>{const r=await original(url);return {ok:true,json:async()=>patch(url,await r.json())};};
+  assert.equal((await findPriorWindowsValidation(f.args)).reused,false);
+ }
+});

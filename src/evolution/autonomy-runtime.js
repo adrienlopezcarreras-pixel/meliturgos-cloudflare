@@ -1,5 +1,6 @@
 import { recoverVerificationEvidence } from './verification-evidence-repair.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
+import {max2OnlyRuntime,max2OnlyDisabledReason} from './max2-runtime-handoff.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { beginAutomaticRepair, repairLane, scopeRepairRepository } from './autonomy-repair.js';
 import {isAcceptedRoadmapCodeJob} from '../roadmap/roadmap-code-acceptance.js';
@@ -365,6 +366,8 @@ async function recordCoreRuntimeFailure(repository, error, { maxAttempts = 3, ep
 }
 
 async function runCoreResilient(env, coreOptions, repository) {
+  // MAX2 owns its own receipt-based recovery; no legacy repair or retry mutation.
+  if(max2OnlyRuntime(env))return runCoreAutonomyRuntimeTick(env,coreOptions);
   let passiveRecovery = null;
   const signal = coreOptions.runtimeSignal;
   signal?.throwIfAborted();
@@ -640,6 +643,9 @@ async function runAutonomyRuntimeTickUnlocked(env, options = {}, knownControl = 
   const first = preservePreEnsureCreation(await runCoreResilient(env, coreOptions, repository), preEnsure);
   const passiveRecovery = first?.passive_recovery || null;
   if (first?.status==='REPAIR_RESERVED') return first;
+  // MAX2 has one receipt-driven tick, not MAX1's Teacher auto-approval,
+  // repeated local/cloud binding, or multi-development loop.
+  if(max2OnlyRuntime(env))return {...first,control,pre_ensure:preEnsure,queue_hygiene:queueHygiene,passive_recovery:passiveRecovery,owner_max_applied:false};
 
   signal?.throwIfAborted();
   let internalTeacherMirror = null;
@@ -1030,6 +1036,16 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     }
   }
   let repository = options.repository || (env?.DB ? new D1DevJobRepository(env.DB) : null);
+  const only=max2OnlyRuntime(env);
+  const disabled=max2OnlyDisabledReason(env);
+  // No MAX1 work, implicit resume, inference binding or legacy repair while
+  // MAX2 is not yet locally enabled. Preserve control and every job row.
+  if(disabled){
+    const reason=control.paused?'PAUSED':disabled;
+    return {ok:true,status:reason,paused:control.paused===true,advanced:false,control,
+      progress:{advanced:false,events:[],work_remaining:true,waiting_external:!control.paused,block_reason:reason},
+      max2:{kind:'WAIT',code:reason,releaseAuthorized:false,cloudFallbackAllowed:false}};
+  }
   const survival = await readSurvivalState(env?.DB).catch(() => ({ active: false }));
   // A rollback stopped MAX to swap the Worker code safely. Once that is done
   // and MAX was the owner's live choice, MEL starts again by itself: leaving
@@ -1039,7 +1055,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   // A staged rollback pause is owned by the release workflow until the exact
   // stable SHA is restored and explicitly authorized. Never auto-resume it
   // from a runtime tick while the Worker is being swapped.
-  if (!isRollbackAutonomyPause(control) && shouldRestoreOwnerMax(control) && env?.DB) {
+  if (!only&&!isRollbackAutonomyPause(control) && shouldRestoreOwnerMax(control) && env?.DB) {
     const actions = bindCountermeasureActions({
       repository,
       setMax: async () => {
@@ -1057,7 +1073,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     const applied = await applyLifeCountermeasure('MAX_PAUSED_BY_MISTAKE', actions);
     if (applied.applied !== true) throw Object.assign(new Error(applied.reason || 'MAX_RESTORE_FAILED'), { code: applied.reason || 'MAX_RESTORE_FAILED' });
   }
-  if (!isRollbackAutonomyPause(control) && shouldResumeForSurvival(control, survival) && env?.DB) {
+  if (!only&&!isRollbackAutonomyPause(control) && shouldResumeForSurvival(control, survival) && env?.DB) {
     const actions = bindCountermeasureActions({
       repository,
       keepMax: async () => {
@@ -1105,7 +1121,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
     ? await options.localPcReady(env)
     : await localPcModelReady(env).catch(() => ({ ok: false, code: 'LOCAL_CHECK_FAILED' }));
   let budgetWait = null;
-  if (options.ignoreNeuronBudget !== true && !local?.ok && await backgroundNeuronBudgetExhausted(env)) {
+  if (!only&&options.ignoreNeuronBudget !== true && !local?.ok && await backgroundNeuronBudgetExhausted(env)) {
     // Respect existing owner-granted neuron reserves; never mint a new grant.
     const bonus = env?.DB ? await readNeuronBonusTotal(env.DB).catch(() => 0) : 0;
     if (bonus <= 0) {
@@ -1131,7 +1147,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       budgetWait = base;
     }
   }
-  if (local?.ok) bindLocalPcWorkersAi(env, options.runLocalPcModel);
+  if (local?.ok&&!only) bindLocalPcWorkersAi(env, options.runLocalPcModel);
 
   const epochMs = await readActivityListEpoch(env?.DB, { strict: true });
   const unscopedRepository = repository;
@@ -1140,7 +1156,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
   // A missing approval is not a stale one. MAX was already the owner's choice
   // and nobody stopped it: bind the commit that is actually deployed, then work.
   // A different stored SHA stays fail-closed. An owner stop is never rewritten.
-  if (!launchApproval.ok && launchApproval.code === 'LAUNCH_GATE_REQUIRED' && !launchApproval.approved_sha
+  if (!only&&!launchApproval.ok && launchApproval.code === 'LAUNCH_GATE_REQUIRED' && !launchApproval.approved_sha
       && control?.max_autonomy === true && control?.paused !== true && env?.DB) {
     const prepare = options.prepareLaunch || (await import('./launch-readiness.js')).prepareAutonomyLaunch;
     const prepared = await prepare(env, { repository }).catch(() => null);
@@ -1341,7 +1357,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       const held = (await listAutonomySchedulerJobs(repository)).find(job=>job.requested_by==='mel-autonomy'
         && jobActivityTimestamp(job)>=epochMs && job.status==='REPAIR_REQUIRED');
       invocation.signal.throwIfAborted();
-      if (held && isMax2ReceiptMission(held))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
+      if (held && (only||isMax2ReceiptMission(held)))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
         max2_repair_evidence:await inspectMax2RepairEvidence(held),progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
           job_status:held.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       if (held) { control=await beginAutomaticRepair(env.DB,held,control,{memoryState:options.autonomyControlState||null});repair=repairLane(control); }
@@ -1352,7 +1368,7 @@ export async function runAutonomyRuntimeTick(env, options = {}) {
       repository = scopeRepairRepository(leasedRepository, repair.job_id);
       let held = await repository.get(repair.job_id);
       invocation.signal.throwIfAborted();
-      if(isMax2ReceiptMission(held))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
+      if(only||isMax2ReceiptMission(held))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',paused:false,advanced:false,control,
         max2_repair_evidence:await inspectMax2RepairEvidence(held),progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,job_id:held.id,
           job_status:held.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
       if (held?.status === 'FAILED' && jobActivityTimestamp(held) >= epochMs) {

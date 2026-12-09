@@ -73,7 +73,7 @@ assert.match(runtime, /runCoreAutonomyRuntimeTick/, 'Runtime wrapper must delega
 assert.match(runtime, /getAutonomyControl/, 'Runtime wrapper must enforce autonomy control state');
 assert.match(runtime, /applyOwnerMaxApproval/, 'Runtime wrapper must support owner MAX Teacher bypass');
 
-assert.match(runtime, /if \(!isRollbackAutonomyPause\(control\) && shouldRestoreOwnerMax\(control\) && env\?\.DB\)/, 'Runtime must not auto-resume a staged rollback pause');
-assert.match(runtime, /if \(!isRollbackAutonomyPause\(control\) && shouldResumeForSurvival\(control, survival\) && env\?\.DB\)/, 'Survival must not bypass a staged rollback pause');
+assert.match(runtime, /if \(!only&&!isRollbackAutonomyPause\(control\) && shouldRestoreOwnerMax\(control\) && env\?\.DB\)/, 'Runtime must not auto-resume a staged rollback pause or start MAX1 in MAX2_ONLY');
+assert.match(runtime, /if \(!only&&!isRollbackAutonomyPause\(control\) && shouldResumeForSurvival\(control, survival\) && env\?\.DB\)/, 'Survival must not bypass a staged rollback pause or start MAX1 in MAX2_ONLY');
 
 console.log('autonomy runtime wiring contract: ok');

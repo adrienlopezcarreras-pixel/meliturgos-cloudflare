@@ -6,29 +6,7 @@ on:
   schedule:
     - cron: '41 4 * * *'
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'src/continuity/shardvault-runtime.js'
-      - 'tests/gen2/sovereign-regeneration-bundle.test.mjs'
-      - 'src/portability/system-bundle.js'
-      - 'src/continuity/sovereign-regeneration-bundle.js'
-      - 'src/continuity/shardvault-memory-export.js'
-      - 'src/continuity/autonomous-repositories.js'
-      - 'shardvault/**'
-      - 'tests/shardvault-*.test.mjs'
-      - '.github/workflows/deploy-cloudflare-release.yml'
-      - '.github/workflows/shardvault-ci.yml'
-      - '.github/workflows/shardvault-github-code-mirror.yml'
-      - 'src/platform/github-action-relay.js'
-      - 'wrangler.jsonc'
-      - 'src/continuity/shardvault-code-target-policy.js'
-      - 'src/evolution/launch-readiness.js'
-      - 'scripts/fulfill-preview-code-mirror.mjs'
-      - 'scripts/release-autonomy-deep-proof.sh'
-      - '.github/workflows/deploy-candidate-preview.yml'
-      - 'tests/release-shardvault-prep.test.mjs'
-      - 'package.json'
-      - 'package-lock.json'
+  # Automatic PR qualification is owned by Linux Contracts CI.
   push:
     branches:
       - main
@@ -42,7 +20,6 @@ on:
       - 'src/continuity/autonomous-repositories.js'
       - 'shardvault/**'
       - 'tests/shardvault-*.test.mjs'
-      - '.github/workflows/shardvault-ci.yml'
       - '.github/workflows/shardvault-github-code-mirror.yml'
       - 'src/platform/github-action-relay.js'
       - 'wrangler.jsonc'
@@ -54,9 +31,8 @@ on:
       - 'package.json'
       - 'package-lock.json'
 
-# Drop obsolete PR test runs when newer commits supersede them.
-# Scheduled read-only drills, manual drills and main-branch runs are never
-# cancelled, even when a pull request is updated at the same time.
+# Preserve the legacy concurrency contract for historical evidence.
+# Daily read-only drills, manual drills and push runs are never cancelled.
 concurrency:
   group: shardvault-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

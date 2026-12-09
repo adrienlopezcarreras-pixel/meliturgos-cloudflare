@@ -1,10 +1,87 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns} from '../scripts/ci/linux-contracts-plan.mjs';
-const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs'];
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths} from '../scripts/ci/linux-contracts-plan.mjs';
+const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
+test('Platform Connectors shares automatic main PR validation without losing its security or full regression',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/gen2-36-platform-connectors-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const f=families.find(x=>x.name==='gen2-36-platform-connectors-ci');
+ assert.ok(f);
+ assert.deepEqual(f.branches,['main']);
+ assert.equal(f.paths.length,15);
+ assert.deepEqual(f.tests,legacy.match(/^        run: node --test (.+)$/m)[1].split(' '));
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.ok(legacy.includes("'candidate/gen2-36-*'"));
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const p=select([path]);
+  assert.ok(p.families.includes(f.name),path);
+  assert.ok(p.install&&p.full&&p.check&&p.security);
+  for(const file of f.tests)assert.ok(p.tests.includes(file),file);
+ }
+ const p=select(['wrangler.jsonc','src/evolution/max2-policy.js']);
+ assert.ok(p.full&&p.security&&p.max2Lab);
+ assert.equal(p.tests.length,new Set(p.tests).size);
+ assert.ok(!select(['wrangler.jsonc'],{baseRef:'integration'}).families.includes(f.name));
+ assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
+});
+test('ShardVault PR qualification shares Linux but preserves all legacy proof commands and daily/manual drills',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/shardvault-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const f=families.find(x=>x.name==='shardvault-ci');
+ assert.ok(f);
+ assert.equal(f.paths.length,21);
+ assert.deepEqual(f.tests,legacy.match(/^        run: node --test (.+)$/m)[1].split(' '));
+ assert.deepEqual(f.syntax,[...legacy.matchAll(/^          node --check (\S+)$/gm)].map(x=>x[1]));
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/^  schedule:/m);
+ assert.match(legacy,/^  push:/m);
+ assert.match(legacy,/^  shardvault-targeted:/m);
+ assert.match(legacy,/^  shardvault-full-suite:/m);
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const concrete=path.endsWith('/**')?path.slice(0,-2)+'example.js':path.replace('*','example');
+  const p=select([concrete]);
+  assert.ok(p.families.includes(f.name),path);
+  assert.ok(p.install&&p.security);
+  for(const file of f.tests.filter(x=>!x.includes('*')))assert.ok(p.tests.includes(file),file);
+  for(const file of files.filter(x=>pathMatches(f.tests[0],x)))assert.ok(p.tests.includes(file),file);
+  for(const file of f.syntax)assert.ok(p.syntax.includes(file),file);
+ }
+ const p=select(['tests/shardvault-ci-single-owner.test.mjs']);
+ assert.equal(p.full,false);
+ assert.equal(p.tests.length,new Set(p.tests).size);
+ assert.throws(()=>select(['tests/shardvault-ci-single-owner.test.mjs'],{files:[]}),/missing test glob/);
+});
+test('OAuth PRs call original Node 24 proof once while manual and main recovery remain available',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/companion-auth-bootstrap-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const f=families.find(x=>x.name==='companion-auth-bootstrap-ci');
+ assert.ok(f);
+ assert.equal(f.paths.length,29);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_call:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/node-version: '24'/);
+ assert.match(legacy,/wrangler deploy --dry-run/);
+ assert.ok(entry.includes('uses: ./.github/workflows/companion-auth-bootstrap-ci.yml'));
+ assert.ok(entry.includes("needs.contracts.outputs.oauth == 'true'"));
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const concrete=path.endsWith('/**')?path.slice(0,-2)+'example.js':path;
+  assert.equal(select([concrete]).oauth,true,path);
+ }
+ assert.equal(select(['tests/gen2/companion-benchmark-ui.test.mjs']).oauth,false);
+ assert.equal(select([],{manual:true}).oauth,false);
+});
 test('benchmark-only and compute-only changes avoid npm installation and unrelated gates',()=>{
  const b=select(['tests/gen2/companion-benchmark-ui.test.mjs']);
  assert.deepEqual(b.families,['companion-benchmark-ui-ci']);
@@ -231,7 +308,7 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
  assert.equal(triggered.length,new Set(triggered).size);
  assert.equal(evolutionPaths.length,17);
  assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
@@ -394,4 +471,93 @@ test('MAX2 lab files route all tracked lab tests directly without replacing lega
  assert.throws(()=>select(['src/evolution/max2-policy.js'],{files}),/missing MAX2 laboratory tests/);
  const unrelated=select(['tests/gen2/companion-benchmark-ui.test.mjs'],{files:[...files,...lab]});
  assert.ok(lab.every(t=>!unrelated.tests.includes(t)));
+});
+
+test('standalone Cloud Bridge integration fixtures have one focused Linux qualification',()=>{
+ for(const file of isolatedFixturePaths){
+  const p=select([file]);
+  assert.deepEqual(selectCampaigns([file]),{linux:true,evolution:false});
+  assert.deepEqual(p.tests,[file]);
+  assert.equal(p.full,false);
+  assert.equal(p.install,false);
+  const mixed=select([file,'src/devices/computer-companion-api.js']);
+  assert.ok(mixed.tests.includes(file)&&mixed.tests.includes('tests/computer-companion-api.test.mjs'));
+ }
+});
+
+test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only proofs',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/max2-receipt-lab-contracts.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const script=read('scripts/ci/run-max2-receipt-lab.sh');
+ const f=families.find(x=>x.name==='max2-receipt-lab-contracts');
+ assert.ok(f);
+ assert.equal(f.paths.length,31);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  assert.equal(selectCampaigns([path]).linux,true,path);
+  assert.equal(select([path]).max2Lab,true,path);
+ }
+ assert.equal(select(['tests/gen2/companion-benchmark-ui.test.mjs']).max2Lab,false);
+ assert.equal(select([],{manual:true}).max2Lab,false);
+ assert.ok(entry.includes('git worktree add --detach "$LAB" "$CI_HEAD"'));
+ assert.ok(entry.includes('bash "$GITHUB_WORKSPACE/scripts/ci/run-max2-receipt-lab.sh" "$CI_HEAD"'));
+ assert.ok(legacy.includes('bash scripts/ci/run-max2-receipt-lab.sh "$GITHUB_SHA"'));
+ assert.ok(script.includes('npm ci --ignore-scripts --no-audit --no-fund'));
+ assert.ok(script.includes('env -u MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs tests/gen2/max2-bridge-handoff-contract-lab.test.mjs tests/gen2/max2-runtime-neuron-entry.test.mjs tests/gen2/max2-workdag-receipt-contract-lab.test.mjs tests/gen2/max2-mission-evidence-join-lab.test.mjs tests/gen2/max2-runtime-admission-preflight-lab.test.mjs tests/gen2/max2-worker-budget-cap-read.test.mjs tests/gen2/max2-runtime-binding-guard.test.mjs tests/gen2/max2-runtime-candidate-admission.test.mjs tests/gen2/max2-bounded-workdag-executor.test.mjs tests/gen2/max2-d1-workdag-cas-store.test.mjs tests/gen2/max2-runtime-lease-fence.test.mjs tests/gen2/max2-local-only-workdag.test.mjs tests/work-dag-resume.test.mjs tests/gen2/max2-local-only-contract.test.mjs tests/gen2/max2-provider-journal.test.mjs tests/gen2/max2-local-step.test.mjs tests/gen2/max2-policy.test.mjs tests/gen2/max2-snapshot.test.mjs tests/gen2/max2-owner-cutover.test.mjs tests/gen2/max2-local-mentor.test.mjs'));
+ assert.ok(script.includes('env MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS=1 node --test tests/autonomy-implementation-planner.test.mjs tests/runtime-teacher-bridge.test.mjs tests/public-teacher-work.test.mjs'));
+ assert.ok(script.includes('wrangler deploy --dry-run --config wrangler.jsonc'));
+ assert.ok(script.includes("CLOUDFLARE_API_TOKEN='' CLOUDFLARE_API_KEY='' CLOUDFLARE_ACCOUNT_ID=''"));
+ assert.ok(script.includes('MAX2_WORKER_DRY_RUN_OK source_sha=$SHA deployed=false live_proof=false'));
+});
+
+test('Media PRs share the same Linux installation and regression while preserving all browser and media contracts',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/mel-media-02-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const f=families.find(x=>x.name==='mel-media-02-ci');
+ assert.ok(f);
+ assert.equal(f.paths.length,19);
+ assert.equal(f.tests.length,14);
+ assert.equal(f.syntax.length,5);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/^  push:/m);
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const concrete=path.endsWith('/**')?path.slice(0,-2)+'example.js':path.replace('*','media');
+  const p=select([concrete]);
+  assert.ok(p.families.includes(f.name),path);
+  assert.ok(p.install&&p.full&&p.check&&p.mediaBrowser);
+  for(const file of f.tests)assert.ok(p.tests.includes(file),file);
+  for(const file of f.syntax)assert.ok(p.syntax.includes(file),file);
+ }
+ const p=select(['wrangler.jsonc','src/evolution/max2-policy.js']);
+ assert.ok(p.full&&p.mediaBrowser&&p.max2Lab);
+ assert.equal(p.tests.length,new Set(p.tests).size);
+ assert.ok(!select(['tests/gen2/companion-benchmark-ui.test.mjs']).mediaBrowser);
+ for(const file of [...f.tests,...f.syntax])assert.ok(legacy.includes(file),file);
+ assert.ok(entry.includes("['scripts/verify-chat-media-browser.mjs']"));
+ assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
+ assert.ok(legacy.includes("public_provider_probe"));
+});
+
+test('Media workflow-definition-only changes qualify before merge, without repeating the full Media push suite',()=>{
+ const legacy=readFileSync(new URL('../.github/workflows/mel-media-02-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const path='.github/workflows/mel-media-02-ci.yml';
+ const family=families.find(f=>f.name==='mel-media-02-ci');
+ assert.ok(family.paths.includes(path));
+ assert.ok(entry.includes("      - '"+path+"'"));
+ assert.ok(select([path]).mediaBrowser);
+ const push=legacy.slice(legacy.indexOf('  push:\n'),legacy.indexOf('\npermissions:'));
+ const pathSection=push.slice(push.indexOf('    paths:\n'));
+ assert.ok(pathSection.startsWith('    paths:\n'));
+ const patterns=[...pathSection.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ assert.deepEqual(patterns,family.paths.filter(p=>p!==path));
+ assert.match(push,/branches:\n      - main\n/);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/run: npm test/);
 });

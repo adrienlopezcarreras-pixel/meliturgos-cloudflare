@@ -59,3 +59,61 @@ test('unified router preserves independent device and Windows events and shares 
  assert.ok(w.includes('mini-triad-windows-evidence-'));
  assert.equal((w.match(/- name: Build unsigned package/g)||[]).length,1);
 });
+
+
+test('Windows package PowerShell 7 syntax inventory parses every distinct input once',()=>{
+ const workflow=read('.github/workflows/windows-release-build.yml');
+ const block=workflow.slice(workflow.indexOf('      - name: Parse PowerShell sources'),workflow.indexOf('      - name: Qualify owner updater preflight'));
+ const files=[...block.matchAll(/^            '([^']+)',?$/gm)].map(m=>m[1]);
+ assert.ok(files.length>0);
+ assert.equal(files.length,new Set(files).size,'duplicate PowerShell syntax inputs');
+ for(const path of ["assets/MEL-Computer-Setup.ps1","assets/MEL-Computer-Companion.ps1","windows-companion/Update-MEL-Computer-Companion.ps1","windows-companion/MEL-ADB-WiFi.ps1","windows-companion/Start-MEL-Companion-MCP.ps1","windows-companion/MEL-MINI-USB-Preflight.ps1","windows-companion/MEL-Grand-Nettoyage.ps1","windows-companion/MEL-Nettoyage-GitHub.ps1","windows-companion/MEL-Restaurer-Branches.ps1","windows-companion/MEL-Sauvegarde-Locale-D1.ps1","windows-companion/MEL-PowerShell-Engine.psm1","windows-companion/MEL-PowerShell-Worker.ps1","windows-companion/Test-MEL-PowerShell-Engine.ps1","tests/windows/companion-powershell-engine.ps1","tests/windows/companion-system-exec-runtime.ps1","tests/windows/companion-system-exec-liveness-smoke.ps1","dist/MEL-Waveshare-Flash.ps1","tools/android-companion/MEL-Android-WiFi-Pairing.ps1","scripts/build-windows-release.ps1","scripts/companion-local-ai-benchmark.ps1","scripts/sign-windows-release.ps1","scripts/verify-windows-release.ps1"])assert.ok(files.includes(path),path);
+ assert.match(block,/shell: pwsh/);
+ assert.match(block,/foreach \(\$file in \$files\)/);
+ assert.match(block,/POWERSHELL_PARSE_FAILED/);
+ assert.match(workflow,/- name: Engine parses and assets\/dist are identical\n        if:.*\n        shell: powershell/);
+});
+
+
+test('post-merge qualification reuse is restricted to automatic isolated package work',()=>{
+ const w=read('.github/workflows/windows-release-build.yml');
+ assert.ok(w.includes("if(event==='push' && plan.package && !plan.triad)"));
+ assert.ok(w.includes('if(evidence.reused)plan.package=false'));
+ assert.ok(w.includes('No package is created or relabelled for this SHA'));
+ assert.ok(w.includes('node --test tests/ci-windows-validation-plan.test.mjs tests/ci-windows-postmerge-validation-reuse.test.mjs'));
+});
+
+
+test('only pure source parsing may be reused; imports and package SHA gates remain mandatory',()=>{
+ const w=read('.github/workflows/windows-release-build.yml'), checker=read('scripts/check-syntax.mjs');
+ assert.match(w,/name: Repository syntax \[proof /);
+ assert.match(w,/if: steps\.route\.outputs\.package == 'true' && steps\.syntax_evidence\.outputs\.reused != 'true'\n        run: npm run check/);
+ assert.match(w,/if: steps\.route\.outputs\.package == 'true' && steps\.syntax_evidence\.outputs\.reused == 'true'\n        run: npm run check -- --imports-only/);
+ assert.match(checker,/if \(!importsOnly\) \{/);
+ assert.match(checker,/offset < files\.length; offset \+= parserJobs/);
+ assert.match(checker,/files\.slice\(offset, offset \+ parserJobs\)\.map\(checkFile\)/);
+ assert.match(checker,/execFile\(process\.execPath, \['--check', file\]/);
+ assert.match(checker,/for \(const file of files\.filter/);
+ assert.match(w,/WINDOWS_RELEASE_EXACT_SHA_MISMATCH/);
+ assert.match(w,/WINDOWS_RELEASE_ARCHIVE_PROVENANCE_MISMATCH/);
+});
+
+
+test('parser proof is collected before stateful test suites, after lockfile installation',()=>{
+ const w=read('.github/workflows/windows-release-build.yml');
+ const install=w.indexOf('      - name: Install exact lockfile');
+ const proof=w.indexOf('      - name: Verify identical-tree source parser evidence');
+ const suite=w.indexOf('      - name: GEN2-59 contract tests');
+ assert.ok(install>=0&&install<proof&&proof<suite);
+ assert.ok(w.includes("PYTHONDONTWRITEBYTECODE: '1'"));
+});
+
+test('parser and routing assertion only PRs never rebuild Windows, but native and unknown inputs retain qualification',()=>{
+ const paths=['scripts/check-syntax.mjs','tests/autonomy-quality-gate.test.mjs','tests/ci-windows-validation-plan.test.mjs'];
+ assert.deepEqual(selectUnifiedPlan(paths),{package:false,ui:false,triad:false,shared_windows:false});
+ assert.deepEqual(selectUnifiedPlan(['tests/ci-windows-postmerge-validation-reuse.test.mjs']),{package:false,ui:false,triad:false,shared_windows:false});
+ assert.ok(selectUnifiedPlan([...paths,'windows-companion/MEL-Companion.cs']).package);
+ assert.ok(selectUnifiedPlan([...paths,'scripts/ci/windows-validation-plan.mjs']).package);
+ assert.ok(selectUnifiedPlan([...paths,'unknown']).package);
+ assert.ok(selectUnifiedPlan(paths,{event:'workflow_dispatch'}).package);
+});

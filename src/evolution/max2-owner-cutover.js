@@ -35,10 +35,10 @@ export function normalizeMax2OwnerCutover(v){
  return {schema:v.schema,...fields(v),ownerControlVersion:v.ownerControlVersion,launchGateDigest:v.launchGateDigest,
  approvedAt:v.approvedAt,expiresAt:v.expiresAt};
 }
-export function sealMax2OwnerCutover(request,control){
+export function sealMax2OwnerCutover(request,control,{approvedAt=control.updated_at}={}){
  return normalizeMax2OwnerCutover({schema:'mel.max2.owner-cutover/v1',...fields(request),
  ownerControlVersion:control.owner_control_version,launchGateDigest:control.launch_gate_digest,
- approvedAt:control.updated_at,expiresAt:control.updated_at+request.ttlMinutes*60_000});
+ approvedAt,expiresAt:approvedAt+request.ttlMinutes*60_000});
 }
 // A damaged MAX2 journal is not proof of an untouched legacy mission.
 // Empty arrays remain compatible with clean candidate initialization.
@@ -128,12 +128,16 @@ export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false
 async function hash(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(b=>b.toString(16).padStart(2,'0')).join('');}
 // Bridge publication is not permission to apply code. Check the same
 // persisted approval and exact bytes at dispatch, atomic claim and precommit.
-export async function verifyMax2BridgeAuthorization(db,job,{now=Date.now()}={}){
- if(!isMax2ReceiptMission(job))return {allowed:true,selected:false};
+export async function verifyMax2BridgeAuthorization(db,job,{now=Date.now(),requireLocal=false}={}){
+ if(!isMax2ReceiptMission(job)){
+  if(requireLocal&&job?.requested_by==='mel-autonomy')return {allowed:false,selected:true,code:'MAX2_LEGACY_BRIDGE_RETIRED'};
+  return {allowed:true,selected:false};
+ }
  try{
   const auth=await readMax2OwnerCutover(db,job,{now});
   if(!auth.allowed)return auth;
   const g=auth.grant,j=job.result_json,dag=j.work_dag,a=dag?.max2_authority,p=j.implementation_proposal,b=j.bridge_preparation;
+  if(requireLocal&&g.executionPolicy!=='LOCAL_ONLY')return {selected:true,allowed:false,code:'MAX2_LOCAL_ONLY_REQUIRED'};
   if(g.executionPolicy==='LOCAL_ONLY'&&!g.localPublication)return {selected:true,allowed:false,code:'MAX2_LOCAL_BRIDGE_PUBLICATION_NOT_QUALIFIED'};
   const binding=a?.schema==='mel.max2.dag-authority/v1'&&a.jobId===g.jobId&&a.candidateSha===g.candidateSha&&
    a.workerSha===g.workerSha&&a.ownerControlVersion===g.ownerControlVersion&&a.teacherRequestId===g.teacherRequestId&&a.executionPolicy===g.executionPolicy;

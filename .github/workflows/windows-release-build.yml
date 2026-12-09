@@ -26,6 +26,10 @@ on:
       - 'tests/companion-startup-entry.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
+      - 'scripts/companion-historical-evidence-copy.ps1'
+      - 'scripts/companion-historical-preparation-journal.ps1'
+      - 'scripts/companion-historical-quarantine-assessment.mjs'
+      - 'tests/gen2/companion-historical-quarantine-assessment.test.mjs'
       - 'tests/gen2/windows-release-contract.test.mjs'
       - 'tests/gen2/windows-adb-wifi-contract.test.mjs'
       - 'tests/gen2/companion-ble-channel.test.mjs'
@@ -55,6 +59,8 @@ on:
       - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
       - 'scripts/ci/windows-validation-plan.mjs'
       - 'tests/ci-windows-validation-plan.test.mjs'
+      - 'scripts/ci/windows-postmerge-validation-reuse.mjs'
+      - 'tests/ci-windows-postmerge-validation-reuse.test.mjs'
       - '.github/workflows/android-apk-build.yml'
       - '.github/workflows/android-companion-maintenance-ci.yml'
       - '.github/workflows/android-release-build.yml'
@@ -129,6 +135,10 @@ on:
       - 'tests/companion-startup-entry.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
+      - 'scripts/companion-historical-evidence-copy.ps1'
+      - 'scripts/companion-historical-preparation-journal.ps1'
+      - 'scripts/companion-historical-quarantine-assessment.mjs'
+      - 'tests/gen2/companion-historical-quarantine-assessment.test.mjs'
       - 'tests/gen2/windows-release-contract.test.mjs'
       - '.github/workflows/windows-release-build.yml'
       - 'src/roadmap/master-roadmap.js'
@@ -208,6 +218,10 @@ concurrency:
 jobs:
   contract:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     timeout-minutes: 20
     outputs:
       package: ${{ steps.route.outputs.package }}
@@ -242,12 +256,14 @@ jobs:
           CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           CI_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CI_BASE_REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node --test tests/ci-windows-validation-plan.test.mjs
+          node --test tests/ci-windows-validation-plan.test.mjs tests/ci-windows-postmerge-validation-reuse.test.mjs
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync} from 'node:fs';
           import {selectUnifiedPlan} from './scripts/ci/windows-validation-plan.mjs';
+          import {findPriorWindowsValidation} from './scripts/ci/windows-postmerge-validation-reuse.mjs';
           const event=process.env.CI_EVENT;
           let changed=[];
           if(event==='pull_request'){
@@ -262,17 +278,55 @@ jobs:
             catch{console.log('Push base unavailable: run conservative qualification');}
           }
           const plan=selectUnifiedPlan(changed,{event,baseRef:process.env.CI_BASE_REF});
+          if(event==='push' && plan.package && !plan.triad){
+            const evidence=await findPriorWindowsValidation({event,branch:process.env.CI_BASE_REF,changed,sha:process.env.CI_HEAD,before:process.env.CI_BASE,repository:process.env.GITHUB_REPOSITORY,token:process.env.GH_TOKEN});
+            console.log(JSON.stringify({windows_postmerge_validation:evidence}));
+            // No package is created or relabelled for this SHA when only CI changed.
+            if(evidence.reused)plan.package=false;
+          }
           for(const [key,value] of Object.entries(plan))appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');
           console.log(JSON.stringify(plan));
           JS
       - name: Companion signing migration invariants (read-only)
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
         run: python3 -m unittest discover -s tests/windows -p 'test_artifact_signing_migration_contract.py' -v
       - name: Install exact lockfile
         if: steps.route.outputs.package == 'true'
         run: npm ci
+      - name: Verify identical-tree source parser evidence
+        id: syntax_evidence
+        if: steps.route.outputs.package == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BASE: ${{ github.event.before }}
+          CI_BRANCH: ${{ github.ref_name }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {findPriorWindowsValidation,syntaxProofKey} from './scripts/ci/windows-postmerge-validation-reuse.mjs';
+          const key=syntaxProofKey({expectedSha:process.env.GITHUB_SHA,onUnavailable:reason=>console.log('Source parser proof unavailable: '+reason)});
+          let reused=false;
+          if(key && process.env.GITHUB_EVENT_NAME==='push' && process.env.CI_BRANCH==='main' && /^[a-f0-9]{40}$/.test(process.env.CI_BASE||'')){
+            try{
+              const changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE,process.env.GITHUB_SHA],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+              const evidence=await findPriorWindowsValidation({event:'push',branch:process.env.CI_BRANCH,changed,sha:process.env.GITHUB_SHA,before:process.env.CI_BASE,repository:process.env.GITHUB_REPOSITORY,token:process.env.GH_TOKEN,syntaxKey:key});
+              console.log(JSON.stringify({windows_source_parse:evidence}));
+              reused=evidence.reused===true;
+            }catch{console.log('Source parser evidence unavailable; run full check');}
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT,'key='+(key||'unverified')+'\nreused='+reused+'\n');
+          JS
+      - name: Repository syntax [proof ${{ steps.syntax_evidence.outputs.key }}]
+        if: steps.route.outputs.package == 'true' && steps.syntax_evidence.outputs.reused != 'true'
+        run: npm run check
+      - name: Recheck imports after verified prior source parsing
+        if: steps.route.outputs.package == 'true' && steps.syntax_evidence.outputs.reused == 'true'
+        run: npm run check -- --imports-only
       - name: GEN2-59 contract tests
         if: steps.route.outputs.package == 'true'
-        run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs
+        run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs tests/gen2/companion-historical-quarantine-assessment.test.mjs
 
       - name: Cross-session desktop mutex contract
         if: steps.route.outputs.package == 'true'
@@ -308,9 +362,6 @@ jobs:
       - name: Owner release lifecycle, D1 CAS and CLI identity contracts
         if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-owner-release-plan.test.mjs tests/companion-owner-release-d1.test.mjs tests/owner-release-cli-auth.test.mjs tests/companion-owner-release-gh.test.mjs
-      - name: Repository syntax
-        if: steps.route.outputs.package == 'true'
-        run: npm run check
 
   package:
     runs-on: windows-latest
@@ -495,9 +546,10 @@ jobs:
             'tests/windows/companion-powershell-engine.ps1',
             'tests/windows/companion-system-exec-runtime.ps1',
             'tests/windows/companion-system-exec-liveness-smoke.ps1',
-            'windows-companion/MEL-PowerShell-Engine.psm1',
-            'windows-companion/MEL-PowerShell-Worker.ps1',
-            'windows-companion/Test-MEL-PowerShell-Engine.ps1',
+            'scripts/companion-historical-evidence-copy.ps1',
+            'scripts/companion-historical-preparation-journal.ps1',
+            'tests/windows/companion-historical-evidence-copy.ps1',
+            'tests/windows/companion-historical-preparation-journal.ps1',
             'dist/MEL-Waveshare-Flash.ps1',
             'tools/android-companion/MEL-Android-WiFi-Pairing.ps1',
             'scripts/build-windows-release.ps1',
@@ -568,6 +620,16 @@ jobs:
           )) {
             if (!$log.Contains($marker)) { throw "COMPANION_LIVENESS_EVIDENCE_MISSING:$marker" }
           }
+
+      - name: Qualify historical evidence copy and preparation journal on Windows PowerShell 5.1
+        if: needs.contract.outputs.package == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-historical-evidence-copy.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "HISTORICAL_COPY_FIXTURE_FAILED:$LASTEXITCODE" }
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-historical-preparation-journal.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "HISTORICAL_PREPARATION_FIXTURE_FAILED:$LASTEXITCODE" }
 
       - name: Prove unattended opt-in and immediate local revocation on Windows
         if: needs.contract.outputs.package == 'true'
@@ -791,12 +853,15 @@ jobs:
               }
             }
           )
-          [ordered]@{
-            version = $env:RELEASE_VERSION
-            source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
-            files = $inventory
-          } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proof -Encoding UTF8
           try {
+            # Same inventory, reversed order: must reach signature validation,
+            # never reject merely because the preparation sort differs.
+            [Array]::Reverse($inventory)
+            [ordered]@{
+              version = $env:RELEASE_VERSION
+              source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
+              files = $inventory
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proof -Encoding UTF8
             $caught = $null
             try {
               ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
@@ -804,7 +869,24 @@ jobs:
               $caught = $_.Exception.Message
             }
             if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVALID:') {
-              throw "WINDOWS_EXTERNAL_SIGN_UNSIGNED_EXE_NOT_REJECTED:$caught"
+              throw "WINDOWS_EXTERNAL_SIGN_REORDERED_UNSIGNED_NOT_REJECTED:$caught"
+            }
+            # Same count but a duplicate (missing a real filename) must fail
+            # inventory validation, not be silently deduplicated.
+            $inventory[1] = $inventory[0]
+            [ordered]@{
+              version = $env:RELEASE_VERSION
+              source_sha = $env:EXPECTED_SHA.ToLowerInvariant()
+              files = $inventory
+            } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proof -Encoding UTF8
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -FinalizeExternalSigning -ExpectedSignerThumbprint ('A' * 40)
+            } catch {
+              $caught = $_.Exception.Message
+            }
+            if ($caught -notmatch 'WINDOWS_EXTERNAL_SIGN_INVENTORY_MISMATCH') {
+              throw "WINDOWS_EXTERNAL_SIGN_DUPLICATE_INVENTORY_NOT_REJECTED:$caught"
             }
           } finally {
             Remove-Item -LiteralPath $proof -Force -ErrorAction SilentlyContinue
@@ -1174,6 +1256,9 @@ jobs:
 
   triad:
     needs: contract
+    permissions:
+      contents: read
+      actions: read
     if: ${{ !cancelled() && needs.contract.outputs.triad == 'true' }}
     uses: ./.github/workflows/device-triad-validation-ci.yml
     with:

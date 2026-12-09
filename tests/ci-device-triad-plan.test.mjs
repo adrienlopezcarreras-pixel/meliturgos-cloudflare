@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {suites,sharedPaths,pathMatches,selectPlan} from '../scripts/ci/device-triad-plan.mjs';
+import {execFileSync} from 'node:child_process';
+import {suites,sharedPaths,pathMatches,selectPlan,findTriadInformationalRegressionOwner,findPriorTriadAndroidQualification} from '../scripts/ci/device-triad-plan.mjs';
 test('paths support recursive and single-segment glob without matching punctuation',()=>{
  assert.ok(pathMatches('android-companion/**','android-companion/app/src/Main.kt'));
  assert.ok(pathMatches('tests/windows/companion-*.ps1','tests/windows/companion-engine.ps1'));
@@ -66,10 +67,79 @@ test('main Triad keeps every device contract but does not duplicate the informat
  const triad=read('mini-android-windows-triad-audit');
  const full=read('full-candidate-ci');
  const release=read('deploy-cloudflare-release');
- assert.match(triad,/Repository full regression suite[^\n]*\n        if: github\.event_name != 'push'\n        continue-on-error: true\n        run: npm test/);
+ assert.match(triad,/Repository full regression suite[^\n]*\n        if: github\.event_name != 'push' && steps\.regression\.outputs\.delegated != 'true'\n        continue-on-error: true\n        run: npm test/);
  assert.match(triad,/MINI stale-backup reconciliation read-only safety contract\n        run: node --test/);
  assert.match(triad,/Backend, Companion, Android and MINI contracts\n        run: node --test/);
  assert.match(triad,/Mandatory Companion native engine, bounded pipes, version and heartbeat contracts\n        run: node --test/);
  assert.match(full,/name: Full test suite[\s\S]*?npm test/);
  assert.match(release,/name: Full test suite[\s\S]*?npm test/);
+});
+
+
+test('only registered independent full Linux qualification can own the informational Triad repeat',async()=>{
+ const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',base='a'.repeat(40),head='b'.repeat(40);
+ const files=execFileSync('git',['ls-files','-z'],{encoding:'utf8',maxBuffer:32*1024*1024}).split('\0').filter(Boolean);
+ const run={id:123,path:'.github/workflows/linux-contracts-ci.yml',event:'pull_request',status:'in_progress',head_sha:head,repository:{full_name:repository},head_repository:{full_name:repository},pull_requests:[{number:42,head:{sha:head},base:{sha:base,ref:'main'}}]};
+ const args={event:'pull_request',repository,headRepo:repository,baseRef:'main',base,head,number:42,changed:['assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1','windows-companion/MEL-Companion.cs'],files,token:'fixture',fetchImpl:async()=>({ok:true,json:async()=>({total_count:1,workflow_runs:[run]})})};
+ const result=await findTriadInformationalRegressionOwner(args);
+ assert.equal(result.delegated,true,JSON.stringify(result));assert.equal(result.status,'in_progress');assert.equal(result.conclusion,null);
+ for(const patch of [{event:'workflow_dispatch'},{event:'push'},{headRepo:'foreign/repo'},{baseRef:'other'},{changed:[]},{changed:['tests/gen2/companion-benchmark-ui.test.mjs']},{token:''},{fetchImpl:async()=>({ok:false})}]){
+  assert.equal((await findTriadInformationalRegressionOwner({...args,...patch})).delegated,false);
+ }
+ run.status='completed';run.conclusion='failure';
+ assert.equal((await findTriadInformationalRegressionOwner(args)).delegated,false);
+ run.conclusion='success';
+ assert.equal((await findTriadInformationalRegressionOwner(args)).delegated,true);
+ run.pull_requests[0].base.sha='c'.repeat(40);
+ assert.equal((await findTriadInformationalRegressionOwner(args)).delegated,false);
+});
+test('Triad delegation retains all mandatory checks and manual fallback',()=>{
+ const w=readFileSync(new URL('../.github/workflows/mini-android-windows-triad-audit.yml',import.meta.url),'utf8');
+ assert.match(w,/id: regression\n        if: github\.event_name == 'pull_request'/);
+ assert.match(w,/Isolated candidate branch context for full suite\n        if: github\.event_name == 'pull_request' && steps\.regression\.outputs\.delegated != 'true'/);
+ assert.match(w,/Repository full regression suite[^\n]*\n        if: github\.event_name != 'push' && steps\.regression\.outputs\.delegated != 'true'\n        continue-on-error: true\n        run: npm test/);
+ for(const name of ['MINI stale-backup reconciliation read-only safety contract','Backend, Companion, Android and MINI contracts','Mandatory Companion native engine, bounded pipes, version and heartbeat contracts'])assert.ok(w.includes('- name: '+name+'\n        run: node --test'),name);
+});
+
+
+test('only identical-tree Android proof on Windows-only main merge avoids another debug build',async()=>{
+ const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',sha='a'.repeat(40),before='b'.repeat(40),head='c'.repeat(40),checked='d'.repeat(40),tree='e'.repeat(40);
+ const repo={full_name:repository},ok={status:'completed',conclusion:'success'};
+ const main={sha,tree:{sha:tree},parents:[{sha:before}]};
+ const pr={number:1,merged_at:'2026-12-09',state:'closed',merge_commit_sha:sha,base:{ref:'main',repo},head:{sha:head,repo}};
+ const run={...ok,id:9,run_attempt:1,event:'pull_request',path:'.github/workflows/windows-release-build.yml',head_sha:head,repository:repo,head_repository:repo};
+ const job={...ok,name:'triad / triad / android-build-and-unit-tests',run_id:9,steps:['Install Android SDK','Compile APK and run JVM unit tests (no device)','Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02'].map(name=>({...ok,name}))};
+ const artifact={id:17,name:'mini-triad-android-evidence-'+checked,expired:false,size_in_bytes:100};
+ const merge={sha:checked,tree:{sha:tree},parents:[{sha:before},{sha:head}]};
+ const page=(k,x)=>({total_count:1,[k]:[x]});
+ const fetchImpl=async url=>{
+  const p=url.split('/repos/'+repository)[1];
+  let value;
+  if(p==='/git/commits/'+sha)value=main;
+  else if(p.startsWith('/commits/'+sha+'/pulls?'))value=[pr];
+  else if(p.startsWith('/actions/workflows/windows-release-build.yml/runs?'))value=page('workflow_runs',run);
+  else if(p.startsWith('/actions/runs/9/attempts/1/jobs?'))value=page('jobs',job);
+  else if(p.startsWith('/actions/runs/9/artifacts?'))value=page('artifacts',artifact);
+  else if(p==='/git/commits/'+checked)value=merge;
+  else throw Error('unexpected '+p);
+  return {ok:true,json:async()=>value};
+ };
+ const args={event:'push',ref:'refs/heads/main',repository,sha,before,changed:['assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1','windows-companion/MEL-Companion.cs'],token:'fixture',fetchImpl};
+ const result=await findPriorTriadAndroidQualification(args);
+ assert.equal(result.reused,true);assert.equal(result.apk_created,false);assert.equal(result.qualified_sha,checked);
+ for(const patch of [{event:'workflow_dispatch'},{event:'pull_request'},{ref:'refs/heads/other'},{changed:[]},{changed:['android-companion/app/build.gradle']},{changed:[...args.changed,'unknown']},{token:''},{fetchImpl:async()=>({ok:false})}]){
+  assert.equal((await findPriorTriadAndroidQualification({...args,...patch})).reused,false);
+ }
+ job.steps[1].conclusion='skipped';assert.equal((await findPriorTriadAndroidQualification(args)).reused,false);job.steps[1].conclusion='success';
+ artifact.expired=true;assert.equal((await findPriorTriadAndroidQualification(args)).reused,false);artifact.expired=false;
+ merge.tree.sha='f'.repeat(40);assert.equal((await findPriorTriadAndroidQualification(args)).reused,false);
+});
+test('Android qualification reference never relabels APK or disables other device tests',()=>{
+ const w=readFileSync(new URL('../.github/workflows/mini-android-windows-triad-audit.yml',import.meta.url),'utf8');
+ const job=w.slice(w.indexOf('  android-build-and-unit-tests:'),w.indexOf('  windows-companion-package-stress:'));
+ assert.match(job,/if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+ assert.match(job,/name: mini-triad-android-qualification-reference-/);
+ assert.match(job,/Compile APK and run JVM unit tests \(no device\)\n        if: steps\.android_proof\.outputs\.reused != 'true'/);
+ assert.match(job,/if: always\(\) && steps\.android_proof\.outputs\.reused != 'true'\n        with:\n          name: mini-triad-android-evidence-/);
+ assert.match(w,/Run 10000 frame and 1000 codec block cycles/);
 });

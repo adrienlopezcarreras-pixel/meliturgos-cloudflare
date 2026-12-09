@@ -10,10 +10,18 @@ on:
       - 'dist/MEL-Computer-Companion.ps1'
       - 'src/portability/companion-sovereignty-executor.js'
       - 'tests/gen2/companion-inference-no-bootstrap.test.mjs'
+      - 'tests/gen2/companion-ai-prevalidation-runtime.test.mjs'
+      - 'tests/gen2/companion-prebootstrap-deadline.test.mjs'
       - 'tests/gen2/companion-ollama-cooperative-cancel.test.mjs'
       - 'tests/windows/companion-inference-no-bootstrap-smoke.ps1'
       - 'tests/windows/companion-ollama-http-cancel-smoke.ps1'
       - 'tests/windows/companion-system-exec-liveness-smoke.ps1'
+      - 'windows-companion/ViaLocalExecutionFence.cs'
+      - 'tests/windows/companion-local-slot-quarantine.ps1'
+      - 'tests/windows/companion-local-execution-fence-smoke.cs'
+      - '.github/workflows/companion-local-execution-fence.yml'
+      - 'tests/ci-validation-policy.test.mjs'
+      - 'scripts/ci/companion-windows-runtime-scope.mjs'
   workflow_dispatch:
 
 permissions:
@@ -26,26 +34,24 @@ concurrency:
 jobs:
   runtime:
     runs-on: windows-latest
-    timeout-minutes: 22
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
-      - name: Validate PowerShell AST without executing agent
-        shell: powershell
-        run: |
-          $tokens=$null
-          $errors=$null
-          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'assets/MEL-Computer-Companion.ps1'),[ref]$tokens,[ref]$errors)
-          if ($errors.Count -gt 0) { throw "PowerShell AST parse failed: $($errors | Out-String)" }
-      - name: Verify no-bootstrap model selection at runtime using mocked Ollama
-        shell: powershell
-        run: .\tests\windows\companion-inference-no-bootstrap-smoke.ps1
-      - run: node --test tests/gen2/companion-inference-no-bootstrap.test.mjs tests/gen2/companion-ai-prevalidation-runtime.test.mjs tests/gen2/companion-prebootstrap-deadline.test.mjs
+      - name: Select Windows runtime and fence scope
+        id: scope
+        env:
+          CI_BASE: ${{ github.event.pull_request.base.sha }}
+          CI_EVENT: ${{ github.event_name }}
+        shell: pwsh
+        run: node scripts/ci/companion-windows-runtime-scope.mjs
       - name: Parse Windows Companion and compile its native interop
+        if: steps.scope.outputs.runtime == 'true'
         shell: powershell
         run: |
           foreach ($path in @('assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1')) {
@@ -73,10 +79,35 @@ jobs:
             }
           }
 
+      - name: Verify no-bootstrap model selection at runtime using mocked Ollama
+        if: steps.scope.outputs.runtime == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-inference-no-bootstrap-smoke.ps1
+      - if: steps.scope.outputs.runtime == 'true'
+        run: node --test tests/gen2/companion-inference-no-bootstrap.test.mjs tests/gen2/companion-ai-prevalidation-runtime.test.mjs tests/gen2/companion-prebootstrap-deadline.test.mjs
       - name: Check real cooperative HTTP transport against local fake server
+        if: steps.scope.outputs.runtime == 'true'
         shell: powershell
         run: .\tests\windows\companion-ollama-http-cancel-smoke.ps1
 
       - name: Long system command retains truthful heartbeat and executor view
+        if: steps.scope.outputs.runtime == 'true'
         shell: powershell
         run: .\tests\windows\companion-system-exec-liveness-smoke.ps1
+
+      - name: Compile isolated native fence and run contract
+        if: steps.scope.outputs.fence == 'true'
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalExecutionFenceSmoke.exe'
+          $native = (Resolve-Path 'windows-companion\ViaLocalExecutionFence.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-local-execution-fence-smoke.cs').Path
+          & $csc /nologo /target:exe /main:ViaLocalExecutionFenceSmoke /out:$test $native $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_EXECUTION_FENCE_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_EXECUTION_FENCE_CONTRACT_FAILED' }
+      - name: Exercise actual engine quarantine veto
+        if: steps.scope.outputs.fence == 'true'
+        shell: powershell
+        run: .\tests\windows\companion-local-slot-quarantine.ps1

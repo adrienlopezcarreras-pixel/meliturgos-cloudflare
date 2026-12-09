@@ -66,3 +66,37 @@ test('combined syntax pass checks every selected file once including outside sta
     assert.notEqual(run('../outside.mjs').status,0);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+test('CI parser keeps complete deterministic diagnostics and fresh imports in both modes', async t => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'mel-parallel-syntax-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  for (const d of ['src','scripts','tests','browser-companion/chatgpt-collector','tools']) await mkdir(join(dir,d),{recursive:true});
+  await writeFile(join(dir,'package.json'), '{"type":"module"}');
+  await writeFile(join(dir,'worker.js'), "import './src/absent.js';");
+  await writeFile(join(dir,'src','a.js'), 'const = ;');
+  await writeFile(join(dir,'src','b.js'), 'let = ;');
+  await writeFile(join(dir,'tools','extra.mjs'), 'const = ;');
+  const script = fileURLToPath(new URL('../scripts/check-syntax.mjs',import.meta.url));
+  const run = (ci,...args) => spawnSync(process.execPath,[script,...args],{cwd:dir,encoding:'utf8',env:{...process.env,CI:ci}});
+  for (const ci of ['false','true']) {
+    const bad = run(ci,'tools/extra.mjs','tools/extra.mjs');
+    assert.equal(bad.status,1,bad.stdout+bad.stderr);
+    assert.deepEqual(bad.stderr.match(/Syntax check failed: [^\n\r]+/g), ['Syntax check failed: src/a.js','Syntax check failed: src/b.js','Syntax check failed: tools/extra.mjs']);
+    assert.match(bad.stderr,/Unresolved import in worker\.js: \.\/src\/absent\.js/);
+    assert.match(bad.stderr,/4 syntax\/import check failure\(s\) across 4 JavaScript modules/);
+    const imports = run(ci,'--imports-only');
+    assert.equal(imports.status,1);
+    assert.doesNotMatch(imports.stderr,/Syntax check failed:/);
+    assert.match(imports.stderr,/Unresolved import in worker\.js/);
+  }
+  await writeFile(join(dir,'worker.js'),'void 0;');
+  await writeFile(join(dir,'src','a.js'),'void 0;');
+  await writeFile(join(dir,'src','b.js'),'void 0;');
+  await writeFile(join(dir,'tools','extra.mjs'),'void 0;');
+  const good = run('true','tools/extra.mjs');
+  assert.equal(good.status,0,good.stderr);
+  assert.match(good.stdout,/passed for 4 JavaScript modules/);
+});

@@ -23,6 +23,10 @@ export const packagePaths = [
   "tests/companion-startup-entry.test.mjs",
   "scripts/*windows-release*.ps1",
   "scripts/companion-local-ai-benchmark.ps1",
+  "scripts/companion-historical-evidence-copy.ps1",
+  "scripts/companion-historical-preparation-journal.ps1",
+  "scripts/companion-historical-quarantine-assessment.mjs",
+  "tests/gen2/companion-historical-quarantine-assessment.test.mjs",
   "tests/gen2/windows-release-contract.test.mjs",
   "tests/gen2/windows-adb-wifi-contract.test.mjs",
   "tests/gen2/companion-ble-channel.test.mjs",
@@ -57,7 +61,9 @@ export const uiPaths = [
 ];
 export const sharedPaths = [
   "scripts/ci/windows-validation-plan.mjs",
-  "tests/ci-windows-validation-plan.test.mjs"
+  "tests/ci-windows-validation-plan.test.mjs",
+  "scripts/ci/windows-postmerge-validation-reuse.mjs",
+  "tests/ci-windows-postmerge-validation-reuse.test.mjs"
 ];
 export function matches(pattern,path){
  const re=pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[|\\{}()[\]^$+?.]/g,'\\$&')).join('');
@@ -96,6 +102,10 @@ export const windowsPushPaths = [
   "tests/companion-startup-entry.test.mjs",
   "scripts/*windows-release*.ps1",
   "scripts/companion-local-ai-benchmark.ps1",
+  "scripts/companion-historical-evidence-copy.ps1",
+  "scripts/companion-historical-preparation-journal.ps1",
+  "scripts/companion-historical-quarantine-assessment.mjs",
+  "tests/gen2/companion-historical-quarantine-assessment.test.mjs",
   "tests/gen2/windows-release-contract.test.mjs",
   ".github/workflows/windows-release-build.yml",
   "src/roadmap/master-roadmap.js",
@@ -109,11 +119,15 @@ export const windowsPushPaths = [
 ];
 export const triadPrPaths = [...new Set([...triadSharedPaths,...triadSuites.flatMap(s=>s.pr)])];
 export const triadPushPaths = [...new Set([...triadSharedPaths,...triadSuites.flatMap(s=>s.push)])];
+// A parser-only / assertion-only PR still runs the Ubuntu routing contracts,
+// but cannot change a native package or UI. Mixed/unknown changes stay conservative.
+const routingOnlyPaths = new Set(['scripts/check-syntax.mjs','tests/autonomy-quality-gate.test.mjs','tests/ci-windows-validation-plan.test.mjs','tests/ci-windows-postmerge-validation-reuse.test.mjs']);
 export function selectUnifiedPlan(paths,{event='pull_request',baseRef='main'}={}){
  if(!Array.isArray(paths)||paths.some(p=>typeof p!=='string'))throw Error('invalid path list');
  if(event==='workflow_dispatch')return {package:true,ui:false,triad:false,shared_windows:false};
  if(!['push','pull_request'].includes(event))throw Error('unsupported event');
  const pr=event==='pull_request';
+ if(pr&&paths.length&&paths.every(p=>routingOnlyPaths.has(p)))return {package:false,ui:false,triad:false,shared_windows:false};
  const triadAllowed=pr||baseRef==='main';
  const windowsPatterns=pr?[...packagePaths,...uiPaths,...sharedPaths]:windowsPushPaths;
  const triadPatterns=pr?triadPrPaths:triadPushPaths;

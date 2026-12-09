@@ -1,6 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 
 async function collectTests(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -26,16 +27,20 @@ async function runFile(file) {
   // Node 22+'s test runner can finish after all tests complete even when
   // a fixture leaves an event-loop handle open. The parent still enforces a
   // hard per-file deadline and treats every nonzero exit as a failure.
+  const env = {
+    ...process.env,
+    NODE_OPTIONS: "--no-warnings",
+    // The test suite uses mocked Workers AI bindings. This flag is consumed
+    // only by Node test execution; production Worker environments cannot use
+    // it to bypass the fail-closed zero-cost provenance requirement.
+    MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS: "1",
+  };
+  // An independent child must emit TAP, not the enclosing node:test runner's
+  // private binary IPC protocol when invoked by a nested regression fixture.
+  delete env.NODE_TEST_CONTEXT;
   const cp = spawn(process.execPath, ["--test-force-exit", file], {
     stdio: ["inherit", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      NODE_OPTIONS: "--no-warnings",
-      // The test suite uses mocked Workers AI bindings. This flag is consumed
-      // only by Node test execution; production Worker environments cannot use
-      // it to bypass the fail-closed zero-cost provenance requirement.
-      MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS: "1",
-    }
+    env
   });
   // [GPT6] TAP summaries fit in a bounded tail; never retain the whole test log.
   let out = "";
@@ -134,9 +139,24 @@ async function runFile(file) {
 // Callers that keep only the tail of a long log (the Bridge keeps 32 KB of
 // ~1 MB) must still see which file and which subtest failed.
 const failureRecap = [];
+// Read-only profiling: preserve the serial execution order, result and timeout
+// semantics. Keep a bounded slowest-file inventory for the final recap.
+const timingStart = performance.now();
+const slowestFiles = [];
+let measuredFileMs = 0;
+const TIMING_TOP_LIMIT = 20;
 for (const file of files) {
+  const started = performance.now();
   const result = await runFile(file);
   const display = file.split(path.sep).join("/");
+  const durationMs = Math.max(0, Math.round(performance.now() - started));
+  measuredFileMs += durationMs;
+  const timing = { file: display, duration_ms: durationMs, status: result.rc === 0 ? "passed" : "failed", timed_out: result.timed_out };
+  slowestFiles.push(timing);
+  slowestFiles.sort((a, b) => b.duration_ms - a.duration_ms || a.file.localeCompare(b.file));
+  if (slowestFiles.length > TIMING_TOP_LIMIT) slowestFiles.pop();
+  // One bounded, machine-readable observation per completed file.
+  console.log("CI_TEST_FILE_TIMING " + JSON.stringify(timing));
   if (result.rc === 0) {
     console.log(`✓ ${display}`);
     passed++;
@@ -163,6 +183,11 @@ for (const file of files) {
   }
 }
 
+console.log("CI_TEST_TIMING_SUMMARY " + JSON.stringify({
+  schema: 1, files: passed + failures, passed, failed: failures,
+  elapsed_ms: Math.max(0, Math.round(performance.now() - timingStart)),
+  measured_file_ms: measuredFileMs, slowest: slowestFiles
+}));
 if (failureRecap.length) console.log(`\nFailed test files:\n${failureRecap.join("\n")}`);
 console.log(`\n${passed} passed, ${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

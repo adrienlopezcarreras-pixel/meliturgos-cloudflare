@@ -42,6 +42,9 @@ on:
       - 'tests/gen2/runtime-teacher-handoff.test.mjs'
       - '.github/workflows/mel-council-03-teacher-handoff-ci.yml'
       - '.github/workflows/linux-contracts-ci.yml'
+      - '.github/workflows/mel-media-02-ci.yml'
+      - '.github/workflows/gen2-36-platform-connectors-ci.yml'
+      - '.github/workflows/max2-receipt-lab-contracts.yml'
       - '.github/workflows/companion-main-contracts-ci.yml'
       - '.github/workflows/companion-device-contracts-ci.yml'
       - '.github/workflows/companion-compute-contracts-ci.yml'
@@ -84,7 +87,13 @@ on:
       - 'tests/shardvault-ci-single-owner.test.mjs'
       - 'tests/companion-ci-concurrency.test.mjs'
       - 'tests/autonomy-quality-gate.test.mjs'
+      - 'tests/cloud-bridge-execution.test.mjs'
+      - 'tests/work-improvement-watch.test.mjs'
+      - '.github/workflows/roadmap-contract-revisions-ci.yml'
+      - 'tests/roadmap-contract-revision-policy.test.mjs'
       - 'scripts/check-syntax.mjs'
+      - '.github/workflows/companion-local-execution-fence.yml'
+      - '.github/workflows/companion-windows-runtime-ci.yml'
   # Merges delivered as main pushes request one release, not two.
   # MEL candidate promotion dispatches explicitly after a GITHUB_TOKEN write;
   # hourly reconciliation catches integrations without a delivered push.
