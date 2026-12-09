@@ -111,11 +111,15 @@ export const windowsPushPaths = [
 ];
 export const triadPrPaths = [...new Set([...triadSharedPaths,...triadSuites.flatMap(s=>s.pr)])];
 export const triadPushPaths = [...new Set([...triadSharedPaths,...triadSuites.flatMap(s=>s.push)])];
+// A parser-only / assertion-only PR still runs the Ubuntu routing contracts,
+// but cannot change a native package or UI. Mixed/unknown changes stay conservative.
+const routingOnlyPaths = new Set(['scripts/check-syntax.mjs','tests/autonomy-quality-gate.test.mjs','tests/ci-windows-validation-plan.test.mjs','tests/ci-windows-postmerge-validation-reuse.test.mjs']);
 export function selectUnifiedPlan(paths,{event='pull_request',baseRef='main'}={}){
  if(!Array.isArray(paths)||paths.some(p=>typeof p!=='string'))throw Error('invalid path list');
  if(event==='workflow_dispatch')return {package:true,ui:false,triad:false,shared_windows:false};
  if(!['push','pull_request'].includes(event))throw Error('unsupported event');
  const pr=event==='pull_request';
+ if(pr&&paths.length&&paths.every(p=>routingOnlyPaths.has(p)))return {package:false,ui:false,triad:false,shared_windows:false};
  const triadAllowed=pr||baseRef==='main';
  const windowsPatterns=pr?[...packagePaths,...uiPaths,...sharedPaths]:windowsPushPaths;
  const triadPatterns=pr?triadPrPaths:triadPushPaths;

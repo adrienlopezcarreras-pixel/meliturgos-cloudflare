@@ -288,6 +288,7 @@ on:
       - 'tests/ci-mel-evidence-plan.test.mjs'
       - 'tests/ci-mel-runtime-plan.test.mjs'
       - 'tests/ci-validation-policy.test.mjs'
+      - 'tests/cloud-bridge-execution.test.mjs'
       - 'tests/cloud-bridge-output-contract.test.mjs'
       - 'tests/cloud-first-autonomy.test.mjs'
       - 'tests/companion-dev-executor-controls.test.mjs'

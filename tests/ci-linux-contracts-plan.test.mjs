@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths} from '../scripts/ci/linux-contracts-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
@@ -231,7 +231,7 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
  assert.equal(triggered.length,new Set(triggered).size);
  assert.equal(evolutionPaths.length,17);
  assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
@@ -394,4 +394,16 @@ test('MAX2 lab files route all tracked lab tests directly without replacing lega
  assert.throws(()=>select(['src/evolution/max2-policy.js'],{files}),/missing MAX2 laboratory tests/);
  const unrelated=select(['tests/gen2/companion-benchmark-ui.test.mjs'],{files:[...files,...lab]});
  assert.ok(lab.every(t=>!unrelated.tests.includes(t)));
+});
+
+test('standalone Cloud Bridge integration fixtures have one focused Linux qualification',()=>{
+ for(const file of isolatedFixturePaths){
+  const p=select([file]);
+  assert.deepEqual(selectCampaigns([file]),{linux:true,evolution:false});
+  assert.deepEqual(p.tests,[file]);
+  assert.equal(p.full,false);
+  assert.equal(p.install,false);
+  const mixed=select([file,'src/devices/computer-companion-api.js']);
+  assert.ok(mixed.tests.includes(file)&&mixed.tests.includes('tests/computer-companion-api.test.mjs'));
+ }
 });
