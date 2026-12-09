@@ -233,6 +233,7 @@ public static class MelNative {
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("kernel32.dll",SetLastError=true)] public static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint id);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
   [DllImport("user32.dll", CharSet=CharSet.Unicode)]
@@ -6253,6 +6254,103 @@ function Get-ViaLocalTicketedObservation([System.Collections.IDictionary]$Retain
   return [pscustomobject]@{bytes=$bytes;sha256=$digest;complete=$false}
 }
 
+# Private desktop-to-engine preview bridge. No public LITE endpoint, no
+# disk spool and no generic remote action handler. Called only from the
+# existing STA idle cycle under the shared execution lane.
+function Read-ViaEnginePreviewBytes([IO.Stream]$Pipe,[Diagnostics.Stopwatch]$Clock,[int]$Count) {
+  $bytes=New-Object byte[] $Count
+  $offset=0
+  while ($offset -lt $Count) {
+    $left=[Math]::Max(0,5000-[int][Math]::Min(5000,$Clock.ElapsedMilliseconds))
+    if ($left -eq 0) { throw 'VIA_ENGINE_PREVIEW_TIMEOUT' }
+    $ar=$Pipe.BeginRead($bytes,$offset,$Count-$offset,$null,$null)
+    if (-not $ar.AsyncWaitHandle.WaitOne($left)) { throw 'VIA_ENGINE_PREVIEW_TIMEOUT' }
+    $n=$Pipe.EndRead($ar)
+    if ($n -le 0) { throw 'VIA_ENGINE_PREVIEW_EOF' }
+    $offset+=$n
+  }
+  return ,$bytes
+}
+function Read-ViaEnginePreviewFrame([IO.Stream]$Pipe,[Diagnostics.Stopwatch]$Clock) {
+  $size=[BitConverter]::ToInt32((Read-ViaEnginePreviewBytes $Pipe $Clock 4),0)
+  if ($size -le 0 -or $size -gt 4096) { throw 'VIA_ENGINE_PREVIEW_FRAME_SIZE' }
+  return ,(Read-ViaEnginePreviewBytes $Pipe $Clock $size)
+}
+function Write-ViaEnginePreviewFrame([IO.Stream]$Pipe,[Diagnostics.Stopwatch]$Clock,[byte[]]$Bytes) {
+  if ($Bytes.Length -le 0 -or $Bytes.Length -gt 400000) { throw 'VIA_ENGINE_PREVIEW_FRAME_SIZE' }
+  $frame=New-Object byte[] ($Bytes.Length+4)
+  [Buffer]::BlockCopy([BitConverter]::GetBytes([int]$Bytes.Length),0,$frame,0,4)
+  [Buffer]::BlockCopy($Bytes,0,$frame,4,$Bytes.Length)
+  $left=[Math]::Max(0,5000-[int][Math]::Min(5000,$Clock.ElapsedMilliseconds))
+  if ($left -eq 0) { throw 'VIA_ENGINE_PREVIEW_TIMEOUT' }
+  $ar=$Pipe.BeginWrite($frame,0,$frame.Length,$null,$null)
+  if (-not $ar.AsyncWaitHandle.WaitOne($left)) { throw 'VIA_ENGINE_PREVIEW_TIMEOUT' }
+  $Pipe.EndWrite($ar)
+}
+function Test-ViaEnginePreviewLocalSafety {
+  if ($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive -or
+      [Threading.Thread]::CurrentThread.ApartmentState -ne [Threading.ApartmentState]::STA -or
+      $script:LocalStatusRemoteHalted -ne $false -or (Test-ViaLocalSlotQuarantined) -or
+      (Test-ViaExecutionIntentPending)) { return $false }
+  try {
+    $current=Get-Content -Raw -Encoding UTF8 -LiteralPath $ConfigPath | ConvertFrom-Json
+    if ($current.remote_access_enabled -isnot [bool] -or $current.remote_access_enabled -ne $false) { return $false }
+    try { [void][IO.File]::GetAttributes($SignedControlGrantPath);return $false }
+    catch { if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { return $false } }
+    return $true
+  } catch { return $false }
+}
+function Invoke-ViaEnginePreviewOnce {
+  $name=[string]$env:MEL_VIA_OBSERVATION_ENGINE_PIPE
+  if ($name -cnotmatch '\AVIA\.Companion\.EnginePreview\.[0-9a-f]{32}\z' -or $ParentPid -le 0 -or
+      -not (Test-ViaEnginePreviewLocalSafety)) { return }
+  $pipe=$null;$parent=$null;$self=$null
+  try {
+    $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$name,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification)
+    # No waiting for a request or polling thread. The desktop creates the
+    # server only when a read has been admitted by its local controller.
+    try { $pipe.Connect(0) } catch [TimeoutException] { return }
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    [uint32]$serverPid=0
+    if (-not [MelNative]::GetNamedPipeServerProcessId($pipe.SafePipeHandle,[ref]$serverPid) -or $serverPid -ne $ParentPid) { return }
+    $parent=[Diagnostics.Process]::GetProcessById($ParentPid)
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    if ($parent.HasExited -or $parent.SessionId -le 0 -or $parent.SessionId -ne $self.SessionId -or
+        $parent.StartTime.ToUniversalTime().ToFileTimeUtc().ToString([Globalization.CultureInfo]::InvariantCulture) -cne [string]$env:MEL_VIA_OBSERVATION_PARENT_CREATED) { return }
+    if ($env:MEL_VIA_OBSERVATION_PARENT_HASH -cnotmatch '\A[0-9a-f]{64}\z' -or
+        (Get-FileHash -LiteralPath $parent.MainModule.FileName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:MEL_VIA_OBSERVATION_PARENT_HASH) { return }
+    Write-ViaEnginePreviewFrame $pipe $clock ([Text.Encoding]::ASCII.GetBytes('VIA_ENGINE_PREVIEW_READY_V1'))
+    $request=[Text.UTF8Encoding]::new($false,$true).GetString((Read-ViaEnginePreviewFrame $pipe $clock)) | ConvertFrom-Json
+    if ($null -eq $request -or @($request.PSObject.Properties).Count -ne 3 -or
+        $request.protocol -cne 'via.companion.engine-preview.v1' -or $null -eq $request.ticket -or $null -eq $request.window) { return }
+    $ticket=[ordered]@{};$window=[ordered]@{}
+    foreach ($property in $request.ticket.PSObject.Properties) { $ticket[$property.Name]=$property.Value }
+    foreach ($property in $request.window.PSObject.Properties) { $window[$property.Name]=$property.Value }
+    $id=[string]$ticket.ticket_id
+    if ($id -cnotmatch '\A[0-9a-f]{64}\z') { return }
+    $response=[ordered]@{protocol='via.companion.engine-preview-result.v1';ticket_id=$id;preview_b64='';sha256=''}
+    try {
+      if (-not (Test-ViaEnginePreviewLocalSafety) -or $parent.HasExited -or $clock.ElapsedMilliseconds -ge 5000) { throw 'VIA_ENGINE_PREVIEW_REVOKED' }
+      $missions=[ordered]@{};$missions[[string]$ticket.mission]=[string]$ticket.url
+      $pending=[ordered]@{};$pending[$id]=$ticket
+      # The only producer is the authenticated launching desktop. The
+      # client-facing bridge must independently retain mission, ticket,
+      # window and scope before dispatch; no remote request may call this.
+      $preview=Get-ViaLocalTicketedObservation $missions $pending $id $window
+      if (-not (Test-ViaEnginePreviewLocalSafety) -or $parent.HasExited) { throw 'VIA_ENGINE_PREVIEW_REVOKED' }
+      $response.preview_b64=[Convert]::ToBase64String($preview.bytes)
+      $response.sha256=$preview.sha256
+    } catch { $response.preview_b64='';$response.sha256='' }
+    # Empty result is a matching drained refusal, not a complete response.
+    Write-ViaEnginePreviewFrame $pipe $clock ([Text.UTF8Encoding]::new($false,$true).GetBytes(($response | ConvertTo-Json -Compress)))
+  } catch { # No raw text or exception content is logged.
+  } finally {
+    if ($null -ne $pipe) { $pipe.Dispose() }
+    if ($null -ne $parent) { $parent.Dispose() }
+    if ($null -ne $self) { $self.Dispose() }
+  }
+}
+
 function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
   $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','action_id','attempt',
     'slot_id','slot_revision','slot_until_unix_ms','observed_unix_ms','valid_until_unix_ms','grant_evidence_sha256',
@@ -6842,6 +6940,7 @@ while (-not $script:MelExitRequested) {
       continue
     }
     $script:CommandQueueState = "idle"
+    Invoke-ViaEnginePreviewOnce
   } catch {
     $script:CommandQueueState = $failureState
     $retryDelayMs = 3000
