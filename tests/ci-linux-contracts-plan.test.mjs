@@ -30,6 +30,29 @@ test('Platform Connectors shares automatic main PR validation without losing its
  assert.ok(!select(['wrangler.jsonc'],{baseRef:'integration'}).families.includes(f.name));
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
 });
+
+test('OAuth PRs call original Node 24 proof once while manual and main recovery remain available',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/companion-auth-bootstrap-ci.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const f=families.find(x=>x.name==='companion-auth-bootstrap-ci');
+ assert.ok(f);
+ assert.equal(f.paths.length,29);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_call:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/node-version: '24'/);
+ assert.match(legacy,/wrangler deploy --dry-run/);
+ assert.ok(entry.includes('uses: ./.github/workflows/companion-auth-bootstrap-ci.yml'));
+ assert.ok(entry.includes("needs.contracts.outputs.oauth == 'true'"));
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  const concrete=path.endsWith('/**')?path.slice(0,-2)+'example.js':path;
+  assert.equal(select([concrete]).oauth,true,path);
+ }
+ assert.equal(select(['tests/gen2/companion-benchmark-ui.test.mjs']).oauth,false);
+ assert.equal(select([],{manual:true}).oauth,false);
+});
 test('benchmark-only and compute-only changes avoid npm installation and unrelated gates',()=>{
  const b=select(['tests/gen2/companion-benchmark-ui.test.mjs']);
  assert.deepEqual(b.families,['companion-benchmark-ui-ci']);
