@@ -137,3 +137,23 @@ test('receipt-backed MAX2 repairs cannot enter the legacy lane or erase exhauste
  assert.equal(result.code,'MAX2_REPAIR_REAUTHORIZATION_REQUIRED');
  assert.equal(result.advanced,false);assert.equal(result.cloudFallbackAllowed,false);
 });
+
+test('runtime refuses metered handoff for sticky local evidence even without PC mode or DAG',async()=>{
+ for(const evidence of [
+  {max2_local_journal:[{operationId:'prior-local'}]},
+  {max2_local_journal:{invalid:true}},
+  {max2_implementation_intent:{executionPolicy:'LOCAL_ONLY'}},
+ ]){
+  const {job,db}=fixture();
+  Object.assign(job.result_json,evidence);
+  let calls=0;
+  const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+  const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'true',
+    MEL_DEPLOYED_GIT_SHA:workerSha,AI:cloud,MEL_CLOUD_AI:cloud},job,runtimeLeaseOwner:'lease-1'});
+  assert.equal(result.handled,true);
+  assert.equal(result.kind,'WAIT');
+  assert.equal(result.code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+  assert.equal(result.cloudFallbackAllowed,false);
+  assert.equal(calls,0);
+ }
+});

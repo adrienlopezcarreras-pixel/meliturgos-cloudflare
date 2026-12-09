@@ -3,7 +3,7 @@
 import { readMax2OwnerCutover,isMax2ReceiptMission } from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
-import { isMax2LocalOnly } from './max2-local-only-policy.js';
+import { isMax2LocalMission } from './max2-local-only-policy.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { runApprovedMax2MissionTick } from './autonomy-bridge-preparer.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
@@ -29,7 +29,7 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  // call the cloud adapter even when the device goes offline. The local
  // step checks fresh idle resources before dispatch, not while observing.
  const localGrant=grant.executionPolicy==='LOCAL_ONLY';
- const local=async()=>isMax2LocalOnly(env,job.result_json?.work_dag)||(await localPcModelReady(env)).ok===true;
+ const local=async(current=job)=>isMax2LocalMission(env,current)||(await localPcModelReady(env)).ok===true;
  if(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')return wait('MAX2_LOCAL_RUNTIME_DISABLED');
  const localPublication=localGrant&&grant.localPublication===true;
  if(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')return wait('MAX2_REPAIR_RUNTIME_DISABLED');
@@ -38,8 +38,9 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  const repository=new D1DevJobRepository(env.DB);
  const same=JSON.stringify(grant);
  const verify=async()=>{
-  if(signal?.aborted||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(!localGrant&&await local())||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
+  if(signal?.aborted||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
   const current=await repository.get(job.id);
+  if(!localGrant&&await local(current))return false;
   const live=await readMax2OwnerCutover(env.DB,current);
   return live.allowed&&JSON.stringify(live.grant)===same;
  };
