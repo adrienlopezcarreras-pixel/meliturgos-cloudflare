@@ -137,6 +137,13 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   },$true)
   if (-not $cleanupAst) { throw 'RESULT_JOURNAL_CLEANUP_FUNCTION_MISSING' }
   . ([scriptblock]::Create($cleanupAst.Extent.Text))
+  $quarantineAst = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-ViaLocalSlotQuarantined'
+  },$true)
+  if (-not $quarantineAst) { throw 'LOCAL_SLOT_QUARANTINE_FUNCTION_MISSING' }
+  $MelDir = $root
+  . ([scriptblock]::Create($quarantineAst.Extent.Text))
   . ([scriptblock]::Create($processAst.Extent.Text))
   # Synthetic commands do not own applications; the real cleanup function
   # must return without inspecting or closing any process.
