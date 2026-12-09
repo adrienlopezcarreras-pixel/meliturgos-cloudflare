@@ -47,6 +47,7 @@ internal static class ViaLocalActionReceiptContractSmoke
             string expected="via.companion.local-action-receipt.v1\n"+H('a')+"\n"+H('b')+"\n2\n"+H('c')+"\n"+H('d')+"\n"+H('e')+"\nTERMINAL_DURABLE\nfalse\n"+H('f')+"\n9\n42\n1\n"+H('1')+"\n"+H('2')+"\nLOCAL_ONLY\n1796820000\n";
             Check(Encoding.ASCII.GetString(bytes)==expected,"CANONICAL_TERMINAL_17_FIELDS");
             string digest=BitConverter.ToString(ViaLocalActionReceiptContract.Digest(bytes)).Replace("-","").ToLowerInvariant();
+            Check(digest=="87730fe6750688d0a843bc72d50281ef39507c9fe61aa261bc12f0021cd1f984","INDEPENDENT_PYTHON_SHA256_VECTOR");
             Console.WriteLine("CANONICAL_TERMINAL_SHA256="+digest);
             var prior=Thread.CurrentThread.CurrentCulture;
             try {
