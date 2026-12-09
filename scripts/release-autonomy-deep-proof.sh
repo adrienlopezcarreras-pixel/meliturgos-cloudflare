@@ -881,6 +881,7 @@ else
     "${BASE_URL}/api/gen2/capabilities/execute")"
   if [ "${COUNCIL_CODE}" != "200" ]; then
     echo "MEL-COUNCIL-02 production Council returned HTTP ${COUNCIL_CODE}."
+    node scripts/check-release-council-proof.mjs production-mel-council-02.json --http-failure || true
     echo 'Production autonomy proof response withheld from CI logs; see sanitized HTTP/status evidence.'
     exit 52
   fi
