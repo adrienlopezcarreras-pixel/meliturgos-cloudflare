@@ -112,6 +112,11 @@ internal static class ViaLocalStatusIpcSmoke
                     try{gateScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,gateScope.Revision);}
                     catch(InvalidOperationException){busyDenied=true;}
                     Check(busyDenied&&gateScope.FinishDrained(lease)&&!gateScope.FinishDrained(lease),"OBSERVATION_DRAIN_FENCE");
+                    long newRev=gateScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,gateScope.Revision);
+                    Check(gateScope.TryBeginRead(new string('d',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,newRev)==null,"OBSERVATION_CONSUMED_TICKET_REPLAY");
+                    var fresh=gateScope.TryBeginRead(new string('e',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,newRev);
+                    Check(fresh!=null&&gateScope.FinishDrained(fresh),"OBSERVATION_FRESH_TICKET_AFTER_DRAIN");
+                    Check(gateScope.TryBeginRead(new string('e',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,newRev)==null,"OBSERVATION_SAME_SCOPE_REPLAY");
                     Console.WriteLine("PASS OBSERVATION_SINGLE_EXCHANGE_DRAIN_FENCE");
                 }
             }
@@ -136,6 +141,24 @@ internal static class ViaLocalStatusIpcSmoke
             copied[0]=0;
             Check(partial.CopyPreview()[0]==42,"OBSERVATION_RESULT_CONTENT_IMMUTABLE");
             Console.WriteLine("PASS OBSERVATION_EXPLICIT_EXCHANGE_OUTCOMES");
+            var retainedWindow=new Dictionary<string,string>{{"hwnd","10"},{"pid","20"},{"thread","30"},{"session","2"},{"creation_filetime","123"}};
+            var actualWindow=new Dictionary<string,string>(retainedWindow);
+            Check(ViaObservationWindow.MatchesIdentity(retainedWindow,actualWindow),"OBSERVATION_EXACT_WINDOW_IDENTITY");
+            foreach(string field in retainedWindow.Keys) {
+                actualWindow[field]="999";
+                Check(!ViaObservationWindow.MatchesIdentity(retainedWindow,actualWindow),"OBSERVATION_CHANGED_WINDOW_"+field);
+                actualWindow[field]=retainedWindow[field];
+            }
+            actualWindow["extra"]="1";
+            Check(!ViaObservationWindow.MatchesIdentity(retainedWindow,actualWindow),"OBSERVATION_EXTRA_WINDOW_FIELD");
+            long nowMs=(DateTime.UtcNow.Ticks-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).Ticks)/TimeSpan.TicksPerMillisecond;
+            var interval=new Dictionary<string,string>{{"issued_unix_ms",(nowMs-1000).ToString(System.Globalization.CultureInfo.InvariantCulture)},{"expires_unix_ms",(nowMs+10000).ToString(System.Globalization.CultureInfo.InvariantCulture)}};
+            Check(ViaObservationWindow.ValidTicketInterval(interval),"OBSERVATION_VALID_TICKET_INTERVAL");
+            interval["expires_unix_ms"]=nowMs.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Check(!ViaObservationWindow.ValidTicketInterval(interval),"OBSERVATION_EXPIRED_TICKET_INTERVAL");
+            interval["expires_unix_ms"]="9223372036854775807";
+            Check(!ViaObservationWindow.ValidTicketInterval(interval),"OBSERVATION_OVERSIZE_TICKET_INTERVAL");
+            Console.WriteLine("PASS OBSERVATION_WINDOW_AND_TICKET_VALIDATION");
 
             bool missingSourceDenied=false;
             try { using(var invalid=ViaLocalStatusIpc.CreateReceiptConsultation(hash,hash,hash,hash,hash,hash,hash,null)){} }
