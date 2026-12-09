@@ -5998,6 +5998,45 @@ function Enter-ViaExecutionCycle {
     return $null
   }
 }
+# Pure activation proposal codec: exact agreed candidate bytes, no OS access,
+# authority, network, signing or action. The caller must supply independently
+# verified observations and a real local grant; hashes alone grant nothing.
+function Get-ViaLocalBindingDigest([string[]]$Lines) {
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($Lines -join "`n") + "`n"))).Replace('-','').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+}
+function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
+  $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','action_id','attempt',
+    'slot_id','slot_revision','slot_until_unix_ms','observed_unix_ms','valid_until_unix_ms','grant_evidence_sha256',
+    'client_sha256','native_sha256','engine_sha256','foreground_hwnd','foreground_pid','foreground_thread','foreground_creation_filetime')
+  if ($null -eq $Fields -or $Fields.Count -ne $names.Count -or $NativeNonce -cnotmatch '\A[0-9a-f]{32}\z' -or
+      $NativeNonce -ceq ('0'*32)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
+  $f=[ordered]@{}
+  foreach ($name in $names) {
+    if ($Fields.Keys -cnotcontains $name -or $Fields[$name] -isnot [string]) { throw 'VIA_LOCAL_BINDING_FIELD' }
+    $value=$Fields[$name]
+    if ($name -clike '*_sha256' -or $name -cin @('action_id','slot_id')) {
+      if ($value -cnotmatch '\A[0-9a-f]{64}\z' -or $value -ceq ('0'*64)) { throw 'VIA_LOCAL_BINDING_HASH_INVALID' }
+    } else {
+      [long]$number=0
+      if ($value -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+          -not [long]::TryParse($value,[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture,[ref]$number) -or $number -le 0) { throw 'VIA_LOCAL_BINDING_NUMBER' }
+      if ($name -cin @('pid','thread','session','foreground_pid','foreground_thread') -and $number -gt [int]::MaxValue) { throw 'VIA_LOCAL_BINDING_NUMBER' }
+    }
+    $f[$name]=$value
+  }
+  $observed=[long]$f.observed_unix_ms; $until=[long]$f.valid_until_unix_ms
+  if ([long]$f.attempt -gt 4 -or $f.hwnd -ceq $f.foreground_hwnd -or $until -le $observed -or
+      $until-$observed -gt 5000 -or $until -gt [long]$f.slot_until_unix_ms) { throw 'VIA_LOCAL_BINDING_CONTEXT' }
+  $payload=Get-ViaLocalBindingDigest @('via.local-action.activation-payload.v1','windows.window.activate',$f.hwnd,'notepad')
+  $target=Get-ViaLocalBindingDigest @('via.local-action.activation-target.v1',$f.hwnd,$f.pid,$f.thread,$f.session,$f.creation_filetime,'notepad',$f.image_sha256,$f.title_sha256)
+  $context=Get-ViaLocalBindingDigest @('via.local-action.activation-context.v1',$f.action_id,$f.attempt,$payload,$target,$NativeNonce,
+    $f.slot_id,$f.slot_revision,$f.slot_until_unix_ms,$f.observed_unix_ms,$f.valid_until_unix_ms,$f.grant_evidence_sha256,
+    $f.client_sha256,$f.native_sha256,$f.engine_sha256,$f.foreground_hwnd,$f.foreground_pid,$f.foreground_thread,$f.foreground_creation_filetime,'LOCAL_ONLY')
+  return [pscustomobject]@{payload_sha256=$payload;target_sha256=$target;context_sha256=$context;fields=$f}
+}
+
 # Local-only preparation primitive for the future authenticated adapter.
 # No production caller yet: this is NOT admission, consent, execution,
 # terminal evidence, or permission to clear the quarantine marker.
@@ -6005,11 +6044,8 @@ function Enter-ViaExecutionCycle {
 # the peer and recheck STOP/consent/slot/target before any native side effect.
 # This function owns the actual shared lane lock; caller owns the returned
 # live handle, and must dispose it on every exit. The marker survives disposal.
-function New-ViaLocalPendingBinding([string]$ActionId,[int]$Attempt,[string]$PayloadHash,[string]$TargetHash,[string]$ContextHash) {
-  foreach ($value in @($ActionId,$PayloadHash,$TargetHash,$ContextHash)) {
-    if ($value -cnotmatch '\A[0-9a-f]{64}\z') { throw 'VIA_LOCAL_BINDING_HASH_INVALID' }
-  }
-  if ($Attempt -lt 1 -or $Attempt -gt 4 -or [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
+function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields) {
+  if ($null -eq $Fields -or [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
   # Use the same fixed local directory and file names as the existing engine.
   if (Test-ViaLocalSlotQuarantined) { throw 'VIA_LOCAL_BINDING_QUARANTINED' }
   $directory=[IO.Path]::GetFullPath($MelDir)
@@ -6028,15 +6064,22 @@ function New-ViaLocalPendingBinding([string]$ActionId,[int]$Attempt,[string]$Pay
     $quarantine=[IO.Directory]::EnumerateFileSystemEntries($directory,($leaf+'.quarantine-*'),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
     try { if ($quarantine.MoveNext()) { throw 'VIA_LOCAL_BINDING_PENDING' } }
     finally { $quarantine.Dispose() }
+    # Generate the native nonce BEFORE computing the context digest, under the
+    # actual execution lease. The old hash-only draft could not bind its nonce.
+    $nonce=[Guid]::NewGuid().ToString('N')
+    $binding=Get-ViaLocalActivationBinding $Fields $nonce
     $session=[Diagnostics.Process]::GetCurrentProcess()
     try { $engineSession=$session.SessionId } finally { $session.Dispose() }
-    if ($engineSession -le 0) { throw 'VIA_LOCAL_BINDING_SESSION' }
+    if ($engineSession -le 0 -or [int]$binding.fields.session -ne $engineSession) { throw 'VIA_LOCAL_BINDING_SESSION' }
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
     $record=[ordered]@{
       schema='via.native-local-pending-binding.v1'; state='PREPARED_UNCERTAIN_NO_REPLAY'
-      device_id=[string]$ComputerId; action_id=$ActionId; attempt=$Attempt
-      payload_sha256=$PayloadHash; target_sha256=$TargetHash; context_sha256=$ContextHash
-      native_nonce=[Guid]::NewGuid().ToString('N'); engine_pid=[int]$PID; engine_session=[int]$engineSession
+      device_id=[string]$ComputerId; action_id=$binding.fields.action_id; attempt=[int]$binding.fields.attempt
+      payload_sha256=$binding.payload_sha256; target_sha256=$binding.target_sha256; context_sha256=$binding.context_sha256
+      native_nonce=$nonce; engine_pid=[int]$PID; engine_session=[int]$engineSession
       issued_unix=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); mode='LOCAL_ONLY'
+      activation_fields=$binding.fields
     }
     $marker=Join-Path $directory 'via-local-slot-unreconciled.v1'
     # Existing create-only DPAPI journal writer; preserve any partial/conflicting
