@@ -335,3 +335,20 @@ test('native receipt codec and journal are linked into the actual package, not o
   assert.match(metadata,/WINDOWS_NATIVE_RECEIPT_PACKAGE_TYPES_PRESENT=4\/4/);
   assert.doesNotMatch(metadata,/Start-Process|\.Invoke\(|Provision\(/);
 });
+
+
+test('unsigned Windows package reuses one exact staged compile without granting signing authority', async () => {
+  const build = await read('scripts/build-windows-release.ps1');
+  const workflow = await read('.github/workflows/windows-release-build.yml');
+  const reuse = build.slice(build.indexOf('if ($PackagePreparedUnsigned) {'), build.indexOf('} elseif ($FinalizeExternalSigning) {'));
+  for (const marker of ['WINDOWS_UNSIGNED_STAGE_SHA_MISMATCH','WINDOWS_UNSIGNED_STAGE_PROVENANCE_MISMATCH','WINDOWS_UNSIGNED_STAGE_INVENTORY_MISMATCH','WINDOWS_UNSIGNED_STAGE_HASH_MISMATCH','WINDOWS_UNSIGNED_STAGE_REUSED_WITHOUT_RECOMPILE']) assert.ok(reuse.includes(marker), marker);
+  assert.match(reuse, /Get-FileHash -Algorithm SHA256/);
+  assert.doesNotMatch(reuse, /\$csc|sign-windows-release\.ps1/);
+  assert.match(build, /signed = \[bool\]\(\$Sign -or \$FinalizeExternalSigning\)/);
+  assert.match(build, /\$PackagePreparedUnsigned -and \(\$Sign -or \$PrepareForExternalSigning -or \$FinalizeExternalSigning/);
+  const step = workflow.slice(workflow.indexOf('- name: Build unsigned package'), workflow.indexOf('- name: Prove external signing finalization fails closed'));
+  assert.match(step, /-PackagePreparedUnsigned/);
+  assert.match(step, /WINDOWS_UNSIGNED_STAGE_TAMPER_NOT_REJECTED/);
+  assert.match(step, /WINDOWS_UNSIGNED_STAGE_EXE_CHANGED/);
+  assert.ok(workflow.includes('Build signed package'));
+});

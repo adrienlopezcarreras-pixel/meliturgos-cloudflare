@@ -739,7 +739,23 @@ jobs:
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
         run: |
-          ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA"
+          $ErrorActionPreference = 'Stop'
+          $exe = ".windows-release/MEL-Windows-$env:RELEASE_VERSION/MEL-Companion.exe"
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+          $original = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path)
+          try {
+            [IO.File]::AppendAllText((Resolve-Path -LiteralPath $exe).Path, 'UNAUTHORIZED_STAGE_CHANGE')
+            $caught = $null
+            try {
+              ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -PackagePreparedUnsigned
+            } catch { $caught = $_.Exception.Message }
+            if ($caught -notmatch 'WINDOWS_UNSIGNED_STAGE_HASH_MISMATCH:') { throw "WINDOWS_UNSIGNED_STAGE_TAMPER_NOT_REJECTED:$caught" }
+            if (Test-Path -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json") { throw 'WINDOWS_UNSIGNED_STAGE_FALSE_RELEASE' }
+          } finally {
+            [IO.File]::WriteAllBytes((Resolve-Path -LiteralPath $exe).Path, $original)
+          }
+          ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -PackagePreparedUnsigned
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -cne $hash) { throw 'WINDOWS_UNSIGNED_STAGE_EXE_CHANGED' }
 
       - name: Prove external signing finalization fails closed without signed provenance
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
