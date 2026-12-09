@@ -40,11 +40,16 @@ export function sealMax2OwnerCutover(request,control){
  ownerControlVersion:control.owner_control_version,launchGateDigest:control.launch_gate_digest,
  approvedAt:control.updated_at,expiresAt:control.updated_at+request.ttlMinutes*60_000});
 }
+// A damaged MAX2 journal is not proof of an untouched legacy mission.
+// Empty arrays remain compatible with clean candidate initialization.
+const hasReceiptHistory=v=>v!=null&&(!Array.isArray(v)||v.length>0);
 export function isMax2ReceiptMission(job){
- const j=job?.result_json;
- return Boolean(j?.max2_repair_revision||j?.max2_repair_archive?.length||j?.work_dag?.max2_authority||j?.work_dag?.nodes?.some?.(n=>n?.payload?.schema==='mel.max2.receipt-step/v1')||
+ const j=job?.result_json,dag=j?.work_dag;
+ return Boolean(j?.max2_repair_revision||hasReceiptHistory(j?.max2_repair_archive)||dag?.max2_authority||
+ ['LOCAL_ONLY','METERED_CLOUD'].includes(dag?.max2_execution_policy)||
+ (Array.isArray(dag?.nodes)&&dag.nodes.some(n=>n?.local_receipt||n?.payload?.schema==='mel.max2.receipt-step/v1'))||
  j?.implementation_proposal?.max2_receipt_proof||j?.bridge_preparation?.max2_receipt_proof||j?.max2_implementation_intent||
- j?.max2_local_journal?.length||j?.max2_provider_journal?.length);
+ hasReceiptHistory(j?.max2_local_journal)||hasReceiptHistory(j?.max2_provider_journal));
 }
 function jobMatches(job,grant){
  const b=job?.result_json?.teacher_bridge;
