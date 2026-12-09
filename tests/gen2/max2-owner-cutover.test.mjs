@@ -283,3 +283,26 @@ test('valid existing grant cannot treat malformed repair archives or markers as 
   assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,true);
  }
 });
+
+test('green PC without a pilot grant cannot fall through to the legacy cloud Council when feature flags are missing',async()=>{
+ for(const marker of [{MEL_INFERENCE:'local-pc'},{AI:{__melLocalPc:true,run(){throw Error('UNEXPECTED_INFERENCE')}}}]){
+  for(const flags of [{},{MEL_MAX2_RUNTIME_ENABLED:'false'},{MEL_MAX2_RUNTIME_ENABLED:'true'},
+    {MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'}]){
+   const {job,db,control}=fixture();
+   delete control.max2_cutover;
+   job.status='PLANNING';
+   const before=structuredClone(job);
+   let calls=0;
+   const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+   const result=await runMax2RuntimeHandoff({env:{DB:db,AI:cloud,MEL_CLOUD_AI:cloud,...marker,...flags},job});
+   assert.equal(result.handled,true);
+   assert.equal(result.kind,'WAIT');
+   assert.equal(result.code,flags.MEL_MAX2_RUNTIME_ENABLED!=='true'?'MAX2_RUNTIME_DISABLED':
+      flags.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'?'MAX2_LOCAL_RUNTIME_DISABLED':'MAX2_OWNER_CUTOVER_REQUIRED');
+   assert.equal(result.cloudFallbackAllowed,false);
+   assert.equal(result.advanced,false);
+   assert.equal(calls,0);
+   assert.deepEqual(job,before);
+  }
+ }
+});

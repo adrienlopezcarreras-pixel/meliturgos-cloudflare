@@ -13,11 +13,15 @@ function buildSha(env){
 }
 export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fetchImpl=fetch}={}){
  const enabled=env?.MEL_MAX2_RUNTIME_ENABLED==='true';
- const selection=await readMax2OwnerCutover(env?.DB,job,{required:enabled&&Boolean(job?.id)});
+ // Green PC and persisted local evidence are a veto on the legacy lane
+ // even when a deployment forgot to enable the MAX2 pilot. Never reinterpret
+ // a missing flag or grant as permission for the old cloud Council.
+ const localRequired=isMax2LocalMission(env,job);
+ const selection=await readMax2OwnerCutover(env?.DB,job,{required:(enabled||localRequired)&&Boolean(job?.id)});
  if(!selection.selected)return {handled:false};
  const wait=code=>({handled:true,kind:'WAIT',code,advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false});
  if(!enabled)return wait('MAX2_RUNTIME_DISABLED');
- if(!selection.allowed)return wait(selection.code);
+ if(!selection.allowed)return wait(localRequired&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true'?'MAX2_LOCAL_RUNTIME_DISABLED':selection.code);
  if(isMax2ReceiptMission(job)&&(job.status==='REPAIR_REQUIRED'||
     (job.status==='READY_FOR_REVIEW'&&job.result_json?.dev_bridge?.needs_repair===true)||
     (job.status==='FAILED'&&(job.result_json?.candidate_ci_failure||job.result_json?.repair_cycle))))
