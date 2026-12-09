@@ -334,3 +334,46 @@ test('MAX2_ONLY rejects an explicit metered cutover even with both flags enabled
  assert.equal(r.status,409);assert.equal((await r.json()).code,'MAX2_LOCAL_ONLY_REQUIRED');
  assert.equal(options.autonomyControlState.control,null);assert.equal(calls,0);
 });
+
+test('authenticated state observes MAX2 configuration without starting a cycle', async () => {
+  for (const [flags, reason] of [[{},'MAX2_RUNTIME_DISABLED'],[{MEL_MAX2_RUNTIME_ENABLED:'true'},'MAX2_LOCAL_RUNTIME_DISABLED'],[{MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'},null]]) {
+    const f=fixture();
+    const env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_DEPLOYED_GIT_SHA:CANDIDATE_HEAD_SHA,...flags};
+    const response=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/state',{headers:{authorization:authHeader()}}),env,{repository:f.repository,roadmap:TEST_ROADMAP});
+    assert.equal(response.status,200);
+    const d=(await response.json()).runtime_configuration;
+    assert.equal(d.engine,'MAX2_ONLY');
+    assert.equal(d.runtime_enabled,flags.MEL_MAX2_RUNTIME_ENABLED==='true');
+    assert.equal(d.local_runtime_enabled,flags.MEL_MAX2_LOCAL_RUNTIME_ENABLED==='true');
+    assert.equal(d.disabled_reason,reason);
+    assert.equal(d.deployed_sha,CANDIDATE_HEAD_SHA);
+    assert.equal(d.local_execution_proven,false);
+    assert.equal(f.aiCalls.length,0);
+  }
+});
+
+test('MAX2 status presentation preserves observed veto when control is repainted',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const {runInNewContext}=await import('node:vm');
+  const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
+  const start=src.indexOf('let autonomyControl={paused:true,max_autonomy:false');
+  const end=src.indexOf('let autonomyRefreshFlight=null;',start);
+  assert.ok(start>=0&&end>start);
+  const elements=new Map();
+  const qs=id=>{if(!elements.has(id))elements.set(id,{classList:{toggle(){}}});return elements.get(id)};
+  const ctx={qs,document:{querySelector:qs},isReleaseAutonomyPause:()=>false};
+  const paint=runInNewContext(src.slice(start,end)+'\n({renderAutonomy,runtimeConfigurationText})',ctx);
+  const control={paused:false,max_autonomy:true};
+  const runtime={engine:'MAX2_ONLY',runtime_enabled:false,local_runtime_enabled:false,disabled_reason:'MAX2_RUNTIME_DISABLED',deployed_sha:'a'.repeat(40),launch_approved_sha:'b'.repeat(40),sha_match:false};
+  paint.renderAutonomy({control,runtime_configuration:runtime,progress_watchdog:{status:'ADVANCING'}});
+  assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
+  assert.match(qs('#melFullMax').textContent,/MAX bloqué/);
+  paint.renderAutonomy(control);
+  assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
+  const note=paint.runtimeConfigurationText(runtime);
+  assert.match(note,/SHA distincts/);
+  assert.match(note,/MAX2_RUNTIME_DISABLED/);
+  assert.match(note,/sans preuve de travail local/);
+  paint.renderAutonomy({control});
+  assert.equal(qs('#autonomyBadge').textContent,'MAX ARMÉ');
+});

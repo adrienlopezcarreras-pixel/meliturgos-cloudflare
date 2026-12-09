@@ -88,6 +88,27 @@ function safeRoadmapItem(item) {
   };
 }
 
+// Configuration observation only; neither a readiness receipt nor an owner grant.
+function readRuntimeConfiguration(env, control) {
+  const validSha = value => {
+    const sha = String(value || '').trim().toLowerCase();
+    return /^[a-f0-9]{40}$/.test(sha) ? sha : null;
+  };
+  const deployed = validSha(env?.MEL_DEPLOYED_GIT_SHA) ||
+    validSha(typeof MEL_DEPLOYED_GIT_SHA !== 'undefined' ? MEL_DEPLOYED_GIT_SHA : null);
+  const approved = validSha(control?.launch_approved_sha);
+  return {
+    engine: max2OnlyRuntime(env) ? 'MAX2_ONLY' : 'OTHER_OR_UNSPECIFIED',
+    runtime_enabled: env?.MEL_MAX2_RUNTIME_ENABLED === 'true',
+    local_runtime_enabled: env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
+    disabled_reason: max2OnlyDisabledReason(env),
+    deployed_sha: deployed,
+    launch_approved_sha: approved,
+    sha_match: deployed && approved ? deployed === approved : null,
+    local_execution_proven: false,
+  };
+}
+
 export async function getAutonomyState(env, { repository = null, autonomyControlState = null, roadmap = null } = {}) {
   const repo = repository || new D1DevJobRepository(env.DB);
   const supervisor = new AutonomySupervisor({ repository: repo, ...(roadmap ? { roadmap } : {}) });
@@ -105,6 +126,7 @@ export async function getAutonomyState(env, { repository = null, autonomyControl
   return {
     ok: true,
     mode: control.max_autonomy ? 'OWNER_MAX_AUTONOMY' : 'SUPERVISED_AUTONOMY',
+    runtime_configuration: readRuntimeConfiguration(env, control),
     candidate_only: true,
     zero_added_cost: true,
     runtime_schedule: AUTONOMY_RUNTIME_CRON,
