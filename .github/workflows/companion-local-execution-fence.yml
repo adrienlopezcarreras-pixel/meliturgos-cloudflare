@@ -1,12 +1,7 @@
 name: Companion local execution fence contract
 on:
-  pull_request:
-    paths:
-      - 'windows-companion/ViaLocalExecutionFence.cs'
-      - 'assets/MEL-Computer-Companion.ps1'
-      - 'tests/windows/companion-local-slot-quarantine.ps1'
-      - 'tests/windows/companion-local-execution-fence-smoke.cs'
-      - '.github/workflows/companion-local-execution-fence.yml'
+  # Automatic PR coverage is owned by companion-windows-runtime-ci.yml.
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

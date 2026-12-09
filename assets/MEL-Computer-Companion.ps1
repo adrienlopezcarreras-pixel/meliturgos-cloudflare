@@ -6181,7 +6181,23 @@ function Get-ViaLocalConversationObservation([IntPtr]$Window,[string]$ExpectedUr
 # owner/session controller, not an incoming request. This function does not
 # provision that controller, authorize reads, or expose a transport.
 # The resulting bytes remain local; they contain untrusted conversation data.
-function Get-ViaLocalTicketedObservation([System.Collections.IDictionary]$RetainedMissions,[System.Collections.IDictionary]$RetainedTicket) {
+# An owner-controller keeps a fresh in-memory map of pending tickets; a
+# successfully consumed ID is removed before the UIA call. Restart must
+# discard the entire map. The original LITE revision/digests remain in LITE.
+function Get-ViaLocalTicketedObservation([System.Collections.IDictionary]$RetainedMissions,[System.Collections.IDictionary]$PendingTickets,[string]$TicketId,[System.Collections.IDictionary]$ExpectedWindow) {
+  if ($null -eq $PendingTickets -or $TicketId -cnotmatch '\A[0-9a-f]{64}\z' -or
+      $PendingTickets.Keys -cnotcontains $TicketId) { throw 'VIA_OBSERVATION_TICKET_UNKNOWN' }
+  $RetainedTicket=$PendingTickets[$TicketId]
+  if ($null -eq $RetainedTicket -or $RetainedTicket.ticket_id -cne $TicketId) { throw 'VIA_OBSERVATION_TICKET_MISMATCH' }
+  # This is single-STA engine state only, not a thread-safe authority store.
+  # Consume even on failure. A new ticket requires a fresh controller decision.
+  $PendingTickets.Remove($TicketId)
+  if ($PendingTickets.Keys -ccontains $TicketId) { throw 'VIA_OBSERVATION_TICKET_CONSUMPTION' }
+  if ($null -eq $ExpectedWindow -or $ExpectedWindow.Count -ne 5) { throw 'VIA_OBSERVATION_EXPECTED_WINDOW' }
+  foreach ($name in @('hwnd','pid','thread','session','creation_filetime')) {
+    if ($ExpectedWindow.Keys -cnotcontains $name -or $ExpectedWindow[$name] -isnot [string] -or
+        $ExpectedWindow[$name] -cnotmatch '\A[1-9][0-9]{0,18}\z') { throw 'VIA_OBSERVATION_EXPECTED_WINDOW' }
+  }
   $fields=@('ticket_id','mission','url','issued_unix_ms','expires_unix_ms')
   if ($null -eq $RetainedMissions -or $null -eq $RetainedTicket -or $RetainedTicket.Count -ne $fields.Count) { throw 'VIA_OBSERVATION_TICKET' }
   foreach ($name in $fields) {
@@ -6201,7 +6217,14 @@ function Get-ViaLocalTicketedObservation([System.Collections.IDictionary]$Retain
   if ($now -lt $issued -or $now -ge $expires) { throw 'VIA_OBSERVATION_TICKET_EXPIRED' }
   $clock=[Diagnostics.Stopwatch]::StartNew()
   $window=[MelNative]::GetForegroundWindow()
+  $identity=Get-ViaLocalObservedWindow $window
+  foreach ($name in @('hwnd','pid','thread','session','creation_filetime')) {
+    if ([string]$identity[$name] -cne [string]$ExpectedWindow[$name]) { throw 'VIA_OBSERVATION_EXPECTED_WINDOW_CHANGED' }
+  }
   $observation=Get-ViaLocalConversationObservation $window $url
+  foreach ($name in @('hwnd','pid','thread','session','creation_filetime')) {
+    if ([string]$observation.window[$name] -cne [string]$ExpectedWindow[$name]) { throw 'VIA_OBSERVATION_EXPECTED_WINDOW_CHANGED' }
+  }
   $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   if ($clock.ElapsedMilliseconds -ge 5000 -or $now -lt $issued -or $now -ge $expires -or
       $observation.url -cne $url -or $observation.observed_unix_ms -lt $issued -or $observation.observed_unix_ms -gt $now -or
