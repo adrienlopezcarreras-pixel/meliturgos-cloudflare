@@ -87,7 +87,7 @@ test('MAX2 release preflight log reports allowlisted WAIT reasons without privat
  const sha='a'.repeat(40);
  const base={ok:true,schema:'mel.max2.local-release-preflight/v1',deployed_sha:sha,local_readiness:'WAIT',cpu_target_percent:15,cloud_invocation_allowed:false,provider_invocation_attempted:false,activation_authorized:false,production_readiness:false,autonomy_started:false,mode_selected:false,runtime_enabled:false,local_runtime_enabled:false};
  const execute=d=>{const out=[];runInNewContext('const d=require("fixture");'+js,{require:()=>d,process:{env:{EXPECTED_SHA:sha}},console:{log:v=>out.push(v)}});assert.equal(out.length,1);return JSON.parse(out[0]);};
- for(const reason of ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPUTE_TELEMETRY_STALE','LOCAL_COMPUTE_DISABLED','LOCAL_AI_STRICT_ENGINE_REQUIRED']){
+ for(const reason of ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPUTE_TELEMETRY_STALE','LOCAL_COMPUTE_DISABLED','LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED']){
   const r=execute({...base,reason});assert.equal(r.reason,reason);assert.equal(r.mode_marker_scope,'REQUEST_ENV_ONLY');assert.equal(r.production_readiness,false);
  }
  for(const reason of ['private-token-abc','LOCAL_ADMISSION_METADATA_READY',undefined]){

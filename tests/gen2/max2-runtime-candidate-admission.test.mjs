@@ -63,14 +63,14 @@ test('legacy synchronous preflight cannot silently use the cloud for a selected 
   assert.equal(result.kind, 'WAIT');
   assert.equal(result.code, 'MAX2_LOCAL_READINESS_REQUIRED');
 });
-function localEnv({enabled=true,stale=false,strict=true,profile='light',cpu=10,ram=8192,activeJobs=0}={}) {
+function localEnv({enabled=true,stale=false,strict=true,pinned=true,profile='light',cpu=10,ram=8192,activeJobs=0}={}) {
   // Snapshot the fixture before the readiness check captures its clock.
   // Repeated Date.now() calls inside asynchronous DB mocks can otherwise
   // fabricate a heartbeat in the future relative to the selection time.
   const observed=Date.now()-100;
   const row=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:observed,
     metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:enabled,
-      local_compute_profile:profile,local_only_ollama_contract:strict?'v1':null,engine_heartbeat_at:observed,
+      local_compute_profile:profile,local_only_ollama_contract:strict?'v1':null,local_only_model_digest_contract:pinned?'v1':null,engine_heartbeat_at:observed,
       local_compute_telemetry:{observed_at:observed-(stale?20000:0),cpu_percent:cpu,free_ram_mb:ram,
         on_battery:false,user_busy:false,gpu_available:false,active_jobs:activeJobs}})});
   const db={prepare(sql){
@@ -108,6 +108,10 @@ test('rejects a divergent cloud binding even if the primary AI binding is metere
 
 test('old Companion cannot be admitted to strict PC inference even when green',async()=>{
  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({strict:false}),evidence())).code,'LOCAL_AI_STRICT_ENGINE_REQUIRED');
+ const missingPin=await evaluateMax2LocalCandidateAdmission(localEnv({pinned:false}),evidence());
+ assert.equal(missingPin.kind,'WAIT');
+ assert.equal(missingPin.code,'LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');
+ assert.equal(missingPin.providerInvocationAllowed,false);
 });
 
 

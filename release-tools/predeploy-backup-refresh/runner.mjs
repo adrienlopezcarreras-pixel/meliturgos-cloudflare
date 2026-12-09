@@ -278,7 +278,9 @@ async function createBackup() {
   const sources = {
     database: async () => {
       reportProgress('d1-export:start');
-      const data = await exportD1(sidecar, sidecarJson);
+      const data = await exportD1(sidecar, sidecarJson, {
+        onProgress: ({ completed, total, rows }) => reportProgress('d1-export:table', `tables=${completed}/${total} rows=${rows}`),
+      });
       reportProgress('d1-export:complete');
       return data;
     },

@@ -86,6 +86,18 @@ internal static class ViaLocalActionReceiptContractSmoke
             Reject(()=>Terminal(q,H('b'),2,H('c'),H('d'),H('e'),H('f'),9,42,1,"bad",H('2'),1796820000),"NATIVE_HASH_INVALID");
             Reject(()=>Terminal(q,H('b'),2,H('c'),H('d'),H('e'),H('f'),9,42,1,H('1'),"bad",1796820000),"ENGINE_HASH_INVALID");
             Reject(()=>Terminal(q,H('b'),2,H('c'),H('d'),H('e'),H('f'),9,42,1,H('1'),H('2'),0),"ISSUED_INVALID");
+            // Independent proposed owner consent vectors, no physical grant.
+            var grant=new ViaLocalActionReceiptContract.LocalConsent(H('4'),H('5'),H('6'),H('a'),1,
+                "18820c410fd4e8818af1ec0ad40c05b31575eb1952f13e7ce4bb2c4dc2bae3cc",
+                "055f2f29464da24f8696e9467dca608801f185a59b1c8b527c6d1cf892dffa68",
+                H('c'),7,1796820030000,1796819990000,1796820020000,H('e'),H('f'),H('3'),8);
+            Check(BitConverter.ToString(ViaLocalActionReceiptContract.Digest(grant.ApprovalBytes())).Replace("-","").ToLowerInvariant()==
+                "f23ac69789193364c4547d6e775900c37d7099c12f79a663c7c64bef19249361","LOCAL_CONSENT_APPROVAL_VECTOR");
+            Check(BitConverter.ToString(ViaLocalActionReceiptContract.Digest(grant.BindNonce(new string('b',32),1796820000000,1796820005000))).Replace("-","").ToLowerInvariant()==
+                "e1c8bfa12f02d27898a12fa4ce8190fdc02c2128abd7eb2a100500f43387707c","LOCAL_CONSENT_NONCE_VECTOR");
+            Reject(()=>grant.BindNonce(new string('b',32),1796820019000,1796820020001),"LOCAL_CONSENT_CANNOT_EXTEND_APPROVAL");
+            Reject(()=>grant.BindNonce(new string('b',32),1796820000000,1796820005001),"LOCAL_CONSENT_CANNOT_EXTEND_PREFLIGHT");
+            Reject(()=>grant.BindNonce(new string('0',32),1796820000000,1796820005000),"LOCAL_CONSENT_ZERO_NONCE");
             // Actual persisted Windows CNG keys in isolated CI only. Random
             // fixture names never create or change the real owner key.
             string fixtureName="VIA.Receipt.Fixture."+Guid.NewGuid().ToString("N");
