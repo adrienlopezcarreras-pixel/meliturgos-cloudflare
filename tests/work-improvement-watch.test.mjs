@@ -90,12 +90,24 @@ test('a skipped paid offer reaches development within the hour, without waiting 
   const db = sqliteD1();
   const now = Date.parse('2026-10-18T09:17:00Z');
   const env = { DB: db, MELITURGOS_USER: 'adrien' };
-  // First call runs the ecosystem watch (offline sources), the second is within the 6 h interval.
-  await runEcosystemCapabilityWatch(env, { now: now - 3_600_000, fetchImpl: async () => new Response('', { status: 503 }), developmentEnqueue: async () => ({ status: 'QUEUED', job_id: null }) }).catch(() => null);
+  // The behaviour under test is the hourly paid-gap handoff after a prior
+  // ecosystem watch in the same six-hour window. Seed that persisted precondition
+  // rather than executing unrelated web research (which uses its own transport).
+  const { migrate } = await import('../src/persistence/migrations.js');
+  const { capabilityWatchWindow, normalizeCapabilityWatchState } = await import('../src/evaluation/capability-watch.js');
+  const { ECOSYSTEM_WATCH_INTERVAL_MS } = await import('../src/evaluation/ecosystem-watch-catalog.js');
+  const previous = now - 3_600_000;
+  const window = capabilityWatchWindow({ now: previous, intervalMs: ECOSYSTEM_WATCH_INTERVAL_MS });
+  const state = normalizeCapabilityWatchState({ interval_ms: window.interval_ms, last_window_id: window.window_id, last_run_at: previous, run_count: 1 });
+  await migrate(db);
+  await db.prepare('INSERT INTO capability_watch_state(id,state_json,updated_at) VALUES(?,?,?)').bind('ecosystem-canonical', JSON.stringify(state), previous).run();
   for (const [id, reward] of [['c', '6000000'], ['d', '2000000']]) await recordWorkRejection(db, { id: '0x' + id.repeat(64), reward, description: '# Promo video' }, { missingCapability: 'video.generate', reason: 'Vidéo requise' }, { now });
   const queued = [];
   const r = await runEcosystemCapabilityWatch(env, { now, fetchImpl: async () => new Response('', { status: 503 }), developmentEnqueue: async args => { queued.push(args); return { status: 'QUEUED', job_id: 'job-1', created: true }; } });
-  assert.notEqual(r.status, 'RAN');
+  assert.equal(r.status, 'NOT_DUE');
+  assert.equal(r.reason, 'ALREADY_RAN_WINDOW');
+  assert.equal(r.state.run_count, 1);
+  assert.equal(r.state.last_run_at, previous);
   assert.equal(queued.length, 1);
   assert.match(queued[0].goal, /^Priorité revenus MEL WORK : 2 offre\(s\) rémunérée\(s\) \(8\.00 USDC\)/);
   assert.equal(queued[0].requestedBy, 'mel-autonomy');
