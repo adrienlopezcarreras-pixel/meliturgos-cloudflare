@@ -874,8 +874,23 @@ if(d?.ok!==true||d?.schema!=='mel.max2.local-release-preflight/v1'||d?.deployed_
  !['READY','WAIT'].includes(d.local_readiness)||d.cpu_target_percent!==15||
  d.cloud_invocation_allowed!==false||d.provider_invocation_attempted!==false||d.activation_authorized!==false||
  d.production_readiness!==false||d.autonomy_started!==false) throw Error('MAX2_LOCAL_RELEASE_PREFLIGHT_INVALID');
-console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_readiness,
- mode_selected:d.mode_selected===true,runtime_enabled:d.runtime_enabled===true,
+// Only fixed codes may cross the release log boundary. Do not output device
+// identifiers, raw telemetry, arbitrary errors or a supposed owner mode.
+// mode_selected reflects this request's env marker, not durable owner intent.
+const waitReasons=new Set([
+ 'MAX2_LOCAL_CANONICAL_DB_REQUIRED','MAX2_LOCAL_PC_NOT_READY','MAX2_LOCAL_DEVICE_UNVERIFIED',
+ 'MAX2_LOCAL_READINESS_UNAVAILABLE','COMPANION_REMOTE_ACCESS_DISABLED',
+ 'COMPANION_OFFLINE_OR_NOT_AUTHORIZED','LOCAL_DB_UNAVAILABLE','LOCAL_COMPUTE_DISABLED',
+ 'LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+ 'COMPUTE_PROFILE_DISABLED','COMPANION_UNAVAILABLE','PC_PRIORITY','INSUFFICIENT_FREE_RAM',
+ 'COMPUTE_BUSY','COMPUTE_TELEMETRY_MISSING','COMPUTE_TELEMETRY_STALE',
+ 'COMPUTE_TELEMETRY_INVALID','PC_CPU_BUSY',
+]);
+const reason=d.local_readiness==='READY'
+ ? (d.reason==='LOCAL_ADMISSION_METADATA_READY'?'LOCAL_ADMISSION_METADATA_READY':'UNCLASSIFIED_READY_REASON')
+ : (waitReasons.has(d.reason)?d.reason:'UNCLASSIFIED_WAIT_REASON');
+console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_readiness,reason,
+ mode_selected:d.mode_selected===true,mode_marker_scope:'REQUEST_ENV_ONLY',runtime_enabled:d.runtime_enabled===true,
  local_runtime_enabled:d.local_runtime_enabled===true,production_readiness:false}));
 NODE
 
