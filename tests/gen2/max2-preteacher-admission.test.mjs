@@ -89,3 +89,22 @@ test('STOP or lease loss during canonical job read cannot return admission',asyn
     assert.equal(r.allowed,false);
   }
 });
+
+test('explicit queue admission is distinct from preparation and never admits an old pending review',async()=>{
+  const f=fixture();f.args.job.status='QUEUED';f.state.job.status='QUEUED';
+  assert.equal((await inspectMax2PreTeacherAdmission(f.args)).allowed,false);
+  assert.equal((await inspectMax2PreTeacherAdmission({...f.args,purpose:'claim'})).allowed,true);
+  f.args.job.status='WAITING_TEACHER';f.args.job.result_json={teacher_bridge:{status:'WAITING_TEACHER',request:{request_id:'old'}}};
+  f.state.job=structuredClone(f.args.job);
+  assert.equal((await inspectMax2PreTeacherAdmission({...f.args,purpose:'mirror'})).allowed,false);
+});
+test('public direct production Teacher entry rejects even an existing preflight or pending review',async()=>{
+  const {prepareAutonomyTeacherRequest}=await import('../../src/evolution/autonomy-runtime-core.js');
+  const f=fixture();
+  for(const bridge of [null,{status:'WAITING_TEACHER'},{status:'ANSWERED'}]){
+    const job={...f.args.job,plan_json:{preflight:{execution_policy:'LOCAL_ONLY'}},result_json:{teacher_bridge:bridge}};
+    await assert.rejects(prepareAutonomyTeacherRequest({env:f.args.env,job,repository:{
+      get:async()=>job,update:()=>{throw Error('UNEXPECTED_WRITE');}
+    }}),{code:'MAX2_LOCAL_PRETEACHER_REQUIRED'});
+  }
+});

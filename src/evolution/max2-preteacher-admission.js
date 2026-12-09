@@ -30,11 +30,34 @@ async function controlSnapshot(db, sha) {
   return { version: raw.owner_control_version, lastSeen: row.last_seen,
     status: row.status, metadata: row.metadata_json };
 }
-function preparable(job) {
+export function isMax2LocalTeacherRequest(job) {
+  const b = job?.result_json?.teacher_bridge, p = job?.plan_json?.preflight;
+  return Boolean(b?.request?.type === 'MEL_TEACHER_REVIEW_REQUEST' &&
+    typeof b.request.request_id === 'string' && b.request.request_id.length &&
+    SHA.test(b.request.target_sha || '') &&
+    b.request.candidate?.sha === b.request.target_sha &&
+    b.request.provenance?.job_id === job.id &&
+    b.request.spec?.execution_policy === 'LOCAL_ONLY' &&
+    b.request.spec?.code_generation_allowed === false &&
+    b.evidence?.execution_policy === 'LOCAL_ONLY' &&
+    b.evidence?.candidate_sha === b.request.target_sha &&
+    b.request.council?.status === 'DEGRADED' &&
+    b.request.council?.development_allowed === false &&
+    job.plan_json?.max2_execution_policy === 'LOCAL_ONLY' &&
+    p?.execution_policy === 'LOCAL_ONLY' &&
+    p.provider_invocation_attempted === false && p.cloud_fallback_allowed === false &&
+    p.council?.degraded === true && p.council?.development_allowed === false);
+}
+function preparable(job, purpose) {
+  const stage = purpose === 'claim' ? job?.status === 'QUEUED' :
+    purpose === 'mirror' ? job?.status === 'WAITING_TEACHER' &&
+      job.result_json?.teacher_bridge?.status === 'WAITING_TEACHER' &&
+      isMax2LocalTeacherRequest(job) :
+    purpose === 'prepare' && STAGES.has(job?.status);
   return typeof job?.id === 'string' && job.id.length > 0 &&
-    job.requested_by === 'mel-autonomy' && STAGES.has(job.status) &&
+    job.requested_by === 'mel-autonomy' && stage &&
     job.optional_context?.work_mode !== 'VERIFY_RUNTIME' &&
-    !job.result_json?.teacher_bridge && !isMax2ReceiptMission(job) &&
+    (purpose === 'mirror' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
     !job.result_json?.work_dag && !job.result_json?.implementation_proposal &&
     !job.result_json?.bridge_preparation && !job.result_json?.repair_cycle &&
     !job.result_json?.runtime_retry;
@@ -45,7 +68,7 @@ function preparable(job) {
 // atomic claim first. Call again immediately before any guarded write;
 // use the repository's existing expected-revision CAS. No writes here.
 export async function inspectMax2PreTeacherAdmission({
-  env, repository, job, runtimeLeaseOwner, signal, now = Date.now
+  env, repository, job, runtimeLeaseOwner, signal, purpose = 'prepare', now = Date.now
 } = {}) {
   if (signal?.aborted) return wait('MAX2_PRETEACHER_ABORTED');
   if (env?.MEL_AUTONOMY_ENGINE !== 'MAX2_ONLY' ||
@@ -53,7 +76,7 @@ export async function inspectMax2PreTeacherAdmission({
       env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED !== 'true')
     return wait('MAX2_PRETEACHER_DISABLED');
   const sha = deployedSha(env);
-  if (!sha || !env?.DB?.prepare || !repository?.get || !preparable(job) ||
+  if (!sha || !env?.DB?.prepare || !repository?.get || !preparable(job, purpose) ||
       job.updated_at == null || typeof runtimeLeaseOwner !== 'string' || !runtimeLeaseOwner.trim())
     return wait('MAX2_PRETEACHER_CANONICAL_INPUT_REQUIRED');
   try {
@@ -62,8 +85,10 @@ export async function inspectMax2PreTeacherAdmission({
     if (!await verifyMax2AutonomyLeaseFence({ db: env.DB, owner: runtimeLeaseOwner, now: now() }))
       return wait('MAX2_PRETEACHER_LEASE_REQUIRED');
     const current = await repository.get(job.id);
-    if (!preparable(current) || current.id !== job.id ||
-        current.updated_at !== job.updated_at || current.status !== job.status)
+    if (!preparable(current, purpose) || current.id !== job.id ||
+        current.updated_at !== job.updated_at || current.status !== job.status ||
+        JSON.stringify(current.plan_json) !== JSON.stringify(job.plan_json) ||
+        JSON.stringify(current.result_json) !== JSON.stringify(job.result_json))
       return wait('MAX2_PRETEACHER_JOB_CHANGED');
     if (!await verifyMax2AutonomyLeaseFence({ db: env.DB, owner: runtimeLeaseOwner, now: now() }))
       return wait('MAX2_PRETEACHER_LEASE_REQUIRED');

@@ -31,10 +31,14 @@ function bridgeState(job) {
   return job?.result_json?.teacher_bridge || null;
 }
 
-export async function queueRuntimeTeacherRequest(repository, jobId, request, evidence = {}) {
+export async function queueRuntimeTeacherRequest(repository, jobId, request, evidence = {}, {expected=null,beforeWrite=null} = {}) {
   const job = await repository.get(jobId);
   if (!job) throw Object.assign(new Error('JOB_NOT_FOUND'), { code: 'JOB_NOT_FOUND', status: 404 });
   assertLegacyTeacherJob(job);
+  if (expected && (expected.id !== job.id || expected.updated_at !== job.updated_at || expected.status !== job.status ||
+      JSON.stringify(expected.plan_json) !== JSON.stringify(job.plan_json) ||
+      JSON.stringify(expected.result_json) !== JSON.stringify(job.result_json)))
+    throw Object.assign(new Error('JOB_UPDATE_CONFLICT'),{code:'JOB_UPDATE_CONFLICT',status:409});
   if (!request || request.type !== 'MEL_TEACHER_REVIEW_REQUEST' || !request.request_id || !request.target_sha) {
     throw Object.assign(new Error('TEACHER_REQUEST_REQUIRED'), { code: 'TEACHER_REQUEST_REQUIRED', status: 422 });
   }
@@ -55,6 +59,7 @@ export async function queueRuntimeTeacherRequest(repository, jobId, request, evi
     reviewed_at: null,
   };
   result.teacher_bridge = state;
+  if (beforeWrite) await beforeWrite(job);
   const persisted = await repository.update(job.id, { status: 'WAITING_TEACHER', result_json: result }, { expected: job });
   // A cancellation can win the repository's CAS without throwing. Never
   // report an outbox receipt for a request that was not actually persisted.

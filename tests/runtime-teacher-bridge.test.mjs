@@ -187,3 +187,12 @@ test('Teacher outbox does not overwrite a concurrent receipt or claim a cancelle
     assert.deepEqual(await repo.get(job.id),concurrent);
   }
 });
+
+test('Teacher outbox refuses a changed inspected revision before writing',async()=>{
+  const repo=new D1DevJobRepository(null,{memoryStore:new Map()});
+  const job=await repo.create({id:'teacher-inspection-cas',goal:'Exact inspection revision'});
+  const changed=await repo.update(job.id,{plan_json:{preflight:{changed:true}}},{expected:job});
+  await assert.rejects(queueRuntimeTeacherRequest(repo,job.id,requestFor(job.id),{},
+    {expected:job,beforeWrite:()=>{throw Error('UNEXPECTED_WRITE');}}),{code:'JOB_UPDATE_CONFLICT'});
+  assert.deepEqual(await repo.get(job.id),changed);
+});
