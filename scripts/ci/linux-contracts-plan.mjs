@@ -1057,6 +1057,8 @@ export const families = [
     "tests/gen2/ecosystem-watch.test.mjs",
     "tests/gen2/preview-watch-http-sanitizer.test.mjs",
     "scripts/sanitize-preview-watch-http.mjs",
+    "scripts/ci/preview-full-candidate-proof.mjs",
+    "tests/ci-preview-full-candidate-proof.test.mjs",
     ".github/workflows/deploy-candidate-preview.yml",
     ".github/workflows/gen2-42-live-proof.yml"
   ],
@@ -1071,7 +1073,8 @@ export const families = [
     "tests/gen2/capability-watch.test.mjs",
     "tests/gen2/ecosystem-watch.test.mjs",
     "tests/gen2/preview-watch-http-sanitizer.test.mjs",
-    "tests/gen2/autonomy-runtime-observation-safety.test.mjs"
+    "tests/gen2/autonomy-runtime-observation-safety.test.mjs",
+    "tests/ci-preview-full-candidate-proof.test.mjs"
   ],
   "install": true
 },

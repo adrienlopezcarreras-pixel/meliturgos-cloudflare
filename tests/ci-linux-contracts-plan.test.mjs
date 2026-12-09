@@ -342,9 +342,12 @@ test('GEN2-42 PR contracts use shared Linux without transferring production cred
  const legacy=read('gen2-42-live-proof'),entry=read('linux-contracts-ci');
  const f=families.find(x=>x.name==='gen2-42-live-proof');
  assert.ok(f);
- assert.deepEqual(f.tests,legacy.match(/^        run: node --test (.+)$/m)[1].split(' '));
- assert.equal(f.paths.length,15);
- assert.equal(f.tests.length,8);
+ const original=legacy.match(/^        run: node --test (.+)$/m)[1].split(' ');
+ assert.deepEqual(f.tests,[...original,'tests/ci-preview-full-candidate-proof.test.mjs']);
+ assert.equal(f.paths.length,17);
+ assert.equal(f.tests.length,9);
+ assert.ok(f.paths.includes('scripts/ci/preview-full-candidate-proof.mjs'));
+ assert.ok(f.paths.includes('tests/ci-preview-full-candidate-proof.test.mjs'));
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.match(legacy,/^  push:\n    branches:\n      - candidate\/mel-clean-autonomy/m);
@@ -561,7 +564,6 @@ test('Media workflow-definition-only changes qualify before merge, without repea
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.match(legacy,/run: npm test/);
 });
-
 
 test('exact local Bridge changes always qualify snapshot, integration and real cloud fixture together',()=>{
  for(const file of bridgeExactPaths){

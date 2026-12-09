@@ -177,6 +177,8 @@ on:
       - 'scripts/run-tests.mjs'
       - 'scripts/runtime-security-gate.mjs'
       - 'scripts/sanitize-preview-watch-http.mjs'
+      - 'scripts/ci/preview-full-candidate-proof.mjs'
+      - 'tests/ci-preview-full-candidate-proof.test.mjs'
       - 'scripts/ui-production-audit.mjs'
       - 'scripts/verify-downstream-proof-attestation.mjs'
       - 'scripts/verify-github-downstream-run.mjs'
@@ -766,7 +768,6 @@ jobs:
     if: ${{ !cancelled() && needs.contracts.outputs.evidence_r2 == 'true' }}
     uses: ./.github/workflows/gen2-47-r2-byte-backup-ci.yml
 
-  # Keep the original Node 24 OAuth environment and read-only dry-run.
   exact-bridge-windows:
     needs: contracts
     if: needs.contracts.outputs.bridge_windows == 'true'
@@ -785,15 +786,13 @@ jobs:
         env:
           CI_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if ($env:CI_HEAD -cnotmatch '^[a-f0-9]{40}    needs: contracts
-    if: ${{ !cancelled() && needs.contracts.outputs.oauth == 'true' }}
-    uses: ./.github/workflows/companion-auth-bootstrap-ci.yml
- -or (git rev-parse HEAD) -cne $env:CI_HEAD) { throw 'BRIDGE_WINDOWS_SHA_MISMATCH' }
+          if ($env:CI_HEAD.Length -ne 40 -or $env:CI_HEAD -cnotmatch '^[a-f0-9]+$' -or (git rev-parse HEAD) -cne $env:CI_HEAD) { throw 'BRIDGE_WINDOWS_SHA_MISMATCH' }
           node --test tests/exact-candidate-snapshot.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test --test-name-pattern 'LocalDevBridge stages the exact approved commit' tests/integration/dev-bridge.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  # Keep the original Node 24 OAuth environment and read-only dry-run.
   oauth:
     needs: contracts
     if: ${{ !cancelled() && needs.contracts.outputs.oauth == 'true' }}
