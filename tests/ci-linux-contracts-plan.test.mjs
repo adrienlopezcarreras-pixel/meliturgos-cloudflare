@@ -491,3 +491,19 @@ test('Media PRs share the same Linux installation and regression while preservin
  assert.equal((entry.match(/run\('npm',\['test'\]\)/g)||[]).length,1);
  assert.ok(legacy.includes("public_provider_probe"));
 });
+
+test('Media workflow-definition-only changes qualify before merge, without repeating the full Media push suite',()=>{
+ const legacy=readFileSync(new URL('../.github/workflows/mel-media-02-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const path='.github/workflows/mel-media-02-ci.yml';
+ const family=families.find(f=>f.name==='mel-media-02-ci');
+ assert.ok(family.paths.includes(path));
+ assert.ok(entry.includes("      - '"+path+"'"));
+ assert.ok(select([path]).mediaBrowser);
+ const push=legacy.slice(legacy.indexOf('  push:\n'),legacy.indexOf('\npermissions:'));
+ const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ assert.deepEqual(patterns,family.paths.filter(p=>p!==path));
+ assert.match(push,/branches:\n      - main\n/);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ assert.match(legacy,/run: npm test/);
+});
