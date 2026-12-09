@@ -175,6 +175,10 @@ test('cycle feedback separates runtime veto, no progress and reported progress',
     'Cycle MEL : bloqué / en attente (MAX2_LOCAL_RUNTIME_DISABLED)');
   assert.equal(feedback(label, {status:'OK',advanced:false}), 'Cycle MEL : aucune progression confirmée (OK)');
   assert.equal(feedback(label, {advanced:true,status:'RUNNING'}), 'Cycle MEL : progression signalée (RUNNING)');
+  assert.equal(feedback(label, {advanced:true,max2:{kind:'WAIT',code:'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED'},progress:{block_reason:'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED'}}),
+    'Cycle MEL : progression signalée ; attente signalée (MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED)');
+  assert.equal(feedback(label, {advanced:true,max2:{kind:'TEACHER_REQUEST_QUEUED',code:'REQUEST_RECORDED'}}),
+    'Cycle MEL : progression signalée (REQUEST_RECORDED)');
   assert.equal(feedback(label, undefined), 'Cycle MEL : aucune progression confirmée');
   assert.ok(source.includes("if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)"));
   assert.match(source, /exécution IPC et Ollama à confirmer par une preuve de travail/);
