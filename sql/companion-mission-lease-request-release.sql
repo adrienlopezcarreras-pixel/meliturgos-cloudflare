@@ -9,5 +9,5 @@ UPDATE companion_mission_leases
 SET state='RELEASING', updated_at=?1
 WHERE lease_id=?2 AND device_id=?3 AND mission_id=?4 AND capability_hash=?5
   AND state='ACTIVE'
-  AND typeof(?1)='integer' AND ?1>0
+  AND typeof(?1) IN ('integer','real') AND ?1=CAST(?1 AS INTEGER) AND ?1>0
   AND ?1>=issued_at AND ?1>=heartbeat_at AND ?1>=updated_at;
