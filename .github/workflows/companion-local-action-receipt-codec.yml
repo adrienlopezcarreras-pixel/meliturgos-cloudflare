@@ -1,10 +1,7 @@
 name: Companion local action receipt codec
 on:
-  pull_request:
-    paths:
-      - 'windows-companion/ViaLocalActionReceiptContract.cs'
-      - 'tests/windows/companion-local-action-receipt-contract-smoke.cs'
-      - '.github/workflows/companion-local-action-receipt-codec.yml'
+  # Automatic codec qualification is owned by the journal workflow.
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
