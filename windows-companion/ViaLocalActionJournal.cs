@@ -14,15 +14,20 @@ internal sealed class ViaLocalActionJournal
 {
     const string AdmissionSchema = "via.local-action-intent.v1";
     const string TerminalSchema = "via.local-action-terminal.v1";
+    const string NonceSchema = "via.local-action-nonce.v1";
     const int MaxEvidence = 65536, MaxRecord = 131072;
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
-    readonly string root, laneLock;
+    readonly string root, laneLock, storeIdentity;
 
-    internal ViaLocalActionJournal(string existingProtectedDirectory,string existingLaneLock)
+    internal ViaLocalActionJournal(string existingProtectedDirectory,string existingLaneLock,string approvedStoreIdentity)
     {
         if(String.IsNullOrEmpty(existingProtectedDirectory)||!Path.IsPathRooted(existingProtectedDirectory)||
            String.IsNullOrEmpty(existingLaneLock)||!Path.IsPathRooted(existingLaneLock))
             throw new ArgumentException("LOCAL_JOURNAL_PATH");
+        // The trusted adapter must provision and pin this independent identity.
+        // Never derive it from a candidate receipt or silently recreate it.
+        if(!Hex(approvedStoreIdentity,64))throw new ArgumentException("LOCAL_JOURNAL_STORE_IDENTITY");
+        storeIdentity=approvedStoreIdentity;
         root=Path.GetFullPath(existingProtectedDirectory);
         laneLock=Path.GetFullPath(existingLaneLock);
         CheckDirectory(root);
@@ -131,9 +136,12 @@ internal sealed class ViaLocalActionJournal
             throw new InvalidOperationException("LOCAL_JOURNAL_EXISTING_LANE_REQUIRED");
         CheckDirectory(Path.GetDirectoryName(laneLock));CheckLeaf(laneLock);
     }
-    static byte[] Entropy(string path)
-    { return Ascii("via.local-action-journal.v1\n"+Path.GetFileName(path)+"\n"); }
-    static byte[] ReadProtected(string path)
+    byte[] Entropy(string path)
+    {
+        return Ascii("via.local-action-journal.v2\n"+storeIdentity+"\n"+
+            Hash(Encoding.UTF8.GetBytes(root))+"\n"+Hash(Encoding.UTF8.GetBytes(laneLock))+"\n"+Path.GetFileName(path)+"\n");
+    }
+    byte[] ReadProtected(string path)
     {
         CheckLeaf(path);
         byte[] cipher;
@@ -153,7 +161,7 @@ internal sealed class ViaLocalActionJournal
         if(a==null||b==null||a.Length!=b.Length)return false;
         int diff=0;for(int i=0;i<a.Length;i++)diff|=a[i]^b[i];return diff==0;
     }
-    static void WriteNew(string path,byte[] plain)
+    void WriteNew(string path,byte[] plain)
     {
         if(plain==null||plain.Length==0||plain.Length>MaxRecord)throw new InvalidDataException("LOCAL_JOURNAL_PLAIN_SIZE");
         byte[] cipher=ProtectedData.Protect(plain,Entropy(path),DataProtectionScope.CurrentUser);
@@ -164,14 +172,41 @@ internal sealed class ViaLocalActionJournal
         { stream.Write(cipher,0,cipher.Length);stream.Flush(true); }
         if(!Same(ReadProtected(path),plain))throw new IOException("LOCAL_JOURNAL_READBACK_MISMATCH");
     }
+    string NoncePath(string nativeRequestId)
+    {
+        if(!Hex(nativeRequestId,32))throw new ArgumentException("LOCAL_JOURNAL_NONCE");
+        CheckDirectory(root);
+        return Path.Combine(root,"nonce-"+nativeRequestId+".bin");
+    }
+    static void RequireAbsent(string path)
+    {
+        try { File.GetAttributes(path);throw new IOException("LOCAL_JOURNAL_RECORD_ALREADY_PRESENT"); }
+        catch(FileNotFoundException) { }
+    }
+    static byte[] EncodeNonce(Binding intent)
+    { return Ascii(NonceSchema+"\n"+intent.NativeRequestId+"\n"+Hash(intent.Encode())+"\n"); }
+    void RequireNonce(Binding intent)
+    {
+        if(!Same(ReadProtected(NoncePath(intent.NativeRequestId)),EncodeNonce(intent)))
+            throw new InvalidDataException("LOCAL_JOURNAL_NONCE_BINDING");
+    }
+
     internal void RecordAdmission(FileStream held,Binding intent)
     {
         RequireExistingLane(held);
         if(intent==null)throw new ArgumentNullException("intent");
         string terminal=PathFor(intent.ActionId,intent.Attempt,".terminal.bin");
-        try { File.GetAttributes(terminal);throw new IOException("LOCAL_JOURNAL_TERMINAL_ALREADY_PRESENT"); }
-        catch(FileNotFoundException) { }
-        WriteNew(PathFor(intent.ActionId,intent.Attempt,".intent.bin"),intent.Encode());
+        string admission=PathFor(intent.ActionId,intent.Attempt,".intent.bin");
+        string nonce=NoncePath(intent.NativeRequestId);
+        RequireAbsent(terminal);
+        RequireAbsent(admission);
+        RequireAbsent(nonce);
+        // Durable inverse uniqueness BEFORE returning admission. A crash
+        // between these writes may leave an orphan nonce; never erase/reuse
+        // it, or let that state imply an action was never admitted.
+        WriteNew(nonce,EncodeNonce(intent));
+        WriteNew(admission,intent.Encode());
+        RequireNonce(intent);
     }
     internal void RecordTerminal(FileStream held,Binding intent,long revision,byte[] authoritativeEvidence)
     {
@@ -182,6 +217,7 @@ internal sealed class ViaLocalActionJournal
         byte[] binding=intent.Encode();
         if(!Same(ReadProtected(PathFor(intent.ActionId,intent.Attempt,".intent.bin")),binding))
             throw new InvalidDataException("LOCAL_JOURNAL_INTENT_MISMATCH");
+        RequireNonce(intent);
         byte[] evidence=(byte[])authoritativeEvidence.Clone();
         var data=Ascii(String.Join("\n",new[]{TerminalSchema,Hash(binding),revision.ToString(Inv),Hash(evidence),
             Convert.ToBase64String(evidence)})+"\n");
@@ -198,6 +234,7 @@ internal sealed class ViaLocalActionJournal
         var intent=Binding.DecodeRecord(binding);
         if(!intent.Matches(query)||!Same(intent.Encode(),binding)||intent.NativeHash!=currentNativeHash||
            intent.EngineHash!=currentEngineHash)throw new InvalidDataException("LOCAL_JOURNAL_QUERY_BINDING");
+        RequireNonce(intent);
         var f=Lines(ReadProtected(PathFor(query.ActionId,query.Attempt,".terminal.bin")),5);
         if(f[0]!=TerminalSchema||f[1]!=Hash(binding)||!Hex(f[3],64))
             throw new InvalidDataException("LOCAL_JOURNAL_TERMINAL_BINDING");
