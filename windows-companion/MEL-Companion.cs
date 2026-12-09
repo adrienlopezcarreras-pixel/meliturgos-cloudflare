@@ -1481,29 +1481,33 @@ static class MelApp
     // yet. Only a future mutually authenticated peer handler may call this
     // method with its live OS Process and independently retained window.
     // The existing status/action pipes never dispatch it.
-    internal static byte[] ReadLocalObservationPreview(Process litePeer,IDictionary<string,string> ticket,IDictionary<string,string> expectedWindow,long revision)
+    internal static ViaObservationExchangeResult ReadLocalObservationPreview(Process litePeer,IDictionary<string,string> ticket,IDictionary<string,string> expectedWindow,long revision)
     {
         if(litePeer==null||ticket==null||expectedWindow==null||!CanConfigureObservation()||
-            String.IsNullOrEmpty(observationEnginePipe))return null;
+            String.IsNullOrEmpty(observationEnginePipe))return ViaObservationExchangeResult.Unbound();
         Process engine=CompanionProcess;
         using(var desktop=Process.GetCurrentProcess())using(var owner=System.Security.Principal.WindowsIdentity.GetCurrent()) {
             string sid=owner.User.Value;
             int session=desktop.SessionId;
             if(engine==null||engine.HasExited||litePeer.HasExited||engine.SessionId!=session||litePeer.SessionId!=session||
-                ViaLocalStatusIpc.ProcessSid(engine)!=sid||ViaLocalStatusIpc.ProcessSid(litePeer)!=sid)return null;
+                ViaLocalStatusIpc.ProcessSid(engine)!=sid||ViaLocalStatusIpc.ProcessSid(litePeer)!=sid)return ViaObservationExchangeResult.Unbound();
             long created=engine.StartTime.ToUniversalTime().ToFileTimeUtc();
             long peerCreated=litePeer.StartTime.ToUniversalTime().ToFileTimeUtc();
             string native=ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName),engineHash=ViaLocalStatusIpc.BinaryHash(CompanionPath),
                 client=ViaLocalStatusIpc.BinaryHash(litePeer.MainModule.FileName);
             var names=new[]{"ticket_id","mission","url","issued_unix_ms","expires_unix_ms"};
-            if(ticket.Count!=names.Length||names.Any(n=>!ticket.ContainsKey(n)))return null;
+            if(ticket.Count!=names.Length||names.Any(n=>!ticket.ContainsKey(n)))return ViaObservationExchangeResult.Unbound();
             var windows=new[]{"hwnd","pid","thread","session","creation_filetime"};
-            if(expectedWindow.Count!=windows.Length||windows.Any(n=>!expectedWindow.ContainsKey(n)))return null;
+            if(expectedWindow.Count!=windows.Length||windows.Any(n=>!expectedWindow.ContainsKey(n)))return ViaObservationExchangeResult.Unbound();
             var lease=LocalObservationSession.TryBeginRead(ticket["ticket_id"],ticket["mission"],ticket["url"],client,native,engineHash,sid,session,engine.Id,created,revision);
-            if(lease==null)return null;
+            if(lease==null)return ViaObservationExchangeResult.Unbound();
             bool dispatched=false,drained=false;
             var clock=Stopwatch.StartNew();
-            try {
+            // Only a positively released exact lease can prove drainage to a future client.
+            // Never infer drainage from a pre-admission refusal: a duplicate may still be pending.
+            byte[] delivered=null;
+            bool released=false;
+            Func<byte[]> read=delegate {
                 using(var pipe=ViaLocalStatusIpc.OpenProtectedPipe(observationEnginePipe,sid)) {
                     var wait=pipe.BeginWaitForConnection(null,null);
                     ViaLocalStatusIpc.WaitPreviewIo(wait,clock);pipe.EndWaitForConnection(wait);
@@ -1544,12 +1548,16 @@ static class MelApp
                         !LocalObservationSession.CanDeliver(lease,client,native,engineHash,sid,session,engine.Id,created))return null;
                     return preview;
                 }
-            } catch { return null; }
+            };
+            try { delivered=read(); }
+            catch { /* No content on a failed exchange. */ }
             finally {
-                if(!dispatched||drained)LocalObservationSession.FinishDrained(lease);
+                if(!dispatched||drained)released=LocalObservationSession.FinishDrained(lease);
                 else { LocalObservationSession.Revoke();LocalObservationSession.ConfirmEngineExit(engine); }
             }
+            return ViaObservationExchangeResult.FromCompletion(lease,released,delivered);
         }
+        } catch { return ViaObservationExchangeResult.Unbound(); }
     }
 
     static bool CanConfigureObservation()
@@ -3469,6 +3477,36 @@ internal sealed class ViaObservationSession
                 engineHash==engine&&ownerSid==sid&&session==ownerSession&&enginePid==pid&&engineCreated==created;
         }
     }
+}
+
+// Internal result only. This is not a wire protocol or an authenticated
+// client endpoint. The future handler must retain the approved ticket and
+// expected window independently, correlate the exact lease and process
+// generation, and revalidate client identity before publishing any result.
+internal sealed class ViaObservationExchangeResult
+{
+    internal const string PartialPreviewDrained="PARTIAL_PREVIEW_DRAINED";
+    internal const string RefusedDrained="REFUSED_DRAINED";
+    internal const string UncertainNotDrained="UNCERTAIN_NOT_DRAINED";
+    internal readonly string Outcome;
+    internal readonly ViaObservationSession.ReadLease Lease;
+    readonly byte[] preview;
+    ViaObservationExchangeResult(string outcome,ViaObservationSession.ReadLease lease,byte[] content)
+    { Outcome=outcome;Lease=lease;preview=content==null?null:(byte[])content.Clone(); }
+    internal static ViaObservationExchangeResult Unbound()
+    { return new ViaObservationExchangeResult(UncertainNotDrained,null,null); }
+    // released is true only after FinishDrained accepted the identical lease
+    // for a non-dispatched or authenticated completed engine exchange.
+    // Unknown, stale and pre-admission outcomes are deliberately conservative.
+    internal static ViaObservationExchangeResult FromCompletion(ViaObservationSession.ReadLease lease,bool released,byte[] content)
+    {
+        if(lease==null)return Unbound();
+        if(!released)return new ViaObservationExchangeResult(UncertainNotDrained,lease,null);
+        if(content==null||content.Length==0)return new ViaObservationExchangeResult(RefusedDrained,lease,null);
+        return new ViaObservationExchangeResult(PartialPreviewDrained,lease,content);
+    }
+    internal byte[] CopyPreview()
+    { return preview==null?null:(byte[])preview.Clone(); }
 }
 
 internal sealed class ViaLocalStatusIpc : IDisposable
