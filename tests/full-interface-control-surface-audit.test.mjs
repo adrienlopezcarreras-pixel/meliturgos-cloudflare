@@ -127,3 +127,59 @@ test('responsive duplicate controls are limited to the audited autonomy/navigati
 test('owner UI keeps event wiring out of inline HTML attributes', () => {
   assert.equal(/<button\b[^>]*\bonclick\s*=/.test(source), false);
 });
+
+test('cloud quota banner does not describe a pause of local MAX', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const handler = source.split('\n').find(line => line.startsWith('async function loadNeuronBudget()'));
+  assert.ok(handler, 'real browser handler must be present');
+  const button = buttons().find(row => attr(row.attrs, 'id') === 'neuronAddDay');
+  assert.equal(button?.label, '+1 jour cloud');
+  assert.match(attr(button.attrs, 'title'), /inutile pour le moteur local/);
+  const chip = {};
+  const add = {};
+  const clock = 1765324800000;
+  let data = { paused: true, reset_at: new Date(clock + 3660000).toISOString(), remaining: 0, cap: 9000 };
+  const ctx = {
+    qs: selector => selector === '#neuronBudget' ? chip : add,
+    jfetch: async url => {
+      assert.equal(url, '/api/mel/neuron-budget');
+      if (!data) throw new Error('unavailable');
+      return data;
+    },
+    window: {},
+    Date: { now: () => clock, parse: Date.parse },
+  };
+  await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+  assert.equal(chip.textContent, 'Quota IA cloud épuisé · reset dans 1 h 01');
+  assert.equal(add.hidden, false);
+  assert.doesNotMatch(chip.textContent, /Pause budget|reprise dans/);
+  data = { paused: false, remaining: 7000, cap: 9000 };
+  await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+  assert.equal(chip.textContent, 'Neurones cloud : 7000 / 9000');
+  assert.equal(add.hidden, true);
+  data = null;
+  await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+  assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
+});
+
+test('cycle feedback separates runtime veto, no progress and reported progress', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const start = source.indexOf('function autonomyCycleFeedback(');
+  const end = source.indexOf('async function autonomyAction(', start);
+  assert.ok(start >= 0 && end > start);
+  const feedback = runInNewContext(source.slice(start, end) + '\nautonomyCycleFeedback');
+  const label = 'Cycle MEL';
+  assert.equal(feedback(label, {ok:true,status:'MAX2_RUNTIME_DISABLED',advanced:false,progress:{block_reason:'MAX2_RUNTIME_DISABLED'}}),
+    'Cycle MEL : bloqué / en attente (MAX2_RUNTIME_DISABLED)');
+  assert.equal(feedback(label, {status:'MAX2_LOCAL_RUNTIME_DISABLED',max2:{kind:'WAIT'}}),
+    'Cycle MEL : bloqué / en attente (MAX2_LOCAL_RUNTIME_DISABLED)');
+  assert.equal(feedback(label, {status:'OK',advanced:false}), 'Cycle MEL : aucune progression confirmée (OK)');
+  assert.equal(feedback(label, {advanced:true,status:'RUNNING'}), 'Cycle MEL : progression signalée (RUNNING)');
+  assert.equal(feedback(label, {advanced:true,max2:{kind:'WAIT',code:'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED'},progress:{block_reason:'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED'}}),
+    'Cycle MEL : progression signalée ; attente signalée (MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED)');
+  assert.equal(feedback(label, {advanced:true,max2:{kind:'TEACHER_REQUEST_QUEUED',code:'REQUEST_RECORDED'}}),
+    'Cycle MEL : progression signalée (REQUEST_RECORDED)');
+  assert.equal(feedback(label, undefined), 'Cycle MEL : aucune progression confirmée');
+  assert.ok(source.includes("if(feedback)feedback.textContent=autonomyCycleFeedback(label,d?.tick)"));
+  assert.match(source, /exécution IPC et Ollama à confirmer par une preuve de travail/);
+});
