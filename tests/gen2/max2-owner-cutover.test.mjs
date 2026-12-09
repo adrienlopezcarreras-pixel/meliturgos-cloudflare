@@ -234,3 +234,34 @@ test('required MAX2 selection refuses a clean mission without its own grant inst
   assert.deepEqual(job,before);
  }
 });
+
+test('valid existing grant cannot treat malformed repair archives or markers as a clean initial grant',async()=>{
+ for(const evidence of [
+  {max2_repair_archive:{}},{max2_repair_archive:{length:0}},
+  {max2_repair_archive:0},{max2_repair_archive:''},{max2_repair_archive:false},
+  {max2_repair_revision:false},{max2_repair_revision:0},{max2_repair_revision:''}
+ ]){
+  const {job,db,now}=fixture();
+  assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,true);
+  Object.assign(job.result_json,evidence);
+  const before=structuredClone(job);
+  const auth=await readMax2OwnerCutover(db,job,{now,required:true});
+  assert.equal(auth.selected,true);
+  assert.equal(auth.allowed,false);
+  assert.equal(auth.code,'MAX2_OWNER_CUTOVER_REQUIRED');
+  let calls=0;
+  const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+  const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'true',
+    MEL_DEPLOYED_GIT_SHA:workerSha,AI:cloud,MEL_CLOUD_AI:cloud},job,runtimeLeaseOwner:'lease-1'});
+  assert.equal(result.kind,'WAIT');
+  assert.equal(result.code,'MAX2_OWNER_CUTOVER_REQUIRED');
+  assert.equal(result.cloudFallbackAllowed,false);
+  assert.equal(calls,0);
+  assert.deepEqual(job,before);
+ }
+ for(const archive of [undefined,null,[]]){
+  const {job,db,now}=fixture();
+  job.result_json.max2_repair_archive=archive;
+  assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,true);
+ }
+});
