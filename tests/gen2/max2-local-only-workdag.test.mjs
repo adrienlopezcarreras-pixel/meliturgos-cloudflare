@@ -6,7 +6,7 @@ import { bindLocalPcWorkersAi } from '../../src/models/local-pc-model.js';
 import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
 const sha='a'.repeat(40),model='qwen2.5:1.5b';
-async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR',loseLeaseAfterDispatch=false,cloudModel=false,strict=true}={}){
+async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind='AUGMENTIO',maintenance='CLEAR',loseLeaseAfterDispatch=false,cloudModel=false,strict=true,profile='light',cpu=10}={}){
  let cloud=0,commands=0,neuronAccess=0,plan,cmd,session,planJson,finishedAt;
  let dag=await signWorkDagCheckpoint(createWorkDag({id:'dag',jobId:'job',goal:'local only',
   candidateSha:sha,candidateBranch:'candidate/mel-clean-autonomy',nodes:[{id:'one',kind,idempotent:true,payload:{input:'Bonjour'}}]}));
@@ -16,7 +16,7 @@ async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind=
  }};
  const device=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:Date.now()-1,
    metadata:JSON.stringify({remote_access_enabled:true,engine_heartbeat_at:Date.now()-1,engine_version:'1.5.42',local_only_ollama_contract:strict?'v1':null,local_compute_enabled:enabled,
-    local_compute_profile:'light',local_compute_telemetry:{observed_at:Date.now()-1,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:true,active_jobs:0}})});
+    local_compute_profile:profile,local_compute_telemetry:{observed_at:Date.now()-1,cpu_percent:cpu,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:true,active_jobs:0}})});
  const db={prepare(sql){
   if(/mel_ai_neuron/.test(sql))neuronAccess++;
   return {async run(){return {success:true,meta:{changes:0}};},
@@ -45,7 +45,7 @@ async function fixture({enabled=true,backend='ollama-localhost',owner=true,kind=
 test('existing green PC route executes through Companion with durable receipt, zero cloud and no quota access',async()=>{
  const f=await fixture();const result=await runMax2BoundedWorkDag(f.opts);
  assert.equal(result.status,'COMPLETED');assert.equal(result.nodes[0].result.backend,'ollama-localhost');assert.equal(result.nodes[0].result.added_cost,0);
- assert.equal(f.plan.steps[0].payload.model,undefined);assert.equal(f.plan.steps[0].payload.local_only,true);assert.equal(result.nodes[0].result.model,model);assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
+ assert.equal(f.plan.steps[0].payload.model,undefined);assert.equal(f.plan.steps[0].payload.local_only,true);assert.equal(f.plan.steps[0].payload.required_compute_profile,'light');assert.equal(result.nodes[0].result.model,model);assert.equal(f.commands,1);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
  await runMax2BoundedWorkDag(f.opts);assert.equal(f.commands,1);
 });
 test('revoked PC consent and wrong backend never trigger cloud fallback',async()=>{
@@ -89,4 +89,13 @@ test('old green PC engine receives no strict inference command',async()=>{
  const f=await fixture({strict:false});
  await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
  assert.equal(f.commands,0); assert.equal(f.cloud,0); assert.equal(f.dag.nodes[0].status,'PENDING');
+});
+
+
+test('green MAX2 never queues a local command above CPU target or with higher owner profile',async()=>{
+ for(const config of [{cpu:15},{cpu:25},{profile:'balanced'}]){
+  const f=await fixture(config);
+  await assert.rejects(runMax2BoundedWorkDag(f.opts),{code:'MAX2_LOCAL_PC_NOT_READY'});
+  assert.equal(f.commands,0);assert.equal(f.cloud,0);assert.equal(f.neuronAccess,0);
+ }
 });
