@@ -217,6 +217,8 @@ internal sealed class ViaLocalActionJournal
         return Ascii(RevisionSchema+"\n"+revision.ToString(Inv)+"\n"+phase+"\n"+digest+"\n");
     }
     internal void ProvisionRevisionLedger(FileStream held)
+    { ProvisionLedgerCore(held,false); }
+    void ProvisionLedgerCore(FileStream held,bool producer)
     {
         RequireExistingLane(held);
         CheckDirectory(root);
@@ -224,7 +226,7 @@ internal sealed class ViaLocalActionJournal
         // missing/corrupt state or modify a prior store's evidence.
         using(var entries=Directory.EnumerateFileSystemEntries(root).GetEnumerator())
             if(entries.MoveNext())throw new IOException("LOCAL_REVISION_STORE_NOT_EMPTY");
-        WriteNew(RevisionPath(0),RevisionClaim(0,"genesis",storeIdentity));
+        WriteNew(RevisionPath(0),RevisionClaim(0,"genesis",producer?ProducerGenesisIdentity():storeIdentity));
         string path=RevisionIndex();
         using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
         {
@@ -252,11 +254,13 @@ internal sealed class ViaLocalActionJournal
         // Verify genesis on every use and bind the current tail to an
         // authenticated claim. The immutable phase claims are independently
         // checked when their original records are consulted.
-        if(!Same(ReadProtected(RevisionPath(0)),RevisionClaim(0,"genesis",storeIdentity)))
+        var genesis=ReadProtected(RevisionPath(0));
+        bool producerGenesis=Same(genesis,RevisionClaim(0,"genesis",ProducerGenesisIdentity()));
+        if(!producerGenesis&&!Same(genesis,RevisionClaim(0,"genesis",storeIdentity)))
             throw new InvalidDataException("LOCAL_REVISION_GENESIS");
         var claim=Lines(ReadProtected(RevisionPath(head)),4);
         if(claim[0]!=RevisionSchema||claim[1]!=head.ToString(Inv)||
-           (head==0?(claim[2]!="genesis"||claim[3]!=storeIdentity):
+           (head==0?(claim[2]!="genesis"||claim[3]!=(producerGenesis?ProducerGenesisIdentity():storeIdentity)):
            ((claim[2]!="admission"&&claim[2]!="terminal")||!Hex(claim[3],64))))
             throw new InvalidDataException("LOCAL_REVISION_INDEX_CLAIM");
         return head;
@@ -308,6 +312,47 @@ internal sealed class ViaLocalActionJournal
             throw new InvalidDataException("LOCAL_REVISION_RECORD_BINDING");
     }
 
+    // Producer mode is explicitly provisioned at genesis and cannot adopt an
+    // old/raw store. The immutable marker is bound to the existing store and
+    // lane by DPAPI entropy. A partial provisioning blocks use, never resets.
+    string ProducerGenesisIdentity()
+    { return Hash(Ascii("via.local-action-producer-genesis.v1\n"+storeIdentity+"\n")); }
+    string ProducerModePath()
+    { CheckDirectory(root);return Path.Combine(root,"producer-mode.bin"); }
+    byte[] ProducerModeRecord()
+    { return Ascii("via.local-action-producer-mode.v1\n"+storeIdentity+"\n"); }
+    internal void ProvisionProducerLedger(FileStream held)
+    {
+        RequireExistingLane(held);
+        ProvisionLedgerCore(held,true);
+        WriteNew(ProducerModePath(),ProducerModeRecord());
+    }
+    void RequireProducerMode()
+    {
+        if(!Same(ReadProtected(RevisionPath(0)),RevisionClaim(0,"genesis",ProducerGenesisIdentity()))||
+           !Same(ReadProtected(ProducerModePath()),ProducerModeRecord()))
+            throw new InvalidDataException("LOCAL_PRODUCER_STORE_MODE");
+    }
+    void RequireRawMode()
+    {
+        RequireAbsent(ProducerModePath());
+        if(!Same(ReadProtected(RevisionPath(0)),RevisionClaim(0,"genesis",storeIdentity)))
+            throw new InvalidDataException("LOCAL_JOURNAL_RAW_MODE_REQUIRED");
+    }
+    long NextProducerRevision(FileStream held,bool admission)
+    {
+        RequireExistingLane(held);
+        RequireProducerMode();
+        long next=NextRevision(held),head=next-1;
+        string phase=Lines(ReadProtected(RevisionPath(head)),4)[2];
+        if(admission) {
+            if(head%2!=0||(head==0?phase!="genesis":phase!="terminal"))
+                throw new InvalidOperationException("LOCAL_PRODUCER_UNRESOLVED_ADMISSION");
+        } else if(head%2!=1||phase!="admission")
+            throw new InvalidOperationException("LOCAL_PRODUCER_NO_PENDING_ADMISSION");
+        return next;
+    }
+
     // Narrow same-process producer adapter: callers must independently verify
     // local authorization, exact action binding and terminal/post-observation.
     // This object creates no grant and never executes an action or signs a receipt.
@@ -330,8 +375,8 @@ internal sealed class ViaLocalActionJournal
         {
             if(journal==null)throw new ArgumentNullException("journal");
             var intent=new Binding(actionId,attempt,payload,target,context,nativeRequestId,
-                nativeHash,engineHash,journal.NextRevision(held));
-            journal.RecordAdmission(held,intent);
+                nativeHash,engineHash,journal.NextProducerRevision(held,true));
+            journal.RecordAdmissionCore(held,intent);
             // Never hand the caller an admission object before durable commit.
             return new ProducerAdmission(journal,held,intent);
         }
@@ -343,15 +388,23 @@ internal sealed class ViaLocalActionJournal
             // Fail closed after any terminal attempt; no replacement handle,
             // re-admission, automatic retry or inferred terminal is allowed.
             terminalAttempted=true;
-            long revision=journal.NextRevision(held);
+            long revision=journal.NextProducerRevision(held,false);
             if(revision-1!=Intent.Revision)
                 throw new InvalidOperationException("LOCAL_PRODUCER_INTERLEAVED_REVISION");
-            journal.RecordTerminal(held,Intent,revision,verifiedTerminalEvidence);
+            journal.RecordTerminalCore(held,Intent,revision,verifiedTerminalEvidence);
             return revision;
         }
     }
 
+    // Raw journal calls are reserved for non-producer stores (isolated tests
+    // and existing journal clients). Even a damaged marker prevents bypass.
     internal void RecordAdmission(FileStream held,Binding intent)
+    {
+        RequireExistingLane(held);
+        RequireRawMode();
+        RecordAdmissionCore(held,intent);
+    }
+    void RecordAdmissionCore(FileStream held,Binding intent)
     {
         RequireExistingLane(held);
         if(intent==null)throw new ArgumentNullException("intent");
@@ -371,6 +424,12 @@ internal sealed class ViaLocalActionJournal
         CommitRevision(held,intent.Revision,"admission",record);
     }
     internal void RecordTerminal(FileStream held,Binding intent,long revision,byte[] authoritativeEvidence)
+    {
+        RequireExistingLane(held);
+        RequireRawMode();
+        RecordTerminalCore(held,intent,revision,authoritativeEvidence);
+    }
+    void RecordTerminalCore(FileStream held,Binding intent,long revision,byte[] authoritativeEvidence)
     {
         RequireExistingLane(held);
         if(intent==null||revision<=intent.Revision||authoritativeEvidence==null||
