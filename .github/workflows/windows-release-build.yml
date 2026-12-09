@@ -318,7 +318,7 @@ jobs:
         run: npm run check -- --imports-only
       - name: GEN2-59 contract tests
         if: steps.route.outputs.package == 'true'
-        run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs
+        run: node --test tests/gen2/windows-release-contract.test.mjs tests/gen2/windows-adb-wifi-contract.test.mjs tests/gen2/companion-ble-channel.test.mjs tests/windows-companion-powershell-encoding.test.mjs tests/gen2/companion-historical-quarantine-assessment.test.mjs
 
       - name: Cross-session desktop mutex contract
         if: steps.route.outputs.package == 'true'
@@ -608,6 +608,16 @@ jobs:
           )) {
             if (!$log.Contains($marker)) { throw "COMPANION_LIVENESS_EVIDENCE_MISSING:$marker" }
           }
+
+      - name: Qualify historical evidence copy and preparation journal on Windows PowerShell 5.1
+        if: needs.contract.outputs.package == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-historical-evidence-copy.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "HISTORICAL_COPY_FIXTURE_FAILED:$LASTEXITCODE" }
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/companion-historical-preparation-journal.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "HISTORICAL_PREPARATION_FIXTURE_FAILED:$LASTEXITCODE" }
 
       - name: Prove unattended opt-in and immediate local revocation on Windows
         if: needs.contract.outputs.package == 'true'
