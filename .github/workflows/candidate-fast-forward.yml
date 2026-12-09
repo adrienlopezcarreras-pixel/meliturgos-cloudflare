@@ -31,16 +31,28 @@ jobs:
       - name: Coalesce successive main pushes
         if: github.event_name == 'push'
         run: node scripts/ci/candidate-sync-coalescence.mjs
+        id: coalesce
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Fast-forward candidate/mel-clean-autonomy to main
         env:
           GH_TOKEN: ${{ github.token }}
+          NOOP_MAIN: ${{ steps.coalesce.outputs.noop_main }}
+          NOOP_CANDIDATE: ${{ steps.coalesce.outputs.noop_candidate }}
         run: |
           set -euo pipefail
           git fetch --quiet origin main candidate/mel-clean-autonomy
           main_sha="$(git rev-parse origin/main)"
           current_candidate_sha="$(git rev-parse origin/candidate/mel-clean-autonomy)"
+          # A no-op shortcut is valid only for the exact refs it inspected.
+          # If either moved before this writer, restore the normal debounce.
+          if [ -n "$NOOP_MAIN" ] && { [ "$NOOP_MAIN" != "$main_sha" ] || [ "$NOOP_CANDIDATE" != "$current_candidate_sha" ]; }; then
+            echo "CANDIDATE_NOOP_PROOF_SUPERSEDED; restoring coalescence"
+            node scripts/ci/candidate-sync-coalescence.mjs
+            git fetch --quiet origin main candidate/mel-clean-autonomy
+            main_sha="$(git rev-parse origin/main)"
+            current_candidate_sha="$(git rev-parse origin/candidate/mel-clean-autonomy)"
+          fi
           already_equal=false
           if [ "$main_sha" = "$current_candidate_sha" ]; then
             candidate_sha="$main_sha"
