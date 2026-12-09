@@ -321,3 +321,17 @@ test('native engine refresh refuses an unsigned or different publisher before re
   assert.match(refresh.slice(gate,replacement),/SIGNATURE_REJECTED";\s+return false;/);
   assert.match(refresh,/LastEngineRefreshStatus == "SIGNATURE_REJECTED"/);
 });
+
+test('native receipt codec and journal are linked into the actual package, not only isolated fixtures', async () => {
+  const build = await read('scripts/build-windows-release.ps1');
+  const workflow = await read('.github/workflows/windows-release-build.yml');
+  assert.match(build,/windows-companion\\ViaLocalActionReceiptContract\.cs/);
+  assert.match(build,/windows-companion\\ViaLocalActionJournal\.cs/);
+  assert.match(build,/WINDOWS_NATIVE_RECEIPT_SOURCE_MISSING/);
+  const compile = build.slice(build.indexOf('$compileArgs = @('),build.indexOf('& $csc @compileArgs'));
+  assert.match(compile,/\$desktopBuildSource,\s*\$receiptCodecSource,\s*\$receiptJournalSource/);
+  const metadata = workflow.slice(workflow.indexOf('name: Verify native receipt components in the exact packaged executable'),workflow.indexOf('name: Execute real Windows Companion self-test without pairing'));
+  assert.match(metadata,/ReflectionOnlyLoad/);
+  assert.match(metadata,/WINDOWS_NATIVE_RECEIPT_PACKAGE_TYPES_PRESENT=4\/4/);
+  assert.doesNotMatch(metadata,/Start-Process|\.Invoke\(|Provision\(/);
+});
