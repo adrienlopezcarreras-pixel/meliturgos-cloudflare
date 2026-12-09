@@ -15,7 +15,6 @@ on:
       - 'scripts/check-companion-powershell-discovery.mjs'
       - 'scripts/check-companion-resource-stage.mjs'
       - 'scripts/verify-production-companion-mcp.mjs'
-      - 'tests/release-weekly-heavy-proofs.test.mjs'
       - 'scripts/ci/companion-oauth-scope.mjs'
       - 'tests/companion-mcp-oauth.test.mjs'
       - 'scripts/prepare-companion-auth-release.mjs'

@@ -170,17 +170,16 @@ test('decoupled sovereignty refreshes retry only bounded transient pressure and 
   assert.match(workflow,/secret_values_exposed:false/);
 });
 
-test('release installs exact-SHA immutable proof token and dispatches downstream proof before ShardVault launch evidence', async () => {
+test('release installs exact-SHA immutable proof token but leaves heavy downstream certification independent', async () => {
   const workflow=await readFile(new URL('../../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+  const independent=await readFile(new URL('../../.github/workflows/release-downstream-proof-decoupled.yml',import.meta.url),'utf8');
   assert.match(workflow,/MEL_PARALLEL_PROOF_TOKEN:parallelProofToken/);
   assert.match(workflow,/meliturgos-parallel-proof-salt-v1/);
   assert.match(workflow,/MEL_PARALLEL_PROOF_V1:/);
-  assert.match(workflow,/Dispatch decoupled downstream production proofs/);
-  assert.match(workflow,/release-downstream-proof-decoupled\.yml\/dispatches/);
-  assert.match(workflow,/inputs:\{expected_sha:process\.env\.EXPECTED_SHA\}/);
-  const dispatch=workflow.indexOf('Dispatch decoupled downstream production proofs');
-  const shardvault=workflow.indexOf('Prepare and prove production autonomy launch evidence');
-  assert.ok(dispatch>0&&shardvault>dispatch,'parallel proof must be launched before blocking ShardVault evidence');
+  assert.doesNotMatch(workflow,/- name: Dispatch decoupled downstream production proofs/);
+  assert.match(independent,/workflow_dispatch:\s+inputs:\s+expected_sha:/);
+  assert.match(independent,/Require every independent downstream proof/);
+  assert.match(workflow,/Prepare and prove production autonomy launch evidence/);
 });
 
 test('parallel proof auth is narrower than the normal release-smoke token', async () => {

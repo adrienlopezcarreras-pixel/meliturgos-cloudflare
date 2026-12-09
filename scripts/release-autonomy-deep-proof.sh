@@ -899,7 +899,7 @@ NODE
 # Two actually completed critiques and synthesis are STILL required.
 # MEL-COUNCIL-02: deep provider proof is non-blocking while dev-light mode is active.
 if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
-  echo '{"ok":true,"skipped":true,"reason":"DEV_LIGHT_EXTERNAL_AI_PROOFS_PAUSED"}' > production-mel-council-02.json
+  echo '{"ok":false,"skipped":true,"status":"DEFERRED","reason":"ROUTINE_PUBLICATION_EXTERNAL_AI_NOT_CERTIFIED"}' > production-mel-council-02.json
   echo "MEL-COUNCIL-02 deep production proof paused for active roadmap development."
 else
   # Model Council has two phases: independent critique (one bounded
@@ -954,7 +954,7 @@ if [ "$PLAN_CODE" != "200" ]; then
 fi
 
 if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
-  echo '{"ok":true,"skipped":true,"reason":"DEV_LIGHT_EXTERNAL_AI_PROOFS_PAUSED"}' > production-gen2-38-generated.json
+  echo '{"ok":false,"skipped":true,"status":"DEFERRED","reason":"ROUTINE_PUBLICATION_EXTERNAL_AI_NOT_CERTIFIED"}' > production-gen2-38-generated.json
   echo "GEN2-38 AI-generated planning proof paused for active roadmap development."
 else
   # work.plan.generate is read-only/non-persistent; retry once if the
@@ -1045,7 +1045,7 @@ const deepAiPaused=process.env.MEL_RELEASE_DEEP_AI_PROOFS_PAUSED==='true';
 if(!deepAiPaused && (generated?.ok!==true || generated?.result?.ok!==true || generated?.result?.generator?.execution_started!==false || generated?.result?.generator?.persisted!==false)) throw new Error('GEN2_38_ZERO_COST_GENERATION_FAILED');
 if(saved?.ok!==true || !saved?.result?.id) throw new Error('GEN2_38_D1_SAVE_FAILED');
 if(read?.ok!==true || read?.result?.id!==saved?.result?.id || !Array.isArray(read?.result?.tasks)) throw new Error('GEN2_38_D1_READ_FAILED');
-console.log('Production GEN2-38 planning + zero-cost generation + D1 persistence proof passed.');
+console.log(deepAiPaused?'Production GEN2-38 pure planning + D1 persistence passed; live AI generation DEFERRED.':'Production GEN2-38 planning + zero-cost generation + D1 persistence proof passed.');
 NODE
 
 OBS_READINESS_CODE="$(curl --silent --show-error --retry 2 --retry-all-errors --retry-delay 3 --max-time 60 \
@@ -1401,14 +1401,23 @@ console.log(JSON.stringify({
 },null,2));
 NODE
 
-echo "MEL_RELEASE_EVIDENCE_PHASE=ALL_PROOFS_COMPLETE $(date -u +%FT%TZ)"
+if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
+  echo "MEL_RELEASE_EVIDENCE_PHASE=PUBLICATION_PROOFS_COMPLETE_EXTERNAL_AI_DEFERRED $(date -u +%FT%TZ)"
+else
+  echo "MEL_RELEASE_EVIDENCE_PHASE=ALL_PROOFS_COMPLETE $(date -u +%FT%TZ)"
+fi
 echo "Temporary launch bootstrap secret deleted."
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     echo '### MEL production launch readiness'
     echo
-    echo '- Verdict: **GO_FOR_SUPERVISED_AUTONOMY**'
+    if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
+      echo '- Verdict: **PUBLICATION_ONLY — LIVE AI CERTIFICATION DEFERRED**'
+      echo '- MAX activation is not authorized by this publication.'
+    else
+      echo '- Verdict: **GO_FOR_SUPERVISED_AUTONOMY** (subject to all remaining owner and release gates)'
+    fi
     echo "- Exact SHA: \`${EXPECTED_SHA}\`"
     echo '- Fresh SHA-bound system backup: verified'
     echo '- ShardVault recovery: verified'

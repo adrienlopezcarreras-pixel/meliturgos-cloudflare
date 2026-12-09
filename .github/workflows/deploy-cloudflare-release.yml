@@ -61,8 +61,13 @@ on:
         required: false
         default: false
         type: boolean
+      full_certification:
+        description: Explicit owner-approved full live functional certification; routine publication does not activate MAX
+        required: false
+        default: false
+        type: boolean
       owner_max_autorelease:
-        description: Reactivate MAX after verified release (owner/safety pauses remain authoritative)
+        description: Reactivate MAX after full verified release (owner/safety pauses remain authoritative)
         required: false
         default: false
         type: boolean
@@ -113,6 +118,8 @@ jobs:
       queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    outputs:
+      full_certification: ${{ steps.certification.outputs.verified }}
     env:
       RELEASE_BRANCH: ${{ github.event_name == 'workflow_dispatch' && inputs.release_branch || github.ref_name }}
       EXPECTED_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
@@ -130,9 +137,11 @@ jobs:
       # Preserve the internal encrypted backup, restore and exact-SHA proof gates.
       # MUST be restored to 'false' before final validation/closure.
       MEL_ROADMAP_SHARDVAULT_PAUSED: 'true'
-      # TEMPORARY DEV-LIGHT MODE: keep external/deep AI proofs out of the blocking release path.
-      # MUST be restored to 'false' before final roadmap closure.
-      MEL_RELEASE_DEEP_AI_PROOFS_PAUSED: 'false'
+      # Routine publication never authorizes external inference certification or MAX restart.
+      # Existing explicit owner MAX requests select the full legacy certification lane.
+      FULL_RELEASE_CERTIFICATION: ${{ github.event_name == 'workflow_dispatch' && !inputs.autonomous_release && (inputs.full_certification || inputs.owner_max_autorelease || inputs.owner_start_after_verified_release) && 'true' || 'false' }}
+      MEL_RELEASE_DEEP_AI_PROOFS_PAUSED: 'true'
+      HEAVY_PROOFS: 'false'
     steps:
       - name: Require explicit production approval
         shell: bash
@@ -157,6 +166,14 @@ jobs:
             echo "Autonomous workflow_dispatch accepted; exact current main SHA is mandatory."
           else
             test "$APPROVAL" = "DEPLOY_APPROVED"
+          fi
+          if [ "$FULL_RELEASE_CERTIFICATION" = "true" ]; then
+            test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+            test "$APPROVAL" = "DEPLOY_APPROVED"
+            test "$AUTONOMOUS_DISPATCH" = "false"
+            test "$GITHUB_ACTOR" = "${GITHUB_REPOSITORY_OWNER}"
+            test "$COMPANION_DESKTOP_RELEASE" != "true"
+            echo "Explicit owner-approved full certification requested."
           fi
           if [ "$COMPANION_DESKTOP_RELEASE" = "true" ]; then
             test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
@@ -250,7 +267,19 @@ jobs:
       - name: Syntax gate
         run: npm run check
 
+      - name: Reuse only independently successful exact-SHA candidate tests
+        id: candidate_tests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          git checkout -B candidate/release-ci-head "$EXPECTED_SHA"
+          node scripts/release-candidate-test-reuse.mjs
+
       - name: Full test suite
+        if: steps.candidate_tests.outputs.reused != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -1025,45 +1054,31 @@ jobs:
           console.log('Workers AI + Browser Run zero-cost proofs bundled in the exact Worker deployment and still fresh.');
           NODE
 
-      - name: Decide weekly heavy release proofs
+      - name: Select routine publication or explicit full certification
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Browser, file and downstream capability proofs (Browser Run hours and
-          # Workers AI neurons) run on the first release of each UTC week only;
-          # later releases keep deploy and health gates (owner rule, 25/10).
-          MONDAY="$(date -u -d "$(date -u +%Y-%m-%d) -$(( ($(date -u +%u) + 6) % 7 )) days" +%Y-%m-%dT00:00:00Z)"
-          DONE="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-cloudflare-release.yml/runs?status=success&created=>=$MONDAY&per_page=1" --jq '.total_count' || echo 0)"
-          if [ "${DONE:-0}" = "0" ]; then echo "HEAVY_PROOFS=true" >> "$GITHUB_ENV"; else
-            echo "HEAVY_PROOFS=false" >> "$GITHUB_ENV"
-            # Live Council/provider proofs also spend the daily AI budget.
-            echo "MEL_RELEASE_DEEP_AI_PROOFS_PAUSED=true" >> "$GITHUB_ENV"
-          fi
-          echo "Heavy release proofs this week already done: ${DONE:-0}"
-      - name: Check whether the live media proof is due
-        if: env.COMPANION_DESKTOP_RELEASE != 'true'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          MONDAY="$(date -u -d "$(date -u +%Y-%m-%d) -$(( ($(date -u +%u) + 6) % 7 )) days" +%Y-%m-%dT00:00:00Z)"
-          RUNS="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-cloudflare-release.yml/runs?status=success&created=>=$MONDAY&per_page=100" --jq '.workflow_runs[].id')"
-          MEDIA_PROOF_DUE=true
-          for run in $RUNS; do
-            DONE="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[].steps[] | select(.name == "Prove MEL-MEDIA-02 12/12 live on exact deployed SHA" and .conclusion == "success")] | length')"
-            if grep -qE '^[1-9][0-9]*$' <<< "$DONE"; then
-              MEDIA_PROOF_DUE=false
-              break
-            fi
-          done
-          echo "MEDIA_PROOF_DUE=$MEDIA_PROOF_DUE" >> "$GITHUB_ENV"
-          if [ "$MEDIA_PROOF_DUE" = "true" ]; then
-            echo "MEDIA_PROOF_VERIFIED=false" >> "$GITHUB_ENV"
+          if [ "$FULL_RELEASE_CERTIFICATION" = "true" ]; then
+            echo "HEAVY_PROOFS=true" >> "$GITHUB_ENV"
+            echo "MEL_RELEASE_DEEP_AI_PROOFS_PAUSED=false" >> "$GITHUB_ENV"
+            echo "CERTIFICATION_REQUIRED: live Council, generated plan, browser and file proofs."
           else
-            echo "MEDIA_PROOF_VERIFIED=true" >> "$GITHUB_ENV"
+            echo "HEAVY_PROOFS=false" >> "$GITHUB_ENV"
+            echo "MEL_RELEASE_DEEP_AI_PROOFS_PAUSED=true" >> "$GITHUB_ENV"
+            echo "PUBLICATION_ONLY: external functional proofs deferred; no MAX activation."
+          fi
+      - name: Check whether the live media proof is due
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never treat a successful step that deferred capacity, or a proof
+          # for a different SHA, as current MEDIA-02 certification.
+          echo "MEDIA_PROOF_VERIFIED=false" >> "$GITHUB_ENV"
+          if [ "$FULL_RELEASE_CERTIFICATION" = "true" ] && [ "$COMPANION_DESKTOP_RELEASE" != "true" ]; then
+            echo "MEDIA_PROOF_DUE=true" >> "$GITHUB_ENV"
+          else
+            echo "MEDIA_PROOF_DUE=false" >> "$GITHUB_ENV"
+            echo "MEDIA_PROOF_DEFERRED: routine publication; live 12/12 is not certified."
           fi
 
       - name: Verify MEL-MEDIA-02 exact SHA (12/12 or explicit provider-capacity deferral)
@@ -1104,28 +1119,9 @@ jobs:
           echo "Production HTTP verification passed with status ${PROD_STATUS}."
 
 
-      - name: Dispatch decoupled downstream production proofs
-        if: env.HEAVY_PROOFS == 'true'
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          DISPATCH_CODE="$(curl --silent --show-error --max-time 30 \
-            --request POST \
-            --header "Authorization: Bearer ${GITHUB_TOKEN}" \
-            --header "Accept: application/vnd.github+json" \
-            --header "X-GitHub-Api-Version: 2022-11-28" \
-            --data "$(node -e 'process.stdout.write(JSON.stringify({ref:"main",inputs:{expected_sha:process.env.EXPECTED_SHA}}))')" \
-            --output /tmp/downstream-proof-dispatch.json \
-            --write-out '%{http_code}' \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/release-downstream-proof-decoupled.yml/dispatches" || true)"
-          if [ "${DISPATCH_CODE}" != "204" ]; then
-            echo "Decoupled downstream proof dispatch returned HTTP ${DISPATCH_CODE}."
-            test ! -s /tmp/downstream-proof-dispatch.json || cat /tmp/downstream-proof-dispatch.json
-            exit 53
-          fi
-          echo "Decoupled downstream proofs dispatched for exact SHA ${EXPECTED_SHA}; release continues independently."
+      # Independent downstream proofs remain available through their own exact-SHA
+      # workflow. Never launch them concurrently with the identical inline
+      # browser/file proofs, or as a side effect of a routine publication.
 
       # Keep autonomy evidence bounded separately from the overall deploy job.
       # Fast production liveness is a blocking rollback gate BEFORE long autonomy proofs.
@@ -1398,6 +1394,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Record full functional certification for this release
+        id: certification
+        if: success() && env.FULL_RELEASE_CERTIFICATION == 'true' && env.MEDIA_PROOF_VERIFIED == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$HEAVY_PROOFS" = "true"
+          test "$MEL_RELEASE_DEEP_AI_PROOFS_PAUSED" = "false"
+          test "$MEDIA_PROOF_VERIFIED" = "true"
+          echo "verified=true" >> "$GITHUB_OUTPUT"
+          echo "Full live functional gates executed; owner authorization remains independently required."
+
       - name: Read durable MAX choice after verified production proofs
         if: success()
         shell: bash
@@ -1425,7 +1433,7 @@ jobs:
       # running: MAX on before a push deploy is restored after the same verified
       # checks. An owner pause stays a pause.
       - name: Keep MAX disabled after hardening release
-        if: success() && (env.MEDIA_PROOF_VERIFIED != 'true' || !(env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true') || env.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true')
+        if: success() && (steps.certification.outputs.verified != 'true' || env.MEDIA_PROOF_VERIFIED != 'true' || !(env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true') || env.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true')
         shell: bash
         run: |
           set -euo pipefail
@@ -1452,7 +1460,7 @@ jobs:
 
       - name: Re-enable MAX 100% after verified autonomous release
         id: restore_max
-        if: success() && env.MEDIA_PROOF_VERIFIED == 'true' && (env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true') && env.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'
+        if: success() && steps.certification.outputs.verified == 'true' && env.MEDIA_PROOF_VERIFIED == 'true' && (env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true') && env.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'
         shell: bash
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -1692,9 +1700,27 @@ jobs:
       expected_sha: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha || github.sha }}
     secrets: inherit
 
+  full-autonomy-certification:
+    name: full-autonomy-certification
+    needs: [deploy, post-release-health]
+    if: needs.deploy.outputs.full_certification == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Require actual full certification and post-release health
+        env:
+          CERTIFICATION: ${{ needs.deploy.outputs.full_certification }}
+          HEALTH: ${{ needs.post-release-health.result }}
+        run: |
+          test "$CERTIFICATION" = "true"
+          test "$HEALTH" = "success"
+
   resume-verified-repair:
     name: resume-verified-repair
-    needs: [deploy, post-release-health]
+    needs: [deploy, post-release-health, full-autonomy-certification]
+    if: needs.full-autonomy-certification.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

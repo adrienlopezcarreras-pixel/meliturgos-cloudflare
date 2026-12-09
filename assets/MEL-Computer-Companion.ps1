@@ -5998,6 +5998,158 @@ function Enter-ViaExecutionCycle {
     return $null
   }
 }
+# Pure activation proposal codec: exact agreed candidate bytes, no OS access,
+# authority, network, signing or action. The caller must supply independently
+# verified observations and a real local grant; hashes alone grant nothing.
+function Get-ViaLocalBindingDigest([string[]]$Lines) {
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($Lines -join "`n") + "`n"))).Replace('-','').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+}
+function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
+  $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','action_id','attempt',
+    'slot_id','slot_revision','slot_until_unix_ms','observed_unix_ms','valid_until_unix_ms','grant_evidence_sha256',
+    'client_sha256','native_sha256','engine_sha256','foreground_hwnd','foreground_pid','foreground_thread','foreground_creation_filetime')
+  if ($null -eq $Fields -or $Fields.Count -ne $names.Count -or $NativeNonce -cnotmatch '\A[0-9a-f]{32}\z' -or
+      $NativeNonce -ceq ('0'*32)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
+  $f=[ordered]@{}
+  foreach ($name in $names) {
+    if ($Fields.Keys -cnotcontains $name -or $Fields[$name] -isnot [string]) { throw 'VIA_LOCAL_BINDING_FIELD' }
+    $value=$Fields[$name]
+    if ($name -clike '*_sha256' -or $name -cin @('action_id','slot_id')) {
+      if ($value -cnotmatch '\A[0-9a-f]{64}\z' -or $value -ceq ('0'*64)) { throw 'VIA_LOCAL_BINDING_HASH_INVALID' }
+    } else {
+      [long]$number=0
+      if ($value -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+          -not [long]::TryParse($value,[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture,[ref]$number) -or $number -le 0) { throw 'VIA_LOCAL_BINDING_NUMBER' }
+      if ($name -cin @('pid','thread','session','foreground_pid','foreground_thread') -and $number -gt [int]::MaxValue) { throw 'VIA_LOCAL_BINDING_NUMBER' }
+    }
+    $f[$name]=$value
+  }
+  $observed=[long]$f.observed_unix_ms; $until=[long]$f.valid_until_unix_ms
+  if ([long]$f.attempt -gt 4 -or $f.hwnd -ceq $f.foreground_hwnd -or $until -le $observed -or
+      $until-$observed -gt 5000 -or $until -gt [long]$f.slot_until_unix_ms) { throw 'VIA_LOCAL_BINDING_CONTEXT' }
+  $payload=Get-ViaLocalBindingDigest @('via.local-action.activation-payload.v1','windows.window.activate',$f.hwnd,'notepad')
+  $target=Get-ViaLocalBindingDigest @('via.local-action.activation-target.v1',$f.hwnd,$f.pid,$f.thread,$f.session,$f.creation_filetime,'notepad',$f.image_sha256,$f.title_sha256)
+  $context=Get-ViaLocalBindingDigest @('via.local-action.activation-context.v1',$f.action_id,$f.attempt,$payload,$target,$NativeNonce,
+    $f.slot_id,$f.slot_revision,$f.slot_until_unix_ms,$f.observed_unix_ms,$f.valid_until_unix_ms,$f.grant_evidence_sha256,
+    $f.client_sha256,$f.native_sha256,$f.engine_sha256,$f.foreground_hwnd,$f.foreground_pid,$f.foreground_thread,$f.foreground_creation_filetime,'LOCAL_ONLY')
+  return [pscustomobject]@{payload_sha256=$payload;target_sha256=$target;context_sha256=$context;fields=$f}
+}
+
+# In-process preflight state, single engine STA only. No marker, disk
+# write, lane acquisition or action at issue/seal. Restart invalidates all
+# outstanding nonces. These helpers are deliberately not exposed by IPC.
+$script:ViaLocalPreflight=$null
+function New-ViaLocalPreflightNonce {
+  $prior=$script:ViaLocalPreflight
+  if ($null -ne $prior -and $prior.clock.ElapsedMilliseconds -lt 5000) { throw 'VIA_LOCAL_PREFLIGHT_BUSY' }
+  $script:ViaLocalPreflight=$null
+  $nonce=[Guid]::NewGuid().ToString('N')
+  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null}
+  return $nonce
+}
+function Get-ViaLocalPreflightState([string]$NativeNonce) {
+  $state=$script:ViaLocalPreflight
+  if ($null -eq $state -or $state.nonce -cne $NativeNonce -or $state.clock.ElapsedMilliseconds -ge 5000) { throw 'VIA_LOCAL_PREFLIGHT_UNKNOWN_OR_EXPIRED' }
+  return $state
+}
+# Internal caller must obtain verified fields and a real owner grant after
+# issuance. Merely sealing hashes is not authentication or consent.
+function Seal-ViaLocalPreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -ne $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_ALREADY_SEALED' }
+  $binding=Get-ViaLocalActivationBinding $Fields $NativeNonce
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+  $state.binding=$binding
+  # Return only copies of scalar values, not the retained mutable dictionary.
+  return [pscustomobject]@{native_nonce=$NativeNonce;payload_sha256=$binding.payload_sha256;target_sha256=$binding.target_sha256;context_sha256=$binding.context_sha256}
+}
+# Compare exact freshly checked fields against the independently retained
+# preflight. Caller must perform real peer/owner/target/slot verification.
+# This helper is called only under the engine's execution lease in production.
+function Consume-ViaLocalPreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -eq $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_NOT_SEALED' }
+  $binding=Get-ViaLocalActivationBinding $Fields $NativeNonce
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+  if ($binding.payload_sha256 -cne $state.binding.payload_sha256 -or $binding.target_sha256 -cne $state.binding.target_sha256 -or
+      $binding.context_sha256 -cne $state.binding.context_sha256 -or $ExpectedContextHash -cne $state.binding.context_sha256) { throw 'VIA_LOCAL_PREFLIGHT_BINDING_MISMATCH' }
+  # Consume before disk write: any later failure forbids reuse of this nonce.
+  $script:ViaLocalPreflight=$null
+  return $binding
+}
+
+# Local-only preparation primitive for the future authenticated adapter.
+# No production caller yet: this is NOT admission, consent, execution,
+# terminal evidence, or permission to clear the quarantine marker.
+# The adapter must independently bind the original action bytes, authenticate
+# the peer and recheck STOP/consent/slot/target before any native side effect.
+# This function owns the actual shared lane lock; caller owns the returned
+# live handle, and must dispose it on every exit. The marker survives disposal.
+function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
+  if ($null -eq $Fields -or [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
+  # Use the same fixed local directory and file names as the existing engine.
+  if (Test-ViaLocalSlotQuarantined) { throw 'VIA_LOCAL_BINDING_QUARANTINED' }
+  $directory=[IO.Path]::GetFullPath($MelDir)
+  if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory -or
+      $script:SignedReceiptJournal -cne ($script:ResultJournal+'.signed')) { throw 'VIA_LOCAL_BINDING_JOURNAL_PATH' }
+  $lease=Enter-ViaExecutionCycle
+  if ($null -eq $lease) { throw 'VIA_LOCAL_BINDING_LANE_BUSY' }
+  $handedOff=$false
+  try {
+    if ((Test-ViaLocalSlotQuarantined) -or (Test-ViaExecutionIntentPending)) { throw 'VIA_LOCAL_BINDING_PENDING' }
+    foreach ($pending in @($script:ResultJournal,$script:SignedReceiptJournal,($script:SignedReceiptJournal+'.invalid'))) {
+      try { [void][IO.File]::GetAttributes($pending); throw 'VIA_LOCAL_BINDING_PENDING' }
+      catch { if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { throw } }
+    }
+    $leaf=[IO.Path]::GetFileName($script:ResultJournal)
+    $quarantine=[IO.Directory]::EnumerateFileSystemEntries($directory,($leaf+'.quarantine-*'),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
+    try { if ($quarantine.MoveNext()) { throw 'VIA_LOCAL_BINDING_PENDING' } }
+    finally { $quarantine.Dispose() }
+    # Revalidate the exact retained nonce, not a nonce chosen by the client.
+    # No native side effect is implemented here. A real adapter still must
+    # authenticate, verify consent, STOP, target and slot under this lease.
+    $session=[Diagnostics.Process]::GetCurrentProcess()
+    try { $engineSession=$session.SessionId } finally { $session.Dispose() }
+    if ($engineSession -le 0 -or [string]$Fields['session'] -cne $engineSession.ToString([Globalization.CultureInfo]::InvariantCulture)) { throw 'VIA_LOCAL_BINDING_SESSION' }
+    $binding=Consume-ViaLocalPreflight $Fields $NativeNonce $ExpectedContextHash
+    $nonce=$NativeNonce
+    $record=[ordered]@{
+      schema='via.native-local-pending-binding.v1'; state='PREPARED_UNCERTAIN_NO_REPLAY'
+      device_id=[string]$ComputerId; action_id=$binding.fields.action_id; attempt=[int]$binding.fields.attempt
+      payload_sha256=$binding.payload_sha256; target_sha256=$binding.target_sha256; context_sha256=$binding.context_sha256
+      native_nonce=$nonce; engine_pid=[int]$PID; engine_session=[int]$engineSession
+      issued_unix=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); mode='LOCAL_ONLY'
+      activation_fields=$binding.fields
+    }
+    $marker=Join-Path $directory 'via-local-slot-unreconciled.v1'
+    # Existing create-only DPAPI journal writer; preserve any partial/conflicting
+    # marker. Never delete or retry an uncertain binding in this primitive.
+    Save-CommandResult $record $marker
+    if ([IO.File]::GetAttributes($marker) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { throw 'VIA_LOCAL_BINDING_MARKER_PATH' }
+    $stream=[IO.FileStream]::new($marker,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+      if ($stream.Length -le 0 -or $stream.Length -gt 65536) { throw 'VIA_LOCAL_BINDING_MARKER_SIZE' }
+      $cipher=New-Object 'byte[]' ([int]$stream.Length); $offset=0
+      while ($offset -lt $cipher.Length) {
+        $count=$stream.Read($cipher,$offset,$cipher.Length-$offset)
+        if ($count -le 0) { throw 'VIA_LOCAL_BINDING_MARKER_TRUNCATED' }
+        $offset+=$count
+      }
+      $encoding=[Text.UTF8Encoding]::new($false,$true)
+      $saved=$encoding.GetString([Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+      $expected=$record | ConvertTo-Json -Depth 12 -Compress
+      if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
+    } finally { $stream.Dispose() }
+    $result=[pscustomobject]@{lease=$lease;binding=$record}
+    $handedOff=$true
+    return $result
+  } finally { if (-not $handedOff) { $lease.Dispose() } }
+}
+
 # A single durable pre-action intent is shared by the two polling lanes.
 # Only its creating process can retire it on a matching terminal ACK.
 # A restarted process must preserve it pending authorized reconciliation.

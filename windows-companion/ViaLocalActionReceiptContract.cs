@@ -324,20 +324,20 @@ internal static class ViaLocalActionReceiptContract
     {
         readonly byte[] canonical;
         readonly long approved, expires, slotUntil;
-        internal LocalConsent(string grantId,string ownerSidHash,int ownerSession,string actionId,int attempt,
+        internal LocalConsent(string approvalId,string ownerSidHash,string deviceHash,string actionId,int attempt,
             string payload,string target,string slotId,long slotRevision,long slotUntilMs,long approvedMs,long expiresMs,
-            string clientHash,string nativeHash,string engineHash)
+            string clientHash,string nativeHash,string engineHash,long consentRevision)
         {
-            if(!NonzeroHex(grantId,32)||ownerSession<=0||attempt<1||attempt>4||slotRevision<=0||
+            if(attempt!=1||consentRevision<=0||slotRevision<=0||
                 approvedMs<=0||expiresMs<=approvedMs||expiresMs-approvedMs>60000||slotUntilMs<expiresMs)
                 throw new ArgumentException("LOCAL_CONSENT_INTERVAL_OR_ID");
-            foreach(string value in new[]{ownerSidHash,actionId,payload,target,slotId,clientHash,nativeHash,engineHash})
+            foreach(string value in new[]{approvalId,ownerSidHash,deviceHash,actionId,payload,target,slotId,clientHash,nativeHash,engineHash})
                 if(!NonzeroHex(value,64))throw new ArgumentException("LOCAL_CONSENT_HASH");
             approved=approvedMs;expires=expiresMs;slotUntil=slotUntilMs;
             canonical=Encoding.ASCII.GetBytes(String.Join("\n",new[]{
-                "via.companion.local-activation-consent.v1",grantId,ownerSidHash,ownerSession.ToString(Inv),
+                "via.local-action.activation-owner-consent.v1",approvalId,ownerSidHash,deviceHash,
                 actionId,attempt.ToString(Inv),payload,target,slotId,slotRevision.ToString(Inv),slotUntilMs.ToString(Inv),
-                approvedMs.ToString(Inv),expiresMs.ToString(Inv),clientHash,nativeHash,engineHash,"LOCAL_ONLY"})+"\n");
+                approvedMs.ToString(Inv),expiresMs.ToString(Inv),clientHash,nativeHash,engineHash,consentRevision.ToString(Inv),"LOCAL_ONLY","ATTENDED_SINGLE_ACTIVATION"})+"\n");
         }
         static bool NonzeroHex(string value,int length)
         {
@@ -358,7 +358,7 @@ internal static class ViaLocalActionReceiptContract
                 validUntilMs-observedMs>5000||validUntilMs>expires||validUntilMs>slotUntil)
                 throw new ArgumentException("LOCAL_CONSENT_NONCE_INTERVAL");
             string approvalHash=BitConverter.ToString(Digest(canonical)).Replace("-","").ToLowerInvariant();
-            return Encoding.ASCII.GetBytes(String.Join("\n",new[]{"via.companion.local-activation-grant-binding.v1",
+            return Encoding.ASCII.GetBytes(String.Join("\n",new[]{"via.local-action.activation-consent-evidence.v1",
                 approvalHash,nonce,observedMs.ToString(Inv),validUntilMs.ToString(Inv),"LOCAL_ONLY"})+"\n");
         }
     }

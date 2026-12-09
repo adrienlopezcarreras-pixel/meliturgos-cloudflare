@@ -33,7 +33,13 @@ test('OAuth automatic qualification runs once per feature PR and retains main pu
   const paths = s => [...s.matchAll(/^      - '([^']+)'$/gm)].map(m => m[1]).sort();
   assert.match(push, /^  push:\n    branches: \[main\]\n    paths:/);
   assert.doesNotMatch(pull, /branches(?:-ignore)?:/);
-  assert.deepEqual(paths(push), paths(pull));
+  // Release-only contracts are covered on the PR and by exact-SHA candidate CI.
+  const releaseContract = 'tests/release-weekly-heavy-proofs.test.mjs';
+  assert.ok(paths(pull).includes(releaseContract));
+  assert.ok(!paths(push).includes(releaseContract));
+  assert.deepEqual(paths(push), paths(pull).filter(p => p !== releaseContract));
+  const candidate = readFileSync(new URL('../.github/workflows/full-candidate-ci.yml', import.meta.url), 'utf8');
+  assert.match(candidate, /npm test/);
   assert.match(text, /^  workflow_dispatch:/m);
   assert.match(text, /node-version: '24'/);
   assert.match(text, /npx wrangler deploy --dry-run/);
