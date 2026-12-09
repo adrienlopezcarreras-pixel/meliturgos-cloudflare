@@ -78,12 +78,24 @@ internal static class ViaLocalStatusIpcSmoke
         try{
             string hash;using(var sha=SHA256.Create())using(var file=File.OpenRead(Process.GetCurrentProcess().MainModule.FileName))hash=Hex(sha.ComputeHash(file));
             string name="VIA.Companion.LocalStatus.test."+Guid.NewGuid().ToString("N");
+            bool missingSourceDenied=false;
+            try { using(var invalid=ViaLocalStatusIpc.CreateReceiptConsultation(hash,hash,hash,hash,hash,hash,hash,null)){} }
+            catch(InvalidOperationException){missingSourceDenied=true;}
+            Check(missingSourceDenied,"RECEIPT_WITHOUT_DURABLE_SOURCE_ACCEPTED");
+            Console.WriteLine("PASS RECEIPT_WITHOUT_DURABLE_SOURCE_DENIED");
             using(var key=CngKey.Create(CngAlgorithm.ECDsaP256))using(var pub=CngKey.Import(key.Export(CngKeyBlobFormat.EccPublicBlob),CngKeyBlobFormat.EccPublicBlob)){
                 if(Process.GetCurrentProcess().SessionId==0){
                     bool denied=false;try{using(var invalid=new ViaLocalStatusIpc(name,hash,key,()=>new[]{"1.5.43","READY"})){}}
                     catch(InvalidOperationException){denied=true;}
                     Check(denied,"SESSION_ZERO_ACCEPTED");Console.WriteLine("SESSION_ZERO_DENIED; INTERACTIVE_IPC_NOT_EXERCISED");return 0;
                 }
+                using(var wrongKey=CngKey.Create(CngAlgorithm.ECDsaP256))
+                using(var wrong=new ViaLocalStatusIpc(ViaLocalActionReceiptContract.PipeName,hash,wrongKey,()=>new[]{"1.5.43","READY"})) {
+                    bool denied=false;
+                    try { wrong.Start(); } catch(InvalidOperationException){denied=true;}
+                    Check(denied,"STATUS_KEY_ON_RECEIPT_PIPE_ACCEPTED");
+                }
+                Console.WriteLine("PASS STATUS_KEY_ON_RECEIPT_PIPE_DENIED");
                 using(var server=new ViaLocalStatusIpc(name,hash,key,()=>new[]{"1.5.43",state},Diagnostic)){
                     server.Start();
                     Verify(Exchange(name,Request('a')),'a',"READY",pub);
