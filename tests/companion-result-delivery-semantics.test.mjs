@@ -27,7 +27,10 @@ test('Windows companion journals a single encrypted terminal outcome and replays
  assert.match(flush,/Invoke-MelJson -Path "\/api\/computer\/v1\/result"/);
  assert.match(flush,/\$ack\.ok -ne \$true/);
  assert.match(flush,/File]::Delete\(\$script:ResultJournal\)/);
- assert.match(ps,/if \(-not \(Flush-CommandResult\)\) \{ Start-Sleep -Seconds 2; continue \}/);
+ const loop=ps.slice(ps.lastIndexOf('while (-not $script:MelExitRequested)'));
+ assert.match(loop,/if \(-not \(Flush-CommandResult\)\) \{ \$retryDelayMs = 2000; continue \}/);
+ assert.match(loop,/\$executionCycle\.Dispose\(\) \}\s+if \(\$retryDelayMs -gt 0\) \{ Start-Sleep -Milliseconds \$retryDelayMs \}/);
+ assert.ok(loop.indexOf('Flush-CommandResult')<loop.indexOf('/api/computer/v1/commands'));
  const process=ps.split('function Process-Command($command) {')[1]?.split('\n\$trayResources')[0];
  assert.ok(process);
  assert.equal((process.match(/Submit-CommandResult \$body/g)||[]).length,3);
