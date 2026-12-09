@@ -64,3 +64,50 @@ export function evaluateCouncilReleaseProof(body) {
   return verdict('MEL_COUNCIL_02_VERIFIED');
 }
 
+
+// HTTP error diagnostics are deliberately narrower than internal audit data.
+// Provider-controlled uppercase strings may be secrets. Only reviewed codes
+// and bounded arrays cross this boundary, never identities or raw payloads.
+const HTTP_COUNCIL_FAILURE_DETAILS = new Set([
+ 'PROVIDER_FAILED','PROVIDER_POOL_UNAVAILABLE','PROVIDER_TIMEOUT','PROVIDER_ABORTED',
+ 'PROVIDER_CIRCUIT_OPEN','SCHEDULER_ABORTED','SCHEDULER_DEADLOCK',
+ 'EMPTY_PROVIDER_RESPONSE','EMPTY_WORKERS_AI_RESPONSE','COUNCIL_EMPTY_SYNTHESIS',
+ 'AI_PROVIDER_RESPONSE_TOO_LARGE','AI_BINDING_MISSING','WORKERS_AI_BINDING_UNAVAILABLE',
+ 'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED','WORKERS_AI_MODEL_REQUIRED',
+ 'COUNCIL_LOCAL_SUBSTITUTE_REFUSED','COUNCIL_DUPLICATE_PROVIDER_MODEL',
+ 'AUGMENTIO_PROVIDER_DISABLED','AUGMENTIO_PROVIDER_IDENTITY_CHANGED',
+ 'COUNCIL_PROVIDER_IDENTITY_CHANGED',
+ 'ZERO_EURO_PROVENANCE_REQUIRED','ZERO_EURO_ADDED_COST_UNKNOWN',
+ 'ZERO_EURO_ADDED_COST_NOT_ZERO','ZERO_EURO_AUTHORIZATION_REQUIRED',
+ 'ZERO_EURO_COST_UNKNOWN','ZERO_EURO_BUDGET_EXCEEDED',
+]);
+const HTTP_DETAIL_CODES = new Set([
+ 'COUNCIL_PROVIDER_POOL_UNAVAILABLE','COUNCIL_NO_ELIGIBLE_PROVIDER',
+ 'COUNCIL_ALL_PROVIDERS_FAILED','COUNCIL_SYNTHESIS_FAILED',
+]);
+const safeHttpDetail = value => typeof value === 'string' && HTTP_COUNCIL_FAILURE_DETAILS.has(value)
+ ? value : 'PROVIDER_FAILURE_REDACTED';
+const boundedDetails = (rows, getCode) => Array.isArray(rows)
+ ? rows.slice(0,8).map(row=>safeHttpDetail(getCode(row))) : [];
+export function councilHttpFailureDetails(error) {
+ if(!HTTP_DETAIL_CODES.has(error?.code))return {};
+ const failure_codes=boundedDetails(error.failures,row=>row?.code);
+ const rejection_codes=boundedDetails(error.rejections,row=>row?.code);
+ const diagnostic_codes=boundedDetails(error.diagnostic_codes,code=>code).slice(0,4);
+ return {
+  ...(failure_codes.length?{failure_codes}:{}),
+  ...(rejection_codes.length?{rejection_codes}:{}),
+  ...(diagnostic_codes.length?{diagnostic_codes}:{}),
+ };
+}
+// The release reader must not trust an HTTP response merely because the
+// server was intended to sanitize it.
+export function sanitizeCouncilHttpFailureDetails(body, code) {
+ if(!HTTP_DETAIL_CODES.has(code))return {};
+ return councilHttpFailureDetails({
+  code,
+  failures:Array.isArray(body?.failure_codes)?body.failure_codes.slice(0,8).map(code=>({code})):[],
+  rejections:Array.isArray(body?.rejection_codes)?body.rejection_codes.slice(0,8).map(code=>({code})):[],
+  diagnostic_codes:body?.diagnostic_codes,
+ });
+}
