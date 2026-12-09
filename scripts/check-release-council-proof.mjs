@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 
-import { evaluateCouncilReleaseProof } from '../src/models/model-council-evidence.js';
+import { evaluateCouncilReleaseProof, sanitizeCouncilHttpFailureDetails } from '../src/models/model-council-evidence.js';
 export { evaluateCouncilReleaseProof } from '../src/models/model-council-evidence.js';
 
 const HTTP_FAILURE_CODES = new Set([
@@ -23,7 +23,7 @@ export function classifyCouncilHttpFailure(body) {
   const candidates = [body?.code, body?.error?.code, body?.result?.code,
     body?.result?.error?.code, body?.error_code, body?.error];
   const code = candidates.find(value => typeof value === 'string' && HTTP_FAILURE_CODES.has(value));
-  return { ok: false, code: 'MEL_COUNCIL_02_HTTP_FAILURE', diagnostic_code: code || 'UNAVAILABLE' };
+  return { ok: false, code: 'MEL_COUNCIL_02_HTTP_FAILURE', diagnostic_code: code || 'UNAVAILABLE', ...sanitizeCouncilHttpFailureDetails(body, code) };
 }
 
 export async function checkCouncilReleaseFile(path) {
