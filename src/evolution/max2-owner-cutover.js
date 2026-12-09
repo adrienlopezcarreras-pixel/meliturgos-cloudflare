@@ -109,7 +109,8 @@ export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false
  try{
   const row=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
   const raw=JSON.parse(row?.metadata_json||'{}'),stored=raw.max2_cutover;
-  const selected=marked||stored?.jobId===job.id;
+  // An explicitly required MAX2 handoff must never return the legacy lane.
+  const selected=required||marked||stored?.jobId===job.id;
   if(!selected)return {selected:false,allowed:false,code:null};
   const grant=normalizeMax2OwnerCutover(stored);
   if(!grant||!jobMatches(job,grant)||!await verifyMax2RepairGrantBinding(job,grant))return wait('MAX2_OWNER_CUTOVER_REQUIRED',true);
