@@ -878,7 +878,7 @@ else
     --data '{"id":"model.council","input":{"request":{"prompt":"Production release proof: independently critique whether an exact-SHA deployment gate is safer than an unpinned deployment. Keep the answer concise."},"capability":"GENERAL","maxCandidates":4,"timeoutMs":15000}}' \
     --output production-mel-council-02.json \
     --write-out '%{http_code}' \
-    "${BASE_URL}/api/gen2/capabilities/execute" || true)"
+    "${BASE_URL}/api/gen2/capabilities/execute")" || COUNCIL_CODE=000
   if [ "${COUNCIL_CODE}" != "200" ]; then
     echo "MEL-COUNCIL-02 production Council returned HTTP ${COUNCIL_CODE}."
     node scripts/check-release-council-proof.mjs production-mel-council-02.json --http-failure || true
