@@ -22,6 +22,8 @@ export function isMax2LocalMission(env, job) {
   const result = job?.result_json;
   const journal = result?.max2_local_journal;
   return isMax2LocalOnly(env, result?.work_dag) ||
+    job?.plan_json?.max2_execution_policy === 'LOCAL_ONLY' ||
+    job?.plan_json?.preflight?.execution_policy === 'LOCAL_ONLY' ||
     result?.max2_implementation_intent?.executionPolicy === 'LOCAL_ONLY' ||
     (journal != null && (!Array.isArray(journal) || journal.length > 0));
 }
