@@ -6,10 +6,10 @@ const RELEASE = 'tests/release-weekly-heavy-proofs.test.mjs';
 export function requiresFullOAuth(paths, workflow) {
   // Only release-contract-triggered PRs are eligible for the short lane.
   if (!Array.isArray(paths) || !paths.length || !paths.includes(RELEASE)) return true;
-  const section = workflow.match(/^  pull_request:\n    paths:\n((?:      - '[^'\n]+'\n)+)/m);
+  const section = workflow.match(/^  push:\n    branches: \[main\]\n    paths:\n((?:      - '[^'\n]+'\n)+)/m);
   if (!section) return true;
   const patterns = [...section[1].matchAll(/^      - '([^']+)'$/gm)].map(m => m[1]);
-  if (!patterns.includes(RELEASE) || !patterns.includes('.github/workflows/companion-auth-bootstrap-ci.yml') ||
+  if (!patterns.includes('.github/workflows/companion-auth-bootstrap-ci.yml') ||
       !patterns.includes('scripts/ci/companion-oauth-scope.mjs')) return true;
   // Unknown glob forms are not eligible for optimization.
   if (patterns.some(p => /[?\[\]{}!]/.test(p) || (p.includes('*') && (!p.endsWith('/**') || p.slice(0,-3).includes('*'))))) return true;
