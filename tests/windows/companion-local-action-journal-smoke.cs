@@ -245,11 +245,15 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2')),
                     "PRODUCER_REQUIRES_PROVISION");
                 Check(Directory.GetFiles(producerDir).Length==0,"PRODUCER_NO_IMPLICIT_PROVISION");
-                producerJournal.ProvisionRevisionLedger(held);
+                producerJournal.ProvisionProducerLedger(held);
                 var producer=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2'));
                 Check(producer.Intent.Revision==1&&producerJournal.NextRevision(held)==2,"PRODUCER_ADMISSION_DURABLE_BEFORE_RETURN");
                 string before=Snapshot(producerDir);
                 Reject(()=>producerJournal.ReadTerminal(Query('a',1),H('1'),H('2')),"PRODUCER_ADMISSION_IS_NOT_TERMINAL");
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2')),"PRODUCER_PENDING_BLOCKS_SECOND_ADMISSION");
+                Reject(()=>producerJournal.RecordAdmission(held,Binding('d',1,2)),"PRODUCER_RAW_ADMISSION_REFUSED");
+                Reject(()=>producerJournal.RecordTerminal(held,producer.Intent,2,evidence),"PRODUCER_RAW_TERMINAL_REFUSED");
+                Check(before==Snapshot(producerDir),"PRODUCER_PENDING_REJECTIONS_NO_WRITE");
                 Exception crossThread=null;
                 var worker=new System.Threading.Thread(()=>{try{producer.Complete(evidence);}catch(Exception ex){crossThread=ex;}});
                 worker.Start();worker.Join();
@@ -266,18 +270,44 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>interrupted.Complete(evidence),"PRODUCER_NO_RETRY_AFTER_FAILED_TERMINAL");
                 Check(pendingSnapshot==Snapshot(producerDir),"PRODUCER_FAILED_TERMINAL_PRESERVES_ADMISSION");
             }
-            ViaLocalActionJournal.ProducerAdmission stale;
-            using(var held=OpenLane(lane))
-                stale=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2'));
+            producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
             using(var held=OpenLane(lane)) {
                 string before=Snapshot(producerDir);
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2')),"PRODUCER_UNRESOLVED_BLOCKS_AFTER_REOPEN");
+                Reject(()=>producerJournal.ProvisionProducerLedger(held),"PRODUCER_CANNOT_RESET_PENDING");
+                Reject(()=>producerJournal.ReadTerminal(Query('b',1),H('1'),H('2')),"PRODUCER_PENDING_NOT_TERMINAL_AFTER_REOPEN");
+                Check(before==Snapshot(producerDir),"PRODUCER_REOPEN_REJECTIONS_NO_WRITE");
+            }
+            string staleDir=Path.Combine(root,"producer-stale");
+            Directory.CreateDirectory(staleDir);
+            var staleJournal=new ViaLocalActionJournal(staleDir,lane,H('a'));
+            ViaLocalActionJournal.ProducerAdmission stale;
+            using(var held=OpenLane(lane)) {
+                staleJournal.ProvisionProducerLedger(held);
+                stale=ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2'));
+            }
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(staleDir);
                 Reject(()=>stale.Complete(evidence),"PRODUCER_CANNOT_REBIND_CLOSED_HANDLE");
-                Check(before==Snapshot(producerDir),"PRODUCER_CLOSED_HANDLE_NO_WRITE");
-                var interleaved=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2'));
-                producerJournal.RecordAdmission(held,Binding('e',1,producerJournal.NextRevision(held)));
-                before=Snapshot(producerDir);
-                Reject(()=>interleaved.Complete(evidence),"PRODUCER_INTERLEAVED_REVISION_REJECTED");
-                Check(before==Snapshot(producerDir),"PRODUCER_INTERLEAVED_NO_WRITE");
+                Check(before==Snapshot(staleDir),"PRODUCER_CLOSED_HANDLE_NO_WRITE");
+                // Fault injection in fixture only: marker disappearance cannot
+                // downgrade producer genesis to a raw journal.
+                File.Delete(Path.Combine(staleDir,"producer-mode.bin"));
+                before=Snapshot(staleDir);
+                Reject(()=>staleJournal.RecordAdmission(held,Binding('d',1,2)),"PRODUCER_MISSING_MARKER_NO_RAW_DOWNGRADE");
+                Reject(()=>staleJournal.RecordTerminal(held,stale.Intent,2,evidence),"PRODUCER_MISSING_MARKER_NO_RAW_TERMINAL");
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2')),"PRODUCER_MISSING_MARKER_BLOCKS");
+                Check(before==Snapshot(staleDir),"PRODUCER_MISSING_MARKER_NO_WRITE");
+            }
+            string rawDir=Path.Combine(root,"raw-no-adoption");
+            Directory.CreateDirectory(rawDir);
+            var rawJournal=new ViaLocalActionJournal(rawDir,lane,H('b'));
+            using(var held=OpenLane(lane)) {
+                rawJournal.ProvisionRevisionLedger(held);
+                string before=Snapshot(rawDir);
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(rawJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2')),"PRODUCER_RAW_GENESIS_NO_ADOPTION");
+                Reject(()=>rawJournal.ProvisionProducerLedger(held),"PRODUCER_RAW_GENESIS_NO_RESET");
+                Check(before==Snapshot(rawDir),"PRODUCER_RAW_STORE_PRESERVED");
             }
             Console.WriteLine("LOCAL_ACTION_JOURNAL_CONTRACT_PASS="+checks);
             return 0;
