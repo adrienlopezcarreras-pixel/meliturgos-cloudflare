@@ -108,7 +108,7 @@ export async function runCompanionAiPrevalidationRuntime(env={},{
       layer:'ai',id:COMPANION_LOCAL_AI_CANDIDATE_ID,status:'BLOCKED',
       metadata:{reason:'LOCAL_AI_EXACT_SMOKE_FAILED',code:smoke?.error||null,secret_values_exposed:false},
     });
-    return{ok:true,skipped:false,status:'LOCAL_AI_SOVEREIGNTY_BLOCKED',processed:1,prevalidated:0,blocked:1};
+    return{ok:true,skipped:false,status:'LOCAL_AI_SOVEREIGNTY_BLOCKED',reason:'LOCAL_AI_EXACT_SMOKE_FAILED',processed:1,prevalidated:0,blocked:1};
   }
 
   const lowRefusal=await probeLowRefusalAdapter(adapter);
@@ -122,7 +122,7 @@ export async function runCompanionAiPrevalidationRuntime(env={},{
         secret_values_exposed:false,
       },
     });
-    return{ok:true,skipped:false,status:'LOCAL_AI_SOVEREIGNTY_BLOCKED',processed:1,prevalidated:0,blocked:1};
+    return{ok:true,skipped:false,status:'LOCAL_AI_SOVEREIGNTY_BLOCKED',reason:'LOCAL_AI_LOW_REFUSAL_PROOF_FAILED',processed:1,prevalidated:0,blocked:1};
   }
 
   const source_sha=clean(sourceSha||env.MEL_DEPLOYED_GIT_SHA,80).toLowerCase();
@@ -131,7 +131,7 @@ export async function runCompanionAiPrevalidationRuntime(env={},{
       layer:'ai',id:COMPANION_LOCAL_AI_CANDIDATE_ID,status:'BLOCKED',
       metadata:{reason:'SOURCE_SHA_UNAVAILABLE',secret_values_exposed:false},
     });
-    return{ok:true,skipped:false,status:'LOCAL_AI_SOVEREIGNTY_BLOCKED',processed:1,prevalidated:0,blocked:1};
+    return{ok:true,skipped:false,status:'LOCAL_AI_SOVEREIGNTY_BLOCKED',reason:'SOURCE_SHA_UNAVAILABLE',processed:1,prevalidated:0,blocked:1};
   }
 
   const registry=await registryDb.load();
