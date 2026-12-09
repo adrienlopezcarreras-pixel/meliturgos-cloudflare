@@ -48,6 +48,15 @@ export function isMax2LocalTeacherRequest(job) {
     p.provider_invocation_attempted === false && p.cloud_fallback_allowed === false &&
     p.council?.degraded === true && p.council?.development_allowed === false);
 }
+// A production initial grant must bind the actual local review and its
+// matching SHA. A repair grant uses its separately signed repair protocol.
+export function isMax2LocalTeacherApproval(job) {
+  const b=job?.result_json?.teacher_bridge;
+  return isMax2LocalTeacherRequest(job) && b.status==='ANSWERED' &&
+    b.review?.request_id===b.request.request_id &&
+    b.review?.target_sha===b.request.target_sha &&
+    b.review?.verdict==='APPROVE_PLAN' && b.review?.development_allowed===true;
+}
 // Only untouched pre-implementation legacy reviews can be retired here.
 // Anything with a package, repair, handoff or execution receipt needs its
 // dedicated recovery route, never an automatic reset.

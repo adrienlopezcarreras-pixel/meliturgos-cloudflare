@@ -201,3 +201,24 @@ test('old Teacher reviews cannot be reconciled in local mode and only untouched 
   await assert.rejects(applyRuntimeTeacherReply(repo,{request_id:'legacy',target_sha:sha,verdict:'APPROVE_PLAN'},{localOnly:true}),
     {code:'MAX2_LOCAL_TEACHER_REVIEW_REQUIRED'});
 });
+
+test('production initial grant must bind the exact approved local request rather than an old Teacher answer',async()=>{
+  const {isMax2LocalTeacherApproval}=await import('../../src/evolution/max2-preteacher-admission.js');
+  const job={id:'local-grant',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',
+    plan_json:{max2_execution_policy:'LOCAL_ONLY',preflight:{execution_policy:'LOCAL_ONLY',
+      provider_invocation_attempted:false,cloud_fallback_allowed:false,council:{degraded:true,development_allowed:false}}},
+    result_json:{teacher_bridge:{status:'ANSWERED',request:{type:'MEL_TEACHER_REVIEW_REQUEST',
+      request_id:'new',target_sha:sha,candidate:{sha},provenance:{job_id:'local-grant'},
+      spec:{execution_policy:'LOCAL_ONLY',code_generation_allowed:false},council:{status:'DEGRADED',development_allowed:false}},
+      evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:sha},
+      review:{request_id:'new',target_sha:sha,verdict:'APPROVE_PLAN',development_allowed:true}}}};
+  assert.equal(isMax2LocalTeacherApproval(job),true);
+  for(const change of [
+    j=>j.result_json.teacher_bridge.review.target_sha='c'.repeat(40),
+    j=>j.result_json.teacher_bridge.review.request_id='old',
+    j=>j.result_json.teacher_bridge.review.development_allowed=false,
+    j=>delete j.plan_json,
+    j=>delete j.result_json.teacher_bridge.evidence,
+    j=>j.result_json.teacher_bridge.request.spec.execution_policy='METERED_CLOUD'
+  ]){const changed=structuredClone(job);change(changed);assert.equal(isMax2LocalTeacherApproval(changed),false);}
+});

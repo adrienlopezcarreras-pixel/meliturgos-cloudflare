@@ -13,6 +13,7 @@ import {
 } from './launch-readiness.js';
 import { setAutonomyControl, getAutonomyControl, isReleaseAutonomyPause, ownerControlVersion, requiresMax2ReleaseReauthorization } from './autonomy-control.js';
 import { readMax2LocalReleasePreflight } from './max2-local-only-policy.js';
+import { max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { D1SkillRegistryStore } from './d1-skill-registry-store.js';
 import { SkillRegistry } from './skill-registry.js';
 import { D1PluginVersionStore } from '../plugins/d1-version-store.js';
@@ -928,7 +929,11 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
     // pause wins, including an owner action while readiness is being checked.
     const releaseRestore = url.searchParams.get('release_restore') === 'true';
     const beforeRestore = releaseRestore ? await readControl(env?.DB) : null;
-    if (releaseRestore && (requiresMax2ReleaseReauthorization(beforeRestore) || beforeRestore?.max2_cutover != null)) {
+    // The historical generic release bootstrap is not a MAX2 local grant.
+    if(max2OnlyRuntime(env)&&!releaseRestore)
+      return Response.json({ok:false,code:'MAX2_RELEASE_REAUTHORIZATION_REQUIRED',phase,autonomy_started:false},
+        {status:409,headers:{'cache-control':'no-store'}});
+    if (releaseRestore && (max2OnlyRuntime(env) || requiresMax2ReleaseReauthorization(beforeRestore) || beforeRestore?.max2_cutover != null)) {
       return Response.json({ok:true,status:'RELEASE_OWNER_CONTROL_PRESERVED',restore_skipped:true,
         restore_skip_reasons:['MAX2_RELEASE_REAUTHORIZATION_REQUIRED'],
         paused:beforeRestore.paused,max_autonomy:beforeRestore.max_autonomy,autonomy_started:false},

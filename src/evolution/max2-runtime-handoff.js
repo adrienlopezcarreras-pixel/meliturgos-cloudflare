@@ -4,6 +4,7 @@ import { readMax2OwnerCutover,isMax2ReceiptMission } from './max2-owner-cutover.
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { verifyMax2AutonomyLeaseFence } from './max2-runtime-lease-fence.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
+import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { runApprovedMax2MissionTick } from './autonomy-bridge-preparer.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
@@ -44,6 +45,7 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
  // step checks fresh idle resources before dispatch, not while observing.
  const localGrant=grant.executionPolicy==='LOCAL_ONLY';
  if(only&&!localGrant)return wait('MAX2_LOCAL_ONLY_REQUIRED');
+ if(only&&grant.repairRevisionDigest===undefined&&!isMax2LocalTeacherApproval(job))return wait('MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');
  const local=async(current=job)=>isMax2LocalMission(env,current)||(await localPcModelReady(env)).ok===true;
  if(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')return wait('MAX2_LOCAL_RUNTIME_DISABLED');
  const localPublication=localGrant&&grant.localPublication===true;
@@ -56,6 +58,7 @@ export async function runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal,fe
   if(signal?.aborted||env.MEL_MAX2_RUNTIME_ENABLED!=='true'||buildSha(env)!==grant.workerSha||!await verifyMax2AutonomyLeaseFence({db:env.DB,owner:leaseOwner})||(localGrant&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')||(localPublication&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')||(grant.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true'))return false;
   const current=await repository.get(job.id);
   if(!localGrant&&await local(current))return false;
+  if(only&&grant.repairRevisionDigest===undefined&&!isMax2LocalTeacherApproval(current))return false;
   const live=await readMax2OwnerCutover(env.DB,current);
   return live.allowed&&JSON.stringify(live.grant)===same;
  };

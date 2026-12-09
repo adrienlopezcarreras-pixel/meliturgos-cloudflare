@@ -1,5 +1,6 @@
 import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot,canAuthorizeMax2RepairPilot } from './max2-owner-cutover.js';
 import { migrate } from '../persistence/migrations.js';
+import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
 
 const storedCas = Symbol('autonomy-control-stored-cas');
 export function autonomyControlCasValues(control) {
@@ -228,6 +229,7 @@ export async function setAutonomyControl(db, {
   expected_updated_at,
   repair,
   max2_cutover_request,
+  requireLocalTeacher = false,
 } = {}) {
   if (!db && !memoryState) {
     throw Object.assign(new Error('AUTONOMY_CONTROL_DB_REQUIRED'), {
@@ -325,8 +327,11 @@ export async function setAutonomyControl(db, {
     if(!db||!req||source!=='owner-ui-launch-gate'||expected_updated_at===undefined||current.updated_at===null||
        !priorAuthorized||current.repair||current.repair_invalid||next.paused!==false||next.max_autonomy!==true||
        next.launch_approved_sha!==req.workerSha||!next.launch_gate_digest||current.max2_cutover)reject();
-    const row=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(req.jobId).first();
-    const job=row?{...row,result_json:JSON.parse(row.result_json||'{}')}:null;
+    const localInitial=requireLocalTeacher&&!repairGrant;
+    if(requireLocalTeacher&&req.executionPolicy!=='LOCAL_ONLY')reject();
+    const row=await db.prepare(localInitial?'SELECT id,status,requested_by,updated_at,result_json,plan_json FROM dev_jobs WHERE id=?':'SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(req.jobId).first();
+    const job=row?{...row,result_json:JSON.parse(row.result_json||'{}'),...(localInitial?{plan_json:JSON.parse(row.plan_json||'null')}:{})}:null;
+    if(localInitial&&!isMax2LocalTeacherApproval(job))reject();
     if(repairGrant?!await canAuthorizeMax2RepairPilot(job,req):!canAuthorizeMax2Pilot(job,req))reject();
     // The strictly increasing CAS revision may be ahead of wall time when
     // two control writes occur in one millisecond. It is not the grant clock.
@@ -335,6 +340,7 @@ export async function setAutonomyControl(db, {
     pilotFence=" AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat' AND status LIKE 'LEASED:%' AND last_seen>?)"+
       " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=?)";
     pilotBindings=[Date.now(),job.id,row.updated_at,row.result_json];
+    if(localInitial){pilotFence+=' AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND plan_json IS ?)';pilotBindings.push(job.id,row.plan_json);}
   }else if(current.max2_cutover&&next.paused===false&&next.max_autonomy===true&&next.repair==null&&
       next.owner_control_version===current.max2_cutover.ownerControlVersion&&next.launch_approved_sha===current.max2_cutover.workerSha&&
       next.launch_gate_digest===current.max2_cutover.launchGateDigest){
@@ -389,6 +395,7 @@ export async function setOwnerMaxAutonomy(db, {
   memoryState = null,
   expected_updated_at,
   max2_cutover_request,
+  requireLocalTeacher = false,
 } = {}) {
   return setAutonomyControl(db, {
     paused,
@@ -401,6 +408,7 @@ export async function setOwnerMaxAutonomy(db, {
     memoryState,
     expected_updated_at,
     max2_cutover_request,
+    requireLocalTeacher,
   });
 }
 
