@@ -1068,27 +1068,17 @@ jobs:
             echo "PUBLICATION_ONLY: external functional proofs deferred; no MAX activation."
           fi
       - name: Check whether the live media proof is due
-        if: env.COMPANION_DESKTOP_RELEASE != 'true'
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          MONDAY="$(date -u -d "$(date -u +%Y-%m-%d) -$(( ($(date -u +%u) + 6) % 7 )) days" +%Y-%m-%dT00:00:00Z)"
-          RUNS="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-cloudflare-release.yml/runs?status=success&created=>=$MONDAY&per_page=100" --jq '.workflow_runs[].id')"
-          MEDIA_PROOF_DUE=true
-          for run in $RUNS; do
-            DONE="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '[.jobs[].steps[] | select(.name == "Prove MEL-MEDIA-02 12/12 live on exact deployed SHA" and .conclusion == "success")] | length')"
-            if grep -qE '^[1-9][0-9]*$' <<< "$DONE"; then
-              MEDIA_PROOF_DUE=false
-              break
-            fi
-          done
-          echo "MEDIA_PROOF_DUE=$MEDIA_PROOF_DUE" >> "$GITHUB_ENV"
-          if [ "$MEDIA_PROOF_DUE" = "true" ]; then
-            echo "MEDIA_PROOF_VERIFIED=false" >> "$GITHUB_ENV"
+          # Never treat a successful step that deferred capacity, or a proof
+          # for a different SHA, as current MEDIA-02 certification.
+          echo "MEDIA_PROOF_VERIFIED=false" >> "$GITHUB_ENV"
+          if [ "$FULL_RELEASE_CERTIFICATION" = "true" ] && [ "$COMPANION_DESKTOP_RELEASE" != "true" ]; then
+            echo "MEDIA_PROOF_DUE=true" >> "$GITHUB_ENV"
           else
-            echo "MEDIA_PROOF_VERIFIED=true" >> "$GITHUB_ENV"
+            echo "MEDIA_PROOF_DUE=false" >> "$GITHUB_ENV"
+            echo "MEDIA_PROOF_DEFERRED: routine publication; live 12/12 is not certified."
           fi
 
       - name: Verify MEL-MEDIA-02 exact SHA (12/12 or explicit provider-capacity deferral)
