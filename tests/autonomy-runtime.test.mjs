@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { D1DevJobRepository } from '../src/dev/d1-dev-job-repository.js';
 import { runAutonomyRuntimeTick as runAutonomyRuntimeTickRaw, prepareAutonomyTeacherRequest } from '../src/evolution/autonomy-runtime.js';
+import { isMax2LocalMission } from '../src/evolution/max2-local-only-policy.js';
 import { selectNextAutonomyItem } from '../src/evolution/autonomy-supervisor.js';
 import { completeTeacherCouncil } from './helpers/teacher-review-fixtures.mjs';
 
@@ -814,4 +815,30 @@ test('a verification veto repairs the same goal with a fresh code proposal, neve
   assert.notEqual(after.result_json.implementation_proposal?.status,'VERIFY_EXISTING');
   assert.equal((after.result_json.council_rejected_packages || []).length,0,'a rejected evidence packet must not poison existing code fingerprints');
   assert.equal((await fixture.repository.list()).length,1);
+});
+
+
+test('local Teacher preparation never uses legacy Council and retains prior cloud evidence', async () => {
+  const fixture = runtimeFixture();
+  const created = await fixture.repository.create({
+    id: 'strict-local-preteacher-'+crypto.randomUUID(), requested_by:'mel-autonomy',
+    goal:'Inspect an exact candidate without cloud inference', optional_context:{roadmap_id:'TEST-AUTONOMY-01'},
+  });
+  const historical = {stage:'AI_STATE_OF_PLAY_COMPLETE',council:completeTeacherCouncil({targetSha:CANDIDATE_HEAD_SHA})};
+  const job = await fixture.repository.update(created.id,{status:'COUNCIL_COMPLETE',plan_json:{preflight:historical}});
+  fixture.env.MEL_INFERENCE = 'local-pc';
+  let cloudAccess = 0;
+  Object.defineProperty(fixture.env,'MEL_CLOUD_AI',{get(){cloudAccess++;throw new Error('REMOTE_COUNCIL_FORBIDDEN');}});
+  const state = await prepareAutonomyTeacherRequest({env:fixture.env,repository:fixture.repository,job,fetchImpl:fixture.fetchImpl,minimalInspection:true});
+  assert.equal(state.status,'WAITING_TEACHER');
+  assert.equal(state.request.candidate.sha,CANDIDATE_HEAD_SHA);
+  assert.equal(cloudAccess,0);
+  assert.equal(fixture.aiCalls.length,0);
+  const stored = await fixture.repository.get(job.id);
+  assert.equal(stored.plan_json.max2_execution_policy,'LOCAL_ONLY');
+  assert.equal(stored.plan_json.preflight.degraded,true);
+  assert.deepEqual(stored.plan_json.preflight_local_transition_history,[historical]);
+  assert.equal(isMax2LocalMission({},stored),true);
+  assert.equal(isMax2LocalMission({},{...stored,plan_json:{...stored.plan_json,preflight:null}}),true);
+  assert.equal(stored.status,'WAITING_TEACHER');
 });
