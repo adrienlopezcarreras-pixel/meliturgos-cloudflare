@@ -84,13 +84,21 @@ internal static class ViaLocalStatusIpcSmoke
             string url="https://chatgpt.com/c/00000000-0000-0000-0000-000000000001";
             var missions=new Dictionary<string,string>{{"COMPANION",url}};
             string client=new string('a',64),native=new string('b',64),engine=new string('c',64);
-            scope.OpenReadOnly(missions,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123);
+            long initial=scope.Revision;
+            long approvedRevision=scope.OpenReadOnly(missions,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,initial);
             missions.Clear(); // Caller cannot mutate the retained policy.
-            Check(scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123),"OBSERVATION_SCOPE_MATCH");
-            Check(!scope.Matches("MEL_MAX",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123),"OBSERVATION_SCOPE_CROSS_MISSION");
-            Check(!scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,124),"OBSERVATION_SCOPE_ENGINE_RESTART");
+            Check(scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,approvedRevision),"OBSERVATION_SCOPE_MATCH");
+            Check(!scope.Matches("MEL_MAX",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,approvedRevision),"OBSERVATION_SCOPE_CROSS_MISSION");
+            Check(!scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,124,approvedRevision),"OBSERVATION_SCOPE_ENGINE_RESTART");
             scope.Revoke();
-            Check(!scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123),"OBSERVATION_SCOPE_REVOKE");
+            Check(!scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,approvedRevision),"OBSERVATION_SCOPE_REVOKE");
+            bool staleDenied=false;
+            try {scope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,initial);}
+            catch(InvalidOperationException){staleDenied=true;}
+            Check(staleDenied,"OBSERVATION_STALE_SETUP_ACCEPTED");
+            long renewed=scope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,scope.Revision);
+            Check(renewed!=approvedRevision&&!scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,approvedRevision),"OBSERVATION_OLD_SCOPE_REUSED");
+            scope.Revoke();
             Console.WriteLine("PASS OBSERVATION_SCOPE_MATCH_AND_REVOCATION");
             bool missingSourceDenied=false;
             try { using(var invalid=ViaLocalStatusIpc.CreateReceiptConsultation(hash,hash,hash,hash,hash,hash,hash,null)){} }

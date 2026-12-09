@@ -1461,6 +1461,7 @@ static class MelApp
     static void ConfigureLocalObservationSession()
     {
         if(!CanConfigureObservation()||!LocalObservationSession.EnsureRevocationEvents())throw new InvalidOperationException("VIA_OBSERVATION_LOCAL_SETUP_UNAVAILABLE");
+        long setupRevision=LocalObservationSession.Revision;
         using(var picker=new OpenFileDialog{Title="Sélectionner le binaire LITE approuvé",Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
             if(picker.ShowDialog()!=DialogResult.OK)return;
             string client=ViaLocalStatusIpc.BinaryHash(picker.FileName);
@@ -1484,7 +1485,7 @@ static class MelApp
                 if(!CanConfigureObservation()||ViaLocalStatusIpc.BinaryHash(picker.FileName)!=client)throw new InvalidOperationException("VIA_OBSERVATION_SETUP_CHANGED");
                 using(var current=Process.GetCurrentProcess())using(var owner=System.Security.Principal.WindowsIdentity.GetCurrent()) {
                     LocalObservationSession.OpenReadOnly(urls,client,ViaLocalStatusIpc.BinaryHash(current.MainModule.FileName),
-                        ViaLocalStatusIpc.BinaryHash(CompanionPath),owner.User.Value,current.SessionId,CompanionProcess.Id,CompanionProcess.StartTime.ToUniversalTime().ToFileTimeUtc());
+                        ViaLocalStatusIpc.BinaryHash(CompanionPath),owner.User.Value,current.SessionId,CompanionProcess.Id,CompanionProcess.StartTime.ToUniversalTime().ToFileTimeUtc(),setupRevision);
                 }
                 MessageBox.Show("Périmètre local enregistré pour cette session. Le canal de lecture LITE n'est pas encore raccordé. Aucun droit d'action accordé.","VIA LITE");
             }
@@ -3245,6 +3246,8 @@ internal sealed class ViaObservationSession
     long engineCreated;
     Stopwatch lifetime;
     bool eventsRegistered;
+    long revision;
+    internal long Revision { get { lock(gate) return revision; } }
     internal bool EnsureRevocationEvents()
     {
         lock(gate) {
@@ -3262,11 +3265,11 @@ internal sealed class ViaObservationSession
     { if(args.Mode==Microsoft.Win32.PowerModes.Suspend||args.Mode==Microsoft.Win32.PowerModes.Resume)Revoke(); }
     internal void Revoke()
     {
-        lock(gate) { missions=null;clientHash=nativeHash=engineHash=ownerSid=null;session=enginePid=0;engineCreated=0;lifetime=null; }
+        lock(gate) { missions=null;clientHash=nativeHash=engineHash=ownerSid=null;session=enginePid=0;engineCreated=0;lifetime=null;revision=checked(revision+1); }
     }
     static bool Hash(string value)
     { return value!=null&&value.Length==64&&value.Any(c=>c!='0')&&value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')); }
-    internal void OpenReadOnly(IDictionary<string,string> approved,string client,string native,string engine,string sid,int ownerSession,int pid,long created)
+    internal long OpenReadOnly(IDictionary<string,string> approved,string client,string native,string engine,string sid,int ownerSession,int pid,long created,long expectedRevision)
     {
         if(approved==null||approved.Count<1||approved.Count>3||!Hash(client)||!Hash(native)||!Hash(engine)||
             String.IsNullOrEmpty(sid)||ownerSession<=0||pid<=0||created<=0)throw new ArgumentException("VIA_OBSERVATION_POLICY");
@@ -3279,17 +3282,20 @@ internal sealed class ViaObservationSession
             copy.Add(item.Key,item.Value);
         }
         lock(gate) {
+            if(revision!=expectedRevision)throw new InvalidOperationException("VIA_OBSERVATION_SETUP_REVOKED");
+            revision=checked(revision+1);
             missions=copy;clientHash=client;nativeHash=native;engineHash=engine;ownerSid=sid;
             session=ownerSession;enginePid=pid;engineCreated=created;lifetime=Stopwatch.StartNew();
+            return revision;
         }
     }
     // A caller supplies independently checked OS peer/engine identities,
     // never request fields. This is a read-only scope check, not admission.
-    internal bool Matches(string mission,string url,string client,string native,string engine,string sid,int ownerSession,int pid,long created)
+    internal bool Matches(string mission,string url,string client,string native,string engine,string sid,int ownerSession,int pid,long created,long expectedRevision)
     {
         lock(gate) {
             string target;
-            return missions!=null&&lifetime!=null&&lifetime.ElapsedMilliseconds<3600000&&
+            return revision==expectedRevision&&missions!=null&&lifetime!=null&&lifetime.ElapsedMilliseconds<3600000&&
                 missions.TryGetValue(mission??"",out target)&&target==url&&clientHash==client&&nativeHash==native&&
                 engineHash==engine&&ownerSid==sid&&session==ownerSession&&enginePid==pid&&engineCreated==created;
         }
