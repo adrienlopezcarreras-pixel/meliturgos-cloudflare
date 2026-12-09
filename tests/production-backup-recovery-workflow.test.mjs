@@ -16,7 +16,8 @@ test('backup-only recovery delegates to the sole canonical release workflow with
   assert.match(y,/startsWith\(github\.workflow_ref, format\('\{0\}\/.github\/workflows\/deploy-cloudflare-release\.yml@', github\.repository\)\)/);
   assert.match(y,/^  deploy:\n    if: github.workflow == 'deploy-cloudflare-release'/m);
   assert.match(y,/^  post-release-health:\n[\s\S]*?    needs: deploy/m);
-  assert.match(y,/^  resume-verified-repair:\n[\s\S]*?    needs: \[deploy, post-release-health\]/m);
+  assert.match(y,/^  full-autonomy-certification:\n[\s\S]*?    needs: \[deploy, post-release-health\]/m);
+  assert.match(y,/^  resume-verified-repair:\n[\s\S]*?    needs: \[deploy, post-release-health, full-autonomy-certification\]\n    if: needs\.full-autonomy-certification\.result == 'success'/m);
   const r=y.slice(y.indexOf('\n  backup-recovery:\n'));
   assert.ok(r.startsWith('\n  backup-recovery:\n'));
   assert.match(r,/if: github.workflow == 'MEL production backup recovery'/);
