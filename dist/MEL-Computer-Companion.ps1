@@ -1942,6 +1942,82 @@ function Flush-SignedProposalReceipt {
   }
 }
 
+# Read-only candidate for the future native producer. An independently bound
+# nonce and trusted native receipt key are mandatory. Native reported status
+# is NOT a LITE action binding, proof of effect or permission to close a slot.
+# No network, key retrieval, cleanup or retry.
+function Read-ViaAcknowledgedSignedReceipt([string]$RequestId,[byte[]]$ReceiptKey) {
+  if ($RequestId -cnotmatch '^[0-9a-f]{32}$' -or $null -eq $ReceiptKey -or $ReceiptKey.Length -ne 32) { throw 'VIA_NATIVE_CANDIDATE_ARGUMENT' }
+  $journal=[string]$script:SignedReceiptJournal
+  if ([string]::IsNullOrWhiteSpace($journal) -or -not [IO.Path]::IsPathRooted($journal)) { throw 'VIA_NATIVE_CANDIDATE_PATH' }
+  $archive=[IO.Path]::GetFullPath($journal)+'.acked-'+$RequestId+'.bin'
+  $drive=[IO.Path]::GetPathRoot($archive)
+  if ($drive -cnotmatch '^[A-Za-z]:\\$' -or ([IO.DriveInfo]::new($drive)).DriveType -ne [IO.DriveType]::Fixed) { throw 'VIA_NATIVE_CANDIDATE_PATH' }
+  for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($archive)); $null -ne $dir; $dir=$dir.Parent) {
+    if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'VIA_NATIVE_CANDIDATE_PATH' }
+  }
+  if ([IO.File]::GetAttributes($archive) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { throw 'VIA_NATIVE_CANDIDATE_PATH' }
+  $stream=[IO.FileStream]::new($archive,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    if ($stream.Length -le 0 -or $stream.Length -gt 131072) { throw 'VIA_NATIVE_CANDIDATE_SIZE' }
+    $cipher=New-Object 'byte[]' ([int]$stream.Length)
+    $offset=0
+    while ($offset -lt $cipher.Length) {
+      $count=$stream.Read($cipher,$offset,$cipher.Length-$offset)
+      if ($count -le 0) { throw 'VIA_NATIVE_CANDIDATE_TRUNCATED' }
+      $offset+=$count
+    }
+    if ($stream.Length -ne $cipher.Length -or ([IO.File]::GetAttributes($archive) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) { throw 'VIA_NATIVE_CANDIDATE_CHANGED' }
+    $encoding=[Text.UTF8Encoding]::new($false,$true)
+    $outerText=$encoding.GetString([Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+    $outer=ConvertFrom-Json -InputObject $outerText -ErrorAction Stop
+    if ($null -eq $outer -or @($outer.PSObject.Properties).Count -ne 6 -or
+        $outer.schema -cne 'via.signed-receipt-ack-archive.v1' -or $outer.computer_id -cne $ComputerId -or
+        $outer.request_id -cne $RequestId -or $outer.ack_status -cne 'acknowledged' -or
+        $outer.ack_executed -isnot [bool] -or $outer.receipt_ciphertext_b64 -isnot [string]) { throw 'VIA_NATIVE_CANDIDATE_ARCHIVE_BINDING' }
+    $exactOuter=[ordered]@{schema='via.signed-receipt-ack-archive.v1';computer_id=[string]$ComputerId;request_id=$RequestId;
+      receipt_ciphertext_b64=[string]$outer.receipt_ciphertext_b64;ack_status='acknowledged';ack_executed=[bool]$outer.ack_executed}
+    if ((ConvertTo-Json -InputObject $exactOuter -Compress) -cne $outerText) { throw 'VIA_NATIVE_CANDIDATE_ARCHIVE_FORMAT' }
+    $innerCipher=[Convert]::FromBase64String($outer.receipt_ciphertext_b64)
+    if ($innerCipher.Length -le 0 -or $innerCipher.Length -gt 65536 -or [Convert]::ToBase64String($innerCipher) -cne $outer.receipt_ciphertext_b64) { throw 'VIA_NATIVE_CANDIDATE_INNER_SIZE' }
+    $innerText=$encoding.GetString([Security.Cryptography.ProtectedData]::Unprotect($innerCipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+    $body=ConvertFrom-Json -InputObject $innerText -ErrorAction Stop
+    if ($null -eq $body -or $body.schema -cne 'vi.companion.receipt.v1' -or $body.computer_id -cne $ComputerId -or
+        $body.request_id -cne $RequestId -or $body.executed -isnot [bool] -or $body.execution_verified -isnot [bool] -or
+        $body.executed -cne $outer.ack_executed -or $body.execution_verified -cne $body.executed -or
+        ($body.issued_at -isnot [int] -and $body.issued_at -isnot [long]) -or [long]$body.issued_at -le 0 -or
+        $body.status -cnotin @('completed','blocked','failed','owner_declined') -or
+        $body.executed -cne ($body.status -ceq 'completed') -or $body.signature -isnot [string] -or $body.signature -cnotmatch '^[0-9a-f]{64}$') { throw 'VIA_NATIVE_CANDIDATE_RECEIPT_BINDING' }
+    $canonical=[ordered]@{computer_id=[string]$ComputerId;executed=[bool]$body.executed;execution_verified=[bool]$body.execution_verified;issued_at=[long]$body.issued_at}
+    if ($null -ne $body.PSObject.Properties['local_verification']) {
+      if (!$body.executed -or $body.local_verification -cnotin @('matched','unconfirmed')) { throw 'VIA_NATIVE_CANDIDATE_VERIFICATION' }
+      $canonical['local_verification']=[string]$body.local_verification
+    }
+    if ($null -ne $body.PSObject.Properties['reason']) {
+      if ($body.status -cnotin @('blocked','failed') -or [string]$body.reason -cnotmatch '^(SIGNED_PROPOSAL_[A-Z_]{1,64}|APP_OUTSIDE_LOCAL_ALLOWLIST|APP_NOT_MAPPED|REMOTE_ACCESS_DISABLED_LOCALLY|NATIVE_ACTION_ERROR)$') { throw 'VIA_NATIVE_CANDIDATE_REASON' }
+      $canonical['reason']=[string]$body.reason
+    }
+    $canonical['request_id']=$RequestId
+    $canonical['schema']='vi.companion.receipt.v1'
+    $canonical['status']=[string]$body.status
+    $mac=[Security.Cryptography.HMACSHA256]::new($ReceiptKey)
+    try { $expected=[BitConverter]::ToString($mac.ComputeHash($encoding.GetBytes((ConvertTo-Json -InputObject $canonical -Compress)))).Replace('-','').ToLowerInvariant() }
+    finally { $mac.Dispose() }
+    $diff=0
+    for ($i=0;$i -lt 64;$i++) { $diff=$diff -bor ([int][char]$expected[$i] -bxor [int][char]$body.signature[$i]) }
+    if ($diff -ne 0) { throw 'VIA_NATIVE_CANDIDATE_SIGNATURE' }
+    $canonical['signature']=[string]$body.signature
+    if ((ConvertTo-Json -InputObject $canonical -Compress) -cne $innerText) { throw 'VIA_NATIVE_CANDIDATE_RECEIPT_FORMAT' }
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try {
+      return [pscustomobject]@{native_request_id=$RequestId;status=[string]$body.status;executed=[bool]$body.executed;
+        local_verification=[string]$body.local_verification;issued_at=[long]$body.issued_at;
+        archive_sha256=[BitConverter]::ToString($hash.ComputeHash($cipher)).Replace('-','').ToLowerInvariant();
+        receipt_sha256=[BitConverter]::ToString($hash.ComputeHash($innerCipher)).Replace('-','').ToLowerInvariant()}
+    } finally { $hash.Dispose() }
+  } finally { $stream.Dispose() }
+}
+
 function Poll-SignedProposalOnce([int]$WaitMs = 0) {
   try {
     if (-not (Flush-SignedProposalReceipt)) { return }

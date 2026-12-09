@@ -398,6 +398,43 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if (-not (Flush-CommandResult)) { throw 'CLEAN_GENERIC_PATH_BLOCKED' }
   if ($script:SignedNetworkCalls -ne $callsBefore) { throw 'AMBIGUOUS_GENERIC_PATH_SENT_NETWORK' }
   Write-Host 'PASS: historical signed quarantine and ambiguous paths veto both lanes without deleting evidence or calling network.'
+  # Use actual native receipt writer + archive reader with synthetic key and
+  # acknowledged transport fixture. No Windows action, no key retrieval.
+  foreach ($name in @('Send-SignedProposalReceipt','Read-ViaAcknowledgedSignedReceipt')) {
+    $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true)
+    if (!$node) { throw "NATIVE_CANDIDATE_FUNCTION_MISSING:$name" }
+    . ([scriptblock]::Create($node.Extent.Text))
+  }
+  $script:SignedReceiptJournal=Join-Path $root 'candidate-fixture.bin'
+  $script:SignedProposalReceiptDiagnostics=$true
+  $fixtureKey=[byte[]](1..32)
+  $wrongKey=[byte[]](33..64)
+  $candidateId='e'*32
+  $script:SignedAck=@{status='acknowledged';request_id=$candidateId;executed=$true}
+  $script:SignedReceiptRetryAt=[DateTime]::MinValue
+  if (!(Send-SignedProposalReceipt $candidateId 'completed' $fixtureKey 'matched')) { throw 'NATIVE_CANDIDATE_WRITER_FAILED' }
+  $candidatePath=$script:SignedReceiptJournal+'.acked-'+$candidateId+'.bin'
+  $candidateCipher=[Convert]::ToBase64String([IO.File]::ReadAllBytes($candidatePath))
+  $callsBefore=$script:SignedNetworkCalls
+  $candidate=Read-ViaAcknowledgedSignedReceipt $candidateId $fixtureKey
+  if ($candidate.native_request_id -cne $candidateId -or $candidate.status -cne 'completed' -or
+      $candidate.executed -isnot [bool] -or !$candidate.executed -or $candidate.local_verification -cne 'matched' -or
+      $candidate.archive_sha256 -cnotmatch '^[0-9a-f]{64}$' -or $candidate.receipt_sha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'NATIVE_CANDIDATE_READBACK_INVALID' }
+  $rejected=$false
+  try { Read-ViaAcknowledgedSignedReceipt $candidateId $wrongKey | Out-Null }
+  catch { if ($_.Exception.Message -cne 'VIA_NATIVE_CANDIDATE_SIGNATURE') { throw }; $rejected=$true }
+  if (!$rejected) { throw 'NATIVE_CANDIDATE_WRONG_KEY_ACCEPTED' }
+  $rejected=$false
+  try { Read-ViaAcknowledgedSignedReceipt ('f'*32) $fixtureKey | Out-Null } catch { $rejected=$true }
+  if (!$rejected) { throw 'NATIVE_CANDIDATE_ABSENT_ACCEPTED' }
+  if ($script:SignedNetworkCalls -ne $callsBefore -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($candidatePath)) -cne $candidateCipher) { throw 'NATIVE_CANDIDATE_READ_CHANGED_EVIDENCE_OR_NETWORK' }
+  $failedId='f'*32
+  $script:SignedAck=@{status='acknowledged';request_id=$failedId;executed=$false}
+  $script:SignedReceiptRetryAt=[DateTime]::MinValue
+  if (!(Send-SignedProposalReceipt $failedId 'failed' $fixtureKey '' 'SIGNED_PROPOSAL_CURSOR_CHANGED')) { throw 'NATIVE_FAILED_CANDIDATE_WRITER_FAILED' }
+  $failedCandidate=Read-ViaAcknowledgedSignedReceipt $failedId $fixtureKey
+  if ($failedCandidate.status -cne 'failed' -or $failedCandidate.executed -isnot [bool] -or $failedCandidate.executed) { throw 'NATIVE_FAILED_CANDIDATE_RELABELED' }
+  Write-Host 'PASS: authentic native ACK candidate verified read-only; wrong key and missing archive rejected; failed outcome not relabeled.'
   # Exercise the actual pre-action intent helpers, with no Windows action.
   foreach ($name in @('Test-ViaExecutionIntentPending','Start-ViaExecutionIntent','Complete-ViaExecutionIntent')) {
     $node = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
