@@ -377,6 +377,44 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   Complete-ViaExecutionIntent
   if (Test-ViaExecutionIntentPending) { throw 'SIGNED_INTENT_ACK_NOT_RETIRED' }
   Write-Host 'PASS: shared pre-action intent denies second lane, preserves orphan evidence and requires exact owned acknowledgement.'
+  # A separate PowerShell process must be unable to enter while the parent
+  # owns the exclusive handle, then enter after disposal without unlinking.
+  $gateAst = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Enter-ViaExecutionCycle'},$true)
+  if (-not $gateAst) { throw 'EXECUTION_CYCLE_FUNCTION_MISSING' }
+  . ([scriptblock]::Create($gateAst.Extent.Text))
+  $script:ResultJournal = Join-Path $root 'cycle-fixture.bin'
+  $gatePath = $script:ResultJournal + '.lane-lock'
+  $gateChild = Join-Path $root 'cycle-child.ps1'
+  $gatePrefix = @'
+param([string]$Journal,[string]$Expected)
+$ErrorActionPreference = 'Stop'
+$script:ResultJournal = $Journal
+'@
+  $gateBody = @'
+
+$gate = Enter-ViaExecutionCycle
+try {
+  if ($Expected -eq 'busy' -and $null -ne $gate) { throw 'CYCLE_CONCURRENT_ADMISSION' }
+  if ($Expected -eq 'free' -and $null -eq $gate) { throw 'CYCLE_RELEASE_NOT_OBSERVED' }
+  Write-Output ("CYCLE_CHILD_OK:" + $Expected)
+} finally { if ($null -ne $gate) { $gate.Dispose() } }
+'@
+  [IO.File]::WriteAllText($gateChild,$gatePrefix + [Environment]::NewLine + $gateAst.Extent.Text + $gateBody,[Text.UTF8Encoding]::new($false))
+  $parentGate = Enter-ViaExecutionCycle
+  if ($null -eq $parentGate) { throw 'CYCLE_PARENT_ADMISSION_FAILED' }
+  try {
+    $childOutput = @(& $powerShellExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $gateChild -Journal $script:ResultJournal -Expected busy 2>&1)
+    if ($LASTEXITCODE -ne 0 -or -not ($childOutput -contains 'CYCLE_CHILD_OK:busy')) { throw "CYCLE_CHILD_BUSY_FAILED:$childOutput" }
+  } finally { $parentGate.Dispose() }
+  $childOutput = @(& $powerShellExe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $gateChild -Journal $script:ResultJournal -Expected free 2>&1)
+  if ($LASTEXITCODE -ne 0 -or -not ($childOutput -contains 'CYCLE_CHILD_OK:free')) { throw "CYCLE_CHILD_FREE_FAILED:$childOutput" }
+  if (-not [IO.File]::Exists($gatePath)) { throw 'CYCLE_LOCK_FILE_UNLINKED' }
+  [IO.File]::Delete($gatePath) # isolated fixture cleanup
+  [void][IO.Directory]::CreateDirectory($gatePath)
+  $badGate = Enter-ViaExecutionCycle
+  if ($null -ne $badGate) { $badGate.Dispose(); throw 'CYCLE_DIRECTORY_ACCEPTED' }
+  [IO.Directory]::Delete($gatePath)
+  Write-Host 'PASS: exclusive execution cycle blocks a distinct process, releases on disposal, preserves lock path and denies directories.'
   Write-Host 'COMPANION_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

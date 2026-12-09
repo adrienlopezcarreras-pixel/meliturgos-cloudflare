@@ -5845,6 +5845,28 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
     if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
   }
 }
+# One exclusive file handle covers both lanes, receipt drains and claims.
+# Keep the lock file permanently; deleting it would allow split ownership.
+# An inaccessible or ambiguous lock path never grants admission.
+function Enter-ViaExecutionCycle {
+  $path = $script:ResultJournal + ".lane-lock"
+  $lease = $null
+  try {
+    try {
+      $attributes = [IO.File]::GetAttributes($path)
+      if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $null }
+    } catch {
+      if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { return $null }
+    }
+    $lease = [IO.FileStream]::new($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    $attributes = [IO.File]::GetAttributes($path)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { $lease.Dispose(); return $null }
+    return $lease
+  } catch {
+    if ($null -ne $lease) { $lease.Dispose() }
+    return $null
+  }
+}
 # A single durable pre-action intent is shared by the two polling lanes.
 # Only its creating process can retire it on a matching terminal ACK.
 # A restarted process must preserve it pending authorized reconciliation.
@@ -6219,9 +6241,17 @@ $script:ExpressUiWatch = $null
 try {
 while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+  $executionCycle = $null
   try {
     $failureState = "supervision_failed"
     Update-CompanionSupervision
+    $failureState = "execution_cycle_unavailable"
+    $executionCycle = Enter-ViaExecutionCycle
+    if ($null -eq $executionCycle) {
+      $script:CommandQueueState = "execution_cycle_unavailable"
+      Start-Sleep -Seconds 2
+      continue
+    }
     $failureState = "proposal_poll_failed"
     $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
@@ -6284,6 +6314,8 @@ while (-not $script:MelExitRequested) {
   } catch {
     $script:CommandQueueState = $failureState
     Start-Sleep -Seconds 3
+  } finally {
+    if ($null -ne $executionCycle) { $executionCycle.Dispose() }
   }
   $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
   Wait-ProposalWake $idleDelay
