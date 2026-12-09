@@ -6037,6 +6037,51 @@ function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[
   return [pscustomobject]@{payload_sha256=$payload;target_sha256=$target;context_sha256=$context;fields=$f}
 }
 
+# In-process preflight state, single engine STA only. No marker, disk
+# write, lane acquisition or action at issue/seal. Restart invalidates all
+# outstanding nonces. These helpers are deliberately not exposed by IPC.
+$script:ViaLocalPreflight=$null
+function New-ViaLocalPreflightNonce {
+  $prior=$script:ViaLocalPreflight
+  if ($null -ne $prior -and $prior.clock.ElapsedMilliseconds -lt 5000) { throw 'VIA_LOCAL_PREFLIGHT_BUSY' }
+  $script:ViaLocalPreflight=$null
+  $nonce=[Guid]::NewGuid().ToString('N')
+  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null}
+  return $nonce
+}
+function Get-ViaLocalPreflightState([string]$NativeNonce) {
+  $state=$script:ViaLocalPreflight
+  if ($null -eq $state -or $state.nonce -cne $NativeNonce -or $state.clock.ElapsedMilliseconds -ge 5000) { throw 'VIA_LOCAL_PREFLIGHT_UNKNOWN_OR_EXPIRED' }
+  return $state
+}
+# Internal caller must obtain verified fields and a real owner grant after
+# issuance. Merely sealing hashes is not authentication or consent.
+function Seal-ViaLocalPreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -ne $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_ALREADY_SEALED' }
+  $binding=Get-ViaLocalActivationBinding $Fields $NativeNonce
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+  $state.binding=$binding
+  # Return only copies of scalar values, not the retained mutable dictionary.
+  return [pscustomobject]@{native_nonce=$NativeNonce;payload_sha256=$binding.payload_sha256;target_sha256=$binding.target_sha256;context_sha256=$binding.context_sha256}
+}
+# Compare exact freshly checked fields against the independently retained
+# preflight. Caller must perform real peer/owner/target/slot verification.
+# This helper is called only under the engine's execution lease in production.
+function Consume-ViaLocalPreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -eq $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_NOT_SEALED' }
+  $binding=Get-ViaLocalActivationBinding $Fields $NativeNonce
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+  if ($binding.payload_sha256 -cne $state.binding.payload_sha256 -or $binding.target_sha256 -cne $state.binding.target_sha256 -or
+      $binding.context_sha256 -cne $state.binding.context_sha256 -or $ExpectedContextHash -cne $state.binding.context_sha256) { throw 'VIA_LOCAL_PREFLIGHT_BINDING_MISMATCH' }
+  # Consume before disk write: any later failure forbids reuse of this nonce.
+  $script:ViaLocalPreflight=$null
+  return $binding
+}
+
 # Local-only preparation primitive for the future authenticated adapter.
 # No production caller yet: this is NOT admission, consent, execution,
 # terminal evidence, or permission to clear the quarantine marker.
@@ -6044,7 +6089,7 @@ function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[
 # the peer and recheck STOP/consent/slot/target before any native side effect.
 # This function owns the actual shared lane lock; caller owns the returned
 # live handle, and must dispose it on every exit. The marker survives disposal.
-function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields) {
+function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
   if ($null -eq $Fields -or [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
   # Use the same fixed local directory and file names as the existing engine.
   if (Test-ViaLocalSlotQuarantined) { throw 'VIA_LOCAL_BINDING_QUARANTINED' }
@@ -6064,15 +6109,14 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields) {
     $quarantine=[IO.Directory]::EnumerateFileSystemEntries($directory,($leaf+'.quarantine-*'),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
     try { if ($quarantine.MoveNext()) { throw 'VIA_LOCAL_BINDING_PENDING' } }
     finally { $quarantine.Dispose() }
-    # Generate the native nonce BEFORE computing the context digest, under the
-    # actual execution lease. The old hash-only draft could not bind its nonce.
-    $nonce=[Guid]::NewGuid().ToString('N')
-    $binding=Get-ViaLocalActivationBinding $Fields $nonce
+    # Revalidate the exact retained nonce, not a nonce chosen by the client.
+    # No native side effect is implemented here. A real adapter still must
+    # authenticate, verify consent, STOP, target and slot under this lease.
     $session=[Diagnostics.Process]::GetCurrentProcess()
     try { $engineSession=$session.SessionId } finally { $session.Dispose() }
-    if ($engineSession -le 0 -or [int]$binding.fields.session -ne $engineSession) { throw 'VIA_LOCAL_BINDING_SESSION' }
-    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+    if ($engineSession -le 0 -or [string]$Fields['session'] -cne $engineSession.ToString([Globalization.CultureInfo]::InvariantCulture)) { throw 'VIA_LOCAL_BINDING_SESSION' }
+    $binding=Consume-ViaLocalPreflight $Fields $NativeNonce $ExpectedContextHash
+    $nonce=$NativeNonce
     $record=[ordered]@{
       schema='via.native-local-pending-binding.v1'; state='PREPARED_UNCERTAIN_NO_REPLAY'
       device_id=[string]$ComputerId; action_id=$binding.fields.action_id; attempt=[int]$binding.fields.attempt
