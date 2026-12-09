@@ -274,10 +274,20 @@ internal sealed class ViaLocalActionJournal
     {
         if(proposed!=NextRevision(held))throw new InvalidDataException("LOCAL_REVISION_NOT_NEXT");
     }
-    void CommitRevision(FileStream held,long revision,string phase,byte[] record)
+    // Reserve the exact revision BEFORE writing any phase/nonce record.
+    // Any failure after this point leaves a durable claim at the next revision.
+    // NextRevision then refuses all further allocation until authorized recovery.
+    void ReserveRevision(FileStream held,long revision,string phase,byte[] record)
     {
         RequireNextRevision(held,revision);
         WriteNew(RevisionPath(revision),RevisionClaim(revision,phase,Hash(record)));
+    }
+    void CommitRevision(FileStream held,long revision,string phase,byte[] record)
+    {
+        RequireExistingLane(held);
+        if(revision<=0||ReadRevisionHead()!=revision-1||
+           !Same(ReadProtected(RevisionPath(revision)),RevisionClaim(revision,phase,Hash(record))))
+            throw new InvalidDataException("LOCAL_REVISION_RESERVATION_MISMATCH");
         string path=RevisionIndex();
         CheckLeaf(path);
         using(var stream=new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.Read,4096,FileOptions.WriteThrough))
@@ -308,12 +318,11 @@ internal sealed class ViaLocalActionJournal
         RequireAbsent(terminal);
         RequireAbsent(admission);
         RequireAbsent(nonce);
-        RequireNextRevision(held,intent.Revision);
-        // Durable inverse uniqueness BEFORE returning admission. A crash
-        // between these writes may leave an orphan nonce; never erase/reuse
-        // it, or let that state imply an action was never admitted.
-        WriteNew(nonce,EncodeNonce(intent));
         byte[] record=intent.Encode();
+        // Reserve first so a crash between nonce/intent/commit cannot allow
+        // another action to claim the same revision. Never erase/reuse it.
+        ReserveRevision(held,intent.Revision,"admission",record);
+        WriteNew(nonce,EncodeNonce(intent));
         WriteNew(admission,record);
         RequireNonce(intent);
         CommitRevision(held,intent.Revision,"admission",record);
@@ -331,10 +340,10 @@ internal sealed class ViaLocalActionJournal
         RequireRevisionClaim(intent.Revision,"admission",binding);
         string terminal=PathFor(intent.ActionId,intent.Attempt,".terminal.bin");
         RequireAbsent(terminal);
-        RequireNextRevision(held,revision);
         byte[] evidence=(byte[])authoritativeEvidence.Clone();
         var data=Ascii(String.Join("\n",new[]{TerminalSchema,Hash(binding),revision.ToString(Inv),Hash(evidence),
             Convert.ToBase64String(evidence)})+"\n");
+        ReserveRevision(held,revision,"terminal",data);
         WriteNew(terminal,data);
         CommitRevision(held,revision,"terminal",data);
     }
