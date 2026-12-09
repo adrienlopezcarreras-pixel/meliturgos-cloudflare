@@ -116,6 +116,27 @@ internal static class ViaLocalStatusIpcSmoke
                 }
             }
             Console.WriteLine("PASS OBSERVATION_SCOPE_MATCH_AND_REVOCATION");
+            // Exercise the outcome classifier even on a session-zero runner.
+            // Synthetic lease/payload: not a real IPC or drainage proof.
+            var resultLease=new ViaObservationSession.ReadLease(new string('f',64),"COMPANION",url,7,10,101,20,202);
+            byte[] syntheticPreview=new byte[]{42,10};
+            var unbound=ViaObservationExchangeResult.Unbound();
+            var missing=ViaObservationExchangeResult.FromCompletion(null,true,syntheticPreview);
+            var uncertain=ViaObservationExchangeResult.FromCompletion(resultLease,false,syntheticPreview);
+            var refused=ViaObservationExchangeResult.FromCompletion(resultLease,true,null);
+            var partial=ViaObservationExchangeResult.FromCompletion(resultLease,true,syntheticPreview);
+            Check(unbound.Outcome==ViaObservationExchangeResult.UncertainNotDrained&&unbound.Lease==null&&unbound.CopyPreview()==null&&
+                missing.Outcome==ViaObservationExchangeResult.UncertainNotDrained&&missing.Lease==null&&missing.CopyPreview()==null,"OBSERVATION_UNBOUND_NO_DRAIN_PROOF");
+            Check(uncertain.Outcome==ViaObservationExchangeResult.UncertainNotDrained&&Object.ReferenceEquals(uncertain.Lease,resultLease)&&uncertain.CopyPreview()==null,"OBSERVATION_UNCERTAIN_NO_CONTENT");
+            Check(refused.Outcome==ViaObservationExchangeResult.RefusedDrained&&Object.ReferenceEquals(refused.Lease,resultLease)&&refused.CopyPreview()==null,"OBSERVATION_REFUSED_DRAINED");
+            syntheticPreview[0]=0;
+            byte[] copied=partial.CopyPreview();
+            Check(partial.Outcome==ViaObservationExchangeResult.PartialPreviewDrained&&Object.ReferenceEquals(partial.Lease,resultLease)&&
+                partial.Lease.DesktopPid==10&&partial.Lease.EngineCreated==202&&copied[0]==42,"OBSERVATION_PARTIAL_EXACT_GENERATION");
+            copied[0]=0;
+            Check(partial.CopyPreview()[0]==42,"OBSERVATION_RESULT_CONTENT_IMMUTABLE");
+            Console.WriteLine("PASS OBSERVATION_EXPLICIT_EXCHANGE_OUTCOMES");
+
             bool missingSourceDenied=false;
             try { using(var invalid=ViaLocalStatusIpc.CreateReceiptConsultation(hash,hash,hash,hash,hash,hash,hash,null)){} }
             catch(InvalidOperationException){missingSourceDenied=true;}
