@@ -58,3 +58,17 @@ test('live OAuth discovery uses the existing read-only job without claiming depl
   assert.doesNotMatch(step, /secrets\.|wrangler|curl|Authorization:/);
   assert.match(text, /permissions:\s*\n\s+contents: read/);
 });
+
+test('release-only PR uses short OAuth lane; auth inputs and uncertain changes retain full qualification', async () => {
+  const { requiresFullOAuth } = await import('../scripts/ci/companion-oauth-scope.mjs');
+  const wf = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
+  const release = 'tests/release-weekly-heavy-proofs.test.mjs';
+  assert.equal(requiresFullOAuth([release, '.github/workflows/deploy-cloudflare-release.yml'], wf), false);
+  for (const p of ['src/companion-auth/index.js','src/devices/companion-mcp-oauth.js','wrangler.jsonc','package-lock.json','tests/companion-mcp-oauth.test.mjs','scripts/ci/companion-oauth-scope.mjs','.github/workflows/companion-auth-bootstrap-ci.yml']) {
+    assert.equal(requiresFullOAuth([release,p],wf), true,p);
+  }
+  assert.equal(requiresFullOAuth([],wf),true);
+  assert.equal(requiresFullOAuth(['other'],wf),true);
+  assert.equal(requiresFullOAuth([release],''),true);
+  assert.match(wf, /- name: Verify release Companion scope and rollback contracts\n        run: node --test tests\/release-weekly-heavy-proofs\.test\.mjs/);
+});
