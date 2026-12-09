@@ -38,3 +38,22 @@ test('LocalDevBridge code.diff includes newly created untracked candidate files'
   assert.match(report.diff.stdout,/__bridge_new_file_fixture__\.js/);
   await b.rollbackCandidate('new-file-diff-fixture');
 });
+
+
+test('LocalDevBridge stages the exact approved commit instead of dirty index or worktree', async t=>{
+  const repoRoot=await mkdtemp(path.join(tmpdir(),'via-exact-bridge-'));
+  t.after(()=>rm(repoRoot,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync('git',args,{cwd:repoRoot,encoding:'utf8'}).trim();
+  git('init','-qb','candidate/exact-fixture');git('config','user.email','fixture@localhost');git('config','user.name','fixture');
+  await writeFile(path.join(repoRoot,'value.txt'),'approved\n');
+  git('add','.');git('commit','-qm','approved');
+  const sha=git('rev-parse','HEAD');
+  await writeFile(path.join(repoRoot,'value.txt'),'index');git('add','value.txt');
+  await writeFile(path.join(repoRoot,'value.txt'),'worktree');
+  const bridge=new LocalDevBridge({repoRoot});
+  const candidate=await bridge.createCandidate('exact-fixture',{expectedBranch:'candidate/exact-fixture',expectedSha:sha});
+  assert.equal(candidate.baseSha,sha);
+  assert.equal(await bridge.readFile('value.txt','exact-fixture'),'approved\n');
+  assert.equal(await bridge.readFile('value.txt'),'worktree');
+  assert.equal(git('show',':value.txt'),'index');
+});
