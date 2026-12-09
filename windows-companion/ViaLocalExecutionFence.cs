@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Globalization;
 
 // Isolated execution-fence candidate. NOT an IPC server or permission grant.
 // One instance represents one already-authenticated local slot. The future
@@ -152,5 +155,49 @@ internal sealed class ViaLocalExecutionFence
             AdvanceClock(nowMs);
             return new Observation(closing, stopped, outstanding != null);
         }
+    }
+}
+
+// Persistent, fail-closed slot recovery marker. Candidate only, no clear or
+// finalization API. The native integration must supply an owner-protected,
+// fixed local directory, enforce SID/ACL/reparse checks and ensure this is
+// the single marker path used by every execution entry point. This does not
+// defend against malicious code running as the same trusted owner/admin.
+internal static class ViaLocalSlotRecoveryMarker
+{
+    internal const string FileName = "via-local-slot-unreconciled.v1";
+    static bool Hex64(string value)
+    {
+        if (value == null || value.Length != 64) return false;
+        foreach (char c in value)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        return true;
+    }
+
+    // Create before admitting any action. CreateNew is the atomic winner
+    // selection even when another process has the same path. Never overwrite,
+    // delete, or interpret an old/incomplete marker as a completed release.
+    internal static bool TryCreate(string trustedDirectory, string requestId, string mission, long createdRevision)
+    {
+        if (!Hex64(requestId) || createdRevision <= 0 ||
+            !(mission == "companion" || mission == "mel-max" || mission == "lite" || mission == "via-one"))
+            return false;
+        try {
+            if (String.IsNullOrEmpty(trustedDirectory) || !Path.IsPathRooted(trustedDirectory)) return false;
+            string directory = Path.GetFullPath(trustedDirectory);
+            if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return false;
+            string path = Path.Combine(directory, FileName);
+            byte[] data = Encoding.ASCII.GetBytes("via.local-slot-recovery.v1\n" + requestId + "\n" +
+                mission + "\n" + createdRevision.ToString(CultureInfo.InvariantCulture) + "\n");
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                stream.Write(data, 0, data.Length);
+                stream.Flush(true);
+            }
+            return true;
+        } catch { return false; }
+        // On failed write/flush the marker may remain. Do not remove it.
+        // An existing marker, invalid directory or unavailable storage vetoes
+        // new control. A successful marker is not a permission grant.
     }
 }
