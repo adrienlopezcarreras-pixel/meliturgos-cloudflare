@@ -1,0 +1,28 @@
+name: Companion local action journal contract
+on:
+  pull_request:
+    paths:
+      - 'windows-companion/ViaLocalActionJournal.cs'
+      - 'windows-companion/ViaLocalActionReceiptContract.cs'
+      - 'tests/windows/companion-local-action-journal-smoke.cs'
+      - '.github/workflows/companion-local-action-journal.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Compile isolated durable journal and qualify Windows fixtures
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalActionJournalSmoke.exe'
+          $codec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $journal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-local-action-journal-smoke.cs').Path
+          & $csc /nologo /target:exe /reference:System.Security.dll /main:ViaLocalActionJournalSmoke /out:$test $codec $journal $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_CONTRACT_FAILED' }
