@@ -25,3 +25,7 @@ The existing local tray approval dialog alone starts the protected listener afte
 ## Qualification
 
 Existing smoke fixtures cover parser/correlation/downgrade; actual interactive named pipe, Go interoperability, owner-only listener lifecycle, revocation during I/O and loss/recovery, signed installation, CPU and zero-cloud proof remain mandatory. No new workflow or grant. This document proposes the one dedicated outer transport for reconciliation with LITE; no concurrent content format.
+
+## Revocation ordering
+
+The scope lock serializes the start of the engine dispatch and of a positively drained preview write with local scope revocation. Each exact lease can start each write at most once; a newer admission invalidates the previous delivery. An expired or revoked scope cannot start either write. No waiting for I/O, hashing or UIA under the scope lock. Already initiated writes cannot be recalled: an exception or timeout after initiation is ambiguous, not evidence that no bytes were transferred. A refusal frame without preview may be sent only if no preview write was started and the exact drain was already proven. Client post-read validation and physical revocation-race qualification remain mandatory.

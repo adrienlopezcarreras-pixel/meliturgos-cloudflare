@@ -1531,8 +1531,12 @@ static class MelApp
                         if(requestBytes.Length>4096)return null;
                         // Even a partial write can lead to work. Hold the fence
                         // until a matching completion or confirmed engine exit.
-                        dispatched=true;
-                        ViaLocalStatusIpc.WritePreviewFrame(pipe,clock,requestBytes);
+                        byte[] engineFrame=ViaLocalStatusIpc.MakePreviewFrame(requestBytes,4096);
+                        IAsyncResult engineWrite=null;
+                        if(!LocalObservationSession.TryStartEngineDispatch(lease,
+                            ()=>ViaObservationWindow.ValidTicketInterval(ticket)&&clock.ElapsedMilliseconds<5000,
+                            delegate {dispatched=true;engineWrite=pipe.BeginWrite(engineFrame,0,engineFrame.Length,null,null);}))return null;
+                        ViaLocalStatusIpc.WaitPreviewIo(engineWrite,clock);pipe.EndWrite(engineWrite);
                         byte[] replyBytes=ViaLocalStatusIpc.ReadPreviewFrame(pipe,clock,400000);
                         var reply=json.Deserialize<Dictionary<string,object>>(new UTF8Encoding(false,true).GetString(replyBytes));
                         if(reply==null||reply.Count!=4||!reply.ContainsKey("preview_b64")||!reply.ContainsKey("sha256")||S(reply,"protocol")!="via.companion.engine-preview-result.v1"||S(reply,"ticket_id")!=lease.TicketId||
@@ -3458,7 +3462,8 @@ internal sealed class ViaObservationSession
     // At most one read can be in flight, across all missions. Expiry or
     // revocation never clears this fence: an outstanding UIA call may
     // still be blocked. Only the exact exchange may acknowledge drainage.
-    ReadLease pending;
+    ReadLease pending,lastDrained;
+    bool engineDispatchStarted,previewDeliveryStarted;
     // Lifetime of this desktop process, including scope revocations. Do not
     // evict ticket IDs on expiry or clock rollback. At capacity refuse reads.
     const int MaxConsumedObservationTickets=4096;
@@ -3562,7 +3567,7 @@ internal sealed class ViaObservationSession
                 var lease=new ReadLease(ticket,mission,url,expectedRevision,desktop.Id,desktop.StartTime.ToUniversalTime().ToFileTimeUtc(),pid,created);
                 // Consumed before dispatch, never restored on refusal or timeout.
                 if(!consumedTickets.Add(ticket))return null;
-                pending=lease;
+                pending=lease;lastDrained=null;engineDispatchStarted=false;previewDeliveryStarted=false;
                 return pending;
             }
         }
@@ -3574,6 +3579,28 @@ internal sealed class ViaObservationSession
                 Matches(lease.Mission,lease.Url,client,native,engine,sid,ownerSession,pid,created,lease.ScopeRevision);
         }
     }
+    // Serialize only initiation of an asynchronous write with local
+    // revocation. No pipe wait, EndWrite, UIA or hashing under the gate.
+    // Once BeginWrite starts, it may have transferred bytes even if it
+    // throws. Never treat that exception as proof of non-dispatch.
+    internal bool TryStartEngineDispatch(ReadLease lease,Func<bool> fresh,Action begin)
+    {
+        lock(gate) {
+            if(lease==null||!Object.ReferenceEquals(pending,lease)||engineDispatchStarted||lease.Expired||
+                RemainingListenerMilliseconds(lease.ScopeRevision)<=0||fresh==null||begin==null||!fresh())return false;
+            engineDispatchStarted=true;
+            begin();return true;
+        }
+    }
+    internal bool TryStartPreviewDelivery(ReadLease lease,Func<bool> fresh,Action begin)
+    {
+        lock(gate) {
+            if(lease==null||pending!=null||!Object.ReferenceEquals(lastDrained,lease)||previewDeliveryStarted||lease.Expired||
+                RemainingListenerMilliseconds(lease.ScopeRevision)<=0||fresh==null||begin==null||!fresh())return false;
+            previewDeliveryStarted=true;
+            begin();return true;
+        }
+    }
     // Must only be called after the exact engine response, or confirmed
     // engine exit / cancellation and drained exchange. A timeout alone is
     // not drainage. A stale completion cannot release a subsequent lease.
@@ -3581,7 +3608,7 @@ internal sealed class ViaObservationSession
     {
         lock(gate) {
             if(lease==null||!Object.ReferenceEquals(pending,lease))return false;
-            pending=null;return true;
+            pending=null;lastDrained=lease;previewDeliveryStarted=false;return true;
         }
     }
     // Only the exact retained engine's observed exit is a drainage proof.
@@ -3788,12 +3815,23 @@ internal static class ViaObservationClientTransport
                     bool permit=result.Outcome==ViaObservationExchangeResult.PartialPreviewDrained&&MelApp.MayPublishObservationPreview(request,result,peer);
                     byte[] response=request.EncodeResult(result,permit);
                     if(response==null||!ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,created,sid,session,hash))return;
-                    if(permit&&!MelApp.MayPublishObservationPreview(request,result,peer))response=request.EncodeResult(result,false);
+                    if(permit&&!MelApp.MayPublishObservationPreview(request,result,peer)) {permit=false;response=request.EncodeResult(result,false);}
                     if(response==null)return;
                     var clock=Stopwatch.StartNew();
-                    byte[] frame=new byte[response.Length+4];
-                    Buffer.BlockCopy(BitConverter.GetBytes(response.Length),0,frame,0,4);Buffer.BlockCopy(response,0,frame,4,response.Length);
-                    var write=pipe.BeginWrite(frame,0,frame.Length,null,null);ViaLocalStatusIpc.WaitPreviewIo(write,clock);pipe.EndWrite(write);
+                    byte[] frame=ViaLocalStatusIpc.MakePreviewFrame(response,ViaObservationClientRequest.MaxResponse);
+                    IAsyncResult write=null;
+                    if(permit) {
+                        if(!MelApp.LocalObservationSession.TryStartPreviewDelivery(result.Lease,
+                            ()=>ViaObservationWindow.ValidTicketInterval(request.Ticket)&&clock.ElapsedMilliseconds<5000,
+                            delegate {write=pipe.BeginWrite(frame,0,frame.Length,null,null);})) {
+                            // No preview write started. Never retry a partially sent frame.
+                            response=request.EncodeResult(result,false);
+                            if(response==null||!ViaLocalStatusIpc.ObservationClientStillMatches(pipe,peer,created,sid,session,hash))return;
+                            frame=ViaLocalStatusIpc.MakePreviewFrame(response,ViaObservationClientRequest.MaxResponse);
+                            write=pipe.BeginWrite(frame,0,frame.Length,null,null);
+                        }
+                    }else write=pipe.BeginWrite(frame,0,frame.Length,null,null);
+                    ViaLocalStatusIpc.WaitPreviewIo(write,clock);pipe.EndWrite(write);
                     // Keep the OS peer available for client post-read verification.
                     // Client closes the connection after settling its own I/O.
                     byte[] extra=new byte[1];var close=pipe.BeginRead(extra,0,1,null,null);
@@ -4088,11 +4126,15 @@ internal sealed class ViaLocalStatusIpc : IDisposable
         if(size<=0||size>max)throw new InvalidDataException("VIA_ENGINE_PREVIEW_FRAME_SIZE");
         return ReadPreviewBytes(stream,clock,size);
     }
+    internal static byte[] MakePreviewFrame(byte[] bytes,int max)
+    {
+        if(bytes==null||bytes.Length==0||bytes.Length>max||max>400000)throw new InvalidDataException("VIA_OBSERVATION_FRAME_SIZE");
+        byte[] framed=new byte[bytes.Length+4];Buffer.BlockCopy(BitConverter.GetBytes(bytes.Length),0,framed,0,4);
+        Buffer.BlockCopy(bytes,0,framed,4,bytes.Length);return framed;
+    }
     internal static void WritePreviewFrame(Stream stream,Stopwatch clock,byte[] bytes)
     {
-        if(bytes==null||bytes.Length==0||bytes.Length>4096)throw new InvalidDataException("VIA_ENGINE_PREVIEW_FRAME_SIZE");
-        byte[] framed=new byte[bytes.Length+4];Buffer.BlockCopy(BitConverter.GetBytes(bytes.Length),0,framed,0,4);
-        Buffer.BlockCopy(bytes,0,framed,4,bytes.Length);
+        byte[] framed=MakePreviewFrame(bytes,4096);
         var ar=stream.BeginWrite(framed,0,framed.Length,null,null);WaitPreviewIo(ar,clock);stream.EndWrite(ar);
     }
     internal static bool IsEnginePreviewPeer(System.IO.Pipes.NamedPipeServerStream pipe,Process engine,long created,string sid,int session)
