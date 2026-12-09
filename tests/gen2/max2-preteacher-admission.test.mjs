@@ -128,3 +128,56 @@ test('only a persisted local degraded Teacher request can be mirrored; queuing i
   assert.equal(autonomyTickAdvanced(['MAX2_TEACHER_REQUEST_QUEUED']),true);
   assert.equal(autonomyTickAdvanced(['MAX2_WAITING_TEACHER']),false);
 });
+
+test('canonical scheduler with real disposable SQLite queues exactly one local Teacher request and never calls AI',async t=>{
+  const {sqliteD1}=await import('../helpers/sqlite-d1.mjs');
+  const {D1DevJobRepository}=await import('../../src/dev/d1-dev-job-repository.js');
+  const {runAutonomyRuntimeTick}=await import('../../src/evolution/autonomy-runtime-core.js');
+  const DB=sqliteD1();t.after(()=>DB.close());
+  const repository=new D1DevJobRepository(DB);
+  const created=await repository.create({id:'local-scheduler-integration',requested_by:'mel-autonomy',
+    goal:'Inspect the candidate without inference',optional_context:{roadmap_id:'TEST-MAX2-LOCAL'}});
+  const job=await repository.update(created.id,{status:'PLANNING'},{expected:created});
+  const at=Date.now(),expiry=at+120000,owner='local-scheduler-lease';
+  const control={paused:false,max_autonomy:true,owner_control_version:at,
+    launch_approved_sha:sha,launch_gate_digest:'b'.repeat(64),source:'owner-ui',updated_at:at};
+  await DB.prepare('INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+    .bind('mel-autonomy-control',at,'MAX_AUTONOMY',JSON.stringify(control)).run();
+  await DB.prepare('INSERT OR REPLACE INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)')
+    .bind(AUTONOMY_RUNTIME_LEASE_KEY,expiry,'LEASED:'+owner,
+      JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:expiry})).run();
+  const env={DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',
+    MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha,MEL_GITHUB_REPOSITORY:'owner/repo',
+    MEL_GITHUB_BRANCH:'candidate/mel-clean-autonomy'};
+  Object.defineProperties(env,{AI:{get(){throw Error('UNEXPECTED_AI');}},
+    MEL_CLOUD_AI:{get(){throw Error('UNEXPECTED_CLOUD');}}});
+  let reads=0;
+  const fetchImpl=async url=>{
+    const target=String(url);
+    if(target.includes('/commits/'))return Response.json({sha});
+    if(target.includes('/git/ref/heads/'))return Response.json({object:{sha}});
+    if(target.startsWith('https://raw.githubusercontent.com/')){
+      reads++;return new Response('export const fixture = true;',{status:200});
+    }
+    return new Response('fixture fallback',{status:403});
+  };
+  const options={repository,epochMs:0,onlyJobId:job.id,runtimeLeaseOwner:owner,fetchImpl,
+    roadmap:[{id:'TEST-MAX2-LOCAL',title:'Local review',status:'IN_PROGRESS',priority:'P0',next:'Inspect'}]};
+  const first=await runAutonomyRuntimeTick(env,options);
+  assert.equal(first.max2?.kind,'TEACHER_REQUEST_QUEUED');
+  assert.equal(first.advanced,true);
+  const stored=await repository.get(job.id);
+  assert.equal(stored.status,'WAITING_TEACHER');
+  assert.equal(stored.plan_json.max2_execution_policy,'LOCAL_ONLY');
+  assert.equal(stored.result_json.teacher_bridge.request.target_sha,sha);
+  assert.equal(stored.result_json.teacher_bridge.request.spec.code_generation_allowed,false);
+  assert.equal(stored.result_json.implementation_proposal,undefined);
+  assert.ok(reads>0);
+  const previousReads=reads;
+  const second=await runAutonomyRuntimeTick(env,options);
+  assert.equal(second.max2?.code,'MAX2_WAITING_TEACHER');
+  assert.equal(second.advanced,false);
+  assert.deepEqual(await repository.get(job.id),stored);
+  assert.equal(reads,previousReads);
+  assert.equal((await repository.list()).filter(j=>j.requested_by==='mel-autonomy').length,1);
+});
