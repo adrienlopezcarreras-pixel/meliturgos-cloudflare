@@ -627,6 +627,7 @@ try {
     $script:SignedProposalActiveUntil = [DateTime]::MinValue
     $ParentPid = 0
     function Update-CompanionSupervision {}
+    function Invoke-ViaEnginePreviewOnce {} # No live peer in isolated loop fixtures.
     function Enter-ViaExecutionCycle {
       if ($script:DemandScenario -eq 'busy') { return $null }
       return [IO.FileStream]::new($demandPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
