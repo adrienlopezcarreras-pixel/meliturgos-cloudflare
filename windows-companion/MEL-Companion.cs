@@ -1483,80 +1483,81 @@ static class MelApp
     // The existing status/action pipes never dispatch it.
     internal static ViaObservationExchangeResult ReadLocalObservationPreview(Process litePeer,IDictionary<string,string> ticket,IDictionary<string,string> expectedWindow,long revision)
     {
-        if(litePeer==null||ticket==null||expectedWindow==null||!CanConfigureObservation()||
-            String.IsNullOrEmpty(observationEnginePipe))return ViaObservationExchangeResult.Unbound();
-        Process engine=CompanionProcess;
-        using(var desktop=Process.GetCurrentProcess())using(var owner=System.Security.Principal.WindowsIdentity.GetCurrent()) {
-            string sid=owner.User.Value;
-            int session=desktop.SessionId;
-            if(engine==null||engine.HasExited||litePeer.HasExited||engine.SessionId!=session||litePeer.SessionId!=session||
-                ViaLocalStatusIpc.ProcessSid(engine)!=sid||ViaLocalStatusIpc.ProcessSid(litePeer)!=sid)return ViaObservationExchangeResult.Unbound();
-            long created=engine.StartTime.ToUniversalTime().ToFileTimeUtc();
-            long peerCreated=litePeer.StartTime.ToUniversalTime().ToFileTimeUtc();
-            string native=ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName),engineHash=ViaLocalStatusIpc.BinaryHash(CompanionPath),
-                client=ViaLocalStatusIpc.BinaryHash(litePeer.MainModule.FileName);
-            var names=new[]{"ticket_id","mission","url","issued_unix_ms","expires_unix_ms"};
-            if(ticket.Count!=names.Length||names.Any(n=>!ticket.ContainsKey(n)))return ViaObservationExchangeResult.Unbound();
-            var windows=new[]{"hwnd","pid","thread","session","creation_filetime"};
-            if(expectedWindow.Count!=windows.Length||windows.Any(n=>!expectedWindow.ContainsKey(n)))return ViaObservationExchangeResult.Unbound();
-            var lease=LocalObservationSession.TryBeginRead(ticket["ticket_id"],ticket["mission"],ticket["url"],client,native,engineHash,sid,session,engine.Id,created,revision);
-            if(lease==null)return ViaObservationExchangeResult.Unbound();
-            bool dispatched=false,drained=false;
-            var clock=Stopwatch.StartNew();
-            // Only a positively released exact lease can prove drainage to a future client.
-            // Never infer drainage from a pre-admission refusal: a duplicate may still be pending.
-            byte[] delivered=null;
-            bool released=false;
-            Func<byte[]> read=delegate {
-                using(var pipe=ViaLocalStatusIpc.OpenProtectedPipe(observationEnginePipe,sid)) {
-                    var wait=pipe.BeginWaitForConnection(null,null);
-                    ViaLocalStatusIpc.WaitPreviewIo(wait,clock);pipe.EndWaitForConnection(wait);
-                    // The client must be the exact child that this EXE started.
-                    if(!ViaLocalStatusIpc.IsEnginePreviewPeer(pipe,engine,created,sid,session))return null;
-                    byte[] hello=ViaLocalStatusIpc.ReadPreviewFrame(pipe,clock,128);
-                    if(Encoding.ASCII.GetString(hello)!="VIA_ENGINE_PREVIEW_READY_V1"||!ViaLocalStatusIpc.EnginePreviewTokenMatches(pipe,sid))return null;
-                    if(!ViaLocalStatusIpc.IsEnginePreviewPeer(pipe,engine,created,sid,session)||
-                        !CanConfigureObservation()||!LocalObservationSession.CanDeliver(lease,client,native,engineHash,sid,session,engine.Id,created))return null;
-                    var json=new JavaScriptSerializer{MaxJsonLength=400000,RecursionLimit=20};
-                    var request=new Dictionary<string,object>{{"protocol","via.companion.engine-preview.v1"},{"ticket",ticket},{"window",expectedWindow}};
-                    byte[] requestBytes=new UTF8Encoding(false,true).GetBytes(json.Serialize(request));
-                    if(requestBytes.Length>4096)return null;
-                    // Even a partial write can lead to work. Hold the fence
-                    // until a matching completion or confirmed engine exit.
-                    dispatched=true;
-                    ViaLocalStatusIpc.WritePreviewFrame(pipe,clock,requestBytes);
-                    byte[] replyBytes=ViaLocalStatusIpc.ReadPreviewFrame(pipe,clock,400000);
-                    var reply=json.Deserialize<Dictionary<string,object>>(new UTF8Encoding(false,true).GetString(replyBytes));
-                    if(reply==null||reply.Count!=4||!reply.ContainsKey("preview_b64")||!reply.ContainsKey("sha256")||S(reply,"protocol")!="via.companion.engine-preview-result.v1"||S(reply,"ticket_id")!=lease.TicketId||
-                        !ViaLocalStatusIpc.IsEnginePreviewPeer(pipe,engine,created,sid,session))return null;
-                    string result=S(reply,"preview_b64"),digest=S(reply,"sha256");
-                    // Exact engine completion is observed before releasing.
-                    drained=true;
-                    if(String.IsNullOrEmpty(result)||String.IsNullOrEmpty(digest))return null;
-                    byte[] preview=Convert.FromBase64String(result);
-                    if(preview.Length==0||preview.Length>262144||preview[preview.Length-1]!=10)return null;
-                    using(var sha=SHA256.Create())if(BitConverter.ToString(sha.ComputeHash(preview)).Replace("-","").ToLowerInvariant()!=digest)return null;
-                    var view=json.Deserialize<Dictionary<string,object>>(new UTF8Encoding(false,true).GetString(preview));
-                    if(view==null||S(view,"protocol")!="via.companion.local-observation-preview.v1"||S(view,"ticket_id")!=lease.TicketId||
-                        S(view,"mission")!=lease.Mission||S(view,"url")!=lease.Url||S(view,"coverage")!="PARTIAL_UNVERIFIED"||
-                        S(view,"generation_state")!="UNKNOWN"||S(view,"restriction_state")!="UNKNOWN"||
-                        !view.ContainsKey("complete")||!(view["complete"] is bool)||(bool)view["complete"])return null;
-                    if(!CanConfigureObservation()||litePeer.HasExited||litePeer.StartTime.ToUniversalTime().ToFileTimeUtc()!=peerCreated||
-                        litePeer.SessionId!=session||ViaLocalStatusIpc.ProcessSid(litePeer)!=sid||
-                        ViaLocalStatusIpc.BinaryHash(litePeer.MainModule.FileName)!=client||
-                        ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName)!=native||ViaLocalStatusIpc.BinaryHash(CompanionPath)!=engineHash||
-                        !LocalObservationSession.CanDeliver(lease,client,native,engineHash,sid,session,engine.Id,created))return null;
-                    return preview;
+        try {
+            if(litePeer==null||ticket==null||expectedWindow==null||!CanConfigureObservation()||
+                String.IsNullOrEmpty(observationEnginePipe))return ViaObservationExchangeResult.Unbound();
+            Process engine=CompanionProcess;
+            using(var desktop=Process.GetCurrentProcess())using(var owner=System.Security.Principal.WindowsIdentity.GetCurrent()) {
+                string sid=owner.User.Value;
+                int session=desktop.SessionId;
+                if(engine==null||engine.HasExited||litePeer.HasExited||engine.SessionId!=session||litePeer.SessionId!=session||
+                    ViaLocalStatusIpc.ProcessSid(engine)!=sid||ViaLocalStatusIpc.ProcessSid(litePeer)!=sid)return ViaObservationExchangeResult.Unbound();
+                long created=engine.StartTime.ToUniversalTime().ToFileTimeUtc();
+                long peerCreated=litePeer.StartTime.ToUniversalTime().ToFileTimeUtc();
+                string native=ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName),engineHash=ViaLocalStatusIpc.BinaryHash(CompanionPath),
+                    client=ViaLocalStatusIpc.BinaryHash(litePeer.MainModule.FileName);
+                var names=new[]{"ticket_id","mission","url","issued_unix_ms","expires_unix_ms"};
+                if(ticket.Count!=names.Length||names.Any(n=>!ticket.ContainsKey(n)))return ViaObservationExchangeResult.Unbound();
+                var windows=new[]{"hwnd","pid","thread","session","creation_filetime"};
+                if(expectedWindow.Count!=windows.Length||windows.Any(n=>!expectedWindow.ContainsKey(n)))return ViaObservationExchangeResult.Unbound();
+                var lease=LocalObservationSession.TryBeginRead(ticket["ticket_id"],ticket["mission"],ticket["url"],client,native,engineHash,sid,session,engine.Id,created,revision);
+                if(lease==null)return ViaObservationExchangeResult.Unbound();
+                bool dispatched=false,drained=false;
+                var clock=Stopwatch.StartNew();
+                // Only a positively released exact lease can prove drainage to a future client.
+                // Never infer drainage from a pre-admission refusal: a duplicate may still be pending.
+                byte[] delivered=null;
+                bool released=false;
+                Func<byte[]> read=delegate {
+                    using(var pipe=ViaLocalStatusIpc.OpenProtectedPipe(observationEnginePipe,sid)) {
+                        var wait=pipe.BeginWaitForConnection(null,null);
+                        ViaLocalStatusIpc.WaitPreviewIo(wait,clock);pipe.EndWaitForConnection(wait);
+                        // The client must be the exact child that this EXE started.
+                        if(!ViaLocalStatusIpc.IsEnginePreviewPeer(pipe,engine,created,sid,session))return null;
+                        byte[] hello=ViaLocalStatusIpc.ReadPreviewFrame(pipe,clock,128);
+                        if(Encoding.ASCII.GetString(hello)!="VIA_ENGINE_PREVIEW_READY_V1"||!ViaLocalStatusIpc.EnginePreviewTokenMatches(pipe,sid))return null;
+                        if(!ViaLocalStatusIpc.IsEnginePreviewPeer(pipe,engine,created,sid,session)||
+                            !CanConfigureObservation()||!LocalObservationSession.CanDeliver(lease,client,native,engineHash,sid,session,engine.Id,created))return null;
+                        var json=new JavaScriptSerializer{MaxJsonLength=400000,RecursionLimit=20};
+                        var request=new Dictionary<string,object>{{"protocol","via.companion.engine-preview.v1"},{"ticket",ticket},{"window",expectedWindow}};
+                        byte[] requestBytes=new UTF8Encoding(false,true).GetBytes(json.Serialize(request));
+                        if(requestBytes.Length>4096)return null;
+                        // Even a partial write can lead to work. Hold the fence
+                        // until a matching completion or confirmed engine exit.
+                        dispatched=true;
+                        ViaLocalStatusIpc.WritePreviewFrame(pipe,clock,requestBytes);
+                        byte[] replyBytes=ViaLocalStatusIpc.ReadPreviewFrame(pipe,clock,400000);
+                        var reply=json.Deserialize<Dictionary<string,object>>(new UTF8Encoding(false,true).GetString(replyBytes));
+                        if(reply==null||reply.Count!=4||!reply.ContainsKey("preview_b64")||!reply.ContainsKey("sha256")||S(reply,"protocol")!="via.companion.engine-preview-result.v1"||S(reply,"ticket_id")!=lease.TicketId||
+                            !ViaLocalStatusIpc.IsEnginePreviewPeer(pipe,engine,created,sid,session))return null;
+                        string result=S(reply,"preview_b64"),digest=S(reply,"sha256");
+                        // Exact engine completion is observed before releasing.
+                        drained=true;
+                        if(String.IsNullOrEmpty(result)||String.IsNullOrEmpty(digest))return null;
+                        byte[] preview=Convert.FromBase64String(result);
+                        if(preview.Length==0||preview.Length>262144||preview[preview.Length-1]!=10)return null;
+                        using(var sha=SHA256.Create())if(BitConverter.ToString(sha.ComputeHash(preview)).Replace("-","").ToLowerInvariant()!=digest)return null;
+                        var view=json.Deserialize<Dictionary<string,object>>(new UTF8Encoding(false,true).GetString(preview));
+                        if(view==null||S(view,"protocol")!="via.companion.local-observation-preview.v1"||S(view,"ticket_id")!=lease.TicketId||
+                            S(view,"mission")!=lease.Mission||S(view,"url")!=lease.Url||S(view,"coverage")!="PARTIAL_UNVERIFIED"||
+                            S(view,"generation_state")!="UNKNOWN"||S(view,"restriction_state")!="UNKNOWN"||
+                            !view.ContainsKey("complete")||!(view["complete"] is bool)||(bool)view["complete"])return null;
+                        if(!CanConfigureObservation()||litePeer.HasExited||litePeer.StartTime.ToUniversalTime().ToFileTimeUtc()!=peerCreated||
+                            litePeer.SessionId!=session||ViaLocalStatusIpc.ProcessSid(litePeer)!=sid||
+                            ViaLocalStatusIpc.BinaryHash(litePeer.MainModule.FileName)!=client||
+                            ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName)!=native||ViaLocalStatusIpc.BinaryHash(CompanionPath)!=engineHash||
+                            !LocalObservationSession.CanDeliver(lease,client,native,engineHash,sid,session,engine.Id,created))return null;
+                        return preview;
+                    }
+                };
+                try { delivered=read(); }
+                catch { /* No content on a failed exchange. */ }
+                finally {
+                    if(!dispatched||drained)released=LocalObservationSession.FinishDrained(lease);
+                    else { LocalObservationSession.Revoke();LocalObservationSession.ConfirmEngineExit(engine); }
                 }
-            };
-            try { delivered=read(); }
-            catch { /* No content on a failed exchange. */ }
-            finally {
-                if(!dispatched||drained)released=LocalObservationSession.FinishDrained(lease);
-                else { LocalObservationSession.Revoke();LocalObservationSession.ConfirmEngineExit(engine); }
+                return ViaObservationExchangeResult.FromCompletion(lease,released,delivered);
             }
-            return ViaObservationExchangeResult.FromCompletion(lease,released,delivered);
-        }
         } catch { return ViaObservationExchangeResult.Unbound(); }
     }
 
