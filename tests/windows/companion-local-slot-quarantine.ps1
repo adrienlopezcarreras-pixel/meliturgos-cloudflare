@@ -61,5 +61,15 @@ try {
  $gate=$source.IndexOf('if (Test-ViaLocalSlotQuarantined)', $flush)
  $claim=$source.IndexOf('$reply = Invoke-MelJson -Path "/api/computer/v1/commands"', $flush)
  Assert ($flush -ge 0 -and $gate -gt $flush -and $claim -gt $gate) 'GENERAL_POLL_MUST_DRAIN_BEFORE_GATE_AND_CLAIM'
+ # Regression: signed claims cannot precede receipt settlement on either lane.
+ $signedPoll=$source.LastIndexOf('Poll-SignedProposalOnce $proposalWait')
+ $genericDrain=$source.LastIndexOf('$genericReceiptReady = Flush-CommandResult')
+ $signedDrain=$source.LastIndexOf('$signedReceiptReady = Flush-SignedProposalReceipt')
+ $bothGate=$source.LastIndexOf('if (-not $genericReceiptReady -or -not $signedReceiptReady)')
+ $postSignedDrain=$source.IndexOf('if (-not (Flush-SignedProposalReceipt))', $signedPoll)
+ Assert ($genericDrain -ge 0 -and $signedDrain -gt $genericDrain -and $bothGate -gt $signedDrain -and $signedPoll -gt $bothGate) 'BOTH_RECEIPTS_MUST_DRAIN_BEFORE_SIGNED_CLAIM'
+ Assert ($postSignedDrain -gt $signedPoll -and $postSignedDrain -lt $claim) 'SIGNED_RECEIPT_MUST_DRAIN_BEFORE_GENERIC_CLAIM'
+ Assert ($source.Substring($bothGate,$signedPoll-$bothGate).Contains('continue')) 'PENDING_RECEIPTS_MUST_SKIP_BOTH_CLAIMS'
+ Assert ($source.Substring($postSignedDrain,$flush-$postSignedDrain).Contains('continue')) 'PENDING_SIGNED_RECEIPT_MUST_SKIP_GENERIC_CLAIM'
  Write-Host 'PASS actual PowerShell quarantine guards: receipt drain, both lanes, no claim or input, marker preserved'
 }finally{[IO.Directory]::Delete($MelDir,$true)}

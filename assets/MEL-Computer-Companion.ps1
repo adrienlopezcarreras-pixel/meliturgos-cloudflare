@@ -6138,8 +6138,22 @@ while (-not $script:MelExitRequested) {
     $failureState = "proposal_poll_failed"
     $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
+    # Drain both journals before either lane can claim a new action.
+    # Evaluate independently so one pending receipt cannot starve the other.
+    $genericReceiptReady = Flush-CommandResult
+    $signedReceiptReady = Flush-SignedProposalReceipt
+    if (-not $genericReceiptReady -or -not $signedReceiptReady) {
+      $script:CommandQueueState = "receipt_pending"
+      Start-Sleep -Seconds 2
+      continue
+    }
     Poll-SignedProposalOnce $proposalWait
-    # Do not claim another action while a completed action has no receipt.
+    # A signed action may have produced a new unacknowledged receipt.
+    if (-not (Flush-SignedProposalReceipt)) {
+      $script:CommandQueueState = "receipt_pending"
+      Start-Sleep -Seconds 2
+      continue
+    }
     if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
     if (Test-ViaLocalSlotQuarantined) {
       $script:CommandQueueState = "local_slot_quarantined"
