@@ -837,6 +837,14 @@ jobs:
           Write-Host 'WINDOWS_NATIVE_RECEIPT_PACKAGE_TYPES_PRESENT=4/4'
           Write-Host 'Metadata presence only; native action receipt endpoint not activated by this build.'
 
+      - name: Qualify native journal with the actual packaged PowerShell lane handle
+        if: needs.contract.outputs.package == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          & .\tests\windows\companion-packaged-engine-lane.ps1 -NativeAssembly (Join-Path $stage 'MEL-Companion.exe') -EngineScript (Join-Path $stage 'MEL-Computer-Companion.ps1')
+
       - name: Execute real Windows Companion self-test without pairing
         if: needs.contract.outputs.shared_windows == 'true'
         shell: pwsh
