@@ -47,7 +47,7 @@ test('live connection proof persists precise partial evidence even when a connec
 });
 
 
-test('live connection proof retries only transient Pipedream proof authorization propagation',async()=>{
+test('live connection proof bounds proof authorization propagation and OAuth gateway retries',async()=>{
   const source=await readFile(workflowUrl,'utf8');
   assert.match(source,/for attempt in \$\(seq 1 12\); do[\s\S]*pipedream\/accounts/);
   assert.match(source,/PD_ERROR_CODE=.*AUTH_REQUIRED|PD_ERROR_CODE=.*UNKNOWN/);
@@ -103,4 +103,16 @@ test('paid SharePoint and Vercel are excluded from zero-cost production probes',
   assert.doesNotMatch(source,/microsoft-sharepoint|sharepoint_sites_read/);
   assert.doesNotMatch(source,/VERCEL_OK|MICROSOFT_SHAREPOINT_OK/);
   assert.ok(source.includes("excluded_by_owner_zero_cost_policy: ['microsoft_sharepoint','vercel']"));
+});
+
+
+test('Pipedream gateway retry remains bounded and preserves strict connector evidence',async()=>{
+  const source=await readFile(workflowUrl,'utf8');
+  assert.ok(source.includes('PD_GATEWAY_RETRIES=0'));
+  assert.ok(source.includes('[ "${PD_ACCOUNTS_CODE}" = "502" ] && [ "${PD_GATEWAY_RETRIES}" -lt 2 ] && [ "${attempt}" -lt 12 ]'));
+  const rule=source.split('case "${PD_ERROR_CODE}:${PD_UPSTREAM_STATUS}" in')[1].split(')')[0].trim().split('|');
+  assert.deepEqual(rule.sort(),['PIPEDREAM_AUTH_FAILED','PIPEDREAM_AUTH_FAILED_INVALID_RESPONSE'].flatMap(code=>[502,503,504].map(status=>code+':'+status)).sort());
+  assert.ok(source.includes('if [ "${PD_GATEWAY_RETRIES}" = "1" ]; then sleep 5; else sleep 15; fi'));
+  assert.ok(source.includes('failure_count:Number(process.env.FAILURES||0)'));
+  assert.ok(source.includes('test "${FAILURES}" = "0"') || source.includes('exit 1') || source.includes('test "${FAILURES}" -eq 0'));
 });
