@@ -1,7 +1,8 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { builtinModules } from 'node:module';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { availableParallelism } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 
 const ROOT_FILES = ['worker.js'];
@@ -38,13 +39,28 @@ const files = [...new Set([...discovered, ...extra])].sort();
 if (extra.length) console.log('Combined syntax inventory: ' + files.length + ' unique files.');
 
 let failures = 0;
-if (!importsOnly) for (const file of files) {
-  const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
-  if (result.status === 0) continue;
-  failures += 1;
-  process.stderr.write(`\nSyntax check failed: ${file}\n`);
-  if (result.stdout) process.stderr.write(result.stdout);
-  if (result.stderr) process.stderr.write(result.stderr);
+// Keep local execution serial; CI runners may parse independent files concurrently.
+// The exact Node --check command, complete inventory and fail-closed result are unchanged.
+const parserJobs = process.env.CI === 'true' ? Math.min(4, Math.max(1, availableParallelism())) : 1;
+function checkFile(file) {
+  return new Promise(resolve => {
+    execFile(process.execPath, ['--check', file], { encoding: 'utf8', maxBuffer: 1024 * 1024 },
+      (error, stdout, stderr) => resolve({ file, error, stdout, stderr }));
+  });
+}
+if (!importsOnly) {
+  for (let offset = 0; offset < files.length; offset += parserJobs) {
+    // Bounded batches retain deterministic diagnostics and bounded output memory.
+    const results = await Promise.all(files.slice(offset, offset + parserJobs).map(checkFile));
+    for (const result of results) {
+      if (!result.error) continue;
+      failures += 1;
+      process.stderr.write(`\nSyntax check failed: ${result.file}\n`);
+      if (result.stdout) process.stderr.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+      if (!result.stderr && !result.stdout) process.stderr.write(String(result.error) + '\n');
+    }
+  }
 }
 
 // Every static import of the deployed code must resolve: a module importing a
