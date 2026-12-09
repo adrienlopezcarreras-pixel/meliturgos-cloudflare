@@ -20,8 +20,8 @@ internal static class ViaLocalActionJournalSmoke
         catch(FormatException) { Check(true,label);return; }
         throw new Exception(label);
     }
-    static ViaLocalActionJournal.Binding Binding(char action,int attempt,long revision)
-    { return new ViaLocalActionJournal.Binding(H(action),attempt,H('c'),H('d'),H('e'),new string('f',32),H('1'),H('2'),revision); }
+    static ViaLocalActionJournal.Binding Binding(char action,int attempt,long revision,char nonce='0')
+    { return new ViaLocalActionJournal.Binding(H(action),attempt,H('c'),H('d'),H('e'),new string(nonce=='0'?(action=='b'?'f':action):nonce,32),H('1'),H('2'),revision); }
     static ViaLocalActionReceiptContract.Query Query(char action,int attempt,string payload=null)
     { return new ViaLocalActionReceiptContract.Query(H('a'),H(action),attempt,payload??H('c'),H('d'),H('e')); }
     static string Snapshot(string path)
@@ -44,7 +44,7 @@ internal static class ViaLocalActionJournalSmoke
             string lane=Path.Combine(root,"existing.lane-lock");
             string evidenceDir=Path.Combine(root,"evidence");
             Directory.CreateDirectory(evidenceDir);
-            var journal=new ViaLocalActionJournal(evidenceDir,lane);
+            var journal=new ViaLocalActionJournal(evidenceDir,lane,H('4'));
             var intent=Binding('b',1,7);
             byte[] evidence=Encoding.ASCII.GetBytes("synthetic native receipt + exact ACK");
             Reject(()=>journal.ReadTerminal(Query('b',1),H('1'),H('2')),"ABSENT_IS_UNCERTAIN");
@@ -57,6 +57,9 @@ internal static class ViaLocalActionJournalSmoke
                 string before=Snapshot(evidenceDir);
                 Reject(()=>journal.RecordAdmission(held,intent),"NO_ADMISSION_OVERWRITE");
                 Check(before==Snapshot(evidenceDir),"DUPLICATE_PRESERVES_INTENT");
+                Reject(()=>journal.RecordAdmission(held,Binding('a',1,8,'f')),"NATIVE_NONCE_REUSED_BY_OTHER_ACTION");
+                Reject(()=>journal.RecordAdmission(held,Binding('b',2,8,'f')),"NATIVE_NONCE_REUSED_BY_OTHER_ATTEMPT");
+                Check(before==Snapshot(evidenceDir),"REUSED_NONCE_PRESERVES_ALL_RECORDS");
                 Reject(()=>journal.ReadTerminal(Query('b',1),H('1'),H('2')),"INTENT_ALONE_NOT_TERMINAL");
                 Reject(()=>journal.RecordTerminal(held,intent,7,evidence),"REVISION_NOT_INCREASING");
                 Reject(()=>journal.RecordTerminal(held,Binding('b',1,8),9,evidence),"ALTERED_INTENT_REJECTED");
@@ -69,7 +72,7 @@ internal static class ViaLocalActionJournalSmoke
                 Check(committed==Snapshot(evidenceDir),"DUPLICATE_PRESERVES_TERMINAL");
             }
             // Re-open store without acquiring a new lane: lookup is read-only.
-            journal=new ViaLocalActionJournal(evidenceDir,lane);
+            journal=new ViaLocalActionJournal(evidenceDir,lane,H('4'));
             string saved=Snapshot(evidenceDir);
             var result=journal.ReadTerminal(Query('b',1),H('1'),H('2'));
             Check(result.Revision==8&&result.Intent.NativeRequestId==new string('f',32)&&
@@ -81,6 +84,17 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>journal.ReadTerminal(Query('b',1),H('1'),H('3')),"OLD_ENGINE_PIN_NOT_RELABELLED");
             Reject(()=>journal.ReadTerminal(Query('b',2),H('1'),H('2')),"OTHER_ATTEMPT_ABSENT");
             Check(saved==Snapshot(evidenceDir),"LOOKUP_IS_READ_ONLY");
+            Reject(()=>new ViaLocalActionJournal(evidenceDir,lane,"bad"),"INVALID_STORE_ID");
+            var wrongStore=new ViaLocalActionJournal(evidenceDir,lane,H('5'));
+            Reject(()=>wrongStore.ReadTerminal(Query('b',1),H('1'),H('2')),"WRONG_STORE_ID_REJECTED");
+            string otherDir=Path.Combine(root,"other-evidence");
+            Directory.CreateDirectory(otherDir);
+            foreach(string record in Directory.GetFiles(evidenceDir))
+                File.Copy(record,Path.Combine(otherDir,Path.GetFileName(record)));
+            var copiedStore=new ViaLocalActionJournal(otherDir,lane,H('4'));
+            Reject(()=>copiedStore.ReadTerminal(Query('b',1),H('1'),H('2')),"CROSS_DIRECTORY_COPY_REJECTED");
+            var wrongLane=new ViaLocalActionJournal(evidenceDir,Path.Combine(root,"wrong.lane-lock"),H('4'));
+            Reject(()=>wrongLane.ReadTerminal(Query('b',1),H('1'),H('2')),"CROSS_LANE_COPY_REJECTED");
             string originalIntent=Path.Combine(evidenceDir,H('b')+".1.intent.bin");
             string originalTerminal=Path.Combine(evidenceDir,H('b')+".1.terminal.bin");
             byte[] plain=File.ReadAllBytes(originalIntent);
@@ -99,6 +113,20 @@ internal static class ViaLocalActionJournalSmoke
             using(var held=OpenLane(lane))journal.RecordAdmission(held,Binding('7',1,13));
             File.Copy(originalTerminal,Path.Combine(evidenceDir,H('7')+".1.terminal.bin"));
             Reject(()=>journal.ReadTerminal(Query('7',1),H('1'),H('2')),"SUBSTITUTED_TERMINAL_REJECTED");
+            string partialNonce=Path.Combine(evidenceDir,"nonce-"+new string('6',32)+".bin");
+            File.WriteAllBytes(partialNonce,new byte[]{7,8,9});
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(evidenceDir);
+                Reject(()=>journal.RecordAdmission(held,Binding('6',1,14)),"PARTIAL_NONCE_BLOCKS_REUSE");
+                Reject(()=>journal.RecordAdmission(held,Binding('5',1,14,'6')),"PARTIAL_NONCE_BLOCKS_ALTERNATE_BINDING");
+                Check(before==Snapshot(evidenceDir),"PARTIAL_NONCE_PRESERVED");
+                journal.RecordAdmission(held,Binding('3',1,15));
+                // Fault injection in the isolated fixture only: damage the
+                // inverse record before terminalization; never repair it.
+                string nonce=Path.Combine(evidenceDir,"nonce-"+new string('3',32)+".bin");
+                File.WriteAllBytes(nonce,new byte[]{1,2,3});
+                Reject(()=>journal.RecordTerminal(held,Binding('3',1,15),16,evidence),"CORRUPT_NONCE_BLOCKS_TERMINAL");
+            }
             Console.WriteLine("LOCAL_ACTION_JOURNAL_CONTRACT_PASS="+checks);
             return 0;
         } catch(Exception e) { Console.Error.WriteLine(e);return 1; }
