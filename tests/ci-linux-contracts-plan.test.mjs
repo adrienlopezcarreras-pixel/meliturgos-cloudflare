@@ -407,3 +407,31 @@ test('standalone Cloud Bridge integration fixtures have one focused Linux qualif
   assert.ok(mixed.tests.includes(file)&&mixed.tests.includes('tests/computer-companion-api.test.mjs'));
  }
 });
+
+test('MAX2 lab has one automatic Linux entry and keeps all exact-head read-only proofs',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const legacy=read('.github/workflows/max2-receipt-lab-contracts.yml');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const script=read('scripts/ci/run-max2-receipt-lab.sh');
+ const f=families.find(x=>x.name==='max2-receipt-lab-contracts');
+ assert.ok(f);
+ assert.equal(f.paths.length,31);
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ for(const path of f.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  assert.equal(selectCampaigns([path]).linux,true,path);
+  assert.equal(select([path]).max2Lab,true,path);
+ }
+ assert.equal(select(['tests/gen2/companion-benchmark-ui.test.mjs']).max2Lab,false);
+ assert.equal(select([],{manual:true}).max2Lab,false);
+ assert.ok(entry.includes('git worktree add --detach "$LAB" "$CI_HEAD"'));
+ assert.ok(entry.includes('bash "$GITHUB_WORKSPACE/scripts/ci/run-max2-receipt-lab.sh" "$CI_HEAD"'));
+ assert.ok(legacy.includes('bash scripts/ci/run-max2-receipt-lab.sh "$GITHUB_SHA"'));
+ assert.ok(script.includes('npm ci --ignore-scripts --no-audit --no-fund'));
+ assert.ok(script.includes('env -u MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS node --test tests/gen2/max2-shared-checkpoint-lab.test.mjs tests/gen2/max2-mock-dispatch-lab.test.mjs tests/gen2/max2-bridge-handoff-contract-lab.test.mjs tests/gen2/max2-runtime-neuron-entry.test.mjs tests/gen2/max2-workdag-receipt-contract-lab.test.mjs tests/gen2/max2-mission-evidence-join-lab.test.mjs tests/gen2/max2-runtime-admission-preflight-lab.test.mjs tests/gen2/max2-worker-budget-cap-read.test.mjs tests/gen2/max2-runtime-binding-guard.test.mjs tests/gen2/max2-runtime-candidate-admission.test.mjs tests/gen2/max2-bounded-workdag-executor.test.mjs tests/gen2/max2-d1-workdag-cas-store.test.mjs tests/gen2/max2-runtime-lease-fence.test.mjs tests/gen2/max2-local-only-workdag.test.mjs tests/work-dag-resume.test.mjs tests/gen2/max2-local-only-contract.test.mjs tests/gen2/max2-provider-journal.test.mjs tests/gen2/max2-local-step.test.mjs tests/gen2/max2-policy.test.mjs tests/gen2/max2-snapshot.test.mjs tests/gen2/max2-owner-cutover.test.mjs tests/gen2/max2-local-mentor.test.mjs'));
+ assert.ok(script.includes('env MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS=1 node --test tests/autonomy-implementation-planner.test.mjs tests/runtime-teacher-bridge.test.mjs tests/public-teacher-work.test.mjs'));
+ assert.ok(script.includes('wrangler deploy --dry-run --config wrangler.jsonc'));
+ assert.ok(script.includes("CLOUDFLARE_API_TOKEN='' CLOUDFLARE_API_KEY='' CLOUDFLARE_ACCOUNT_ID=''"));
+ assert.ok(script.includes('MAX2_WORKER_DRY_RUN_OK source_sha=$SHA deployed=false live_proof=false'));
+});
