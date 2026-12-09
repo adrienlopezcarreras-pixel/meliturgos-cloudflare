@@ -5,6 +5,7 @@ param(
   [switch]$Sign,
   [switch]$PrepareForExternalSigning,
   [switch]$FinalizeExternalSigning,
+  [switch]$PackagePreparedUnsigned,
   [string]$ExpectedSignerThumbprint = ""
 )
 
@@ -13,6 +14,11 @@ Set-StrictMode -Version Latest
 
 if (($PrepareForExternalSigning -and $FinalizeExternalSigning) -or
     ($Sign -and ($PrepareForExternalSigning -or $FinalizeExternalSigning))) {
+  throw "WINDOWS_EXTERNAL_SIGN_MODE_CONFLICT"
+}
+
+# This mode can only package the untouched unsigned stage in the same checkout.
+if ($PackagePreparedUnsigned -and ($Sign -or $PrepareForExternalSigning -or $FinalizeExternalSigning -or $ExpectedSignerThumbprint)) {
   throw "WINDOWS_EXTERNAL_SIGN_MODE_CONFLICT"
 }
 
@@ -29,7 +35,30 @@ $stageRoot = Join-Path $repoRoot ".windows-release"
 $stage = Join-Path $stageRoot "MEL-Windows-$Version"
 $packageDir = Join-Path $repoRoot $OutputDir
 
-if ($FinalizeExternalSigning) {
+if ($PackagePreparedUnsigned) {
+  $head = (& git -C $repoRoot rev-parse HEAD)
+  if ($LASTEXITCODE -ne 0 -or $head -cne $SourceSha.ToLowerInvariant()) { throw "WINDOWS_UNSIGNED_STAGE_SHA_MISMATCH" }
+  if (-not (Test-Path -LiteralPath $stage -PathType Container)) { throw "WINDOWS_UNSIGNED_STAGE_MISSING" }
+  $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
+  if (-not (Test-Path -LiteralPath $proofPath -PathType Leaf)) { throw "WINDOWS_UNSIGNED_STAGE_PROVENANCE_MISSING" }
+  $proof = Get-Content -Raw -LiteralPath $proofPath | ConvertFrom-Json
+  if ($proof.version -cne $Version -or $proof.source_sha -cne $SourceSha.ToLowerInvariant()) { throw "WINDOWS_UNSIGNED_STAGE_PROVENANCE_MISMATCH" }
+  $actual = @(Get-ChildItem -LiteralPath $stage -Force | Sort-Object Name)
+  $recorded = @($proof.files)
+  if ($actual.Count -ne $recorded.Count -or $actual.Count -eq 0) { throw "WINDOWS_UNSIGNED_STAGE_INVENTORY_MISMATCH" }
+  for ($i = 0; $i -lt $actual.Count; $i++) {
+    $file = $actual[$i]
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Name -cne $recorded[$i].name) { throw "WINDOWS_UNSIGNED_STAGE_INVENTORY_MISMATCH" }
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+    if ($recorded[$i].sha256 -cne $digest) { throw "WINDOWS_UNSIGNED_STAGE_HASH_MISMATCH:$($file.Name)" }
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $stage 'MEL-Companion.exe') -PathType Leaf)) { throw "WINDOWS_UNSIGNED_STAGE_EXE_MISSING" }
+  # The separately exported signing stage remains untouched. Consume the local
+  # receipt so this unsigned archive cannot be mistaken for a signable stage.
+  New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+  Remove-Item -LiteralPath $proofPath -Force
+  Write-Output 'WINDOWS_UNSIGNED_STAGE_REUSED_WITHOUT_RECOMPILE'
+} elseif ($FinalizeExternalSigning) {
   if ([string]::IsNullOrWhiteSpace($ExpectedSignerThumbprint)) {
     throw "WINDOWS_EXTERNAL_SIGN_EXPECTED_SIGNER_REQUIRED"
   }
