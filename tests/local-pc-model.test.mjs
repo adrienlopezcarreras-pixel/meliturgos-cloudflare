@@ -2,6 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { localPcCommand, compactMessages, runLocalPcModel } from '../src/models/local-pc-model.js';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
+import { assertPermissionGrant } from '../src/security/permission-broker.js';
+const ownerEnv = DB => ({ DB, MELITURGOS_USER: 'fixture-owner', MELITURGOS_PASSWORD: 'fixture-password' });
+const grantId = '00000000-0000-0000-0000-000000000001';
+async function grantFixture(db, now) {
+  const env = ownerEnv(db);
+  await assertPermissionGrant(env, { owner:'fixture-owner',scope:'companion:powershell',resource:'pc',deviceId:'pc' }, now);
+  await db.prepare("INSERT INTO permission_grants(grant_id,owner_id,scope,resource,device_id,status,issued_by,created_at,expires_at,idempotency_key,request_hash) VALUES(?,?,?,?,?,'ACTIVE',?,?,?,?,?)")
+    .bind(grantId,'fixture-owner','companion:powershell','pc','pc','fixture-owner',now,now+600000,'fixture-idempotency','fixture-hash').run();
+  return env;
+}
 
 test('conversation reaches PowerShell only as base64; command stays under the engine limit', () => {
   const evil = "'; Remove-Item C:\\ -Recurse; '" + 'é'.repeat(20000);
@@ -27,7 +37,7 @@ test('no Companion online or authorized: nothing is queued', async () => {
   const db = sqliteD1();
   await db.prepare("CREATE TABLE computer_devices(id TEXT PRIMARY KEY,token_hash TEXT,name TEXT,platform TEXT,capabilities TEXT,allowed_apps TEXT,halted INTEGER DEFAULT 0,created_at INTEGER,last_seen_at INTEGER,metadata TEXT)").run();
   await db.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
-  await db.prepare("INSERT INTO computer_devices VALUES('pc','h','PC','windows','[]','[]',0,0,?,?)").bind(Date.now(), JSON.stringify({ remote_access_enabled: false, engine_heartbeat_at: Date.now() })).run();
+  await db.prepare("INSERT INTO computer_devices VALUES('pc','h','PC','windows','[]','[\"powershell\"]',0,0,?,?)").bind(Date.now(), JSON.stringify({ remote_access_enabled: false, engine_heartbeat_at: Date.now() })).run();
   const result = await runLocalPcModel({ env: { DB: db }, messages: [{ role: 'user', content: 'x' }] });
   assert.equal(result.code, 'COMPANION_OFFLINE_OR_NOT_AUTHORIZED');
   assert.equal(result.reason, 'COMPANION_REMOTE_ACCESS_DISABLED');
@@ -38,7 +48,11 @@ test('online authorized Companion: the queued command result is decoded (accents
   const db = sqliteD1();
   await db.prepare("CREATE TABLE computer_devices(id TEXT PRIMARY KEY,token_hash TEXT,name TEXT,platform TEXT,capabilities TEXT,allowed_apps TEXT,halted INTEGER DEFAULT 0,created_at INTEGER,last_seen_at INTEGER,metadata TEXT)").run();
   await db.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
-  await db.prepare("INSERT INTO computer_devices VALUES('pc','h','PC','windows','[]','[]',0,0,?,?)").bind(Date.now(), JSON.stringify({ remote_access_enabled: true, engine_heartbeat_at: Date.now() })).run();
+  await db.prepare("INSERT INTO computer_devices VALUES('pc','h','PC','windows','[]','[\"powershell\"]',0,0,?,?)").bind(Date.now(), JSON.stringify({ remote_access_enabled: true, local_compute_enabled: true, engine_heartbeat_at: Date.now() })).run();
+  const denied = await runLocalPcModel({ env: ownerEnv(db), messages: [{ role: 'user', content: 'x' }] });
+  assert.equal(denied.code, 'PERMISSION_GRANT_REQUIRED');
+  assert.equal((await db.prepare('SELECT COUNT(*) n FROM computer_commands').first()).n, 0);
+  const env = await grantFixture(db, Date.now());
   const sleep = async () => {
     const row = await db.prepare("SELECT id FROM computer_commands WHERE status='PENDING'").first();
     if (row) {
@@ -46,7 +60,12 @@ test('online authorized Companion: the queued command result is decoded (accents
       await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=? WHERE id=?").bind(JSON.stringify({ outputs: [{ stdout }] }), row.id).run();
     }
   };
-  const result = await runLocalPcModel({ env: { DB: db }, messages: [{ role: 'user', content: 'x' }], sleep });
+  const result = await runLocalPcModel({ env, messages: [{ role: 'user', content: 'x' }], sleep });
+  const plan = JSON.parse((await db.prepare('SELECT plan_json FROM computer_commands').first()).plan_json);
+  assert.equal(plan.permission_owner_id, 'fixture-owner');
+  assert.equal(plan.permission_grant_id, grantId);
+  assert.equal(plan.steps[0].payload.require_local_powershell_permission, true);
+  db.close();
   assert.deepEqual(result, { ok: true, text: 'Été à Paris', model: 'pc:qwen3:8b' });
 });
 
@@ -56,10 +75,11 @@ test('local model requests expire below the MAX tick and record a terminal failu
   try {
     await db.prepare("CREATE TABLE computer_devices(id TEXT PRIMARY KEY,token_hash TEXT,name TEXT,platform TEXT,capabilities TEXT,allowed_apps TEXT,halted INTEGER DEFAULT 0,created_at INTEGER,last_seen_at INTEGER,metadata TEXT)").run();
     await db.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
-    await db.prepare("INSERT INTO computer_devices VALUES('pc','h','PC','windows','[]','[]',0,0,?,?)")
+    await db.prepare("INSERT INTO computer_devices VALUES('pc','h','PC','windows','[]','[\"powershell\"]',0,0,?,?)")
       .bind(clock, JSON.stringify({ remote_access_enabled: true, local_compute_enabled: true, engine_heartbeat_at: clock })).run();
+    const env = await grantFixture(db, clock);
     const answer = await runLocalPcModel({
-      env: { DB: db }, messages: [{ role: 'user', content: 'Write code' }],
+      env, messages: [{ role: 'user', content: 'Write code' }],
       now: () => clock,
       sleep: async () => { clock += 211_000; },
     });
@@ -70,5 +90,25 @@ test('local model requests expire below the MAX tick and record a terminal failu
     const plan = JSON.parse(command.plan_json);
     assert.equal(plan.expires_at - command.created_at, 210_000);
     assert.equal(plan.steps[0].payload.timeout_ms, 210_000);
+  } finally { db.close(); }
+});
+
+ test('legacy model transport refuses revoked grants, opt-out, and mission lease enforcement', async () => {
+  const db = sqliteD1();
+  const clock = 1800000000000;
+  try {
+    await db.prepare("CREATE TABLE computer_devices(id TEXT PRIMARY KEY,token_hash TEXT,name TEXT,platform TEXT,capabilities TEXT,allowed_apps TEXT,halted INTEGER DEFAULT 0,created_at INTEGER,last_seen_at INTEGER,metadata TEXT)").run();
+    await db.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT,session_id TEXT,plan_json TEXT,status TEXT,created_at INTEGER,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
+    const meta = {remote_access_enabled:true,local_compute_enabled:true,engine_heartbeat_at:clock};
+    await db.prepare('INSERT INTO computer_devices VALUES(?,?,?,?,?,?,0,0,?,?)').bind('pc','h','PC','windows','[]','["powershell"]',clock,JSON.stringify(meta)).run();
+    const env = await grantFixture(db,clock);
+    const run = extra => runLocalPcModel({env:{...env,...extra},messages:[{role:'user',content:'x'}],now:()=>clock,sleep:async()=>assert.fail('must not poll')});
+    assert.equal((await run({COMPANION_MISSION_LEASE_ENFORCEMENT:'true'})).code,'COMPANION_MISSION_ROUTE_NOT_READY');
+    await db.prepare('UPDATE computer_devices SET metadata=?').bind(JSON.stringify({...meta,local_compute_enabled:false})).run();
+    assert.equal((await run({})).code,'LOCAL_MODEL_ADMISSION_CHANGED');
+    await db.prepare('UPDATE computer_devices SET metadata=?').bind(JSON.stringify(meta)).run();
+    await db.prepare("UPDATE permission_grants SET status='REVOKED' WHERE grant_id=?").bind(grantId).run();
+    assert.equal((await run({})).code,'PERMISSION_GRANT_REQUIRED');
+    assert.equal((await db.prepare('SELECT COUNT(*) n FROM computer_commands').first()).n,0);
   } finally { db.close(); }
 });
