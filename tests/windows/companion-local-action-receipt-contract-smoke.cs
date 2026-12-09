@@ -119,6 +119,13 @@ internal static class ViaLocalActionReceiptContractSmoke
                             ViaLocalActionReceiptContract.ValidateKey(provisioned,provisionName,px,py,x,y);
                             Check(publicJson.Contains("\"x\":\""+px+"\"")&&publicJson.Contains("\"y\":\""+py+"\"")&&
                                 publicJson.Contains("\"client_sha256\":\""+H('4')+"\""),"PROVISION_PUBLIC_PINS_MATCH_ACTUAL_KEY");
+                            using(var approved=ViaLocalActionReceiptContract.OpenApprovedPublicFile(directory,H('4'),px,py,x,y))
+                                Check(approved.Length==Encoding.ASCII.GetByteCount(publicJson),"APPROVED_PUBLIC_FILE_AND_ACL");
+                            bool mismatch=false;
+                            try { using(var wrong=ViaLocalActionReceiptContract.OpenApprovedPublicFile(directory,H('5'),px,py,x,y)) {} }
+                            catch(IOException) { mismatch=true; }
+                            Check(mismatch,"PUBLIC_FILE_CANNOT_APPROVE_DIFFERENT_CLIENT");
+
                         }
                         Check(File.GetAccessControl(publicPath).AreAccessRulesProtected,"PROVISION_PUBLIC_ACL_NOT_INHERITED");
                         bool refused=false;
