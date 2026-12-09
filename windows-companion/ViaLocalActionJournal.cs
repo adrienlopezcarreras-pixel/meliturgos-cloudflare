@@ -308,6 +308,49 @@ internal sealed class ViaLocalActionJournal
             throw new InvalidDataException("LOCAL_REVISION_RECORD_BINDING");
     }
 
+    // Narrow same-process producer adapter: callers must independently verify
+    // local authorization, exact action binding and terminal/post-observation.
+    // This object creates no grant and never executes an action or signs a receipt.
+    // The engine retains ownership and disposal of its original lane handle.
+    internal sealed class ProducerAdmission
+    {
+        readonly ViaLocalActionJournal journal;
+        readonly FileStream held;
+        readonly int ownerThread;
+        internal readonly Binding Intent;
+        bool terminalAttempted;
+        ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
+        {
+            this.journal=journal;this.held=held;Intent=intent;
+            ownerThread=System.Threading.Thread.CurrentThread.ManagedThreadId;
+        }
+        internal static ProducerAdmission Begin(ViaLocalActionJournal journal,FileStream held,
+            string actionId,int attempt,string payload,string target,string context,string nativeRequestId,
+            string nativeHash,string engineHash)
+        {
+            if(journal==null)throw new ArgumentNullException("journal");
+            var intent=new Binding(actionId,attempt,payload,target,context,nativeRequestId,
+                nativeHash,engineHash,journal.NextRevision(held));
+            journal.RecordAdmission(held,intent);
+            // Never hand the caller an admission object before durable commit.
+            return new ProducerAdmission(journal,held,intent);
+        }
+        internal long Complete(byte[] verifiedTerminalEvidence)
+        {
+            if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
+                throw new InvalidOperationException("LOCAL_PRODUCER_WRONG_THREAD");
+            if(terminalAttempted)throw new InvalidOperationException("LOCAL_PRODUCER_TERMINAL_ALREADY_ATTEMPTED");
+            // Fail closed after any terminal attempt; no replacement handle,
+            // re-admission, automatic retry or inferred terminal is allowed.
+            terminalAttempted=true;
+            long revision=journal.NextRevision(held);
+            if(revision-1!=Intent.Revision)
+                throw new InvalidOperationException("LOCAL_PRODUCER_INTERLEAVED_REVISION");
+            journal.RecordTerminal(held,Intent,revision,verifiedTerminalEvidence);
+            return revision;
+        }
+    }
+
     internal void RecordAdmission(FileStream held,Binding intent)
     {
         RequireExistingLane(held);
