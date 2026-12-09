@@ -319,3 +319,39 @@ test('atomic MAX fence does not steal independently approved owner-chat package'
   await setAutonomyControl(DB, { paused: true, max_autonomy: false, source: 'owner-ui', reason: 'owner-stop' });
   assert.equal((await repository.claimPrepared(prepared.id))?.status, 'CLAIMED');
 });
+
+test('MAX2_ONLY preserves a legacy prepared autonomous job without dispatch or claim',async t=>{
+  const {DB,repository,job}=await fixture(t);
+  const env={DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_COMPANION_FALLBACK_ALLOWED:'true'};
+  const before=await repository.get(job.id);
+  let dispatches=0;
+  const result=await maybeDispatchCloudBridge(env,{},{
+    relay:{async enqueue(){dispatches++;throw Error('UNEXPECTED_LEGACY_DISPATCH');}}
+  });
+  assert.equal(result.status,'SKIPPED_NOT_READY');
+  assert.equal(dispatches,0);
+  assert.equal(await repository.claimPrepared(job.id,{requireLocal:true}),null);
+  assert.equal(await repository.claim({requireLocal:true}),null);
+  const prep=job.result_json.bridge_preparation;
+  await DB.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)')
+    .bind('cloud-bridge-dispatch:'+job.id,Date.now(),'CLOUD_UNAVAILABLE',JSON.stringify({package_created_at:prep.created_at,candidate_sha:prep.candidate_sha})).run();
+  const response=await localClaim(env,repository,job.id);
+  assert.equal(response.status,409);
+  assert.equal((await response.json()).code,'MAX2_LEGACY_BRIDGE_RETIRED');
+  assert.deepEqual(await repository.get(job.id),before);
+});
+
+test('MAX2_ONLY does not retire independently approved owner-chat packages',async t=>{
+  const {DB,repository,job}=await fixture(t);
+  const manual=await repository.create({id:'owner-independent',requested_by:'owner-chat-work',goal:'Explicit independent work'});
+  await repository.update(manual.id,{
+    status:'TEACHER_APPROVED',files_json:job.files_json,tests_json:job.tests_json,result_json:job.result_json
+  });
+  const result=await maybeDispatchCloudBridge({DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY'},{},{
+    relay:{async enqueue(){return {id:'independent-receipt'};}}
+  });
+  assert.equal(result.status,'DISPATCH_QUEUED');
+  assert.equal(result.job_id,manual.id);
+  assert.equal((await repository.claim({requireLocal:true}))?.id,manual.id);
+  assert.equal((await repository.get(job.id)).status,'TEACHER_APPROVED');
+});
