@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { getAutonomyControl, setAutonomyControl, rememberedReleaseMax, shouldResumeAfterRollback } from '../src/evolution/autonomy-control.js';
+import { getAutonomyControl, setAutonomyControl, rememberedReleaseMax, shouldResumeAfterRollback, shouldRestoreOwnerMax } from '../src/evolution/autonomy-control.js';
 import { maybeHandleAutonomyApi } from '../src/evolution/autonomy-api.js';
 import { maybeHandleReleaseLaunchBootstrap } from '../src/evolution/release-launch-bootstrap.js';
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from '../src/evolution/autonomy-runtime-lease.js';
@@ -192,4 +192,27 @@ test('public capture shows a rollback pause, still hides an owner message',()=>u
  assert.equal(body.reason,'restore-predeploy-autonomy-state');
  assert.equal(body.max_remembered,true);
  assert.equal(body.paused,true);
+}));
+
+
+test('MAX2 predeploy pause survives release and rollback without generic MAX restart',()=>usingDb(async db=>{
+ await owner(db);
+ // Simulate an existing opaque MAX2 grant in the older Worker row. Even a
+ // damaged grant must not be interpreted as clean legacy release intent.
+ await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.max2_cutover',json(?)) WHERE bridge_id='mel-autonomy-control'").bind(JSON.stringify({schema:'mel.max2.owner-cutover/v1',private:'do-not-publish'})).run();
+ await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+ let c=await getAutonomyControl(db);
+ assert.equal(c.paused,true);assert.equal(c.max_autonomy,false);assert.equal(c.max_remembered,false);assert.equal(c.owner_stopped,true);assert.equal(c.max2_release_reauthorization_required,true);
+ await pause(db,true);
+ c=await getAutonomyControl(db);assert.equal(c.max2_release_reauthorization_required,true);assert.equal(shouldRestoreOwnerMax(c),false);
+ let prepares=0,ticks=0;
+ const result=await restore(db,{prepare:async()=>{prepares++;return ready(SHA);},tick:async()=>{ticks++;return {ok:true};}});
+ assert.equal(result.status,200);assert.deepEqual((await result.json()).restore_skip_reasons,['MAX2_RELEASE_REAUTHORIZATION_REQUIRED']);assert.equal(prepares,0);assert.equal(ticks,0);
+ const publicResult=await (await maybeHandleAutonomyApi(new Request('https://mel.test/api/gen2/autonomy/control'),{DB:db})).json();
+ assert.equal(publicResult.max2_release_reauthorization_required,true);assert.equal(Object.hasOwn(publicResult,'max2_cutover'),false);
+ await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'release-rollback-restore',reason:'restore-predeploy-autonomy-state'});
+ c=await getAutonomyControl(db);assert.equal(c.max2_release_reauthorization_required,true);assert.equal(shouldResumeAfterRollback(c),false);assert.equal(shouldRestoreOwnerMax(c),false);
+ await assert.rejects(setAutonomyControl(db,{paused:false,max_autonomy:true,source:'release-rollback-restore'}),/MAX2_RELEASE_REAUTHORIZATION_REQUIRED|AUTONOMY_ROLLBACK_IN_PROGRESS/);
+ // Explicit owner action is still allowed, never automatic restoration.
+ await owner(db);c=await getAutonomyControl(db);assert.equal(c.max_autonomy,true);assert.notEqual(c.max2_release_reauthorization_required,true);
 }));
