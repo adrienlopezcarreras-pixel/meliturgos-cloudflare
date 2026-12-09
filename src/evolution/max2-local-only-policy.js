@@ -26,7 +26,7 @@ export function isMax2LocalMission(env, job) {
     (journal != null && (!Array.isArray(journal) || journal.length > 0));
 }
 
-export async function readMax2LocalReadiness(env) {
+export async function readMax2LocalReadiness(env, { requirePinnedModel = false } = {}) {
   const wait = code => ({ ok: false, code });
   if (!env?.DB?.prepare) return wait('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
   try {
@@ -41,6 +41,9 @@ export async function readMax2LocalReadiness(env) {
     const decision = getOwnerCompanionComputeReadiness({ ...row, metadata });
     if (!decision.allowed) return wait(decision.reason || 'MAX2_LOCAL_PC_NOT_READY');
     if (metadata.local_only_ollama_contract !== 'v1') return wait('LOCAL_AI_STRICT_ENGINE_REQUIRED');
+    // Owner-authorized MAX2 operations pin the exact local model digest.
+    if (requirePinnedModel && metadata.local_only_model_digest_contract !== 'v1')
+      return wait('LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');
     // MAX2 green PC is the owner's light profile, not a higher profile
     // temporarily downscaled by free RAM. Match the claim-time CPU fence.
     if (decision.profile !== 'light' || decision.effective_profile !== 'light' ||
@@ -58,7 +61,7 @@ export async function readMax2LocalReadiness(env) {
 // Release observation is deliberately separate from cloud Council proof.
 // This is admission metadata only, not a local model invocation or usage proof.
 export async function readMax2LocalReleasePreflight(env) {
-  const ready = await readMax2LocalReadiness(env);
+  const ready = await readMax2LocalReadiness(env, { requirePinnedModel: true });
   return {
     schema: 'mel.max2.local-release-preflight/v1',
     mode_selected: isMax2LocalOnly(env),

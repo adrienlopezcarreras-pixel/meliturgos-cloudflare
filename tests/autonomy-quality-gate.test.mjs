@@ -37,3 +37,32 @@ test('the cloud bridge uses one permanent ignore rule and never tracks generated
   });
   assert.notEqual(tracked.status, 0, 'runtime evidence must not be a tracked source file');
 });
+
+
+test('combined syntax pass checks every selected file once including outside standard roots', async () => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'mel-combined-syntax-'));
+  try {
+    for (const d of ['src','scripts','tests','browser-companion/chatgpt-collector','tools']) await mkdir(join(dir,d),{recursive:true});
+    await writeFile(join(dir,'package.json'), '{}');
+    await writeFile(join(dir,'worker.js'), 'void 0;');
+    await writeFile(join(dir,'src','valid.js'), 'void 0;');
+    await writeFile(join(dir,'tools','extra.mjs'), 'void 0;');
+    const script = fileURLToPath(new URL('../scripts/check-syntax.mjs',import.meta.url));
+    const run = (...args) => spawnSync(process.execPath,[script,...args],{cwd:dir,encoding:'utf8'});
+    const ordinary = run();
+    assert.equal(ordinary.status,0,ordinary.stderr);
+    assert.match(ordinary.stdout,/passed for 2 JavaScript modules/);
+    const combined = run('src/valid.js','tools/extra.mjs','tools/extra.mjs');
+    assert.equal(combined.status,0,combined.stderr);
+    assert.match(combined.stdout,/passed for 3 JavaScript modules/);
+    await writeFile(join(dir,'tools','extra.mjs'),'const = ;');
+    const bad = run('tools/extra.mjs');
+    assert.notEqual(bad.status,0);
+    assert.match(bad.stderr,/Syntax check failed: tools\/extra.mjs/);
+    assert.notEqual(run('tools/missing.mjs').status,0);
+    assert.notEqual(run('../outside.mjs').status,0);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});

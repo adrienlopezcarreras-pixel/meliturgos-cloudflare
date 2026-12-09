@@ -588,9 +588,9 @@ jobs:
           const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit'});
           if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
           if(plan.npmAudit)run('npm',['audit','--omit=dev','--audit-level=high']);
-          for(const file of plan.syntax)run(process.execPath,['--check',file]);
+          if(plan.check)run('npm',['run','check','--',...plan.syntax]);
+          else for(const file of plan.syntax)run(process.execPath,['--check',file]);
           if(plan.proof)run(process.execPath,['scripts/check-release-proof-shell.mjs']);
-          if(plan.check)run('npm',['run','check']);
           if(!plan.tests.length)throw Error('empty selected test suite');
           run(process.execPath,['--test',...plan.tests]);
           // Keep the mock-provider flag confined to its original test environment.

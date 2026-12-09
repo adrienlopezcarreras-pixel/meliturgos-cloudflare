@@ -6091,6 +6091,91 @@ function Get-ViaLocalActivationAfterObservation([System.Collections.IDictionary]
   return $actual
 }
 
+# Reuse the installed engine's UI Automation. This internal source is not
+# an IPC endpoint, permission grant, relaunch decision or complete-response
+# detector. The authenticated caller must select an independently approved
+# conversation URL and correlate the result to its own observation ticket.
+function Get-ViaLocalConversationObservation([IntPtr]$Window,[string]$ExpectedUrl) {
+  if ($ExpectedUrl -cnotmatch '\Ahttps://chatgpt\.com/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z' -or
+      [MelNative]::GetForegroundWindow() -ne $Window) { throw 'VIA_CONVERSATION_TARGET' }
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $before=Get-ViaLocalObservedWindow $Window
+  $process=[Diagnostics.Process]::GetProcessById([int]$before.pid)
+  try { if ($process.ProcessName -ine 'firefox') { throw 'VIA_CONVERSATION_BROWSER' } }
+  finally { $process.Dispose() }
+  Initialize-UiAutomation
+  $root=[System.Windows.Automation.AutomationElement]::FromHandle($Window)
+  if ($null -eq $root -or $root.Current.ProcessId -ne [int]$before.pid) { throw 'VIA_CONVERSATION_ROOT' }
+  $docCondition=[System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Document)
+  $docs=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$docCondition)
+  if ($docs.Count -le 0 -or $docs.Count -gt 64 -or $clock.ElapsedMilliseconds -ge 2000) { throw 'VIA_CONVERSATION_DOCUMENTS' }
+  $document=$null
+  foreach ($candidate in $docs) {
+    if ($clock.ElapsedMilliseconds -ge 2000 -or [MelNative]::GetForegroundWindow() -ne $Window) { throw 'VIA_CONVERSATION_CHANGED' }
+    if ($candidate.Current.IsOffscreen -or $candidate.Current.IsPassword) { continue }
+    $pattern=$null
+    if (-not $candidate.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) { continue }
+    if ([string]$pattern.Current.Value -cne $ExpectedUrl) { continue }
+    if ($null -ne $document) { throw 'VIA_CONVERSATION_AMBIGUOUS' }
+    $document=$candidate
+  }
+  if ($null -eq $document) { throw 'VIA_CONVERSATION_URL_UNVERIFIED' }
+  $runtime=($document.GetRuntimeId() -join ',')
+  if (-not $runtime) { throw 'VIA_CONVERSATION_DOCUMENT_ID' }
+  # Walk only this document. Never read edit values, password fields,
+  # browser chrome, other tabs, or arbitrary DOM. Provider calls are
+  # synchronous: the elapsed limit is cooperative, not a hard watchdog.
+  $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $stack=[Collections.Generic.Stack[System.Windows.Automation.AutomationElement]]::new()
+  $child=$walker.GetFirstChild($document)
+  if ($null -ne $child) { $stack.Push($child) }
+  $items=[Collections.Generic.List[object]]::new()
+  $bytes=0;$visited=0;$limitReached=$false
+  while ($stack.Count -gt 0) {
+    if ($visited -ge 1024 -or $clock.ElapsedMilliseconds -ge 2000 -or $bytes -ge 131072) { $limitReached=$true;break }
+    if ([MelNative]::GetForegroundWindow() -ne $Window) { throw 'VIA_CONVERSATION_CHANGED' }
+    $el=$stack.Pop();$visited++
+    $next=$walker.GetNextSibling($el)
+    if ($null -ne $next) { $stack.Push($next) }
+    $cur=$el.Current
+    if ($cur.IsPassword) { throw 'VIA_CONVERSATION_SENSITIVE' }
+    $kind=([string]$cur.ControlType.ProgrammaticName) -replace '^ControlType\.',''
+    if ($kind -in @('Edit','ComboBox','Menu','MenuItem','ToolBar','Document')) { continue }
+    $child=$walker.GetFirstChild($el)
+    if ($null -ne $child) { $stack.Push($child) }
+    if ($kind -notin @('Text','ListItem','HeaderItem','Hyperlink','Button')) { continue }
+    $name=[string]$cur.Name
+    if (Test-SensitiveObservationText $name) { throw 'VIA_CONVERSATION_SENSITIVE' }
+    if ($kind -eq 'Button' -or -not $name) { continue }
+    if ($name.Length -gt 8192) { $limitReached=$true;break }
+    $size=[Text.UTF8Encoding]::new($false,$true).GetByteCount($name)
+    if ($bytes+$size -gt 131072) { $limitReached=$true;break }
+    $bytes+=$size
+    $items.Add([ordered]@{kind=$kind;text=$name})
+  }
+  $pattern=$null
+  if ([MelNative]::GetForegroundWindow() -ne $Window -or $document.Current.IsOffscreen -or
+      ($document.GetRuntimeId() -join ',') -cne $runtime -or
+      -not $document.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -or
+      [string]$pattern.Current.Value -cne $ExpectedUrl) { throw 'VIA_CONVERSATION_DOCUMENT_CHANGED' }
+  $after=Get-ViaLocalObservedWindow $Window
+  foreach ($name in @('hwnd','pid','thread','session','creation_filetime')) {
+    if ([string]$after[$name] -cne [string]$before[$name]) { throw 'VIA_CONVERSATION_WINDOW_CHANGED' }
+  }
+  if ([MelNative]::GetForegroundWindow() -ne $Window) { throw 'VIA_CONVERSATION_CHANGED' }
+  # UIA does not prove message boundaries, authorship, generation completion,
+  # restrictions or full response coverage. Never infer COMPLETE from
+  # traversing a bounded accessible subtree, even with no truncation.
+  return [ordered]@{
+    source='FIREFOX_UIA_DOCUMENT';url=$ExpectedUrl;window=$after
+    observed_unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    elements=$items.ToArray();limit_reached=$limitReached
+    coverage='PARTIAL_UNVERIFIED';generation_state='UNKNOWN';restriction_state='UNKNOWN'
+    complete=$false;elapsed_ms=$clock.ElapsedMilliseconds
+  }
+}
+
 function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
   $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','action_id','attempt',
     'slot_id','slot_revision','slot_until_unix_ms','observed_unix_ms','valid_until_unix_ms','grant_evidence_sha256',

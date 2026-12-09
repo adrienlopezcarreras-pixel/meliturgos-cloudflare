@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { exportD1, D1_PAGE_SIZE, MAX_ROWS_PER_TABLE } from '../release-tools/predeploy-backup-refresh/d1-export.mjs';
+import { exportD1, D1_PAGE_SIZE, MAX_ROWS_PER_TABLE, D1_TABLE_CONCURRENCY } from '../release-tools/predeploy-backup-refresh/d1-export.mjs';
 
 function fakeSidecar({ count = 0, shortPage = false } = {}) {
   const requests = [];
@@ -70,7 +70,28 @@ test('250k is an upper bound consistent with sidecar offset policy', async () =>
   const runner = await readFile(new URL('../release-tools/predeploy-backup-refresh/runner.mjs', import.meta.url), 'utf8');
   assert.match(sidecar, /safeOffset > 250_000/);
   // Either direct delegation or an observed async wrapper must use the bounded exporter.
-  assert.match(runner, /exportD1\(sidecar, sidecarJson\)/);
+  assert.match(runner, /exportD1\(sidecar, sidecarJson(?:,|\))/);
   assert.match(runner, /database:\s*(?:\(\) => exportD1\(sidecar, sidecarJson\)|async \(\) => \{)/);
   assert.ok(MAX_ROWS_PER_TABLE <= 250_000);
+});
+
+
+test('table export overlaps at most three independent reads, preserves discovery order and drains after failure', async () => {
+  const names = ['a','b','c','d','e','f'];
+  for (const fail of [false,true]) {
+    let active=0, peak=0; const started=[], progress=[];
+    const reader=async (_s,path)=>{
+      if(path==='/d1/tables')return {status:'D1_TABLES',tables:names.map(name=>({name}))};
+      const u=new URL(path,'https://sidecar.test'), table=u.searchParams.get('table');
+      started.push(table);active++;peak=Math.max(peak,active);
+      await new Promise(resolve=>setTimeout(resolve,table==='a'?1:10));
+      active--;
+      if(fail&&table==='a')throw Error('fixture failure');
+      return {status:'D1_ROWS_PAGE',table,offset:0,limit:500,rows:[{id:1}],has_more:false};
+    };
+    const pending=exportD1({},reader,{onProgress:p=>progress.push(p)});
+    if(fail){await assert.rejects(pending,/fixture failure/);assert.deepEqual(started,['a','b','c']);}
+    else{const result=await pending;assert.deepEqual(result.tables.map(t=>t.name),names);assert.equal(progress.at(-1).completed,names.length);}
+    assert.equal(active,0);assert.equal(peak,D1_TABLE_CONCURRENCY);assert.equal(D1_TABLE_CONCURRENCY,3);
+  }
 });
