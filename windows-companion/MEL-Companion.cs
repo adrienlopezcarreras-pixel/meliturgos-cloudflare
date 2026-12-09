@@ -3112,6 +3112,15 @@ class Program
     static void Main(string[] args)
     {
         MelApp.EnableDpiAwareness();
+        if(args!=null&&Array.Exists(args,a=>a=="--provision-local-action-receipt-key")) {
+            if(args.Length!=1) { MessageBox.Show("Cette commande locale doit être utilisée seule.","VIA — clé de reçus");return; }
+            try { ViaLocalStatusIpc.ProvisionActionReceipt(); }
+            catch(Exception ex) {
+                StartupError("local-action-receipt-provision",ex);
+                MessageBox.Show("Provisionnement refusé. Ne supprimez aucune clé ni preuve. Consultez le journal local.","VIA — clé de reçus",MessageBoxButtons.OK,MessageBoxIcon.Error);
+            }
+            return;
+        }
         if(args!=null&&Array.Exists(args,a=>a=="--provision-local-status-key")) {
             try { ViaLocalStatusIpc.Provision(); } catch(Exception ex) { StartupError("local-status-provision",ex); }
             return;
@@ -3268,6 +3277,49 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             MessageBox.Show("Clé publique et empreinte enregistrées dans :\n"+PublicPath+"\nRedémarrer Companion. Transmettre uniquement la clé publique à LITE.","VIA — IPC local");
         }
     }
+    static string ReadStatusPublicForReceiptProvision()
+    {
+        string full=Path.GetFullPath(PublicPath);
+        if(new DriveInfo(Path.GetPathRoot(full)).DriveType!=DriveType.Fixed)throw new IOException("LOCAL_STATUS_PIN_PATH");
+        for(string part=full;!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part))
+            if((File.GetAttributes(part)&FileAttributes.ReparsePoint)!=0)throw new IOException("LOCAL_STATUS_PIN_REPARSE");
+        using(var stream=new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            if(stream.Length<=0||stream.Length>4096)throw new IOException("LOCAL_STATUS_PIN_SIZE");
+            byte[] data=new byte[(int)stream.Length];int offset=0;
+            while(offset<data.Length){int n=stream.Read(data,offset,data.Length-offset);if(n==0)throw new EndOfStreamException();offset+=n;}
+            if(stream.Length!=data.Length)throw new IOException("LOCAL_STATUS_PIN_CHANGED");
+            return new UTF8Encoding(false,true).GetString(data);
+        }
+    }
+
+    // Separate attended key provisioning only, no pipe or control grant.
+    // The existing status key and exact approved client pin must already
+    // be present. Neither existing key nor public pin file is overwritten.
+    internal static void ProvisionActionReceipt()
+    {
+        using(var process=Process.GetCurrentProcess())
+            if(!Environment.UserInteractive||process.SessionId<=0)throw new InvalidOperationException("INTERACTIVE_SESSION_REQUIRED");
+        string snapshot=ReadStatusPublicForReceiptProvision();
+        var cfg=new JavaScriptSerializer{MaxJsonLength=4096}.Deserialize<Dictionary<string,object>>(snapshot);
+        if(cfg==null||cfg.Count!=4||!cfg.ContainsKey("protocol")||!Object.Equals(cfg["protocol"],Protocol)||
+           !cfg.ContainsKey("client_sha256")||!IsHex(cfg["client_sha256"] as string,64)||
+           !cfg.ContainsKey("x")||!IsHex(cfg["x"] as string,64)||!cfg.ContainsKey("y")||!IsHex(cfg["y"] as string,64))
+            throw new InvalidDataException("LOCAL_STATUS_PIN_INVALID");
+        using(var picker=new OpenFileDialog{Title="Sélectionner le même binaire SUPERVISION LITE approuvé",Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
+            if(picker.ShowDialog()!=DialogResult.OK)return;
+            string hash=BinaryHash(picker.FileName);
+            if(hash!=(string)cfg["client_sha256"])throw new InvalidDataException("LOCAL_RECEIPT_CLIENT_PIN_MISMATCH");
+            if(MessageBox.Show("Créer une clé distincte pour les reçus locaux de ce binaire ?\nSHA-256 : "+hash+
+                "\nAucune exécution, clôture automatique, connexion IPC ou autorisation Windows n'est accordée.",
+                "VIA — clé de reçus",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            if(BinaryHash(picker.FileName)!=hash||ReadStatusPublicForReceiptProvision()!=snapshot)
+                throw new InvalidDataException("LOCAL_RECEIPT_PROVISION_PINS_CHANGED");
+            string output=ViaLocalActionReceiptContract.ProvisionOwnerReceiptKey(MelApp.MelDir,hash,(string)cfg["x"],(string)cfg["y"]);
+            MessageBox.Show("Clé dédiée créée. Seuls les paramètres publics sont enregistrés dans :\n"+output+
+                "\nAucun service n'a été activé.","VIA — clé de reçus");
+        }
+    }
+
     internal static ViaLocalStatusIpc StartIfProvisioned(Func<string[]> snapshot)
     {
         if(!Environment.UserInteractive||Process.GetCurrentProcess().SessionId==0||!File.Exists(PublicPath)||!CngKey.Exists(KeyName))return null;
