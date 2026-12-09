@@ -63,6 +63,7 @@
     }
   ],
   "vars": {
+    "MEL_AUTONOMY_ENGINE": "MAX2_ONLY",
     "OWNER_NAME": "Adrien",
     "MELITURGOS_USER": "adrien",
     "MEL_GITHUB_REPOSITORY": "adrienlopezcarreras-pixel/meliturgos-cloudflare",
