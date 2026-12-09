@@ -304,3 +304,20 @@ test('Windows delivery names use the canonical native version and preserve exact
   assert.ok(triad.includes('RELEASE_VERSION=$('));
   for (const source of [workflow,triad]) assert.ok(!source.includes('MEL-Windows-2.3.21.zip'));
 });
+
+test('native engine refresh refuses an unsigned or different publisher before replacement', async () => {
+  const source = await read('windows-companion/MEL-Companion.cs');
+  const helper = source.slice(source.indexOf('static bool ValidateEnginePublisher'),source.indexOf('public static bool MaybeRefreshCompanionEngine'));
+  const refresh = source.slice(source.indexOf('public static bool MaybeRefreshCompanionEngine'),source.indexOf('static bool FinishEngineRefresh'));
+  assert.match(helper,/CreateFromSignedFile\(Application\.ExecutablePath\)/);
+  assert.match(helper,/Get-AuthenticodeSignature -LiteralPath/);
+  assert.match(helper,/\$s\.Status -ne 'Valid'/);
+  assert.match(helper,/\$s\.SignerCertificate\.Thumbprint -ne/);
+  assert.match(helper,/catch \{ return false; \}/);
+  const gate = refresh.indexOf('if (!ValidateEnginePublisher(temp))');
+  const rejection = refresh.indexOf('LastEngineRefreshStatus = "SIGNATURE_REJECTED"');
+  const replacement = refresh.indexOf('File.Replace(temp, CompanionPath');
+  assert.ok(gate >= 0 && rejection > gate && replacement > rejection);
+  assert.match(refresh.slice(gate,replacement),/SIGNATURE_REJECTED";\s+return false;/);
+  assert.match(refresh,/LastEngineRefreshStatus == "SIGNATURE_REJECTED"/);
+});
