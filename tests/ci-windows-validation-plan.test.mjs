@@ -89,7 +89,10 @@ test('only pure source parsing may be reused; imports and package SHA gates rema
  assert.match(w,/name: Repository syntax \[proof /);
  assert.match(w,/if: steps\.route\.outputs\.package == 'true' && steps\.syntax_evidence\.outputs\.reused != 'true'\n        run: npm run check/);
  assert.match(w,/if: steps\.route\.outputs\.package == 'true' && steps\.syntax_evidence\.outputs\.reused == 'true'\n        run: npm run check -- --imports-only/);
- assert.match(checker,/if \(!importsOnly\) for \(const file of files\)/);
+ assert.match(checker,/if \(!importsOnly\) \{/);
+ assert.match(checker,/offset < files\.length; offset \+= parserJobs/);
+ assert.match(checker,/files\.slice\(offset, offset \+ parserJobs\)\.map\(checkFile\)/);
+ assert.match(checker,/execFile\(process\.execPath, \['--check', file\]/);
  assert.match(checker,/for \(const file of files\.filter/);
  assert.match(w,/WINDOWS_RELEASE_EXACT_SHA_MISMATCH/);
  assert.match(w,/WINDOWS_RELEASE_ARCHIVE_PROVENANCE_MISMATCH/);
