@@ -127,3 +127,37 @@ test('responsive duplicate controls are limited to the audited autonomy/navigati
 test('owner UI keeps event wiring out of inline HTML attributes', () => {
   assert.equal(/<button\b[^>]*\bonclick\s*=/.test(source), false);
 });
+
+test('cloud quota banner does not describe a pause of local MAX', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const handler = source.split('\n').find(line => line.startsWith('async function loadNeuronBudget()'));
+  assert.ok(handler, 'real browser handler must be present');
+  const button = buttons().find(row => attr(row.attrs, 'id') === 'neuronAddDay');
+  assert.equal(button?.label, '+1 jour cloud');
+  assert.match(attr(button.attrs, 'title'), /inutile pour le moteur local/);
+  const chip = {};
+  const add = {};
+  const clock = 1765324800000;
+  let data = { paused: true, reset_at: new Date(clock + 3660000).toISOString(), remaining: 0, cap: 9000 };
+  const ctx = {
+    qs: selector => selector === '#neuronBudget' ? chip : add,
+    jfetch: async url => {
+      assert.equal(url, '/api/mel/neuron-budget');
+      if (!data) throw new Error('unavailable');
+      return data;
+    },
+    window: {},
+    Date: { now: () => clock, parse: Date.parse },
+  };
+  await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+  assert.equal(chip.textContent, 'Quota IA cloud épuisé · reset dans 1 h 01');
+  assert.equal(add.hidden, false);
+  assert.doesNotMatch(chip.textContent, /Pause budget|reprise dans/);
+  data = { paused: false, remaining: 7000, cap: 9000 };
+  await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+  assert.equal(chip.textContent, 'Neurones cloud : 7000 / 9000');
+  assert.equal(add.hidden, true);
+  data = null;
+  await runInNewContext(handler + '\nloadNeuronBudget()', ctx);
+  assert.equal(chip.textContent, 'Quota IA cloud : inconnu');
+});
