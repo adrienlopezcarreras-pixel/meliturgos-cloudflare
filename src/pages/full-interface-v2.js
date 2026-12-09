@@ -975,12 +975,14 @@ qs('#chatgptImport').onclick=async()=>{
 };
 ${isReleaseAutonomyPause.toString()}
 let autonomyControl={paused:true,max_autonomy:false,status:'UNKNOWN'};
+let autonomyRuntimeConfiguration=null;
 function renderAutonomy(state){
+  if(state?.control)autonomyRuntimeConfiguration=state.runtime_configuration||null;
   const control=state?.control||state||{};
   autonomyControl={...autonomyControl,...control};
   const watchdog=state?.progress_watchdog||state?.watchdog||{};
   const maxEnabled=autonomyControl.paused!==true&&autonomyControl.max_autonomy===true;
-  const runtimeBlock=state?.runtime_configuration?.disabled_reason||null;
+  const runtimeBlock=autonomyRuntimeConfiguration?.disabled_reason||null;
   const wdStatus=String(watchdog?.status||'UNKNOWN').toUpperCase();
   const tripped=watchdog?.tripped===true;
   const badge=qs('#autonomyBadge');
@@ -1054,6 +1056,7 @@ async function loadAutonomy(){
     refreshPcMode();
     return d;
   }catch(e){
+    autonomyRuntimeConfiguration=null;
     try{const d=await jfetch('/api/gen2/autonomy/control');renderAutonomy(d);qs('#autonomyNote').textContent=runtimeConfigurationText(null);return d}
     catch{qs('#autonomyNote').textContent='État autonomie indisponible : '+e.message;return null}
   }finally{autonomyRefreshFlight=null}
