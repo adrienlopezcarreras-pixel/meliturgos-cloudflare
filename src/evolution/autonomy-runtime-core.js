@@ -61,6 +61,7 @@ const USEFUL_AUTONOMY_EVENTS = new Set([
   'JOB_COMPLETED',
   'JOB_STATE_ADVANCED',
   'MAX2_RECEIPT_STEP_PERSISTED',
+  'MAX2_TEACHER_REQUEST_QUEUED',
   'IMPLEMENTATION_PREPARED',
   'BRIDGE_PACKAGE_PREPARED',
   'ROADMAP_COMPLETION_ADVANCED',
@@ -715,7 +716,8 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
   const priorReview = current.result_json?.last_teacher_review || null;
   const localOnly = productionLocalOnly || isMax2LocalMission(env, current);
   let preflight = current.plan_json?.preflight || null;
-  const localPreflight = preflight?.execution_policy === 'LOCAL_ONLY'
+  const localPreflight = (!productionLocalOnly || current.plan_json?.max2_execution_policy === 'LOCAL_ONLY')
+    && preflight?.execution_policy === 'LOCAL_ONLY'
     && preflight?.provider_invocation_attempted === false
     && preflight?.cloud_fallback_allowed === false
     && preflight?.council?.degraded === true

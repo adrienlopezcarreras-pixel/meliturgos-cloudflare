@@ -108,3 +108,23 @@ test('public direct production Teacher entry rejects even an existing preflight 
     }}),{code:'MAX2_LOCAL_PRETEACHER_REQUIRED'});
   }
 });
+
+test('only a persisted local degraded Teacher request can be mirrored; queuing is useful progress',async()=>{
+  const {autonomyTickAdvanced}=await import('../../src/evolution/autonomy-runtime-core.js');
+  const f=fixture(),j=f.args.job;
+  j.status='WAITING_TEACHER';
+  j.plan_json={max2_execution_policy:'LOCAL_ONLY',preflight:{
+    execution_policy:'LOCAL_ONLY',provider_invocation_attempted:false,cloud_fallback_allowed:false,
+    council:{degraded:true,development_allowed:false}}};
+  j.result_json={teacher_bridge:{status:'WAITING_TEACHER',request:{
+    type:'MEL_TEACHER_REVIEW_REQUEST',request_id:'review-1',target_sha:sha,candidate:{sha},
+    provenance:{job_id:j.id},spec:{execution_policy:'LOCAL_ONLY',code_generation_allowed:false},
+    council:{status:'DEGRADED',development_allowed:false}
+  },evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:sha}}};
+  f.state.job=structuredClone(j);
+  assert.equal((await inspectMax2PreTeacherAdmission({...f.args,purpose:'mirror'})).allowed,true);
+  f.state.job.result_json.teacher_bridge.request.target_sha='c'.repeat(40);
+  assert.equal((await inspectMax2PreTeacherAdmission({...f.args,purpose:'mirror'})).allowed,false);
+  assert.equal(autonomyTickAdvanced(['MAX2_TEACHER_REQUEST_QUEUED']),true);
+  assert.equal(autonomyTickAdvanced(['MAX2_WAITING_TEACHER']),false);
+});
