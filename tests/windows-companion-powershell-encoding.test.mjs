@@ -150,3 +150,21 @@ test('native updater requires and validates all three diagnostic engine files be
   assert.ok(update.indexOf('COMPANION_PACKAGE_SCRIPT_INVALID') < update.indexOf('Read-Host'));
   assert.match(update, /Install-SupportUpdates -names \$supportUpdates/);
 });
+
+test('native updater verifies publisher and installs the exact signed engine before startup', () => {
+  const update = readFileSync('windows-companion/Update-MEL-Computer-Companion.ps1', 'utf8');
+  const signature = update.indexOf('COMPANION_NATIVE_PACKAGE_SIGNATURE_INVALID');
+  const consent = update.indexOf("Read-Host 'Confirmer la mise a jour native et des scripts ? Tapez METTRE_A_JOUR'");
+  const stop = update.indexOf('COMPANION_ENGINE_STOP_UNCONFIRMED');
+  const stage = update.indexOf('COMPANION_ENGINE_STAGING_HASH_MISMATCH');
+  const install = update.indexOf('[System.IO.File]::Replace($stagedEngine,$installedEngine,[NullString]::Value)');
+  const launch = update.indexOf('$started = Start-Process -FilePath $installedExe');
+  const finalHash = update.indexOf('COMPANION_EMBEDDED_ENGINE_INSTALL_HASH_MISMATCH');
+  assert.ok(signature > 0 && signature < consent && consent < stop && stop < stage &&
+    stage < install && install < launch && launch < finalHash);
+  assert.match(update, /Get-AuthenticodeSignature -LiteralPath \$signedPath/);
+  assert.match(update, /@\(\$PSCommandPath,\$packageExe,\$packageEngine\)/);
+  assert.match(update, /COMPANION_NATIVE_PACKAGE_SIGNER_MISMATCH/);
+  assert.equal((update.match(/\$expectedEngineHash = \(Get-FileHash -LiteralPath \$packageEngine -Algorithm SHA256\)\.Hash/g)||[]).length,1);
+  assert.match(update, /Copy-Item -LiteralPath \$backupEngine -Destination \$installedEngine -Force/);
+});
