@@ -82,8 +82,8 @@ jobs:
               for(const f of matches)tests.add(f);
             }else tests.add(p);
           }
-          if(plan.cloudBridge){run('npm',['ci']);run('npm',['run','check']);}
-          for(const p of plan.syntax)run(process.execPath,['--check',p]);
+          if(plan.cloudBridge){run('npm',['ci']);run('npm',['run','check','--',...plan.syntax]);}
+          else for(const p of plan.syntax)run(process.execPath,['--check',p]);
           if(!tests.size)throw Error('no selected tests');
           run(process.execPath,['--test',...tests]);
           if(plan.directPowerShellOnly)run(process.execPath,['--test','--test-name-pattern=direct PowerShell execution','tests/computer-companion-api.test.mjs']);
