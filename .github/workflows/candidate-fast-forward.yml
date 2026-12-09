@@ -48,7 +48,7 @@ jobs:
           # If either moved before this writer, restore the normal debounce.
           if [ -n "$NOOP_MAIN" ] && { [ "$NOOP_MAIN" != "$main_sha" ] || [ "$NOOP_CANDIDATE" != "$current_candidate_sha" ]; }; then
             echo "CANDIDATE_NOOP_PROOF_SUPERSEDED; restoring coalescence"
-            node scripts/ci/candidate-sync-coalescence.mjs
+            CANDIDATE_FORCE_DEBOUNCE=1 node scripts/ci/candidate-sync-coalescence.mjs
             git fetch --quiet origin main candidate/mel-clean-autonomy
             main_sha="$(git rev-parse origin/main)"
             current_candidate_sha="$(git rev-parse origin/candidate/mel-clean-autonomy)"
