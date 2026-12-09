@@ -12,18 +12,33 @@ function Get-MethodExact([Type]$Type,[string]$Name) {
   if ($null -eq $method) { throw "PACKAGED_LANE_METHOD_MISSING:$Name" }
   return $method
 }
+# Reflection does not perform PowerShell's normal PSObject unwrapping.
+# Preserve exact CLR argument types, including FileStream and byte[].
+function Get-ClrArguments([object[]]$Arguments) {
+  $plain=New-Object 'object[]' $Arguments.Length
+  for ($i=0; $i -lt $Arguments.Length; $i++) {
+    if ($null -ne $Arguments[$i]) { $plain[$i]=$Arguments[$i].PSObject.BaseObject }
+  }
+  return ,$plain
+}
+function Invoke-Internal([Reflection.MethodInfo]$Method,[object]$Instance,[object[]]$Arguments) {
+  $result=$Method.Invoke($Instance.PSObject.BaseObject,(Get-ClrArguments $Arguments))
+  if ($result -is [array]) { return ,$result }
+  return $result
+}
 function New-Internal([Type]$Type,[object[]]$Arguments) {
   $constructors=@($Type.GetConstructors($flags))
   if ($constructors.Count -ne 1) { throw "PACKAGED_LANE_CONSTRUCTOR_MISMATCH:$($Type.FullName)" }
-  return $constructors[0].Invoke($Arguments)
+  return $constructors[0].Invoke((Get-ClrArguments $Arguments))
 }
 function Expect-Rejection([scriptblock]$Operation,[string]$Name) {
   $rejected=$false
   try { & $Operation | Out-Null }
   catch {
     $cause=$_.Exception.GetBaseException()
-    if ($cause -isnot [InvalidOperationException] -and $cause -isnot [IO.IOException] -and
-        $cause -isnot [ArgumentException] -and $cause -isnot [IO.InvalidDataException]) { throw }
+    # Only the native journal's lane guard counts; binder errors never pass.
+    if ($cause -isnot [InvalidOperationException] -or
+        $cause.Message -cne 'LOCAL_JOURNAL_EXISTING_LANE_REQUIRED') { throw }
     $rejected=$true
   }
   Assert-True $rejected $Name
@@ -62,12 +77,12 @@ try {
   Assert-True ($lease -is [IO.FileStream]) 'REAL_ENGINE_LOCK_HANDLE'
   $other=Enter-ViaExecutionCycle
   Assert-True ($null -eq $other) 'SAME_ENGINE_LOCK_EXCLUDES_SECOND_ACQUISITION'
-  $provision.Invoke($journal,[object[]]@($lease)) | Out-Null
-  $revision=[long]$next.Invoke($journal,[object[]]@($lease))
+  (Invoke-Internal $provision $journal ([object[]]@($lease))) | Out-Null
+  $revision=[long](Invoke-Internal $next $journal ([object[]]@($lease)))
   Assert-True ($revision -eq 1) 'NATIVE_JOURNAL_ACCEPTS_ACTUAL_ENGINE_HANDLE'
   $intent=New-Internal $bindingType ([object[]]@(('b'*64),[int]1,('c'*64),('d'*64),('e'*64),('f'*32),('1'*64),('2'*64),$revision))
-  $recordAdmission.Invoke($journal,[object[]]@($lease,$intent)) | Out-Null
-  $terminalRevision=[long]$next.Invoke($journal,[object[]]@($lease))
+  (Invoke-Internal $recordAdmission $journal ([object[]]@($lease,$intent))) | Out-Null
+  $terminalRevision=[long](Invoke-Internal $next $journal ([object[]]@($lease)))
   Assert-True ($terminalRevision -eq 2) 'ADMISSION_DURABLE_BEFORE_SYNTHETIC_TERMINAL'
   $evidence=[Text.Encoding]::ASCII.GetBytes('isolated fixture only; no command executed')
   $argsForTerminal=New-Object 'object[]' 4
@@ -75,22 +90,22 @@ try {
   $argsForTerminal[1]=$intent
   $argsForTerminal[2]=$terminalRevision
   $argsForTerminal[3]=$evidence
-  $recordTerminal.Invoke($journal,$argsForTerminal) | Out-Null
-  Assert-True ($next.Invoke($journal,[object[]]@($lease)) -eq 3) 'TERMINAL_REVISION_COMMITTED_UNDER_SAME_HANDLE'
+  (Invoke-Internal $recordTerminal $journal $argsForTerminal) | Out-Null
+  Assert-True ((Invoke-Internal $next $journal ([object[]]@($lease))) -eq 3) 'TERMINAL_REVISION_COMMITTED_UNDER_SAME_HANDLE'
   $lease.Dispose()
-  Expect-Rejection { $next.Invoke($journal,[object[]]@($lease)) } 'DISPOSED_HANDLE_CANNOT_ALLOCATE'
+  Expect-Rejection { (Invoke-Internal $next $journal ([object[]]@($lease))) } 'DISPOSED_HANDLE_CANNOT_ALLOCATE'
   $lease=$null
   # Read-only historical lookup needs no new lock or action grant.
   $query=New-Internal $queryType ([object[]]@(('a'*64),('b'*64),[int]1,('c'*64),('d'*64),('e'*64)))
-  $terminal=$read.Invoke($journal,[object[]]@($query,('1'*64),('2'*64)))
+  $terminal=Invoke-Internal $read $journal ([object[]]@($query,('1'*64),('2'*64)))
   $returnedRevision=$terminal.GetType().GetField('Revision',$flags).GetValue($terminal)
   Assert-True ($returnedRevision -eq 2) 'HISTORICAL_READ_WITHOUT_EXECUTION_GRANT'
   $copyMethod=Get-MethodExact ($terminal.GetType()) 'CopyEvidence'
-  $returnedEvidence=$copyMethod.Invoke($terminal,[object[]]@())
+  $returnedEvidence=Invoke-Internal $copyMethod $terminal ([object[]]@())
   Assert-True ([Convert]::ToBase64String($returnedEvidence) -ceq [Convert]::ToBase64String($evidence)) 'EXACT_SYNTHETIC_EVIDENCE_ROUNDTRIP'
   $lease=Enter-ViaExecutionCycle
   Assert-True ($lease -is [IO.FileStream]) 'ENGINE_CAN_REACQUIRE_AFTER_RELEASE'
-  Assert-True ($next.Invoke($journal,[object[]]@($lease)) -eq 3) 'LOOKUP_DID_NOT_ADVANCE_REVISION'
+  Assert-True ((Invoke-Internal $next $journal ([object[]]@($lease))) -eq 3) 'LOOKUP_DID_NOT_ADVANCE_REVISION'
   Write-Host 'PACKAGED_ENGINE_LANE_JOURNAL_INTEROP_PASS=10'
   Write-Host 'Isolated fixture only: no producer, endpoint, pairing, actual action or signature authorized.'
 } finally {
