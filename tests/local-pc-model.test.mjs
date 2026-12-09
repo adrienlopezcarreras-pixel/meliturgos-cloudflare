@@ -93,7 +93,7 @@ test('local model requests expire below the MAX tick and record a terminal failu
   } finally { db.close(); }
 });
 
- test('legacy model transport refuses revoked grants, opt-out, and mission lease enforcement', async () => {
+test('legacy model transport refuses revoked grants, opt-out, and mission lease enforcement', async () => {
   const db = sqliteD1();
   const clock = 1800000000000;
   try {
@@ -107,6 +107,21 @@ test('local model requests expire below the MAX tick and record a terminal failu
     await db.prepare('UPDATE computer_devices SET metadata=?').bind(JSON.stringify({...meta,local_compute_enabled:false})).run();
     assert.equal((await run({})).code,'LOCAL_MODEL_ADMISSION_CHANGED');
     await db.prepare('UPDATE computer_devices SET metadata=?').bind(JSON.stringify(meta)).run();
+    // Race after the successful broker read but before the atomic INSERT.
+    // Keep actual SQLite authorization checks; inject only the concurrent STOP.
+    const racingDb = { prepare(sql) {
+      const prepared = db.prepare(sql);
+      if (!sql.startsWith('INSERT INTO computer_commands')) return prepared;
+      return { bind(...args) {
+        const bound = prepared.bind(...args);
+        return { async run() {
+          await db.prepare('UPDATE computer_devices SET halted=1 WHERE id=?').bind('pc').run();
+          return bound.run();
+        } };
+      } };
+    } };
+    assert.equal((await run({DB:racingDb})).code,'LOCAL_MODEL_ADMISSION_CHANGED');
+    await db.prepare('UPDATE computer_devices SET halted=0 WHERE id=?').bind('pc').run();
     await db.prepare("UPDATE permission_grants SET status='REVOKED' WHERE grant_id=?").bind(grantId).run();
     assert.equal((await run({})).code,'PERMISSION_GRANT_REQUIRED');
     assert.equal((await db.prepare('SELECT COUNT(*) n FROM computer_commands').first()).n,0);
