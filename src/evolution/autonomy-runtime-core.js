@@ -1,4 +1,4 @@
-import { runMax2RuntimeHandoff } from './max2-runtime-handoff.js';
+import { runMax2RuntimeHandoff, max2OnlyRuntime, max2OnlyDisabledReason } from './max2-runtime-handoff.js';
 import {isMax2ReceiptMission} from './max2-owner-cutover.js';
 import {inspectMax2RepairEvidence} from './max2-repair-evidence.js';
 import { objectiveVerificationProfile, isFounderVerificationGoal } from './objective-verification-profiles.js';
@@ -701,6 +701,8 @@ export async function prepareAutonomyTeacherRequest({ env, repository, job, fetc
 
   const priorReview = current.result_json?.last_teacher_review || null;
   let preflight = current.plan_json?.preflight || null;
+  if(!preflight&&current.requested_by==='mel-autonomy'&&max2OnlyRuntime(env))
+    throw Object.assign(new Error('MAX2_LOCAL_PRETEACHER_REQUIRED'),{code:'MAX2_LOCAL_PRETEACHER_REQUIRED'});
   if (!preflight) {
     // Council on the cloud models even when the PC writes the code.
     const councilEnv = env?.MEL_CLOUD_AI ? { ...env, AI: env.MEL_CLOUD_AI, MEL_INFERENCE: undefined } : env;
@@ -816,6 +818,13 @@ export function autonomyQueueReadBlocker(state) {
 
 export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repository = null, benchmarkEvaluator = null, benchmarkModelId = '', roadmap = null, maxAutonomy = false, epochMs = null, onlyJobId = null, repairOnly = false, runtimeSignal = null, runtimeDeadline = null, runtimeLeaseOwner = null } = {}) {
   runtimeSignal?.throwIfAborted();
+  const only=max2OnlyRuntime(env);
+  const disabled=max2OnlyDisabledReason(env);
+  if(disabled)return {ok:true,status:disabled,advanced:false,
+    progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,block_reason:disabled},
+    max2:{kind:'WAIT',code:disabled,releaseAuthorized:false,cloudFallbackAllowed:false}};
+  // Reconciliation may retain old proofs, but cannot start a legacy benchmark.
+  if(only){benchmarkEvaluator=null;benchmarkModelId='';}
   const jobRepository = repository || new D1DevJobRepository(env.DB);
   const activityEpoch = epochMs ?? await readActivityListEpoch(env?.DB, { strict: true });
   const currentRepository = currentAutonomyRepository(jobRepository, activityEpoch, { singleFlight: true });
@@ -847,7 +856,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   if (maxAutonomy && !repairOnly && env?.DB && candidateCI.repaired?.length) {
     const failed = await jobRepository.get(candidateCI.repaired[0].job_id);
     if (failed?.requested_by === 'mel-autonomy' && failed.status === 'REPAIR_REQUIRED') {
-      if(isMax2ReceiptMission(failed))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',repairing:false,job:failed,candidate_ci:candidateCI,
+      if(only||isMax2ReceiptMission(failed))return {status:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED',repairing:false,job:failed,candidate_ci:candidateCI,
         max2_repair_evidence:await inspectMax2RepairEvidence(failed),
         progress:{advanced:false,events:[],work_remaining:true,waiting_external:true,active_jobs:1,
           job_id:failed.id,job_status:failed.status,block_reason:'MAX2_REPAIR_REAUTHORIZATION_REQUIRED'}};
@@ -872,7 +881,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     onlyJobId,
   });
   let reopenedUnansweredRepair = false;
-  if (!focused) {
+  if (!focused&&!only) {
   const existing = await listAutonomySchedulerJobs(jobRepository);
   const holder = singleFlightAutonomyMission(existing);
   const epoch = Number(activityEpoch) || 0;
