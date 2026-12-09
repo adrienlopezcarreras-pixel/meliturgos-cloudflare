@@ -450,6 +450,25 @@ internal sealed class ViaLocalActionJournal
         CommitRevision(held,revision,"terminal",data);
     }
 
+    // Prepare the exact existing LITE wire canonical form using only the
+    // authoritative persisted binding and evidence digest. The caller must
+    // separately attest peer/process/session/binary identity, terminal evidence,
+    // timestamp, and signing authority. No signing or IPC occurs here.
+    internal byte[] PrepareProducerTerminal(ViaLocalActionReceiptContract.Query query,
+        string currentNativeHash,string currentEngineHash,int pid,int session,long issuedUnix)
+    {
+        RequireProducerMode();
+        TerminalCandidate candidate=ReadTerminal(query,currentNativeHash,currentEngineHash);
+        Binding intent=candidate.Intent;
+        // Producer-mode history is strictly alternating. Do not expose a raw
+        // or interleaved record as a qualified producer terminal.
+        if(intent.Revision%2!=1||candidate.Revision-1!=intent.Revision)
+            throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_SEQUENCE");
+        return ViaLocalActionReceiptContract.CanonicalTerminal(query,intent.ActionId,intent.Attempt,
+            intent.PayloadHash,intent.TargetHash,intent.ContextHash,candidate.EvidenceHash,
+            candidate.Revision,pid,session,intent.NativeHash,intent.EngineHash,issuedUnix);
+    }
+
     // No write, no revision increment, no retry authorization. Exceptions
     // mean unavailable/uncertain; never convert one to NOT_ADMITTED.
     internal TerminalCandidate ReadTerminal(ViaLocalActionReceiptContract.Query query,string currentNativeHash,string currentEngineHash)
