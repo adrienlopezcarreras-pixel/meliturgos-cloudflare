@@ -2,6 +2,15 @@ name: cloudflare-api-relay
 
 on:
   workflow_dispatch:
+    inputs:
+      reconcile_computer_id:
+        description: "Exact device ID for read-only command metadata lookup"
+        required: false
+        type: string
+      reconcile_command_id:
+        description: "Exact command UUID for read-only metadata lookup"
+        required: false
+        type: string
   # Offline PR contracts are executed by linux-contracts-ci.yml.
   schedule:
     - cron: '*/5 * * * *'
@@ -37,7 +46,15 @@ jobs:
           echo "::add-mask::${TOKEN}"
           echo "MEL_CLOUDFLARE_RELAY_OIDC=${TOKEN}" >> "$GITHUB_ENV"
 
+      - name: Exact read-only Companion command metadata
+        if: github.event_name == 'workflow_dispatch' && (inputs.reconcile_computer_id != '' || inputs.reconcile_command_id != '')
+        env:
+          MEL_RECONCILE_COMPUTER_ID: ${{ inputs.reconcile_computer_id }}
+          MEL_RECONCILE_COMMAND_ID: ${{ inputs.reconcile_command_id }}
+        run: node scripts/companion-command-metadata-readonly.mjs
+
       - name: Heartbeat and process queued Cloudflare API jobs
+        if: github.event_name != 'workflow_dispatch' || (inputs.reconcile_computer_id == '' && inputs.reconcile_command_id == '')
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
