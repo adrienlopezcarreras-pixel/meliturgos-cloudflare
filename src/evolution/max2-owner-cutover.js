@@ -45,7 +45,7 @@ export function sealMax2OwnerCutover(request,control){
 const hasReceiptHistory=v=>v!=null&&(!Array.isArray(v)||v.length>0);
 export function isMax2ReceiptMission(job){
  const j=job?.result_json,dag=j?.work_dag;
- return Boolean(j?.max2_repair_revision||hasReceiptHistory(j?.max2_repair_archive)||dag?.max2_authority||
+ return Boolean(j?.max2_repair_revision!=null||hasReceiptHistory(j?.max2_repair_archive)||dag?.max2_authority||
  ['LOCAL_ONLY','METERED_CLOUD'].includes(dag?.max2_execution_policy)||
  (Array.isArray(dag?.nodes)&&dag.nodes.some(n=>n?.local_receipt||n?.payload?.schema==='mel.max2.receipt-step/v1'))||
  j?.implementation_proposal?.max2_receipt_proof||j?.bridge_preparation?.max2_receipt_proof||j?.max2_implementation_intent||
