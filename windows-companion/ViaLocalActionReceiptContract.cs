@@ -91,6 +91,41 @@ internal static class ViaLocalActionReceiptContract
         return Encoding.ASCII.GetBytes(canonical);
     }
 
+    // Wire serialization only: no signature generation, lookup, authority,
+    // execution or listener. A caller must first obtain authoritative durable
+    // terminal evidence and authenticate the peer, then sign the exact canonical
+    // bytes. A structurally valid frame is not itself proof of durability.
+    internal static byte[] EncodeTerminalResponse(Query q, string actionId, int attempt,
+        string payload, string target, string context, string evidenceHash,
+        long revision, int pid, int session, string nativeHash, string engineHash, long issuedUnix,
+        byte[] signature)
+    {
+        if(signature==null||signature.Length!=64)
+            throw new ArgumentException("LOCAL_RECEIPT_SIGNATURE_P1363_LENGTH");
+        byte[] canonical=CanonicalTerminal(q,actionId,attempt,payload,target,context,evidenceHash,
+            revision,pid,session,nativeHash,engineHash,issuedUnix);
+        string[] values=Encoding.ASCII.GetString(canonical).Split('\n');
+        if(values.Length!=18||values[17]!="")throw new InvalidOperationException("LOCAL_RECEIPT_CANONICAL_FIELDS");
+        string[] names={"protocol","challenge","action_id","attempt","payload_sha256","target_sha256",
+            "context_sha256","outcome","never_admitted","evidence_sha256","revision","pid","session",
+            "native_sha256","engine_sha256","mode","issued_unix"};
+        var json=new StringBuilder("{");
+        for(int i=0;i<names.Length;i++) {
+            if(i!=0)json.Append(',');
+            json.Append('"').Append(names[i]).Append("\":");
+            bool literal=i==3||i==8||i==10||i==11||i==12||i==16;
+            // CanonicalTerminal admits only fixed ASCII tokens, hex and
+            // invariant positive decimal integers; no caller JSON or escapes.
+            if(!literal)json.Append('"');
+            json.Append(values[i]);
+            if(!literal)json.Append('"');
+        }
+        json.Append(",\"signature\":\"").Append(BitConverter.ToString(signature).Replace("-","").ToLowerInvariant()).Append("\"}\n");
+        byte[] frame=Encoding.ASCII.GetBytes(json.ToString());
+        if(frame.Length>MaxFrame)throw new InvalidOperationException("LOCAL_RECEIPT_RESPONSE_FRAME");
+        return frame;
+    }
+
     // Dedicated receipt key. Unlike the native remote proposal HMAC or the
     // local status key, it is used only for the separate receipt protocol.
     // Open only an independently provisioned key; startup never creates,
@@ -148,6 +183,86 @@ internal static class ViaLocalActionReceiptContract
 
     internal const string ReceiptPublicFileName="via-local-action-receipt-public.json";
 
+    // Both endpoints must use an independently approved client hash and two
+    // independent public keys. A pin file is not an approval source. The
+    // returned handle is only a key; never an action or listener permission.
+    static byte[] PublicDocument(string clientHash,string x,string y,string statusX,string statusY)
+    {
+        if(!Hex64(clientHash))throw new ArgumentException("LOCAL_RECEIPT_CLIENT_PIN");
+        ValidateDistinctPins(x,y,statusX,statusY);
+        return Encoding.ASCII.GetBytes("{\"protocol\":\""+ReceiptProtocol+"\",\"x\":\""+x+
+            "\",\"y\":\""+y+"\",\"client_sha256\":\""+clientHash+
+            "\",\"status_x\":\""+statusX+"\",\"status_y\":\""+statusY+"\"}\n");
+    }
+
+    static string ApprovedPublicPath(string directory)
+    {
+        if(String.IsNullOrEmpty(directory)||!Path.IsPathRooted(directory))
+            throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
+        directory=Path.GetFullPath(directory);
+        string drive=Path.GetPathRoot(directory);
+        if(drive==null||drive.Length!=3||drive[1]!=':'||drive[2]!=Path.DirectorySeparatorChar||new DriveInfo(drive).DriveType!=DriveType.Fixed)
+            throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
+        for(var part=new DirectoryInfo(directory);part!=null;part=part.Parent)
+            if(!part.Exists||(part.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
+        return Path.Combine(directory,ReceiptPublicFileName);
+    }
+
+    static void CheckPublicFileAcl(FileStream stream)
+    {
+        var security=stream.GetAccessControl();
+        using(var identity=WindowsIdentity.GetCurrent()) {
+            var user=identity.User;
+            var system=new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null);
+            if(user==null||user.Equals(system)||!security.AreAccessRulesProtected||
+                !user.Equals(security.GetOwner(typeof(SecurityIdentifier))))
+                throw new IOException("LOCAL_RECEIPT_PUBLIC_ACL");
+            bool ownerAllowed=false,systemAllowed=false;
+            foreach(FileSystemAccessRule rule in security.GetAccessRules(true,true,typeof(SecurityIdentifier))) {
+                if(rule.IsInherited||rule.AccessControlType!=AccessControlType.Allow||
+                    rule.FileSystemRights!=FileSystemRights.FullControl||rule.InheritanceFlags!=InheritanceFlags.None||
+                    rule.PropagationFlags!=PropagationFlags.None)
+                    throw new IOException("LOCAL_RECEIPT_PUBLIC_ACL");
+                if(user.Equals(rule.IdentityReference)&&!ownerAllowed)ownerAllowed=true;
+                else if(system.Equals(rule.IdentityReference)&&!systemAllowed)systemAllowed=true;
+                else throw new IOException("LOCAL_RECEIPT_PUBLIC_ACL");
+            }
+            if(!ownerAllowed||!systemAllowed)throw new IOException("LOCAL_RECEIPT_PUBLIC_ACL");
+        }
+    }
+
+    internal static FileStream OpenApprovedPublicFile(string directory,string clientHash,
+        string x,string y,string statusX,string statusY)
+    {
+        byte[] expected=PublicDocument(clientHash,x,y,statusX,statusY);
+        string path=ApprovedPublicPath(directory);
+        if((File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+            throw new IOException("LOCAL_RECEIPT_PUBLIC_PATH");
+        var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        try {
+            if(stream.Length!=expected.Length)throw new IOException("LOCAL_RECEIPT_PUBLIC_PIN_MISMATCH");
+            CheckPublicFileAcl(stream);
+            for(int i=0;i<expected.Length;i++)if(stream.ReadByte()!=expected[i])
+                throw new IOException("LOCAL_RECEIPT_PUBLIC_PIN_MISMATCH");
+            if(stream.ReadByte()!=-1||stream.Length!=expected.Length||ApprovedPublicPath(directory)!=path||
+               (File.GetAttributes(path)&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                throw new IOException("LOCAL_RECEIPT_PUBLIC_CHANGED");
+            stream.Position=0;return stream;
+        } catch {stream.Dispose();throw;}
+    }
+
+    // No implicit trust in file contents, and no create, adopt or rotation.
+    // Keep the public file open without write/delete sharing while opening the
+    // real CNG keys. This does not certify the running executable or peer.
+    internal static CngKey OpenApprovedReceiptKey(string directory,string clientHash,
+        string x,string y,string statusX,string statusY)
+    {
+        using(var pins=OpenApprovedPublicFile(directory,clientHash,x,y,statusX,statusY))
+            return OpenPinnedReceiptKey(x,y,statusX,statusY);
+    }
+
+
     // Called only after attended confirmation in the native desktop.
     // Requires an already provisioned exact status key. Never a startup
     // action, remote command, IPC listener or action grant.
@@ -169,16 +284,7 @@ internal static class ViaLocalActionReceiptContract
         if(!Hex64(clientHash)||String.IsNullOrEmpty(receiptName)||receiptName==statusName||receiptName==StatusKeyName)
             throw new ArgumentException("LOCAL_RECEIPT_PROVISION_ARGUMENT");
         ValidateKeyPolicy(status,statusName,statusX,statusY);
-        if(String.IsNullOrEmpty(directory)||!Path.IsPathRooted(directory))
-            throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
-        directory=Path.GetFullPath(directory);
-        string drive=Path.GetPathRoot(directory);
-        if(drive==null||drive.Length!=3||drive[1]!=':'||drive[2]!=Path.DirectorySeparatorChar||new DriveInfo(drive).DriveType!=DriveType.Fixed)
-            throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
-        for(var part=new DirectoryInfo(directory);part!=null;part=part.Parent)
-            if(!part.Exists||(part.Attributes&FileAttributes.ReparsePoint)!=0)
-                throw new IOException("LOCAL_RECEIPT_PROVISION_PATH");
-        string path=Path.Combine(directory,ReceiptPublicFileName);
+        string path=ApprovedPublicPath(directory);
         try { File.GetAttributes(path);throw new IOException("LOCAL_RECEIPT_PUBLIC_ALREADY_PRESENT"); }
         catch(FileNotFoundException) { }
         var provider=CngProvider.MicrosoftSoftwareKeyStorageProvider;
@@ -188,9 +294,7 @@ internal static class ViaLocalActionReceiptContract
         using(var key=CngKey.Create(CngAlgorithm.ECDsaP256,receiptName,parameters)) {
             string[] xy=PublicCoordinates(key);
             ValidateKey(key,receiptName,xy[0],xy[1],statusX,statusY);
-            byte[] data=Encoding.ASCII.GetBytes("{\"protocol\":\""+ReceiptProtocol+"\",\"x\":\""+xy[0]+
-                "\",\"y\":\""+xy[1]+"\",\"client_sha256\":\""+clientHash+
-                "\",\"status_x\":\""+statusX+"\",\"status_y\":\""+statusY+"\"}\n");
+            byte[] data=PublicDocument(clientHash,xy[0],xy[1],statusX,statusY);
             var security=new FileSecurity();
             using(var identity=WindowsIdentity.GetCurrent()) {
                 security.SetOwner(identity.User);
