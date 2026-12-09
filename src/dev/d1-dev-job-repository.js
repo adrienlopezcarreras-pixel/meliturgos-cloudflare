@@ -1105,15 +1105,16 @@ export class D1DevJobRepository {
    * This is used by the cloud fallback so it can never race the local bridge:
    * whichever executor changes TEACHER_APPROVED -> CLAIMED first owns the job.
    */
-  async claimPrepared(id) {
+  async claimPrepared(id,{requireLocal=false}={}) {
     await this.init();
     const job = await this.get(id);
     const approved = isPreparedDevBridgeJob(job);
     const unapplied = isUnappliedReadyReviewJob(job);
     if (!approved && !unapplied) return null;
     const pilot=isMax2ReceiptMission(job);
-    const authority=pilot?await verifyMax2BridgeAuthorization(this.db,job):null;
-    if(pilot&&!authority?.allowed)return null;
+    const needsAuthority=pilot||(requireLocal&&job.requested_by==='mel-autonomy');
+    const authority=needsAuthority?await verifyMax2BridgeAuthorization(this.db,job,{requireLocal}):null;
+    if(needsAuthority&&!authority?.allowed)return null;
     const expected = approved ? 'TEACHER_APPROVED' : 'READY_FOR_REVIEW';
 
     if (!this.db) {
@@ -1142,17 +1143,18 @@ export class D1DevJobRepository {
    * Supervised autonomy/owner-chat jobs are never legacy claimable while
    * QUEUED: they must pass Council + Teacher and become a prepared package.
    */
-  async claim() {
+  async claim({requireLocal=false}={}) {
     await this.init();
+    const eligible=job=>!requireLocal||job?.requested_by!=='mel-autonomy'||isMax2ReceiptMission(job);
     if (!this.db) {
       const holder = singleFlightAutonomyMission([...this.memory.values()]);
       const candidates = [...this.memory.values()]
         .filter(job => job.requested_by !== 'mel-autonomy' || job.id === holder?.id)
-        .filter((job) => bridgeClaimPriority(job) < 99)
+        .filter((job) => eligible(job)&&bridgeClaimPriority(job) < 99)
         .sort((a, b) => bridgeClaimPriority(a) - bridgeClaimPriority(b) || Number(a.created_at || 0) - Number(b.created_at || 0));
       const job = candidates[0];
       if (!job) return null;
-      if (isPreparedDevBridgeJob(job)) return this.claimPrepared(job.id);
+      if (isPreparedDevBridgeJob(job)) return this.claimPrepared(job.id,{requireLocal});
       return this.update(job.id, { status: 'CLAIMED' }, { expected: job });
     }
 
@@ -1167,9 +1169,9 @@ export class D1DevJobRepository {
       ORDER BY CASE status WHEN 'TEACHER_APPROVED' THEN 0 ELSE 1 END, created_at ASC
       LIMIT 100
     `).all()).results || []).map((row) => this._row(row));
-    const candidate = rows.find((job) => isPreparedDevBridgeJob(job)) || rows.find((job) => isLegacyQueuedDevBridgeJob(job));
+    const candidate = rows.find((job) => eligible(job)&&isPreparedDevBridgeJob(job)) || rows.find((job) => eligible(job)&&isLegacyQueuedDevBridgeJob(job));
     if (!candidate) return null;
-    if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id);
+    if (isPreparedDevBridgeJob(candidate)) return this.claimPrepared(candidate.id,{requireLocal});
     const expectedStatus = String(candidate.status || '').toUpperCase();
     const r = await this.prepareRuntimeMutation('UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')' + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'")
       .bind('CLAIMED', Date.now(), candidate.id, expectedStatus, MAINTENANCE_FENCE_ID)
