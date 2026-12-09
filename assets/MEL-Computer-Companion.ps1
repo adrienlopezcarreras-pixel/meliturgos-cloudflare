@@ -1864,6 +1864,7 @@ function Flush-SignedProposalReceipt {
       throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
     }
     [IO.File]::Delete($journal)
+    $script:LastSignedReceiptAckId = [string]$body.request_id
     $script:SignedReceiptRetryAt = [DateTime]::MinValue
     $script:SignedReceiptDeliveryState = "acknowledged"
     $script:SignedReceiptFailure = $null
@@ -1907,6 +1908,7 @@ function Poll-SignedProposalOnce([int]$WaitMs = 0) {
     if([string]::IsNullOrWhiteSpace($json)){return}
     $proposal=ConvertFrom-Json -InputObject $json -ErrorAction Stop
     if($null -ne $proposal -and [string]$proposal.nonce -cmatch '^[0-9a-f]{32}$'){
+      Start-ViaExecutionIntent "signed" ([string]$proposal.nonce)
       Invoke-SignedProposal $proposal $script:SignedProposalKey
       $script:SignedProposalActiveUntil = [DateTime]::UtcNow.AddSeconds(10)
     }
@@ -5843,6 +5845,42 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
     if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
   }
 }
+# A single durable pre-action intent is shared by the two polling lanes.
+# Only its creating process can retire it on a matching terminal ACK.
+# A restarted process must preserve it pending authorized reconciliation.
+function Test-ViaExecutionIntentPending {
+  try {
+    [void][IO.File]::GetAttributes($script:ResultJournal + ".intent")
+    return $true
+  } catch {
+    return ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException])
+  }
+}
+function Start-ViaExecutionIntent([string]$Lane,[string]$RequestId) {
+  if ($Lane -cnotin @("generic","signed") -or [string]::IsNullOrWhiteSpace($RequestId)) { throw "EXECUTION_INTENT_ID_INVALID" }
+  if (Test-ViaExecutionIntentPending) { throw "EXECUTION_INTENT_PENDING" }
+  $intent = @{schema="via.execution-intent.v1";device_id=$ComputerId;lane=$Lane;request_id=$RequestId;token=[Guid]::NewGuid().ToString("N")}
+  Save-CommandResult $intent ($script:ResultJournal + ".intent")
+  $script:LastGenericReceiptAckId = $null
+  $script:LastSignedReceiptAckId = $null
+  $script:OwnedExecutionIntent = $intent
+}
+function Complete-ViaExecutionIntent {
+  $intent = $script:OwnedExecutionIntent
+  if ($null -eq $intent) { return }
+  $ackId = if ($intent.lane -ceq "generic") { $script:LastGenericReceiptAckId } else { $script:LastSignedReceiptAckId }
+  if ([string]$ackId -cne [string]$intent.request_id) { return }
+  $path = $script:ResultJournal + ".intent"
+  $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $stored = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+  if ($stored.schema -cne $intent.schema -or $stored.device_id -cne $intent.device_id -or $stored.lane -cne $intent.lane -or
+      $stored.request_id -cne $intent.request_id -or $stored.token -cne $intent.token) { throw "EXECUTION_INTENT_MISMATCH" }
+  [IO.File]::Delete($path)
+  $script:OwnedExecutionIntent = $null
+}
+$script:OwnedExecutionIntent = $null
+$script:LastGenericReceiptAckId = $null
+$script:LastSignedReceiptAckId = $null
 function Flush-CommandResult {
   # Historical quarantine is unresolved execution evidence. A missing active
   # journal alone cannot authorize another claim after a restart.
@@ -5910,6 +5948,7 @@ function Flush-CommandResult {
       return $false
     }
     [System.IO.File]::Delete($script:ResultJournal)
+    $script:LastGenericReceiptAckId = [string]$body.command_id
     return $true
   } catch {
     $script:CommandQueueState = $failureState
@@ -6188,10 +6227,18 @@ while (-not $script:MelExitRequested) {
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
     # Drain both journals before either lane can claim a new action.
     # Evaluate independently so one pending receipt cannot starve the other.
+    $script:LastGenericReceiptAckId = $null
+    $script:LastSignedReceiptAckId = $null
     $genericReceiptReady = Flush-CommandResult
     $signedReceiptReady = Flush-SignedProposalReceipt
+    Complete-ViaExecutionIntent
     if (-not $genericReceiptReady -or -not $signedReceiptReady) {
       $script:CommandQueueState = "receipt_pending"
+      Start-Sleep -Seconds 2
+      continue
+    }
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
       Start-Sleep -Seconds 2
       continue
     }
@@ -6203,6 +6250,12 @@ while (-not $script:MelExitRequested) {
       continue
     }
     if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
+    Complete-ViaExecutionIntent
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
+      Start-Sleep -Seconds 2
+      continue
+    }
     if (Test-ViaLocalSlotQuarantined) {
       $script:CommandQueueState = "local_slot_quarantined"
       Start-Sleep -Seconds 2
@@ -6221,7 +6274,9 @@ while (-not $script:MelExitRequested) {
     if ($null -ne $reply.command) {
       $failureState = "processing_failed"
       $script:CommandQueueState = "executing"
+      Start-ViaExecutionIntent "generic" ([string]$reply.command.id)
       Process-Command $reply.command
+      Complete-ViaExecutionIntent
       if ($script:CommandQueueState -eq "executing") { $script:CommandQueueState = "completed" }
       continue
     }

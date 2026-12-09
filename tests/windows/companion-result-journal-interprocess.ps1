@@ -345,6 +345,38 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if (-not (Flush-CommandResult)) { throw 'CLEAN_GENERIC_PATH_BLOCKED' }
   if ($script:SignedNetworkCalls -ne $callsBefore) { throw 'AMBIGUOUS_GENERIC_PATH_SENT_NETWORK' }
   Write-Host 'PASS: historical signed quarantine and ambiguous paths veto both lanes without deleting evidence or calling network.'
+  # Exercise the actual pre-action intent helpers, with no Windows action.
+  foreach ($name in @('Test-ViaExecutionIntentPending','Start-ViaExecutionIntent','Complete-ViaExecutionIntent')) {
+    $node = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    if (-not $node) { throw "EXECUTION_INTENT_FUNCTION_MISSING:$name" }
+    . ([scriptblock]::Create($node.Extent.Text))
+  }
+  $script:ResultJournal = Join-Path $root 'intent-fixture.bin'
+  $script:OwnedExecutionIntent = $null
+  $intentPath = $script:ResultJournal + '.intent'
+  if (Test-ViaExecutionIntentPending) { throw 'CLEAN_INTENT_PATH_BLOCKED' }
+  Start-ViaExecutionIntent 'generic' 'intent-one'
+  $intentBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($intentPath))
+  $rejected = $false
+  try { Start-ViaExecutionIntent 'signed' ('b'*32) } catch { if ($_.Exception.Message -cne 'EXECUTION_INTENT_PENDING') { throw }; $rejected = $true }
+  if (-not $rejected) { throw 'SECOND_LANE_INTENT_ACCEPTED' }
+  $script:LastSignedReceiptAckId = 'intent-one'
+  $script:LastGenericReceiptAckId = 'wrong'
+  Complete-ViaExecutionIntent
+  if (-not (Test-ViaExecutionIntentPending)) { throw 'MISMATCHED_INTENT_ACK_RELEASED' }
+  $oldOwner = $script:OwnedExecutionIntent
+  $script:OwnedExecutionIntent = $null # simulate loss of in-memory ownership
+  $script:LastGenericReceiptAckId = 'intent-one'
+  Complete-ViaExecutionIntent
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($intentPath)) -cne $intentBytes) { throw 'ORPHAN_INTENT_EVIDENCE_CHANGED' }
+  $script:OwnedExecutionIntent = $oldOwner # fixture only, not a recovery path
+  Complete-ViaExecutionIntent
+  if (Test-ViaExecutionIntentPending) { throw 'MATCHING_INTENT_ACK_NOT_RETIRED' }
+  Start-ViaExecutionIntent 'signed' ('c'*32)
+  $script:LastSignedReceiptAckId = ('c'*32)
+  Complete-ViaExecutionIntent
+  if (Test-ViaExecutionIntentPending) { throw 'SIGNED_INTENT_ACK_NOT_RETIRED' }
+  Write-Host 'PASS: shared pre-action intent denies second lane, preserves orphan evidence and requires exact owned acknowledgement.'
   Write-Host 'COMPANION_RESULT_JOURNAL_INTERPROCESS_DPAPI_OK'
 } finally {
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
