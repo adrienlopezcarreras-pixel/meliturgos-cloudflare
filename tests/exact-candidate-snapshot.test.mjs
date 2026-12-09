@@ -62,8 +62,12 @@ test('committed symlink is rejected before materialization', async t => {
 test('case-colliding paths are refused even on a case-sensitive filesystem', async t => {
   const f = await fixture(t);
   const oid = f.git('rev-parse', 'HEAD:source.txt');
+  // Construct an ambiguous tree deliberately, even on a case-insensitive Windows runner.
+  f.git('config', 'core.ignorecase', 'false');
   f.git('update-index', '--add', '--cacheinfo', '100644,' + oid + ',SOURCE.txt');
   f.git('commit', '-qm', 'collision');
+  const names = f.git('ls-tree', '--name-only', 'HEAD').split('\n');
+  assert.ok(names.includes('source.txt') && names.includes('SOURCE.txt'));
   await assert.rejects(materializeExactCandidate({ ...f, sha: f.git('rev-parse', 'HEAD') }), { code: 'CANDIDATE_TREE_PATH_COLLISION' });
   assert.deepEqual(await fs.readdir(f.destination), []);
 });
