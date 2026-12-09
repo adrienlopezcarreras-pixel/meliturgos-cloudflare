@@ -1,15 +1,33 @@
 // Reuse a qualification, never an old package or signed release.
-// Only reviewed CI-only merges with identical full Git trees can qualify.
+// Package suppression is limited to CI-only merges. Parsing reuse is narrower
+// than package reuse and also requires a matching runtime proof.
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 export const validationOnlyPaths = [".github/workflows/windows-release-build.yml","scripts/ci/windows-validation-plan.mjs","tests/ci-windows-validation-plan.test.mjs","scripts/ci/windows-postmerge-validation-reuse.mjs","tests/ci-windows-postmerge-validation-reuse.test.mjs"];
 const workflow='.github/workflows/windows-release-build.yml';
 const shaOk=s=>/^[a-f0-9]{40}$/.test(s||'')&&!/^0+$/.test(s);
 const success=x=>x?.status==='completed'&&x?.conclusion==='success';
 const pos=n=>Number.isSafeInteger(n)&&n>0;
 const complete=(x,k)=>Array.isArray(x?.[k])&&x.total_count===x[k].length;
+export function syntaxProofKey({expectedSha,git=(args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024}),runtime=process,readBinary=()=>readFileSync(process.execPath)}={}){
+ try{
+  if(!shaOk(expectedSha)||git(['rev-parse','HEAD']).trim()!==expectedSha)return '';
+  const dirty=git(['status','--porcelain','--untracked-files=all','--ignored=matching','-z']).split('\0').filter(Boolean);
+  if(dirty.some(entry=>entry!=='!! node_modules/'))return '';
+  if(runtime.platform!=='linux'||!/^v22\.\d+\.\d+$/.test(runtime.version))return '';
+  const hash=createHash('sha256');
+  hash.update(JSON.stringify([runtime.version,runtime.platform,runtime.arch,runtime.env?.NODE_OPTIONS||'',runtime.env?.NODE_PATH||'']));
+  hash.update(readBinary());
+  return hash.digest('hex');
+ }catch{return '';}
+}
 const required=['Prove exact checkout','Parse PowerShell sources','Build unsigned package','Verify release package','Prove archive metadata matches the packaged SHA','Upload Windows release artifacts'];
-export async function findPriorWindowsValidation({event,branch,changed,sha,before,repository,token,fetchImpl=fetch}={}){
+export async function findPriorWindowsValidation({event,branch,changed,sha,before,repository,token,syntaxKey=null,fetchImpl=fetch}={}){
  const no=reason=>({reused:false,reason});
- if(event!=='push'||branch!=='main'||repository!=='adrienlopezcarreras-pixel/meliturgos-cloudflare'||!token||!shaOk(sha)||!shaOk(before)||!Array.isArray(changed)||!changed.length||changed.some(p=>!validationOnlyPaths.includes(p)))return no('NOT_ISOLATED_MAIN_VALIDATION_CHANGE');
+ const parseOnly=typeof syntaxKey==='string'&&/^[a-f0-9]{64}$/.test(syntaxKey);
+ if(syntaxKey!==null&&!parseOnly)return no('SYNTAX_RUNTIME_PROOF_INVALID');
+ if(event!=='push'||branch!=='main'||repository!=='adrienlopezcarreras-pixel/meliturgos-cloudflare'||!token||!shaOk(sha)||!shaOk(before)||!Array.isArray(changed)||!changed.length||changed.some(p=>typeof p!=='string'||(!parseOnly&&!validationOnlyPaths.includes(p))))return no('NOT_ISOLATED_MAIN_VALIDATION_CHANGE');
  const root='https://api.github.com/repos/'+repository;
  async function get(path){
   const res=await fetchImpl(root+path,{headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},redirect:'error',signal:AbortSignal.timeout(15000)});
@@ -30,6 +48,12 @@ export async function findPriorWindowsValidation({event,branch,changed,sha,befor
    if(!complete(jobs,'jobs'))continue;
    const packages=jobs.jobs.filter(j=>j.name==='package');
    if(packages.length!==1||!success(packages[0])||packages[0].run_id!==run.id||!Array.isArray(packages[0].steps)||!required.every(name=>{const steps=packages[0].steps.filter(s=>s.name===name);return steps.length===1&&success(steps[0]);}))continue;
+   if(parseOnly){
+    const contracts=jobs.jobs.filter(j=>j.name==='contract');
+    if(contracts.length!==1||!success(contracts[0])||contracts[0].run_id!==run.id||!Array.isArray(contracts[0].steps))continue;
+    const proof=contracts[0].steps.filter(s=>s.name==='Repository syntax [proof '+syntaxKey+']');
+    if(proof.length!==1||!success(proof[0]))continue;
+   }
    const artifacts=await get('/actions/runs/'+run.id+'/artifacts?per_page=100');
    if(!complete(artifacts,'artifacts'))continue;
    for(const a of artifacts.artifacts){
@@ -39,6 +63,7 @@ export async function findPriorWindowsValidation({event,branch,changed,sha,befor
     // PR qualification checked the synthetic merge commit, not the PR head.
     // Same parent base and full tree; never reuse on a rebased or changed tree.
     if(commit?.sha!==checked||commit.tree?.sha!==main.tree.sha||commit.parents?.length!==2||commit.parents[0].sha!==before||commit.parents[1].sha!==pr.head.sha)continue;
+    if(parseOnly)return {reused:true,reason:'IDENTICAL_TREE_PR_SOURCE_PARSE_ONLY',main_sha:sha,qualified_sha:checked,tree:main.tree.sha,run_id:run.id,pr:pr.number,syntax_key:syntaxKey};
     return {reused:true,reason:'IDENTICAL_TREE_PR_QUALIFICATION_ONLY',main_sha:sha,qualified_sha:checked,tree:main.tree.sha,run_id:run.id,pr:pr.number,package_created:false};
    }
   }
