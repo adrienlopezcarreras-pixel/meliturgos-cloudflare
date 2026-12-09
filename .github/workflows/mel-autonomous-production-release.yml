@@ -85,6 +85,8 @@ on:
       - 'tests/companion-ci-concurrency.test.mjs'
       - 'tests/autonomy-quality-gate.test.mjs'
       - 'scripts/check-syntax.mjs'
+      - '.github/workflows/companion-local-execution-fence.yml'
+      - '.github/workflows/companion-windows-runtime-ci.yml'
   # Merges delivered as main pushes request one release, not two.
   # MEL candidate promotion dispatches explicitly after a GITHUB_TOKEN write;
   # hourly reconciliation catches integrations without a delivered push.
