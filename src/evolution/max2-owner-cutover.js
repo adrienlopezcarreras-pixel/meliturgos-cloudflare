@@ -40,11 +40,16 @@ export function sealMax2OwnerCutover(request,control){
  ownerControlVersion:control.owner_control_version,launchGateDigest:control.launch_gate_digest,
  approvedAt:control.updated_at,expiresAt:control.updated_at+request.ttlMinutes*60_000});
 }
+// A damaged MAX2 journal is not proof of an untouched legacy mission.
+// Empty arrays remain compatible with clean candidate initialization.
+const hasReceiptHistory=v=>v!=null&&(!Array.isArray(v)||v.length>0);
 export function isMax2ReceiptMission(job){
- const j=job?.result_json;
- return Boolean(j?.max2_repair_revision||j?.max2_repair_archive?.length||j?.work_dag?.max2_authority||j?.work_dag?.nodes?.some?.(n=>n?.payload?.schema==='mel.max2.receipt-step/v1')||
+ const j=job?.result_json,dag=j?.work_dag;
+ return Boolean(j?.max2_repair_revision!=null||hasReceiptHistory(j?.max2_repair_archive)||dag?.max2_authority||
+ ['LOCAL_ONLY','METERED_CLOUD'].includes(dag?.max2_execution_policy)||
+ (Array.isArray(dag?.nodes)&&dag.nodes.some(n=>n?.local_receipt||n?.payload?.schema==='mel.max2.receipt-step/v1'))||
  j?.implementation_proposal?.max2_receipt_proof||j?.bridge_preparation?.max2_receipt_proof||j?.max2_implementation_intent||
- j?.max2_local_journal?.length||j?.max2_provider_journal?.length);
+ hasReceiptHistory(j?.max2_local_journal)||hasReceiptHistory(j?.max2_provider_journal));
 }
 function jobMatches(job,grant){
  const b=job?.result_json?.teacher_bridge;
@@ -62,14 +67,17 @@ export function canAuthorizeMax2Pilot(job,request){
 export async function canAuthorizeMax2RepairPilot(job,request){
  if(!jobMatches(job,request)||job.status!=='TEACHER_APPROVED'||!request?.repairRevisionDigest||
     job.result_json?.work_dag||job.result_json?.implementation_proposal||job.result_json?.bridge_preparation||
-    job.result_json?.max2_local_journal?.length||job.result_json?.max2_provider_journal?.length||
+    hasReceiptHistory(job.result_json?.max2_local_journal)||hasReceiptHistory(job.result_json?.max2_provider_journal)||
     job.result_json?.max2_implementation_intent||job.result_json?.candidate_ci_failure||job.result_json?.repair_cycle||job.result_json?.runtime_retry)return false;
  return verifyMax2RepairGrantBinding(job,request);
 }
 async function verifyMax2RepairGrantBinding(job,grant){
  try{
   const j=job?.result_json,m=j?.max2_repair_revision,archive=j?.max2_repair_archive,b=j?.teacher_bridge;
-  if(!m&&!archive?.length)return grant.repairRevisionDigest===undefined;
+  // Absent or empty arrays are clean; malformed archives and revision markers
+  // must never be treated as an ordinary initial grant.
+  if(archive!=null&&!Array.isArray(archive))return false;
+  if(m==null&&!hasReceiptHistory(archive))return grant.repairRevisionDigest===undefined;
   if(!m||m.schema!=='mel.max2.repair-revision/v1'||grant.executionPolicy!=='LOCAL_ONLY'||m.executionPolicy!==grant.executionPolicy||
      m.revisionDigest!==grant.repairRevisionDigest||!exact(m.revisionDigest,DIGEST)||m.jobId!==grant.jobId||
      m.candidateSha!==grant.candidateSha||m.teacherRequestId!==grant.teacherRequestId||
@@ -104,7 +112,8 @@ export async function readMax2OwnerCutover(db,job,{now=Date.now(),required=false
  try{
   const row=await db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
   const raw=JSON.parse(row?.metadata_json||'{}'),stored=raw.max2_cutover;
-  const selected=marked||stored?.jobId===job.id;
+  // An explicitly required MAX2 handoff must never return the legacy lane.
+  const selected=required||marked||stored?.jobId===job.id;
   if(!selected)return {selected:false,allowed:false,code:null};
   const grant=normalizeMax2OwnerCutover(stored);
   if(!grant||!jobMatches(job,grant)||!await verifyMax2RepairGrantBinding(job,grant))return wait('MAX2_OWNER_CUTOVER_REQUIRED',true);

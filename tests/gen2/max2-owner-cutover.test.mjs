@@ -157,3 +157,114 @@ test('runtime refuses metered handoff for sticky local evidence even without PC 
   assert.equal(calls,0);
  }
 });
+
+test('damaged or partial MAX2 receipt identity cannot fall through to legacy without a grant',async()=>{
+ for(const evidence of [
+  {max2_local_journal:{invalid:true}},
+  {max2_provider_journal:{}},
+  {max2_repair_archive:{}},
+  {max2_repair_revision:false},
+  {max2_repair_revision:0},
+  {max2_repair_revision:''},
+  {work_dag:{max2_execution_policy:'LOCAL_ONLY'}},
+  {work_dag:{max2_execution_policy:'METERED_CLOUD',nodes:{some:'invalid'}}},
+  {work_dag:{nodes:[{local_receipt:{id:'prior'}}]}},
+ ]){
+  const {job,db,control,request}=fixture();
+  delete control.max2_cutover;
+  Object.assign(job.result_json,evidence);
+  const before=structuredClone(job);
+  assert.equal(canAuthorizeMax2Pilot(job,request),false);
+  assert.equal((await readMax2OwnerCutover(db,job)).selected,true);
+  assert.equal((await verifyMax2BridgeAuthorization(db,job)).allowed,false);
+  for(const enabled of ['true','false']){
+   const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:enabled},job});
+   assert.equal(result.handled,true);
+   assert.equal(result.kind,'WAIT');
+   assert.equal(result.cloudFallbackAllowed,false);
+  }
+  assert.deepEqual(job,before);
+ }
+});
+test('clean legacy mission with empty journals is not retroactively claimed by MAX2',async()=>{
+ const {job,db,control,request}=fixture();
+ delete control.max2_cutover;
+ Object.assign(job.result_json,{max2_local_journal:[],max2_provider_journal:[],max2_repair_archive:[]});
+ assert.equal(canAuthorizeMax2Pilot(job,request),true);
+ assert.equal((await readMax2OwnerCutover(db,job)).selected,false);
+});
+
+test('unreadable DAG nodes deny metered handoff with an explicit WAIT rather than throwing',async()=>{
+ for(const dag of [{nodes:{}},{nodes:null},{nodes:[null]},{nodes:[42]},'invalid']){
+  const {job,db}=fixture();
+  job.result_json.work_dag=dag;
+  let calls=0;
+  const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+  const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'true',
+    MEL_DEPLOYED_GIT_SHA:workerSha,AI:cloud,MEL_CLOUD_AI:cloud},job,runtimeLeaseOwner:'lease-1'});
+  assert.equal(result.handled,true);
+  assert.equal(result.kind,'WAIT');
+  assert.equal(result.code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+  assert.equal(result.cloudFallbackAllowed,false);
+  assert.equal(calls,0);
+ }
+ const {isMax2LocalOnly}=await import('../../src/evolution/max2-local-only-policy.js');
+ assert.equal(isMax2LocalOnly({},null),false);
+ assert.equal(isMax2LocalOnly({},{max2_execution_policy:'METERED_CLOUD',nodes:[{payload:{policy:'METERED_CLOUD'}}]}),false);
+});
+
+test('required MAX2 selection refuses a clean mission without its own grant instead of falling back',async()=>{
+ for(const mode of ['absent','other-job']){
+  const {job,db,control}=fixture();
+  if(mode==='absent') delete control.max2_cutover;
+  else control.max2_cutover={...control.max2_cutover,jobId:'another-job'};
+  const before=structuredClone(job);
+  assert.equal((await readMax2OwnerCutover(db,job)).selected,false);
+  const auth=await readMax2OwnerCutover(db,job,{required:true});
+  assert.equal(auth.selected,true);
+  assert.equal(auth.allowed,false);
+  assert.equal(auth.code,'MAX2_OWNER_CUTOVER_REQUIRED');
+  assert.equal((await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'false'},job})).handled,false);
+  let calls=0;
+  const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+  const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'true',
+    MEL_DEPLOYED_GIT_SHA:workerSha,AI:cloud,MEL_CLOUD_AI:cloud},job,runtimeLeaseOwner:'lease-1'});
+  assert.equal(result.handled,true);
+  assert.equal(result.kind,'WAIT');
+  assert.equal(result.code,'MAX2_OWNER_CUTOVER_REQUIRED');
+  assert.equal(result.cloudFallbackAllowed,false);
+  assert.equal(calls,0);
+  assert.deepEqual(job,before);
+ }
+});
+
+test('valid existing grant cannot treat malformed repair archives or markers as a clean initial grant',async()=>{
+ for(const evidence of [
+  {max2_repair_archive:{}},{max2_repair_archive:{length:0}},
+  {max2_repair_archive:0},{max2_repair_archive:''},{max2_repair_archive:false},
+  {max2_repair_revision:false},{max2_repair_revision:0},{max2_repair_revision:''}
+ ]){
+  const {job,db,now}=fixture();
+  assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,true);
+  Object.assign(job.result_json,evidence);
+  const before=structuredClone(job);
+  const auth=await readMax2OwnerCutover(db,job,{now,required:true});
+  assert.equal(auth.selected,true);
+  assert.equal(auth.allowed,false);
+  assert.equal(auth.code,'MAX2_OWNER_CUTOVER_REQUIRED');
+  let calls=0;
+  const cloud={run(){calls++;throw Error('UNEXPECTED_CLOUD_CALL')}};
+  const result=await runMax2RuntimeHandoff({env:{DB:db,MEL_MAX2_RUNTIME_ENABLED:'true',
+    MEL_DEPLOYED_GIT_SHA:workerSha,AI:cloud,MEL_CLOUD_AI:cloud},job,runtimeLeaseOwner:'lease-1'});
+  assert.equal(result.kind,'WAIT');
+  assert.equal(result.code,'MAX2_OWNER_CUTOVER_REQUIRED');
+  assert.equal(result.cloudFallbackAllowed,false);
+  assert.equal(calls,0);
+  assert.deepEqual(job,before);
+ }
+ for(const archive of [undefined,null,[]]){
+  const {job,db,now}=fixture();
+  job.result_json.max2_repair_archive=archive;
+  assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,true);
+ }
+});
