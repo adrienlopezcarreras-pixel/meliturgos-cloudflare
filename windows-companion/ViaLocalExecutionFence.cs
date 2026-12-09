@@ -32,6 +32,7 @@ internal sealed class ViaLocalExecutionFence
     long lastMs;
     bool closing, stopped;
     Ticket outstanding;
+    bool executionStarted;
     const int MaxNonces = 4096;
     const long MaxDurationMs = 1800000;
 
@@ -80,7 +81,35 @@ internal sealed class ViaLocalExecutionFence
             if (consumed.Count >= MaxNonces) { closing = true; return null; }
             consumed.Add(nonce);
             outstanding = new Ticket(nonce);
+            executionStarted = false;
             return outstanding;
+        }
+    }
+
+    // Second veto at the execution boundary. The future engine must place
+    // this check at its serialized input boundary, retain all existing guards,
+    // and reconcile any action authorized before a concurrent STOP/release.
+    internal bool TryBeginExecution(Ticket ticket, long nowMs)
+    {
+        lock (sync)
+        {
+            AdvanceClock(nowMs);
+            if (closing || stopped || executionStarted || ticket == null ||
+                !Object.ReferenceEquals(ticket, outstanding)) return false;
+            executionStarted = true;
+            return true;
+        }
+    }
+
+    // Reserved but never started: only the trusted execution adapter may
+    // cancel its exact ticket. Its nonce stays consumed for this generation.
+    internal bool CancelBeforeExecution(Ticket ticket)
+    {
+        lock (sync)
+        {
+            if (executionStarted || ticket == null || !Object.ReferenceEquals(ticket, outstanding)) return false;
+            outstanding = null;
+            return true;
         }
     }
 
@@ -91,8 +120,9 @@ internal sealed class ViaLocalExecutionFence
     {
         lock (sync)
         {
-            if (ticket == null || !Object.ReferenceEquals(ticket, outstanding)) return false;
+            if (!executionStarted || ticket == null || !Object.ReferenceEquals(ticket, outstanding)) return false;
             outstanding = null;
+            executionStarted = false;
             return true;
         }
     }
