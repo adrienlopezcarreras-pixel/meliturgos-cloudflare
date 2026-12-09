@@ -249,7 +249,8 @@ test('predeploy refresh creates the backup on the GitHub runner and keeps the Wo
   const binderDeploy = binderBlock.indexOf('if timeout 180s npx wrangler deploy --config');
   assert.ok(binderCleanupArm >= 0 && binderDeploy > binderCleanupArm, 'cleanup must be armed before a bounded binder deploy');
   assert.match(binderBlock, /node scripts\/complete-ephemeral-worker-route\.mjs "\$\{BINDER_NAME\}" \/tmp\/predeploy-binder-deploy\.log/);
-  assert.match(binderBlock, /predeploy-binder-deploy\.log 2>&1; then[\s\S]*cat \/tmp\/predeploy-binder-deploy\.log[\s\S]*exit 54/);
+  assert.match(binderBlock, /predeploy-binder-deploy\.log 2>&1; then[\s\S]*node scripts\/complete-ephemeral-worker-route\.mjs[\s\S]*exit 54/);
+  assert.doesNotMatch(binderBlock, /cat \/tmp\/predeploy-binder-deploy\.log/);
   assert.match(binderBlock, /BINDER_DEPLOYED\}" != "1" \][\s\S]*exit 54/);
   assert.match(binderBlock, /--var "MEL_PREDEPLOY_BINDER_TOKEN:\$\{BINDER_TOKEN\}"/);
   assert.doesNotMatch(binderBlock, /wrangler secret put MEL_PREDEPLOY_BINDER_TOKEN/);
