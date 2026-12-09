@@ -87,6 +87,48 @@ internal static class ViaLocalActionReceiptContract
         return Encoding.ASCII.GetBytes(canonical);
     }
 
+    // Dedicated receipt key. Unlike the native remote proposal HMAC or the
+    // local status key, it is used only for the separate receipt protocol.
+    // Open only an independently provisioned key; startup never creates,
+    // exports a private key, replaces a key, or grants execution.
+    internal const string ReceiptKeyName = "VIA.Companion.LocalActionReceipt.v1";
+    internal const string StatusKeyName = "VIA.Companion.LocalStatus.v1";
+
+    internal static CngKey OpenPinnedReceiptKey(string x,string y,string statusX,string statusY)
+    {
+        ValidateDistinctPins(x,y,statusX,statusY);
+        var key=CngKey.Open(ReceiptKeyName,CngProvider.MicrosoftSoftwareKeyStorageProvider,CngKeyOpenOptions.None);
+        try {
+            ValidateKey(key,ReceiptKeyName,x,y,statusX,statusY);
+            return key;
+        } catch { key.Dispose();throw; }
+    }
+
+    static void ValidateDistinctPins(string x,string y,string statusX,string statusY)
+    {
+        if(!Hex64(x)||!Hex64(y)||!Hex64(statusX)||!Hex64(statusY)||(x==statusX&&y==statusY))
+            throw new ArgumentException("LOCAL_RECEIPT_KEY_PINS");
+    }
+
+    // Internal policy validator also exercised on random named test keys.
+    // Production lookup always fixes expectedName to ReceiptKeyName above.
+    internal static void ValidateKey(CngKey key,string expectedName,string x,string y,string statusX,string statusY)
+    {
+        ValidateDistinctPins(x,y,statusX,statusY);
+        if(key==null||String.IsNullOrEmpty(expectedName)||expectedName==StatusKeyName||
+           key.IsEphemeral||key.IsMachineKey||key.KeyName!=expectedName||
+           key.Provider.Provider!=CngProvider.MicrosoftSoftwareKeyStorageProvider.Provider||
+           key.Algorithm.Algorithm!=CngAlgorithm.ECDsaP256.Algorithm||
+           key.KeyUsage!=CngKeyUsages.Signing||key.ExportPolicy!=CngExportPolicies.None)
+            throw new ArgumentException("LOCAL_RECEIPT_KEY_POLICY");
+        byte[] blob=key.Export(CngKeyBlobFormat.EccPublicBlob);
+        if(blob.Length!=72||BitConverter.ToUInt32(blob,0)!=0x31534345||BitConverter.ToInt32(blob,4)!=32)
+            throw new ArgumentException("LOCAL_RECEIPT_KEY_FORMAT");
+        string actualX=BitConverter.ToString(blob,8,32).Replace("-","").ToLowerInvariant();
+        string actualY=BitConverter.ToString(blob,40,32).Replace("-","").ToLowerInvariant();
+        if(actualX!=x||actualY!=y)throw new ArgumentException("LOCAL_RECEIPT_KEY_PIN_MISMATCH");
+    }
+
     internal static byte[] Digest(byte[] canonical)
     {
         if(canonical==null||canonical.Length==0||canonical.Length>MaxFrame)throw new ArgumentException("LOCAL_RECEIPT_CANONICAL_LENGTH");
