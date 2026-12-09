@@ -246,12 +246,20 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   $script:RecoveryAck.disposition='quarantine_terminal_receipt'
   # Exercise the actual JSON response shape, not only a Hashtable test double.
   $script:RecoveryAck = $script:RecoveryAck | ConvertTo-Json -Compress | ConvertFrom-Json
-  if (-not (Flush-CommandResult)) { throw 'TERMINAL_RECOVERY_FAILED' }
+  if (Flush-CommandResult) { throw 'TERMINAL_RECOVERY_RELEASED_UNCERTAIN_EXECUTION' }
+  if ($script:CommandQueueState -cne 'historical_quarantine') { throw 'TERMINAL_RECOVERY_STATE_WRONG' }
   if ([IO.File]::Exists($script:ResultJournal)) { throw 'ACTIVE_JOURNAL_NOT_RELEASED' }
   $archived = @(Get-ChildItem -LiteralPath $root -Filter 'terminal-fixture.bin.quarantine-*' -File)
   if ($archived.Count -ne 1) { throw 'QUARANTINE_FILE_COUNT_INVALID' }
   if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($archived[0].FullName)) -cne $cipherBefore) { throw 'QUARANTINE_CIPHERTEXT_CHANGED' }
-  Write-Host 'PASS: terminal receipt quarantine preserves the exact DPAPI ciphertext and rejects mismatched acknowledgements.'
+  # A fresh queue state must not forget the durable archive. Transport must
+  # not be contacted again while evidence exists, even with no active file.
+  function Invoke-MelJson { throw 'QUARANTINE_TRANSPORT_MUST_NOT_BE_CALLED' }
+  $script:CommandQueueState = 'starting'
+  if (Flush-CommandResult) { throw 'HISTORICAL_GENERIC_QUARANTINE_IGNORED' }
+  if ($script:CommandQueueState -cne 'historical_quarantine') { throw 'HISTORICAL_GENERIC_STATE_WRONG' }
+  if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($archived[0].FullName)) -cne $cipherBefore) { throw 'HISTORICAL_GENERIC_EVIDENCE_CHANGED' }
+  Write-Host 'PASS: terminal receipt quarantine preserves exact DPAPI ciphertext, rejects mismatched acknowledgements and vetoes subsequent claims.'
   # Exercise the real signed receipt reader with DPAPI fixtures, no real network.
   $signedAst = $ast.Find({
     param($node)

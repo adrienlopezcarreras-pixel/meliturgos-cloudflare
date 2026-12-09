@@ -5844,6 +5844,22 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   }
 }
 function Flush-CommandResult {
+  # Historical quarantine is unresolved execution evidence. A missing active
+  # journal alone cannot authorize another claim after a restart.
+  try {
+    $journalFolder = [IO.Path]::GetDirectoryName($script:ResultJournal)
+    $journalLeaf = [IO.Path]::GetFileName($script:ResultJournal)
+    $quarantine = [IO.Directory]::EnumerateFileSystemEntries($journalFolder,($journalLeaf + ".quarantine-*"),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
+    try {
+      if ($quarantine.MoveNext()) {
+        $script:CommandQueueState = "historical_quarantine"
+        return $false
+      }
+    } finally { $quarantine.Dispose() }
+  } catch {
+    $script:CommandQueueState = "journal_read_failed"
+    return $false
+  }
   try {
     $attributes = [IO.File]::GetAttributes($script:ResultJournal)
     if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
@@ -5889,8 +5905,9 @@ function Flush-CommandResult {
       }
       $archive = $script:ResultJournal + ".quarantine-" + [Guid]::NewGuid().ToString("N")
       [System.IO.File]::Move($script:ResultJournal,$archive)
+      $script:CommandQueueState = "historical_quarantine"
       Write-Warning "MEL_RESULT_QUARANTINED_TERMINAL"
-      return $true
+      return $false
     }
     [System.IO.File]::Delete($script:ResultJournal)
     return $true
