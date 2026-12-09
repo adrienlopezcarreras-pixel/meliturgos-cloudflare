@@ -253,6 +253,17 @@ jobs:
             echo "AUTONOMY_CHAIN_IDLE advanced=$ADVANCED paused=$PAUSED bridge_ready=$READY work_remaining=$WORK_REMAINING depth=$CHAIN_DEPTH"
             exit 0
           fi
+          # Explicit MAX2 disabled/re-authorization states require an external
+          # change, not another immediate tick. Keep manual and hourly recovery.
+          # Transient errors and genuine progress retain the existing policy.
+          if [ "$ADVANCED" != "true" ] && [ "$WAITING_EXTERNAL" = "true" ]; then
+            case "$BLOCK" in
+              MAX2_RUNTIME_DISABLED|MAX2_LOCAL_RUNTIME_DISABLED|MAX2_REPAIR_RUNTIME_DISABLED|MAX2_LOCAL_PUBLICATION_DISABLED|MAX2_REPAIR_REAUTHORIZATION_REQUIRED)
+                echo "AUTONOMY_CHAIN_DEFERRED_MAX2_EXPLICIT_WAIT block=$BLOCK"
+                exit 0
+                ;;
+            esac
+          fi
           # An infrastructure-wide outage is not progress. With no active job
           # and an approved mission still awaiting implementation, stop only
           # this recursive chain; the persistent supervisor and hourly tick
