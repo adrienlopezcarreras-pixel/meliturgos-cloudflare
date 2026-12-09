@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+
+// Isolated execution-fence candidate. NOT an IPC server or permission grant.
+// One instance represents one already-authenticated local slot. The future
+// engine integration must own this instance, validate identity and consent,
+// and use the same fence at every physical execution entry point.
+// Never create an instance from an untrusted LITE receipt or a chat title.
+internal sealed class ViaLocalExecutionFence
+{
+    internal sealed class Ticket
+    {
+        internal readonly string Nonce;
+        internal Ticket(string nonce) { Nonce = nonce; }
+    }
+
+    internal sealed class Observation
+    {
+        internal readonly bool Closing, OwnerStopped, HasUnsettledExecution;
+        internal readonly bool CanFinalize = false;
+        internal Observation(bool closing, bool stopped, bool unsettled)
+        { Closing = closing; OwnerStopped = stopped; HasUnsettledExecution = unsettled; }
+        // Diagnostic only: a drained in-process fence is not proof of global
+        // native quiescence, durable receipt reconciliation or safe reassignment.
+        internal bool DrainCandidate { get { return Closing && !HasUnsettledExecution; } }
+    }
+
+    readonly object sync = new object();
+    readonly string slotId, mission;
+    readonly long generation, deadlineMs;
+    readonly HashSet<string> consumed = new HashSet<string>(StringComparer.Ordinal);
+    long lastMs;
+    bool closing, stopped;
+    Ticket outstanding;
+    const int MaxNonces = 4096;
+    const long MaxDurationMs = 1800000;
+
+    static bool Hex64(string value)
+    {
+        if (value == null || value.Length != 64) return false;
+        foreach (char c in value)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        return true;
+    }
+
+    static bool MissionValid(string value)
+    { return value == "companion" || value == "mel-max" || value == "lite" || value == "via-one"; }
+
+    // nowMs and expiryMs are from the same trusted monotonic clock, not a
+    // request field or wall-clock timestamp. Startup/recovery and generation
+    // persistence belong to the future authenticated integration.
+    internal ViaLocalExecutionFence(string id, string ownerMission, long gen, long nowMs, long expiryMs)
+    {
+        if (!Hex64(id) || !MissionValid(ownerMission) || gen <= 0 ||
+            nowMs < 0 || expiryMs <= nowMs || expiryMs - nowMs > MaxDurationMs)
+            throw new ArgumentException("INVALID_LOCAL_SLOT");
+        slotId = id; mission = ownerMission; generation = gen;
+        lastMs = nowMs; deadlineMs = expiryMs;
+    }
+
+    bool Matches(string id, string ownerMission, long gen)
+    { return id == slotId && ownerMission == mission && gen == generation; }
+
+    void AdvanceClock(long nowMs)
+    {
+        if (nowMs < lastMs) { closing = true; return; }
+        lastMs = nowMs;
+        if (nowMs >= deadlineMs) closing = true;
+    }
+
+    // A non-null ticket is only a local veto check, never sufficient to
+    // authorize input. Keep all existing owner, permission, and context gates.
+    internal Ticket TryEnter(string id, string ownerMission, long gen, string nonce, long nowMs)
+    {
+        lock (sync)
+        {
+            AdvanceClock(nowMs);
+            if (closing || stopped || outstanding != null || !Matches(id, ownerMission, gen) ||
+                !Hex64(nonce) || consumed.Contains(nonce)) return null;
+            if (consumed.Count >= MaxNonces) { closing = true; return null; }
+            consumed.Add(nonce);
+            outstanding = new Ticket(nonce);
+            return outstanding;
+        }
+    }
+
+    // Call only from the actual execution path after its terminal outcome is
+    // durably recorded and verified. Failed/uncertain writes keep the ticket
+    // outstanding. A caller-provided idle flag is not accepted.
+    internal bool RecordDurableOutcome(Ticket ticket)
+    {
+        lock (sync)
+        {
+            if (ticket == null || !Object.ReferenceEquals(ticket, outstanding)) return false;
+            outstanding = null;
+            return true;
+        }
+    }
+
+    // The slot owner requests closure immediately, not at expiry. No renewal,
+    // re-open, or terminal release operation exists on this isolated fence.
+    internal bool RequestRelease(string id, string ownerMission, long gen, long nowMs)
+    {
+        lock (sync)
+        {
+            AdvanceClock(nowMs);
+            if (!Matches(id, ownerMission, gen)) return false;
+            closing = true;
+            return true;
+        }
+    }
+
+    internal void OwnerStop()
+    {
+        lock (sync) { stopped = true; closing = true; }
+    }
+
+    internal Observation Inspect(long nowMs)
+    {
+        lock (sync)
+        {
+            AdvanceClock(nowMs);
+            return new Observation(closing, stopped, outstanding != null);
+        }
+    }
+}
