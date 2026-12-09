@@ -94,3 +94,13 @@ test('only pure source parsing may be reused; imports and package SHA gates rema
  assert.match(w,/WINDOWS_RELEASE_EXACT_SHA_MISMATCH/);
  assert.match(w,/WINDOWS_RELEASE_ARCHIVE_PROVENANCE_MISMATCH/);
 });
+
+
+test('parser proof is collected before stateful test suites, after lockfile installation',()=>{
+ const w=read('.github/workflows/windows-release-build.yml');
+ const install=w.indexOf('      - name: Install exact lockfile');
+ const proof=w.indexOf('      - name: Verify identical-tree source parser evidence');
+ const suite=w.indexOf('      - name: GEN2-59 contract tests');
+ assert.ok(install>=0&&install<proof&&proof<suite);
+ assert.ok(w.includes("PYTHONDONTWRITEBYTECODE: '1'"));
+});
