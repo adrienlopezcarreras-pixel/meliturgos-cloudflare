@@ -126,7 +126,11 @@ test('cloud bridge main PR checks share the Linux installation and retain post-m
  assert.doesNotMatch(legacy,/^  push:/m);
  const mainEntry=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8');
  assert.match(mainEntry,/^  push:\n    branches: \[main\]/m);
- for(const path of f.paths)assert.ok(mainEntry.includes("      - '"+path+"'"),path);
+ for(const path of f.paths){
+  // The release test alone is already covered by this PR gate and the full candidate suite.
+  if(path==='tests/mel-autonomous-release-dispatch.test.mjs')assert.ok(!mainEntry.includes("      - '"+path+"'"),path);
+  else assert.ok(mainEntry.includes("      - '"+path+"'"),path);
+ }
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  for(const path of f.paths){
