@@ -808,6 +808,8 @@ export const families = [
   "name": "cloudflare-api-relay",
   "paths": [
     "scripts/cloudflare-api-relay-runner.mjs",
+    "scripts/companion-command-metadata-readonly.mjs",
+    "tests/gen2/companion-command-metadata-readonly.test.mjs",
     "src/devices/companion-ble-diagnostics.js",
     "src/devices/computer-companion-api.js",
     "tests/gen2/companion-ble-channel.test.mjs",
@@ -818,7 +820,8 @@ export const families = [
   ],
   "tests": [
     "tests/gen2/cloudflare-api-relay.test.mjs",
-    "tests/gen2/companion-ble-channel.test.mjs"
+    "tests/gen2/companion-ble-channel.test.mjs",
+    "tests/gen2/companion-command-metadata-readonly.test.mjs"
   ],
   "install": true,
   "branches": [
@@ -826,7 +829,8 @@ export const families = [
     "integration/mini-android-companion-adb-20261013"
   ],
   "syntax": [
-    "scripts/cloudflare-api-relay-runner.mjs"
+    "scripts/cloudflare-api-relay-runner.mjs",
+    "scripts/companion-command-metadata-readonly.mjs"
   ]
 }
 ,

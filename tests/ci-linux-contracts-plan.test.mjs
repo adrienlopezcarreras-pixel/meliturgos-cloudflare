@@ -169,7 +169,7 @@ test('backup and relay offline PR tests share the Linux runner without exposing 
   const p=select([path]);assert.ok(p.families.includes(f.name),path);
   for(const t of f.tests)assert.ok(p.tests.includes(t),t);
  }
- assert.deepEqual(relay.tests,['tests/gen2/cloudflare-api-relay.test.mjs','tests/gen2/companion-ble-channel.test.mjs']);
+ assert.deepEqual(relay.tests,['tests/gen2/cloudflare-api-relay.test.mjs','tests/gen2/companion-ble-channel.test.mjs','tests/gen2/companion-command-metadata-readonly.test.mjs']);
  assert.equal(backup.tests.length,8);
  assert.match(read(backup.name),/schedule:\n    - cron: '23 3 \* \* \*'/);
  assert.match(read(backup.name),/isolated-snapshot-restore:/);

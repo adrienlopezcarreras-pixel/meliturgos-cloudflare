@@ -25,7 +25,7 @@ test('invalid inputs never call transport',async()=>{
  for(const bad of [{computerId:''},{commandId:'not-a-uuid'},{oidc:''}])await assert.rejects(readCommandMetadata({computerId,commandId,oidc,...bad,fetchImpl:async()=>assert.fail('network') }),/RECONCILE_/);
 });
 test('mismatched and multiple rows rejected',async()=>{
- for(const rows of [[{...row,device_id:'other'}],[{...row,id:'other'}],[row,row]]) await assert.rejects(readCommandMetadata({computerId,commandId,oidc,fetchImpl:async()=>response(data(rows))}),/RECONCILE_/);
+ for(const rows of [[{...row,device_id:'other'}],[{...row,id:'other'}],[{...row,status:'CANCELLED'}],[row,row]]) await assert.rejects(readCommandMetadata({computerId,commandId,oidc,fetchImpl:async()=>response(data(rows))}),/RECONCILE_/);
 });
 test('transport errors sanitized',async()=>{
  await assert.rejects(readCommandMetadata({computerId,commandId,oidc,fetchImpl:async()=>{throw new Error('secret')}}),/^Error: RECONCILE_TRANSPORT_FAILED$/);

@@ -2,7 +2,7 @@ import { pathToFileURL } from 'node:url';
 const endpoint = 'https://meliturgos.adrien-lopezcarreras.workers.dev/api/computer/v1/status';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const devicePattern = /^[A-Za-z0-9_.-]{1,128}$/;
-const statusSet = new Set(['PENDING','RUNNING','SUCCEEDED','FAILED','CANCELLED']);
+const statusSet = new Set(['PENDING','RUNNING','SUCCEEDED','FAILED']);
 const fail = code => { throw new Error(code); };
 const stamp = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 
