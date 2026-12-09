@@ -4,9 +4,15 @@ import { localPcModelReady } from '../models/local-pc-model.js';
 import { getOwnerCompanionComputeReadiness } from '../devices/companion-compute-admission.js';
 
 export function isMax2LocalOnly(env, dag = null) {
-  return dag?.max2_execution_policy === 'LOCAL_ONLY' ||
-    dag?.nodes?.some(node => Boolean(node.local_receipt) || (node.payload?.schema === 'mel.max2.receipt-step/v1' && node.payload.policy === 'LOCAL_ONLY')) === true ||
-    env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
+  if (env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true ||
+      dag?.max2_execution_policy === 'LOCAL_ONLY') return true;
+  // Unreadable DAG state is not evidence that metered execution is safe.
+  // Treat it as a local-only veto, not as permission to execute locally.
+  if (dag != null && (typeof dag !== 'object' || Array.isArray(dag) ||
+      (Object.hasOwn(dag, 'nodes') && (!Array.isArray(dag.nodes) ||
+       dag.nodes.some(node => !node || typeof node !== 'object' || Array.isArray(node)))))) return true;
+  return Array.isArray(dag?.nodes) && dag.nodes.some(node =>
+    Boolean(node.local_receipt) || (node.payload?.schema === 'mel.max2.receipt-step/v1' && node.payload.policy === 'LOCAL_ONLY'));
 }
 
 // A locally bound mission stays local even if a stale caller has lost the
