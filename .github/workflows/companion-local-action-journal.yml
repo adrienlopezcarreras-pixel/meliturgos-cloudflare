@@ -6,14 +6,28 @@ on:
       - 'windows-companion/ViaLocalActionReceiptContract.cs'
       - 'tests/windows/companion-local-action-journal-smoke.cs'
       - '.github/workflows/companion-local-action-journal.yml'
+      - '.github/workflows/companion-local-action-receipt-codec.yml'
+      - 'tests/windows/companion-local-action-receipt-contract-smoke.cs'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   contract:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Compile strict native codec and qualify synthetic protocol cases
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalReceiptCodecSmoke.exe'
+          $native = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-local-action-receipt-contract-smoke.cs').Path
+          & $csc /nologo /target:exe /main:ViaLocalActionReceiptContractSmoke /out:$test $native $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_RECEIPT_CODEC_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_RECEIPT_CODEC_CONTRACT_FAILED' }
       - name: Compile isolated durable journal and qualify Windows fixtures
         shell: powershell
         run: |
