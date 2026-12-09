@@ -203,3 +203,21 @@ test('legacy Teacher transports cannot read, queue, answer or requeue dedicated 
     }
   }
 });
+
+test('MAX2_ONLY direct legacy preparation cannot run Council or write a Teacher request for autonomous work',async()=>{
+ const {devRuntime}=await import('../src/dev/runtime-api.js');
+ const repository=new D1DevJobRepository(null,{memoryStore:new Map()});
+ const job=await repository.create({id:'max2-direct',requested_by:'mel-autonomy',goal:'Canonical scheduler only'});
+ let calls=0;
+ const env={MEL_DEV_BRIDGE_TOKEN:'test-bridge-key',MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
+  get AI(){calls++;throw Error('UNEXPECTED_INFERENCE');},
+  get MEL_CLOUD_AI(){calls++;throw Error('UNEXPECTED_CLOUD');}};
+ const before=await repository.get(job.id);
+ for(const route of ['council','teacher/request']){
+  await assert.rejects(devRuntime(new Request('https://mel.test/api/dev-bridge/'+route,{
+   method:'POST',headers:{authorization:'Bearer test-bridge-key','content-type':'application/json'},
+   body:JSON.stringify({job_id:job.id})
+  }),env,{repository}),error=>error.code==='MAX2_CANONICAL_PRETEACHER_REQUIRED'&&error.status===409);
+ }
+ assert.equal(calls,0);assert.deepEqual(await repository.get(job.id),before);
+});
