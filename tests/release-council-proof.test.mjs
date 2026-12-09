@@ -91,7 +91,7 @@ test('release still calls the strict verifier instead of accepting degraded Coun
 });
 
 test('HTTP failure emits only a fixed Council diagnostic code and never verifies', () => {
-  for (const code of ['COUNCIL_NO_ELIGIBLE_PROVIDER', 'COUNCIL_ALL_PROVIDERS_FAILED', 'COUNCIL_SYNTHESIS_FAILED', 'AI_BINDING_MISSING']) {
+  for (const code of ['COUNCIL_NO_ELIGIBLE_PROVIDER', 'COUNCIL_ALL_PROVIDERS_FAILED', 'COUNCIL_SYNTHESIS_FAILED', 'AI_BINDING_MISSING', 'CAPABILITY_UNAVAILABLE']) {
     assert.deepEqual(classifyCouncilHttpFailure({ error: { code, message: 'secret-token-abc' } }), {
       ok: false, code: 'MEL_COUNCIL_02_HTTP_FAILURE', diagnostic_code: code,
     });
