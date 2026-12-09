@@ -7,7 +7,7 @@ $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\assets\MEL-Comput
 $tokens=$null; $parseErrors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$parseErrors)
 if($parseErrors.Count){$details=($parseErrors|ForEach-Object { "$($_.Extent.StartLineNumber):$($_.Extent.StartColumnNumber) $($_.Message)" }) -join ' | ';throw ('COMPANION_PARSE_FAILED:'+$details)}
-foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','Convert-PcControlCreationDateUtc','Stop-PcControlProcessDescendants','Assert-ActiveRemoteCommand','Assert-LocalRemoteAccess','Assert-LocalPowerShellOptIn','PcControl-SystemExec')) {
+foreach($name in @('PcControl-LimitText','Receive-DevExecutorControl','Publish-DevExecutorView','Update-CompanionSupervision','Stop-PcControlProcessTree','Convert-PcControlCreationDateUtc','Stop-PcControlProcessDescendants','Test-ViaLocalSlotQuarantined','Assert-ActiveRemoteCommand','Assert-LocalRemoteAccess','Assert-LocalPowerShellOptIn','PcControl-SystemExec')) {
   $node=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   if($null -eq $node){throw ('MISSING_REAL_HELPER:'+ $name)}
   Invoke-Expression $node.Extent.Text
