@@ -322,9 +322,36 @@ jobs:
       - name: Owner release lifecycle, D1 CAS and CLI identity contracts
         if: steps.route.outputs.package == 'true'
         run: node --test tests/companion-owner-release-plan.test.mjs tests/companion-owner-release-d1.test.mjs tests/owner-release-cli-auth.test.mjs tests/companion-owner-release-gh.test.mjs
-      - name: Repository syntax
+      - name: Verify identical-tree source parser evidence
+        id: syntax_evidence
         if: steps.route.outputs.package == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_BASE: ${{ github.event.before }}
+          CI_BRANCH: ${{ github.ref_name }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {findPriorWindowsValidation,syntaxProofKey} from './scripts/ci/windows-postmerge-validation-reuse.mjs';
+          const key=syntaxProofKey({expectedSha:process.env.GITHUB_SHA});
+          let reused=false;
+          if(key && process.env.GITHUB_EVENT_NAME==='push' && process.env.CI_BRANCH==='main' && /^[a-f0-9]{40}$/.test(process.env.CI_BASE||'')){
+            try{
+              const changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE,process.env.GITHUB_SHA],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
+              const evidence=await findPriorWindowsValidation({event:'push',branch:process.env.CI_BRANCH,changed,sha:process.env.GITHUB_SHA,before:process.env.CI_BASE,repository:process.env.GITHUB_REPOSITORY,token:process.env.GH_TOKEN,syntaxKey:key});
+              console.log(JSON.stringify({windows_source_parse:evidence}));
+              reused=evidence.reused===true;
+            }catch{console.log('Source parser evidence unavailable; run full check');}
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT,'key='+(key||'unverified')+'\nreused='+reused+'\n');
+          JS
+      - name: Repository syntax [proof ${{ steps.syntax_evidence.outputs.key }}]
+        if: steps.route.outputs.package == 'true' && steps.syntax_evidence.outputs.reused != 'true'
         run: npm run check
+      - name: Recheck imports after verified prior source parsing
+        if: steps.route.outputs.package == 'true' && steps.syntax_evidence.outputs.reused == 'true'
+        run: npm run check -- --imports-only
 
   package:
     runs-on: windows-latest
