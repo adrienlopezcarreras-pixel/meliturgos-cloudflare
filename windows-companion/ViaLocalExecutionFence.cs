@@ -185,7 +185,18 @@ internal static class ViaLocalSlotRecoveryMarker
         try {
             if (String.IsNullOrEmpty(trustedDirectory) || !Path.IsPathRooted(trustedDirectory)) return false;
             string directory = Path.GetFullPath(trustedDirectory);
-            if (!Directory.Exists(directory) || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) return false;
+            // Reject UNC/device paths and non-fixed volumes. Check every
+            // ancestor, not just the leaf: a normal child under a junction
+            // is not an independently trusted local directory.
+            string root = Path.GetPathRoot(directory);
+            if (String.IsNullOrEmpty(root) || root.Length != 3 || root[1] != ':' ||
+                root[2] != Path.DirectorySeparatorChar || new DriveInfo(root).DriveType != DriveType.Fixed)
+                return false;
+            for (DirectoryInfo part = new DirectoryInfo(directory); part != null; part = part.Parent)
+                if (!part.Exists || (part.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            // These are preflight checks, not a handle-bound guarantee against
+            // directory replacement. The trusted adapter must protect the
+            // directory and its ancestors against concurrent mutation.
             string path = Path.Combine(directory, FileName);
             byte[] data = Encoding.ASCII.GetBytes("via.local-slot-recovery.v1\n" + requestId + "\n" +
                 mission + "\n" + createdRevision.ToString(CultureInfo.InvariantCulture) + "\n");
