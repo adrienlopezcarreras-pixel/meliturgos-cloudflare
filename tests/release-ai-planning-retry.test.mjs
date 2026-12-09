@@ -45,11 +45,13 @@ test('production Council proof uses a bounded per-model deadline and one transie
   assert.match(proof, /"id":"model\.council"/);
   assert.match(proof, /"maxCandidates":4,"timeoutMs":15000/);
   assert.match(proof, /--output production-mel-council-02\.json/);
-  assert.match(workflow.slice(end, end + 330), /exit 52/,
-    'failing both Council proof attempts must still stop the deployment');
-  const checks = workflow.slice(end, end + 450);
-  assert.match(checks, /scripts\/check-release-council-proof\.mjs/,
-    'retry does not relax actual independent-model and synthesis checks');
+  const gateEnd = workflow.indexOf('# GEN2-38: prove pure planning', end);
+  assert.ok(gateEnd > end);
+  const checks = workflow.slice(end, gateEnd);
+  assert.match(checks, /node scripts\/check-release-council-proof\.mjs production-mel-council-02\.json --http-failure \|\| true[\s\S]*?exit 52/,
+    'HTTP failure must emit only sanitized diagnostics and still stop the deployment');
+  assert.match(checks, /exit 52\s+fi\s+node scripts\/check-release-council-proof\.mjs production-mel-council-02\.json\s+fi/,
+    'success must still pass the strict independent-model and synthesis verifier');
 });
 
 test('production Council timeout leaves other write-capable proof calls without retries', () => {
