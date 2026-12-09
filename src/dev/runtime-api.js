@@ -249,7 +249,9 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
       requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
-      requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy', 'MAX2_CANONICAL_TEACHER_ROUTE_REQUIRED', 409);
+      // The canonical MAX2 scheduler owns autonomous preparation and its lease.
+      requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
+        'MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
       const preflight = await prepareDevelopmentRequest({
         env,
         goal: job.goal,
@@ -270,7 +272,9 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       const job = await repo.get(body.job_id);
       requireValue(job, 'JOB_NOT_FOUND', 404);
       requireValue(!isDedicatedMelWorkJob(job), 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', 409);
-      requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy', 'MAX2_CANONICAL_TEACHER_ROUTE_REQUIRED', 409);
+      // The canonical MAX2 scheduler owns autonomous preparation and its lease.
+      requireValue(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY'||job.requested_by!=='mel-autonomy',
+        'MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
       const preflight = job.plan_json?.preflight;
       requireValue(preflight?.stage === 'AI_STATE_OF_PLAY_COMPLETE' && preflight?.council, 'AI_PREFLIGHT_REQUIRED', 409);
       const inspection = boundedInspection(body.inspection);
@@ -320,7 +324,7 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     if (path === '/api/dev-bridge/teacher/reply' && request.method === 'POST') {
       const applied = await applyRuntimeTeacherReply(repo, body.review || body, {
         beforeWrite: env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY' ? job => {
-          requireValue(job.requested_by!=='mel-autonomy','MAX2_CANONICAL_TEACHER_ROUTE_REQUIRED',409);
+          requireValue(job.requested_by!=='mel-autonomy','MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
         } : null,
       });
       return Response.json({

@@ -204,7 +204,25 @@ test('legacy Teacher transports cannot read, queue, answer or requeue dedicated 
   }
 });
 
-test('MAX2_ONLY closes legacy autonomous Council and Teacher mutation routes without touching owner-chat',async()=>{
+test('MAX2_ONLY direct legacy preparation cannot run Council or write a Teacher request for autonomous work',async()=>{
+ const {devRuntime}=await import('../src/dev/runtime-api.js');
+ const repository=new D1DevJobRepository(null,{memoryStore:new Map()});
+ const job=await repository.create({id:'max2-direct',requested_by:'mel-autonomy',goal:'Canonical scheduler only'});
+ let calls=0;
+ const env={MEL_DEV_BRIDGE_TOKEN:'test-bridge-key',MEL_AUTONOMY_ENGINE:'MAX2_ONLY',
+  get AI(){calls++;throw Error('UNEXPECTED_INFERENCE');},
+  get MEL_CLOUD_AI(){calls++;throw Error('UNEXPECTED_CLOUD');}};
+ const before=await repository.get(job.id);
+ for(const route of ['council','teacher/request']){
+  await assert.rejects(devRuntime(new Request('https://mel.test/api/dev-bridge/'+route,{
+   method:'POST',headers:{authorization:'Bearer test-bridge-key','content-type':'application/json'},
+   body:JSON.stringify({job_id:job.id})
+  }),env,{repository}),error=>error.code==='MAX2_CANONICAL_PRETEACHER_REQUIRED'&&error.status===409);
+ }
+ assert.equal(calls,0);assert.deepEqual(await repository.get(job.id),before);
+});
+
+test('MAX2_ONLY closes legacy autonomous Teacher reply route without touching owner-chat',async()=>{
   const {devRuntime}=await import('../src/dev/runtime-api.js');
   const repo=new D1DevJobRepository(null,{memoryStore:new Map()});
   const env={MEL_DEV_BRIDGE_TOKEN:'test-bridge-key',MEL_AUTONOMY_ENGINE:'MAX2_ONLY'};
@@ -219,9 +237,7 @@ test('MAX2_ONLY closes legacy autonomous Council and Teacher mutation routes wit
   const call=(path,body)=>devRuntime(new Request('https://mel.test/api/dev-bridge/'+path,{
     method:'POST',headers:{authorization:'Bearer test-bridge-key','content-type':'application/json'},body:JSON.stringify(body)
   }),env,{repository:repo});
-  const deny={code:'MAX2_CANONICAL_TEACHER_ROUTE_REQUIRED'};
-  await assert.rejects(call('council',{job_id:old.id}),deny);
-  await assert.rejects(call('teacher/request',{job_id:old.id}),deny);
+  const deny={code:'MAX2_CANONICAL_PRETEACHER_REQUIRED'};
   const review=id=>({request_id:id+'-review',target_sha:sha,verdict:'APPROVE_PLAN'});
   await assert.rejects(call('teacher/reply',review(old.id)),deny);
   assert.deepEqual(await repo.get(old.id),old);
