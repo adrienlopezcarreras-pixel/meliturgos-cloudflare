@@ -106,6 +106,44 @@ try {
   $lease=Enter-ViaExecutionCycle
   Assert-True ($lease -is [IO.FileStream]) 'ENGINE_CAN_REACQUIRE_AFTER_RELEASE'
   Assert-True ((Invoke-Internal $next $journal ([object[]]@($lease))) -eq 3) 'LOOKUP_DID_NOT_ADVANCE_REVISION'
+  # Exercise the new producer-mode adapter from the exact packaged assembly
+  # under the original engine handle; fixture bytes are NOT real evidence.
+  $producerType=$assembly.GetType('ViaLocalActionJournal+ProducerAdmission',$true)
+  $begin=$producerType.GetMethod('Begin',[Reflection.BindingFlags]'Static,NonPublic,Public')
+  if ($null -eq $begin) { throw 'PACKAGED_PRODUCER_BEGIN_MISSING' }
+  $complete=Get-MethodExact $producerType 'Complete'
+  $producerStore=Join-Path $root 'producer-evidence'
+  [void][IO.Directory]::CreateDirectory($producerStore)
+  $pj=New-Internal $journalType ([object[]]@($producerStore,$lane,('5'*64)))
+  $pp=Get-MethodExact $journalType 'ProvisionProducerLedger'
+  $prepare=Get-MethodExact $journalType 'PrepareProducerTerminal'
+  (Invoke-Internal $pp $pj ([object[]]@($lease))) | Out-Null
+  $beginArgs=[object[]]@($pj,$lease,('b'*64),[int]1,('c'*64),('d'*64),('e'*64),('f'*32),('1'*64),('2'*64))
+  $producer=$begin.Invoke($null,(Get-ClrArguments $beginArgs))
+  Assert-True ((Invoke-Internal $next $pj ([object[]]@($lease))) -eq 2) 'PACKAGED_PRODUCER_DURABLE_ADMISSION'
+  $blocked=$false
+  try { $begin.Invoke($null,(Get-ClrArguments $beginArgs)) | Out-Null }
+  catch {
+    $cause=$_.Exception.GetBaseException()
+    if ($cause -isnot [InvalidOperationException] -or $cause.Message -cne 'LOCAL_PRODUCER_UNRESOLVED_ADMISSION') { throw }
+    $blocked=$true
+  }
+  Assert-True $blocked 'PACKAGED_PRODUCER_BLOCKS_SECOND_ADMISSION'
+  $terminalArgs=New-Object 'object[]' 1
+  $terminalArgs[0]=$evidence
+  Assert-True ((Invoke-Internal $complete $producer $terminalArgs) -eq 2) 'PACKAGED_PRODUCER_DURABLE_TERMINAL'
+  $lease.Dispose()
+  $lease=$null
+  $canonicalArgs=[object[]]@($query,('1'*64),('2'*64),[int]42,[int]1,[long]1796820000)
+  $canonical=Invoke-Internal $prepare $pj $canonicalArgs
+  $sha256=[Security.Cryptography.SHA256]::Create()
+  try { $hash=[BitConverter]::ToString($sha256.ComputeHash($evidence)).Replace('-','').ToLowerInvariant() }
+  finally { $sha256.Dispose() }
+  $expected=(@('via.companion.local-action-receipt.v1',('a'*64),('b'*64),'1',('c'*64),('d'*64),('e'*64),'TERMINAL_DURABLE','false',$hash,'2','42','1',('1'*64),('2'*64),'LOCAL_ONLY','1796820000') -join "`n")+"`n"
+  Assert-True ([Text.Encoding]::ASCII.GetString($canonical) -ceq $expected) 'PACKAGED_PRODUCER_CANONICAL_FROM_JOURNAL'
+  $lease=Enter-ViaExecutionCycle
+  Assert-True ((Invoke-Internal $next $pj ([object[]]@($lease))) -eq 3) 'PACKAGED_PRODUCER_CANONICAL_NO_REVISION_WRITE'
+  Write-Host 'PACKAGED_PRODUCER_RECEIPT_BINDING_PASS=5'
   Write-Host 'PACKAGED_ENGINE_LANE_JOURNAL_INTEROP_PASS=10'
   Write-Host 'Isolated fixture only: no producer, endpoint, pairing, actual action or signature authorized.'
 } finally {
