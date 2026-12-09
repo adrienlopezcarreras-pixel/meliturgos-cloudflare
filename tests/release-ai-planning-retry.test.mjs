@@ -1,7 +1,10 @@
 import test from 'node:test';
 import { readEffectiveReleaseWorkflowSync } from './helpers/effective-release-workflow.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 
 const workflow = readEffectiveReleaseWorkflowSync();
 
@@ -63,5 +66,41 @@ test('production Council timeout leaves other write-capable proof calls without 
     assert.ok(curlEnd > start);
     assert.doesNotMatch(workflow.slice(start, curlEnd), /--retry-all-errors/,
       'Council-only timeout hardening must not retry D1 mutation or subsequent proof calls');
+  }
+});
+
+test('Council shell gate never classifies stale or partial bodies after transport failure', () => {
+  const script = readFileSync(new URL('../scripts/release-autonomy-deep-proof.sh', import.meta.url), 'utf8');
+  const start = script.indexOf('  rm -f -- production-mel-council-02.json');
+  const end = script.indexOf('\nfi\n\n# GEN2-38: prove pure planning', start);
+  assert.ok(start >= 0 && end > start);
+  const gate = script.slice(start, end);
+  for (const [mode, expectedStatus, marker] of [
+    ['partial', 52, null], ['http503', 52, 'MOCK_NODE_HTTP_FAILURE'], ['http200', 0, 'MOCK_NODE_STRICT'],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'council-gate-'));
+    try {
+      writeFileSync(join(dir, 'production-mel-council-02.json'), '{"code":"STALE"}');
+      const harness = [
+        'set -eu',
+        'BASE_URL=https://example.invalid; BOOTSTRAP_TOKEN=mock',
+        'curl() {',
+        '  test ! -e production-mel-council-02.json || return 99',
+        '  printf \'{"code":"COUNCIL_SYNTHESIS_FAILED"}\' > production-mel-council-02.json',
+        '  case "$MOCK_MODE" in partial) printf 200; return 18;; http503) printf 503;; http200) printf 200;; esac',
+        '}',
+        'node() { if [ "$#" = 3 ] && [ "$3" = --http-failure ]; then echo MOCK_NODE_HTTP_FAILURE; return 1; else echo MOCK_NODE_STRICT; fi; }',
+        gate,
+      ].join('\n');
+      const result = spawnSync('bash', ['-c', harness], {
+        cwd: dir, env: { ...process.env, MOCK_MODE: mode }, encoding: 'utf8',
+      });
+      assert.equal(result.status, expectedStatus, result.stderr);
+      if (marker) assert.match(result.stdout, new RegExp(marker));
+      else {
+        assert.match(result.stdout, /response body not classified/);
+        assert.doesNotMatch(result.stdout, /MOCK_NODE/);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
