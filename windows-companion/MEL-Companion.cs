@@ -16,7 +16,7 @@ static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";
     // Increment the patch version for every owner-facing Windows delivery.
-    public const string Version = "2.3.22";
+    public const string Version = "2.3.23";
     public static readonly string MelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
     public static readonly string ConfigPath = Path.Combine(MelDir, "computer.json");
     public static readonly string InstalledExe = Path.Combine(MelDir, "MEL-Companion.exe");
@@ -278,13 +278,51 @@ static class MelApp
         catch { return false; }
     }
 
+    // A signed owner-facing release must never be replaced by an unsigned
+    // API response. Compare the candidate Authenticode publisher with the
+    // running native executable; unsigned development binaries fail closed.
+    static bool ValidateEnginePublisher(string path)
+    {
+        try
+        {
+            string publisher;
+            using (var signer = new System.Security.Cryptography.X509Certificates.X509Certificate2(
+                System.Security.Cryptography.X509Certificates.X509Certificate.CreateFromSignedFile(Application.ExecutablePath)))
+            {
+                publisher = signer.Thumbprint;
+            }
+            if (String.IsNullOrEmpty(publisher) ||
+                !System.Text.RegularExpressions.Regex.IsMatch(publisher, "^[0-9A-Fa-f]{40}$")) return false;
+            var safe = path.Replace("'", "''");
+            var powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            var psi = new ProcessStartInfo(powershell);
+            psi.Arguments = "-NoProfile -NonInteractive -Command \"$s=Get-AuthenticodeSignature -LiteralPath '" + safe +
+                "';if($s.Status -ne 'Valid' -or $null -eq $s.SignerCertificate -or $s.SignerCertificate.Thumbprint -ne '" +
+                publisher + "'){exit 42}else{exit 0}\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            using (var process = Process.Start(psi))
+            {
+                if (process == null) return false;
+                if (!process.WaitForExit(10000))
+                {
+                    try { process.Kill(); } catch { }
+                    return false;
+                }
+                return process.ExitCode == 0;
+            }
+        }
+        catch { return false; }
+    }
+
     public static bool MaybeRefreshCompanionEngine(bool force)
     {
         if (Interlocked.Exchange(ref EngineRefreshBusy, 1) != 0) return false;
         try
         {
             var now = DateTime.UtcNow;
-            if ((!force || EngineRefreshRestartPending) && LastEngineRefreshUtc != DateTime.MinValue &&
+            if ((!force || EngineRefreshRestartPending || LastEngineRefreshStatus == "SIGNATURE_REJECTED") && LastEngineRefreshUtc != DateTime.MinValue &&
                 now.Subtract(LastEngineRefreshUtc).TotalSeconds < 30) return false;
             if (Server == null || Server.Length == 0 || Token == null || Token.Length < 20 || ComputerId == null || ComputerId.Length == 0)
             {
@@ -329,6 +367,12 @@ static class MelApp
             var temp = CompanionPath + ".update-" + Guid.NewGuid().ToString("N") + ".ps1";
             var backup = CompanionPath + ".previous";
             File.WriteAllBytes(temp, latestBytes);
+            if (!ValidateEnginePublisher(temp))
+            {
+                try { File.Delete(temp); } catch { }
+                LastEngineRefreshStatus = "SIGNATURE_REJECTED";
+                return false;
+            }
             if (!ValidatePowerShellFile(temp))
             {
                 try { File.Delete(temp); } catch { }
