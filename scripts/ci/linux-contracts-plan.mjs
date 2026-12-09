@@ -5,6 +5,43 @@ import {selectPlan as selectRuntime} from './mel-runtime-plan.mjs';
 import {selectPlan as selectAutonomy} from './mel-autonomy-plan.mjs';
 export const families = [
   {
+    "name": "max2-receipt-lab-contracts",
+    "paths": [
+      ".github/workflows/max2-receipt-lab-contracts.yml",
+      "src/evolution/max2-*.js",
+      "tests/helpers/sqlite-d1.mjs",
+      "tests/helpers/max2-zero-cost-fixture.mjs",
+      "src/evolution/autonomy-implementation-planner.js",
+      "src/evolution/autonomy-bridge-preparer.js",
+      "src/evolution/autonomy-runtime*.js",
+      "src/evolution/autonomy-api.js",
+      "src/evolution/autonomy-control.js",
+      "src/dev/d1-dev-job-repository.js",
+      "src/dev/runtime-api.js",
+      "src/evolution/cloud-bridge-dispatch.js",
+      "tests/autonomy-implementation-planner.test.mjs",
+      "src/teachers/runtime-teacher-bridge.js",
+      "src/teachers/public-teacher-api.js",
+      "tests/runtime-teacher-bridge.test.mjs",
+      "tests/public-teacher-work.test.mjs",
+      "src/portability/companion-sovereignty-executor.js",
+      "scripts/read-max2-worker-budget-cap.mjs",
+      "tests/gen2/max2-*.test.mjs",
+      "src/work/work-dag.js",
+      "src/augmentio/neuron-budget.js",
+      "src/portability/periodic-companion-receipt-store.js",
+      "src/devices/companion-compute-admission.js",
+      "assets/MEL-Computer-Companion.ps1",
+      "dist/MEL-Computer-Companion.ps1",
+      "src/augmentio/neuron-meter-entry.js",
+      "src/augmentio/neuron-cutover.js",
+      "src/learning-entry.js",
+      "tests/work-dag-resume.test.mjs",
+      "scripts/ci/run-max2-receipt-lab.sh"
+    ],
+    "tests": []
+  },
+  {
     "name": "companion-compute-contracts-ci",
     "paths": [
       ".github/workflows/companion-compute-claim-ci.yml",
@@ -1076,7 +1113,7 @@ export function pathMatches(pattern,path) {
 export const isolatedFixturePaths = ['tests/cloud-bridge-execution.test.mjs'];
 export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
- if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false};
+ if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,max2Lab:false};
  const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
  const eligible=families.filter(f=>manual||!f.branches||f.branches.includes(baseRef));
  const matched=eligible.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
@@ -1138,7 +1175,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser};
+ return {max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser};
 }
 
 export const evolutionPaths = [
