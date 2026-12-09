@@ -315,6 +315,54 @@ internal static class ViaLocalActionReceiptContract
         return path;
     }
 
+    // Proposed two-stage local consent canonicalization. This object proves
+    // nothing about who approved it: the future authoritative local owner
+    // control must create it only after an attended decision, and independently
+    // revalidate revocation, STOP, peer, slot and exact target at admission.
+    // The human decision precedes the short nonce. No context-hash cycle.
+    internal sealed class LocalConsent
+    {
+        readonly byte[] canonical;
+        readonly long approved, expires, slotUntil;
+        internal LocalConsent(string grantId,string ownerSidHash,int ownerSession,string actionId,int attempt,
+            string payload,string target,string slotId,long slotRevision,long slotUntilMs,long approvedMs,long expiresMs,
+            string clientHash,string nativeHash,string engineHash)
+        {
+            if(!NonzeroHex(grantId,32)||ownerSession<=0||attempt<1||attempt>4||slotRevision<=0||
+                approvedMs<=0||expiresMs<=approvedMs||expiresMs-approvedMs>60000||slotUntilMs<expiresMs)
+                throw new ArgumentException("LOCAL_CONSENT_INTERVAL_OR_ID");
+            foreach(string value in new[]{ownerSidHash,actionId,payload,target,slotId,clientHash,nativeHash,engineHash})
+                if(!NonzeroHex(value,64))throw new ArgumentException("LOCAL_CONSENT_HASH");
+            approved=approvedMs;expires=expiresMs;slotUntil=slotUntilMs;
+            canonical=Encoding.ASCII.GetBytes(String.Join("\n",new[]{
+                "via.companion.local-activation-consent.v1",grantId,ownerSidHash,ownerSession.ToString(Inv),
+                actionId,attempt.ToString(Inv),payload,target,slotId,slotRevision.ToString(Inv),slotUntilMs.ToString(Inv),
+                approvedMs.ToString(Inv),expiresMs.ToString(Inv),clientHash,nativeHash,engineHash,"LOCAL_ONLY"})+"\n");
+        }
+        static bool NonzeroHex(string value,int length)
+        {
+            if(value==null||value.Length!=length)return false;
+            bool nonzero=false;
+            foreach(char c in value) {
+                if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+                if(c!='0')nonzero=true;
+            }
+            return nonzero;
+        }
+        internal byte[] ApprovalBytes() { return (byte[])canonical.Clone(); }
+        // A digest is not a grant. This pure method never consumes a nonce,
+        // grants permission or authorizes execution. No new expiry is allowed.
+        internal byte[] BindNonce(string nonce,long observedMs,long validUntilMs)
+        {
+            if(!NonzeroHex(nonce,32)||observedMs<approved||validUntilMs<=observedMs||
+                validUntilMs-observedMs>5000||validUntilMs>expires||validUntilMs>slotUntil)
+                throw new ArgumentException("LOCAL_CONSENT_NONCE_INTERVAL");
+            string approvalHash=BitConverter.ToString(Digest(canonical)).Replace("-","").ToLowerInvariant();
+            return Encoding.ASCII.GetBytes(String.Join("\n",new[]{"via.companion.local-activation-grant-binding.v1",
+                approvalHash,nonce,observedMs.ToString(Inv),validUntilMs.ToString(Inv),"LOCAL_ONLY"})+"\n");
+        }
+    }
+
     internal static byte[] Digest(byte[] canonical)
     {
         if(canonical==null||canonical.Length==0||canonical.Length>MaxFrame)throw new ArgumentException("LOCAL_RECEIPT_CANONICAL_LENGTH");
