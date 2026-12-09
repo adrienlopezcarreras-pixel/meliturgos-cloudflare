@@ -62,3 +62,25 @@ jobs:
         env:
           MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS: '1'
         run: node --test tests/autonomy-implementation-planner.test.mjs tests/runtime-teacher-bridge.test.mjs tests/public-teacher-work.test.mjs
+
+      # Compile the exact PR source only. No Cloudflare credentials, upload,
+      # preview URL, live proofs or activation are permitted in this job.
+      - name: Compile inactive MAX2 Worker candidate (dry-run only)
+        env:
+          CI: 'true'
+          WRANGLER_SEND_METRICS: 'false'
+          CLOUDFLARE_API_TOKEN: ''
+          CLOUDFLARE_API_KEY: ''
+          CLOUDFLARE_ACCOUNT_ID: ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA="$(git rev-parse HEAD)"
+          test "$SHA" = "${{ github.event.pull_request.head.sha }}"
+          OUT="$(mktemp -d)"
+          trap 'rm -rf "$OUT"' EXIT
+          ./node_modules/.bin/wrangler deploy --dry-run --config wrangler.jsonc --outdir "$OUT" \
+            --define "MEL_DEPLOYED_GIT_SHA:'${SHA}'"
+          test -n "$(find "$OUT" -type f -name '*.js' -print -quit)"
+          (cd "$OUT" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+          echo "MAX2_WORKER_DRY_RUN_OK source_sha=$SHA deployed=false live_proof=false"
