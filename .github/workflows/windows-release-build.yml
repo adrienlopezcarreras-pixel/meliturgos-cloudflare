@@ -26,6 +26,10 @@ on:
       - 'tests/companion-startup-entry.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
+      - 'scripts/companion-historical-evidence-copy.ps1'
+      - 'scripts/companion-historical-preparation-journal.ps1'
+      - 'scripts/companion-historical-quarantine-assessment.mjs'
+      - 'tests/gen2/companion-historical-quarantine-assessment.test.mjs'
       - 'tests/gen2/windows-release-contract.test.mjs'
       - 'tests/gen2/windows-adb-wifi-contract.test.mjs'
       - 'tests/gen2/companion-ble-channel.test.mjs'
@@ -131,6 +135,10 @@ on:
       - 'tests/companion-startup-entry.test.mjs'
       - 'scripts/*windows-release*.ps1'
       - 'scripts/companion-local-ai-benchmark.ps1'
+      - 'scripts/companion-historical-evidence-copy.ps1'
+      - 'scripts/companion-historical-preparation-journal.ps1'
+      - 'scripts/companion-historical-quarantine-assessment.mjs'
+      - 'tests/gen2/companion-historical-quarantine-assessment.test.mjs'
       - 'tests/gen2/windows-release-contract.test.mjs'
       - '.github/workflows/windows-release-build.yml'
       - 'src/roadmap/master-roadmap.js'
@@ -538,6 +546,10 @@ jobs:
             'tests/windows/companion-powershell-engine.ps1',
             'tests/windows/companion-system-exec-runtime.ps1',
             'tests/windows/companion-system-exec-liveness-smoke.ps1',
+            'scripts/companion-historical-evidence-copy.ps1',
+            'scripts/companion-historical-preparation-journal.ps1',
+            'tests/windows/companion-historical-evidence-copy.ps1',
+            'tests/windows/companion-historical-preparation-journal.ps1',
             'dist/MEL-Waveshare-Flash.ps1',
             'tools/android-companion/MEL-Android-WiFi-Pairing.ps1',
             'scripts/build-windows-release.ps1',
