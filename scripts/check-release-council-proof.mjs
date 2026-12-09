@@ -7,6 +7,7 @@ export { evaluateCouncilReleaseProof } from '../src/models/model-council-evidenc
 
 const HTTP_FAILURE_CODES = new Set([
   'AI_BINDING_MISSING',
+  'CAPABILITY_UNAVAILABLE',
   'COUNCIL_PROVIDER_POOL_UNAVAILABLE',
   'COUNCIL_NO_ELIGIBLE_PROVIDER',
   'COUNCIL_ALL_PROVIDERS_FAILED',
