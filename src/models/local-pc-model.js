@@ -11,6 +11,7 @@
 
 import { selectAgentDevice, diagnoseAgentDevice } from '../devices/computer-agent.js';
 import { ProviderAdapter } from '../augmentio/provider-adapter.js';
+import { assertPermissionGrant } from '../security/permission-broker.js';
 
 export const LOCAL_PC_MODEL = 'qwen3:8b';
 // Fits the RX 9060 (8 GB). A larger coder does not load, so it cannot code.
@@ -92,14 +93,45 @@ export async function runLocalPcModel({ env, messages, model = env?.MEL_LOCAL_PC
   const selection = await diagnoseAgentDevice(db, now()).catch(() => ({ device: null, code: 'COMPANION_DEVICE_LOOKUP_FAILED' }));
   const device = selection.device;
   if (!device) return { ok: false, code: 'COMPANION_OFFLINE_OR_NOT_AUTHORIZED', reason: selection.code };
+  // This legacy transport is not the canonical MAX2 mission executor.
+  if (env.COMPANION_MISSION_LEASE_ENFORCEMENT === 'true') return { ok: false, code: 'COMPANION_MISSION_ROUTE_NOT_READY' };
+  const owner = String(env.MEL_PERMISSION_OWNER_ID || env.MELITURGOS_USER || '').trim();
+  if (!owner) return { ok: false, code: 'PERMISSION_OWNER_IDENTITY_NOT_CONFIGURED' };
+  if (!device.allowed_apps.includes('powershell')) return { ok: false, code: 'POWERSHELL_LOCAL_OPT_IN_REQUIRED' };
+  let grant;
+  try {
+    grant = await assertPermissionGrant(env, { owner, scope: 'companion:powershell', resource: device.id, deviceId: device.id }, now());
+  } catch { return { ok: false, code: 'PERMISSION_BROKER_UNAVAILABLE' }; }
+  if (!grant.ok) return { ok: false, code: grant.code || 'PERMISSION_GRANT_REQUIRED' };
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(grant.grant_id || ''))
+    return { ok: false, code: 'PERMISSION_GRANT_ID_INVALID' };
   let step;
   try { step = localPcCommand({ model, messages }); } catch (error) { return { ok: false, code: error.message }; }
   const id = crypto.randomUUID();
   const issuedAt = now();
   const deadline = issuedAt + TIMEOUT_MS;
-  const plan = { schema: 'mel.devices.pc-control.v1', owner_authorized: true, expires_at: deadline, steps: [{ id: 'pc-control-1', action: 'system.exec', payload: step }] };
-  await db.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at) VALUES(?,?,?,?,?,?)')
-    .bind(id, device.id, 'local-model-' + id, JSON.stringify(plan), 'PENDING', issuedAt).run();
+  const plan = { schema: 'mel.devices.pc-control.v1', owner_authorized: true, expires_at: deadline,
+    permission_owner_id: owner, permission_grant_id: grant.grant_id,
+    steps: [{ id: 'pc-control-1', action: 'system.exec', payload: { ...step, require_local_powershell_permission: true } }] };
+  // Atomic creation fence: revoke, STOP, opt-out or stale heartbeat between
+  // the grant lookup and enqueue must leave no orphan command.
+  try {
+    const inserted = await db.prepare(`INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at)
+      SELECT ?,d.id,?,?,?,? FROM computer_devices d WHERE d.id=? AND d.platform='windows' AND d.halted=0
+      AND json_extract(d.metadata,'$.remote_access_enabled')=1
+      AND json_extract(d.metadata,'$.local_compute_enabled')=1
+      AND json_type(d.metadata,'$.remote_access_enabled')='true'
+      AND json_type(d.metadata,'$.local_compute_enabled')='true'
+      AND CAST(json_extract(d.metadata,'$.engine_heartbeat_at') AS INTEGER) BETWEEN ? AND ?
+      AND EXISTS (SELECT 1 FROM json_each(d.allowed_apps) WHERE value='powershell' AND type='text')
+      AND EXISTS (SELECT 1 FROM permission_grants pg WHERE pg.grant_id=? AND pg.owner_id=?
+        AND pg.scope='companion:powershell' AND pg.resource=d.id AND pg.device_id=d.id
+        AND pg.status='ACTIVE' AND pg.expires_at>?)`)
+      .bind(id, 'local-model-' + id, JSON.stringify(plan), 'PENDING', issuedAt, device.id,
+        issuedAt - 20_000, issuedAt, grant.grant_id, owner, issuedAt).run();
+    if (!inserted || inserted.success === false || Number(inserted.meta?.changes) !== 1)
+      return { ok: false, code: 'LOCAL_MODEL_ADMISSION_CHANGED' };
+  } catch { return { ok: false, code: 'LOCAL_MODEL_ADMISSION_UNAVAILABLE' }; }
   while (now() < deadline) {
     await sleep(POLL_MS);
     const row = await db.prepare('SELECT status,result_json,error_code FROM computer_commands WHERE id=?').bind(id).first();
