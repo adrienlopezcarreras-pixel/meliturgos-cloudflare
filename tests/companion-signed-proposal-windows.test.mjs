@@ -747,7 +747,7 @@ test('execution cycle releases exclusive native lease before every retry delay',
   assert.match(body, /\$retryDelayMs = 0\s+try \{/);
   assert.doesNotMatch(body, /Start-Sleep\b/);
   assert.match(body, /\$retryDelayMs = 2000\s+continue/);
-  assert.match(body, /\$retryDelayMs = 3000/);
+  assert.match(body, /\$retryDelayMs = 3000\s+continue/);
   assert.match(tail, /\$executionCycle\.Dispose\(\) \}\s+if \(\$retryDelayMs -gt 0\) \{ Start-Sleep -Milliseconds \$retryDelayMs \}/);
   assert.ok(body.includes('if (Test-ViaExecutionIntentPending)'));
   assert.ok(body.includes('if (Test-ViaLocalSlotQuarantined)'));
