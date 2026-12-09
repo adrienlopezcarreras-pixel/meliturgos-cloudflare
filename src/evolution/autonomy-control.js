@@ -1,3 +1,4 @@
+import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot,canAuthorizeMax2RepairPilot } from './max2-owner-cutover.js';
 import { migrate } from '../persistence/migrations.js';
 
 const storedCas = Symbol('autonomy-control-stored-cas');
@@ -64,8 +65,15 @@ export function isLegacyOwnerMaxStop(control) {
     && (control?.reason === null || control?.reason === undefined || control?.reason === 'owner-stop');
 }
 
+// A paused MAX2 grant is bound to the previous Worker SHA. A release must
+// not restore the generic MAX switch as if it were a new MAX2 grant.
+export function requiresMax2ReleaseReauthorization(control) {
+  return control?.max2_release_reauthorization_required === true ||
+    (control?.paused === true && control?.max2_cutover != null);
+}
+
 export function shouldResumeAfterRollback(control) {
-  return isRollbackAutonomyPause(control) && control?.max_remembered === true;
+  return !requiresMax2ReleaseReauthorization(control) && isRollbackAutonomyPause(control) && control?.max_remembered === true;
 }
 
 // The owner asked for one rule: MAX comes back by itself after any pause that
@@ -75,6 +83,7 @@ export function shouldResumeAfterRollback(control) {
 // control row can hide those labels. A rollback pause also resumes when that
 // flag was wiped: a second rollback used to be treated as a protected stop.
 export function shouldRestoreOwnerMax(control) {
+  if (requiresMax2ReleaseReauthorization(control)) return false;
   if (control?.paused !== true) return false;
   if (control?.reason === 'predeploy-release-safety') return false;
   if (isOwnerAutonomyStop(control) || isMissionRepairAutonomyPause(control)) return false;
@@ -199,6 +208,8 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
     launch_approved_sha: /^[a-f0-9]{40}$/i.test(String(metadata.launch_approved_sha || '')) ? String(metadata.launch_approved_sha).toLowerCase() : null,
     launch_approved_at: metadata.launch_approved_at || null,
     launch_gate_digest: /^[a-f0-9]{64}$/i.test(String(metadata.launch_gate_digest || '')) ? String(metadata.launch_gate_digest).toLowerCase() : null,
+    ...(metadata.max2_cutover ? {max2_cutover:normalizeMax2OwnerCutover(metadata.max2_cutover)} : {}),
+    ...(metadata.max2_release_reauthorization_required === true || (paused && metadata.max2_cutover != null) || (metadata.max2_cutover != null && !normalizeMax2OwnerCutover(metadata.max2_cutover)) ? { max2_release_reauthorization_required: true } : {}),
   };
   Object.defineProperty(control, storedCas, { value: [CONTROL_ID, row.last_seen, row.status, metadata.source] });
   return control;
@@ -216,6 +227,7 @@ export async function setAutonomyControl(db, {
   memoryState = null,
   expected_updated_at,
   repair,
+  max2_cutover_request,
 } = {}) {
   if (!db && !memoryState) {
     throw Object.assign(new Error('AUTONOMY_CONTROL_DB_REQUIRED'), {
@@ -252,6 +264,13 @@ export async function setAutonomyControl(db, {
     ? max_autonomy
     : (typeof owner_override === 'boolean' ? owner_override : current.max_autonomy === true);
   const nextMax = nextPaused ? false : requestedMax;
+  const max2Reauth = requiresMax2ReleaseReauthorization(current) || (releasePause && current.max2_cutover != null);
+  if (max2Reauth && !ownerActor && !nextPaused) {
+    throw Object.assign(new Error('MAX2_RELEASE_REAUTHORIZATION_REQUIRED'), {code:'MAX2_RELEASE_REAUTHORIZATION_REQUIRED',status:409});
+  }
+  // Reuse the explicit-owner latch for compatibility with the older Worker
+  // during rollback: it must not auto-resume a generic MAX switch either.
+  const retainMax2Reauth = max2Reauth && !(ownerActor && !nextPaused);
   // Initial supervised mode is not an emergency shutdown. Latch a MAX-off
   // decision only when it actually disables a previously enabled/remembered MAX.
   const ownerDisabledMax = (max_autonomy === false || owner_override === false)
@@ -268,10 +287,11 @@ export async function setAutonomyControl(db, {
   const updatedAt = Math.max(Date.now(), Number(current.updated_at || 0) + 1);
   const next = {
     paused: nextPaused,
-    ...((ownerActor ? nextPaused || ownerDisabledMax : ownerStopped) ? { owner_stopped: true } : {}),
+    ...((retainMax2Reauth || (ownerActor ? nextPaused || ownerDisabledMax : ownerStopped)) ? { owner_stopped: true } : {}),
+    ...(retainMax2Reauth ? { max2_release_reauthorization_required: true } : {}),
     repair: nextRepair, repair_invalid: false,
     max_autonomy: nextMax,
-    max_remembered: nextMax || (releasePause && !protectedPause && rememberedReleaseMax(current)),
+    max_remembered: !retainMax2Reauth && (nextMax || (releasePause && !protectedPause && rememberedReleaseMax(current))),
     owner_override: nextMax,
     // Counts consecutive rollbacks so a flaky release probe cannot loop. Any
     // state the owner sets by hand clears it, because they have looked.
@@ -292,6 +312,33 @@ export async function setAutonomyControl(db, {
       : (/^[a-f0-9]{64}$/i.test(String(launch_gate_digest || '')) ? String(launch_gate_digest).toLowerCase() : null),
   };
 
+  // Only an authenticated owner launch with a fresh CAS snapshot can
+  // authorize one clean MAX2 pilot. Never clear a pause or grant from a
+  // background writer. The actual row/lease race is fenced in the UPDATE.
+  let pilotFence='',pilotBindings=[];
+  if(max2_cutover_request!==undefined){
+    const req=normalizeMax2CutoverRequest(max2_cutover_request);
+    const reject=()=>{throw Object.assign(Error('MAX2_CUTOVER_AUTHORITY_REQUIRED'),{code:'MAX2_CUTOVER_AUTHORITY_REQUIRED',status:409});};
+    const repairGrant=req?.repairRevisionDigest!==undefined;
+    const priorAuthorized=repairGrant?(current.paused===true&&current.max_autonomy===false&&ownerStopped):
+      (current.paused===false&&current.max_autonomy===true&&current.owner_stopped!==true&&current.launch_approved_sha===req?.workerSha);
+    if(!db||!req||source!=='owner-ui-launch-gate'||expected_updated_at===undefined||current.updated_at===null||
+       !priorAuthorized||current.repair||current.repair_invalid||next.paused!==false||next.max_autonomy!==true||
+       next.launch_approved_sha!==req.workerSha||!next.launch_gate_digest||current.max2_cutover)reject();
+    const row=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(req.jobId).first();
+    const job=row?{...row,result_json:JSON.parse(row.result_json||'{}')}:null;
+    if(repairGrant?!await canAuthorizeMax2RepairPilot(job,req):!canAuthorizeMax2Pilot(job,req))reject();
+    const grant=sealMax2OwnerCutover(req,next);if(!grant)reject();
+    next.max2_cutover=grant;
+    pilotFence=" AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat' AND status LIKE 'LEASED:%' AND last_seen>?)"+
+      " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=?)";
+    pilotBindings=[Date.now(),job.id,row.updated_at,row.result_json];
+  }else if(current.max2_cutover&&next.paused===false&&next.max_autonomy===true&&next.repair==null&&
+      next.owner_control_version===current.max2_cutover.ownerControlVersion&&next.launch_approved_sha===current.max2_cutover.workerSha&&
+      next.launch_gate_digest===current.max2_cutover.launchGateDigest){
+    next.max2_cutover=current.max2_cutover;
+  }
+
   if (!db) {
     memoryState.control = { ...next };
     return { ...next };
@@ -310,8 +357,8 @@ export async function setAutonomyControl(db, {
   if (expected_updated_at !== undefined || (!ownerActor && current.updated_at !== null)) {
     const result = await db.prepare(`UPDATE dev_bridge_state
       SET last_seen=?,status=?,metadata_json=?
-      WHERE ${AUTONOMY_CONTROL_CAS_PREDICATE}`)
-      .bind(next.updated_at, next.status, JSON.stringify(next), ...autonomyControlCasValues(current)).run();
+      WHERE ${AUTONOMY_CONTROL_CAS_PREDICATE}${pilotFence}`)
+      .bind(next.updated_at, next.status, JSON.stringify(next), ...autonomyControlCasValues(current),...pilotBindings).run();
     if (Number(result?.meta?.changes ?? result?.changes ?? 0) !== 1) {
       throw Object.assign(new Error('AUTONOMY_CONTROL_CHANGED'), { code: 'AUTONOMY_CONTROL_CHANGED', status: 409 });
     }
@@ -339,6 +386,7 @@ export async function setOwnerMaxAutonomy(db, {
   launch_gate_digest,
   memoryState = null,
   expected_updated_at,
+  max2_cutover_request,
 } = {}) {
   return setAutonomyControl(db, {
     paused,
@@ -350,6 +398,7 @@ export async function setOwnerMaxAutonomy(db, {
     launch_gate_digest,
     memoryState,
     expected_updated_at,
+    max2_cutover_request,
   });
 }
 

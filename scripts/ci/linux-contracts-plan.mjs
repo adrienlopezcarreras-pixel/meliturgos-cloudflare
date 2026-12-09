@@ -114,6 +114,12 @@ export const families = [
       "scripts/mel-autonomous-release-dispatch.mjs",
       "scripts/prove-media-02-release.mjs",
       "scripts/release-autonomy-deep-proof.sh",
+      "scripts/release-candidate-test-reuse.mjs",
+      "src/evolution/verified-repair-release.js",
+      "tests/release-candidate-test-reuse.test.mjs",
+      "tests/release-weekly-heavy-proofs.test.mjs",
+      "tests/verified-release-owner-start.test.mjs",
+      "tests/verified-repair-workers-transport.test.mjs",
       "scripts/run-tests.mjs",
       "scripts/runtime-security-gate.mjs",
       "scripts/verify-downstream-proof-attestation.mjs",
@@ -166,6 +172,11 @@ export const families = [
       "tests/predeploy-backup-refresh-multipart.test.mjs",
       "tests/predeploy-d1-backup-large-table.test.mjs",
       "tests/release-council-proof.test.mjs",
+      "tests/release-candidate-test-reuse.test.mjs",
+      "tests/release-weekly-heavy-proofs.test.mjs",
+      "tests/verified-release-owner-start.test.mjs",
+      "tests/verified-repair-workers-transport.test.mjs",
+      "tests/gen2/release-downstream-proof-decoupled.test.mjs",
       "tests/release-downstream-summary-gate.test.mjs",
       "tests/release-media-bootstrap-propagation.test.mjs",
       "tests/release-predeploy-backup-reuse.test.mjs",
@@ -808,6 +819,8 @@ export const families = [
   "name": "cloudflare-api-relay",
   "paths": [
     "scripts/cloudflare-api-relay-runner.mjs",
+    "scripts/companion-command-metadata-readonly.mjs",
+    "tests/gen2/companion-command-metadata-readonly.test.mjs",
     "src/devices/companion-ble-diagnostics.js",
     "src/devices/computer-companion-api.js",
     "tests/gen2/companion-ble-channel.test.mjs",
@@ -818,7 +831,8 @@ export const families = [
   ],
   "tests": [
     "tests/gen2/cloudflare-api-relay.test.mjs",
-    "tests/gen2/companion-ble-channel.test.mjs"
+    "tests/gen2/companion-ble-channel.test.mjs",
+    "tests/gen2/companion-command-metadata-readonly.test.mjs"
   ],
   "install": true,
   "branches": [
@@ -826,7 +840,8 @@ export const families = [
     "integration/mini-android-companion-adb-20261013"
   ],
   "syntax": [
-    "scripts/cloudflare-api-relay-runner.mjs"
+    "scripts/cloudflare-api-relay-runner.mjs",
+    "scripts/companion-command-metadata-readonly.mjs"
   ]
 }
 ,

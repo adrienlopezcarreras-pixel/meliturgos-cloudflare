@@ -7,13 +7,32 @@ $source = Join-Path $PSScriptRoot '../../windows-companion/Update-MEL-Computer-C
 $required = @('MEL-PowerShell-Engine.psm1','MEL-PowerShell-Worker.ps1','Test-MEL-PowerShell-Engine.ps1')
 # The updater runs in its own script scope; capture a dedicated mutable
 # fixture object rather than resolving $script:approval in the callee.
-$fixturePrompt = @{ approval = $null; count = 0 }
+$fixturePrompt = @{ approval = $null; count = 0; mutationPath = ''; mutatedHash = '' }
 $mockReadHost = {
   $fixturePrompt.count++
   if ($null -eq $fixturePrompt.approval) { throw 'UNEXPECTED_OWNER_PROMPT' }
+  if ($fixturePrompt.mutationPath) {
+    Set-Content -LiteralPath $fixturePrompt.mutationPath -Value 'changed after approval fixture' -Encoding ASCII
+    $fixturePrompt.mutatedHash = (Get-FileHash -LiteralPath $fixturePrompt.mutationPath -Algorithm SHA256).Hash
+  }
   return $fixturePrompt.approval
 }.GetNewClosure()
 Set-Item -Path Function:Read-Host -Value $mockReadHost
+# Synthetic signature responses are used only for isolated policy tests.
+# Unsigned-package case uses the real Authenticode cmdlet.
+$fixtureSigner = @{ mode = ''; package = ''; installed = '' }
+$mockSignature = {
+  param([string]$LiteralPath)
+  if (!$fixtureSigner.mode) { return Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $LiteralPath }
+  if ($LiteralPath -ceq $fixtureSigner.installed) {
+    if ($fixtureSigner.mode -eq 'legacy') { return [pscustomobject]@{ Status = 'NotSigned'; SignerCertificate = $null } }
+    $pin = 'A' * 40
+  } elseif ($LiteralPath.StartsWith($fixtureSigner.package + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) {
+    $pin = if ($fixtureSigner.mode -eq 'foreign') { 'B' * 40 } else { 'A' * 40 }
+  } else { throw 'UNEXPECTED_SIGNATURE_PATH' }
+  return [pscustomobject]@{ Status = 'Valid'; SignerCertificate = [pscustomobject]@{ Thumbprint = $pin } }
+}.GetNewClosure()
+Set-Item -Path Function:Get-AuthenticodeSignature -Value $mockSignature
 function Start-Process { throw 'UNEXPECTED_PROCESS_START' }
 function Stop-Process { throw 'UNEXPECTED_PROCESS_STOP' }
 function Get-CimInstance { throw 'UNEXPECTED_PROCESS_ENUMERATION' }
@@ -22,7 +41,7 @@ function Snapshot([string]$path) {
     $_.FullName + '|' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
   }) -join "`n")
 }
-function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false,[bool]$missingInstalled = $false) {
+function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expected,[string]$approval = '',[bool]$changeSupport = $false,[bool]$missingInstalled = $false,[bool]$changeNative = $false,[string]$signerMode = '',[string]$expectedPin = '',[bool]$mutateAfterConsent = $false) {
   $caseRoot = Join-Path $root $label
   $env:LOCALAPPDATA = Join-Path $caseRoot 'local'
   $mel = Join-Path $env:LOCALAPPDATA 'MEL'
@@ -38,6 +57,7 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
       Set-Content -LiteralPath (Join-Path $dir $name) -Value '# fixture script' -Encoding ASCII
     }
   }
+  if ($changeNative) { Set-Content -LiteralPath (Join-Path $package 'MEL-Companion.exe') -Value 'different unsigned fixture' -Encoding ASCII }
   if ($missing) { Remove-Item -LiteralPath (Join-Path $package $missing) }
   if ($malformed) { Set-Content -LiteralPath (Join-Path $package 'MEL-PowerShell-Engine.psm1') -Value 'function broken {' -Encoding ASCII }
   $worker = 'MEL-PowerShell-Worker.ps1'
@@ -47,7 +67,13 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
   if ($missingInstalled) { Remove-Item -LiteralPath (Join-Path $mel $worker) }
   $fixturePrompt.approval = if ($approval) { $approval } else { $null }
   $fixturePrompt.count = 0
+  $fixturePrompt.mutationPath = if ($mutateAfterConsent) { Join-Path $package 'MEL-Companion.exe' } else { '' }
+  $fixturePrompt.mutatedHash = ''
+  $fixtureSigner.mode = $signerMode
+  $fixtureSigner.package = $package
+  $fixtureSigner.installed = Join-Path $mel 'MEL-Companion.exe'
   $before = Snapshot $caseRoot
+  $beforeMutationHash = if ($mutateAfterConsent) { (Get-FileHash -LiteralPath $fixturePrompt.mutationPath -Algorithm SHA256).Hash } else { '' }
   if ($changeSupport -and $approval -ceq 'METTRE_A_JOUR') {
     $oldWorker = Join-Path $mel $worker
     $newHash = (Get-FileHash -LiteralPath (Join-Path $package $worker) -Algorithm SHA256).Hash
@@ -60,12 +86,16 @@ function Run-Case([string]$label,[string]$missing,[bool]$malformed,[string]$expe
     }
   }
   $failure = $null
-  try { & $updater } catch { $failure = $_.Exception.Message }
+  try { & $updater -ExpectedSignerThumbprint $expectedPin } catch { $failure = $_.Exception.Message }
   if ($expected) {
     if ($failure -ne $expected) { throw "PREFLIGHT_EXPECTED_ERROR:${label}:${failure}" }
   } elseif ($null -ne $failure) { throw "PREFLIGHT_UNEXPECTED_ERROR:${label}:${failure}" }
   $expectedPrompts = if ($approval) { 1 } else { 0 }
   if ($fixturePrompt.count -ne $expectedPrompts) { throw "PREFLIGHT_PROMPT_COUNT:$label" }
+  if ($mutateAfterConsent) {
+    if (!$fixturePrompt.mutatedHash -or $fixturePrompt.mutatedHash -ceq $beforeMutationHash) { throw 'FIXTURE_MUTATION_MISSING' }
+    $before = $before.Replace(($fixturePrompt.mutationPath + '|' + $beforeMutationHash),($fixturePrompt.mutationPath + '|' + $fixturePrompt.mutatedHash))
+  }
   if ((Snapshot $caseRoot) -cne $before) { throw "PREFLIGHT_CHANGED_FILES:$label" }
   if ($changeSupport -and $approval -ceq 'METTRE_A_JOUR' -and !$expected) {
     # Re-run the same approved package: no additional prompt, file writes or restart.
@@ -86,7 +116,13 @@ try {
   Run-Case 'owner-declines-support-update' '' $false 'COMPANION_UPDATE_NOT_APPROVED' 'REFUSER' $true
   Run-Case 'owner-approves-support-only-update' '' $false '' 'METTRE_A_JOUR' $true
   Run-Case 'owner-restores-missing-installed-worker' '' $false '' 'METTRE_A_JOUR' $true $true
-  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=8/8'
+  Run-Case 'reject-unsigned-native-package' '' $false 'COMPANION_NATIVE_PACKAGE_SIGNATURE_INVALID' '' $false $false $true
+  Run-Case 'reject-different-valid-publisher' '' $false 'COMPANION_NATIVE_PACKAGE_SIGNER_MISMATCH' '' $false $false $true 'foreign'
+  Run-Case 'legacy-requires-approved-pin' '' $false 'COMPANION_NATIVE_PUBLISHER_PIN_REQUIRED' '' $false $false $true 'legacy'
+  Run-Case 'reject-invalid-explicit-pin' '' $false 'COMPANION_NATIVE_PUBLISHER_PIN_INVALID' '' $false $false $true 'legacy' 'bad-pin'
+  Run-Case 'explicit-approved-pin-still-requires-consent' '' $false 'COMPANION_UPDATE_NOT_APPROVED' 'REFUSER' $false $false $true 'legacy' ('A' * 40)
+  Run-Case 'reject-mutation-after-consent' '' $false 'COMPANION_NATIVE_PACKAGE_BYTES_CHANGED' 'METTRE_A_JOUR' $false $false $true 'same' '' $true
+  Write-Host 'WINDOWS_COMPANION_UPDATER_PREFLIGHT=14/14'
 } finally {
   $env:LOCALAPPDATA = $oldLocal
   if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }

@@ -10,6 +10,8 @@ function blockedBinding(env){
  if(!ai)return env;
  return {...env,AI:new Proxy(ai,{get(target,prop){
   if(prop==='run')return async()=>{throw Object.assign(Error('WORKERS_AI_METER_MODE_INVALID'),{code:'WORKERS_AI_METER_MODE_INVALID',status:429});};
+  if(prop==='runMax2Tracked')return undefined;
+  if(prop==='__melNeuronBudget'||prop==='__melTrackedCutover')return false;
   const value=Reflect.get(target,prop);
   return typeof value==='function'?value.bind(target):value;
  }})};

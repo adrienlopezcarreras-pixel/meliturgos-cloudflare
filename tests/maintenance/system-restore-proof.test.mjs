@@ -152,3 +152,28 @@ test('encrypted pipeline refuses a mismatched object key or failed authenticatio
  await assert.rejects(restoreEncryptedSystemSnapshot({reader,key:'backups/system/'+snapshot.id+'.enc.json',keyBytes:new Uint8Array(32),keyId}),/GCM_AUTHENTICATION_FAILED/);
  assert.equal(reads,2);
 });
+
+test('registered fallback authenticates expected digest before isolated SQLite and R2 restore',async()=>{
+ const {snapshot,data}=await fixture();
+ const {createBackupEncryptionCodec}=await import('../../src/backup/encrypted-backup-storage.js');
+ const {createR2BackupReader}=await import('../../release-tools/predeploy-backup-refresh/r2-reader.mjs');
+ const {restoreEncryptedSystemSnapshot}=await import('../../release-tools/predeploy-backup-refresh/restore-encrypted-system.mjs');
+ const keyBytes=new Uint8Array(32).fill(5),keyId='fixture-key';
+ const key='backups/system/'+snapshot.id+'.enc.json';
+ const envelope=await createBackupEncryptionCodec({keyBytes,keyId}).seal(snapshot);
+ let reads=0,stages=[];
+ const reader=createR2BackupReader({accountId:'a'.repeat(32),apiToken:'fixture-token',fetchImpl:async(url,init)=>{
+  assert.equal(init.method,'GET');reads++;
+  return url.endsWith('/'+key)?new Response(JSON.stringify(envelope)):new Response(data);
+ }});
+ const result=await restoreEncryptedSystemSnapshot({reader,key,keyBytes,keyId,autoSelected:true,expectedIntegritySha256:snapshot.integritySha256,stage:s=>stages.push(s)});
+ assert.equal(result.ok,true);assert.equal(result.integrity_sha256,snapshot.integritySha256);
+ assert.equal(result.database.row_count,3);assert.equal(result.r2.object_count,1);
+ assert.equal(result.production_written,false);assert.equal(result.cleanup_authorized,false);
+ assert.equal(reads,2);assert.deepEqual(stages,['DOWNLOAD','DECRYPT','PARSE','FRESHNESS','RESTORE']);
+ for(const wrong of ['f'.repeat(64),'not-a-digest']){
+  reads=0;stages=[];
+  await assert.rejects(restoreEncryptedSystemSnapshot({reader,key,keyBytes,keyId,autoSelected:true,expectedIntegritySha256:wrong,stage:s=>stages.push(s)}),/ISOLATED_REGISTERED_BACKUP_INTEGRITY_MISMATCH/);
+  assert.equal(reads,1);assert.deepEqual(stages,['DOWNLOAD','DECRYPT','PARSE','FRESHNESS']);
+ }
+});

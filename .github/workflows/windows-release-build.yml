@@ -363,8 +363,29 @@ jobs:
         run: |
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $sourcePath = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
-          & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath
+          $receiptCodec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath $receiptCodec
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_NATIVE_COMPILE_FAILED' }
+      - name: Qualify native local status IPC with real Windows pipes and CNG
+        if: needs.contract.outputs.ui == 'true'
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $native = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
+          $receiptCodec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-local-status-ipc-smoke.cs').Path
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalStatusIpcSmoke.exe'
+          & $csc /nologo /target:exe /main:ViaLocalStatusIpcSmoke /out:$test /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $native $smoke $receiptCodec
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_IPC_COMPILE_FAILED' }
+          $goProbe = Join-Path $env:RUNNER_TEMP 'VIA-LocalStatusGoProbe.exe'
+          $env:GOPROXY='off'
+          $env:GOSUMDB='off'
+          $env:GOTOOLCHAIN='local'
+          $env:CGO_ENABLED='0'
+          & go build -trimpath -o $goProbe tests/windows/companion-local-status-ipc-go-probe.go
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_IPC_GO_COMPILE_FAILED' }
+          & $test $goProbe
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_IPC_SMOKE_FAILED' }
       - name: Construct native Permission Center without credentials or network
         if: needs.contract.outputs.ui == 'true'
         shell: powershell
@@ -803,6 +824,29 @@ jobs:
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
 
+      - name: Verify native receipt components in the exact packaged executable
+        if: needs.contract.outputs.package == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $exe = Join-Path $stage 'MEL-Companion.exe'
+          # Reflection-only load from bytes: no execution and no file lock.
+          $assembly = [Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path))
+          foreach ($name in @('ViaLocalActionReceiptContract','ViaLocalActionJournal','ViaLocalActionJournal+Binding','ViaLocalActionJournal+TerminalCandidate')) {
+            if ($null -eq $assembly.GetType($name,$false,$false)) { throw "WINDOWS_NATIVE_RECEIPT_TYPE_MISSING:$name" }
+          }
+          Write-Host 'WINDOWS_NATIVE_RECEIPT_PACKAGE_TYPES_PRESENT=4/4'
+          Write-Host 'Metadata presence only; native action receipt endpoint not activated by this build.'
+
+      - name: Qualify native journal with the actual packaged PowerShell lane handle
+        if: needs.contract.outputs.package == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          & .\tests\windows\companion-packaged-engine-lane.ps1 -NativeAssembly (Join-Path $stage 'MEL-Companion.exe') -EngineScript (Join-Path $stage 'MEL-Computer-Companion.ps1')
+
       - name: Execute real Windows Companion self-test without pairing
         if: needs.contract.outputs.shared_windows == 'true'
         shell: pwsh
@@ -912,6 +956,37 @@ jobs:
             $expectedTools = @('mel_companion_status','mel_companion_propose','mel_companion_powershell_exec','mel_companion_powershell_wait')
             if ($toolNames.Count -ne $expectedTools.Count -or (Compare-Object $expectedTools $toolNames).Count -gt 0) { throw 'WINDOWS_MCP_LAUNCHER_TOOL_INVALID' }
           } finally {
+            Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
+            Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
+          }
+
+      - name: Verify packaged MCP LOCAL_ONLY isolation on Windows
+        if: needs.contract.outputs.package == 'true'
+        shell: pwsh
+        run: |
+          $launcher = ".windows-release/MEL-Windows-$env:RELEASE_VERSION/Start-MEL-Companion-MCP.ps1"
+          $env:MEL_MCP_LOCAL_ONLY = '1'
+          try {
+            foreach ($mode in @('absent','invalid')) {
+              if ($mode -eq 'absent') {
+                Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
+                Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
+              } else {
+                $env:MEL_MCP_SERVER_URL = 'not-an-origin'
+                $env:MEL_MCP_OWNER_TOKEN = "invalid`nheader"
+              }
+              $requests = @(
+                '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+                '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mel_companion_status","arguments":{}}}'
+              ) -join "`n"
+              $responses = $requests | & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File $launcher
+              if ($LASTEXITCODE -ne 0) { throw "WINDOWS_MCP_LOCAL_ONLY_LAUNCH_FAILED:$mode" }
+              $messages = @($responses | ForEach-Object { $_ | ConvertFrom-Json })
+              if ($messages.Count -ne 2 -or $null -eq $messages[0].result.tools -or @($messages[0].result.tools).Count -ne 0) { throw 'WINDOWS_MCP_LOCAL_ONLY_TOOLS_EXPOSED' }
+              if ($messages[1].result.isError -ne $true -or $messages[1].result.content[0].text -ne 'MEL_MCP_REMOTE_TRANSPORT_DISABLED_LOCAL_ONLY') { throw 'WINDOWS_MCP_LOCAL_ONLY_CALL_NOT_DENIED' }
+            }
+          } finally {
+            Remove-Item Env:MEL_MCP_LOCAL_ONLY -ErrorAction SilentlyContinue
             Remove-Item Env:MEL_MCP_OWNER_TOKEN -ErrorAction SilentlyContinue
             Remove-Item Env:MEL_MCP_SERVER_URL -ErrorAction SilentlyContinue
           }

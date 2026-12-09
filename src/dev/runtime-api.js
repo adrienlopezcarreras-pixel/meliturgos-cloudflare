@@ -1,3 +1,4 @@
+import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
 import { isCouncilRejectedPackage } from '../evolution/council-rejected-package.js';
 import { requireValue } from '../core/contracts.js';
 import { authorizeDevBridge, isOidcBridgeCall } from '../core/dev-bridge-auth.js';
@@ -400,6 +401,8 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
       if (isDedicatedMelWorkJob(job)) return Response.json({ ok: false, code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED' }, { status: 409 });
       if (!job || job.status !== 'CLAIMED' || job?.result_json?.bridge_preparation?.status !== 'READY')
         return Response.json({ ok: false, code: 'PRECOMMIT_JOB_NOT_CLAIMED_READY' }, { status: 409 });
+      if(isMax2ReceiptMission(job)&&!(await verifyMax2BridgeAuthorization(env.DB,job)).allowed)
+        return Response.json({ok:false,code:'MAX2_BRIDGE_AUTHORITY_REVOKED'},{status:409});
       if (job.requested_by === 'mel-autonomy') {
         let control;
         try { control = await getAutonomyControl(env.DB); }
@@ -454,7 +457,15 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
         let control;
         try {
           control = await getAutonomyControl(env.DB);
-          if (control.paused !== true && control.max_autonomy === true) {
+          if(isMax2ReceiptMission(updated)&&control.paused!==true){
+            const epoch=await readActivityListEpoch(env.DB,{strict:true});
+            if(!epoch||jobActivityTimestamp(job)>=epoch){
+              // Preserve the receipt mission and revoke the previous grant
+              // instead of entering the destructive legacy repair lane.
+              control=await setAutonomyControl(env.DB,{paused:true,max_autonomy:false,source:'bridge-repair-pause',
+                reason:'max2-repair-reauthorization-required',expected_updated_at:control.updated_at});
+            }
+          } else if (control.paused !== true && control.max_autonomy === true) {
             const epoch=await readActivityListEpoch(env.DB,{strict:true});
             if (!epoch || jobActivityTimestamp(job)>=epoch)
               control=await beginAutomaticRepair(env.DB,updated,control);

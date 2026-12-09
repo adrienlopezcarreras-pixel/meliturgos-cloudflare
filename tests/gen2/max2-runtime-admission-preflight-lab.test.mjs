@@ -85,3 +85,14 @@ test('requires a concrete mission identity and explicit blocker proof',()=>{
  const invalid=evidence();invalid.blockers=null;
  assert.equal(evaluateMax2RuntimeAdmissionPreflight(invalid).code,'MAX2_PREFLIGHT_BLOCKER_PROOF_MISSING');
 });
+
+test('requires explicit blocker list and a real mission ID',()=>{
+ for(const value of [undefined,null,{},'']){
+  const x=evidence();x.blockers=value;
+  assert.equal(evaluateMax2RuntimeAdmissionPreflight(x).code,'MAX2_PREFLIGHT_BLOCKER_PROOF_MISSING');
+ }
+ for(const value of [undefined,null,0,'','   ']){
+  const x=evidence();x.active_mission.id=value;
+  assert.equal(evaluateMax2RuntimeAdmissionPreflight(x).code,'MAX2_PREFLIGHT_CANONICAL_MISSION_BLOCKED');
+ }
+});

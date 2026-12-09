@@ -857,12 +857,49 @@ if(!headers.includes('x-mel-api-route-status: canonical')) throw new Error('GEN2
 console.log('Production GEN2-51 semantic API proof passed.');
 NODE
 
+# Observe MAX2 local admission separately from the legacy cloud Council.
+# No provider invocation, no launch grant, no mutation. A ready PC snapshot
+# is not a successful model run; WAIT remains observable and never certifies it.
+MAX2_LOCAL_PREFLIGHT_CODE="$(curl --silent --show-error --max-time 30 \
+  --header "x-mel-launch-bootstrap: ${BOOTSTRAP_TOKEN}" \
+  --header "content-type: application/json" \
+  --data '{"phase":"max2-local-preflight"}' \
+  --output production-max2-local-preflight.json \
+  --write-out '%{http_code}' \
+  "${BASE_URL}/api/internal/release-launch-bootstrap" || true)"
+test "${MAX2_LOCAL_PREFLIGHT_CODE}" = "200"
+node - <<'NODE'
+const d=require('./production-max2-local-preflight.json');
+if(d?.ok!==true||d?.schema!=='mel.max2.local-release-preflight/v1'||d?.deployed_sha!==process.env.EXPECTED_SHA||
+ !['READY','WAIT'].includes(d.local_readiness)||d.cpu_target_percent!==15||
+ d.cloud_invocation_allowed!==false||d.provider_invocation_attempted!==false||d.activation_authorized!==false||
+ d.production_readiness!==false||d.autonomy_started!==false) throw Error('MAX2_LOCAL_RELEASE_PREFLIGHT_INVALID');
+// Only fixed codes may cross the release log boundary. Do not output device
+// identifiers, raw telemetry, arbitrary errors or a supposed owner mode.
+// mode_selected reflects this request's env marker, not durable owner intent.
+const waitReasons=new Set([
+ 'MAX2_LOCAL_CANONICAL_DB_REQUIRED','MAX2_LOCAL_PC_NOT_READY','MAX2_LOCAL_DEVICE_UNVERIFIED',
+ 'MAX2_LOCAL_READINESS_UNAVAILABLE','COMPANION_REMOTE_ACCESS_DISABLED',
+ 'COMPANION_OFFLINE_OR_NOT_AUTHORIZED','LOCAL_DB_UNAVAILABLE','LOCAL_COMPUTE_DISABLED',
+ 'LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',
+ 'COMPUTE_PROFILE_DISABLED','COMPANION_UNAVAILABLE','PC_PRIORITY','INSUFFICIENT_FREE_RAM',
+ 'COMPUTE_BUSY','COMPUTE_TELEMETRY_MISSING','COMPUTE_TELEMETRY_STALE',
+ 'COMPUTE_TELEMETRY_INVALID','PC_CPU_BUSY',
+]);
+const reason=d.local_readiness==='READY'
+ ? (d.reason==='LOCAL_ADMISSION_METADATA_READY'?'LOCAL_ADMISSION_METADATA_READY':'UNCLASSIFIED_READY_REASON')
+ : (waitReasons.has(d.reason)?d.reason:'UNCLASSIFIED_WAIT_REASON');
+console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_readiness,reason,
+ mode_selected:d.mode_selected===true,mode_marker_scope:'REQUEST_ENV_ONLY',runtime_enabled:d.runtime_enabled===true,
+ local_runtime_enabled:d.local_runtime_enabled===true,production_readiness:false}));
+NODE
+
 # MEL-COUNCIL-02: four bounded, zero-euro-governed candidates provide
 # one extra independent provider/model when another Worker fails.
 # Two actually completed critiques and synthesis are STILL required.
 # MEL-COUNCIL-02: deep provider proof is non-blocking while dev-light mode is active.
 if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
-  echo '{"ok":true,"skipped":true,"reason":"DEV_LIGHT_EXTERNAL_AI_PROOFS_PAUSED"}' > production-mel-council-02.json
+  echo '{"ok":false,"skipped":true,"status":"DEFERRED","reason":"ROUTINE_PUBLICATION_EXTERNAL_AI_NOT_CERTIFIED"}' > production-mel-council-02.json
   echo "MEL-COUNCIL-02 deep production proof paused for active roadmap development."
 else
   # Model Council has two phases: independent critique (one bounded
@@ -871,6 +908,7 @@ else
   # Use 15s per model here; keep >=2 actual independent critiques
   # plus synthesis mandatory. This proof only reads model answers,
   # so one bounded retry is safe on transient transport failure.
+  rm -f -- production-mel-council-02.json
   COUNCIL_CODE="$(curl --silent --show-error --max-time 115 --retry 1 --retry-all-errors --retry-delay 2 \
     --header "x-mel-release-smoke: 1" \
     --header "x-mel-launch-bootstrap: ${BOOTSTRAP_TOKEN}" \
@@ -878,9 +916,14 @@ else
     --data '{"id":"model.council","input":{"request":{"prompt":"Production release proof: independently critique whether an exact-SHA deployment gate is safer than an unpinned deployment. Keep the answer concise."},"capability":"GENERAL","maxCandidates":4,"timeoutMs":15000}}' \
     --output production-mel-council-02.json \
     --write-out '%{http_code}' \
-    "${BASE_URL}/api/gen2/capabilities/execute")"
+    "${BASE_URL}/api/gen2/capabilities/execute")" || COUNCIL_CODE=000
   if [ "${COUNCIL_CODE}" != "200" ]; then
     echo "MEL-COUNCIL-02 production Council returned HTTP ${COUNCIL_CODE}."
+    if [[ "${COUNCIL_CODE}" =~ ^[1-5][0-9]{2}$ ]]; then
+      node scripts/check-release-council-proof.mjs production-mel-council-02.json --http-failure || true
+    else
+      echo 'MEL-COUNCIL-02 transport failed; response body not classified.'
+    fi
     echo 'Production autonomy proof response withheld from CI logs; see sanitized HTTP/status evidence.'
     exit 52
   fi
@@ -911,7 +954,7 @@ if [ "$PLAN_CODE" != "200" ]; then
 fi
 
 if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
-  echo '{"ok":true,"skipped":true,"reason":"DEV_LIGHT_EXTERNAL_AI_PROOFS_PAUSED"}' > production-gen2-38-generated.json
+  echo '{"ok":false,"skipped":true,"status":"DEFERRED","reason":"ROUTINE_PUBLICATION_EXTERNAL_AI_NOT_CERTIFIED"}' > production-gen2-38-generated.json
   echo "GEN2-38 AI-generated planning proof paused for active roadmap development."
 else
   # work.plan.generate is read-only/non-persistent; retry once if the
@@ -1002,7 +1045,7 @@ const deepAiPaused=process.env.MEL_RELEASE_DEEP_AI_PROOFS_PAUSED==='true';
 if(!deepAiPaused && (generated?.ok!==true || generated?.result?.ok!==true || generated?.result?.generator?.execution_started!==false || generated?.result?.generator?.persisted!==false)) throw new Error('GEN2_38_ZERO_COST_GENERATION_FAILED');
 if(saved?.ok!==true || !saved?.result?.id) throw new Error('GEN2_38_D1_SAVE_FAILED');
 if(read?.ok!==true || read?.result?.id!==saved?.result?.id || !Array.isArray(read?.result?.tasks)) throw new Error('GEN2_38_D1_READ_FAILED');
-console.log('Production GEN2-38 planning + zero-cost generation + D1 persistence proof passed.');
+console.log(deepAiPaused?'Production GEN2-38 pure planning + D1 persistence passed; live AI generation DEFERRED.':'Production GEN2-38 planning + zero-cost generation + D1 persistence proof passed.');
 NODE
 
 OBS_READINESS_CODE="$(curl --silent --show-error --retry 2 --retry-all-errors --retry-delay 3 --max-time 60 \
@@ -1358,14 +1401,23 @@ console.log(JSON.stringify({
 },null,2));
 NODE
 
-echo "MEL_RELEASE_EVIDENCE_PHASE=ALL_PROOFS_COMPLETE $(date -u +%FT%TZ)"
+if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
+  echo "MEL_RELEASE_EVIDENCE_PHASE=PUBLICATION_PROOFS_COMPLETE_EXTERNAL_AI_DEFERRED $(date -u +%FT%TZ)"
+else
+  echo "MEL_RELEASE_EVIDENCE_PHASE=ALL_PROOFS_COMPLETE $(date -u +%FT%TZ)"
+fi
 echo "Temporary launch bootstrap secret deleted."
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
     echo '### MEL production launch readiness'
     echo
-    echo '- Verdict: **GO_FOR_SUPERVISED_AUTONOMY**'
+    if [ "${MEL_RELEASE_DEEP_AI_PROOFS_PAUSED:-false}" = "true" ]; then
+      echo '- Verdict: **PUBLICATION_ONLY — LIVE AI CERTIFICATION DEFERRED**'
+      echo '- MAX activation is not authorized by this publication.'
+    else
+      echo '- Verdict: **GO_FOR_SUPERVISED_AUTONOMY** (subject to all remaining owner and release gates)'
+    fi
     echo "- Exact SHA: \`${EXPECTED_SHA}\`"
     echo '- Fresh SHA-bound system backup: verified'
     echo '- ShardVault recovery: verified'

@@ -166,7 +166,7 @@ test('production releases are batched across hourly and main push triggers', () 
   // A merge is delivered as a main push; do not launch a second release on close.
   assert.doesNotMatch(on, /^  pull_request:/m);
   assert.match(on, /^  push:\n    branches: \[main\]/m);
-  assert.ok(yaml.includes("MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name == 'push' || inputs.reconcile_only == true) && '3600000' || '0' }}"));
+  assert.ok(yaml.includes("MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name != 'workflow_dispatch' || inputs.reconcile_only == true) && '3600000' || '0' }}"));
   assert.ok(on.includes('  workflow_run:'), 'a completed deployment must check whether main advanced during its run');
   assert.ok(on.includes('workflows: [deploy-cloudflare-release]'));
   assert.ok(on.includes('types: [completed]'));
@@ -482,6 +482,9 @@ test('a push-triggered release waits for the one-hour batch window', async () =>
   };
   const recent=await requestAutonomousRelease({token:'TEST_ONLY',fetchImpl:runsAt('2026-10-24T07:30:00Z'),requireProtectedRefs:true,batchWindowMs:3600000,now});
   assert.deepEqual({accepted:recent.accepted,reason:recent.reason},{accepted:false,reason:'RELEASE_BATCH_WINDOW'});
+  for (const bad of [undefined, '', 'not-a-date']) {
+    await assert.rejects(() => requestAutonomousRelease({token:'TEST_ONLY',fetchImpl:runsAt(bad),requireProtectedRefs:true,batchWindowMs:3600000,now}), /RELEASE_HISTORY_TIMESTAMP_INVALID/);
+  }
 });
 
 test('release dispatch refuses an independently moved release pointer', async () => {

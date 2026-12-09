@@ -1081,7 +1081,8 @@ test('queue diagnosis preserves the durable result before a claim and never cont
  assert.ok(flush.indexOf('COMPUTER_RESULT_ACK_INVALID')<flush.indexOf('[System.IO.File]::Delete($script:ResultJournal)'));
  const loop=companion.slice(companion.lastIndexOf('while (-not $script:MelExitRequested)'));
  assert.ok(loop.indexOf('Flush-CommandResult')<loop.indexOf('/api/computer/v1/commands'));
- assert.match(loop,/if \(-not \(Flush-CommandResult\)\) \{ Start-Sleep -Seconds 2; continue \}/);
+ assert.match(loop,/if \(-not \(Flush-CommandResult\)\) \{ \$retryDelayMs = 2000; continue \}/);
+ assert.match(loop,/\$executionCycle\.Dispose\(\) \}\s+if \(\$retryDelayMs -gt 0\) \{ Start-Sleep -Milliseconds \$retryDelayMs \}/);
  assert.match(companion,/\$body\.command_queue_state = \$script:CommandQueueState/);
  assert.match(loop,/COMPUTER_CLAIM_ACK_INVALID/);
 });

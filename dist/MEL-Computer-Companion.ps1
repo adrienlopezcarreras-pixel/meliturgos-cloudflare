@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.40"
+$Version = "1.5.44"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1274,6 +1274,32 @@ function Get-SignedActivationTitle([IntPtr]$Window,[string]$ExpectedProcess) {
   return $title.ToString()
 }
 
+# Read-only veto for both existing remote execution lanes. The marker is
+# never a permission grant; the future authenticated local adapter must
+# share the actual native execution boundary before creating it in MEL.
+# Do not delete it during restart, receipt delivery or ordinary polling.
+function Test-ViaLocalSlotQuarantined {
+  try {
+    if ([string]::IsNullOrWhiteSpace($MelDir) -or -not [IO.Path]::IsPathRooted($MelDir)) { return $true }
+    $directory = [IO.Path]::GetFullPath($MelDir)
+    $root = [IO.Path]::GetPathRoot($directory)
+    if ($root -cnotmatch '^[A-Za-z]:\\$' -or ([IO.DriveInfo]::new($root)).DriveType -ne [IO.DriveType]::Fixed) { return $true }
+    $part = [IO.DirectoryInfo]::new($directory)
+    while ($null -ne $part) {
+      if (-not $part.Exists -or ($part.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+      $part = $part.Parent
+    }
+    $marker = Join-Path $directory 'via-local-slot-unreconciled.v1'
+    try {
+      [void][IO.File]::GetAttributes($marker)
+      return $true
+    } catch {
+      # Only a genuinely absent leaf in the checked directory is open.
+      return ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException])
+    }
+  } catch { return $true }
+}
+
 function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
   $requestId=[string]$Proposal.nonce; $status="blocked"; $authorized=$false; $reason=""; $stage="validate"; $localVerification=""; $consentPath="not_evaluated"
   try {
@@ -1285,6 +1311,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($script:MelExitRequested -or $Headless -or -not [Environment]::UserInteractive){throw "SIGNED_PROPOSAL_INTERACTIVE_SESSION_REQUIRED"}
     if([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA){throw "SIGNED_PROPOSAL_STA_REQUIRED"}
     Assert-LocalRemoteAccess
+    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $action=[string]$Proposal.action; $payload=$Proposal.payload
     $isAltTab=$action -ceq "windows.input.key" -and [string]$payload.key -eq "ALT+TAB"
     $isTaskbarClick=$action -ceq "windows.taskbar.click"
@@ -1481,6 +1508,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     }
     Assert-LocalRemoteAccess
     if($script:MelExitRequested -or ($action -ne "windows.app.open" -and [MelNative]::GetForegroundWindow() -ne $foreground)){throw "SIGNED_PROPOSAL_FOREGROUND_CHANGED"}
+    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $stage="server_authorize"
     $uri="$Server/api/computer/v1/proposals/control-state?request_id=$([uri]::EscapeDataString($requestId))"
     $auth=Invoke-RestMethod -Uri $uri -Method GET -Headers (Headers) -TimeoutSec 5
@@ -1500,6 +1528,7 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
     if($useSession -and -not (Test-SignedControlSession $session $grantTarget $action $launch -Taskbar:$isTaskbarClick -WindowTarget:$isWindowAction -AltTab:$isAltTab)){
       throw "SIGNED_PROPOSAL_CONTROL_SESSION_ENDED"
     }
+    if (Test-ViaLocalSlotQuarantined) { throw 'SIGNED_PROPOSAL_LOCAL_SLOT_QUARANTINED' }
     $stage="execute"
     if($action -eq "windows.app.open"){
       $current=Resolve-SignedApp $app
@@ -1507,11 +1536,37 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       if($current['item']){
         $current['item'].InvokeVerb()
       }elseif($current['admin_tool']){
-        Start-Process -FilePath $current.id -ArgumentList $current.arguments -ErrorAction Stop
+        # Administrative MMC consoles must not be reported as successful merely
+        # because Start-Process accepted the request. Confirm the launched MMC
+        # process owns a real top-level window before issuing a completed receipt.
+        $adminProcess=Start-Process -FilePath $current.id -ArgumentList $current.arguments -PassThru -ErrorAction Stop
+        $localVerification="unconfirmed"
+        $adminWindowClock=[System.Diagnostics.Stopwatch]::StartNew()
+        do {
+          Assert-LocalRemoteAccess
+          if($script:MelExitRequested){throw "SIGNED_PROPOSAL_STOP_REQUESTED"}
+          try {
+            $adminProcess.Refresh()
+            if(-not $adminProcess.HasExited -and
+               $adminProcess.ProcessName -ceq "mmc" -and
+               $adminProcess.MainWindowHandle -ne [IntPtr]::Zero -and
+               -not [string]::IsNullOrWhiteSpace($adminProcess.MainWindowTitle)){
+              $localVerification="matched"
+              break
+            }
+          } catch {
+            if($_.Exception.Message -like "SIGNED_PROPOSAL_*"){throw}
+          }
+          [System.Windows.Forms.Application]::DoEvents()
+          Start-Sleep -Milliseconds 100
+        } while($adminWindowClock.ElapsedMilliseconds -lt 12000)
+        if($localVerification -cne "matched"){
+          throw "SIGNED_PROPOSAL_ADMIN_WINDOW_NOT_CONFIRMED"
+        }
       }else{
         Start-Process -FilePath $current.id -ErrorAction Stop
+        $localVerification="unconfirmed"
       }
-      $localVerification="unconfirmed"
     }elseif($action -eq "windows.input.drag"){
       Assert-SignedDragPoint $foreground $dragStart
       Assert-SignedDragPoint $foreground $dragEnd
@@ -1750,7 +1805,31 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
 $script:SignedProposalActiveUntil = [DateTime]::MinValue
 function Flush-SignedProposalReceipt {
   $journal = $script:SignedReceiptJournal
-  if (-not [IO.File]::Exists($journal)) { return $true }
+  # The old engine archived unreadable receipts at this fixed sibling path.
+  # Their presence is unresolved evidence, not proof of non-execution.
+  try {
+    [void][IO.File]::GetAttributes($journal + ".invalid")
+    $script:SignedReceiptDeliveryState = "historical_quarantine"
+    return $false
+  } catch {
+    if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {
+      $script:SignedReceiptDeliveryState = "journal_unavailable"
+      return $false
+    }
+  }
+  # File.Exists also returns false for inaccessible paths and directories.
+  # Only an absent leaf may be interpreted as no pending signed receipt.
+  try {
+    $attributes = [IO.File]::GetAttributes($journal)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      $script:SignedReceiptDeliveryState = "journal_unavailable"
+      return $false
+    }
+  } catch {
+    if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return $true }
+    $script:SignedReceiptDeliveryState = "journal_unavailable"
+    return $false
+  }
   if ([DateTime]::UtcNow -lt $script:SignedReceiptRetryAt) { return $false }
   $script:SignedReceiptRetryAt = [DateTime]::UtcNow.AddSeconds(5)
   try {
@@ -1764,30 +1843,83 @@ function Flush-SignedProposalReceipt {
         throw "SIGNED_PROPOSAL_RECEIPT_JOURNAL_INVALID"
       }
     } catch {
-      $quarantine = $journal + ".invalid"
-      if ([IO.File]::Exists($quarantine)) {
-        [IO.File]::Replace($journal,$quarantine,[NullString]::Value)
-      } else {
-        [IO.File]::Move($journal,$quarantine)
-      }
-      $script:SignedReceiptRetryAt = [DateTime]::MinValue
+      # Keep the original encrypted evidence in place. An unreadable
+      # receipt is not a settled action; both execution lanes must wait.
       $script:SignedReceiptDeliveryState = "quarantined"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_QUARANTINED"
-      return $true
+      return $false
     }
     if ($body.computer_id -cne $ComputerId -or
         [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
-      [IO.File]::Delete($journal)
+      # Expiry or a changed device is not proof of non-execution.
+      # Preserve the ciphertext until an authorized reconciliation exists.
       $script:SignedReceiptDeliveryState = "expired_or_device_changed"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_EXPIRED_OR_DEVICE_CHANGED"
-      return $true
+      return $false
     }
     Assert-LocalRemoteAccess
     $ack = Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 2
-    if ($ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or $ack.executed -cne $body.executed) {
+    if ($null -eq $ack -or $ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or
+        $ack.executed -isnot [bool] -or $ack.executed -cne $body.executed) {
       throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
     }
+    # Retain exact original DPAPI ciphertext and the validated ACK fields
+    # before retiring the active journal. This historical archive is not a
+    # LITE action binding or proof that a failed/blocked action never ran.
+    # A partial/conflicting archive vetoes cleanup; never overwrite it.
+    if ($encrypted.Length -le 0 -or $encrypted.Length -gt 65536) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_RECEIPT_SIZE'
+    }
+    $archive = $journal + ".acked-" + [string]$body.request_id + ".bin"
+    $record = [ordered]@{
+      schema='via.signed-receipt-ack-archive.v1'
+      computer_id=[string]$ComputerId
+      request_id=[string]$body.request_id
+      receipt_ciphertext_b64=[Convert]::ToBase64String($encrypted)
+      ack_status='acknowledged'
+      ack_executed=[bool]$ack.executed
+    }
+    # Keep the existing single engine lane lock and protected journal root.
+    # Reject ambiguous/reparse ancestors rather than following an alias.
+    for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($archive))); $null -ne $dir; $dir=$dir.Parent) {
+      if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'SIGNED_PROPOSAL_ARCHIVE_PATH_UNTRUSTED'
+      }
+    }
+    $archivePresent = $false
+    try {
+      $attributes = [IO.File]::GetAttributes($archive)
+      if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+        throw 'SIGNED_PROPOSAL_ARCHIVE_PATH_UNTRUSTED'
+      }
+      $archivePresent = $true
+    } catch {
+      if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { throw }
+    }
+    if (!$archivePresent) { Save-CommandResult $record $archive }
+    $attributes = [IO.File]::GetAttributes($archive)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_PATH_UNTRUSTED'
+    }
+    $archiveInfo = [IO.FileInfo]::new($archive)
+    if ($archiveInfo.Length -le 0 -or $archiveInfo.Length -gt 131072) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_SIZE'
+    }
+    $archiveBytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($archive),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $saved = [Text.Encoding]::UTF8.GetString($archiveBytes) | ConvertFrom-Json
+    if ($null -eq $saved -or @($saved.PSObject.Properties).Count -ne 6 -or
+        $saved.schema -cne $record.schema -or $saved.computer_id -cne $record.computer_id -or
+        $saved.request_id -cne $record.request_id -or $saved.receipt_ciphertext_b64 -cne $record.receipt_ciphertext_b64 -or
+        $saved.ack_status -cne $record.ack_status -or $saved.ack_executed -isnot [bool] -or
+        $saved.ack_executed -cne $record.ack_executed) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_READBACK_MISMATCH'
+    }
+    # Do not retire a journal that changed during the acknowledgement/archive.
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($journal)) -cne $record.receipt_ciphertext_b64) {
+      throw 'SIGNED_PROPOSAL_ARCHIVE_ACTIVE_JOURNAL_CHANGED'
+    }
     [IO.File]::Delete($journal)
+    $script:LastSignedReceiptAckId = [string]$body.request_id
     $script:SignedReceiptRetryAt = [DateTime]::MinValue
     $script:SignedReceiptDeliveryState = "acknowledged"
     $script:SignedReceiptFailure = $null
@@ -1810,9 +1942,86 @@ function Flush-SignedProposalReceipt {
   }
 }
 
+# Read-only candidate for the future native producer. An independently bound
+# nonce and trusted native receipt key are mandatory. Native reported status
+# is NOT a LITE action binding, proof of effect or permission to close a slot.
+# No network, key retrieval, cleanup or retry.
+function Read-ViaAcknowledgedSignedReceipt([string]$RequestId,[byte[]]$ReceiptKey) {
+  if ($RequestId -cnotmatch '^[0-9a-f]{32}$' -or $null -eq $ReceiptKey -or $ReceiptKey.Length -ne 32) { throw 'VIA_NATIVE_CANDIDATE_ARGUMENT' }
+  $journal=[string]$script:SignedReceiptJournal
+  if ([string]::IsNullOrWhiteSpace($journal) -or -not [IO.Path]::IsPathRooted($journal)) { throw 'VIA_NATIVE_CANDIDATE_PATH' }
+  $archive=[IO.Path]::GetFullPath($journal)+'.acked-'+$RequestId+'.bin'
+  $drive=[IO.Path]::GetPathRoot($archive)
+  if ($drive -cnotmatch '^[A-Za-z]:\\$' -or ([IO.DriveInfo]::new($drive)).DriveType -ne [IO.DriveType]::Fixed) { throw 'VIA_NATIVE_CANDIDATE_PATH' }
+  for ($dir=[IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($archive)); $null -ne $dir; $dir=$dir.Parent) {
+    if (!$dir.Exists -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'VIA_NATIVE_CANDIDATE_PATH' }
+  }
+  if ([IO.File]::GetAttributes($archive) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { throw 'VIA_NATIVE_CANDIDATE_PATH' }
+  $stream=[IO.FileStream]::new($archive,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    if ($stream.Length -le 0 -or $stream.Length -gt 131072) { throw 'VIA_NATIVE_CANDIDATE_SIZE' }
+    $cipher=New-Object 'byte[]' ([int]$stream.Length)
+    $offset=0
+    while ($offset -lt $cipher.Length) {
+      $count=$stream.Read($cipher,$offset,$cipher.Length-$offset)
+      if ($count -le 0) { throw 'VIA_NATIVE_CANDIDATE_TRUNCATED' }
+      $offset+=$count
+    }
+    if ($stream.Length -ne $cipher.Length -or ([IO.File]::GetAttributes($archive) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint))) { throw 'VIA_NATIVE_CANDIDATE_CHANGED' }
+    $encoding=[Text.UTF8Encoding]::new($false,$true)
+    $outerText=$encoding.GetString([Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+    $outer=ConvertFrom-Json -InputObject $outerText -ErrorAction Stop
+    if ($null -eq $outer -or @($outer.PSObject.Properties).Count -ne 6 -or
+        $outer.schema -cne 'via.signed-receipt-ack-archive.v1' -or $outer.computer_id -cne $ComputerId -or
+        $outer.request_id -cne $RequestId -or $outer.ack_status -cne 'acknowledged' -or
+        $outer.ack_executed -isnot [bool] -or $outer.receipt_ciphertext_b64 -isnot [string]) { throw 'VIA_NATIVE_CANDIDATE_ARCHIVE_BINDING' }
+    $exactOuter=[ordered]@{schema='via.signed-receipt-ack-archive.v1';computer_id=[string]$ComputerId;request_id=$RequestId;
+      receipt_ciphertext_b64=[string]$outer.receipt_ciphertext_b64;ack_status='acknowledged';ack_executed=[bool]$outer.ack_executed}
+    if ((ConvertTo-Json -InputObject $exactOuter -Compress) -cne $outerText) { throw 'VIA_NATIVE_CANDIDATE_ARCHIVE_FORMAT' }
+    $innerCipher=[Convert]::FromBase64String($outer.receipt_ciphertext_b64)
+    if ($innerCipher.Length -le 0 -or $innerCipher.Length -gt 65536 -or [Convert]::ToBase64String($innerCipher) -cne $outer.receipt_ciphertext_b64) { throw 'VIA_NATIVE_CANDIDATE_INNER_SIZE' }
+    $innerText=$encoding.GetString([Security.Cryptography.ProtectedData]::Unprotect($innerCipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+    $body=ConvertFrom-Json -InputObject $innerText -ErrorAction Stop
+    if ($null -eq $body -or $body.schema -cne 'vi.companion.receipt.v1' -or $body.computer_id -cne $ComputerId -or
+        $body.request_id -cne $RequestId -or $body.executed -isnot [bool] -or $body.execution_verified -isnot [bool] -or
+        $body.executed -cne $outer.ack_executed -or $body.execution_verified -cne $body.executed -or
+        ($body.issued_at -isnot [int] -and $body.issued_at -isnot [long]) -or [long]$body.issued_at -le 0 -or
+        $body.status -cnotin @('completed','blocked','failed','owner_declined') -or
+        $body.executed -cne ($body.status -ceq 'completed') -or $body.signature -isnot [string] -or $body.signature -cnotmatch '^[0-9a-f]{64}$') { throw 'VIA_NATIVE_CANDIDATE_RECEIPT_BINDING' }
+    $canonical=[ordered]@{computer_id=[string]$ComputerId;executed=[bool]$body.executed;execution_verified=[bool]$body.execution_verified;issued_at=[long]$body.issued_at}
+    if ($null -ne $body.PSObject.Properties['local_verification']) {
+      if (!$body.executed -or $body.local_verification -cnotin @('matched','unconfirmed')) { throw 'VIA_NATIVE_CANDIDATE_VERIFICATION' }
+      $canonical['local_verification']=[string]$body.local_verification
+    }
+    if ($null -ne $body.PSObject.Properties['reason']) {
+      if ($body.status -cnotin @('blocked','failed') -or [string]$body.reason -cnotmatch '^(SIGNED_PROPOSAL_[A-Z_]{1,64}|APP_OUTSIDE_LOCAL_ALLOWLIST|APP_NOT_MAPPED|REMOTE_ACCESS_DISABLED_LOCALLY|NATIVE_ACTION_ERROR)$') { throw 'VIA_NATIVE_CANDIDATE_REASON' }
+      $canonical['reason']=[string]$body.reason
+    }
+    $canonical['request_id']=$RequestId
+    $canonical['schema']='vi.companion.receipt.v1'
+    $canonical['status']=[string]$body.status
+    $mac=[Security.Cryptography.HMACSHA256]::new($ReceiptKey)
+    try { $expected=[BitConverter]::ToString($mac.ComputeHash($encoding.GetBytes((ConvertTo-Json -InputObject $canonical -Compress)))).Replace('-','').ToLowerInvariant() }
+    finally { $mac.Dispose() }
+    $diff=0
+    for ($i=0;$i -lt 64;$i++) { $diff=$diff -bor ([int][char]$expected[$i] -bxor [int][char]$body.signature[$i]) }
+    if ($diff -ne 0) { throw 'VIA_NATIVE_CANDIDATE_SIGNATURE' }
+    $canonical['signature']=[string]$body.signature
+    if ((ConvertTo-Json -InputObject $canonical -Compress) -cne $innerText) { throw 'VIA_NATIVE_CANDIDATE_RECEIPT_FORMAT' }
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try {
+      return [pscustomobject]@{native_request_id=$RequestId;status=[string]$body.status;executed=[bool]$body.executed;
+        local_verification=[string]$body.local_verification;issued_at=[long]$body.issued_at;
+        archive_sha256=[BitConverter]::ToString($hash.ComputeHash($cipher)).Replace('-','').ToLowerInvariant();
+        receipt_sha256=[BitConverter]::ToString($hash.ComputeHash($innerCipher)).Replace('-','').ToLowerInvariant()}
+    } finally { $hash.Dispose() }
+  } finally { $stream.Dispose() }
+}
+
 function Poll-SignedProposalOnce([int]$WaitMs = 0) {
   try {
     if (-not (Flush-SignedProposalReceipt)) { return }
+    if (Test-ViaLocalSlotQuarantined) { return }
     if(((Get-Date)-$script:SignedProposalCapabilitiesAt).TotalSeconds -ge 30){
       $caps=Invoke-MelJson -Path "/api/computer/v1/proposals/capabilities" -Method "GET" -TimeoutSec 8
       if($caps.ok -ne $true -or $caps.schema -ne "vi.companion.proposal-capabilities.v1" -or $caps.computer_id -cne $ComputerId){throw "SIGNED_PROPOSAL_CAPABILITIES_INVALID"}
@@ -1830,6 +2039,7 @@ function Poll-SignedProposalOnce([int]$WaitMs = 0) {
     if([string]::IsNullOrWhiteSpace($json)){return}
     $proposal=ConvertFrom-Json -InputObject $json -ErrorAction Stop
     if($null -ne $proposal -and [string]$proposal.nonce -cmatch '^[0-9a-f]{32}$'){
+      Start-ViaExecutionIntent "signed" ([string]$proposal.nonce)
       Invoke-SignedProposal $proposal $script:SignedProposalKey
       $script:SignedProposalActiveUntil = [DateTime]::UtcNow.AddSeconds(10)
     }
@@ -2076,6 +2286,19 @@ function Publish-DevExecutorView {
   $target = Join-Path $MelDir 'dev-executor-view.json'
   try {
     $view = Get-DevExecutorDisplay
+    # Optional IPC enrichment must never suppress the existing liveness view.
+    # Older/test contexts can lack the IPC state; report unavailable, not READY.
+    $view.local_status_state = 'UNAVAILABLE'
+    try {
+      $view.local_status_engine_version = $Version
+      $view.local_status_engine_start_ms = [DateTimeOffset]::new((Get-Process -Id $PID -ErrorAction Stop).StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+      $view.local_status_contract = 'v1'
+      if ($script:MelExitRequested -or $script:LocalStatusRemoteHalted -eq $true -or -not (Get-SignedControlGrant -Extended)) {
+        $view.local_status_state = 'STOPPED'
+      } elseif ($script:LocalStatusRemoteHalted -eq $false -and -not $Headless -and [Environment]::UserInteractive) {
+        try { Assert-LocalRemoteAccess; $view.local_status_state = 'READY' } catch {}
+      }
+    } catch { $view.local_status_state = 'UNAVAILABLE' }
     $view.engine_pid = $PID
     $view.observed_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $view.request_id = $script:DevExecutorLastRequest
@@ -2111,6 +2334,8 @@ function Send-Heartbeat {
   }
   $body = @{
     engine_version = $Version
+    local_only_ollama_contract = 'v1'
+    local_only_model_digest_contract = 'v1'
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
     windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
@@ -3826,13 +4051,61 @@ catch {
 }
 
 
+function Assert-OllamaCloudDisabled {
+  # Only the running local Ollama server can confirm that its cloud features
+  # are disabled. Config files alone do not prove a restart applied them.
+  $handler = New-Object System.Net.Http.HttpClientHandler
+  $handler.AllowAutoRedirect = $false
+  $handler.UseProxy = $false
+  $client = [System.Net.Http.HttpClient]::new($handler)
+  $client.Timeout = [TimeSpan]::FromSeconds(4)
+  try {
+    $reply = $client.GetAsync("http://127.0.0.1:11434/api/status").GetAwaiter().GetResult()
+    try {
+      if (-not $reply.IsSuccessStatusCode) { throw "OLLAMA_STATUS_UNVERIFIED" }
+      $status = ConvertFrom-Json -InputObject ($reply.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+      if ($null -eq $status.cloud -or $status.cloud.disabled -isnot [bool] -or -not $status.cloud.disabled) {
+        throw "OLLAMA_CLOUD_NOT_DISABLED"
+      }
+    } finally { $reply.Dispose() }
+  } catch { throw "SOVEREIGNTY_AI_LOCAL_ONLY_CLOUD_UNVERIFIED" }
+  finally { $client.Dispose() }
+}
+
+function Get-StrictLocalOllamaJson {
+  param([ValidateSet("tags","ps")][string]$Route)
+  $handler = New-Object System.Net.Http.HttpClientHandler
+  $handler.AllowAutoRedirect = $false
+  $handler.UseProxy = $false
+  $client = [System.Net.Http.HttpClient]::new($handler)
+  $client.Timeout = [TimeSpan]::FromSeconds(4)
+  try {
+    $reply = $client.GetAsync("http://127.0.0.1:11434/api/" + $Route).GetAwaiter().GetResult()
+    try {
+      if (-not $reply.IsSuccessStatusCode) { throw "SOVEREIGNTY_AI_LOCAL_METADATA_UNAVAILABLE" }
+      return ConvertFrom-Json -InputObject ($reply.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+    } finally { $reply.Dispose() }
+  } finally { $client.Dispose() }
+}
+
 function Get-SovereigntyLocalAiState {
-  param([switch]$NoBootstrap,[string]$Profile="light")
+  param([switch]$NoBootstrap,[string]$Profile="light",[switch]$RequireLocalOnly,
+    [string]$PinnedModel="",[string]$PinnedDigest="")
+  $pinned = -not [string]::IsNullOrWhiteSpace($PinnedDigest) -or -not [string]::IsNullOrWhiteSpace($PinnedModel)
+  if ($pinned -and (-not $NoBootstrap -or -not $RequireLocalOnly -or $Profile -cne "light" -or
+      $PinnedModel -cnotmatch '^[A-Za-z0-9_.:/-]{1,120}$' -or $PinnedModel -match 'cloud' -or
+      $PinnedDigest -cnotmatch '^[a-f0-9]{64}$')) {
+    throw "SOVEREIGNTY_AI_PINNED_MODEL_INVALID"
+  }
+  if ($RequireLocalOnly -and -not $NoBootstrap) { throw "SOVEREIGNTY_AI_LOCAL_ONLY_NO_BOOTSTRAP_REQUIRED" }
   $base = "http://127.0.0.1:11434"
   $requested = ([string]$env:MEL_LOCAL_AI_MODEL).Trim()
   $bootstrapModel = if ([string]::IsNullOrWhiteSpace($requested)) { "qwen2.5:1.5b" } else { $requested }
 
-  $tags = Test-SovereigntyLocalAiEndpoint 4
+  if ($pinned -and -not [string]::IsNullOrWhiteSpace($requested) -and $requested -cne $PinnedModel) {
+    throw "SOVEREIGNTY_AI_MODEL_NOT_ALLOWED"
+  }
+  $tags = if ($RequireLocalOnly) { Get-StrictLocalOllamaJson -Route "tags" } else { Test-SovereigntyLocalAiEndpoint 4 }
   if ($null -eq $tags) {
     # Chat fallback MUST NOT launch an installation, server or model pull.
     if ($NoBootstrap) { throw "SOVEREIGNTY_AI_LOCAL_ENGINE_UNAVAILABLE" }
@@ -3869,8 +4142,22 @@ function Get-SovereigntyLocalAiState {
       try { $size = [long]$_.size } catch {}
       -not [string]::IsNullOrWhiteSpace($name) -and $size -gt 0 -and $size -le $maxBytes
     } | Sort-Object -Property @{Expression={[long]$_.size}})
+    if ($RequireLocalOnly) {
+      $eligible = @($eligible | Where-Object {
+        ([string]$_.name) -notmatch 'cloud' -and
+        ($null -eq $_.PSObject.Properties['remote_host'] -or [string]::IsNullOrWhiteSpace([string]$_.PSObject.Properties['remote_host'].Value)) -and
+        ($null -eq $_.PSObject.Properties['remote_model'] -or [string]::IsNullOrWhiteSpace([string]$_.PSObject.Properties['remote_model'].Value))
+      })
+    }
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
       $eligible = @($eligible | Where-Object { [string]$_.name -eq $requested })
+    }
+    if ($pinned) {
+      $eligible = @($eligible | Where-Object { [string]$_.name -ceq $PinnedModel })
+      if ($eligible.Count -ne 1 -or $null -eq $eligible[0].PSObject.Properties['digest'] -or
+          ([string]$eligible[0].digest -creplace '^sha256:','') -cne $PinnedDigest) {
+        throw "SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH"
+      }
     }
     if ($eligible.Count -lt 1) { throw "SOVEREIGNTY_AI_LOCAL_MODEL_OVER_BUDGET_OR_NOT_INSTALLED" }
     $model = [string]$eligible[0].name
@@ -3899,7 +4186,7 @@ function Get-SovereigntyLocalAiState {
     $model = [string]$models[0]
   }
 
-  return @{ endpoint=$base; model=[string]$model; installed_models=$models }
+  return @{ endpoint=$base; model=[string]$model; installed_models=$models; model_digest=$(if ($pinned) { $PinnedDigest } else { $null }) }
 }
 
 
@@ -3923,7 +4210,7 @@ function Get-LocalGpuConsent {
   } catch { return $false }
 }
 
-function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs) {
+function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs,[bool]$strictLocal=$false,[string]$commandId="") {
   # Native PowerShell Invoke-RestMethod is blocking. Use cancellable local
   # HttpClient I/O and re-check the owner's config while Ollama generates.
   # Cancellation is requested at the HTTP transport, not falsely asserted
@@ -3932,7 +4219,13 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
   $maxMs = [long]([Math]::Max(1,[Math]::Min(80,$timeoutSec)) * 1000)
   $endMs = if ($deadlineMs -gt 0) { [Math]::Min($deadlineMs,$nowMs+$maxMs) } else { $nowMs+$maxMs }
   if ($endMs -le $nowMs) { throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" }
-  $client = New-Object System.Net.Http.HttpClient
+  if ($strictLocal) {
+    if ($uri -cne "http://127.0.0.1:11434/api/chat") { throw "SOVEREIGNTY_AI_LOCAL_ONLY_ENDPOINT_INVALID" }
+    $handler = New-Object System.Net.Http.HttpClientHandler
+    $handler.AllowAutoRedirect = $false
+    $handler.UseProxy = $false
+    $client = [System.Net.Http.HttpClient]::new($handler)
+  } else { $client = New-Object System.Net.Http.HttpClient }
   $cts = New-Object System.Threading.CancellationTokenSource
   $content = [System.Net.Http.StringContent]::new($json,[Text.Encoding]::UTF8,"application/json")
   try {
@@ -3947,6 +4240,13 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       $cts.Cancel()
       throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED"
     }
+    if ($strictLocal) { Assert-OllamaCloudDisabled }
+    if ($commandId) {
+      try { Assert-ActiveRemoteCommand $commandId }
+      catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+    }
+    if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) { throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" }
+    $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
     $pending = $client.PostAsync($uri,$content,$cts.Token)
     while (-not $pending.IsCompleted) {
       $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -3960,12 +4260,21 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
         $cts.Cancel()
         throw "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED"
       }
+      if ($commandId -and $nowMs -ge $nextAuthorityCheck) {
+        try { Assert-ActiveRemoteCommand $commandId }
+        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+        $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
+      }
       Start-Sleep -Milliseconds 300
     }
     $httpResponse = $pending.GetAwaiter().GetResult()
     try {
       if (-not $httpResponse.IsSuccessStatusCode) { throw "SOVEREIGNTY_AI_LOCAL_HTTP_FAILED" }
       $responseText = $httpResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+      if ($commandId) {
+        try { Assert-ActiveRemoteCommand $commandId }
+        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+      }
       # The network task may finish between two 300ms polls. A completed
       # HTTP request must not bypass the same owner and deadline checks.
       if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) {
@@ -3992,6 +4301,13 @@ function Assert-SovereigntyAiPreflight([string]$operation,$payload,[string]$prof
   # Older direct owner commands without deadlines retain their existing
   # behavior, while server-originated jobs always carry a bounded deadline.
   if ($operation -ne "invoke") { return }
+  # MAX2 may request the existing light profile, never elevate the saved
+  # owner profile. Recheck both before bootstrap and before local inference.
+  if ($null -ne $payload -and $payload.PSObject.Properties.Name -contains "required_compute_profile") {
+    if ([string]$payload.required_compute_profile -cne "light" -or $profile -cne "light") {
+      throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE"
+    }
+  }
   $deadline = 0L
   try { $deadline = [long]$payload.owner_inference_deadline_ms } catch {}
   if ($deadline -gt 0 -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $deadline) {
@@ -4000,11 +4316,26 @@ function Assert-SovereigntyAiPreflight([string]$operation,$payload,[string]$prof
   if ((Get-LocalComputeProfile) -ne $profile) { throw "LOCAL_COMPUTE_PROFILE_CHANGED" }
 }
 
-function Perform-SovereigntyAi([string]$operation,$payload) {
+function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId="") {
   # Check owner consent and any deadline before Ollama bootstrap/install.
   $profile = Get-LocalComputeProfile
   Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
-  $state = Get-SovereigntyLocalAiState -NoBootstrap:($operation -eq "invoke") -Profile $profile
+  $strictLocal = ($operation -eq "invoke" -and $null -ne $payload.PSObject.Properties['local_only'] -and $payload.local_only -is [bool] -and $payload.local_only)
+  if ($strictLocal) { Assert-OllamaCloudDisabled }
+  $pinnedDigest = ""
+  $pinnedModel = ""
+  if ($operation -eq "invoke" -and $null -ne $payload.PSObject.Properties['model_digest']) {
+    if (-not $strictLocal -or $payload.model_digest -isnot [string] -or
+        [string]$payload.model_digest -cnotmatch '^[a-f0-9]{64}$' -or
+        $null -eq $payload.PSObject.Properties['model'] -or
+        $payload.model -isnot [string] -or [string]$payload.model -cnotmatch '^[A-Za-z0-9_.:/-]{1,120}$') {
+      throw "SOVEREIGNTY_AI_PINNED_MODEL_INVALID"
+    }
+    $pinnedDigest = [string]$payload.model_digest
+    $pinnedModel = [string]$payload.model
+    Assert-ActiveRemoteCommand $commandId
+  }
+  $state = Get-SovereigntyLocalAiState -NoBootstrap:($operation -eq "invoke") -Profile $profile -RequireLocalOnly:$strictLocal -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest
   # Bootstrap is a separate operation and can take time: do not begin
   # generation after the caller's deadline or after an owner opt-out.
   Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
@@ -4069,11 +4400,31 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
       $deadlineMs = 0L
       try { $deadlineMs = [long]$payload.owner_inference_deadline_ms } catch {}
       try {
-        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs
+        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal -commandId $(if ($pinnedDigest) { $commandId } else { "" })
       } catch {
         $code = [string]$_.Exception.Message
-        if ($code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED") { throw $code }
+        if ($code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED") { throw $code }
         throw "SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED"
+      }
+      if ($strictLocal) {
+        if (($null -ne $response.PSObject.Properties['remote_host'] -and -not [string]::IsNullOrWhiteSpace([string]$response.remote_host)) -or
+            ($null -ne $response.PSObject.Properties['remote_model'] -and -not [string]::IsNullOrWhiteSpace([string]$response.remote_model))) {
+          throw "SOVEREIGNTY_AI_LOCAL_ONLY_REMOTE_RESULT"
+        }
+      }
+      if ($pinnedDigest) {
+        # Verify the exact installed manifest again after the bounded inference.
+        # This is local engine evidence, not independent GPU or neuron proof.
+        if ($null -eq $response.PSObject.Properties['model'] -or [string]$response.model -cne $pinnedModel -or
+            $null -eq $response.PSObject.Properties['done'] -or $response.done -isnot [bool] -or -not $response.done -or
+            $null -eq $response.PSObject.Properties['done_reason'] -or [string]$response.done_reason -cne "stop") {
+          throw "SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE"
+        }
+        Assert-OllamaCloudDisabled
+        $after = Get-SovereigntyLocalAiState -NoBootstrap -Profile $profile -RequireLocalOnly -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest
+        if ([string]$after.model_digest -cne $pinnedDigest -or (Get-LocalComputeProfile) -cne $profile -or
+            (Get-LocalGpuConsent) -ne $gpuConsent) { throw "SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH" }
+        Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
       }
       $text = ([string]$response.message.content).Trim()
       if ([string]::IsNullOrWhiteSpace($text)) { throw "SOVEREIGNTY_AI_LOCAL_EMPTY_RESPONSE" }
@@ -4092,7 +4443,9 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
       $gpuVramBytes = 0L
       $gpuEvidence = "UNVERIFIED"
       try {
-        $resident = Invoke-RestMethod -Uri ($state.endpoint + "/api/ps") -Method "GET" -TimeoutSec 3 -ErrorAction Stop
+        $resident = if ($strictLocal) { Get-StrictLocalOllamaJson -Route "ps" } else {
+          Invoke-RestMethod -Uri ($state.endpoint + "/api/ps") -Method "GET" -TimeoutSec 3 -ErrorAction Stop
+        }
         foreach ($modelRow in @($resident.models)) {
           if ([string]$modelRow.name -eq [string]$state.model) {
             $candidateVram = [Math]::Max(0L,[long]$modelRow.size_vram)
@@ -4104,12 +4457,13 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
           }
         }
       } catch {}
-      return @{
+      $result = @{
         action="sovereignty.ai.invoke"
         backend="ollama-localhost"
         model=[string]$state.model
         text=$text
         network_scope="localhost-only"
+        ollama_cloud_disabled=$strictLocal
         inference_metrics=@{
           output_tokens=$generatedTokens
           eval_duration_ns=$evalDurationNs
@@ -4118,6 +4472,13 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
           gpu_evidence=$gpuEvidence
         }
       }
+      if ($pinnedDigest) {
+        Assert-ActiveRemoteCommand $commandId
+        Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
+        if ((Get-LocalGpuConsent) -ne $gpuConsent) { throw "LOCAL_GPU_CONSENT_CHANGED" }
+        $result.model_digest = $pinnedDigest
+      }
+      return $result
     }
     default { throw "SOVEREIGNTY_AI_OPERATION_NOT_SUPPORTED" }
   }
@@ -4582,6 +4943,7 @@ function Assert-ActiveRemoteCommand([string]$commandId) {
   # the connection or authorization probe cannot be verified.
   if ($script:MelExitRequested) { throw "COMPUTER_LOCAL_STOP_ACTIVE" }
   Assert-LocalRemoteAccess
+  if (Test-ViaLocalSlotQuarantined) { throw "COMPUTER_LOCAL_SLOT_QUARANTINED" }
   if ([string]::IsNullOrWhiteSpace($commandId)) { throw "COMPUTER_CONTROL_COMMAND_REQUIRED" }
   try {
     $uri = "$Server/api/computer/v1/control-state?command_id=$([uri]::EscapeDataString($commandId))"
@@ -4933,7 +5295,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     if ($planSchema -ne "mel.sovereignty.local-command/v1") { throw "SOVEREIGNTY_COMMAND_SCHEMA_REQUIRED" }
     if ($action.StartsWith("sovereignty.ai.")) {
       $op = $action.Substring("sovereignty.ai.".Length)
-      return Perform-SovereigntyAi $op $step.payload
+      return Perform-SovereigntyAi $op $step.payload $commandId
     }
     if ($action.StartsWith("sovereignty.runtime.")) {
       $op = $action.Substring("sovereignty.runtime.".Length)
@@ -5592,6 +5954,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
 $script:ResultJournal = Join-Path (Join-Path $env:LOCALAPPDATA "MEL") ("result-" + ($ComputerId -replace '[^a-zA-Z0-9_.-]','_') + ".bin")
 $script:SignedReceiptJournal = $script:ResultJournal + ".signed"
 $script:CommandQueueState = "starting"
+$script:LocalStatusRemoteHalted = $null
 $script:SignedReceiptRetryAt = [DateTime]::MinValue
 function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
   if ([System.IO.File]::Exists($Journal)) { throw "COMPUTER_RESULT_PENDING_ALREADY" }
@@ -5613,8 +5976,244 @@ function Save-CommandResult($body,[string]$Journal = $script:ResultJournal) {
     if ([System.IO.File]::Exists($temp)) { [System.IO.File]::Delete($temp) }
   }
 }
+# One exclusive file handle covers both lanes, receipt drains and claims.
+# Keep the lock file permanently; deleting it would allow split ownership.
+# An inaccessible or ambiguous lock path never grants admission.
+function Enter-ViaExecutionCycle {
+  $path = $script:ResultJournal + ".lane-lock"
+  $lease = $null
+  try {
+    try {
+      $attributes = [IO.File]::GetAttributes($path)
+      if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $null }
+    } catch {
+      if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { return $null }
+    }
+    $lease = [IO.FileStream]::new($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    $attributes = [IO.File]::GetAttributes($path)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { $lease.Dispose(); return $null }
+    return $lease
+  } catch {
+    if ($null -ne $lease) { $lease.Dispose() }
+    return $null
+  }
+}
+# Pure activation proposal codec: exact agreed candidate bytes, no OS access,
+# authority, network, signing or action. The caller must supply independently
+# verified observations and a real local grant; hashes alone grant nothing.
+function Get-ViaLocalBindingDigest([string[]]$Lines) {
+  $sha=[Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($Lines -join "`n") + "`n"))).Replace('-','').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+}
+function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
+  $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','action_id','attempt',
+    'slot_id','slot_revision','slot_until_unix_ms','observed_unix_ms','valid_until_unix_ms','grant_evidence_sha256',
+    'client_sha256','native_sha256','engine_sha256','foreground_hwnd','foreground_pid','foreground_thread','foreground_creation_filetime')
+  if ($null -eq $Fields -or $Fields.Count -ne $names.Count -or $NativeNonce -cnotmatch '\A[0-9a-f]{32}\z' -or
+      $NativeNonce -ceq ('0'*32)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
+  $f=[ordered]@{}
+  foreach ($name in $names) {
+    if ($Fields.Keys -cnotcontains $name -or $Fields[$name] -isnot [string]) { throw 'VIA_LOCAL_BINDING_FIELD' }
+    $value=$Fields[$name]
+    if ($name -clike '*_sha256' -or $name -cin @('action_id','slot_id')) {
+      if ($value -cnotmatch '\A[0-9a-f]{64}\z' -or $value -ceq ('0'*64)) { throw 'VIA_LOCAL_BINDING_HASH_INVALID' }
+    } else {
+      [long]$number=0
+      if ($value -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+          -not [long]::TryParse($value,[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture,[ref]$number) -or $number -le 0) { throw 'VIA_LOCAL_BINDING_NUMBER' }
+      if ($name -cin @('pid','thread','session','foreground_pid','foreground_thread') -and $number -gt [int]::MaxValue) { throw 'VIA_LOCAL_BINDING_NUMBER' }
+    }
+    $f[$name]=$value
+  }
+  $observed=[long]$f.observed_unix_ms; $until=[long]$f.valid_until_unix_ms
+  if ([long]$f.attempt -gt 4 -or $f.hwnd -ceq $f.foreground_hwnd -or $until -le $observed -or
+      $until-$observed -gt 5000 -or $until -gt [long]$f.slot_until_unix_ms) { throw 'VIA_LOCAL_BINDING_CONTEXT' }
+  $payload=Get-ViaLocalBindingDigest @('via.local-action.activation-payload.v1','windows.window.activate',$f.hwnd,'notepad')
+  $target=Get-ViaLocalBindingDigest @('via.local-action.activation-target.v1',$f.hwnd,$f.pid,$f.thread,$f.session,$f.creation_filetime,'notepad',$f.image_sha256,$f.title_sha256)
+  $context=Get-ViaLocalBindingDigest @('via.local-action.activation-context.v1',$f.action_id,$f.attempt,$payload,$target,$NativeNonce,
+    $f.slot_id,$f.slot_revision,$f.slot_until_unix_ms,$f.observed_unix_ms,$f.valid_until_unix_ms,$f.grant_evidence_sha256,
+    $f.client_sha256,$f.native_sha256,$f.engine_sha256,$f.foreground_hwnd,$f.foreground_pid,$f.foreground_thread,$f.foreground_creation_filetime,'LOCAL_ONLY')
+  return [pscustomobject]@{payload_sha256=$payload;target_sha256=$target;context_sha256=$context;fields=$f}
+}
+
+# In-process preflight state, single engine STA only. No marker, disk
+# write, lane acquisition or action at issue/seal. Restart invalidates all
+# outstanding nonces. These helpers are deliberately not exposed by IPC.
+$script:ViaLocalPreflight=$null
+function New-ViaLocalPreflightNonce {
+  $prior=$script:ViaLocalPreflight
+  if ($null -ne $prior -and $prior.clock.ElapsedMilliseconds -lt 5000) { throw 'VIA_LOCAL_PREFLIGHT_BUSY' }
+  $script:ViaLocalPreflight=$null
+  $nonce=[Guid]::NewGuid().ToString('N')
+  $script:ViaLocalPreflight=[pscustomobject]@{nonce=$nonce;clock=[Diagnostics.Stopwatch]::StartNew();binding=$null}
+  return $nonce
+}
+function Get-ViaLocalPreflightState([string]$NativeNonce) {
+  $state=$script:ViaLocalPreflight
+  if ($null -eq $state -or $state.nonce -cne $NativeNonce -or $state.clock.ElapsedMilliseconds -ge 5000) { throw 'VIA_LOCAL_PREFLIGHT_UNKNOWN_OR_EXPIRED' }
+  return $state
+}
+# Internal caller must obtain verified fields and a real owner grant after
+# issuance. Merely sealing hashes is not authentication or consent.
+function Seal-ViaLocalPreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -ne $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_ALREADY_SEALED' }
+  $binding=Get-ViaLocalActivationBinding $Fields $NativeNonce
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+  $state.binding=$binding
+  # Return only copies of scalar values, not the retained mutable dictionary.
+  return [pscustomobject]@{native_nonce=$NativeNonce;payload_sha256=$binding.payload_sha256;target_sha256=$binding.target_sha256;context_sha256=$binding.context_sha256}
+}
+# Compare exact freshly checked fields against the independently retained
+# preflight. Caller must perform real peer/owner/target/slot verification.
+# This helper is called only under the engine's execution lease in production.
+function Consume-ViaLocalPreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -eq $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_NOT_SEALED' }
+  $binding=Get-ViaLocalActivationBinding $Fields $NativeNonce
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+  if ($binding.payload_sha256 -cne $state.binding.payload_sha256 -or $binding.target_sha256 -cne $state.binding.target_sha256 -or
+      $binding.context_sha256 -cne $state.binding.context_sha256 -or $ExpectedContextHash -cne $state.binding.context_sha256) { throw 'VIA_LOCAL_PREFLIGHT_BINDING_MISMATCH' }
+  # Consume before disk write: any later failure forbids reuse of this nonce.
+  $script:ViaLocalPreflight=$null
+  return $binding
+}
+
+# Local-only preparation primitive for the future authenticated adapter.
+# No production caller yet: this is NOT admission, consent, execution,
+# terminal evidence, or permission to clear the quarantine marker.
+# The adapter must independently bind the original action bytes, authenticate
+# the peer and recheck STOP/consent/slot/target before any native side effect.
+# This function owns the actual shared lane lock; caller owns the returned
+# live handle, and must dispose it on every exit. The marker survives disposal.
+function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
+  if ($null -eq $Fields -or [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
+  # Use the same fixed local directory and file names as the existing engine.
+  if (Test-ViaLocalSlotQuarantined) { throw 'VIA_LOCAL_BINDING_QUARANTINED' }
+  $directory=[IO.Path]::GetFullPath($MelDir)
+  if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory -or
+      $script:SignedReceiptJournal -cne ($script:ResultJournal+'.signed')) { throw 'VIA_LOCAL_BINDING_JOURNAL_PATH' }
+  $lease=Enter-ViaExecutionCycle
+  if ($null -eq $lease) { throw 'VIA_LOCAL_BINDING_LANE_BUSY' }
+  $handedOff=$false
+  try {
+    if ((Test-ViaLocalSlotQuarantined) -or (Test-ViaExecutionIntentPending)) { throw 'VIA_LOCAL_BINDING_PENDING' }
+    foreach ($pending in @($script:ResultJournal,$script:SignedReceiptJournal,($script:SignedReceiptJournal+'.invalid'))) {
+      try { [void][IO.File]::GetAttributes($pending); throw 'VIA_LOCAL_BINDING_PENDING' }
+      catch { if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { throw } }
+    }
+    $leaf=[IO.Path]::GetFileName($script:ResultJournal)
+    $quarantine=[IO.Directory]::EnumerateFileSystemEntries($directory,($leaf+'.quarantine-*'),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
+    try { if ($quarantine.MoveNext()) { throw 'VIA_LOCAL_BINDING_PENDING' } }
+    finally { $quarantine.Dispose() }
+    # Revalidate the exact retained nonce, not a nonce chosen by the client.
+    # No native side effect is implemented here. A real adapter still must
+    # authenticate, verify consent, STOP, target and slot under this lease.
+    $session=[Diagnostics.Process]::GetCurrentProcess()
+    try { $engineSession=$session.SessionId } finally { $session.Dispose() }
+    if ($engineSession -le 0 -or [string]$Fields['session'] -cne $engineSession.ToString([Globalization.CultureInfo]::InvariantCulture)) { throw 'VIA_LOCAL_BINDING_SESSION' }
+    $binding=Consume-ViaLocalPreflight $Fields $NativeNonce $ExpectedContextHash
+    $nonce=$NativeNonce
+    $record=[ordered]@{
+      schema='via.native-local-pending-binding.v1'; state='PREPARED_UNCERTAIN_NO_REPLAY'
+      device_id=[string]$ComputerId; action_id=$binding.fields.action_id; attempt=[int]$binding.fields.attempt
+      payload_sha256=$binding.payload_sha256; target_sha256=$binding.target_sha256; context_sha256=$binding.context_sha256
+      native_nonce=$nonce; engine_pid=[int]$PID; engine_session=[int]$engineSession
+      issued_unix=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); mode='LOCAL_ONLY'
+      activation_fields=$binding.fields
+    }
+    $marker=Join-Path $directory 'via-local-slot-unreconciled.v1'
+    # Existing create-only DPAPI journal writer; preserve any partial/conflicting
+    # marker. Never delete or retry an uncertain binding in this primitive.
+    Save-CommandResult $record $marker
+    if ([IO.File]::GetAttributes($marker) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { throw 'VIA_LOCAL_BINDING_MARKER_PATH' }
+    $stream=[IO.FileStream]::new($marker,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try {
+      if ($stream.Length -le 0 -or $stream.Length -gt 65536) { throw 'VIA_LOCAL_BINDING_MARKER_SIZE' }
+      $cipher=New-Object 'byte[]' ([int]$stream.Length); $offset=0
+      while ($offset -lt $cipher.Length) {
+        $count=$stream.Read($cipher,$offset,$cipher.Length-$offset)
+        if ($count -le 0) { throw 'VIA_LOCAL_BINDING_MARKER_TRUNCATED' }
+        $offset+=$count
+      }
+      $encoding=[Text.UTF8Encoding]::new($false,$true)
+      $saved=$encoding.GetString([Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))
+      $expected=$record | ConvertTo-Json -Depth 12 -Compress
+      if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
+    } finally { $stream.Dispose() }
+    $result=[pscustomobject]@{lease=$lease;binding=$record}
+    $handedOff=$true
+    return $result
+  } finally { if (-not $handedOff) { $lease.Dispose() } }
+}
+
+# A single durable pre-action intent is shared by the two polling lanes.
+# Only its creating process can retire it on a matching terminal ACK.
+# A restarted process must preserve it pending authorized reconciliation.
+function Test-ViaExecutionIntentPending {
+  try {
+    [void][IO.File]::GetAttributes($script:ResultJournal + ".intent")
+    return $true
+  } catch {
+    return ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException])
+  }
+}
+function Start-ViaExecutionIntent([string]$Lane,[string]$RequestId) {
+  if ($Lane -cnotin @("generic","signed") -or [string]::IsNullOrWhiteSpace($RequestId)) { throw "EXECUTION_INTENT_ID_INVALID" }
+  if (Test-ViaExecutionIntentPending) { throw "EXECUTION_INTENT_PENDING" }
+  $intent = @{schema="via.execution-intent.v1";device_id=$ComputerId;lane=$Lane;request_id=$RequestId;token=[Guid]::NewGuid().ToString("N")}
+  Save-CommandResult $intent ($script:ResultJournal + ".intent")
+  $script:LastGenericReceiptAckId = $null
+  $script:LastSignedReceiptAckId = $null
+  $script:OwnedExecutionIntent = $intent
+}
+function Complete-ViaExecutionIntent {
+  $intent = $script:OwnedExecutionIntent
+  if ($null -eq $intent) { return }
+  $ackId = if ($intent.lane -ceq "generic") { $script:LastGenericReceiptAckId } else { $script:LastSignedReceiptAckId }
+  if ([string]$ackId -cne [string]$intent.request_id) { return }
+  $path = $script:ResultJournal + ".intent"
+  $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($path),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $stored = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+  if ($stored.schema -cne $intent.schema -or $stored.device_id -cne $intent.device_id -or $stored.lane -cne $intent.lane -or
+      $stored.request_id -cne $intent.request_id -or $stored.token -cne $intent.token) { throw "EXECUTION_INTENT_MISMATCH" }
+  [IO.File]::Delete($path)
+  $script:OwnedExecutionIntent = $null
+}
+$script:OwnedExecutionIntent = $null
+$script:LastGenericReceiptAckId = $null
+$script:LastSignedReceiptAckId = $null
 function Flush-CommandResult {
-  if (-not [System.IO.File]::Exists($script:ResultJournal)) { return $true }
+  # Historical quarantine is unresolved execution evidence. A missing active
+  # journal alone cannot authorize another claim after a restart.
+  try {
+    $journalFolder = [IO.Path]::GetDirectoryName($script:ResultJournal)
+    $journalLeaf = [IO.Path]::GetFileName($script:ResultJournal)
+    $quarantine = [IO.Directory]::EnumerateFileSystemEntries($journalFolder,($journalLeaf + ".quarantine-*"),[IO.SearchOption]::TopDirectoryOnly).GetEnumerator()
+    try {
+      if ($quarantine.MoveNext()) {
+        $script:CommandQueueState = "historical_quarantine"
+        return $false
+      }
+    } finally { $quarantine.Dispose() }
+  } catch {
+    $script:CommandQueueState = "journal_read_failed"
+    return $false
+  }
+  try {
+    $attributes = [IO.File]::GetAttributes($script:ResultJournal)
+    if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+      $script:CommandQueueState = "journal_read_failed"
+      return $false
+    }
+  } catch {
+    if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return $true }
+    $script:CommandQueueState = "journal_read_failed"
+    return $false
+  }
   $failureState = "journal_read_failed"
   try {
     $encrypted = [System.IO.File]::ReadAllBytes($script:ResultJournal)
@@ -5649,10 +6248,12 @@ function Flush-CommandResult {
       }
       $archive = $script:ResultJournal + ".quarantine-" + [Guid]::NewGuid().ToString("N")
       [System.IO.File]::Move($script:ResultJournal,$archive)
+      $script:CommandQueueState = "historical_quarantine"
       Write-Warning "MEL_RESULT_QUARANTINED_TERMINAL"
-      return $true
+      return $false
     }
     [System.IO.File]::Delete($script:ResultJournal)
+    $script:LastGenericReceiptAckId = [string]$body.command_id
     return $true
   } catch {
     $script:CommandQueueState = $failureState
@@ -5820,6 +6421,7 @@ function Process-Command($command) {
   $script:CommandAppCleanup = $null
   $isRemoteGui = [string]$command.plan.schema -in @('mel.devices.computer-use.v1','mel.devices.pc-control.v1')
   try {
+    if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
     if ([string]$command.plan.schema -eq 'mel.devices.computer-use.v1' -and $command.plan.cleanup_on_completion -eq $true) {
       if ([string]::IsNullOrWhiteSpace([string]$command.session_id) -or [string]$command.session_id -cne [string]$command.plan.session_id) {
         throw "CLEANUP_SESSION_MISMATCH"
@@ -5854,6 +6456,7 @@ function Process-Command($command) {
       return
     }
     foreach ($step in @($command.plan.steps)) {
+      if (Test-ViaLocalSlotQuarantined) { throw 'COMPUTER_LOCAL_SLOT_QUARANTINED' }
       if ($isRemoteGui) { Assert-ActiveRemoteCommand ([string]$command.id) }
       $outputs += ,(Perform-Step $step ([string]$command.id) ([string]$command.plan.schema))
     }
@@ -5921,34 +6524,86 @@ $script:ExpressUiWatch = $null
 try {
 while (-not $script:MelExitRequested) {
   if ($ParentPid -gt 0 -and -not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }
+  $executionCycle = $null
+  $retryDelayMs = 0
   try {
     $failureState = "supervision_failed"
     Update-CompanionSupervision
+    $failureState = "execution_cycle_unavailable"
+    $executionCycle = Enter-ViaExecutionCycle
+    if ($null -eq $executionCycle) {
+      $script:CommandQueueState = "execution_cycle_unavailable"
+      $retryDelayMs = 2000
+      continue
+    }
     $failureState = "proposal_poll_failed"
     $proposalWait = if ($script:ProposalWakeSocket.State -ne [System.Net.WebSockets.WebSocketState]::Open -and [DateTime]::UtcNow -lt $script:SignedProposalActiveUntil) { 900 } else { 0 }
     $proposalCycle = [System.Diagnostics.Stopwatch]::StartNew()
+    # Drain both journals before either lane can claim a new action.
+    # Evaluate independently so one pending receipt cannot starve the other.
+    $script:LastGenericReceiptAckId = $null
+    $script:LastSignedReceiptAckId = $null
+    $genericReceiptReady = Flush-CommandResult
+    $signedReceiptReady = Flush-SignedProposalReceipt
+    Complete-ViaExecutionIntent
+    if (-not $genericReceiptReady -or -not $signedReceiptReady) {
+      $script:CommandQueueState = "receipt_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
+      $retryDelayMs = 2000
+      continue
+    }
     Poll-SignedProposalOnce $proposalWait
-    # Do not claim another action while a completed action has no receipt.
-    if (-not (Flush-CommandResult)) { Start-Sleep -Seconds 2; continue }
+    # A signed action may have produced a new unacknowledged receipt.
+    if (-not (Flush-SignedProposalReceipt)) {
+      $script:CommandQueueState = "receipt_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    if (-not (Flush-CommandResult)) { $retryDelayMs = 2000; continue }
+    Complete-ViaExecutionIntent
+    if (Test-ViaExecutionIntentPending) {
+      $script:CommandQueueState = "execution_intent_pending"
+      $retryDelayMs = 2000
+      continue
+    }
+    if (Test-ViaLocalSlotQuarantined) {
+      $script:CommandQueueState = "local_slot_quarantined"
+      $retryDelayMs = 2000
+      continue
+    }
     $failureState = "claim_failed"
     $reply = Invoke-MelJson -Path "/api/computer/v1/commands" -Method "GET"
     if ($null -eq $reply -or $reply.ok -isnot [bool] -or $reply.ok -ne $true) { throw "COMPUTER_CLAIM_ACK_INVALID" }
-    if ($reply.halted -eq $true) {
+    $script:LocalStatusRemoteHalted = ($reply.halted -eq $true)
+    if ($script:LocalStatusRemoteHalted) {
       $script:CommandQueueState = "halted"
-      Start-Sleep -Seconds 2
+      Publish-DevExecutorView
+      $retryDelayMs = 2000
       continue
     }
     if ($null -ne $reply.command) {
       $failureState = "processing_failed"
       $script:CommandQueueState = "executing"
+      Start-ViaExecutionIntent "generic" ([string]$reply.command.id)
       Process-Command $reply.command
+      Complete-ViaExecutionIntent
       if ($script:CommandQueueState -eq "executing") { $script:CommandQueueState = "completed" }
       continue
     }
     $script:CommandQueueState = "idle"
   } catch {
     $script:CommandQueueState = $failureState
-    Start-Sleep -Seconds 3
+    $retryDelayMs = 3000
+    continue
+  } finally {
+    # Never reserve the PC while waiting to retry a claim or receipt.
+    # The durable intent/journals and quarantine veto remain authoritative.
+    if ($null -ne $executionCycle) { $executionCycle.Dispose() }
+    if ($retryDelayMs -gt 0) { Start-Sleep -Milliseconds $retryDelayMs }
   }
   $idleDelay = if ($proposalWait -gt 0 -and $proposalCycle) { [Math]::Max(200, 1200 - [int]$proposalCycle.ElapsedMilliseconds) } else { 1200 }
   Wait-ProposalWake $idleDelay

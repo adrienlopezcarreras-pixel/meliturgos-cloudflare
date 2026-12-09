@@ -132,13 +132,13 @@ test('predeploy refresh creates the backup on the GitHub runner and keeps the Wo
   assert.match(refreshBlock, /CURRENT_PRODUCTION_SHA:-/);
   assert.match(refreshBlock, /timeout 180s npx wrangler deploy --config/);
   const refreshCleanupArm = refreshBlock.indexOf('REFRESH_CREATED=1', refreshBlock.indexOf('Arm cleanup before deploy'));
-  const refreshDeploy = refreshBlock.indexOf('for SIDECAR_DEPLOY_ATTEMPT in $(seq 1 3)');
+  const refreshDeploy = refreshBlock.indexOf('if timeout 180s npx wrangler deploy --config');
   assert.ok(refreshCleanupArm >= 0 && refreshDeploy > refreshCleanupArm, 'cleanup must be armed before a bounded refresher deploy');
   assert.match(refreshBlock, /predeploy-refresh-deploy\.log 2>&1; then[\s\S]*SIDECAR_DEPLOYED=1/);
-  assert.match(refreshBlock, /for SIDECAR_DEPLOY_ATTEMPT in \$\(seq 1 3\)/);
-  assert.match(refreshBlock, /grep -Fq '\[code: 10007\]'/);
-  assert.match(refreshBlock, /grep -Fq "Uploaded \$\{REFRESH_NAME\}"/);
-  assert.match(refreshBlock, /SIDECAR_DEPLOY_ATTEMPT.*-ge 3[\s\S]*exit 53/);
+  assert.match(refreshBlock, /node scripts\/complete-ephemeral-worker-route\.mjs "\$\{REFRESH_NAME\}" \/tmp\/predeploy-refresh-deploy\.log/);
+
+
+  assert.match(refreshBlock, /Ephemeral sidecar deploy or exact-route recovery failed\.[\s\S]*exit 53/);
   assert.match(refreshBlock, /test "\$\{SIDECAR_DEPLOYED\}" = "1"/);
   assert.match(refreshBlock, /--var "MEL_PREDEPLOY_BACKUP_REFRESH_TOKEN:\$\{REFRESH_TOKEN\}"/);
   assert.doesNotMatch(refreshBlock, /wrangler secret put MEL_PREDEPLOY_BACKUP_REFRESH_TOKEN/);
@@ -246,10 +246,11 @@ test('predeploy refresh creates the backup on the GitHub runner and keeps the Wo
   assert.match(binderBlock, /\/prepare/);
   assert.match(binderBlock, /predeploy-backup-verified\.marker/);
   const binderCleanupArm = binderBlock.indexOf('BINDER_CREATED=1', binderBlock.indexOf('Arm cleanup before deploy'));
-  const binderDeploy = binderBlock.indexOf('for DEPLOY_ATTEMPT in $(seq 1 8); do');
+  const binderDeploy = binderBlock.indexOf('if timeout 180s npx wrangler deploy --config');
   assert.ok(binderCleanupArm >= 0 && binderDeploy > binderCleanupArm, 'cleanup must be armed before a bounded binder deploy');
-  assert.match(binderBlock, /code: 10007/);
-  assert.match(binderBlock, /predeploy-binder-deploy\.log 2>&1; then[\s\S]*cat \/tmp\/predeploy-binder-deploy\.log[\s\S]*exit 54/);
+  assert.match(binderBlock, /node scripts\/complete-ephemeral-worker-route\.mjs "\$\{BINDER_NAME\}" \/tmp\/predeploy-binder-deploy\.log/);
+  assert.match(binderBlock, /predeploy-binder-deploy\.log 2>&1; then[\s\S]*node scripts\/complete-ephemeral-worker-route\.mjs[\s\S]*exit 54/);
+  assert.doesNotMatch(binderBlock, /cat \/tmp\/predeploy-binder-deploy\.log/);
   assert.match(binderBlock, /BINDER_DEPLOYED\}" != "1" \][\s\S]*exit 54/);
   assert.match(binderBlock, /--var "MEL_PREDEPLOY_BINDER_TOKEN:\$\{BINDER_TOKEN\}"/);
   assert.doesNotMatch(binderBlock, /wrangler secret put MEL_PREDEPLOY_BINDER_TOKEN/);
@@ -265,8 +266,9 @@ test('automatic releases preserve owner MAX state and manual releases can reques
   const max = source.indexOf('      - name: Re-enable MAX 100% after verified autonomous release');
   assert.ok(browser >= 0 && safeStop > browser && max > safeStop, 'safe-stop must run after live proofs and before any optional MAX re-enable');
   const restore = "(env.OWNER_MAX_AUTORELEASE == 'true' || env.PREVIOUS_MAX_AUTONOMY == 'true')";
-  assert.ok(source.includes("if: success() && !" + restore), 'safe stop unless MAX is restored');
-  assert.equal(source.split("if: success() && " + restore).length - 1, 1);
+  assert.ok(source.includes("if: success() && (steps.certification.outputs.verified != 'true' || env.MEDIA_PROOF_VERIFIED != 'true' || !" + restore + " || env.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true')"), 'safe stop unless legacy MAX is restored, media proof is verified, and no MAX2 reauthorization is required');
+  assert.equal(source.split("if: success() && steps.certification.outputs.verified == 'true' && env.MEDIA_PROOF_VERIFIED == 'true' && " + restore + " && env.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'").length - 1, 1);
+  assert.match(source.slice(source.indexOf('      - name: Automatic rollback on failed production verification')), /PREDEPLOY_MAX2_REAUTH_REQUIRED:-false/,'rollback must also preserve the MAX2 reauthorization barrier');
   assert.match(source, /if: success\(\) && steps\.restore_max\.outputs\.restored == 'true'/, 'kick only after an actual restore');
   assert.match(source, /'PREVIOUS_MAX_AUTONOMY='\+String\(maxAutonomy\)/, 'pre-deploy MAX state comes from the captured control (a paused owner stays paused)');
   assert.match(source, /paused=true, max_autonomy=false/);
@@ -338,8 +340,8 @@ test('predeploy binder retries only Cloudflare 1042 propagation while enforcing 
  const end=source.indexOf('      - name: Prepare encrypted Media Vault secrets for exact deployment',start);
  assert.ok(start>=0&&end>start,'predeploy backup must be ordered before real deployment');
  const block=source.slice(start,end);
- assert.match(block,/for DEPLOY_ATTEMPT in \$\(seq 1 8\)/);
- assert.match(block,/code: 10007/);
+ assert.match(block,/if timeout 180s npx wrangler deploy --config/);
+ assert.match(block,/node scripts\/complete-ephemeral-worker-route\.mjs/);
  assert.match(block,/if \[ "\$\{BINDER_DEPLOYED\}" != "1" \]; then\s+exit 54/);
  assert.match(block,/for ATTEMPT in \$\(seq 1 20\)/);
  assert.match(block,/error code:\[\[:space:\]\]\*1042/);
@@ -356,4 +358,41 @@ test('predeploy binder retries only Cloudflare 1042 propagation while enforcing 
  assert.match(block,/if \[ "\$\{PREPARED\}" != "1" \]; then\s+exit 54/);
  assert.match(block,/predeploy-backup-verified\.marker/);
  assert.doesNotMatch(block,/for ATTEMPT in \$\(seq 1 4\)/);
+});
+
+
+test('10007 route recovery uses the already uploaded exact ephemeral Worker without another upload', async () => {
+  const { isPostUploadSubdomainRace, completeEphemeralRoute } = await import('../scripts/complete-ephemeral-worker-route.mjs');
+  const name='mel-pd-48317979245-1';
+  const log='Uploaded '+name+' (1.69 sec)\nA request to the Cloudflare API (/accounts/***/workers/scripts/'+name+'/subdomain) failed.\nThis Worker does not exist on your account. [code: 10007]';
+  assert.equal(isPostUploadSubdomainRace(log,name),true);
+  assert.equal(isPostUploadSubdomainRace(log.replace('Uploaded','Uploading'),name),false);
+  assert.equal(isPostUploadSubdomainRace(log.replace('/subdomain)','/deployments)'),name),false);
+  assert.equal(isPostUploadSubdomainRace(log.replace('10007','10000'),name),false);
+  assert.equal(isPostUploadSubdomainRace("Cannot read properties of null (reading 'tag')",name),false);
+  assert.equal(isPostUploadSubdomainRace(log,'mel-pd-48317979245-2'),false);
+  assert.equal(isPostUploadSubdomainRace(log+'\n[code: 10000]',name),false);
+  const accountId='a'.repeat(32), token='test-token';
+  const base={name,log,accountId,token,runId:'48317979245',runAttempt:'1',sleep:async()=>{}};
+  const calls=[];
+  const result=await completeEphemeralRoute({...base, request:async(url,options)=>{
+    calls.push(url);
+    assert.equal(url,'https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/scripts/'+name+'/subdomain');
+    assert.equal(options.method,'POST');
+    assert.equal(options.redirect,'error');
+    assert.deepEqual(JSON.parse(options.body),{enabled:true,previews_enabled:false});
+    return calls.length===1 ? Response.json({success:false,errors:[{code:10007}]},{status:404}) :
+      Response.json({success:true,result:{enabled:true,previews_enabled:false}});
+  }});
+  assert.deepEqual(result,{ok:true,attempts:2});
+  assert.equal(calls.length,2);
+  let denied=0;
+  await assert.rejects(completeEphemeralRoute({...base,request:async()=>{denied++;return Response.json({success:false},{status:403});}}),/EPHEMERAL_ROUTE_UPDATE_REJECTED/);
+  assert.equal(denied,1);
+  let exhausted=0;
+  await assert.rejects(completeEphemeralRoute({...base,request:async()=>{exhausted++;return Response.json({success:false,errors:[{code:10007}]},{status:404});}}),/EPHEMERAL_ROUTE_PROPAGATION_TIMEOUT/);
+  assert.equal(exhausted,8);
+  await assert.rejects(completeEphemeralRoute({...base,runAttempt:'2',request:async()=>assert.fail('wrong identity')}),/EPHEMERAL_ROUTE_IDENTITY_INVALID/);
+  await assert.rejects(completeEphemeralRoute({...base,log:'10007',request:async()=>assert.fail('unproved upload')}),/EPHEMERAL_ROUTE_UPLOAD_NOT_PROVEN/);
+  await assert.rejects(completeEphemeralRoute({...base,request:async()=>Response.json({success:true,result:{enabled:false,previews_enabled:false}})}),/EPHEMERAL_ROUTE_UPDATE_REJECTED/);
 });

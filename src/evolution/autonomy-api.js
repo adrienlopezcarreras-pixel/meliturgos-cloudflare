@@ -177,6 +177,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isPause = url.pathname === '/api/gen2/autonomy/pause';
   const isResume = url.pathname === '/api/gen2/autonomy/resume';
   const isMax = url.pathname === '/api/gen2/autonomy/max' || url.pathname === '/api/gen2/autonomy/owner-max';
+  const isMax2Repair = url.pathname === '/api/gen2/autonomy/max2-repair';
   const isLaunchReadiness = url.pathname === '/api/gen2/autonomy/launch-readiness';
   const isLaunchPrepare = url.pathname === '/api/gen2/autonomy/launch-prepare';
   const isSovereignty = url.pathname === '/api/gen2/autonomy/sovereignty';
@@ -184,7 +185,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   const isActivityReset = url.pathname === '/api/gen2/autonomy/activity/reset';
   const isMaintenanceInspect = url.pathname === '/api/gen2/autonomy/maintenance/inspect';
   const isCouncilOwner = url.pathname === '/api/gen2/autonomy/council-owner-approval';
-  if (!isPublicControl && !isState && !isActivity && !isActivityReset && !isMaintenanceInspect && !isCouncilOwner && !isTick && !isPause && !isResume && !isMax && !isLaunchReadiness && !isLaunchPrepare && !isSovereignty) return null;
+  if (!isPublicControl && !isState && !isActivity && !isActivityReset && !isMaintenanceInspect && !isCouncilOwner && !isTick && !isPause && !isResume && !isMax && !isMax2Repair && !isLaunchReadiness && !isLaunchPrepare && !isSovereignty) return null;
 
   if (isPublicControl) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
@@ -198,6 +199,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       updated_at: control.updated_at,
       owner_control_version: control.owner_control_version,
       max_remembered: control.max_remembered === true,
+      max2_release_reauthorization_required: control.max2_release_reauthorization_required === true || control.max2_cutover != null,
       owner_stopped: isOwnerAutonomyStop(control),
       repairing: Boolean(control.repair) && !control.repair_invalid,
       repair_state_invalid: control.repair_invalid === true,
@@ -210,6 +212,13 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   const auth = requireAuth(request, env);
   if (!auth.ok) return auth.response;
+
+  if (isMax2Repair) {
+    // Separate owner-authenticated candidate operation. This route never
+    // calls prepareLaunch or schedules a runtime tick.
+    const {handleMax2RepairOwnerRequest}=await import('./max2-repair-revision.js');
+    return handleMax2RepairOwnerRequest(request,env,{fetchImpl});
+  }
 
   if (isState) {
     if (request.method !== 'GET') return Response.json({ ok: false, code: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { allow: 'GET' } });
@@ -440,8 +449,17 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
   if (isMax) {
     const body = await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
+    const max2Requested=Object.hasOwn(body||{},'max2_cutover');
+    if(max2Requested&&(!enabled||env.MEL_MAX2_RUNTIME_ENABLED!=='true'))
+      return Response.json({ok:false,code:'MAX2_CUTOVER_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
+    if(max2Requested&&body.max2_cutover?.executionPolicy==='LOCAL_ONLY'&&env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')
+      return Response.json({ok:false,code:'MAX2_LOCAL_RUNTIME_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
+    if(max2Requested&&body.max2_cutover?.executionPolicy==='LOCAL_ONLY'&&body.max2_cutover?.localPublication===true&&env.MEL_MAX2_LOCAL_PUBLICATION_ENABLED!=='true')
+      return Response.json({ok:false,code:'MAX2_LOCAL_PUBLICATION_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
+    if(max2Requested&&body.max2_cutover?.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')
+      return Response.json({ok:false,code:'MAX2_REPAIR_RUNTIME_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
-    if (enabled && current.max_autonomy === true && current.paused !== true) {
+    if (enabled && current.max_autonomy === true && current.paused !== true && !max2Requested) {
       const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
       return Response.json({
         ok: true,
@@ -477,7 +495,9 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       launch_gate_digest: prepared?.readiness?.gate_digest,
       memoryState: autonomyControlState,
       ...(enabled ? { expected_updated_at: current.updated_at } : {}),
+      ...(max2Requested?{max2_cutover_request:body.max2_cutover}:{}),
     }); } catch (error) {
+      if(error?.code==='MAX2_CUTOVER_AUTHORITY_REQUIRED')return Response.json({ok:false,code:error.code},{status:409,headers:{'cache-control':'no-store'}});
       if (error?.code !== 'AUTONOMY_CONTROL_CHANGED') throw error;
       return Response.json({ok:false,code:'AUTONOMY_CONTROL_CHANGED'}, {status:409,headers:{'cache-control':'no-store'}});
     }

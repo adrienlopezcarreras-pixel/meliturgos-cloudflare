@@ -1715,3 +1715,19 @@ test('authenticated GEN2 tick forwards only a validated existing mission selecto
   }
   assert.equal(calls,1);
 });
+
+
+test('MAX2 release preflight is exact-SHA, read-only and never a launch or inference proof',async()=>{
+ const observed=Date.now()-100;
+ const row={id:'private-device',platform:'windows',halted:0,last_seen_at:observed,metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',local_only_ollama_contract:'v1',engine_heartbeat_at:observed,local_compute_telemetry:{observed_at:observed,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}})};
+ const DB={prepare(sql){assert.match(sql,/^SELECT /);assert.doesNotMatch(sql,/mel_ai_neuron|computer_commands/);return {all:async()=>({results:[row]}),bind:()=>({first:async()=>row})};}};
+ const sha='b'.repeat(40),request=(headers={})=>new Request('https://mel.test/api/internal/release-launch-bootstrap',{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify({phase:'max2-local-preflight'})});
+ const env={DB,MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,MEL_PARALLEL_PROOF_TOKEN:'c'.repeat(64),MEL_DEPLOYED_GIT_SHA:sha,MEL_INFERENCE:'local-pc',AI:{run:async()=>assert.fail('provider forbidden')}};
+ const deps={prepare:async()=>assert.fail('no launch prepare'),setControl:async()=>assert.fail('no control mutation'),runAutonomyTick:async()=>assert.fail('no tick')};
+ assert.equal((await maybeHandleReleaseLaunchBootstrap(request(),env,deps)).status,401);
+ assert.equal((await maybeHandleReleaseLaunchBootstrap(request({'x-mel-parallel-proof':'c'.repeat(64)}),env,deps)).status,403);
+ const call=async()=>await (await maybeHandleReleaseLaunchBootstrap(request({'x-mel-launch-bootstrap':TOKEN}),env,deps)).json();
+ let proof=await call();assert.equal(proof.ok,true);assert.equal(proof.deployed_sha,sha);assert.equal(proof.schema,'mel.max2.local-release-preflight/v1');assert.equal(proof.local_readiness,'READY');assert.equal(proof.mode_selected,true);assert.equal(proof.runtime_enabled,false);assert.equal(proof.local_runtime_enabled,false);assert.equal(proof.production_readiness,false);assert.equal(proof.activation_authorized,false);assert.equal(proof.provider_invocation_attempted,false);assert.equal(proof.cloud_invocation_allowed,false);assert.equal(proof.autonomy_started,false);assert.equal(JSON.stringify(proof).includes('private-device'),false);
+ const metadata=JSON.parse(row.metadata);metadata.local_compute_telemetry.cpu_percent=15;row.metadata=JSON.stringify(metadata);
+ proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');assert.equal(proof.production_readiness,false);
+});

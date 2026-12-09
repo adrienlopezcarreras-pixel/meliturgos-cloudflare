@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkDag, DevJobWorkDagStore } from '../../src/work/work-dag.js';
+import { createWorkDag, DevJobWorkDagStore, signWorkDagCheckpoint } from '../../src/work/work-dag.js';
 import { runMax2BoundedWorkDag } from '../../src/evolution/max2-bounded-workdag-executor.js';
 import { AUTONOMY_RUNTIME_LEASE_KEY } from '../../src/evolution/autonomy-runtime-lease.js';
 import { MAINTENANCE_FENCE_ID } from '../../src/maintenance/maintenance-gate.js';
 
 const sha = 'a'.repeat(40);
 const env = { DB: { prepare() {} }, AI: { __melNeuronBudget: true, __melTrackedCutover: true, run: async () => ({}) } };
-const leaseDb = { prepare(sql) { return { bind(key) { return { first: async () => key === AUTONOMY_RUNTIME_LEASE_KEY ? { status: 'LEASED:max2-owner', last_seen: Date.now() + 60_000, metadata_json: JSON.stringify({ kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: Date.now() + 60_000 }) } : key === MAINTENANCE_FENCE_ID ? { status: 'CLEAR' } : null }; } }; } };
+const leaseDb = { prepare(sql) { return { bind(key) { return { first: async () => { const expires = Date.now() + 60_000; return key === AUTONOMY_RUNTIME_LEASE_KEY ? { status: 'LEASED:max2-owner', last_seen: expires, metadata_json: JSON.stringify({ kind: 'AUTONOMY_RUNTIME_LEASE', expires_at: expires }) } : key === MAINTENANCE_FENCE_ID ? { status: 'CLEAR' } : null; } }; } }; } };
 const store = dag => ({ atomicCompareAndSwap: true, load: async () => dag, save: async next => next, saveIfUnchanged: async next => next });
 const call = overrides => runMax2BoundedWorkDag({
   env, store: store(null), executors: {}, candidateSha: sha,
@@ -96,4 +96,90 @@ test('rejects loss of canonical D1 lease even when caller fence claims success',
     verifyFence: async () => true,
   }), { code: 'WORK_DAG_LEASE_LOST' });
   assert.equal(reads, 0);
+});
+
+import { Max2D1WorkDagCasStore } from '../../src/evolution/max2-d1-workdag-cas-store.js';
+import { D1DevJobRepository } from '../../src/dev/d1-dev-job-repository.js';
+import { sqliteD1 } from '../helpers/sqlite-d1.mjs';
+
+test('canonical SQL CAS adapter executes exactly once without an unsafe save method', async () => {
+  const db = sqliteD1();
+  try {
+    const repository = new D1DevJobRepository(db);
+    const job = await repository.create({ id: 'mission-1', requested_by: 'owner', goal: 'MAX2 SQL integration' });
+    const initial = await new DevJobWorkDagStore(repository, job.id).save(createWorkDag({
+      id: 'sql-dag', jobId: job.id, goal: job.goal, candidateSha: sha,
+      candidateBranch: 'candidate/mel-clean-autonomy',
+      nodes: [{ id: 'one', kind: 'TASK', idempotent: false }],
+    }));
+    const cas = new Max2D1WorkDagCasStore(repository, job.id);
+    assert.equal(typeof cas.save, 'undefined');
+    let calls = 0;
+    const executors = { TASK: async () => { calls++; return { artifacts: [{ type: 'test' }] }; } };
+    const completed = await call({ store: cas, executors });
+    assert.equal(completed.status, 'COMPLETED');
+    assert.equal((await cas.load()).integrity_sha256, completed.integrity_sha256);
+    await call({ store: cas, executors });
+    assert.equal(calls, 1);
+    await assert.rejects(cas.saveIfUnchanged(initial, initial), { code: 'WORK_DAG_LEASE_LOST' });
+  } finally { db.close(); }
+});
+
+test('interrupted idempotent MAX2 node cannot replay an ambiguous provider action', async () => {
+  const dag = createWorkDag({
+    id: 'interrupted', jobId: 'mission-1', goal: 'ambiguous', candidateSha: sha,
+    candidateBranch: 'candidate/mel-clean-autonomy',
+    nodes: [{ id: 'one', kind: 'AUGMENTIO', idempotent: true }],
+  });
+  dag.nodes[0].status = 'RUNNING';
+  dag.nodes[0].attempts = 1;
+  const signed = await signWorkDagCheckpoint(dag);
+  let writes = 0, calls = 0;
+  await assert.rejects(call({
+    store: { atomicCompareAndSwap: true, load: async () => signed,
+      saveIfUnchanged: async next => { writes++; return next; } },
+    executors: { AUGMENTIO: async () => { calls++; } },
+  }), { code: 'MAX2_INTERRUPTED_NODE_RECONCILIATION_REQUIRED' });
+  assert.equal(writes, 0);
+  assert.equal(calls, 0);
+});
+
+test('canonical D1 CAS store runs and resumes a bounded DAG without unsafe legacy save', async () => {
+  const db = sqliteD1();
+  try {
+    const repo = new D1DevJobRepository(db);
+    const job = await repo.create({id:'max2-cas-integration',goal:'isolated bounded DAG'});
+    await repo.update(job.id,{status:'TEACHER_APPROVED',candidate_branch:'candidate/mel-clean-autonomy'});
+    const seed = new DevJobWorkDagStore(repo,job.id);
+    await seed.save(createWorkDag({id:'dag-cas-integration',jobId:job.id,goal:'two local steps',
+      candidateBranch:'candidate/mel-clean-autonomy',candidateSha:sha,
+      nodes:[{id:'one',kind:'TASK',idempotent:true},{id:'two',kind:'TASK',depends_on:['one'],idempotent:true}]}));
+    const cas = new Max2D1WorkDagCasStore(repo,job.id);
+    assert.equal(typeof cas.save,'undefined');
+    let executions=0;
+    const run=()=>call({jobId:job.id,store:cas,executors:{TASK:async()=>({artifacts:[{type:'test',n:++executions}]})}});
+    const first=await run();
+    assert.equal(first.nodes[0].status,'COMPLETED');
+    assert.equal(first.nodes[1].status,'PENDING');
+    const second=await run();
+    assert.equal(second.status,'COMPLETED');
+    const third=await run();
+    assert.equal(third.status,'COMPLETED');
+    assert.equal(executions,2);
+  } finally { db.close(); }
+});
+
+test('bounded runner uses the invocation clock for every canonical lease check',async()=>{
+ const acquiredAt=Date.parse('2026-12-03T10:00:00Z');
+ let clock=acquiredAt;
+ const expires=acquiredAt+90000;
+ const db={prepare(){return {bind(key){return {first:async()=>key===AUTONOMY_RUNTIME_LEASE_KEY?
+  {status:'LEASED:max2-owner',last_seen:expires,metadata_json:JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:expires})}:null};}};}};
+ let reads=0;
+ const s={atomicCompareAndSwap:true,load:async()=>{reads++;return null;},saveIfUnchanged:async()=>{throw Error('unexpected write');}};
+ await assert.rejects(call({leaseDb:db,store:s,now:()=>clock}),{code:'MAX2_WORK_DAG_BINDING_MISMATCH'});
+ assert.equal(reads,1);
+ clock=expires;
+ await assert.rejects(call({leaseDb:db,store:s,now:()=>clock}),{code:'WORK_DAG_LEASE_LOST'});
+ assert.equal(reads,1);
 });

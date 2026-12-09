@@ -675,3 +675,50 @@ test('PowerShell request-key lookup reads existing command without submitting ag
  assert.equal(both.result.isError,true);
  assert.match(both.result.content[0].text,/INVALID_POWERSHELL_WAIT_ARGUMENTS/);
 });
+
+test('LOCAL_ONLY MCP profile never advertises or dispatches the remote tools', async()=>{
+ const calls=[
+  ['mel_companion_status',{}],
+  ['mel_companion_propose',{computer_id:'win-1',action:'windows.input.click',payload:{x:1,y:1}}],
+  ['mel_companion_powershell_exec',{computer_id:'win-1',command:'Get-Date'}],
+  ['mel_companion_powershell_wait',{computer_id:'win-1',command_id:'00000000-0000-0000-0000-000000000001',wait_ms:0}]
+ ];
+ for(const mode of ['1','true','LOCAL_ONLY','']){
+  const replies=await request([
+   {jsonrpc:'2.0',id:1,method:'tools/list'},
+   ...calls.map(([name,args],i)=>({jsonrpc:'2.0',id:i+2,method:'tools/call',params:{name,arguments:args}}))
+  ],{MEL_MCP_LOCAL_ONLY:mode,MEL_MCP_SERVER_URL:'https://mel.example.test/',
+    MEL_MCP_OWNER_TOKEN:'local-fixture-secret',NODE_OPTIONS:'--import=./tests/fixtures/mel-mcp-fetch-mock.mjs'});
+  assert.deepEqual(replies[0].result.tools,[]);
+  for(const reply of replies.slice(1)){
+   assert.equal(reply.result.isError,true);
+   assert.equal(reply.result.content[0].text,'MEL_MCP_REMOTE_TRANSPORT_DISABLED_LOCAL_ONLY');
+  }
+ }
+ for(const mode of ['0','false']){
+  const [reply]=await request([{jsonrpc:'2.0',id:1,method:'tools/list'}],{MEL_MCP_LOCAL_ONLY:mode});
+  assert.equal(reply.result.tools.length,4);
+ }
+});
+
+test('Windows launcher local-only profile works without remote credentials and keeps remote validation', {skip:process.platform!=='win32'}, async()=>{
+ const run=async(mode)=>{
+  const env={...process.env,MEL_MCP_LOCAL_ONLY:mode};
+  delete env.MEL_MCP_SERVER_URL;
+  delete env.MEL_MCP_OWNER_TOKEN;
+  const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-File','windows-companion/Start-MEL-Companion-MCP.ps1'],{cwd:process.cwd(),env,stdio:['pipe','pipe','pipe']});
+  let stdout='',stderr='';
+  child.stdout.on('data',x=>stdout+=x);
+  child.stderr.on('data',x=>stderr+=x);
+  child.stdin.on('error',()=>{});
+  child.stdin.end(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n');
+  const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve)});
+  return {code,stdout,stderr};
+ };
+ const local=await run('1');
+ assert.equal(local.code,0,local.stderr);
+ assert.deepEqual(JSON.parse(local.stdout.trim()).result.tools,[]);
+ const remote=await run('0');
+ assert.notEqual(remote.code,0);
+ assert.match(remote.stderr,/MEL_MCP_CONFIGURATION_MISSING/);
+});

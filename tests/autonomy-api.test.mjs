@@ -288,3 +288,18 @@ test('first explicit owner launch may atomically create an absent control row', 
     await assert.rejects(setOwnerMaxAutonomy(DB,{enabled:true,paused:false,source:'owner-ui-launch-gate',expected_updated_at:null}),e=>e?.code==='AUTONOMY_CONTROL_CHANGED');
   } finally {DB.close();}
 });
+
+
+test('MAX2 pilot selection remains authenticated and deployment-disabled by default',async()=>{
+ const f=fixture();
+ const body=JSON.stringify({enabled:true,max2_cutover:{schema:'mel.max2.cutover-request/v1',confirm:true}});
+ const request=authorization=>new Request('http://mel/api/gen2/autonomy/max',{method:'POST',
+  headers:{'content-type':'application/json',...(authorization?{authorization}:{})},body});
+ const options={repository:f.repository,autonomyControlState:{control:null},prepareLaunch:async()=>{throw Error('must not launch');}};
+ assert.equal((await maybeHandleAutonomyApi(request(),f.env,options)).status,401);
+ const blocked=await maybeHandleAutonomyApi(request(authHeader()),f.env,options);
+ assert.equal(blocked.status,409);
+ assert.equal((await blocked.json()).code,'MAX2_CUTOVER_DISABLED');
+ assert.equal(options.autonomyControlState.control,null);
+ assert.equal(f.aiCalls.length,0);
+});

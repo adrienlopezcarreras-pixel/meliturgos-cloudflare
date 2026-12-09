@@ -103,7 +103,25 @@ test('signed receipt uses the server receipt v1 canonical field order', () => {
 });
 
 test('signed proposal polling runs inside the existing Companion supervision loop', () => {
-  assert.match(asset, /Update-CompanionSupervision\s+\$failureState = "proposal_poll_failed"\s+\$proposalWait[\s\S]*?Poll-SignedProposalOnce \$proposalWait/);
+  const start = asset.lastIndexOf('while (-not $script:MelExitRequested) {');
+  assert.ok(start >= 0, 'main supervision loop missing');
+  const loop = asset.slice(start);
+  const ordered = ['Update-CompanionSupervision', '$executionCycle = Enter-ViaExecutionCycle',
+    '$genericReceiptReady = Flush-CommandResult', '$signedReceiptReady = Flush-SignedProposalReceipt',
+    'if (Test-ViaExecutionIntentPending)', 'Poll-SignedProposalOnce $proposalWait',
+    'if (-not (Flush-SignedProposalReceipt))', 'if (-not (Flush-CommandResult))',
+    'if (Test-ViaExecutionIntentPending)', 'Invoke-MelJson -Path "/api/computer/v1/commands"',
+    'Start-ViaExecutionIntent "generic"', 'Process-Command $reply.command',
+    'finally {', '$executionCycle.Dispose()'];
+  let prior = -1;
+  for (const step of ordered) {
+    const pos = loop.indexOf(step, prior + 1);
+    assert.ok(pos > prior, 'missing or misordered supervision step: ' + step);
+    prior = pos;
+  }
+  assert.match(loop, /if \(\$null -eq \$executionCycle\) \{[^}]*continue\s*\}/);
+  const poll = asset.slice(asset.indexOf('function Poll-SignedProposalOnce'), asset.indexOf('function Get-ExpressUiSnapshot'));
+  assert.match(poll, /Start-ViaExecutionIntent "signed" \(\[string\]\$proposal\.nonce\)\s+Invoke-SignedProposal/);
 });
 
 test('signed Windows input requires an STA PowerShell thread and C# launches it with -STA', async () => {
@@ -714,4 +732,45 @@ test('taskbar clicks require both fresh foreground process and window identity',
   assert.match(api,/isTaskbarClick\|\|isAltTab\)\&\&\(expectedWindow===undefined\|\|expected===undefined\)/);
   assert.match(readonly,/windows\.taskbar\.click.*expected_process and expected_window/);
   assert.match(readonly,/args\.action === "windows\.taskbar\.click" && \(args\.expected_window === undefined \|\| args\.expected_process === undefined\)/);
+});
+
+test('execution cycle releases exclusive native lease before every retry delay', () => {
+  const start = asset.lastIndexOf('while (-not $script:MelExitRequested) {');
+  assert.ok(start >= 0);
+  const loop = asset.slice(start, asset.indexOf('if ($script:ExpressUiWatch) { $script:ExpressUiWatch.Dispose() }', start));
+  const split = loop.lastIndexOf('} finally {');
+  // The actual per-cycle finally precedes the outer supervision finally.
+  const cycleFinally = loop.indexOf('} finally {', loop.indexOf('$failureState = "supervision_failed"'));
+  assert.ok(cycleFinally > 0 && split >= cycleFinally);
+  const body = loop.slice(0, cycleFinally);
+  const tail = loop.slice(cycleFinally);
+  assert.match(body, /\$retryDelayMs = 0\s+try \{/);
+  assert.doesNotMatch(body, /Start-Sleep\b/);
+  assert.match(body, /\$retryDelayMs = 2000\s+continue/);
+  assert.match(body, /\$retryDelayMs = 3000\s+continue/);
+  assert.match(tail, /\$executionCycle\.Dispose\(\) \}\s+if \(\$retryDelayMs -gt 0\) \{ Start-Sleep -Milliseconds \$retryDelayMs \}/);
+  assert.ok(body.includes('if (Test-ViaExecutionIntentPending)'));
+  assert.ok(body.includes('if (Test-ViaLocalSlotQuarantined)'));
+  assert.ok(body.includes('if ($script:LocalStatusRemoteHalted)'));
+  assert.ok(body.indexOf('Complete-ViaExecutionIntent') < body.indexOf('Poll-SignedProposalOnce'));
+});
+
+test('native signed receipt cleanup follows exact durable ACK archive readback', () => {
+  const start = asset.indexOf('function Flush-SignedProposalReceipt');
+  const end = asset.indexOf('function Poll-SignedProposalOnce',start);
+  const flush = asset.slice(start,end);
+  const ack = flush.indexOf('SIGNED_PROPOSAL_RECEIPT_ACK_INVALID');
+  const archive = flush.indexOf('Save-CommandResult $record $archive');
+  const readback = flush.indexOf('SIGNED_PROPOSAL_ARCHIVE_READBACK_MISMATCH');
+  const original = flush.indexOf('SIGNED_PROPOSAL_ARCHIVE_ACTIVE_JOURNAL_CHANGED');
+  const retire = flush.indexOf('[IO.File]::Delete($journal)');
+  const settled = flush.indexOf('$script:LastSignedReceiptAckId =');
+  assert.ok(ack >= 0 && ack < archive && archive < readback && readback < original && original < retire && retire < settled);
+  assert.match(flush,/receipt_ciphertext_b64=\[Convert\]::ToBase64String\(\$encrypted\)/);
+  assert.match(flush,/if \(!\$archivePresent\) \{ Save-CommandResult \$record \$archive \}/);
+  assert.match(flush,/\$saved\.ack_executed -isnot \[bool\]/);
+  assert.match(flush,/\$saved\.receipt_ciphertext_b64 -cne \$record\.receipt_ciphertext_b64/);
+  assert.match(flush,/ProtectedData\]::Unprotect\(\[IO.File\]::ReadAllBytes\(\$archive\)/);
+  assert.doesNotMatch(flush,/\[IO.File\]::Delete\(\$archive\)|Remove-Item[^\n]*\$archive/);
+  assert.equal(asset,packaged);
 });

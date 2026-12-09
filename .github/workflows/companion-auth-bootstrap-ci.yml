@@ -15,7 +15,8 @@ on:
       - 'scripts/check-companion-powershell-discovery.mjs'
       - 'scripts/check-companion-resource-stage.mjs'
       - 'scripts/verify-production-companion-mcp.mjs'
-      - 'tests/release-weekly-heavy-proofs.test.mjs'
+      - 'scripts/ci/companion-oauth-scope.mjs'
+      - 'tests/companion-mcp-oauth.test.mjs'
       - 'scripts/prepare-companion-auth-release.mjs'
       - 'scripts/read-production-provenance.mjs'
       - 'package.json'
@@ -47,6 +48,8 @@ on:
       - 'scripts/check-companion-resource-stage.mjs'
       - 'scripts/verify-production-companion-mcp.mjs'
       - 'tests/release-weekly-heavy-proofs.test.mjs'
+      - 'scripts/ci/companion-oauth-scope.mjs'
+      - 'tests/companion-mcp-oauth.test.mjs'
       - 'scripts/prepare-companion-auth-release.mjs'
       - 'scripts/read-production-provenance.mjs'
       - 'tests/companion-auth-bootstrap.test.mjs'
@@ -77,10 +80,18 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Select OAuth qualification scope (fail closed)
+        id: oauth_scope
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/ci/companion-oauth-scope.mjs
       - name: Check OAuth deployment prerequisites
+        if: steps.oauth_scope.outputs.full != 'false'
         run: |
           if node scripts/check-companion-auth-deploy.mjs; then
             echo 'Static deployment prerequisites satisfied; runtime credentials and end-to-end security review remain mandatory'
@@ -88,6 +99,7 @@ jobs:
             echo 'Static deployment prerequisites are incomplete; no deployment will be attempted'
           fi
       - name: Observe live PowerShell OAuth discovery (read-only evidence)
+        if: steps.oauth_scope.outputs.full != 'false'
         shell: bash
         run: |
           echo '### Production OAuth discovery (observation only)' >> "$GITHUB_STEP_SUMMARY"
@@ -104,12 +116,15 @@ jobs:
           fi
           echo 'Observation only: deployment readiness remains unproven; consent, grants and execution are not verified.' >> "$GITHUB_STEP_SUMMARY"
       - name: Syntax-check authorization Worker and consent renderer
+        if: steps.oauth_scope.outputs.full != 'false'
         run: node --check src/companion-auth/index.js && node --check src/companion-auth/consent-page.js
       - name: Run OAuth bootstrap and token boundary tests
+        if: steps.oauth_scope.outputs.full != 'false'
         run: node --test tests/companion-auth-github-json.test.mjs tests/companion-auth-github-client-id.test.mjs tests/companion-auth-github-pkce.test.mjs tests/companion-auth-consent-scopes.test.mjs tests/companion-auth-github-ready.test.mjs tests/companion-auth-github-authorize.test.mjs tests/companion-auth-github-exchange.test.mjs tests/companion-auth-github-owner.test.mjs tests/companion-auth-consent-page.test.mjs tests/companion-auth-bootstrap.test.mjs tests/companion-mcp-cloudflare-oauth.test.mjs tests/companion-mcp-oauth.test.mjs tests/companion-ci-concurrency.test.mjs
       - name: Verify release Companion scope and rollback contracts
         run: node --test tests/release-weekly-heavy-proofs.test.mjs
       - name: Verify Cloudflare OAuth dependency and Worker bundle
+        if: steps.oauth_scope.outputs.full != 'false'
         run: |
           npm ci
           node --input-type=module -e "import fs from 'node:fs'; const p='wrangler.companion-auth.jsonc'; const c=JSON.parse(fs.readFileSync(p,'utf8')); c.kv_namespaces[0].id='00000000000000000000000000000000'; fs.writeFileSync('.companion-auth-build.json', JSON.stringify(c));"

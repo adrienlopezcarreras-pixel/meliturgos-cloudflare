@@ -32,7 +32,7 @@ function messagesFor(input,context={}){
   return rows;
 }
 
-export function createCompanionLocalAiAdapter({execute,model=null,clock=Date.now}={}){
+export function createCompanionLocalAiAdapter({execute,model=null,clock=Date.now,requireStrictLocalProof=false}={}){
   if(typeof execute!=='function')throw new TypeError('COMPANION_AI_EXECUTOR_REQUIRED');
   const selectedModel=clean(model,240)||null;
   return Object.freeze({
@@ -48,6 +48,8 @@ export function createCompanionLocalAiAdapter({execute,model=null,clock=Date.now
     }),
     async invoke({input,context={},signal}={}){
       signal?.throwIfAborted();
+      // This opt-in belongs to the proof caller, not prompt-supplied context.
+      if(requireStrictLocalProof===true&&(!selectedModel||/cloud/i.test(selectedModel)))throw error('LOCAL_AI_STRICT_MODEL_REQUIRED');
       const settings=context?.inference_settings||{};
       const startedAt=typeof clock==='function'?clock():Date.now();
       const result=await execute({
@@ -56,6 +58,7 @@ export function createCompanionLocalAiAdapter({execute,model=null,clock=Date.now
         ...(signal ? {signal} : {}),
         payload:{
           messages:messagesFor(input,context),
+          ...(requireStrictLocalProof===true?{local_only:true,required_compute_profile:'light'}:{}),
           ...(selectedModel?{model:selectedModel}:{}),
           temperature:Number.isFinite(Number(settings.temperature))?Math.max(0,Math.min(2,Number(settings.temperature))):0,
           max_tokens:Number.isFinite(Number(settings.max_tokens))?Math.max(1,Math.min(512,Math.trunc(Number(settings.max_tokens)))):180,
@@ -66,6 +69,10 @@ export function createCompanionLocalAiAdapter({execute,model=null,clock=Date.now
       const elapsed=Number.isFinite(startedAt)&&Number.isFinite(completedAt)&&completedAt>=startedAt
         ?Math.min(120000,Math.round(completedAt-startedAt)):null;
       if(result?.ok!==true)throw error(clean(result?.code,180)||'COMPANION_LOCAL_AI_FAILED');
+      if(requireStrictLocalProof===true&&(result.backend!=='ollama-localhost'||
+        result.network_scope!=='localhost-only'||result.ollama_cloud_disabled!==true||
+        result.model!==selectedModel||Boolean(result.remote_host)||Boolean(result.remote_model)))
+        throw error('LOCAL_AI_STRICT_RESULT_UNVERIFIED');
       const text=clean(result?.text,32000);
       if(!text)throw error('COMPANION_LOCAL_AI_EMPTY_RESPONSE',502);
       return{

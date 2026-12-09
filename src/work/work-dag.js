@@ -212,7 +212,7 @@ export class WorkDagRunner {
     return this.store.save(dag);
   }
 
-  async run(initialDag = null, { maxSteps = Infinity, assertActive = () => {} } = {}) {
+  async run(initialDag = null, { maxSteps = Infinity, assertActive = () => {}, deferIdempotent = false } = {}) {
     // A bounded number of nodes per invocation lets cron resume long jobs
     // without keeping a single HTTP request or Worker alive for the whole job.
     const budget = maxSteps === Infinity ? Infinity : Math.max(1, Math.min(16, Number(maxSteps) || 1));
@@ -247,7 +247,7 @@ export class WorkDagRunner {
       dag.status = WORK_DAG_STATUS.BLOCKED;
       return this.persist(dag, 'WORK_DAG_FAIL_CLOSED_ON_INTERRUPTED_NODE', { node_id: unsafe.id });
     }
-    const interruptedIds = dag.nodes.filter(node => node.status === WORK_NODE_STATUS.RUNNING).map(node => node.id);
+    const interruptedIds = deferIdempotent === true ? [] : dag.nodes.filter(node => node.status === WORK_NODE_STATUS.RUNNING).map(node => node.id);
     for (const id of interruptedIds) {
       assertActive();
       const node = dag.nodes.find(candidate => candidate.id === id);
@@ -274,17 +274,21 @@ export class WorkDagRunner {
         return this.store.save(dag);
       }
 
-      const ready = dag.nodes.find((node) => node.status === WORK_NODE_STATUS.PENDING &&
+      const ready = (deferIdempotent === true ? dag.nodes.find(node => node.status === WORK_NODE_STATUS.RUNNING && node.idempotent === true) : null) || dag.nodes.find((node) => node.status === WORK_NODE_STATUS.PENDING &&
         (node.depends_on || []).every((dep) => dag.nodes.find((candidate) => candidate.id === dep)?.status === WORK_NODE_STATUS.COMPLETED));
       if (!ready) {
         dag.status = WORK_DAG_STATUS.BLOCKED;
         return this.persist(dag, 'WORK_DAG_NO_RUNNABLE_NODE');
       }
 
-      ready.status = WORK_NODE_STATUS.RUNNING;
-      ready.attempts += 1;
-      dag.status = WORK_DAG_STATUS.RUNNING;
-      dag = await this.persist(dag, 'WORK_NODE_STARTED', { node_id: ready.id, kind: ready.kind, attempt: ready.attempts });
+      // Receipt-backed deferrals retain the exact STARTED checkpoint across
+      // polling ticks. No repeated STARTED writes while waiting for evidence.
+      if (ready.status !== WORK_NODE_STATUS.RUNNING) {
+        ready.status = WORK_NODE_STATUS.RUNNING;
+        ready.attempts += 1;
+        dag.status = WORK_DAG_STATUS.RUNNING;
+        dag = await this.persist(dag, 'WORK_NODE_STARTED', { node_id: ready.id, kind: ready.kind, attempt: ready.attempts });
+      }
       const node = dag.nodes.find((candidate) => candidate.id === ready.id);
 
       try {
@@ -323,6 +327,10 @@ export class WorkDagRunner {
         // RUNNING checkpoint for the next legitimate owner.
         assertActive();
         if (error?.code === 'WORK_DAG_LEASE_LOST') throw error;
+        // Opt-in only: a receipt-backed idempotent executor may report WAIT.
+        // Keep the durable RUNNING checkpoint, never invent completion or
+        // mark failure. Its next invocation must reconcile the same identity.
+        if (deferIdempotent === true && node.idempotent === true && error?.code === 'WORK_DAG_DEFERRED') throw error;
         node.status = WORK_NODE_STATUS.FAILED;
         node.error = String(error?.code || error?.message || error).slice(0, 1000);
         dag.status = WORK_DAG_STATUS.BLOCKED;

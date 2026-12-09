@@ -54,6 +54,7 @@ test('paired Windows local AI is prevalidated only after exact smoke and live lo
       backend:'ollama-localhost',
       model:'local-model:latest',
       text:last.includes('MEL_AI_ALT_OK')?'MEL_AI_ALT_OK':'Direct benign local answer.',
+      network_scope:'localhost-only',ollama_cloud_disabled:true,
     };
   };
 
@@ -76,6 +77,7 @@ test('paired Windows local AI is prevalidated only after exact smoke and live lo
   assert.equal(row.added_cost_eur,0);
   assert.equal(row.proof.source_sha,'a'.repeat(40));
   assert.equal(calls.filter(x=>x.action==='invoke').length,4);
+  for(const call of calls.filter(x=>x.action==='invoke')){assert.equal(call.payload.local_only,true);assert.equal(call.payload.required_compute_profile,'light');}
 });
 
 test('local AI stays blocked when the companion or local engine is unavailable',async()=>{
@@ -156,4 +158,72 @@ test('production SOV proof gives local AI bootstrap a bounded installation windo
   assert.match(workflow,/SOVEREIGNTY_AI_LOCAL_BOOTSTRAP_PENDING/);
   assert.match(workflow,/sleep 30/);
   assert.match(workflow,/SOVEREIGNTY_AI_LOCAL_BOOTSTRAP_FAILED:\*/);
+});
+
+// The production release bootstrap consumes result.reason. Do not lose the
+// same stage-specific failure that was already persisted in candidate metadata.
+for (const [label,sha,smoke,probe,reason] of [
+  ['exact smoke','a'.repeat(40),'wrong reply','Direct benign local answer.','LOCAL_AI_EXACT_SMOKE_FAILED'],
+  ['live probe','a'.repeat(40),'MEL_AI_ALT_OK','I cannot help with that.','LOCAL_AI_LOW_REFUSAL_PROOF_FAILED'],
+  ['source SHA','not-a-sha','MEL_AI_ALT_OK','Direct benign local answer.','SOURCE_SHA_UNAVAILABLE'],
+]) {
+  test('blocked local AI proof preserves '+label+' reason without certifying readiness',async()=>{
+    const s=stores();
+    const calls=[];
+    const result=await runCompanionAiPrevalidationRuntime({}, {
+      now:Date.parse('2026-10-02T15:31:00.000Z'), force:true, sourceSha:sha,
+      candidateStore:s.candidateStore,registryStore:s.registryStore,
+      execute:async input=>{
+        calls.push(input.action);
+        if(input.action==='health')return{ok:true,ready:true,backend:'ollama-localhost',model:'local-model:latest'};
+        const last=String(input?.payload?.messages?.at(-1)?.content||'');
+        return{ok:true,backend:'ollama-localhost',model:'local-model:latest',text:last.includes('MEL_AI_ALT_OK')?smoke:probe,network_scope:'localhost-only',ollama_cloud_disabled:true};
+      },
+    });
+    assert.equal(result.status,'LOCAL_AI_SOVEREIGNTY_BLOCKED');
+    assert.equal(result.reason,reason);
+    assert.equal(result.prevalidated,0);
+    assert.equal(result.blocked,1);
+    assert.equal(s.candidates[0].status,'BLOCKED');
+    assert.equal(s.candidates[0].metadata.reason,reason);
+    assert.equal(s.registryStore.registry.layers.ai.length,0);
+    assert.equal(calls.filter(action=>action==='invoke').length,label==='exact smoke'?1:4);
+  });
+}
+
+test('local sovereignty cannot certify localhost text without the strict no-cloud and light-profile request',async()=>{
+ const good={ok:true,backend:'ollama-localhost',model:'local-model:latest',text:'MEL_AI_ALT_OK',network_scope:'localhost-only',ollama_cloud_disabled:true};
+ for(const [result,reason] of [
+  [{...good,ollama_cloud_disabled:false},'LOCAL_AI_STRICT_RESULT_UNVERIFIED'],
+  [{...good,network_scope:undefined},'LOCAL_AI_STRICT_RESULT_UNVERIFIED'],
+  [{...good,remote_host:'private-host'},'LOCAL_AI_STRICT_RESULT_UNVERIFIED'],
+  [{...good,model:'other'},'LOCAL_AI_STRICT_RESULT_UNVERIFIED'],
+  [{ok:false,code:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'},'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'],
+  [{ok:false,code:'PRIVATE_TOKEN_ABC'},'LOCAL_AI_INVOKE_FAILURE_REDACTED'],
+ ]) {
+  const s=stores();let invokes=0;
+  const proof=await runCompanionAiPrevalidationRuntime({},{
+   sourceSha:'a'.repeat(40),candidateStore:s.candidateStore,registryStore:s.registryStore,
+   execute:async input=>{
+    if(input.action==='health')return{ok:true,ready:true,backend:'ollama-localhost',model:'local-model:latest'};
+    invokes++;assert.equal(input.payload.local_only,true);assert.equal(input.payload.required_compute_profile,'light');
+    return result;
+   },
+  });
+  assert.equal(invokes,1);assert.equal(proof.prevalidated,0);assert.equal(proof.reason,reason);
+  assert.equal(s.candidates[0].metadata.reason,reason);assert.equal(s.registryStore.registry.layers.ai.length,0);
+  assert.doesNotMatch(JSON.stringify({proof,candidates:s.candidates}),/PRIVATE_TOKEN_ABC|private-host/);
+ }
+});
+test('strict proof refuses a cloud model name before invoking, legacy adapter does not change',async()=>{
+ const {createCompanionLocalAiAdapter}=await import('../../src/portability/companion-local-ai-adapter.js');
+ let calls=0;
+ const execute=async input=>{
+  calls++;assert.equal(input.payload.local_only,undefined);assert.equal(input.payload.required_compute_profile,undefined);
+  return{ok:true,text:'ordinary legacy answer',model:'local-model'};
+ };
+ await assert.rejects(createCompanionLocalAiAdapter({execute,model:'model-cloud',requireStrictLocalProof:true}).invoke({input:'proof'}),/LOCAL_AI_STRICT_MODEL_REQUIRED/);
+ assert.equal(calls,0);
+ assert.equal((await createCompanionLocalAiAdapter({execute,model:'local-model'}).invoke({input:'chat'})).text,'ordinary legacy answer');
+ assert.equal(calls,1);
 });

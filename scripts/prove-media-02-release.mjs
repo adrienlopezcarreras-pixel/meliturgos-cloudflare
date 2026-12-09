@@ -8,6 +8,13 @@ function safeFailure(body) {
   const capability = value => typeof value === 'string' && /^media\.(image|audio|music|video)\.(generate|analyze|process|synthesize|transcribe)$/.test(value) ? value : null;
   return { code: code(body?.code), capability: capability(body?.capability), step: capability(body?.step), cause_code: code(body?.cause_code), health: ['HEALTHY','DEGRADED','UNAVAILABLE','UNKNOWN','UNHEALTHY'].includes(body?.health) ? body.health : null };
 }
+export function isProviderCapacityDeferral(code, details = {}) {
+  return code === 'MEDIA_PROOF_UNAVAILABLE_OR_INVALID'
+    && Number(details.status) === 503
+    && details.capability === 'media.image.generate'
+    && details.cause_code === 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED';
+}
+
 export class MediaProofError extends Error {
   constructor(code, details = {}) {
     super(code);
@@ -136,13 +143,37 @@ async function main() {
       log: event => console.log(JSON.stringify(event)),
     });
     writeFileSync(output, JSON.stringify(result.proof, null, 2) + '\n', { mode: 0o600 });
+    if (process.env.GITHUB_ENV) {
+      const fs = await import('node:fs');
+      fs.appendFileSync(process.env.GITHUB_ENV, 'MEDIA_PROOF_VERIFIED=true\n');
+    }
     console.log('MEL-MEDIA-02 exact-SHA 12/12 live proof passed.');
   } catch (error) {
-    // Never persist or log bootstrap token or responses containing secrets.
+    // A provider-capacity outage is a real, explicit feature degradation, not
+    // evidence of a bad release candidate. Keep the release eligible for core
+    // health checks, but never claim MEDIA-02 verified or restore MAX.
     const code = error instanceof MediaProofError ? error.code : 'MEDIA_PROOF_RUNTIME_ERROR';
-    const sanitized = { ok: false, code, verified: false, source_sha: expectedSha,
-      detail: error instanceof MediaProofError ? error.details : {} };
+    const details = error instanceof MediaProofError ? error.details : {};
+    const capacityDeferred = isProviderCapacityDeferral(code, details);
+    const sanitized = capacityDeferred
+      ? { ok: false, status: 'MEDIA_PROOF_DEFERRED_PROVIDER_CAPACITY', code,
+          verified: false, source_sha: expectedSha, detail: details }
+      : { ok: false, code, verified: false, source_sha: expectedSha, detail: details };
     writeFileSync(output, JSON.stringify(sanitized, null, 2) + '\n', { mode: 0o600 });
+    if (capacityDeferred) {
+      if (process.env.GITHUB_ENV) {
+        const fs = await import('node:fs');
+        fs.appendFileSync(process.env.GITHUB_ENV, 'MEDIA_PROOF_VERIFIED=false\n');
+      }
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        const fs = await import('node:fs');
+        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+          '## MEL-MEDIA-02 deferred\n\nProvider capacity is temporarily unavailable for `media.image.generate`. The capability remains unverified; core release health checks may continue, but MAX restoration is withheld.\n');
+      }
+      console.warn('MEL-MEDIA-02 deferred: provider capacity unavailable; capability remains unverified and MAX restoration is withheld.');
+      console.warn(JSON.stringify(sanitized));
+      return;
+    }
     console.error('MEL-MEDIA-02 proof failed: ' + code);
     console.error(JSON.stringify(sanitized));
     process.exitCode = 58;

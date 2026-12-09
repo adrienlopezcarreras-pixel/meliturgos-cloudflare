@@ -82,3 +82,19 @@ test('plan redactor bounds output even when the model returns an oversized propo
   const redacted = redactPlanText(text);
   assert.ok(redacted.length <= 12000);
 });
+
+test('receipt-backed MAX2 plans never enter legacy public work even with valid Teacher approval',()=>{
+ for(const marker of [
+   {work_dag:{max2_authority:{schema:'mel.max2.dag-authority/v1'}}},
+   {max2_local_journal:[{operationId:'local-proof'}]},
+   {max2_provider_journal:[{receiptId:'provider-proof'}]},
+   {bridge_preparation:{max2_receipt_proof:{schema:'mel.max2.bridge-publication/v1'}}}
+ ]){
+  const job=approvedJob();
+  Object.assign(job.result_json,marker);
+  assert.equal(safeInternalWorkPackage([job]),null);
+ }
+ const marked=approvedJob();
+ marked.result_json.implementation_proposal.max2_receipt_proof={schema:'mel.max2.planning-publication/v1'};
+ assert.equal(safeInternalWorkPackage([marked]),null);
+});

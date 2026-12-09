@@ -195,6 +195,13 @@ $cscCandidates = @(
 )
 $csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 if (-not $csc) { throw "WINDOWS_CSC_COMPILER_MISSING" }
+# Include the qualified native receipt components in every actual EXE build.
+# This links storage/codec only; it creates no listener, key or execution grant.
+$receiptCodecSource = Join-Path $repoRoot "windows-companion\ViaLocalActionReceiptContract.cs"
+$receiptJournalSource = Join-Path $repoRoot "windows-companion\ViaLocalActionJournal.cs"
+foreach ($source in @($receiptCodecSource,$receiptJournalSource)) {
+  if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "WINDOWS_NATIVE_RECEIPT_SOURCE_MISSING" }
+}
 $compileArgs = @(
   "/nologo",
   "/target:winexe",
@@ -204,7 +211,9 @@ $compileArgs = @(
   "/reference:System.Drawing.dll",
   "/reference:System.Web.Extensions.dll",
   "/reference:System.Security.dll",
-  $desktopBuildSource
+  $desktopBuildSource,
+  $receiptCodecSource,
+  $receiptJournalSource
 )
 & $csc @compileArgs
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) { throw "WINDOWS_DESKTOP_COMPILE_FAILED" }

@@ -1,3 +1,4 @@
+import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from '../evolution/max2-owner-cutover.js';
 import {MAX_AUTONOMOUS_REPAIR_ATTEMPTS} from '../evolution/autonomy-repair-policy.js';
 import { MAX_ACTIVE_REVENUE_JOBS } from '../revenue/revenue-queue-policy.js';
 import { MAINTENANCE_FENCE_ID } from '../maintenance/maintenance-gate.js';
@@ -975,7 +976,7 @@ export class D1DevJobRepository {
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work?.lease;
-      if (!row || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
+      if (!row || !['QUEUED', 'CLAIMED'].includes(row.status) || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), lease: { ...latest, expires_at: Math.max(Number(latest.expires_at), renewed.expires_at) } } };
       this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
       return result_json.mel_work.lease;
@@ -1016,7 +1017,7 @@ export class D1DevJobRepository {
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work?.lease;
-      if (!row || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
+      if (!row || !['QUEUED', 'CLAIMED'].includes(row.status) || !matchesIdentity(latest) || latest?.agent_id !== agent_id || latest?.idempotency_key !== idempotency_key || Number(latest?.expires_at) <= now) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...(row.result_json?.mel_work || {}), outcome: final, lease: { ...latest, expires_at: now } } };
       const updated = { ...row, status: outcome, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) };
       this.memory.set(id, updated);
@@ -1056,7 +1057,7 @@ export class D1DevJobRepository {
     if (!this.db) {
       const row = this.memory.get(id);
       const latest = row?.result_json?.mel_work;
-      if (!row || !matchesIdentity(latest?.lease) || latest?.lease?.agent_id !== agent_id || latest?.lease?.idempotency_key !== idempotency_key || Number(latest?.lease?.expires_at) <= now) return null;
+      if (!row || !['QUEUED', 'CLAIMED'].includes(row.status) || !matchesIdentity(latest?.lease) || latest?.lease?.agent_id !== agent_id || latest?.lease?.idempotency_key !== idempotency_key || Number(latest?.lease?.expires_at) <= now) return null;
       if (Number(latest?.checkpoint?.sequence || 0) !== Number(previous?.sequence || 0)) return null;
       const result_json = { ...(row.result_json || {}), mel_work: { ...latest, checkpoint: next } };
       this.memory.set(id, { ...row, result_json, updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) });
@@ -1110,6 +1111,9 @@ export class D1DevJobRepository {
     const approved = isPreparedDevBridgeJob(job);
     const unapplied = isUnappliedReadyReviewJob(job);
     if (!approved && !unapplied) return null;
+    const pilot=isMax2ReceiptMission(job);
+    const authority=pilot?await verifyMax2BridgeAuthorization(this.db,job):null;
+    if(pilot&&!authority?.allowed)return null;
     const expected = approved ? 'TEACHER_APPROVED' : 'READY_FOR_REVIEW';
 
     if (!this.db) {
@@ -1122,11 +1126,13 @@ export class D1DevJobRepository {
       return claimed;
     }
 
+    const pilotFence=pilot?" AND updated_at=? AND json(result_json)=json(?) AND json(files_json)=json(?) AND json(tests_json)=json(?) AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='mel-autonomy-control' AND status=? AND last_seen=? AND metadata_json=? AND ?>CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))":'';
+    const pilotBindings=pilot?[job.updated_at,JSON.stringify(job.result_json),JSON.stringify(job.files_json),JSON.stringify(job.tests_json),authority.controlRow.status,authority.controlRow.last_seen,authority.controlRow.metadata_json,authority.grant.expiresAt]:[];
     const r = await this.prepareRuntimeMutation(
       'UPDATE dev_jobs SET status=?,updated_at=? WHERE id=? AND status=? AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=\'PAUSED\')'
         + " AND COALESCE(LOWER(TRIM(requested_by)), '') <> 'mel-work'"
-        + " AND (requested_by <> 'mel-autonomy' OR (" + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + " AND ("+THIS_REPAIR_LANE_SQL+" OR ("+NO_REPAIR_LANE_SQL+" AND id=(" + SINGLE_FLIGHT_AUTONOMY_JOB_SQL + ')))))'
-    ).bind('CLAIMED', Date.now(), id, expected, MAINTENANCE_FENCE_ID).run();
+        + " AND (requested_by <> 'mel-autonomy' OR (" + OWNER_MAX_BRIDGE_CLAIM_FENCE_SQL + " AND ("+THIS_REPAIR_LANE_SQL+" OR ("+NO_REPAIR_LANE_SQL+" AND id=(" + SINGLE_FLIGHT_AUTONOMY_JOB_SQL + ')))))'+pilotFence
+    ).bind('CLAIMED', Date.now(), id, expected, MAINTENANCE_FENCE_ID,...pilotBindings).run();
     return r.meta?.changes === 1 ? this.get(id) : null;
   }
 

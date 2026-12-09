@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sqliteD1 } from './helpers/sqlite-d1.mjs';
-import { getAutonomyControl, setAutonomyControl, rememberedReleaseMax, shouldResumeAfterRollback } from '../src/evolution/autonomy-control.js';
+import { getAutonomyControl, setAutonomyControl, rememberedReleaseMax, shouldResumeAfterRollback, shouldRestoreOwnerMax } from '../src/evolution/autonomy-control.js';
 import { maybeHandleAutonomyApi } from '../src/evolution/autonomy-api.js';
 import { maybeHandleReleaseLaunchBootstrap } from '../src/evolution/release-launch-bootstrap.js';
 import { tryAcquireAutonomyRuntimeLease, releaseAutonomyRuntimeLease } from '../src/evolution/autonomy-runtime-lease.js';
@@ -48,7 +48,7 @@ test('successful release with MAX deliberately off does not remember an automati
  assert.equal(rememberedReleaseMax(await getAutonomyControl(db)),false);
  const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
  assert.match(workflow,/const maxAutonomy=rememberedReleaseMax\(d\) \|\| d\.max_remembered===true/);
- assert.match(workflow,/if: success\(\) && \(env.OWNER_MAX_AUTORELEASE == 'true' \|\| env.PREVIOUS_MAX_AUTONOMY == 'true'\)/);
+ assert.match(workflow,/id: restore_max\s+if: success\(\) && steps\.certification\.outputs\.verified == 'true' && env\.MEDIA_PROOF_VERIFIED == 'true' && \(env\.OWNER_MAX_AUTORELEASE == 'true' \|\| env\.PREVIOUS_MAX_AUTONOMY == 'true'\) && env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
 }));
 
 test('cancellation before deployment keeps execution paused and retains MAX for a subsequent verified release',()=>usingDb(async db=>{
@@ -193,3 +193,36 @@ test('public capture shows a rollback pause, still hides an owner message',()=>u
  assert.equal(body.max_remembered,true);
  assert.equal(body.paused,true);
 }));
+
+
+test('MAX2 predeploy pause survives release and rollback without generic MAX restart',()=>usingDb(async db=>{
+ await owner(db);
+ // Simulate an existing opaque MAX2 grant in the older Worker row. Even a
+ // damaged grant must not be interpreted as clean legacy release intent.
+ await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.max2_cutover',json(?)) WHERE bridge_id='mel-autonomy-control'").bind(JSON.stringify({schema:'mel.max2.owner-cutover/v1',private:'do-not-publish'})).run();
+ await preparePredeployRelease({DB:db,MEDIA_BUCKET:{head:async()=>null}});
+ let c=await getAutonomyControl(db);
+ assert.equal(c.paused,true);assert.equal(c.max_autonomy,false);assert.equal(c.max_remembered,false);assert.equal(c.owner_stopped,true);assert.equal(c.max2_release_reauthorization_required,true);
+ await pause(db,true);
+ c=await getAutonomyControl(db);assert.equal(c.max2_release_reauthorization_required,true);assert.equal(shouldRestoreOwnerMax(c),false);
+ let prepares=0,ticks=0;
+ const result=await restore(db,{prepare:async()=>{prepares++;return ready(SHA);},tick:async()=>{ticks++;return {ok:true};}});
+ assert.equal(result.status,200);assert.deepEqual((await result.json()).restore_skip_reasons,['MAX2_RELEASE_REAUTHORIZATION_REQUIRED']);assert.equal(prepares,0);assert.equal(ticks,0);
+ const publicResult=await (await maybeHandleAutonomyApi(new Request('https://mel.test/api/gen2/autonomy/control'),{DB:db})).json();
+ assert.equal(publicResult.max2_release_reauthorization_required,true);assert.equal(Object.hasOwn(publicResult,'max2_cutover'),false);
+ await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'release-rollback-restore',reason:'restore-predeploy-autonomy-state'});
+ c=await getAutonomyControl(db);assert.equal(c.max2_release_reauthorization_required,true);assert.equal(shouldResumeAfterRollback(c),false);assert.equal(shouldRestoreOwnerMax(c),false);
+ const rejectedResume=await setAutonomyControl(db,{paused:false,max_autonomy:true,source:'release-rollback-restore'});
+ assert.equal(rejectedResume.paused,true);assert.equal(rejectedResume.max_autonomy,false);assert.equal(rejectedResume.max2_release_reauthorization_required,true);
+ // Explicit owner action is still allowed, never automatic restoration.
+ await owner(db);c=await getAutonomyControl(db);assert.equal(c.max_autonomy,true);assert.notEqual(c.max2_release_reauthorization_required,true);
+}));
+
+
+test('MAX2 migration release gates suppress both generic restart and rollback restart',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ assert.match(workflow,/PREDEPLOY_MAX2_REAUTH_REQUIRED=.*required/);
+ assert.match(workflow,/if: success\(\).*env\.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true'/);
+ assert.match(workflow,/if: success\(\).*env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
+ assert.ok(workflow.includes('${PREDEPLOY_MAX2_REAUTH_REQUIRED:-false}'));
+});

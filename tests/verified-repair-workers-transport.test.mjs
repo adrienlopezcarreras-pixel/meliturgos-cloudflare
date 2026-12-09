@@ -105,3 +105,12 @@ test('actual Workers runtime executes the verifier without unsupported redirect 
     assert.ok(!JSON.stringify(result).includes(TOKEN));
   }finally{await runtime.dispose();}
 });
+
+test('a successful routine publication with skipped certification cannot release a repair or owner-start hold',async()=>{
+ const sha='a'.repeat(40);
+ const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare';
+ const identity={ok:true,repository,sha,run_id:99};
+ const rows=REPAIR_RELEASE_GATES.map(name=>({name,status:'completed',conclusion:name==='full-autonomy-certification'?'skipped':'success'}));
+ const result=await verifyRepairRelease({oidc:{ok:true,identity},deployedSha:sha,token:'fixture',fetchImpl:async url=>Response.json(String(url).includes('/jobs?')?{total_count:rows.length,jobs:rows}:{id:99,head_sha:sha,repository:{full_name:repository},path:'.github/workflows/deploy-cloudflare-release.yml',event:'workflow_dispatch'})});
+ assert.equal(result.ok,false);assert.equal(result.reason,'HEALTH_GATE_NOT_SUCCESSFUL');
+});

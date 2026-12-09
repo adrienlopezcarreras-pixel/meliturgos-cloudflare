@@ -6,7 +6,8 @@ const fail = code => { throw Object.assign(new Error(code), { code }); };
 // Read-only proof that this invocation still owns the canonical autonomy lease
 // and that the maintenance fence has not paused the runtime.
 export async function verifyMax2AutonomyLeaseFence({ db, owner, now = Date.now() } = {}) {
-  if (!db?.prepare || typeof owner !== 'string' || !owner.trim()) return false;
+  if (!db?.prepare || typeof owner !== 'string' || !owner.trim() ||
+      !Number.isSafeInteger(now) || now <= 0) return false;
   try {
     const [lease, maintenance] = await Promise.all([
       db.prepare('SELECT status,last_seen,metadata_json FROM dev_bridge_state WHERE bridge_id=?')
@@ -15,13 +16,13 @@ export async function verifyMax2AutonomyLeaseFence({ db, owner, now = Date.now()
         .bind(MAINTENANCE_FENCE_ID).first(),
     ]);
     if (!lease || lease.status !== `LEASED:${owner}`) return false;
-    if (Number(lease.last_seen || 0) <= Number(now)) return false;
+    if (!Number.isSafeInteger(lease.last_seen) || lease.last_seen <= now) return false;
     let metadata;
     try { metadata = JSON.parse(lease.metadata_json || '{}'); } catch { return false; }
     if (metadata.kind !== 'AUTONOMY_RUNTIME_LEASE' ||
-        !Number.isSafeInteger(Number(metadata.expires_at)) ||
-        Number(metadata.expires_at) <= 0 ||
-        Number(metadata.expires_at) > Number(lease.last_seen || 0)) return false;
+        !Number.isSafeInteger(metadata.expires_at) ||
+        metadata.expires_at <= 0 ||
+        metadata.expires_at > lease.last_seen) return false;
     if (maintenance && !['CLEAR', 'RUNNING'].includes(String(maintenance.status || '').toUpperCase())) return false;
     return true;
   } catch {

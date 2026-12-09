@@ -145,7 +145,7 @@ test('canonical release owner-start opt-in defaults off and keeps the final call
  const callback=source.slice(start,followingJob<0?undefined:start+1+followingJob);
  assert.match(callback,/^\n  resume-verified-repair:/);
  assert.match(source.slice(start+1+followingJob),/\n  backup-recovery:/);
- assert.match(callback,/needs: \[deploy, post-release-health\]/);
+ assert.match(callback,/needs: \[deploy, post-release-health, full-autonomy-certification\]/);
  assert.match(callback,/actions: read/);assert.doesNotMatch(callback,/actions: write/);
  assert.match(callback,/test "\$START_EVENT" = "workflow_dispatch"/);
  assert.match(callback,/test "\$START_ACTOR" = "\$REPOSITORY_OWNER"/);

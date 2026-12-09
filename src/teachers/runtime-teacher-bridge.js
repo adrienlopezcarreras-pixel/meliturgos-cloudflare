@@ -1,3 +1,4 @@
+import {isMax2ReceiptMission} from '../evolution/max2-owner-cutover.js';
 import { applyTeacherReview } from './teacher-request.js';
 import { isDedicatedMelWorkJob } from '../dev/d1-dev-job-repository.js';
 import { createTeacherHandoffPacket, applyTeacherHandoffReview } from './teacher-handoff-packet.js';
@@ -22,6 +23,7 @@ function clean(value, depth = 0) {
 }
 
 function assertLegacyTeacherJob(job) {
+  if (isMax2ReceiptMission(job)) throw Object.assign(new Error('MAX2_TEACHER_REPAIR_ROUTE_REQUIRED'), {code:'MAX2_TEACHER_REPAIR_ROUTE_REQUIRED',status:409});
   if (isDedicatedMelWorkJob(job)) throw Object.assign(new Error('MEL_WORK_DEDICATED_ROUTE_REQUIRED'), { code: 'MEL_WORK_DEDICATED_ROUTE_REQUIRED', status: 409 });
 }
 
@@ -61,7 +63,7 @@ export async function listPendingRuntimeTeacherRequests(repository, { limit = 20
   const jobs = await repository.list();
   const pending = [];
   for (const job of jobs) {
-    if (isDedicatedMelWorkJob(job)) continue;
+    if (isDedicatedMelWorkJob(job) || isMax2ReceiptMission(job)) continue;
     const state = bridgeState(job);
     if (state?.status !== 'WAITING_TEACHER' || !state?.request?.request_id) continue;
     const request = state.request;

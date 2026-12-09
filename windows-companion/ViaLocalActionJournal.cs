@@ -1,0 +1,496 @@
+using System;
+using System.IO;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+
+// Storage component for the future native producer. NOT an execution grant,
+// an IPC listener, a revision allocator, or an authority for terminal outcomes.
+// Writes require the trusted engine's already-held shared lane-lock handle.
+// The caller must independently verify action authorization and terminal
+// evidence, use the durable revision ledger, and provision a protected
+// directory; this class never infers success/non-admission from file absence.
+internal sealed class ViaLocalActionJournal
+{
+    const string AdmissionSchema = "via.local-action-intent.v1";
+    const string TerminalSchema = "via.local-action-terminal.v1";
+    const string NonceSchema = "via.local-action-nonce.v1";
+    const int MaxEvidence = 65536, MaxRecord = 131072;
+    static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
+    readonly string root, laneLock, storeIdentity;
+
+    internal ViaLocalActionJournal(string existingProtectedDirectory,string existingLaneLock,string approvedStoreIdentity)
+    {
+        if(String.IsNullOrEmpty(existingProtectedDirectory)||!Path.IsPathRooted(existingProtectedDirectory)||
+           String.IsNullOrEmpty(existingLaneLock)||!Path.IsPathRooted(existingLaneLock))
+            throw new ArgumentException("LOCAL_JOURNAL_PATH");
+        // The trusted adapter must provision and pin this independent identity.
+        // Never derive it from a candidate receipt or silently recreate it.
+        if(!Hex(approvedStoreIdentity,64))throw new ArgumentException("LOCAL_JOURNAL_STORE_IDENTITY");
+        storeIdentity=approvedStoreIdentity;
+        root=Path.GetFullPath(existingProtectedDirectory);
+        laneLock=Path.GetFullPath(existingLaneLock);
+        CheckDirectory(root);
+        CheckDirectory(Path.GetDirectoryName(laneLock));
+    }
+    static void CheckDirectory(string directory)
+    {
+        string drive=Path.GetPathRoot(directory);
+        if(String.IsNullOrEmpty(drive)||drive.Length!=3||drive[1]!=':'||
+           drive[2]!=Path.DirectorySeparatorChar||new DriveInfo(drive).DriveType!=DriveType.Fixed)
+            throw new IOException("LOCAL_JOURNAL_FIXED_DISK_REQUIRED");
+        for(DirectoryInfo d=new DirectoryInfo(directory);d!=null;d=d.Parent)
+            if(!d.Exists||(d.Attributes&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("LOCAL_JOURNAL_DIRECTORY_UNAVAILABLE");
+    }
+    static bool Hex(string value,int length)
+    {
+        if(value==null||value.Length!=length)return false;
+        foreach(char c in value)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+        return true;
+    }
+    static string Hash(byte[] value)
+    { using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(value)).Replace("-","").ToLowerInvariant(); }
+    static byte[] Ascii(string value) { return Encoding.ASCII.GetBytes(value); }
+    static string Decode(byte[] value)
+    {
+        foreach(byte b in value)if(b!=10&&(b<32||b>126))throw new InvalidDataException("LOCAL_JOURNAL_ASCII");
+        return Encoding.ASCII.GetString(value);
+    }
+    static string[] Lines(byte[] value,int count)
+    {
+        string[] fields=Decode(value).Split('\n');
+        if(fields.Length!=count+1||fields[count]!="")throw new InvalidDataException("LOCAL_JOURNAL_FIELD_SET");
+        return fields;
+    }
+    static long Positive(string value)
+    {
+        long n;
+        if(!Int64.TryParse(value,NumberStyles.None,Inv,out n)||n<=0||n.ToString(Inv)!=value)
+            throw new InvalidDataException("LOCAL_JOURNAL_REVISION");
+        return n;
+    }
+    static int Attempt(string value)
+    { long n=Positive(value);if(n>4)throw new InvalidDataException("LOCAL_JOURNAL_ATTEMPT");return (int)n; }
+
+    internal sealed class Binding
+    {
+        internal readonly string ActionId,PayloadHash,TargetHash,ContextHash,NativeRequestId,NativeHash,EngineHash;
+        internal readonly int Attempt;
+        internal readonly long Revision;
+        internal Binding(string actionId,int attempt,string payload,string target,string context,string nativeRequestId,
+                         string nativeHash,string engineHash,long revision)
+        {
+            if(!Hex(actionId,64)||attempt<1||attempt>4||!Hex(payload,64)||!Hex(target,64)||!Hex(context,64)||
+               !Hex(nativeRequestId,32)||!Hex(nativeHash,64)||!Hex(engineHash,64)||revision<=0)
+                throw new ArgumentException("LOCAL_JOURNAL_BINDING");
+            ActionId=actionId;Attempt=attempt;PayloadHash=payload;TargetHash=target;ContextHash=context;
+            NativeRequestId=nativeRequestId;NativeHash=nativeHash;EngineHash=engineHash;Revision=revision;
+        }
+        internal bool Matches(ViaLocalActionReceiptContract.Query query)
+        { return query!=null&&ActionId==query.ActionId&&Attempt==query.Attempt&&PayloadHash==query.PayloadHash&&
+                 TargetHash==query.TargetHash&&ContextHash==query.ContextHash; }
+        internal byte[] Encode()
+        { return Ascii(String.Join("\n",new[]{AdmissionSchema,ActionId,Attempt.ToString(Inv),PayloadHash,TargetHash,
+                 ContextHash,NativeRequestId,NativeHash,EngineHash,Revision.ToString(Inv)})+"\n"); }
+        internal static Binding DecodeRecord(byte[] data)
+        {
+            var f=Lines(data,10);
+            if(f[0]!=AdmissionSchema)throw new InvalidDataException("LOCAL_JOURNAL_INTENT_SCHEMA");
+            return new Binding(f[1],ViaLocalActionJournal.Attempt(f[2]),f[3],f[4],f[5],f[6],f[7],f[8],Positive(f[9]));
+        }
+    }
+
+    internal sealed class TerminalCandidate
+    {
+        internal readonly Binding Intent;
+        internal readonly long Revision;
+        internal readonly string EvidenceHash;
+        readonly byte[] evidence;
+        internal TerminalCandidate(Binding intent,long revision,string hash,byte[] bytes)
+        { Intent=intent;Revision=revision;EvidenceHash=hash;evidence=(byte[])bytes.Clone(); }
+        // The adapter must independently verify the authoritative native
+        // evidence and current binary pins before issuing any signed reply.
+        internal byte[] CopyEvidence() { return (byte[])evidence.Clone(); }
+    }
+
+    string PathFor(string actionId,int attempt,string suffix)
+    {
+        if(!Hex(actionId,64)||attempt<1||attempt>4)throw new ArgumentException("LOCAL_JOURNAL_RECORD_ID");
+        CheckDirectory(root);
+        return Path.Combine(root,actionId+"."+attempt.ToString(Inv)+suffix);
+    }
+    static void CheckLeaf(string path)
+    {
+        if((File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+            throw new IOException("LOCAL_JOURNAL_UNTRUSTED_LEAF");
+    }
+    // A trusted caller transfers the actual engine lane-lock handle, not a
+    // bool or claimed status. This guard checks handle/path liveness only;
+    // exclusive ownership is supplied by the existing engine acquisition.
+    // No new lock is acquired here.
+    void RequireExistingLane(FileStream held)
+    {
+        if(held==null||!held.CanRead||!held.CanWrite||held.SafeFileHandle.IsClosed||held.SafeFileHandle.IsInvalid||
+           !String.Equals(Path.GetFullPath(held.Name),laneLock,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("LOCAL_JOURNAL_EXISTING_LANE_REQUIRED");
+        CheckDirectory(Path.GetDirectoryName(laneLock));CheckLeaf(laneLock);
+    }
+    byte[] Entropy(string path)
+    {
+        return Ascii("via.local-action-journal.v2\n"+storeIdentity+"\n"+
+            Hash(Encoding.UTF8.GetBytes(root))+"\n"+Hash(Encoding.UTF8.GetBytes(laneLock))+"\n"+Path.GetFileName(path)+"\n");
+    }
+    byte[] ReadProtected(string path)
+    {
+        CheckLeaf(path);
+        byte[] cipher;
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            if(stream.Length<=0||stream.Length>MaxRecord)throw new InvalidDataException("LOCAL_JOURNAL_RECORD_SIZE");
+            cipher=new byte[(int)stream.Length];
+            int offset=0;
+            while(offset<cipher.Length){int n=stream.Read(cipher,offset,cipher.Length-offset);if(n==0)throw new EndOfStreamException();offset+=n;}
+        }
+        byte[] plain=ProtectedData.Unprotect(cipher,Entropy(path),DataProtectionScope.CurrentUser);
+        if(plain.Length==0||plain.Length>MaxRecord)throw new InvalidDataException("LOCAL_JOURNAL_PLAIN_SIZE");
+        return plain;
+    }
+    static bool Same(byte[] a,byte[] b)
+    {
+        if(a==null||b==null||a.Length!=b.Length)return false;
+        int diff=0;for(int i=0;i<a.Length;i++)diff|=a[i]^b[i];return diff==0;
+    }
+    void WriteNew(string path,byte[] plain)
+    {
+        if(plain==null||plain.Length==0||plain.Length>MaxRecord)throw new InvalidDataException("LOCAL_JOURNAL_PLAIN_SIZE");
+        byte[] cipher=ProtectedData.Protect(plain,Entropy(path),DataProtectionScope.CurrentUser);
+        if(cipher.Length==0||cipher.Length>MaxRecord)throw new InvalidDataException("LOCAL_JOURNAL_CIPHER_SIZE");
+        // Partial records after a crash remain present and are NOT removed.
+        // CreateNew forbids overwriting either an admitted or incomplete record.
+        using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
+        { stream.Write(cipher,0,cipher.Length);stream.Flush(true); }
+        if(!Same(ReadProtected(path),plain))throw new IOException("LOCAL_JOURNAL_READBACK_MISMATCH");
+    }
+    string NoncePath(string nativeRequestId)
+    {
+        if(!Hex(nativeRequestId,32))throw new ArgumentException("LOCAL_JOURNAL_NONCE");
+        CheckDirectory(root);
+        return Path.Combine(root,"nonce-"+nativeRequestId+".bin");
+    }
+    static void RequireAbsent(string path)
+    {
+        try { File.GetAttributes(path);throw new IOException("LOCAL_JOURNAL_RECORD_ALREADY_PRESENT"); }
+        catch(FileNotFoundException) { }
+    }
+    static byte[] EncodeNonce(Binding intent)
+    { return Ascii(NonceSchema+"\n"+intent.NativeRequestId+"\n"+Hash(intent.Encode())+"\n"); }
+    void RequireNonce(Binding intent)
+    {
+        if(!Same(ReadProtected(NoncePath(intent.NativeRequestId)),EncodeNonce(intent)))
+            throw new InvalidDataException("LOCAL_JOURNAL_NONCE_BINDING");
+    }
+
+    // The append-only index holds fixed-width sequential revision numbers.
+    // Every number has a separate DPAPI-bound immutable claim. Reading the
+    // tail and its claim is constant work, without scanning old receipts.
+    // A torn append or orphan next claim blocks allocation, never resets it.
+    // Store ACLs and exclusive existing lane ownership remain preconditions;
+    // this is not protection against wholesale rollback by the same OS user.
+    const string RevisionSchema="via.local-action-revision.v1";
+    const int RevisionLineSize=21;
+    string RevisionIndex()
+    { CheckDirectory(root);return Path.Combine(root,"revision-index.bin"); }
+    string RevisionPath(long revision)
+    {
+        if(revision<0)throw new ArgumentException("LOCAL_REVISION_NEGATIVE");
+        CheckDirectory(root);
+        return Path.Combine(root,"revision-"+revision.ToString("D20",Inv)+".bin");
+    }
+    static byte[] RevisionLine(long revision)
+    { return Ascii(revision.ToString("D20",Inv)+"\n"); }
+    byte[] RevisionClaim(long revision,string phase,string digest)
+    {
+        if(revision<0||!Hex(digest,64)||
+           (revision==0?phase!="genesis":(phase!="admission"&&phase!="terminal")))
+            throw new ArgumentException("LOCAL_REVISION_CLAIM");
+        return Ascii(RevisionSchema+"\n"+revision.ToString(Inv)+"\n"+phase+"\n"+digest+"\n");
+    }
+    internal void ProvisionRevisionLedger(FileStream held)
+    { ProvisionLedgerCore(held,false); }
+    void ProvisionLedgerCore(FileStream held,bool producer)
+    {
+        RequireExistingLane(held);
+        CheckDirectory(root);
+        // Provision only a new empty store. Never infer provisioning from
+        // missing/corrupt state or modify a prior store's evidence.
+        using(var entries=Directory.EnumerateFileSystemEntries(root).GetEnumerator())
+            if(entries.MoveNext())throw new IOException("LOCAL_REVISION_STORE_NOT_EMPTY");
+        WriteNew(RevisionPath(0),RevisionClaim(0,"genesis",producer?ProducerGenesisIdentity():storeIdentity));
+        string path=RevisionIndex();
+        using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,4096,FileOptions.WriteThrough))
+        {
+            byte[] line=RevisionLine(0);
+            stream.Write(line,0,line.Length);stream.Flush(true);
+        }
+        if(ReadRevisionHead()!=0)throw new IOException("LOCAL_REVISION_GENESIS_READBACK");
+    }
+    long ReadRevisionHead()
+    {
+        string path=RevisionIndex();
+        CheckLeaf(path);
+        long head;
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            if(stream.Length<RevisionLineSize||stream.Length%RevisionLineSize!=0)
+                throw new InvalidDataException("LOCAL_REVISION_INDEX_SIZE");
+            head=stream.Length/RevisionLineSize-1;
+            byte[] tail=new byte[RevisionLineSize];
+            stream.Seek(-RevisionLineSize,SeekOrigin.End);
+            int offset=0;
+            while(offset<tail.Length){int n=stream.Read(tail,offset,tail.Length-offset);if(n==0)throw new EndOfStreamException();offset+=n;}
+            if(!Same(tail,RevisionLine(head)))throw new InvalidDataException("LOCAL_REVISION_INDEX_TAIL");
+        }
+        // Verify genesis on every use and bind the current tail to an
+        // authenticated claim. The immutable phase claims are independently
+        // checked when their original records are consulted.
+        var genesis=ReadProtected(RevisionPath(0));
+        bool producerGenesis=Same(genesis,RevisionClaim(0,"genesis",ProducerGenesisIdentity()));
+        if(!producerGenesis&&!Same(genesis,RevisionClaim(0,"genesis",storeIdentity)))
+            throw new InvalidDataException("LOCAL_REVISION_GENESIS");
+        var claim=Lines(ReadProtected(RevisionPath(head)),4);
+        if(claim[0]!=RevisionSchema||claim[1]!=head.ToString(Inv)||
+           (head==0?(claim[2]!="genesis"||claim[3]!=(producerGenesis?ProducerGenesisIdentity():storeIdentity)):
+           ((claim[2]!="admission"&&claim[2]!="terminal")||!Hex(claim[3],64))))
+            throw new InvalidDataException("LOCAL_REVISION_INDEX_CLAIM");
+        return head;
+    }
+    internal long NextRevision(FileStream held)
+    {
+        RequireExistingLane(held);
+        long head=ReadRevisionHead();
+        if(head>=Int64.MaxValue/RevisionLineSize-1)throw new IOException("LOCAL_REVISION_EXHAUSTED");
+        long next=head+1;
+        RequireAbsent(RevisionPath(next));
+        return next;
+    }
+    void RequireNextRevision(FileStream held,long proposed)
+    {
+        if(proposed!=NextRevision(held))throw new InvalidDataException("LOCAL_REVISION_NOT_NEXT");
+    }
+    // Reserve the exact revision BEFORE writing any phase/nonce record.
+    // Any failure after this point leaves a durable claim at the next revision.
+    // NextRevision then refuses all further allocation until authorized recovery.
+    void ReserveRevision(FileStream held,long revision,string phase,byte[] record)
+    {
+        RequireNextRevision(held,revision);
+        WriteNew(RevisionPath(revision),RevisionClaim(revision,phase,Hash(record)));
+    }
+    void CommitRevision(FileStream held,long revision,string phase,byte[] record)
+    {
+        RequireExistingLane(held);
+        if(revision<=0||ReadRevisionHead()!=revision-1||
+           !Same(ReadProtected(RevisionPath(revision)),RevisionClaim(revision,phase,Hash(record))))
+            throw new InvalidDataException("LOCAL_REVISION_RESERVATION_MISMATCH");
+        string path=RevisionIndex();
+        CheckLeaf(path);
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Write,FileShare.Read,4096,FileOptions.WriteThrough))
+        {
+            if(stream.Length!=checked(revision*RevisionLineSize))
+                throw new IOException("LOCAL_REVISION_INDEX_CHANGED");
+            stream.Seek(0,SeekOrigin.End);
+            byte[] line=RevisionLine(revision);
+            stream.Write(line,0,line.Length);stream.Flush(true);
+        }
+        if(ReadRevisionHead()!=revision)throw new IOException("LOCAL_REVISION_COMMIT_READBACK");
+        RequireRevisionClaim(revision,phase,record);
+    }
+    void RequireRevisionClaim(long revision,string phase,byte[] record)
+    {
+        if(revision<=0||revision>ReadRevisionHead()||
+           !Same(ReadProtected(RevisionPath(revision)),RevisionClaim(revision,phase,Hash(record))))
+            throw new InvalidDataException("LOCAL_REVISION_RECORD_BINDING");
+    }
+
+    // Producer mode is explicitly provisioned at genesis and cannot adopt an
+    // old/raw store. The immutable marker is bound to the existing store and
+    // lane by DPAPI entropy. A partial provisioning blocks use, never resets.
+    string ProducerGenesisIdentity()
+    { return Hash(Ascii("via.local-action-producer-genesis.v1\n"+storeIdentity+"\n")); }
+    string ProducerModePath()
+    { CheckDirectory(root);return Path.Combine(root,"producer-mode.bin"); }
+    byte[] ProducerModeRecord()
+    { return Ascii("via.local-action-producer-mode.v1\n"+storeIdentity+"\n"); }
+    internal void ProvisionProducerLedger(FileStream held)
+    {
+        RequireExistingLane(held);
+        ProvisionLedgerCore(held,true);
+        WriteNew(ProducerModePath(),ProducerModeRecord());
+    }
+    void RequireProducerMode()
+    {
+        if(!Same(ReadProtected(RevisionPath(0)),RevisionClaim(0,"genesis",ProducerGenesisIdentity()))||
+           !Same(ReadProtected(ProducerModePath()),ProducerModeRecord()))
+            throw new InvalidDataException("LOCAL_PRODUCER_STORE_MODE");
+    }
+    void RequireRawMode()
+    {
+        RequireAbsent(ProducerModePath());
+        if(!Same(ReadProtected(RevisionPath(0)),RevisionClaim(0,"genesis",storeIdentity)))
+            throw new InvalidDataException("LOCAL_JOURNAL_RAW_MODE_REQUIRED");
+    }
+    long NextProducerRevision(FileStream held,bool admission)
+    {
+        RequireExistingLane(held);
+        RequireProducerMode();
+        long next=NextRevision(held),head=next-1;
+        string phase=Lines(ReadProtected(RevisionPath(head)),4)[2];
+        if(admission) {
+            if(head%2!=0||(head==0?phase!="genesis":phase!="terminal"))
+                throw new InvalidOperationException("LOCAL_PRODUCER_UNRESOLVED_ADMISSION");
+        } else if(head%2!=1||phase!="admission")
+            throw new InvalidOperationException("LOCAL_PRODUCER_NO_PENDING_ADMISSION");
+        return next;
+    }
+
+    // Narrow same-process producer adapter: callers must independently verify
+    // local authorization, exact action binding and terminal/post-observation.
+    // This object creates no grant and never executes an action or signs a receipt.
+    // The engine retains ownership and disposal of its original lane handle.
+    internal sealed class ProducerAdmission
+    {
+        readonly ViaLocalActionJournal journal;
+        readonly FileStream held;
+        readonly int ownerThread;
+        internal readonly Binding Intent;
+        bool terminalAttempted;
+        ProducerAdmission(ViaLocalActionJournal journal,FileStream held,Binding intent)
+        {
+            this.journal=journal;this.held=held;Intent=intent;
+            ownerThread=System.Threading.Thread.CurrentThread.ManagedThreadId;
+        }
+        internal static ProducerAdmission Begin(ViaLocalActionJournal journal,FileStream held,
+            string actionId,int attempt,string payload,string target,string context,string nativeRequestId,
+            string nativeHash,string engineHash)
+        {
+            if(journal==null)throw new ArgumentNullException("journal");
+            var intent=new Binding(actionId,attempt,payload,target,context,nativeRequestId,
+                nativeHash,engineHash,journal.NextProducerRevision(held,true));
+            journal.RecordAdmissionCore(held,intent);
+            // Never hand the caller an admission object before durable commit.
+            return new ProducerAdmission(journal,held,intent);
+        }
+        internal long Complete(byte[] verifiedTerminalEvidence)
+        {
+            if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
+                throw new InvalidOperationException("LOCAL_PRODUCER_WRONG_THREAD");
+            if(terminalAttempted)throw new InvalidOperationException("LOCAL_PRODUCER_TERMINAL_ALREADY_ATTEMPTED");
+            // Fail closed after any terminal attempt; no replacement handle,
+            // re-admission, automatic retry or inferred terminal is allowed.
+            terminalAttempted=true;
+            long revision=journal.NextProducerRevision(held,false);
+            if(revision-1!=Intent.Revision)
+                throw new InvalidOperationException("LOCAL_PRODUCER_INTERLEAVED_REVISION");
+            journal.RecordTerminalCore(held,Intent,revision,verifiedTerminalEvidence);
+            return revision;
+        }
+    }
+
+    // Raw journal calls are reserved for non-producer stores (isolated tests
+    // and existing journal clients). Even a damaged marker prevents bypass.
+    internal void RecordAdmission(FileStream held,Binding intent)
+    {
+        RequireExistingLane(held);
+        RequireRawMode();
+        RecordAdmissionCore(held,intent);
+    }
+    void RecordAdmissionCore(FileStream held,Binding intent)
+    {
+        RequireExistingLane(held);
+        if(intent==null)throw new ArgumentNullException("intent");
+        string terminal=PathFor(intent.ActionId,intent.Attempt,".terminal.bin");
+        string admission=PathFor(intent.ActionId,intent.Attempt,".intent.bin");
+        string nonce=NoncePath(intent.NativeRequestId);
+        RequireAbsent(terminal);
+        RequireAbsent(admission);
+        RequireAbsent(nonce);
+        byte[] record=intent.Encode();
+        // Reserve first so a crash between nonce/intent/commit cannot allow
+        // another action to claim the same revision. Never erase/reuse it.
+        ReserveRevision(held,intent.Revision,"admission",record);
+        WriteNew(nonce,EncodeNonce(intent));
+        WriteNew(admission,record);
+        RequireNonce(intent);
+        CommitRevision(held,intent.Revision,"admission",record);
+    }
+    internal void RecordTerminal(FileStream held,Binding intent,long revision,byte[] authoritativeEvidence)
+    {
+        RequireExistingLane(held);
+        RequireRawMode();
+        RecordTerminalCore(held,intent,revision,authoritativeEvidence);
+    }
+    void RecordTerminalCore(FileStream held,Binding intent,long revision,byte[] authoritativeEvidence)
+    {
+        RequireExistingLane(held);
+        if(intent==null||revision<=intent.Revision||authoritativeEvidence==null||
+           authoritativeEvidence.Length==0||authoritativeEvidence.Length>MaxEvidence)
+            throw new ArgumentException("LOCAL_JOURNAL_TERMINAL");
+        byte[] binding=intent.Encode();
+        if(!Same(ReadProtected(PathFor(intent.ActionId,intent.Attempt,".intent.bin")),binding))
+            throw new InvalidDataException("LOCAL_JOURNAL_INTENT_MISMATCH");
+        RequireNonce(intent);
+        RequireRevisionClaim(intent.Revision,"admission",binding);
+        string terminal=PathFor(intent.ActionId,intent.Attempt,".terminal.bin");
+        RequireAbsent(terminal);
+        byte[] evidence=(byte[])authoritativeEvidence.Clone();
+        var data=Ascii(String.Join("\n",new[]{TerminalSchema,Hash(binding),revision.ToString(Inv),Hash(evidence),
+            Convert.ToBase64String(evidence)})+"\n");
+        ReserveRevision(held,revision,"terminal",data);
+        WriteNew(terminal,data);
+        CommitRevision(held,revision,"terminal",data);
+    }
+
+    // Prepare the exact existing LITE wire canonical form using only the
+    // authoritative persisted binding and evidence digest. The caller must
+    // separately attest peer/process/session/binary identity, terminal evidence,
+    // timestamp, and signing authority. No signing or IPC occurs here.
+    internal byte[] PrepareProducerTerminal(ViaLocalActionReceiptContract.Query query,
+        string currentNativeHash,string currentEngineHash,int pid,int session,long issuedUnix)
+    {
+        RequireProducerMode();
+        TerminalCandidate candidate=ReadTerminal(query,currentNativeHash,currentEngineHash);
+        Binding intent=candidate.Intent;
+        // Producer-mode history is strictly alternating. Do not expose a raw
+        // or interleaved record as a qualified producer terminal.
+        if(intent.Revision%2!=1||candidate.Revision-1!=intent.Revision)
+            throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_SEQUENCE");
+        return ViaLocalActionReceiptContract.CanonicalTerminal(query,intent.ActionId,intent.Attempt,
+            intent.PayloadHash,intent.TargetHash,intent.ContextHash,candidate.EvidenceHash,
+            candidate.Revision,pid,session,intent.NativeHash,intent.EngineHash,issuedUnix);
+    }
+
+    // No write, no revision increment, no retry authorization. Exceptions
+    // mean unavailable/uncertain; never convert one to NOT_ADMITTED.
+    internal TerminalCandidate ReadTerminal(ViaLocalActionReceiptContract.Query query,string currentNativeHash,string currentEngineHash)
+    {
+        if(query==null||!Hex(currentNativeHash,64)||!Hex(currentEngineHash,64))
+            throw new ArgumentException("LOCAL_JOURNAL_QUERY");
+        byte[] binding=ReadProtected(PathFor(query.ActionId,query.Attempt,".intent.bin"));
+        var intent=Binding.DecodeRecord(binding);
+        if(!intent.Matches(query)||!Same(intent.Encode(),binding)||intent.NativeHash!=currentNativeHash||
+           intent.EngineHash!=currentEngineHash)throw new InvalidDataException("LOCAL_JOURNAL_QUERY_BINDING");
+        RequireNonce(intent);
+        RequireRevisionClaim(intent.Revision,"admission",binding);
+        byte[] terminal=ReadProtected(PathFor(query.ActionId,query.Attempt,".terminal.bin"));
+        var f=Lines(terminal,5);
+        if(f[0]!=TerminalSchema||f[1]!=Hash(binding)||!Hex(f[3],64))
+            throw new InvalidDataException("LOCAL_JOURNAL_TERMINAL_BINDING");
+        long revision=Positive(f[2]);
+        byte[] evidence=Convert.FromBase64String(f[4]);
+        if(revision<=intent.Revision||evidence.Length==0||evidence.Length>MaxEvidence||
+           Convert.ToBase64String(evidence)!=f[4]||Hash(evidence)!=f[3])
+            throw new InvalidDataException("LOCAL_JOURNAL_TERMINAL_EVIDENCE");
+        RequireRevisionClaim(revision,"terminal",terminal);
+        return new TerminalCandidate(intent,revision,f[3],evidence);
+    }
+}

@@ -1,0 +1,317 @@
+using System;
+using System.IO;
+using System.Text;
+using System.Security.Cryptography;
+using System.Reflection;
+
+internal static class ViaLocalActionJournalSmoke
+{
+    static int checks;
+    static string H(char c) { return new string(c,64); }
+    static void Check(bool ok,string label)
+    { if(!ok)throw new Exception(label);checks++;Console.WriteLine("PASS "+label); }
+    static void Reject(Action action,string label)
+    {
+        try { action(); }
+        catch(ArgumentException) { Check(true,label);return; }
+        catch(InvalidOperationException) { Check(true,label);return; }
+        catch(InvalidDataException) { Check(true,label);return; }
+        catch(IOException) { Check(true,label);return; }
+        catch(CryptographicException) { Check(true,label);return; }
+        catch(FormatException) { Check(true,label);return; }
+        throw new Exception(label);
+    }
+    static ViaLocalActionJournal.Binding Binding(char action,int attempt,long revision,char nonce='0')
+    { return new ViaLocalActionJournal.Binding(H(action),attempt,H('c'),H('d'),H('e'),new string(nonce=='0'?(action=='b'?'f':action):nonce,32),H('1'),H('2'),revision); }
+    static ViaLocalActionReceiptContract.Query Query(char action,int attempt,string payload=null)
+    { return new ViaLocalActionReceiptContract.Query(H('a'),H(action),attempt,payload??H('c'),H('d'),H('e')); }
+    static string Snapshot(string path)
+    {
+        string[] entries=Directory.GetFiles(path);
+        Array.Sort(entries,StringComparer.Ordinal);
+        var text=new StringBuilder();
+        using(var sha=SHA256.Create())
+            foreach(string entry in entries)text.Append(Path.GetFileName(entry)).Append(':').Append(Convert.ToBase64String(sha.ComputeHash(File.ReadAllBytes(entry)))).Append('\n');
+        return text.ToString();
+    }
+    static FileStream OpenLane(string path)
+    { return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
+
+    // Invoke the actual private phase boundary to simulate termination at
+    // an exact durable write boundary without exposing a production fault hook.
+    static void InvokePhase(ViaLocalActionJournal journal,string method,FileStream held,long revision,string phase,byte[] record)
+    {
+        var entry=typeof(ViaLocalActionJournal).GetMethod(method,BindingFlags.Instance|BindingFlags.NonPublic);
+        if(entry==null)throw new Exception("MISSING_PHASE_BOUNDARY");
+        try { entry.Invoke(journal,new object[]{held,revision,phase,record}); }
+        catch(TargetInvocationException ex) { if(ex.InnerException==null)throw;throw ex.InnerException; }
+    }
+
+    public static int Main()
+    {
+        string root=Path.Combine(Path.GetTempPath(),"VIA-journal-fixture-"+Guid.NewGuid().ToString("N"));
+        try {
+            Directory.CreateDirectory(root);
+            string lane=Path.Combine(root,"existing.lane-lock");
+            string evidenceDir=Path.Combine(root,"evidence");
+            Directory.CreateDirectory(evidenceDir);
+            var journal=new ViaLocalActionJournal(evidenceDir,lane,H('4'));
+            var intent=Binding('b',1,1);
+            byte[] evidence=Encoding.ASCII.GetBytes("synthetic native receipt + exact ACK");
+            Reject(()=>journal.ReadTerminal(Query('b',1),H('1'),H('2')),"ABSENT_IS_UNCERTAIN");
+            Reject(()=>journal.RecordAdmission(null,intent),"NO_LANE_NO_WRITE");
+            using(var wrong=OpenLane(Path.Combine(root,"wrong.lane-lock")))
+                Reject(()=>journal.RecordAdmission(wrong,intent),"WRONG_LANE");
+            Check(Directory.GetFiles(evidenceDir).Length==0,"NO_SIDE_EFFECTS_ON_REJECTION");
+            using(var held=OpenLane(lane)) {
+                Reject(()=>journal.RecordAdmission(held,intent),"UNPROVISIONED_STORE_REFUSES_ADMISSION");
+                Check(Directory.GetFiles(evidenceDir).Length==0,"NO_IMPLICIT_PROVISIONING");
+                journal.ProvisionRevisionLedger(held);
+                Check(journal.NextRevision(held)==1,"GENESIS_NEXT_ONE");
+                string genesis=Snapshot(evidenceDir);
+                Reject(()=>journal.ProvisionRevisionLedger(held),"NO_LEDGER_RESET");
+                Reject(()=>journal.RecordAdmission(held,Binding('a',1,2)),"NO_REVISION_GAP");
+                Check(genesis==Snapshot(evidenceDir),"PROVISIONED_STORE_UNCHANGED_ON_REJECTION");
+                journal.RecordAdmission(held,intent);
+                Check(journal.NextRevision(held)==2,"GLOBAL_NEXT_AFTER_ADMISSION");
+                string before=Snapshot(evidenceDir);
+                Reject(()=>journal.RecordAdmission(held,Binding('a',1,1)),"GLOBAL_REVISION_REUSE_REJECTED");
+                Reject(()=>journal.RecordAdmission(held,intent),"NO_ADMISSION_OVERWRITE");
+                Check(before==Snapshot(evidenceDir),"DUPLICATE_PRESERVES_INTENT");
+                Reject(()=>journal.RecordAdmission(held,Binding('a',1,8,'f')),"NATIVE_NONCE_REUSED_BY_OTHER_ACTION");
+                Reject(()=>journal.RecordAdmission(held,Binding('b',2,8,'f')),"NATIVE_NONCE_REUSED_BY_OTHER_ATTEMPT");
+                Check(before==Snapshot(evidenceDir),"REUSED_NONCE_PRESERVES_ALL_RECORDS");
+                Reject(()=>journal.ReadTerminal(Query('b',1),H('1'),H('2')),"INTENT_ALONE_NOT_TERMINAL");
+                Reject(()=>journal.RecordTerminal(held,intent,1,evidence),"REVISION_NOT_INCREASING");
+                Reject(()=>journal.RecordTerminal(held,Binding('b',1,2),3,evidence),"ALTERED_INTENT_REJECTED");
+                Reject(()=>journal.RecordTerminal(held,intent,2,new byte[0]),"EMPTY_EVIDENCE");
+                Reject(()=>journal.RecordTerminal(held,intent,2,new byte[65537]),"OVERSIZE_EVIDENCE");
+                Check(before==Snapshot(evidenceDir),"REJECTED_TERMINALS_PRESERVE_INTENT");
+                Reject(()=>journal.RecordTerminal(held,intent,3,evidence),"TERMINAL_REVISION_GAP_REJECTED");
+                journal.RecordTerminal(held,intent,2,evidence);
+                Check(journal.NextRevision(held)==3,"GLOBAL_NEXT_AFTER_TERMINAL");
+                string committed=Snapshot(evidenceDir);
+                Reject(()=>journal.RecordTerminal(held,intent,9,evidence),"NO_TERMINAL_OVERWRITE");
+                Check(committed==Snapshot(evidenceDir),"DUPLICATE_PRESERVES_TERMINAL");
+            }
+            // Re-open store without acquiring a new lane: lookup is read-only.
+            journal=new ViaLocalActionJournal(evidenceDir,lane,H('4'));
+            string saved=Snapshot(evidenceDir);
+            var result=journal.ReadTerminal(Query('b',1),H('1'),H('2'));
+            Check(result.Revision==2&&result.Intent.NativeRequestId==new string('f',32)&&
+                Convert.ToBase64String(result.CopyEvidence())==Convert.ToBase64String(evidence),"DURABLE_READBACK_AFTER_REOPEN");
+            byte[] copy=result.CopyEvidence();copy[0]=0;
+            Check(result.CopyEvidence()[0]==evidence[0],"EVIDENCE_COPY_IMMUTABLE");
+            Reject(()=>journal.ReadTerminal(Query('b',1,H('3')),H('1'),H('2')),"PAYLOAD_MISMATCH");
+            Reject(()=>journal.ReadTerminal(Query('b',1),H('3'),H('2')),"OLD_NATIVE_PIN_NOT_RELABELLED");
+            Reject(()=>journal.ReadTerminal(Query('b',1),H('1'),H('3')),"OLD_ENGINE_PIN_NOT_RELABELLED");
+            Reject(()=>journal.ReadTerminal(Query('b',2),H('1'),H('2')),"OTHER_ATTEMPT_ABSENT");
+            Check(saved==Snapshot(evidenceDir),"LOOKUP_IS_READ_ONLY");
+            Reject(()=>new ViaLocalActionJournal(evidenceDir,lane,"bad"),"INVALID_STORE_ID");
+            var wrongStore=new ViaLocalActionJournal(evidenceDir,lane,H('5'));
+            Reject(()=>wrongStore.ReadTerminal(Query('b',1),H('1'),H('2')),"WRONG_STORE_ID_REJECTED");
+            string otherDir=Path.Combine(root,"other-evidence");
+            Directory.CreateDirectory(otherDir);
+            foreach(string record in Directory.GetFiles(evidenceDir))
+                File.Copy(record,Path.Combine(otherDir,Path.GetFileName(record)));
+            var copiedStore=new ViaLocalActionJournal(otherDir,lane,H('4'));
+            Reject(()=>copiedStore.ReadTerminal(Query('b',1),H('1'),H('2')),"CROSS_DIRECTORY_COPY_REJECTED");
+            var wrongLane=new ViaLocalActionJournal(evidenceDir,Path.Combine(root,"wrong.lane-lock"),H('4'));
+            Reject(()=>wrongLane.ReadTerminal(Query('b',1),H('1'),H('2')),"CROSS_LANE_COPY_REJECTED");
+            string originalIntent=Path.Combine(evidenceDir,H('b')+".1.intent.bin");
+            string originalTerminal=Path.Combine(evidenceDir,H('b')+".1.terminal.bin");
+            byte[] plain=File.ReadAllBytes(originalIntent);
+            Check(Encoding.ASCII.GetString(plain).IndexOf(H('b'),StringComparison.Ordinal)<0,"INTENT_NOT_PLAINTEXT");
+            string corruptIntent=Path.Combine(evidenceDir,H('9')+".1.intent.bin");
+            File.WriteAllBytes(corruptIntent,new byte[]{1,2,3});
+            using(var held=OpenLane(lane)) {
+                Reject(()=>journal.RecordAdmission(held,Binding('9',1,9)),"PARTIAL_INTENT_BLOCKS_REUSE");
+                Reject(()=>journal.RecordTerminal(held,Binding('9',1,9),10,evidence),"PARTIAL_INTENT_NOT_TERMINAL");
+            }
+            string substituted=Path.Combine(evidenceDir,H('8')+".1.intent.bin");
+            File.Copy(originalIntent,substituted);
+            using(var held=OpenLane(lane))
+                Reject(()=>journal.RecordTerminal(held,Binding('8',1,11),12,evidence),"DPAPI_PATH_BINDING");
+            // Another action cannot borrow an existing terminal file.
+            using(var held=OpenLane(lane))journal.RecordAdmission(held,Binding('7',1,3));
+            File.Copy(originalTerminal,Path.Combine(evidenceDir,H('7')+".1.terminal.bin"));
+            Reject(()=>journal.ReadTerminal(Query('7',1),H('1'),H('2')),"SUBSTITUTED_TERMINAL_REJECTED");
+            string partialNonce=Path.Combine(evidenceDir,"nonce-"+new string('6',32)+".bin");
+            File.WriteAllBytes(partialNonce,new byte[]{7,8,9});
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(evidenceDir);
+                Reject(()=>journal.RecordAdmission(held,Binding('6',1,14)),"PARTIAL_NONCE_BLOCKS_REUSE");
+                Reject(()=>journal.RecordAdmission(held,Binding('5',1,14,'6')),"PARTIAL_NONCE_BLOCKS_ALTERNATE_BINDING");
+                Check(before==Snapshot(evidenceDir),"PARTIAL_NONCE_PRESERVED");
+                journal.RecordAdmission(held,Binding('3',1,4));
+                // Fault injection in the isolated fixture only: damage the
+                // inverse record before terminalization; never repair it.
+                string nonce=Path.Combine(evidenceDir,"nonce-"+new string('3',32)+".bin");
+                File.WriteAllBytes(nonce,new byte[]{1,2,3});
+                Reject(()=>journal.RecordTerminal(held,Binding('3',1,4),5,evidence),"CORRUPT_NONCE_BLOCKS_TERMINAL");
+            }
+            string history=Snapshot(evidenceDir);
+            Check(journal.ReadTerminal(Query('b',1),H('1'),H('2')).Revision==2,"HISTORICAL_REVISION_UNCHANGED");
+            Check(history==Snapshot(evidenceDir),"HISTORICAL_LOOKUP_DOES_NOT_ADVANCE_LEDGER");
+            using(var held=OpenLane(lane)) {
+                Check(journal.NextRevision(held)==5,"GLOBAL_NEXT_PERSISTS_AFTER_REOPEN");
+                Reject(()=>journal.RecordAdmission(held,Binding('a',1,3)),"OLD_GLOBAL_REVISION_REJECTED");
+                Check(history==Snapshot(evidenceDir),"OLD_REVISION_NO_WRITE");
+            }
+            // Independent fixture for a crash after a claim but before index
+            // commit. A partial record is deliberately left in place.
+            string crashDir=Path.Combine(root,"crash-evidence");
+            Directory.CreateDirectory(crashDir);
+            var crash=new ViaLocalActionJournal(crashDir,lane,H('5'));
+            using(var held=OpenLane(lane)) {
+                crash.ProvisionRevisionLedger(held);
+                string orphan=Path.Combine(crashDir,"revision-"+1L.ToString("D20")+".bin");
+                File.WriteAllBytes(orphan,new byte[]{1,2,3});
+                string before=Snapshot(crashDir);
+                Reject(()=>crash.NextRevision(held),"ORPHAN_CLAIM_BLOCKS_ALLOCATION");
+                Reject(()=>crash.RecordAdmission(held,Binding('a',1,1)),"ORPHAN_CLAIM_BLOCKS_ADMISSION");
+                Reject(()=>crash.ProvisionRevisionLedger(held),"ORPHAN_CLAIM_BLOCKS_RESET");
+                Check(before==Snapshot(crashDir),"ORPHAN_CLAIM_PRESERVED");
+            }
+            // Interrupt after the real reservation, before the first nonce or
+            // intent record. Reopening must preserve the claim and block even
+            // an unrelated action, not silently recycle its revision.
+            string reservedDir=Path.Combine(root,"reserved-admission");
+            Directory.CreateDirectory(reservedDir);
+            var reserved=new ViaLocalActionJournal(reservedDir,lane,H('7'));
+            var pending=Binding('a',1,1);
+            using(var held=OpenLane(lane)) {
+                reserved.ProvisionRevisionLedger(held);
+                InvokePhase(reserved,"ReserveRevision",held,1,"admission",pending.Encode());
+                Check(!File.Exists(Path.Combine(reservedDir,H('a')+".1.intent.bin"))&&
+                    !File.Exists(Path.Combine(reservedDir,"nonce-"+pending.NativeRequestId+".bin")),
+                    "CLAIM_PRECEDES_ADMISSION_RECORDS");
+            }
+            reserved=new ViaLocalActionJournal(reservedDir,lane,H('7'));
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(reservedDir);
+                Reject(()=>reserved.NextRevision(held),"RESERVED_ADMISSION_BLOCKS_NEXT_AFTER_REOPEN");
+                Reject(()=>reserved.RecordAdmission(held,Binding('d',1,1)),"RESERVED_ADMISSION_BLOCKS_OTHER_ACTION");
+                Reject(()=>reserved.RecordAdmission(held,pending),"RESERVED_ADMISSION_BLOCKS_SAME_ACTION");
+                Reject(()=>reserved.ReadTerminal(Query('a',1),H('1'),H('2')),"RESERVED_ADMISSION_NOT_TERMINAL");
+                Reject(()=>InvokePhase(reserved,"CommitRevision",held,1,"admission",Binding('d',1,1).Encode()),
+                    "RESERVATION_REJECTS_DIFFERENT_RECORD");
+                Check(before==Snapshot(reservedDir),"RESERVED_ADMISSION_PRESERVED");
+            }
+
+            // Interrupt at the terminal reservation boundary. A real admitted
+            // action exists but the terminal is absent: no new revision and
+            // no terminal proof may be derived from this incomplete state.
+            string reservedTerminalDir=Path.Combine(root,"reserved-terminal");
+            Directory.CreateDirectory(reservedTerminalDir);
+            var reservedTerminal=new ViaLocalActionJournal(reservedTerminalDir,lane,H('8'));
+            var admitted=Binding('a',1,1);
+            using(var held=OpenLane(lane)) {
+                reservedTerminal.ProvisionRevisionLedger(held);
+                reservedTerminal.RecordAdmission(held,admitted);
+                byte[] candidate=Encoding.ASCII.GetBytes("synthetic reserved terminal record");
+                InvokePhase(reservedTerminal,"ReserveRevision",held,2,"terminal",candidate);
+                Check(!File.Exists(Path.Combine(reservedTerminalDir,H('a')+".1.terminal.bin")),
+                    "CLAIM_PRECEDES_TERMINAL_RECORD");
+            }
+            reservedTerminal=new ViaLocalActionJournal(reservedTerminalDir,lane,H('8'));
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(reservedTerminalDir);
+                Reject(()=>reservedTerminal.NextRevision(held),"RESERVED_TERMINAL_BLOCKS_NEXT_AFTER_REOPEN");
+                Reject(()=>reservedTerminal.RecordAdmission(held,Binding('d',1,2)),"RESERVED_TERMINAL_BLOCKS_OTHER_ACTION");
+                Reject(()=>reservedTerminal.RecordTerminal(held,admitted,2,evidence),"RESERVED_TERMINAL_BLOCKS_REWRITE");
+                Reject(()=>reservedTerminal.ReadTerminal(Query('a',1),H('1'),H('2')),"RESERVED_TERMINAL_NOT_PROOF");
+                Check(before==Snapshot(reservedTerminalDir),"RESERVED_TERMINAL_PRESERVED");
+            }
+
+            string tornDir=Path.Combine(root,"torn-evidence");
+            Directory.CreateDirectory(tornDir);
+            var torn=new ViaLocalActionJournal(tornDir,lane,H('6'));
+            using(var held=OpenLane(lane)) {
+                torn.ProvisionRevisionLedger(held);
+                using(var stream=new FileStream(Path.Combine(tornDir,"revision-index.bin"),FileMode.Append))
+                { stream.WriteByte(49);stream.Flush(true); }
+                string before=Snapshot(tornDir);
+                Reject(()=>torn.NextRevision(held),"TORN_INDEX_REFUSES_ALLOCATION");
+                Reject(()=>torn.RecordAdmission(held,Binding('a',1,1)),"TORN_INDEX_REFUSES_ADMISSION");
+                Check(before==Snapshot(tornDir),"TORN_INDEX_PRESERVED");
+            }
+            // The producer adapter binds admission and completion to the exact
+            // original engine handle/thread and selects revisions internally.
+            string producerDir=Path.Combine(root,"producer-evidence");
+            Directory.CreateDirectory(producerDir);
+            var producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
+            using(var held=OpenLane(lane)) {
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2')),
+                    "PRODUCER_REQUIRES_PROVISION");
+                Check(Directory.GetFiles(producerDir).Length==0,"PRODUCER_NO_IMPLICIT_PROVISION");
+                producerJournal.ProvisionProducerLedger(held);
+                var producer=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2'));
+                Check(producer.Intent.Revision==1&&producerJournal.NextRevision(held)==2,"PRODUCER_ADMISSION_DURABLE_BEFORE_RETURN");
+                string before=Snapshot(producerDir);
+                Reject(()=>producerJournal.ReadTerminal(Query('a',1),H('1'),H('2')),"PRODUCER_ADMISSION_IS_NOT_TERMINAL");
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2')),"PRODUCER_PENDING_BLOCKS_SECOND_ADMISSION");
+                Reject(()=>producerJournal.RecordAdmission(held,Binding('d',1,2)),"PRODUCER_RAW_ADMISSION_REFUSED");
+                Reject(()=>producerJournal.RecordTerminal(held,producer.Intent,2,evidence),"PRODUCER_RAW_TERMINAL_REFUSED");
+                Check(before==Snapshot(producerDir),"PRODUCER_PENDING_REJECTIONS_NO_WRITE");
+                Exception crossThread=null;
+                var worker=new System.Threading.Thread(()=>{try{producer.Complete(evidence);}catch(Exception ex){crossThread=ex;}});
+                worker.Start();worker.Join();
+                Check(crossThread is InvalidOperationException&&crossThread.Message=="LOCAL_PRODUCER_WRONG_THREAD","PRODUCER_WRONG_THREAD_REJECTED");
+                Check(before==Snapshot(producerDir),"PRODUCER_WRONG_THREAD_NO_WRITE");
+                Check(producer.Complete(evidence)==2,"PRODUCER_TERMINAL_DURABLE");
+                Check(producerJournal.ReadTerminal(Query('a',1),H('1'),H('2')).Revision==2,"PRODUCER_HISTORICAL_READ");
+                string committed=Snapshot(producerDir);
+                Reject(()=>producer.Complete(evidence),"PRODUCER_NO_DUPLICATE_TERMINAL");
+                Check(committed==Snapshot(producerDir),"PRODUCER_NO_REPLAY_WRITE");
+                var interrupted=ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('b'),1,H('c'),H('d'),H('e'),new string('b',32),H('1'),H('2'));
+                string pendingSnapshot=Snapshot(producerDir);
+                Reject(()=>interrupted.Complete(new byte[0]),"PRODUCER_INVALID_TERMINAL_REFUSED");
+                Reject(()=>interrupted.Complete(evidence),"PRODUCER_NO_RETRY_AFTER_FAILED_TERMINAL");
+                Check(pendingSnapshot==Snapshot(producerDir),"PRODUCER_FAILED_TERMINAL_PRESERVES_ADMISSION");
+            }
+            producerJournal=new ViaLocalActionJournal(producerDir,lane,H('9'));
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(producerDir);
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(producerJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2')),"PRODUCER_UNRESOLVED_BLOCKS_AFTER_REOPEN");
+                Reject(()=>producerJournal.ProvisionProducerLedger(held),"PRODUCER_CANNOT_RESET_PENDING");
+                Reject(()=>producerJournal.ReadTerminal(Query('b',1),H('1'),H('2')),"PRODUCER_PENDING_NOT_TERMINAL_AFTER_REOPEN");
+                Check(before==Snapshot(producerDir),"PRODUCER_REOPEN_REJECTIONS_NO_WRITE");
+            }
+            string staleDir=Path.Combine(root,"producer-stale");
+            Directory.CreateDirectory(staleDir);
+            var staleJournal=new ViaLocalActionJournal(staleDir,lane,H('a'));
+            ViaLocalActionJournal.ProducerAdmission stale;
+            using(var held=OpenLane(lane)) {
+                staleJournal.ProvisionProducerLedger(held);
+                stale=ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('c'),1,H('c'),H('d'),H('e'),new string('c',32),H('1'),H('2'));
+            }
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(staleDir);
+                Reject(()=>stale.Complete(evidence),"PRODUCER_CANNOT_REBIND_CLOSED_HANDLE");
+                Check(before==Snapshot(staleDir),"PRODUCER_CLOSED_HANDLE_NO_WRITE");
+                // Fault injection in fixture only: marker disappearance cannot
+                // downgrade producer genesis to a raw journal.
+                File.Delete(Path.Combine(staleDir,"producer-mode.bin"));
+                before=Snapshot(staleDir);
+                Reject(()=>staleJournal.RecordAdmission(held,Binding('d',1,2)),"PRODUCER_MISSING_MARKER_NO_RAW_DOWNGRADE");
+                Reject(()=>staleJournal.RecordTerminal(held,stale.Intent,2,evidence),"PRODUCER_MISSING_MARKER_NO_RAW_TERMINAL");
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(staleJournal,held,H('d'),1,H('c'),H('d'),H('e'),new string('d',32),H('1'),H('2')),"PRODUCER_MISSING_MARKER_BLOCKS");
+                Check(before==Snapshot(staleDir),"PRODUCER_MISSING_MARKER_NO_WRITE");
+            }
+            string rawDir=Path.Combine(root,"raw-no-adoption");
+            Directory.CreateDirectory(rawDir);
+            var rawJournal=new ViaLocalActionJournal(rawDir,lane,H('b'));
+            using(var held=OpenLane(lane)) {
+                rawJournal.ProvisionRevisionLedger(held);
+                string before=Snapshot(rawDir);
+                Reject(()=>ViaLocalActionJournal.ProducerAdmission.Begin(rawJournal,held,H('a'),1,H('c'),H('d'),H('e'),new string('a',32),H('1'),H('2')),"PRODUCER_RAW_GENESIS_NO_ADOPTION");
+                Reject(()=>rawJournal.ProvisionProducerLedger(held),"PRODUCER_RAW_GENESIS_NO_RESET");
+                Check(before==Snapshot(rawDir),"PRODUCER_RAW_STORE_PRESERVED");
+            }
+            Console.WriteLine("LOCAL_ACTION_JOURNAL_CONTRACT_PASS="+checks);
+            return 0;
+        } catch(Exception e) { Console.Error.WriteLine(e);return 1; }
+        finally { if(Directory.Exists(root))Directory.Delete(root,true); }
+    }
+}

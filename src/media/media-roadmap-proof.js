@@ -40,6 +40,8 @@ function transientMediaFailure(error) {
   const code = String(error?.code || '').trim();
   const message = String(error?.message || error || '').trim();
   const combined = (code + ' ' + message).toUpperCase();
+  // A budget refusal is not transient capacity and must not be retried.
+  if (/WORKERS_AI_(DAILY_NEURON_BUDGET_EXHAUSTED|NEURON_BUDGET_UNAVAILABLE)/.test(combined)) return false;
   return code === 'WORKERS_AI_IMAGE_CAPACITY_TEMPORARILY_EXCEEDED'
     || code === 'MEDIA_VIDEO_RENDER_TIMEOUT'
     || /\b3040\b/.test(combined)
