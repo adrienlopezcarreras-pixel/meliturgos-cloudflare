@@ -822,6 +822,21 @@ jobs:
         run: |
           ./scripts/build-windows-release.ps1 -Version "$env:RELEASE_VERSION" -SourceSha "$env:EXPECTED_SHA" -Sign
 
+      - name: Verify native receipt components in the exact packaged executable
+        if: needs.contract.outputs.package == 'true'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $exe = Join-Path $stage 'MEL-Companion.exe'
+          # Reflection-only load from bytes: no execution and no file lock.
+          $assembly = [Reflection.Assembly]::ReflectionOnlyLoad([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path))
+          foreach ($name in @('ViaLocalActionReceiptContract','ViaLocalActionJournal','ViaLocalActionJournal+Binding','ViaLocalActionJournal+TerminalCandidate')) {
+            if ($null -eq $assembly.GetType($name,$false,$false)) { throw "WINDOWS_NATIVE_RECEIPT_TYPE_MISSING:$name" }
+          }
+          Write-Host 'WINDOWS_NATIVE_RECEIPT_PACKAGE_TYPES_PRESENT=4/4'
+          Write-Host 'Metadata presence only; native action receipt endpoint not activated by this build.'
+
       - name: Execute real Windows Companion self-test without pairing
         if: needs.contract.outputs.shared_windows == 'true'
         shell: pwsh
