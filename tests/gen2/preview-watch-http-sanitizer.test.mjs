@@ -37,3 +37,19 @@ test('failed GEN2-42 watch never counts as proof and does not retry forced POST 
   assert.doesNotMatch(step, /--retry(?:\s|$)|--retry-all-errors/);
   assert.doesNotMatch(step, /cat capability-watch-run\.json/);
 });
+
+
+test('Preview capture starts only after successful canonical deployment or explicit canonical manual dispatch',()=>{
+ const w=readFileSync('.github/workflows/capture-candidate-preview.yml','utf8');
+ assert.doesNotMatch(w,/^  push:/m);
+ assert.match(w,/workflow_run:\n    workflows: \[deploy-candidate-preview\]\n    types: \[completed\]/);
+ for(const guard of ["github.event.workflow_run.conclusion == 'success'","github.event.workflow_run.head_branch == 'candidate/mel-clean-autonomy'","github.event.workflow_run.head_repository.full_name == github.repository","github.event.workflow_run.repository.full_name == github.repository","github.event.workflow_run.path == '.github/workflows/deploy-candidate-preview.yml'","github.ref == 'refs/heads/candidate/mel-clean-autonomy'"])assert.ok(w.includes(guard),guard);
+ assert.ok(w.includes('ref: ${{ env.CAPTURE_SHA }}'));
+ assert.ok(w.includes('name: mel-preview-themes-${{ env.CAPTURE_SHA }}'));
+ assert.ok(w.indexOf('Verify canonical candidate is still current')<w.indexOf('Derive isolated preview credential'));
+ assert.ok(w.indexOf('Verify live isolated Preview matches exact capture SHA')<w.indexOf('Verify deployed browser login surface'));
+ assert.ok(w.indexOf('Reverify live Preview SHA before publishing screenshots')<w.indexOf('Upload all preview theme screenshots'));
+ assert.equal((w.match(/p\.deployed_sha!==process\.env\.CAPTURE_SHA/g)||[]).length,2);
+ assert.equal((w.match(/EXACT_DEPLOYMENT_EXPECTATION/g)||[]).length,2);
+ assert.match(w,/persist-credentials: false/);
+});
