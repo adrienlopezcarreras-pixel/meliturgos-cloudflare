@@ -11,6 +11,10 @@ async function readExpandedReleaseWorkflow() {
 }
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 test('canonical release proves a recent restore-verified backup through the ephemeral binder before deploy', async () => {
   const source = await readExpandedReleaseWorkflow();
@@ -357,4 +361,55 @@ test('predeploy binder retries only Cloudflare 1042 propagation while enforcing 
  assert.match(block,/if \[ "\$\{PREPARED\}" != "1" \]; then\s+exit 54/);
  assert.match(block,/predeploy-backup-verified\.marker/);
  assert.doesNotMatch(block,/for ATTEMPT in \$\(seq 1 4\)/);
+});
+
+
+test('ephemeral refresher recovers the observed 10007 then null-tag race only, using the actual workflow loop',async()=>{
+  const workflow=await readFile(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+  const start=workflow.indexOf('          SIDECAR_DEPLOYED=0');
+  const end=workflow.indexOf('          SIDECAR_READY=0',start);
+  assert.ok(start>=0&&end>start);
+  const dir=mkdtempSync(join(tmpdir(),'mel-sidecar-test-'));
+  try{
+    const loop=workflow.slice(start,end).replaceAll('/tmp/predeploy-refresh-deploy.log',join(dir,'deploy.log'));
+    const prelude=`set -euo pipefail
+REFRESH_NAME=mel-test
+REFRESH_CONFIG=fixture
+REFRESH_TOKEN=fixture
+ATTEMPTS=0
+timeout() {
+  ATTEMPTS=$((ATTEMPTS+1))
+  local result
+  case "$ATTEMPTS" in
+    1) result="$FIRST";;
+    2) result="$SECOND";;
+    *) result="$THIRD";;
+  esac
+  case "$result" in
+    race) echo "Uploaded mel-test"; echo "[code: 10007]"; return 1;;
+    wrong) echo "Uploaded other-script"; echo "[code: 10007]"; return 1;;
+    tag) echo "Cannot read properties of null (reading 'tag')"; return 1;;
+    mixed) echo "Cannot read properties of null (reading 'tag')"; echo "[code: 10000]"; return 1;;
+    denied) echo "[code: 10000]"; return 1;;
+    ok) return 0;;
+    *) return 1;;
+  esac
+}
+sleep() { :; }
+`;
+    for(const [first,second,third,status,attempts] of [
+      ['ok','denied','denied',0,1],
+      ['race','tag','ok',0,3],
+      ['race','race','ok',0,3],
+      ['tag','ok','ok',53,1],
+      ['wrong','ok','ok',53,1],
+      ['race','denied','ok',53,2],
+      ['race','mixed','ok',53,2],
+      ['race','tag','tag',53,3],
+    ]){
+      const result=spawnSync('bash',['-c',prelude+loop],{encoding:'utf8',env:{...process.env,FIRST:first,SECOND:second,THIRD:third}});
+      assert.equal(result.status,status,first+'/'+second+'/'+third+': '+result.stderr+result.stdout);
+      assert.equal(result.stdout.match(/retry \\d+\\/3/g)?.length||0,attempts-1);
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });
