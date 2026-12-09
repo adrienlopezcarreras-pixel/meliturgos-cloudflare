@@ -76,7 +76,7 @@ export async function requestAutonomousRelease({ token, fetchImpl = fetch, repo 
       blocking_run_status: ['queued', 'in_progress', 'waiting', 'pending', 'requested'].includes(String(active?.status || '').toLowerCase()) ? String(active.status).toLowerCase() : 'unknown',
     };
   }
-  // A push-triggered request keeps releases batched: at most one per window.
+  // Unattended requests keep releases batched: at most one per window.
   const window = Number(batchWindowMs) || 0;
   if (window > 0 && releaseRuns.some(row => !Number.isFinite(Date.parse(row?.created_at || '')))) {
     throw new Error('RELEASE_HISTORY_TIMESTAMP_INVALID');
