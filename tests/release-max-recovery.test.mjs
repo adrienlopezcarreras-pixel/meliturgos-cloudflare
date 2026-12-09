@@ -212,7 +212,17 @@ test('MAX2 predeploy pause survives release and rollback without generic MAX res
  assert.equal(publicResult.max2_release_reauthorization_required,true);assert.equal(Object.hasOwn(publicResult,'max2_cutover'),false);
  await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'release-rollback-restore',reason:'restore-predeploy-autonomy-state'});
  c=await getAutonomyControl(db);assert.equal(c.max2_release_reauthorization_required,true);assert.equal(shouldResumeAfterRollback(c),false);assert.equal(shouldRestoreOwnerMax(c),false);
- await assert.rejects(setAutonomyControl(db,{paused:false,max_autonomy:true,source:'release-rollback-restore'}),/MAX2_RELEASE_REAUTHORIZATION_REQUIRED|AUTONOMY_ROLLBACK_IN_PROGRESS/);
+ const rejectedResume=await setAutonomyControl(db,{paused:false,max_autonomy:true,source:'release-rollback-restore'});
+ assert.equal(rejectedResume.paused,true);assert.equal(rejectedResume.max_autonomy,false);assert.equal(rejectedResume.max2_release_reauthorization_required,true);
  // Explicit owner action is still allowed, never automatic restoration.
  await owner(db);c=await getAutonomyControl(db);assert.equal(c.max_autonomy,true);assert.notEqual(c.max2_release_reauthorization_required,true);
 }));
+
+
+test('MAX2 migration release gates suppress both generic restart and rollback restart',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/deploy-cloudflare-release.yml',import.meta.url),'utf8');
+ assert.match(workflow,/PREDEPLOY_MAX2_REAUTH_REQUIRED=.*required/);
+ assert.match(workflow,/if: success\(\).*env\.PREDEPLOY_MAX2_REAUTH_REQUIRED == 'true'/);
+ assert.match(workflow,/if: success\(\).*env\.PREDEPLOY_MAX2_REAUTH_REQUIRED != 'true'/);
+ assert.ok(workflow.includes('${PREDEPLOY_MAX2_REAUTH_REQUIRED:-false}'));
+});
