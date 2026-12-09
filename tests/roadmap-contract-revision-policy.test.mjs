@@ -29,3 +29,10 @@ test('the CI check compares a real PR baseline and preserves unrelated contract 
  await writeFile(file,source('new.js','v2'));assert.deepEqual(await checkPullRequestContractRevisions({env,cwd}),{ok:true});
  assert.deepEqual(await checkPullRequestContractRevisions({env:{},cwd}),{skipped:true});
 });
+
+test('roadmap revision gate only watches its actual contract and policy inputs',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const workflow=await readFile(new URL('../.github/workflows/roadmap-contract-revisions-ci.yml',import.meta.url),'utf8');
+ const paths=[...workflow.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ assert.deepEqual(paths,['src/roadmap/roadmap-code-contracts.js','scripts/check-roadmap-contract-revisions.mjs','tests/roadmap-contract-revision-policy.test.mjs','.github/workflows/roadmap-contract-revisions-ci.yml']);
+});

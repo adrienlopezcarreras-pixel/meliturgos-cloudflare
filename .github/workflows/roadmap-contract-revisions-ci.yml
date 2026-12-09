@@ -4,7 +4,6 @@ on:
     paths:
       - 'src/roadmap/roadmap-code-contracts.js'
       - 'scripts/check-roadmap-contract-revisions.mjs'
-      - 'scripts/check-syntax.mjs'
       - 'tests/roadmap-contract-revision-policy.test.mjs'
       - '.github/workflows/roadmap-contract-revisions-ci.yml'
 permissions:

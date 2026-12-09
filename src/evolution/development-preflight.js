@@ -103,6 +103,42 @@ export async function prepareDevelopmentRequest({ env, goal, context = {}, minRe
   };
 }
 
+// The strict local pre-Teacher boundary has no independently qualified
+// multi-provider Council yet. Do not call either the hybrid PC wrapper or
+// a remote provider to manufacture a quorum. Reuse the existing explicit
+// degraded Teacher review contract, which grants no development authority.
+// This pure function cannot submit a Teacher request or invoke a model.
+export function prepareLocalDevelopmentRequest({ goal, context = {}, signal } = {}) {
+  signal?.throwIfAborted();
+  const objective = boundedGoal(goal);
+  const localContext = {
+    ...context,
+    execution_policy: 'LOCAL_ONLY',
+    cloud_fallback_allowed: false,
+    provider_invocation_attempted: false,
+    local_council_status: 'INDEPENDENT_LOCAL_QUORUM_UNQUALIFIED',
+  };
+  const council = degradedZeroCostCouncil({
+    objective, context: localContext,
+    error: { eligible: [], required: 2 },
+  });
+  requireStateOfPlayCouncil(council);
+  return {
+    ok: true,
+    stage: 'AI_STATE_OF_PLAY_COMPLETE',
+    degraded: true,
+    goal: objective,
+    execution_policy: 'LOCAL_ONLY',
+    provider_invocation_attempted: false,
+    cloud_fallback_allowed: false,
+    development_allowed: false,
+    code_inspection_allowed: true,
+    code_generation_allowed: false,
+    council,
+    next: 'INSPECT_EXISTING_CODE_THEN_ESCALATE_TO_TEACHER',
+  };
+}
+
 /** Second gate: code generation is allowed only after code inspection is supplied. */
 export function authorizeDevelopmentPlan(preflight, inspection) {
   if (!preflight || preflight.stage !== 'AI_STATE_OF_PLAY_COMPLETE' || preflight.code_inspection_allowed !== true) {

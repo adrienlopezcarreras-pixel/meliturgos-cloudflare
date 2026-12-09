@@ -18,7 +18,8 @@ import { createRuntimeEvolutionLoader } from '../roadmap/evolution-storage.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { currentRoadmap, AutonomySupervisor, providerRetryContext, listAutonomySchedulerJobs } from './autonomy-supervisor.js';
 import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMission } from './provider-exhaustion-rotation.js';
-import { prepareDevelopmentRequest } from './development-preflight.js';
+import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
+import { isMax2LocalMission } from './max2-local-only-policy.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { createTeacherReviewRequest } from '../teachers/teacher-request.js';
 import { queueRuntimeTeacherRequest } from '../teachers/runtime-teacher-bridge.js';
@@ -700,15 +701,22 @@ export async function prepareAutonomyTeacherRequest({ env, repository, job, fetc
   if (current.result_json?.teacher_bridge?.status === 'ANSWERED') return current.result_json.teacher_bridge;
 
   const priorReview = current.result_json?.last_teacher_review || null;
+  const productionLocalOnly = current.requested_by==='mel-autonomy'&&max2OnlyRuntime(env);
+  const localOnly = productionLocalOnly || isMax2LocalMission(env, current);
   let preflight = current.plan_json?.preflight || null;
-  if(!preflight&&current.requested_by==='mel-autonomy'&&max2OnlyRuntime(env))
+  // The merged deterministic preflight is retained, but a fresh production
+  // autonomous mission still needs canonical pre-Teacher admission.
+  if(!preflight&&productionLocalOnly)
     throw Object.assign(new Error('MAX2_LOCAL_PRETEACHER_REQUIRED'),{code:'MAX2_LOCAL_PRETEACHER_REQUIRED'});
-  if (!preflight) {
-    // Council on the cloud models even when the PC writes the code.
-    const councilEnv = env?.MEL_CLOUD_AI ? { ...env, AI: env.MEL_CLOUD_AI, MEL_INFERENCE: undefined } : env;
-    globalThis.__melTickStage = 'council-models';
-    preflight = await prepareDevelopmentRequest({
-      env: councilEnv,
+  const localPreflight = preflight?.execution_policy === 'LOCAL_ONLY'
+    && preflight?.provider_invocation_attempted === false
+    && preflight?.cloud_fallback_allowed === false
+    && preflight?.council?.degraded === true
+    && preflight?.council?.development_allowed === false;
+  if (!preflight || (localOnly && !localPreflight)) {
+    const historicalPreflight = preflight;
+    globalThis.__melTickStage = localOnly ? 'local-teacher-preflight' : 'council-models';
+    const request = {
       goal: current.goal,
       context: {
         ...(current.optional_context && typeof current.optional_context === 'object' ? current.optional_context : {}),
@@ -726,9 +734,27 @@ export async function prepareAutonomyTeacherRequest({ env, repository, job, fetc
         } : null,
       },
       minResponses: 2, signal,
-    });
+    };
+    if (localOnly) {
+      // No legacy binding, cloud synthesis, pool discovery, or simulated
+      // independent quorum. Teacher approval and owner grant remain required.
+      preflight = prepareLocalDevelopmentRequest(request);
+    } else {
+      const councilEnv = env?.MEL_CLOUD_AI ? { ...env, AI: env.MEL_CLOUD_AI, MEL_INFERENCE: undefined } : env;
+      preflight = await prepareDevelopmentRequest({ ...request, env: councilEnv });
+    }
     signal?.throwIfAborted();
     const plan = current.plan_json && typeof current.plan_json === 'object' ? { ...current.plan_json } : {};
+    if (localOnly) {
+      // A lost request-env marker or a later Teacher revision must not turn
+      // this mission into a cloud job. Retain the old Council as history.
+      plan.max2_execution_policy = 'LOCAL_ONLY';
+      if (historicalPreflight) {
+        const history = Array.isArray(plan.preflight_local_transition_history)
+          ? plan.preflight_local_transition_history : [];
+        plan.preflight_local_transition_history = [...history, historicalPreflight];
+      }
+    }
     plan.preflight = preflight;
     current = await repository.update(current.id, { plan_json: plan, status: 'COUNCIL_COMPLETE' }, { expected: current });
   }

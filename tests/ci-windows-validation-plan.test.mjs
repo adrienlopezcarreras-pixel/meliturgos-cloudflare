@@ -107,3 +107,13 @@ test('parser proof is collected before stateful test suites, after lockfile inst
  assert.ok(install>=0&&install<proof&&proof<suite);
  assert.ok(w.includes("PYTHONDONTWRITEBYTECODE: '1'"));
 });
+
+test('parser and routing assertion only PRs never rebuild Windows, but native and unknown inputs retain qualification',()=>{
+ const paths=['scripts/check-syntax.mjs','tests/autonomy-quality-gate.test.mjs','tests/ci-windows-validation-plan.test.mjs'];
+ assert.deepEqual(selectUnifiedPlan(paths),{package:false,ui:false,triad:false,shared_windows:false});
+ assert.deepEqual(selectUnifiedPlan(['tests/ci-windows-postmerge-validation-reuse.test.mjs']),{package:false,ui:false,triad:false,shared_windows:false});
+ assert.ok(selectUnifiedPlan([...paths,'windows-companion/MEL-Companion.cs']).package);
+ assert.ok(selectUnifiedPlan([...paths,'scripts/ci/windows-validation-plan.mjs']).package);
+ assert.ok(selectUnifiedPlan([...paths,'unknown']).package);
+ assert.ok(selectUnifiedPlan(paths,{event:'workflow_dispatch'}).package);
+});

@@ -2,6 +2,22 @@ name: Linux Contracts CI
 on:
   pull_request:
     paths:
+      - '.github/workflows/max2-receipt-lab-contracts.yml'
+      - 'src/evolution/max2-*.js'
+      - 'tests/helpers/max2-zero-cost-fixture.mjs'
+      - 'src/evolution/autonomy-implementation-planner.js'
+      - 'src/evolution/autonomy-runtime*.js'
+      - 'tests/autonomy-implementation-planner.test.mjs'
+      - 'src/teachers/runtime-teacher-bridge.js'
+      - 'src/teachers/public-teacher-api.js'
+      - 'tests/runtime-teacher-bridge.test.mjs'
+      - 'tests/public-teacher-work.test.mjs'
+      - 'scripts/read-max2-worker-budget-cap.mjs'
+      - 'src/augmentio/neuron-budget.js'
+      - 'src/augmentio/neuron-meter-entry.js'
+      - 'src/augmentio/neuron-cutover.js'
+      - 'src/learning-entry.js'
+      - 'scripts/ci/run-max2-receipt-lab.sh'
       - '.github/workflows/candidate-fast-forward.yml'
       - '.github/workflows/cloud-bridge-auth-ci.yml'
       - '.github/workflows/cloudflare-api-relay.yml'
@@ -288,6 +304,7 @@ on:
       - 'tests/ci-mel-evidence-plan.test.mjs'
       - 'tests/ci-mel-runtime-plan.test.mjs'
       - 'tests/ci-validation-policy.test.mjs'
+      - 'tests/cloud-bridge-execution.test.mjs'
       - 'tests/cloud-bridge-output-contract.test.mjs'
       - 'tests/cloud-first-autonomy.test.mjs'
       - 'tests/companion-dev-executor-controls.test.mjs'
@@ -561,7 +578,7 @@ jobs:
           if(evidence.length&&!plan.routingTests.includes('tests/ci-mel-evidence-plan.test.mjs'))plan.routingTests.push('tests/ci-mel-evidence-plan.test.mjs');
           plan.tests=plan.tests.filter(t=>!plan.routingTests.includes(t));
           writeFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json',JSON.stringify(plan));
-          appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\nignore_scripts='+plan.ignoreScripts+'\nprofessor_browser='+plan.professorBrowser+'\n');
+          appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\nignore_scripts='+plan.ignoreScripts+'\nprofessor_browser='+plan.professorBrowser+'\nmax2_lab='+(plan.max2Lab===true)+'\n');
           console.log(JSON.stringify(plan,null,2));
           // Routing assertions only import Node built-ins and repository-local planners.
           if(plan.routingTests.length)execFileSync(process.execPath,['--test',...plan.routingTests],{stdio:'inherit'});
@@ -591,8 +608,8 @@ jobs:
           if(plan.check)run('npm',['run','check','--',...plan.syntax]);
           else for(const file of plan.syntax)run(process.execPath,['--check',file]);
           if(plan.proof)run(process.execPath,['scripts/check-release-proof-shell.mjs']);
-          if(!plan.tests.length)throw Error('empty selected test suite');
-          run(process.execPath,['--test',...plan.tests]);
+          if(!plan.tests.length&&!plan.max2Lab)throw Error('empty selected test suite');
+          if(plan.tests.length)run(process.execPath,['--test',...plan.tests]);
           // Keep the mock-provider flag confined to its original test environment.
           if(plan.zeroCostTests.length)execFileSync(process.execPath,['--test',...plan.zeroCostTests],{stdio:'inherit',env:{...process.env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'}});
           if(plan.families.includes('mel-autonomy-contracts-ci'))console.log('MEL autonomy qualification: unit/integration only. Independent live gates remain mandatory.');
@@ -612,6 +629,21 @@ jobs:
           path: ${{ runner.temp }}/mel-interface-browser-proof/
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Qualify MAX2 receipt, journal and dry-run on exact PR source
+        if: ${{ !cancelled() && steps.plan.outputs.max2_lab == 'true' }}
+        timeout-minutes: 10
+        env:
+          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CI_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          LAB="$RUNNER_TEMP/max2-source"
+          git worktree add --detach "$LAB" "$CI_HEAD"
+          cd "$LAB"
+          test "$(git rev-parse HEAD)" = "$CI_HEAD"
+          bash "$GITHUB_WORKSPACE/scripts/ci/run-max2-receipt-lab.sh" "$CI_HEAD"
 
       - name: Qualify Evolution inbox on exact source SHA (isolated worktree)
         if: ${{ !cancelled() && steps.plan.outputs.evolution == 'true' }}
