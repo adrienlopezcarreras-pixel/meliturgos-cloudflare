@@ -165,3 +165,25 @@ test('legacy Teacher outbox and replies cannot replace MAX2 receipt-backed revie
  await assert.rejects(applyRuntimeTeacherReply(repo,{request_id:request.request_id,target_sha:TEST_SHA,verdict:'APPROVE_PLAN'}),{code:'MAX2_TEACHER_REPAIR_ROUTE_REQUIRED'});
  assert.deepEqual(await repo.get(job.id),marked);
 });
+
+test('Teacher outbox does not overwrite a concurrent receipt or claim a cancelled request was queued', async () => {
+  for (const cancelled of [false,true]) {
+    const repo=new D1DevJobRepository(null,{memoryStore:new Map()});
+    const job=await repo.create({id:'teacher-cas-'+cancelled,goal:'Preserve concurrent state'});
+    const request=requestFor(job.id);
+    let concurrent;
+    const racing={
+      get:id=>repo.get(id),
+      async update(id,patch,options){
+        assert.equal(options?.expected?.id,id);
+        concurrent=await repo.update(id,cancelled
+          ? {status:'CANCELLED'}
+          : {result_json:{max2_local_journal:[{operationId:'new-proof'}]}});
+        return repo.update(id,patch,options);
+      }
+    };
+    await assert.rejects(queueRuntimeTeacherRequest(racing,job.id,request),
+      {code:cancelled?'TEACHER_REQUEST_NOT_PERSISTED':'JOB_UPDATE_CONFLICT'});
+    assert.deepEqual(await repo.get(job.id),concurrent);
+  }
+});

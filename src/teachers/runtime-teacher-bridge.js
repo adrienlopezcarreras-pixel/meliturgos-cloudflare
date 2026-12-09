@@ -55,7 +55,12 @@ export async function queueRuntimeTeacherRequest(repository, jobId, request, evi
     reviewed_at: null,
   };
   result.teacher_bridge = state;
-  await repository.update(job.id, { status: 'WAITING_TEACHER', result_json: result });
+  const persisted = await repository.update(job.id, { status: 'WAITING_TEACHER', result_json: result }, { expected: job });
+  // A cancellation can win the repository's CAS without throwing. Never
+  // report an outbox receipt for a request that was not actually persisted.
+  if (persisted?.status !== 'WAITING_TEACHER' ||
+      persisted?.result_json?.teacher_bridge?.request?.request_id !== request.request_id)
+    throw Object.assign(new Error('TEACHER_REQUEST_NOT_PERSISTED'), {code:'TEACHER_REQUEST_NOT_PERSISTED',status:409});
   return state;
 }
 
