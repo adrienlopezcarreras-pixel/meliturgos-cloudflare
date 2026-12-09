@@ -5,6 +5,57 @@ import {selectPlan as selectRuntime} from './mel-runtime-plan.mjs';
 import {selectPlan as selectAutonomy} from './mel-autonomy-plan.mjs';
 export const families = [
   {
+    "name": "mel-media-02-ci",
+    "paths": [
+      "src/media/**",
+      "src/capabilities/creative-media-capabilities.js",
+      "src/capabilities/default-bus.js",
+      "browser-companion/runtime/**",
+      "wrangler.jsonc",
+      "src/roadmap/master-roadmap.js",
+      "tests/*media*.test.mjs",
+      "tests/procedural-audio-capabilities.test.mjs",
+      "tests/chat-audio-video-execution.test.mjs",
+      "scripts/verify-chat-media-browser.mjs",
+      "scripts/verify-public-media-provider.mjs",
+      "tests/fixtures/media/**",
+      "src/api/*media*.js",
+      "src/search/image-search.js",
+      "tests/image-subject-resolution.test.mjs",
+      "src/pages/chat-rich-renderer.js",
+      "src/visual-final-entry.js",
+      ".github/workflows/workers-ai-zero-cost-proof-refresh.yml",
+      ".github/workflows/mel-media-02-ci.yml"
+    ],
+    "tests": [
+      "tests/mel-media-02-full-matrix.test.mjs",
+      "tests/workers-ai-media-capabilities.test.mjs",
+      "tests/browser-run-video-capabilities.test.mjs",
+      "tests/browser-run-media-surface-contract.test.mjs",
+      "tests/procedural-audio-capabilities.test.mjs",
+      "tests/media-capability-truth-matrix.test.mjs",
+      "tests/creative-media-capabilities.test.mjs",
+      "tests/release-launch-bootstrap.test.mjs",
+      "tests/chat-audio-video-execution.test.mjs",
+      "tests/image-subject-resolution.test.mjs",
+      "tests/chat-media-chain.test.mjs",
+      "tests/chat-media-request-object.test.mjs",
+      "tests/chat-media-understanding.test.mjs",
+      "tests/site-hardening-cleanup.test.mjs"
+    ],
+    "syntax": [
+      "src/media/workers-ai-media-capabilities.js",
+      "src/media/procedural-audio-capabilities.js",
+      "src/media/browser-run-zero-cost-proof.js",
+      "src/media/media-roadmap-proof.js",
+      "browser-companion/runtime/worker.js"
+    ],
+    "install": true,
+    "check": true,
+    "full": true,
+    "mediaBrowser": true
+  },
+  {
     "name": "max2-receipt-lab-contracts",
     "paths": [
       ".github/workflows/max2-receipt-lab-contracts.yml",
@@ -1113,14 +1164,14 @@ export function pathMatches(pattern,path) {
 export const isolatedFixturePaths = ['tests/cloud-bridge-execution.test.mjs'];
 export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
- if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,max2Lab:false};
+ if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false};
  const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
  const eligible=families.filter(f=>manual||!f.branches||f.branches.includes(baseRef));
  const matched=eligible.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
  const active=matched.length?matched:eligible;
  const force=all||!matched.length;
  const tests=new Set(),zeroCostTests=new Set(),syntax=new Set(),routingTests=new Set();
- let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false,npmAudit=false,professorBrowser=false;
+ let install=false,ignoreScriptsInstall=false,security=false,check=false,proof=false,full=false,npmAudit=false,professorBrowser=false,mediaBrowser=false;
  for(const f of active) {
   if(f.name==='companion-compute-contracts-ci') {
    for(const t of computeTests)tests.add(t);
@@ -1159,6 +1210,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
    for(const t of f.syntax||[])syntax.add(t);
    full ||= !!f.full; npmAudit ||= !!f.npmAudit;
    professorBrowser ||= !!f.professorBrowser;
+   mediaBrowser ||= !!f.mediaBrowser;
    if(f.professorBrowser)routingTests.add('tests/ci-mel-evidence-plan.test.mjs');
    install ||= !!f.install;ignoreScriptsInstall ||= !!f.ignoreScriptsInstall;
    check ||= !!f.check;security ||= !!f.security;
@@ -1175,7 +1227,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
- return {max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser};
+ return {max2Lab:!manual&&active.some(f=>f.name==='max2-receipt-lab-contracts'),families:active.map(f=>f.name),tests:[...tests].sort(),zeroCostTests:[...zeroCostTests].sort(),syntax:[...syntax].sort(),routingTests:[...routingTests].sort(),install:install||ignoreScriptsInstall,ignoreScripts:ignoreScriptsInstall&&!install,security,check,proof,full,npmAudit,professorBrowser,mediaBrowser};
 }
 
 export const evolutionPaths = [
