@@ -59,3 +59,17 @@ test('unified router preserves independent device and Windows events and shares 
  assert.ok(w.includes('mini-triad-windows-evidence-'));
  assert.equal((w.match(/- name: Build unsigned package/g)||[]).length,1);
 });
+
+
+test('Windows package PowerShell 7 syntax inventory parses every distinct input once',()=>{
+ const workflow=read('.github/workflows/windows-release-build.yml');
+ const block=workflow.slice(workflow.indexOf('      - name: Parse PowerShell sources'),workflow.indexOf('      - name: Qualify owner updater preflight'));
+ const files=[...block.matchAll(/^            '([^']+)',?$/gm)].map(m=>m[1]);
+ assert.ok(files.length>0);
+ assert.equal(files.length,new Set(files).size,'duplicate PowerShell syntax inputs');
+ for(const path of ["assets/MEL-Computer-Setup.ps1","assets/MEL-Computer-Companion.ps1","windows-companion/Update-MEL-Computer-Companion.ps1","windows-companion/MEL-ADB-WiFi.ps1","windows-companion/Start-MEL-Companion-MCP.ps1","windows-companion/MEL-MINI-USB-Preflight.ps1","windows-companion/MEL-Grand-Nettoyage.ps1","windows-companion/MEL-Nettoyage-GitHub.ps1","windows-companion/MEL-Restaurer-Branches.ps1","windows-companion/MEL-Sauvegarde-Locale-D1.ps1","windows-companion/MEL-PowerShell-Engine.psm1","windows-companion/MEL-PowerShell-Worker.ps1","windows-companion/Test-MEL-PowerShell-Engine.ps1","tests/windows/companion-powershell-engine.ps1","tests/windows/companion-system-exec-runtime.ps1","tests/windows/companion-system-exec-liveness-smoke.ps1","dist/MEL-Waveshare-Flash.ps1","tools/android-companion/MEL-Android-WiFi-Pairing.ps1","scripts/build-windows-release.ps1","scripts/companion-local-ai-benchmark.ps1","scripts/sign-windows-release.ps1","scripts/verify-windows-release.ps1"])assert.ok(files.includes(path),path);
+ assert.match(block,/shell: pwsh/);
+ assert.match(block,/foreach \(\$file in \$files\)/);
+ assert.match(block,/POWERSHELL_PARSE_FAILED/);
+ assert.match(workflow,/- name: Engine parses and assets\/dist are identical\n        if:.*\n        shell: powershell/);
+});

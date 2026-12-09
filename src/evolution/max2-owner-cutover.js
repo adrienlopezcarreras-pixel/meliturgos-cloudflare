@@ -35,10 +35,10 @@ export function normalizeMax2OwnerCutover(v){
  return {schema:v.schema,...fields(v),ownerControlVersion:v.ownerControlVersion,launchGateDigest:v.launchGateDigest,
  approvedAt:v.approvedAt,expiresAt:v.expiresAt};
 }
-export function sealMax2OwnerCutover(request,control){
+export function sealMax2OwnerCutover(request,control,{approvedAt=control.updated_at}={}){
  return normalizeMax2OwnerCutover({schema:'mel.max2.owner-cutover/v1',...fields(request),
  ownerControlVersion:control.owner_control_version,launchGateDigest:control.launch_gate_digest,
- approvedAt:control.updated_at,expiresAt:control.updated_at+request.ttlMinutes*60_000});
+ approvedAt,expiresAt:approvedAt+request.ttlMinutes*60_000});
 }
 // A damaged MAX2 journal is not proof of an untouched legacy mission.
 // Empty arrays remain compatible with clean candidate initialization.

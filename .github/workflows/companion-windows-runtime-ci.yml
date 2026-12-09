@@ -10,6 +10,8 @@ on:
       - 'dist/MEL-Computer-Companion.ps1'
       - 'src/portability/companion-sovereignty-executor.js'
       - 'tests/gen2/companion-inference-no-bootstrap.test.mjs'
+      - 'tests/gen2/companion-ai-prevalidation-runtime.test.mjs'
+      - 'tests/gen2/companion-prebootstrap-deadline.test.mjs'
       - 'tests/gen2/companion-ollama-cooperative-cancel.test.mjs'
       - 'tests/windows/companion-inference-no-bootstrap-smoke.ps1'
       - 'tests/windows/companion-ollama-http-cancel-smoke.ps1'
@@ -78,14 +80,18 @@ jobs:
           }
 
       - name: Verify no-bootstrap model selection at runtime using mocked Ollama
+        if: steps.scope.outputs.runtime == 'true'
         shell: powershell
         run: .\tests\windows\companion-inference-no-bootstrap-smoke.ps1
-      - run: node --test tests/gen2/companion-inference-no-bootstrap.test.mjs tests/gen2/companion-ai-prevalidation-runtime.test.mjs tests/gen2/companion-prebootstrap-deadline.test.mjs
+      - if: steps.scope.outputs.runtime == 'true'
+        run: node --test tests/gen2/companion-inference-no-bootstrap.test.mjs tests/gen2/companion-ai-prevalidation-runtime.test.mjs tests/gen2/companion-prebootstrap-deadline.test.mjs
       - name: Check real cooperative HTTP transport against local fake server
+        if: steps.scope.outputs.runtime == 'true'
         shell: powershell
         run: .\tests\windows\companion-ollama-http-cancel-smoke.ps1
 
       - name: Long system command retains truthful heartbeat and executor view
+        if: steps.scope.outputs.runtime == 'true'
         shell: powershell
         run: .\tests\windows\companion-system-exec-liveness-smoke.ps1
 
@@ -102,5 +108,6 @@ jobs:
           & $test
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_EXECUTION_FENCE_CONTRACT_FAILED' }
       - name: Exercise actual engine quarantine veto
+        if: steps.scope.outputs.fence == 'true'
         shell: powershell
         run: .\tests\windows\companion-local-slot-quarantine.ps1

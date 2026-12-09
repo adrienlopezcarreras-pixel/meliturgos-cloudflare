@@ -183,3 +183,26 @@ test('native fence and runtime share one automatic Windows runner with independe
  assert.deepEqual(selectWindowsRuntimeScope(['unknown']),{runtime:true,fence:true});
  assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs'],{manual:true}),{runtime:true,fence:true});
 });
+
+
+test('all Windows runtime and fence steps honor their selected scope', async()=>{
+ const {selectWindowsRuntimeScope}=await import('../scripts/ci/companion-windows-runtime-scope.mjs');
+ const workflow=read('companion-windows-runtime-ci');
+ const steps=workflow.split(/^      - /m).slice(1);
+ for(const name of ["Parse Windows Companion and compile its native interop","Verify no-bootstrap model selection at runtime using mocked Ollama","Check real cooperative HTTP transport against local fake server","Long system command retains truthful heartbeat and executor view"]) {
+  const step=steps.find(s=>s.startsWith('name: '+name+'\n'));
+  assert.ok(step,name);assert.ok(step.includes("        if: steps.scope.outputs.runtime == 'true'"),name);
+ }
+ const node=steps.find(s=>s.includes('run: node --test tests/gen2/companion-inference-no-bootstrap.test.mjs'));
+ assert.ok(node);assert.ok(node.startsWith("if: steps.scope.outputs.runtime == 'true'\n"));
+ for(const name of ['Compile isolated native fence and run contract','Exercise actual engine quarantine veto']) {
+  const step=steps.find(s=>s.startsWith('name: '+name+'\n'));
+  assert.ok(step,name);assert.ok(step.includes("        if: steps.scope.outputs.fence == 'true'"),name);
+ }
+ for(const path of ["tests/gen2/companion-ai-prevalidation-runtime.test.mjs","tests/gen2/companion-prebootstrap-deadline.test.mjs"]) {
+  assert.ok(workflow.includes("      - '"+path+"'"),path);
+  assert.deepEqual(selectWindowsRuntimeScope([path]),{runtime:true,fence:false});
+ }
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-local-execution-fence-smoke.cs','unknown']),{runtime:true,fence:true});
+ assert.deepEqual(selectWindowsRuntimeScope(['tests/windows/companion-inference-no-bootstrap-smoke.ps1','unknown']),{runtime:true,fence:true});
+});

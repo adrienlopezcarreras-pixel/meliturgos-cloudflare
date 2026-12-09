@@ -3245,9 +3245,25 @@ internal sealed class ViaObservationSession
     int session,enginePid;
     long engineCreated;
     Stopwatch lifetime;
+    // At most one read can be in flight, across all missions. Expiry or
+    // revocation never clears this fence: an outstanding UIA call may
+    // still be blocked. Only the exact exchange may acknowledge drainage.
+    ReadLease pending;
     bool eventsRegistered;
     long revision;
     internal long Revision { get { lock(gate) return revision; } }
+    internal sealed class ReadLease
+    {
+        internal readonly string TicketId,Mission,Url;
+        internal readonly long ScopeRevision;
+        internal readonly int DesktopPid;
+        internal readonly long DesktopCreated;
+        readonly Stopwatch clock=Stopwatch.StartNew();
+        internal ReadLease(string ticket,string mission,string url,long rev,int desktopPid,long desktopCreated)
+        { TicketId=ticket;Mission=mission;Url=url;ScopeRevision=rev;DesktopPid=desktopPid;DesktopCreated=desktopCreated; }
+        internal bool Expired { get { return clock.ElapsedMilliseconds>=5000; } }
+    }
+
     internal bool EnsureRevocationEvents()
     {
         lock(gate) {
@@ -3283,10 +3299,43 @@ internal sealed class ViaObservationSession
         }
         lock(gate) {
             if(revision!=expectedRevision)throw new InvalidOperationException("VIA_OBSERVATION_SETUP_REVOKED");
+            if(pending!=null)throw new InvalidOperationException("VIA_OBSERVATION_EXCHANGE_NOT_DRAINED");
             revision=checked(revision+1);
             missions=copy;clientHash=client;nativeHash=native;engineHash=engine;ownerSid=sid;
             session=ownerSession;enginePid=pid;engineCreated=created;lifetime=Stopwatch.StartNew();
             return revision;
+        }
+    }
+    // Called only by the future authenticated desktop/engine bridge after
+    // independent OS checks. It is not a public request parser or endpoint.
+    internal ReadLease TryBeginRead(string ticket,string mission,string url,string client,string native,string engine,string sid,
+        int ownerSession,int pid,long created,long expectedRevision)
+    {
+        if(!Hash(ticket))return null;
+        lock(gate) {
+            if(pending!=null||!Matches(mission,url,client,native,engine,sid,ownerSession,pid,created,expectedRevision))return null;
+            using(var desktop=Process.GetCurrentProcess()) {
+                if(desktop.SessionId!=ownerSession)return null;
+                pending=new ReadLease(ticket,mission,url,expectedRevision,desktop.Id,desktop.StartTime.ToUniversalTime().ToFileTimeUtc());
+                return pending;
+            }
+        }
+    }
+    internal bool CanDeliver(ReadLease lease,string client,string native,string engine,string sid,int ownerSession,int pid,long created)
+    {
+        lock(gate) {
+            return lease!=null&&Object.ReferenceEquals(pending,lease)&&!lease.Expired&&
+                Matches(lease.Mission,lease.Url,client,native,engine,sid,ownerSession,pid,created,lease.ScopeRevision);
+        }
+    }
+    // Must only be called after the exact engine response, or confirmed
+    // engine exit / cancellation and drained exchange. A timeout alone is
+    // not drainage. A stale completion cannot release a subsequent lease.
+    internal bool FinishDrained(ReadLease lease)
+    {
+        lock(gate) {
+            if(lease==null||!Object.ReferenceEquals(pending,lease))return false;
+            pending=null;return true;
         }
     }
     // A caller supplies independently checked OS peer/engine identities,

@@ -99,6 +99,22 @@ internal static class ViaLocalStatusIpcSmoke
             long renewed=scope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,scope.Revision);
             Check(renewed!=approvedRevision&&!scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123,approvedRevision),"OBSERVATION_OLD_SCOPE_REUSED");
             scope.Revoke();
+            using(var self=Process.GetCurrentProcess()) {
+                if(self.SessionId>0) {
+                    var gateScope=new ViaObservationSession();
+                    long rev=gateScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,gateScope.Revision);
+                    var lease=gateScope.TryBeginRead(new string('d',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,rev);
+                    Check(lease!=null&&gateScope.CanDeliver(lease,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123),"OBSERVATION_LEASE");
+                    Check(gateScope.TryBeginRead(new string('e',64),"COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,rev)==null,"OBSERVATION_CONCURRENT_LEASE");
+                    gateScope.Revoke();
+                    Check(!gateScope.CanDeliver(lease,client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123),"OBSERVATION_REVOKED_DELIVERY");
+                    bool busyDenied=false;
+                    try{gateScope.OpenReadOnly(new Dictionary<string,string>{{"COMPANION",url}},client,native,engine,"S-1-5-21-1-2-3-1001",self.SessionId,100,123,gateScope.Revision);}
+                    catch(InvalidOperationException){busyDenied=true;}
+                    Check(busyDenied&&gateScope.FinishDrained(lease)&&!gateScope.FinishDrained(lease),"OBSERVATION_DRAIN_FENCE");
+                    Console.WriteLine("PASS OBSERVATION_SINGLE_EXCHANGE_DRAIN_FENCE");
+                }
+            }
             Console.WriteLine("PASS OBSERVATION_SCOPE_MATCH_AND_REVOCATION");
             bool missingSourceDenied=false;
             try { using(var invalid=ViaLocalStatusIpc.CreateReceiptConsultation(hash,hash,hash,hash,hash,hash,hash,null)){} }
