@@ -103,3 +103,27 @@ test('HTTP failure emits only a fixed Council diagnostic code and never verifies
     assert.doesNotMatch(JSON.stringify(diagnostic), /secret-token-abc|PRIVATE_TOKEN_ABC|A real synthesis/);
   }
 });
+
+test('Council HTTP details carry only fixed internal codes, never raw providers or uppercase secrets',async()=>{
+ const {councilHttpFailureDetails}=await import('../src/models/model-council-evidence.js');
+ const error={code:'COUNCIL_ALL_PROVIDERS_FAILED',failures:[
+  {code:'PROVIDER_TIMEOUT',identity:'private-model',message:'private-prompt'},
+  {code:'WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED'},
+  {code:'PRIVATE_TOKEN_ABC123'},
+ ],rejections:[{code:'ZERO_EURO_AUTHORIZATION_REQUIRED'}]};
+ const details=councilHttpFailureDetails(error);
+ assert.deepEqual(details,{failure_codes:['PROVIDER_TIMEOUT','WORKERS_AI_DAILY_NEURON_BUDGET_EXHAUSTED','PROVIDER_FAILURE_REDACTED'],rejection_codes:['ZERO_EURO_AUTHORIZATION_REQUIRED']});
+ assert.doesNotMatch(JSON.stringify(details),/PRIVATE_TOKEN|private-model|private-prompt/);
+ const proof=classifyCouncilHttpFailure({code:error.code,...details});
+ assert.equal(proof.ok,false);assert.equal(proof.diagnostic_code,error.code);
+ assert.deepEqual(proof.failure_codes,details.failure_codes);assert.deepEqual(proof.rejection_codes,details.rejection_codes);
+ const forged=classifyCouncilHttpFailure({code:error.code,failure_codes:['UNREVIEWED_SECRET','PROVIDER_TIMEOUT',...Array(20).fill('PROVIDER_FAILED')],rejection_codes:[{}]});
+ assert.equal(forged.failure_codes.length,8);assert.equal(forged.failure_codes[0],'PROVIDER_FAILURE_REDACTED');
+ assert.deepEqual(forged.rejection_codes,['PROVIDER_FAILURE_REDACTED']);
+ assert.doesNotMatch(JSON.stringify(forged),/UNREVIEWED_SECRET/);
+ assert.deepEqual(councilHttpFailureDetails({...error,code:'OTHER_ERROR'}),{});
+ assert.equal(classifyCouncilHttpFailure({code:'OTHER_ERROR',failure_codes:['PROVIDER_TIMEOUT']}).failure_codes,undefined);
+ const synthesis=councilHttpFailureDetails({code:'COUNCIL_SYNTHESIS_FAILED',diagnostic_codes:['COUNCIL_EMPTY_SYNTHESIS','PRIVATE_TOKEN_ABC123']});
+ assert.deepEqual(synthesis.diagnostic_codes,['COUNCIL_EMPTY_SYNTHESIS','PROVIDER_FAILURE_REDACTED']);
+ assert.match(readFileSync('src/router.js','utf8'),/\.\.\.councilHttpFailureDetails\(e\)/);
+});
