@@ -85,7 +85,7 @@ try {
   $terminal=$read.Invoke($journal,[object[]]@($query,('1'*64),('2'*64)))
   $returnedRevision=$terminal.GetType().GetField('Revision',$flags).GetValue($terminal)
   Assert-True ($returnedRevision -eq 2) 'HISTORICAL_READ_WITHOUT_EXECUTION_GRANT'
-  $copyMethod=Get-MethodExact $terminal.GetType() 'CopyEvidence'
+  $copyMethod=Get-MethodExact ($terminal.GetType()) 'CopyEvidence'
   $returnedEvidence=$copyMethod.Invoke($terminal,[object[]]@())
   Assert-True ([Convert]::ToBase64String($returnedEvidence) -ceq [Convert]::ToBase64String($evidence)) 'EXACT_SYNTHETIC_EVIDENCE_ROUNDTRIP'
   $lease=Enter-ViaExecutionCycle
