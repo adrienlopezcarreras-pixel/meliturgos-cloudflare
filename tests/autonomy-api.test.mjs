@@ -303,3 +303,34 @@ test('MAX2 pilot selection remains authenticated and deployment-disabled by defa
  assert.equal(options.autonomyControlState.control,null);
  assert.equal(f.aiCalls.length,0);
 });
+
+test('MAX2_ONLY rejects disabled MAX and resume before preparation, but permits owner STOP',async()=>{
+ for(const flags of [{},{MEL_MAX2_RUNTIME_ENABLED:'true'}]){
+  const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',...flags};
+  const memory={control:null};let calls=0;
+  const opts={repository:f.repository,roadmap:TEST_ROADMAP,autonomyControlState:memory,
+   prepareLaunch:async()=>{calls++;throw Error('must not launch');},waitUntil:()=>{calls++;}};
+  const request=(path,body)=>new Request('http://mel/api/gen2/autonomy/'+path,{method:'POST',
+    headers:{authorization:authHeader(),'content-type':'application/json'},body:JSON.stringify(body)});
+  const expected=flags.MEL_MAX2_RUNTIME_ENABLED?'MAX2_LOCAL_RUNTIME_DISABLED':'MAX2_RUNTIME_DISABLED';
+  for(const path of ['max','resume']){
+    const r=await maybeHandleAutonomyApi(request(path,{enabled:true}),env,opts);
+    assert.equal(r.status,409);assert.equal((await r.json()).code,expected);
+    assert.equal(memory.control,null);
+  }
+  assert.equal(calls,0);assert.equal(f.aiCalls.length,0);
+  const stopped=await maybeHandleAutonomyApi(request('max',{enabled:false}),env,opts);
+  assert.equal(stopped.status,200);assert.equal((await stopped.json()).control.paused,true);
+  assert.equal(calls,0);
+ }
+});
+test('MAX2_ONLY rejects an explicit metered cutover even with both flags enabled',async()=>{
+ const f=fixture();let calls=0;
+ const env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+ const options={repository:f.repository,autonomyControlState:{control:null},prepareLaunch:async()=>{calls++;throw Error('must not launch');}};
+ const r=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max',{method:'POST',
+   headers:{authorization:authHeader(),'content-type':'application/json'},
+   body:JSON.stringify({enabled:true,max2_cutover:{executionPolicy:'METERED_CLOUD'}})}),env,options);
+ assert.equal(r.status,409);assert.equal((await r.json()).code,'MAX2_LOCAL_ONLY_REQUIRED');
+ assert.equal(options.autonomyControlState.control,null);assert.equal(calls,0);
+});
