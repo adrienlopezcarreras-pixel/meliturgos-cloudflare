@@ -73,3 +73,12 @@ test('Windows package PowerShell 7 syntax inventory parses every distinct input 
  assert.match(block,/POWERSHELL_PARSE_FAILED/);
  assert.match(workflow,/- name: Engine parses and assets\/dist are identical\n        if:.*\n        shell: powershell/);
 });
+
+
+test('post-merge qualification reuse is restricted to automatic isolated package work',()=>{
+ const w=read('.github/workflows/windows-release-build.yml');
+ assert.ok(w.includes("if(event==='push' && plan.package && !plan.triad)"));
+ assert.ok(w.includes('if(evidence.reused)plan.package=false'));
+ assert.ok(w.includes('No package is created or relabelled for this SHA'));
+ assert.ok(w.includes('node --test tests/ci-windows-validation-plan.test.mjs tests/ci-windows-postmerge-validation-reuse.test.mjs'));
+});
