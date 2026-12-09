@@ -1,0 +1,24 @@
+name: Companion local execution fence contract
+on:
+  pull_request:
+    paths:
+      - 'windows-companion/ViaLocalExecutionFence.cs'
+      - 'tests/windows/companion-local-execution-fence-smoke.cs'
+      - '.github/workflows/companion-local-execution-fence.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Compile isolated native fence and run contract
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalExecutionFenceSmoke.exe'
+          & $csc /nologo /target:exe /main:ViaLocalExecutionFenceSmoke /out:$test windows-companion/ViaLocalExecutionFence.cs tests/windows/companion-local-execution-fence-smoke.cs
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_EXECUTION_FENCE_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_EXECUTION_FENCE_CONTRACT_FAILED' }
