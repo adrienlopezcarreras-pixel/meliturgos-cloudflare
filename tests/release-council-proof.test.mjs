@@ -127,3 +127,15 @@ test('Council HTTP details carry only fixed internal codes, never raw providers 
  assert.deepEqual(synthesis.diagnostic_codes,['COUNCIL_EMPTY_SYNTHESIS','PROVIDER_FAILURE_REDACTED']);
  assert.match(readFileSync('src/router.js','utf8'),/\.\.\.councilHttpFailureDetails\(e\)/);
 });
+
+test('actual neuron-meter refusal codes remain distinguishable without changing authorization',async()=>{
+ const {councilHttpFailureDetails}=await import('../src/models/model-council-evidence.js');
+ const codes=['WORKERS_AI_NEURON_BUDGET_UNAVAILABLE','WORKERS_AI_METER_MODE_INVALID',
+  'WORKERS_AI_METER_CUTOVER_BONUS_UNSUPPORTED','WORKERS_AI_METER_CUTOVER_BLOCKED',
+  'WORKERS_AI_METER_SETTLEMENT_UNCONFIRMED'];
+ const code='COUNCIL_ALL_PROVIDERS_FAILED';
+ const details=councilHttpFailureDetails({code,failures:codes.map(code=>({code}))});
+ assert.deepEqual(details.failure_codes,codes);
+ const result=classifyCouncilHttpFailure({code,...details});
+ assert.equal(result.ok,false);assert.deepEqual(result.failure_codes,codes);
+});
