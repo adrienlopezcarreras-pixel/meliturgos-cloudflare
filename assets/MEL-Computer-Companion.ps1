@@ -6303,16 +6303,17 @@ function Test-ViaEnginePreviewLocalSafety {
 function Invoke-ViaEnginePreviewOnce {
   $name=[string]$env:MEL_VIA_OBSERVATION_ENGINE_PIPE
   if ($name -cnotmatch '\AVIA\.Companion\.EnginePreview\.[0-9a-f]{32}\z' -or $ParentPid -le 0 -or
-      -not (Test-ViaEnginePreviewLocalSafety)) { return }
+      $script:MelExitRequested -or $Headless -or $script:LocalStatusRemoteHalted -ne $false) { return }
   $pipe=$null;$parent=$null;$self=$null
   try {
     $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$name,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification)
     # No waiting for a request or polling thread. The desktop creates the
     # server only when a read has been admitted by its local controller.
-    try { $pipe.Connect(0) } catch [TimeoutException] { return }
+    try { $pipe.Connect(5) } catch [TimeoutException] { return }
     $clock=[Diagnostics.Stopwatch]::StartNew()
     [uint32]$serverPid=0
     if (-not [MelNative]::GetNamedPipeServerProcessId($pipe.SafePipeHandle,[ref]$serverPid) -or $serverPid -ne $ParentPid) { return }
+    if (-not (Test-ViaEnginePreviewLocalSafety)) { return }
     $parent=[Diagnostics.Process]::GetProcessById($ParentPid)
     $self=[Diagnostics.Process]::GetCurrentProcess()
     if ($parent.HasExited -or $parent.SessionId -le 0 -or $parent.SessionId -ne $self.SessionId -or

@@ -816,11 +816,22 @@ static class MelApp
             psi.EnvironmentVariables["MEL_COMPANION_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();
             // Unique per engine launch, never a public command endpoint.
             // The child checks the OS server PID and parent creation time.
-            observationEnginePipe="VIA.Companion.EnginePreview."+Guid.NewGuid().ToString("N");
-            psi.EnvironmentVariables["MEL_VIA_OBSERVATION_ENGINE_PIPE"]=observationEnginePipe;
-            using(var desktop=Process.GetCurrentProcess()) {
-                psi.EnvironmentVariables["MEL_VIA_OBSERVATION_PARENT_CREATED"]=desktop.StartTime.ToUniversalTime().ToFileTimeUtc().ToString(System.Globalization.CultureInfo.InvariantCulture);
-                psi.EnvironmentVariables["MEL_VIA_OBSERVATION_PARENT_HASH"]=ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName);
+            observationEnginePipe=null;
+            foreach(var name in new[]{"MEL_VIA_OBSERVATION_ENGINE_PIPE","MEL_VIA_OBSERVATION_PARENT_CREATED","MEL_VIA_OBSERVATION_PARENT_HASH"})psi.EnvironmentVariables.Remove(name);
+            try {
+                using(var desktop=Process.GetCurrentProcess()) {
+                    string hash=ViaLocalStatusIpc.BinaryHash(desktop.MainModule.FileName);
+                    string created=desktop.StartTime.ToUniversalTime().ToFileTimeUtc().ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    observationEnginePipe="VIA.Companion.EnginePreview."+Guid.NewGuid().ToString("N");
+                    psi.EnvironmentVariables["MEL_VIA_OBSERVATION_ENGINE_PIPE"]=observationEnginePipe;
+                    psi.EnvironmentVariables["MEL_VIA_OBSERVATION_PARENT_CREATED"]=created;
+                    psi.EnvironmentVariables["MEL_VIA_OBSERVATION_PARENT_HASH"]=hash;
+                }
+            } catch {
+                // Optional read-only bridge must never prevent the current
+                // engine from starting. No fallback or automatic permission.
+                observationEnginePipe=null;
+                foreach(var name in new[]{"MEL_VIA_OBSERVATION_ENGINE_PIPE","MEL_VIA_OBSERVATION_PARENT_CREATED","MEL_VIA_OBSERVATION_PARENT_HASH"})psi.EnvironmentVariables.Remove(name);
             }
             CompanionProcess = Process.Start(psi);
             if (CompanionProcess == null)
@@ -1512,7 +1523,7 @@ static class MelApp
                     ViaLocalStatusIpc.WritePreviewFrame(pipe,clock,requestBytes);
                     byte[] replyBytes=ViaLocalStatusIpc.ReadPreviewFrame(pipe,clock,400000);
                     var reply=json.Deserialize<Dictionary<string,object>>(new UTF8Encoding(false,true).GetString(replyBytes));
-                    if(reply==null||reply.Count!=4||S(reply,"protocol")!="via.companion.engine-preview-result.v1"||S(reply,"ticket_id")!=lease.TicketId||
+                    if(reply==null||reply.Count!=4||!reply.ContainsKey("preview_b64")||!reply.ContainsKey("sha256")||S(reply,"protocol")!="via.companion.engine-preview-result.v1"||S(reply,"ticket_id")!=lease.TicketId||
                         !ViaLocalStatusIpc.IsEnginePreviewPeer(pipe,engine,created,sid,session))return null;
                     string result=S(reply,"preview_b64"),digest=S(reply,"sha256");
                     // Exact engine completion is observed before releasing.
@@ -1543,8 +1554,15 @@ static class MelApp
 
     static bool CanConfigureObservation()
     {
-        if(Exiting||!Environment.UserInteractive||!LoadConfig()||ConfigBool("remote_access_enabled")||HasSignedControlGrant())return false;
-        using(var current=Process.GetCurrentProcess())return current.SessionId>0&&CompanionRunning()&&CompanionProcess.SessionId==current.SessionId;
+        try {
+            if(Exiting||!Environment.UserInteractive)return false;
+            // Do not reload or mutate the live remote configuration/token
+            // from a read-only peer handler.
+            var config=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(ConfigPath,Encoding.UTF8));
+            if(config==null||!config.ContainsKey("remote_access_enabled")||!(config["remote_access_enabled"] is bool)||(bool)config["remote_access_enabled"])return false;
+            try {File.GetAttributes(SignedControlGrantPath);return false;}catch(FileNotFoundException){}
+            using(var current=Process.GetCurrentProcess())return current.SessionId>0&&CompanionRunning()&&CompanionProcess.SessionId==current.SessionId;
+        }catch{return false;}
     }
     static void ConfigureLocalObservationSession()
     {
