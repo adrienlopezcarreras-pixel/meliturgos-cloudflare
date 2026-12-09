@@ -502,7 +502,7 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       launch_gate_digest: prepared?.readiness?.gate_digest,
       memoryState: autonomyControlState,
       ...(enabled ? { expected_updated_at: current.updated_at } : {}),
-      ...(max2Requested?{max2_cutover_request:body.max2_cutover}:{}),
+      ...(max2Requested?{max2_cutover_request:body.max2_cutover,requireLocalTeacher:max2OnlyRuntime(env)}:{}),
     }); } catch (error) {
       if(error?.code==='MAX2_CUTOVER_AUTHORITY_REQUIRED')return Response.json({ok:false,code:error.code},{status:409,headers:{'cache-control':'no-store'}});
       if (error?.code !== 'AUTONOMY_CONTROL_CHANGED') throw error;

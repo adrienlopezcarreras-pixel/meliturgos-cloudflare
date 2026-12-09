@@ -322,7 +322,11 @@ export function devRuntime(request, env, { repository = null, bridgeRepository =
     }
 
     if (path === '/api/dev-bridge/teacher/reply' && request.method === 'POST') {
-      const applied = await applyRuntimeTeacherReply(repo, body.review || body);
+      const applied = await applyRuntimeTeacherReply(repo, body.review || body, {
+        beforeWrite: env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY' ? job => {
+          requireValue(job.requested_by!=='mel-autonomy','MAX2_CANONICAL_PRETEACHER_REQUIRED',409);
+        } : null,
+      });
       return Response.json({
         ok: true,
         job_id: applied.job.id,
