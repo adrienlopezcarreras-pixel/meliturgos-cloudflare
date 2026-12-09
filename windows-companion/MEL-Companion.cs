@@ -474,6 +474,7 @@ static class MelApp
 
     public static void SaveConfig(string server, string computerId, string token)
     {
+        LocalObservationSession.Revoke();
         Directory.CreateDirectory(MelDir);
         var d = new Dictionary<string, object>();
         d["server_url"] = server.TrimEnd('/');
@@ -605,6 +606,7 @@ static class MelApp
 
     public static void SavePermissions(List<string> apps, List<string> paths, bool remoteAccessEnabled, bool localComputeEnabled, string localComputeProfile, bool localGpuEnabled, bool signedControlEnabled, bool installedAppsEnabled, bool allLocalPaths)
     {
+        LocalObservationSession.Revoke();
         if (!LoadConfig()) throw new InvalidOperationException("Configuration MEL indisponible.");
         // Publish the new complete snapshot only after its atomic file replace succeeds.
         var next = new Dictionary<string, object>(Config);
@@ -1458,7 +1460,7 @@ static class MelApp
     }
     static void ConfigureLocalObservationSession()
     {
-        if(!CanConfigureObservation())throw new InvalidOperationException("VIA_OBSERVATION_LOCAL_SETUP_UNAVAILABLE");
+        if(!CanConfigureObservation()||!LocalObservationSession.EnsureRevocationEvents())throw new InvalidOperationException("VIA_OBSERVATION_LOCAL_SETUP_UNAVAILABLE");
         using(var picker=new OpenFileDialog{Title="Sélectionner le binaire LITE approuvé",Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
             if(picker.ShowDialog()!=DialogResult.OK)return;
             string client=ViaLocalStatusIpc.BinaryHash(picker.FileName);
@@ -3242,6 +3244,22 @@ internal sealed class ViaObservationSession
     int session,enginePid;
     long engineCreated;
     Stopwatch lifetime;
+    bool eventsRegistered;
+    internal bool EnsureRevocationEvents()
+    {
+        lock(gate) {
+            if(eventsRegistered)return true;
+            try {
+                Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch;
+                try { Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged; }
+                catch { Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch;throw; }
+                eventsRegistered=true;return true;
+            } catch { Revoke();return false; }
+        }
+    }
+    void OnSessionSwitch(object sender,Microsoft.Win32.SessionSwitchEventArgs args) { Revoke(); }
+    void OnPowerModeChanged(object sender,Microsoft.Win32.PowerModeChangedEventArgs args)
+    { if(args.Mode==Microsoft.Win32.PowerModes.Suspend||args.Mode==Microsoft.Win32.PowerModes.Resume)Revoke(); }
     internal void Revoke()
     {
         lock(gate) { missions=null;clientHash=nativeHash=engineHash=ownerSid=null;session=enginePid=0;engineCreated=0;lifetime=null; }

@@ -78,6 +78,20 @@ internal static class ViaLocalStatusIpcSmoke
         try{
             string hash;using(var sha=SHA256.Create())using(var file=File.OpenRead(Process.GetCurrentProcess().MainModule.FileName))hash=Hex(sha.ComputeHash(file));
             string name="VIA.Companion.LocalStatus.test."+Guid.NewGuid().ToString("N");
+            // Existing smoke, no new workflow. In-memory scope is not a live
+            // authorization; these synthetic values exercise only matching.
+            var scope=new ViaObservationSession();
+            string url="https://chatgpt.com/c/00000000-0000-0000-0000-000000000001";
+            var missions=new Dictionary<string,string>{{"COMPANION",url}};
+            string client=new string('a',64),native=new string('b',64),engine=new string('c',64);
+            scope.OpenReadOnly(missions,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123);
+            missions.Clear(); // Caller cannot mutate the retained policy.
+            Check(scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123),"OBSERVATION_SCOPE_MATCH");
+            Check(!scope.Matches("MEL_MAX",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123),"OBSERVATION_SCOPE_CROSS_MISSION");
+            Check(!scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,124),"OBSERVATION_SCOPE_ENGINE_RESTART");
+            scope.Revoke();
+            Check(!scope.Matches("COMPANION",url,client,native,engine,"S-1-5-21-1-2-3-1001",1,100,123),"OBSERVATION_SCOPE_REVOKE");
+            Console.WriteLine("PASS OBSERVATION_SCOPE_MATCH_AND_REVOCATION");
             bool missingSourceDenied=false;
             try { using(var invalid=ViaLocalStatusIpc.CreateReceiptConsultation(hash,hash,hash,hash,hash,hash,hash,null)){} }
             catch(InvalidOperationException){missingSourceDenied=true;}
