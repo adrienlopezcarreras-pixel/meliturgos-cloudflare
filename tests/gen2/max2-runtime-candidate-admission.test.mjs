@@ -63,16 +63,16 @@ test('legacy synchronous preflight cannot silently use the cloud for a selected 
   assert.equal(result.kind, 'WAIT');
   assert.equal(result.code, 'MAX2_LOCAL_READINESS_REQUIRED');
 });
-function localEnv({enabled=true,stale=false,strict=true}={}) {
+function localEnv({enabled=true,stale=false,strict=true,profile='light',cpu=10,ram=8192,activeJobs=0}={}) {
   // Snapshot the fixture before the readiness check captures its clock.
   // Repeated Date.now() calls inside asynchronous DB mocks can otherwise
   // fabricate a heartbeat in the future relative to the selection time.
   const observed=Date.now()-100;
   const row=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:observed,
     metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:enabled,
-      local_compute_profile:'light',local_only_ollama_contract:strict?'v1':null,engine_heartbeat_at:observed,
-      local_compute_telemetry:{observed_at:observed-(stale?20000:0),cpu_percent:10,free_ram_mb:8192,
-        on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}})});
+      local_compute_profile:profile,local_only_ollama_contract:strict?'v1':null,engine_heartbeat_at:observed,
+      local_compute_telemetry:{observed_at:observed-(stale?20000:0),cpu_percent:cpu,free_ram_mb:ram,
+        on_battery:false,user_busy:false,gpu_available:false,active_jobs:activeJobs}})});
   const db={prepare(sql){
     assert.doesNotMatch(sql,/mel_ai_neuron|INSERT|UPDATE|CREATE/);
     return {all:async()=>({results:[row()]}),bind:()=>({first:async()=>row()})};
@@ -108,4 +108,14 @@ test('rejects a divergent cloud binding even if the primary AI binding is metere
 
 test('old Companion cannot be admitted to strict PC inference even when green',async()=>{
  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({strict:false}),evidence())).code,'LOCAL_AI_STRICT_ENGINE_REQUIRED');
+});
+
+
+test('MAX2 admission requires the saved light profile and CPU strictly below 15 percent',async()=>{
+ for(const opts of [{cpu:15},{cpu:25},{profile:'balanced'},{profile:'balanced',ram:2048},{profile:'performance'}]){
+  const result=await evaluateMax2LocalCandidateAdmission(localEnv(opts),evidence());
+  assert.equal(result.kind,'WAIT');assert.equal(result.code,'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');assert.equal(result.providerInvocationAllowed,false);
+ }
+ assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({cpu:14.9}),evidence())).kind,'MAX2_LOCAL_CANDIDATE_ADMISSION_VALIDATED');
+ assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({activeJobs:1}),evidence())).code,'COMPUTE_BUSY');
 });

@@ -12,6 +12,7 @@ import {
   prepareAutonomyLaunchCodeSync,
 } from './launch-readiness.js';
 import { setAutonomyControl, getAutonomyControl, isReleaseAutonomyPause, ownerControlVersion, requiresMax2ReleaseReauthorization } from './autonomy-control.js';
+import { readMax2LocalReleasePreflight } from './max2-local-only-policy.js';
 import { D1SkillRegistryStore } from './d1-skill-registry-store.js';
 import { SkillRegistry } from './skill-registry.js';
 import { D1PluginVersionStore } from '../plugins/d1-version-store.js';
@@ -53,7 +54,7 @@ const SAFE_LOCAL_PC_DIAGNOSTICS = new Set([
   'LOCAL_CHECK_FAILED',
   'LOCAL_UNAVAILABLE',
 ]);
-const PHASES = new Set(['all', 'identity', 'pause', 'backup', 'code-sync', 'readiness', 'sovereignty-proof', 'skill-registry-proof', 'plugin-sdk-proof', 'evolution-ledger-proof', 'agent-automation-proof', 'provider-escape-proof', 'long-context-proof', 'capability-watch-proof', 'connection-proof', 'media-proof', 'gen2-42-runtime-tick', 'gen2-42-owner-max', 'release-rollback-restore', 'verified-repair-complete']);
+const PHASES = new Set(['all', 'identity', 'max2-local-preflight', 'pause', 'backup', 'code-sync', 'readiness', 'sovereignty-proof', 'skill-registry-proof', 'plugin-sdk-proof', 'evolution-ledger-proof', 'agent-automation-proof', 'provider-escape-proof', 'long-context-proof', 'capability-watch-proof', 'connection-proof', 'media-proof', 'gen2-42-runtime-tick', 'gen2-42-owner-max', 'release-rollback-restore', 'verified-repair-complete']);
 
 function exactDeployedSha(env = {}) {
   const direct = String(env?.MEL_DEPLOYED_GIT_SHA || '').trim().toLowerCase();
@@ -538,6 +539,15 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
       autonomy_started: false,
       owner_launch_required: true,
     }, { status: ok ? 200 : 503, headers: { 'cache-control': 'no-store' } });
+  }
+
+  if (phase === 'max2-local-preflight') {
+    const deployedSha = exactDeployedSha(env);
+    if (!/^[a-f0-9]{40}$/.test(deployedSha)) return Response.json({ok:false,code:'DEPLOYED_SHA_INVALID'}, {status:503,headers:{'cache-control':'no-store'}});
+    const evidence = await readMax2LocalReleasePreflight(env);
+    // Only the primary release credential can reach this phase. No device
+    // identifiers, raw telemetry, model texts, secrets or grant are returned.
+    return Response.json({ok:true,phase,deployed_sha:deployedSha,...evidence,autonomy_started:false}, {headers:{'cache-control':'no-store'}});
   }
 
   if (phase === 'connection-proof') {

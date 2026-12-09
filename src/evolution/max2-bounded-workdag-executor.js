@@ -165,7 +165,7 @@ export async function runMax2BoundedWorkDag({
       authorizeDispatch: async () => { await fence(); return true; },
     });
     // Let the owner-configured Companion select an installed, profile-compatible model.
-    const payload = { local_only: true, messages: [{ role: 'user', content: input }],
+    const payload = { local_only: true, required_compute_profile: 'light', messages: [{ role: 'user', content: input }],
       temperature: 0, max_tokens: 512 };
     const result = await execute({ capability: 'sovereignty.ai', action: 'invoke', payload, signal });
     if (result?.ok !== true) fail(result?.code || 'MAX2_LOCAL_INFERENCE_FAILED');
