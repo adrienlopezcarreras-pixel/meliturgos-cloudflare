@@ -351,3 +351,29 @@ test('authenticated state observes MAX2 configuration without starting a cycle',
     assert.equal(f.aiCalls.length,0);
   }
 });
+
+test('MAX2 status presentation preserves observed veto when control is repainted',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const {runInNewContext}=await import('node:vm');
+  const src=readFileSync(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
+  const start=src.indexOf('let autonomyControl={paused:true,max_autonomy:false');
+  const end=src.indexOf('let autonomyRefreshFlight=null;',start);
+  assert.ok(start>=0&&end>start);
+  const elements=new Map();
+  const qs=id=>{if(!elements.has(id))elements.set(id,{classList:{toggle(){}}});return elements.get(id)};
+  const ctx={qs,document:{querySelector:qs},isReleaseAutonomyPause:()=>false};
+  const paint=runInNewContext(src.slice(start,end)+'\n({renderAutonomy,runtimeConfigurationText})',ctx);
+  const control={paused:false,max_autonomy:true};
+  const runtime={engine:'MAX2_ONLY',runtime_enabled:false,local_runtime_enabled:false,disabled_reason:'MAX2_RUNTIME_DISABLED',deployed_sha:'a'.repeat(40),launch_approved_sha:'b'.repeat(40),sha_match:false};
+  paint.renderAutonomy({control,runtime_configuration:runtime,progress_watchdog:{status:'ADVANCING'}});
+  assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
+  assert.match(qs('#melFullMax').textContent,/MAX bloqué/);
+  paint.renderAutonomy(control);
+  assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
+  const note=paint.runtimeConfigurationText(runtime);
+  assert.match(note,/SHA distincts/);
+  assert.match(note,/MAX2_RUNTIME_DISABLED/);
+  assert.match(note,/sans preuve de travail local/);
+  paint.renderAutonomy({control});
+  assert.equal(qs('#autonomyBadge').textContent,'MAX ARMÉ');
+});
