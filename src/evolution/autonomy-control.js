@@ -328,7 +328,9 @@ export async function setAutonomyControl(db, {
     const row=await db.prepare('SELECT id,status,requested_by,updated_at,result_json FROM dev_jobs WHERE id=?').bind(req.jobId).first();
     const job=row?{...row,result_json:JSON.parse(row.result_json||'{}')}:null;
     if(repairGrant?!await canAuthorizeMax2RepairPilot(job,req):!canAuthorizeMax2Pilot(job,req))reject();
-    const grant=sealMax2OwnerCutover(req,next);if(!grant)reject();
+    // The strictly increasing CAS revision may be ahead of wall time when
+    // two control writes occur in one millisecond. It is not the grant clock.
+    const grant=sealMax2OwnerCutover(req,next,{approvedAt:Date.now()});if(!grant)reject();
     next.max2_cutover=grant;
     pilotFence=" AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat' AND status LIKE 'LEASED:%' AND last_seen>?)"+
       " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=?)";
