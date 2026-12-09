@@ -67,14 +67,17 @@ export function canAuthorizeMax2Pilot(job,request){
 export async function canAuthorizeMax2RepairPilot(job,request){
  if(!jobMatches(job,request)||job.status!=='TEACHER_APPROVED'||!request?.repairRevisionDigest||
     job.result_json?.work_dag||job.result_json?.implementation_proposal||job.result_json?.bridge_preparation||
-    job.result_json?.max2_local_journal?.length||job.result_json?.max2_provider_journal?.length||
+    hasReceiptHistory(job.result_json?.max2_local_journal)||hasReceiptHistory(job.result_json?.max2_provider_journal)||
     job.result_json?.max2_implementation_intent||job.result_json?.candidate_ci_failure||job.result_json?.repair_cycle||job.result_json?.runtime_retry)return false;
  return verifyMax2RepairGrantBinding(job,request);
 }
 async function verifyMax2RepairGrantBinding(job,grant){
  try{
   const j=job?.result_json,m=j?.max2_repair_revision,archive=j?.max2_repair_archive,b=j?.teacher_bridge;
-  if(!m&&!archive?.length)return grant.repairRevisionDigest===undefined;
+  // Absent or empty arrays are clean; malformed archives and revision markers
+  // must never be treated as an ordinary initial grant.
+  if(archive!=null&&!Array.isArray(archive))return false;
+  if(m==null&&!hasReceiptHistory(archive))return grant.repairRevisionDigest===undefined;
   if(!m||m.schema!=='mel.max2.repair-revision/v1'||grant.executionPolicy!=='LOCAL_ONLY'||m.executionPolicy!==grant.executionPolicy||
      m.revisionDigest!==grant.repairRevisionDigest||!exact(m.revisionDigest,DIGEST)||m.jobId!==grant.jobId||
      m.candidateSha!==grant.candidateSha||m.teacherRequestId!==grant.teacherRequestId||
