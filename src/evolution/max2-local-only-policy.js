@@ -41,9 +41,36 @@ export async function readMax2LocalReadiness(env) {
     const decision = getOwnerCompanionComputeReadiness({ ...row, metadata });
     if (!decision.allowed) return wait(decision.reason || 'MAX2_LOCAL_PC_NOT_READY');
     if (metadata.local_only_ollama_contract !== 'v1') return wait('LOCAL_AI_STRICT_ENGINE_REQUIRED');
+    // MAX2 green PC is the owner's light profile, not a higher profile
+    // temporarily downscaled by free RAM. Match the claim-time CPU fence.
+    if (decision.profile !== 'light' || decision.effective_profile !== 'light' ||
+        !Number.isFinite(metadata.local_compute_telemetry?.cpu_percent) ||
+        metadata.local_compute_telemetry.cpu_percent >= 15 ||
+        metadata.local_compute_telemetry.active_jobs !== 0)
+      return wait('LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
     return { ok: true, device_id: ready.device_id, profile: decision.effective_profile,
       gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY' };
   } catch {
     return wait('MAX2_LOCAL_READINESS_UNAVAILABLE');
   }
+}
+
+// Release observation is deliberately separate from cloud Council proof.
+// This is admission metadata only, not a local model invocation or usage proof.
+export async function readMax2LocalReleasePreflight(env) {
+  const ready = await readMax2LocalReadiness(env);
+  return {
+    schema: 'mel.max2.local-release-preflight/v1',
+    mode_selected: isMax2LocalOnly(env),
+    runtime_enabled: env?.MEL_MAX2_RUNTIME_ENABLED === 'true',
+    local_runtime_enabled: env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
+    local_readiness: ready.ok ? 'READY' : 'WAIT',
+    reason: ready.ok ? 'LOCAL_ADMISSION_METADATA_READY' : ready.code,
+    profile: ready.ok ? ready.profile : null,
+    cpu_target_percent: 15,
+    cloud_invocation_allowed: false,
+    provider_invocation_attempted: false,
+    activation_authorized: false,
+    production_readiness: false,
+  };
 }
