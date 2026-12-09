@@ -272,7 +272,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-candidate-test-reuse.mjs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          git checkout -B candidate/release-ci-head "$EXPECTED_SHA"
+          node scripts/release-candidate-test-reuse.mjs
 
       - name: Full test suite
         if: steps.candidate_tests.outputs.reused != 'true'
@@ -1402,7 +1406,7 @@ jobs:
 
       - name: Record full functional certification for this release
         id: certification
-        if: success() && env.FULL_RELEASE_CERTIFICATION == 'true'
+        if: success() && env.FULL_RELEASE_CERTIFICATION == 'true' && env.MEDIA_PROOF_VERIFIED == 'true'
         shell: bash
         run: |
           set -euo pipefail
