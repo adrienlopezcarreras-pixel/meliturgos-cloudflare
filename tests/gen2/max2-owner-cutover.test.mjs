@@ -48,6 +48,21 @@ test('owner stop, pause, control version change and expiration deny the existing
  const {job,db,control}=fixture();
  assert.equal((await readMax2OwnerCutover(db,job,{now:control.max2_cutover.expiresAt})).allowed,false);
 });
+test('MAX2 grant wall-clock lifetime is independent of the monotonic CAS revision',async()=>{
+ const {job,db,control,request,now}=fixture();
+ control.updated_at=now+5;
+ control.owner_control_version=control.updated_at;
+ control.max2_cutover=sealMax2OwnerCutover(normalizeMax2CutoverRequest(request),control,{approvedAt:now});
+ const grant=control.max2_cutover;
+ assert.equal(grant.ownerControlVersion,now+5);
+ assert.equal(grant.approvedAt,now);
+ assert.equal(grant.expiresAt,now+request.ttlMinutes*60_000);
+ assert.equal((await readMax2OwnerCutover(db,job,{now:now-1})).allowed,false);
+ assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,true);
+ assert.equal((await readMax2OwnerCutover(db,job,{now:grant.expiresAt})).allowed,false);
+ control.owner_stopped=true;
+ assert.equal((await readMax2OwnerCutover(db,job,{now})).allowed,false);
+});
 test('runtime selected pilot cannot invoke cloud when PC mode is explicit, even if cloud binding is present',async()=>{
  const {job,db}=fixture();
  let calls=0;
