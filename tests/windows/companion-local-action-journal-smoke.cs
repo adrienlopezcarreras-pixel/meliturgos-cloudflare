@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text;
 using System.Security.Cryptography;
+using System.Reflection;
 
 internal static class ViaLocalActionJournalSmoke
 {
@@ -35,6 +36,16 @@ internal static class ViaLocalActionJournalSmoke
     }
     static FileStream OpenLane(string path)
     { return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None); }
+
+    // Invoke the actual private phase boundary to simulate termination at
+    // an exact durable write boundary without exposing a production fault hook.
+    static void InvokePhase(ViaLocalActionJournal journal,string method,FileStream held,long revision,string phase,byte[] record)
+    {
+        var entry=typeof(ViaLocalActionJournal).GetMethod(method,BindingFlags.Instance|BindingFlags.NonPublic);
+        if(entry==null)throw new Exception("MISSING_PHASE_BOUNDARY");
+        try { entry.Invoke(journal,new object[]{held,revision,phase,record}); }
+        catch(TargetInvocationException ex) { if(ex.InnerException==null)throw;throw ex.InnerException; }
+    }
 
     public static int Main()
     {
@@ -162,6 +173,57 @@ internal static class ViaLocalActionJournalSmoke
                 Reject(()=>crash.ProvisionRevisionLedger(held),"ORPHAN_CLAIM_BLOCKS_RESET");
                 Check(before==Snapshot(crashDir),"ORPHAN_CLAIM_PRESERVED");
             }
+            // Interrupt after the real reservation, before the first nonce or
+            // intent record. Reopening must preserve the claim and block even
+            // an unrelated action, not silently recycle its revision.
+            string reservedDir=Path.Combine(root,"reserved-admission");
+            Directory.CreateDirectory(reservedDir);
+            var reserved=new ViaLocalActionJournal(reservedDir,lane,H('7'));
+            var pending=Binding('a',1,1);
+            using(var held=OpenLane(lane)) {
+                reserved.ProvisionRevisionLedger(held);
+                InvokePhase(reserved,"ReserveRevision",held,1,"admission",pending.Encode());
+                Check(!File.Exists(Path.Combine(reservedDir,H('a')+".1.intent.bin"))&&
+                    !File.Exists(Path.Combine(reservedDir,"nonce-"+pending.NativeRequestId+".bin")),
+                    "CLAIM_PRECEDES_ADMISSION_RECORDS");
+            }
+            reserved=new ViaLocalActionJournal(reservedDir,lane,H('7'));
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(reservedDir);
+                Reject(()=>reserved.NextRevision(held),"RESERVED_ADMISSION_BLOCKS_NEXT_AFTER_REOPEN");
+                Reject(()=>reserved.RecordAdmission(held,Binding('d',1,1)),"RESERVED_ADMISSION_BLOCKS_OTHER_ACTION");
+                Reject(()=>reserved.RecordAdmission(held,pending),"RESERVED_ADMISSION_BLOCKS_SAME_ACTION");
+                Reject(()=>reserved.ReadTerminal(Query('a',1),H('1'),H('2')),"RESERVED_ADMISSION_NOT_TERMINAL");
+                Reject(()=>InvokePhase(reserved,"CommitRevision",held,1,"admission",Binding('d',1,1).Encode()),
+                    "RESERVATION_REJECTS_DIFFERENT_RECORD");
+                Check(before==Snapshot(reservedDir),"RESERVED_ADMISSION_PRESERVED");
+            }
+
+            // Interrupt at the terminal reservation boundary. A real admitted
+            // action exists but the terminal is absent: no new revision and
+            // no terminal proof may be derived from this incomplete state.
+            string reservedTerminalDir=Path.Combine(root,"reserved-terminal");
+            Directory.CreateDirectory(reservedTerminalDir);
+            var reservedTerminal=new ViaLocalActionJournal(reservedTerminalDir,lane,H('8'));
+            var admitted=Binding('a',1,1);
+            using(var held=OpenLane(lane)) {
+                reservedTerminal.ProvisionRevisionLedger(held);
+                reservedTerminal.RecordAdmission(held,admitted);
+                byte[] candidate=Encoding.ASCII.GetBytes("synthetic reserved terminal record");
+                InvokePhase(reservedTerminal,"ReserveRevision",held,2,"terminal",candidate);
+                Check(!File.Exists(Path.Combine(reservedTerminalDir,H('a')+".1.terminal.bin")),
+                    "CLAIM_PRECEDES_TERMINAL_RECORD");
+            }
+            reservedTerminal=new ViaLocalActionJournal(reservedTerminalDir,lane,H('8'));
+            using(var held=OpenLane(lane)) {
+                string before=Snapshot(reservedTerminalDir);
+                Reject(()=>reservedTerminal.NextRevision(held),"RESERVED_TERMINAL_BLOCKS_NEXT_AFTER_REOPEN");
+                Reject(()=>reservedTerminal.RecordAdmission(held,Binding('d',1,2)),"RESERVED_TERMINAL_BLOCKS_OTHER_ACTION");
+                Reject(()=>reservedTerminal.RecordTerminal(held,admitted,2,evidence),"RESERVED_TERMINAL_BLOCKS_REWRITE");
+                Reject(()=>reservedTerminal.ReadTerminal(Query('a',1),H('1'),H('2')),"RESERVED_TERMINAL_NOT_PROOF");
+                Check(before==Snapshot(reservedTerminalDir),"RESERVED_TERMINAL_PRESERVED");
+            }
+
             string tornDir=Path.Combine(root,"torn-evidence");
             Directory.CreateDirectory(tornDir);
             var torn=new ViaLocalActionJournal(tornDir,lane,H('6'));
