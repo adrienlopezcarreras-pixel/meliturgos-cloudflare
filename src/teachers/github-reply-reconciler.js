@@ -1,6 +1,7 @@
 import { listPendingRuntimeTeacherRequests, applyRuntimeTeacherReply } from './runtime-teacher-bridge.js';
 import { createMentorEngine } from '../learning/mentor-engine.js';
 import { isDedicatedMelWorkJob } from '../dev/d1-dev-job-repository.js';
+import { isMax2LocalTeacherRequest } from '../evolution/max2-preteacher-admission.js';
 
 const ALLOWED_VERDICTS = new Set(['APPROVE_PLAN', 'NEEDS_CHANGES', 'REJECT']);
 const SHA40 = /^[0-9a-f]{40}$/i;
@@ -82,9 +83,9 @@ async function fetchCanonicalCandidateSha(env, fetchImpl) {
   return SHA40.test(sha) ? sha : null;
 }
 
-async function requeueStaleRequest(repository, request, currentSha) {
+async function requeueStaleRequest(repository, request, currentSha, {localOnly=false,beforeWrite=null}={}) {
   const job = await repository.get(request.job_id);
-  if (!job || isDedicatedMelWorkJob(job)) return null;
+  if (!job || isDedicatedMelWorkJob(job) || (localOnly && !isMax2LocalTeacherRequest(job))) return null;
   const result = job.result_json && typeof job.result_json === 'object' ? { ...job.result_json } : {};
   const state = result.teacher_bridge;
   if (state?.status !== 'WAITING_TEACHER' || state?.request?.request_id !== request.request_id) return null;
@@ -124,7 +125,8 @@ async function requeueStaleRequest(repository, request, currentSha) {
     reason: 'TEACHER_REQUEST_STALE_SHA',
     reuse_council_preflight: reusableCouncilPreflight,
   };
-  const updated = await repository.update(job.id, { status: 'QUEUED', plan_json: plan, result_json: result, error: null });
+  if(beforeWrite)await beforeWrite(job);
+  const updated = await repository.update(job.id, { status: 'QUEUED', plan_json: plan, result_json: result, error: null }, {expected:job});
   return { request_id: request.request_id, job_id: updated.id, previous_target_sha: request.target_sha || null, current_candidate_sha: currentSha };
 }
 
@@ -158,17 +160,18 @@ async function acquireTeacherExperience(env, request, result) {
   };
 }
 
-export async function reconcileRuntimeTeacherReplies({ repository, env = {}, fetchImpl = fetch } = {}) {
+export async function reconcileRuntimeTeacherReplies({ repository, env = {}, fetchImpl = fetch, localOnly=false, beforeWrite=null } = {}) {
   if (!repository) throw Object.assign(new Error('TEACHER_REPOSITORY_REQUIRED'), { code: 'TEACHER_REPOSITORY_REQUIRED' });
-  const pending = await listPendingRuntimeTeacherRequests(repository, { limit: 50 });
+  const pending = await listPendingRuntimeTeacherRequests(repository, { limit: 50, localOnly });
   if (!pending.length) return { ok: true, pending: 0, stale: [], applied: [], unmatched: [] };
 
   const currentSha = await fetchCanonicalCandidateSha(env, fetchImpl);
+  if(localOnly&&!currentSha)return {ok:false,code:'MAX2_TEACHER_CANDIDATE_SHA_UNVERIFIED',pending:pending.length,stale:[],applied:[],unmatched:[]};
   const stale = [];
   const current = [];
   for (const request of pending) {
     if (currentSha && SHA40.test(String(request.target_sha || '')) && request.target_sha !== currentSha) {
-      const cleaned = await requeueStaleRequest(repository, request, currentSha);
+      const cleaned = await requeueStaleRequest(repository, request, currentSha, {localOnly,beforeWrite});
       if (cleaned) stale.push(cleaned);
       continue;
     }
@@ -188,10 +191,10 @@ export async function reconcileRuntimeTeacherReplies({ repository, env = {}, fet
       unmatched.push(request.request_id);
       continue;
     }
-    const result = await applyRuntimeTeacherReply(repository, reply);
+    const result = await applyRuntimeTeacherReply(repository, reply, {localOnly,beforeWrite});
     let learning = null;
     try {
-      learning = await acquireTeacherExperience(env, request, result);
+      if(!localOnly) learning = await acquireTeacherExperience(env, request, result);
     } catch (error) {
       learning = {
         recorded: false,

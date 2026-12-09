@@ -48,16 +48,37 @@ export function isMax2LocalTeacherRequest(job) {
     p.provider_invocation_attempted === false && p.cloud_fallback_allowed === false &&
     p.council?.degraded === true && p.council?.development_allowed === false);
 }
+// Only untouched pre-implementation legacy reviews can be retired here.
+// Anything with a package, repair, handoff or execution receipt needs its
+// dedicated recovery route, never an automatic reset.
+export function isRetirableMax1TeacherReview(job) {
+  const j=job?.result_json,b=j?.teacher_bridge;
+  return Boolean(job?.requested_by==='mel-autonomy' &&
+    ['WAITING_TEACHER','TEACHER_APPROVED'].includes(job.status) &&
+    ['WAITING_TEACHER','ANSWERED'].includes(b?.status) &&
+    b?.request?.request_id && !isMax2LocalTeacherRequest(job) &&
+    !isMax2ReceiptMission(job) &&
+    !j.teacher_handoff && !j.last_teacher_handoff && !j.dev_bridge &&
+    !j.bridge_package && !j.bridge_preparation_attempt &&
+    !j.mentor_proposal_checkpoint && !j.candidate_ci_failure &&
+    !j.autonomy_completion && !j.council_review &&
+    !j.work_dag && !j.implementation_proposal && !j.bridge_preparation &&
+    !j.repair_cycle && !j.runtime_retry &&
+    Array.isArray(job.files_json) && job.files_json.length===0 &&
+    !job.patch_json && Array.isArray(job.tests_json) && job.tests_json.length===0 &&
+    (j.max2_legacy_teacher_archive==null || Array.isArray(j.max2_legacy_teacher_archive)));
+}
 function preparable(job, purpose) {
   const stage = purpose === 'claim' ? job?.status === 'QUEUED' :
     purpose === 'mirror' ? job?.status === 'WAITING_TEACHER' &&
       job.result_json?.teacher_bridge?.status === 'WAITING_TEACHER' &&
       isMax2LocalTeacherRequest(job) :
+    purpose === 'retire' ? isRetirableMax1TeacherReview(job) :
     purpose === 'prepare' && STAGES.has(job?.status);
   return typeof job?.id === 'string' && job.id.length > 0 &&
     job.requested_by === 'mel-autonomy' && stage &&
     job.optional_context?.work_mode !== 'VERIFY_RUNTIME' &&
-    (purpose === 'mirror' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
+    (purpose === 'mirror' || purpose === 'retire' || !job.result_json?.teacher_bridge) && !isMax2ReceiptMission(job) &&
     !job.result_json?.work_dag && !job.result_json?.implementation_proposal &&
     !job.result_json?.bridge_preparation && !job.result_json?.repair_cycle &&
     !job.result_json?.runtime_retry;

@@ -181,3 +181,23 @@ test('canonical scheduler with real disposable SQLite queues exactly one local T
   assert.equal(reads,previousReads);
   assert.equal((await repository.list()).filter(j=>j.requested_by==='mel-autonomy').length,1);
 });
+
+test('old Teacher reviews cannot be reconciled in local mode and only untouched ones are eligible for archival',async()=>{
+  const {isRetirableMax1TeacherReview}=await import('../../src/evolution/max2-preteacher-admission.js');
+  const {reconcileRuntimeTeacherReplies}=await import('../../src/teachers/github-reply-reconciler.js');
+  const {applyRuntimeTeacherReply}=await import('../../src/teachers/runtime-teacher-bridge.js');
+  const f=fixture(),job=f.args.job;
+  job.status='WAITING_TEACHER';job.files_json=[];job.tests_json=[];
+  job.result_json={teacher_bridge:{status:'WAITING_TEACHER',request:{request_id:'legacy',target_sha:sha}}};
+  f.state.job=structuredClone(job);
+  assert.equal(isRetirableMax1TeacherReview(job),true);
+  assert.equal((await inspectMax2PreTeacherAdmission({...f.args,purpose:'retire'})).allowed,true);
+  assert.equal(isRetirableMax1TeacherReview({...job,files_json:[{path:'src/old.js'}]}),false);
+  assert.equal(isRetirableMax1TeacherReview({...job,result_json:{...job.result_json,dev_bridge:{status:'CLAIMED'}}}),false);
+  const repo={list:async()=>[job],update:()=>{throw Error('UNEXPECTED_WRITE');}};
+  const out=await reconcileRuntimeTeacherReplies({repository:repo,localOnly:true,
+    fetchImpl:()=>{throw Error('UNEXPECTED_FETCH');}});
+  assert.equal(out.pending,0);
+  await assert.rejects(applyRuntimeTeacherReply(repo,{request_id:'legacy',target_sha:sha,verdict:'APPROVE_PLAN'},{localOnly:true}),
+    {code:'MAX2_LOCAL_TEACHER_REVIEW_REQUIRED'});
+});
