@@ -1053,8 +1053,9 @@ function autonomyCycleFeedback(label,tick){
   const reason=tick?.progress?.block_reason||tick?.max2?.code||'';
   const status=tick?.status||tick?.job?.status||'';
   const detail=reason||status;
-  if(tick?.paused===true||reason||tick?.max2?.kind==='WAIT'||/DISABLED|BLOCKED|REQUIRED|FAILED|EXHAUSTED/.test(String(status)))return label+' : bloqué / en attente'+(detail?' ('+detail+')':'');
-  if(tick?.advanced===true||tick?.progress?.advanced===true)return label+' : progression signalée'+(status?' ('+status+')':'');
+  const waiting=tick?.paused===true||tick?.max2?.kind==='WAIT'||Boolean(tick?.progress?.block_reason)||/DISABLED|BLOCKED|REQUIRED|FAILED|EXHAUSTED/.test(String(status));
+  if(tick?.advanced===true||tick?.progress?.advanced===true)return label+' : progression signalée'+(waiting?' ; attente signalée':'')+(detail?' ('+detail+')':'');
+  if(waiting)return label+' : bloqué / en attente'+(detail?' ('+detail+')':'');
   return label+' : aucune progression confirmée'+(detail?' ('+detail+')':'');
 }
 async function autonomyAction(button,url,body,label,feedback=qs('#mobileAutonomyFeedback')){
