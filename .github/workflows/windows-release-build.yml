@@ -1214,6 +1214,9 @@ jobs:
 
   triad:
     needs: contract
+    permissions:
+      contents: read
+      actions: read
     if: ${{ !cancelled() && needs.contract.outputs.triad == 'true' }}
     uses: ./.github/workflows/device-triad-validation-ci.yml
     with:

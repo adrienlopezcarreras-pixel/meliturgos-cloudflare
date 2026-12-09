@@ -43,9 +43,15 @@ jobs:
 
   backend-companion-stress:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
@@ -57,14 +63,44 @@ jobs:
         run: node --test tests/computer-companion-api.test.mjs tests/android-companion-api.test.mjs tests/android-companion-source-contract.test.mjs tests/waveshare-terminal-api.test.mjs tests/waveshare-terminal-owner-routes.test.mjs tests/waveshare-terminal-android-sync-contract.test.mjs tests/waveshare-terminal-mobile-status.test.mjs tests/waveshare-terminal-storage.test.mjs tests/waveshare-terminal-release-safety.test.mjs tests/mini-triad-security-contract.test.mjs tests/mini-triad-protocol-contract.test.mjs
       - name: Mandatory Companion native engine, bounded pipes, version and heartbeat contracts
         run: node --test tests/companion-powershell-engine-contract.test.mjs tests/companion-exec-pipe-drain.test.mjs tests/companion-engine-version.test.mjs tests/companion-heartbeat-recovery.test.mjs tests/companion-heartbeat-loopback.test.mjs
-      - name: Isolated candidate branch context for full suite
+      - name: Determine independent Linux full-regression coverage
+        id: regression
         if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {findTriadInformationalRegressionOwner} from './scripts/ci/device-triad-plan.mjs';
+          let evidence={delegated:false,reason:'LOCAL_CONTEXT_UNAVAILABLE'};
+          try{
+            const git=(args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024});
+            const base=process.env.PR_BASE,head=process.env.PR_HEAD;
+            if(!/^[a-f0-9]{40}$/.test(base||'')||! /^[a-f0-9]{40}$/.test(head||''))throw Error('missing PR identity');
+            const checkout=git(['rev-parse','HEAD']).trim();
+            const parents=git(['show','-s','--format=%P','HEAD']).trim().split(' ');
+            if(checkout!==process.env.GITHUB_SHA||parents.length!==2||parents[0]!==base||parents[1]!==head)throw Error('unexpected merge checkout');
+            const changed=git(['diff','--name-only','--no-renames','-z',base+'...'+head]).split('\0').filter(Boolean);
+            const files=git(['ls-files','-z']).split('\0').filter(Boolean);
+            evidence=await findTriadInformationalRegressionOwner({event:process.env.GITHUB_EVENT_NAME,repository:process.env.GITHUB_REPOSITORY,headRepo:process.env.PR_HEAD_REPO,baseRef:process.env.PR_BASE_REF,base,head,number:Number(process.env.PR_NUMBER),changed,files,token:process.env.GH_TOKEN});
+          }catch{}
+          console.log(JSON.stringify({triad_informational_regression:evidence}));
+          appendFileSync(process.env.GITHUB_OUTPUT,'delegated='+evidence.delegated+'\n');
+          JS
+      - name: Isolated candidate branch context for full suite
+        if: github.event_name == 'pull_request' && steps.regression.outputs.delegated != 'true'
         run: git checkout -b "candidate/mini-triad-pr-${{ github.event.pull_request.number }}"
-      # Main's full candidate and release gates are mandatory; do not duplicate
-      # that repository-wide regression in the informational Triad push check.
-      # PR and explicit manual audits retain their original full regression.
+      # Only the informational repetition is delegated. All device-specific
+      # tests above remain mandatory. A registered Linux full gate is not
+      # reported as passing until that independent workflow concludes.
       - name: Repository full regression suite (informational; unrelated product regressions do not block device triad)
-        if: github.event_name != 'push'
+        if: github.event_name != 'push' && steps.regression.outputs.delegated != 'true'
         continue-on-error: true
         run: npm test
 

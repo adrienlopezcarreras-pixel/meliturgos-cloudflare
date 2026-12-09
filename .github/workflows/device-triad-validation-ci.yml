@@ -64,6 +64,9 @@ jobs:
           JS
   triad:
     needs: plan
+    permissions:
+      contents: read
+      actions: read
     if: needs.plan.outputs.triad == 'true'
     uses: ./.github/workflows/mini-android-windows-triad-audit.yml
     with:
