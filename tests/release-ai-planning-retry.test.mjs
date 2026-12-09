@@ -45,6 +45,7 @@ test('production Council proof uses a bounded per-model deadline and one transie
   assert.match(proof, /"id":"model\.council"/);
   assert.match(proof, /"maxCandidates":4,"timeoutMs":15000/);
   assert.match(proof, /--output production-mel-council-02\.json/);
+  assert.match(proof, /\|\| true\)"/, 'transport failures must reach the explicit fail-closed gate');
   const gateEnd = workflow.indexOf('# GEN2-38: prove pure planning', end);
   assert.ok(gateEnd > end);
   const checks = workflow.slice(end, gateEnd);
