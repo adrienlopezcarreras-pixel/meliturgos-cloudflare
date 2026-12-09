@@ -382,6 +382,7 @@ public static class MelNative {
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);
   private delegate bool ChildWindowCallback(IntPtr window, IntPtr parameter);
   [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, ChildWindowCallback callback, IntPtr parameter);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
@@ -6006,6 +6007,175 @@ function Get-ViaLocalBindingDigest([string[]]$Lines) {
   try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(($Lines -join "`n") + "`n"))).Replace('-','').ToLowerInvariant() }
   finally { $sha.Dispose() }
 }
+# Native observations only: no action, permission, READY or terminal proof.
+# Return decimal fields in the exact LITE canonical format. Never accept
+# a process name, creation time, title digest or image digest from the client.
+function Get-ViaLocalObservedWindow([IntPtr]$Window,[switch]$NotepadTarget) {
+  if ($Window.ToInt64() -le 0 -or -not [MelNative]::IsWindowVisible($Window) -or
+      [MelNative]::GetAncestor($Window,2) -ne $Window) { throw 'VIA_LOCAL_OBSERVATION_WINDOW' }
+  [uint32]$ownerPid=0
+  [uint32]$thread=[MelNative]::GetWindowThreadProcessId($Window,[ref]$ownerPid)
+  if ($thread -eq 0 -or $ownerPid -eq 0 -or $ownerPid -gt [int]::MaxValue -or $thread -gt [int]::MaxValue) { throw 'VIA_LOCAL_OBSERVATION_IDENTITY' }
+  $process=[Diagnostics.Process]::GetProcessById([int]$ownerPid)
+  try {
+    $self=[Diagnostics.Process]::GetCurrentProcess()
+    try { $localSession=$self.SessionId } finally { $self.Dispose() }
+    $session=$process.SessionId
+    $created=$process.StartTime.ToUniversalTime().ToFileTimeUtc()
+    if ($session -le 0 -or $session -ne $localSession -or $created -le 0 -or $process.HasExited) { throw 'VIA_LOCAL_OBSERVATION_SESSION' }
+    $inv=[Globalization.CultureInfo]::InvariantCulture
+    $result=[ordered]@{
+      hwnd=$Window.ToInt64().ToString($inv);pid=$ownerPid.ToString($inv);thread=$thread.ToString($inv)
+      session=$session.ToString($inv);creation_filetime=$created.ToString($inv)
+    }
+    if ($NotepadTarget) {
+      if ($process.ProcessName -ine 'notepad' -or [MelNative]::IsIconic($Window)) { throw 'VIA_LOCAL_OBSERVATION_TARGET' }
+      $image=[IO.Path]::GetFullPath($process.MainModule.FileName)
+      if ([IO.Path]::GetFileName($image) -ine 'notepad.exe' -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($image)).DriveType -ne [IO.DriveType]::Fixed) { throw 'VIA_LOCAL_OBSERVATION_IMAGE' }
+      for ($part=$image; -not [string]::IsNullOrEmpty($part); $part=[IO.Path]::GetDirectoryName($part)) {
+        if ([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint) { throw 'VIA_LOCAL_OBSERVATION_IMAGE_PATH' }
+      }
+      $stream=[IO.FileStream]::new($image,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+      $sha=[Security.Cryptography.SHA256]::Create()
+      try {
+        if ($stream.Length -le 0 -or $stream.Length -gt 134217728) { throw 'VIA_LOCAL_OBSERVATION_IMAGE_SIZE' }
+        $result.image_sha256=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()
+      } finally { $sha.Dispose();$stream.Dispose() }
+      $length=[MelNative]::GetWindowTextLength($Window)
+      if ($length -le 0 -or $length -gt 4096) { throw 'VIA_LOCAL_OBSERVATION_TITLE_LENGTH' }
+      $title=[Text.StringBuilder]::new($length+1)
+      if ([MelNative]::GetWindowText($Window,$title,$title.Capacity) -ne $length -or [MelNative]::GetWindowTextLength($Window) -ne $length) { throw 'VIA_LOCAL_OBSERVATION_TITLE_CHANGED' }
+      $titleText=$title.ToString()
+      if ($titleText.Length -ne $length -or $titleText.IndexOf([char]0) -ge 0) { throw 'VIA_LOCAL_OBSERVATION_TITLE' }
+      $sha=[Security.Cryptography.SHA256]::Create()
+      try { $result.title_sha256=[BitConverter]::ToString($sha.ComputeHash([Text.UTF8Encoding]::new($false,$true).GetBytes($titleText))).Replace('-','').ToLowerInvariant() }
+      finally { $sha.Dispose() }
+      $titleAgain=[Text.StringBuilder]::new($length+1)
+      if ([MelNative]::GetWindowText($Window,$titleAgain,$titleAgain.Capacity) -ne $length -or
+          $titleAgain.ToString() -cne $titleText -or [MelNative]::GetWindowTextLength($Window) -ne $length -or
+          $process.MainModule.FileName -ine $image -or [MelNative]::IsIconic($Window)) { throw 'VIA_LOCAL_OBSERVATION_TARGET_CHANGED' }
+    }
+    [uint32]$againPid=0
+    if ([MelNative]::GetWindowThreadProcessId($Window,[ref]$againPid) -ne $thread -or $againPid -ne $ownerPid -or
+        $process.HasExited -or $process.SessionId -ne $session -or $process.StartTime.ToUniversalTime().ToFileTimeUtc() -ne $created -or
+        -not [MelNative]::IsWindowVisible($Window) -or [MelNative]::GetAncestor($Window,2) -ne $Window) { throw 'VIA_LOCAL_OBSERVATION_CHANGED' }
+    return $result
+  } finally { $process.Dispose() }
+}
+function Get-ViaLocalActivationObservation([IntPtr]$Window) {
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $foreground=[MelNative]::GetForegroundWindow()
+  if ($foreground -eq [IntPtr]::Zero -or $foreground -eq $Window) { throw 'VIA_LOCAL_OBSERVATION_FOREGROUND' }
+  $target=Get-ViaLocalObservedWindow $Window -NotepadTarget
+  $before=Get-ViaLocalObservedWindow $foreground
+  if ([MelNative]::GetForegroundWindow() -ne $foreground -or $clock.ElapsedMilliseconds -ge 1000) { throw 'VIA_LOCAL_OBSERVATION_STALE' }
+  foreach ($name in @('hwnd','pid','thread','creation_filetime')) { $target['foreground_'+$name]=$before[$name] }
+  $target.observed_unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString([Globalization.CultureInfo]::InvariantCulture)
+  return $target
+}
+# Independent post-observation only. Matching foreground does not itself
+# prove execution causality, durable terminal state or permission.
+function Get-ViaLocalActivationAfterObservation([System.Collections.IDictionary]$Expected) {
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $window=[IntPtr]::new([long]$Expected['hwnd'])
+  for ($sample=0;$sample -lt 2;$sample++) {
+    if ([MelNative]::GetForegroundWindow() -ne $window) { throw 'VIA_LOCAL_OBSERVATION_EFFECT_ABSENT' }
+    $actual=Get-ViaLocalObservedWindow $window -NotepadTarget
+    foreach ($name in @('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256')) {
+      if ([string]$actual[$name] -cne [string]$Expected[$name]) { throw 'VIA_LOCAL_OBSERVATION_EFFECT_TARGET_CHANGED' }
+    }
+    if ([MelNative]::GetForegroundWindow() -ne $window -or $clock.ElapsedMilliseconds -ge 1000) { throw 'VIA_LOCAL_OBSERVATION_EFFECT_UNCONFIRMED' }
+    if ($sample -eq 0) { Start-Sleep -Milliseconds 25 }
+  }
+  $actual.observed_unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString([Globalization.CultureInfo]::InvariantCulture)
+  return $actual
+}
+
+# Reuse the installed engine's UI Automation. This internal source is not
+# an IPC endpoint, permission grant, relaunch decision or complete-response
+# detector. The authenticated caller must select an independently approved
+# conversation URL and correlate the result to its own observation ticket.
+function Get-ViaLocalConversationObservation([IntPtr]$Window,[string]$ExpectedUrl) {
+  if ($ExpectedUrl -cnotmatch '\Ahttps://chatgpt\.com/c/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z' -or
+      [MelNative]::GetForegroundWindow() -ne $Window) { throw 'VIA_CONVERSATION_TARGET' }
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  $before=Get-ViaLocalObservedWindow $Window
+  $process=[Diagnostics.Process]::GetProcessById([int]$before.pid)
+  try { if ($process.ProcessName -ine 'firefox') { throw 'VIA_CONVERSATION_BROWSER' } }
+  finally { $process.Dispose() }
+  Initialize-UiAutomation
+  $root=[System.Windows.Automation.AutomationElement]::FromHandle($Window)
+  if ($null -eq $root -or $root.Current.ProcessId -ne [int]$before.pid) { throw 'VIA_CONVERSATION_ROOT' }
+  $docCondition=[System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Document)
+  $docs=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$docCondition)
+  if ($docs.Count -le 0 -or $docs.Count -gt 64 -or $clock.ElapsedMilliseconds -ge 2000) { throw 'VIA_CONVERSATION_DOCUMENTS' }
+  $document=$null
+  foreach ($candidate in $docs) {
+    if ($clock.ElapsedMilliseconds -ge 2000 -or [MelNative]::GetForegroundWindow() -ne $Window) { throw 'VIA_CONVERSATION_CHANGED' }
+    if ($candidate.Current.IsOffscreen -or $candidate.Current.IsPassword) { continue }
+    $pattern=$null
+    if (-not $candidate.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) { continue }
+    if ([string]$pattern.Current.Value -cne $ExpectedUrl) { continue }
+    if ($null -ne $document) { throw 'VIA_CONVERSATION_AMBIGUOUS' }
+    $document=$candidate
+  }
+  if ($null -eq $document) { throw 'VIA_CONVERSATION_URL_UNVERIFIED' }
+  $runtime=($document.GetRuntimeId() -join ',')
+  if (-not $runtime) { throw 'VIA_CONVERSATION_DOCUMENT_ID' }
+  # Walk only this document. Never read edit values, password fields,
+  # browser chrome, other tabs, or arbitrary DOM. Provider calls are
+  # synchronous: the elapsed limit is cooperative, not a hard watchdog.
+  $walker=[System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $stack=[Collections.Generic.Stack[System.Windows.Automation.AutomationElement]]::new()
+  $child=$walker.GetFirstChild($document)
+  if ($null -ne $child) { $stack.Push($child) }
+  $items=[Collections.Generic.List[object]]::new()
+  $bytes=0;$visited=0;$limitReached=$false
+  while ($stack.Count -gt 0) {
+    if ($visited -ge 1024 -or $clock.ElapsedMilliseconds -ge 2000 -or $bytes -ge 131072) { $limitReached=$true;break }
+    if ([MelNative]::GetForegroundWindow() -ne $Window) { throw 'VIA_CONVERSATION_CHANGED' }
+    $el=$stack.Pop();$visited++
+    $next=$walker.GetNextSibling($el)
+    if ($null -ne $next) { $stack.Push($next) }
+    $cur=$el.Current
+    if ($cur.IsPassword) { throw 'VIA_CONVERSATION_SENSITIVE' }
+    $kind=([string]$cur.ControlType.ProgrammaticName) -replace '^ControlType\.',''
+    if ($kind -in @('Edit','ComboBox','Menu','MenuItem','ToolBar','Document')) { continue }
+    $child=$walker.GetFirstChild($el)
+    if ($null -ne $child) { $stack.Push($child) }
+    if ($kind -notin @('Text','ListItem','HeaderItem','Hyperlink','Button')) { continue }
+    $name=[string]$cur.Name
+    if (Test-SensitiveObservationText $name) { throw 'VIA_CONVERSATION_SENSITIVE' }
+    if ($kind -eq 'Button' -or -not $name) { continue }
+    if ($name.Length -gt 8192) { $limitReached=$true;break }
+    $size=[Text.UTF8Encoding]::new($false,$true).GetByteCount($name)
+    if ($bytes+$size -gt 131072) { $limitReached=$true;break }
+    $bytes+=$size
+    $items.Add([ordered]@{kind=$kind;text=$name})
+  }
+  $pattern=$null
+  if ([MelNative]::GetForegroundWindow() -ne $Window -or $document.Current.IsOffscreen -or
+      ($document.GetRuntimeId() -join ',') -cne $runtime -or
+      -not $document.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -or
+      [string]$pattern.Current.Value -cne $ExpectedUrl) { throw 'VIA_CONVERSATION_DOCUMENT_CHANGED' }
+  $after=Get-ViaLocalObservedWindow $Window
+  foreach ($name in @('hwnd','pid','thread','session','creation_filetime')) {
+    if ([string]$after[$name] -cne [string]$before[$name]) { throw 'VIA_CONVERSATION_WINDOW_CHANGED' }
+  }
+  if ([MelNative]::GetForegroundWindow() -ne $Window) { throw 'VIA_CONVERSATION_CHANGED' }
+  # UIA does not prove message boundaries, authorship, generation completion,
+  # restrictions or full response coverage. Never infer COMPLETE from
+  # traversing a bounded accessible subtree, even with no truncation.
+  return [ordered]@{
+    source='FIREFOX_UIA_DOCUMENT';url=$ExpectedUrl;window=$after
+    observed_unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    elements=$items.ToArray();limit_reached=$limitReached
+    coverage='PARTIAL_UNVERIFIED';generation_state='UNKNOWN';restriction_state='UNKNOWN'
+    complete=$false;elapsed_ms=$clock.ElapsedMilliseconds
+  }
+}
+
 function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
   $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','action_id','attempt',
     'slot_id','slot_revision','slot_until_unix_ms','observed_unix_ms','valid_until_unix_ms','grant_evidence_sha256',
