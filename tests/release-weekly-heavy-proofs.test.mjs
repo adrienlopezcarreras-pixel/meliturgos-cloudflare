@@ -33,12 +33,14 @@ test('routine release defers external proofs and explicit full certification pre
   assert.match(wf,/resume-verified-repair:\s+name: resume-verified-repair\s+needs: \[deploy, post-release-health, full-autonomy-certification\]\s+if: needs\.full-autonomy-certification\.result == 'success'/);
 });
 
-test('manual Companion release defers only the live media proof', () => {
+test('manual Companion release and ordinary publication defer live media without certifying it', () => {
   const wf = readFileSync('.github/workflows/deploy-cloudflare-release.yml', 'utf8');
   assert.match(wf, /test "\$APPROVAL" = "DEPLOY_APPROVED"/);
   assert.match(wf, /test "\$AUTONOMOUS_DISPATCH" = "false"/);
-  assert.match(wf, /if: env\.COMPANION_DESKTOP_RELEASE != 'true'/);
-  assert.match(wf, /\.conclusion == "success"/);
+  assert.match(wf, /if \[ "\$FULL_RELEASE_CERTIFICATION" = "true" \] && \[ "\$COMPANION_DESKTOP_RELEASE" != "true" \]; then/);
+  assert.match(wf, /echo "MEDIA_PROOF_VERIFIED=false" >> "\$GITHUB_ENV"/);
+  assert.match(wf, /MEDIA_PROOF_DEFERRED: routine publication/);
+  assert.doesNotMatch(wf, /Prove MEL-MEDIA-02 12\/12 live on exact deployed SHA/);
   assert.match(wf, /Verify MEL-MEDIA-02 exact SHA \(12\/12 or explicit provider-capacity deferral\)\s+if: env\.MEDIA_PROOF_DUE == 'true'/);
 });
 
