@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {findPriorWindowsValidation,validationOnlyPaths} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
+import {findPriorWindowsValidation,validationOnlyPaths,syntaxProofKey} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
 const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',sha='a'.repeat(40),before='b'.repeat(40),head='c'.repeat(40),qualified='d'.repeat(40),tree='e'.repeat(40);
 const repo={full_name:repository};
 const ok={status:'completed',conclusion:'success'};
@@ -9,6 +9,7 @@ function fixture(){
  const pr={number:1,merged_at:'2026-12-09',state:'closed',merge_commit_sha:sha,base:{ref:'main',repo},head:{sha:head,repo}};
  const run={...ok,id:9,run_attempt:1,event:'pull_request',path:'.github/workflows/windows-release-build.yml',head_sha:head,repository:repo,head_repository:repo};
  const job={...ok,name:'package',run_id:9,steps:['Prove exact checkout','Parse PowerShell sources','Build unsigned package','Verify release package','Prove archive metadata matches the packaged SHA','Upload Windows release artifacts'].map(name=>({...ok,name}))};
+ const contract={...ok,name:'contract',run_id:9,steps:[{...ok,name:'Repository syntax [proof '+'f'.repeat(64)+']'}]};
  const artifact={name:'MEL-Windows-pull_request-1.2.3-'+qualified,expired:false,size_in_bytes:100};
  const merge={sha:qualified,tree:{sha:tree},parents:[{sha:before},{sha:head}]};
  const page=(k,x)=>({total_count:1,[k]:[x]});
@@ -18,13 +19,13 @@ function fixture(){
   if(path==='/git/commits/'+sha)value=commit;
   else if(path.startsWith('/commits/'+sha+'/pulls?'))value=[pr];
   else if(path.startsWith('/actions/workflows/windows-release-build.yml/runs?'))value=page('workflow_runs',run);
-  else if(path.startsWith('/actions/runs/9/attempts/1/jobs?'))value=page('jobs',job);
+  else if(path.startsWith('/actions/runs/9/attempts/1/jobs?'))value={total_count:2,jobs:[job,contract]};
   else if(path.startsWith('/actions/runs/9/artifacts?'))value=page('artifacts',artifact);
   else if(path==='/git/commits/'+qualified)value=merge;
   else throw Error('unexpected '+path);
   return {ok:true,json:async()=>value};
  };
- return {args:{event:'push',branch:'main',changed:[...validationOnlyPaths],sha,before,repository,token:'fixture',fetchImpl},commit,pr,run,job,artifact,merge};
+ return {args:{event:'push',branch:'main',changed:[...validationOnlyPaths],sha,before,repository,token:'fixture',fetchImpl},commit,pr,run,job,contract,artifact,merge};
 }
 test('exact merged PR tree may skip CI-only unsigned package rebuild without asserting a new artifact',async()=>{
  const f=fixture();
@@ -40,4 +41,30 @@ test('missing, skipped, changed-tree, different-base or foreign evidence always 
  for(const change of [f=>f.merge.tree.sha='f'.repeat(40),f=>f.merge.parents[0].sha='f'.repeat(40),f=>f.pr.merge_commit_sha=head,f=>f.run.head_repository={full_name:'foreign/repo'},f=>f.job.steps[2].conclusion='skipped',f=>f.artifact.expired=true,f=>f.args.fetchImpl=async()=>({ok:false})]){
   const f=fixture();change(f);assert.equal((await findPriorWindowsValidation(f.args)).reused,false);
  }
+});
+
+
+test('only an exact runtime-tagged PR source parser proof can be reused on product merges',async()=>{
+ const f=fixture(), args={...f.args,changed:['assets/MEL-Computer-Companion.ps1'],syntaxKey:'f'.repeat(64)};
+ const evidence=await findPriorWindowsValidation(args);
+ assert.equal(evidence.reused,true);
+ assert.equal(evidence.reason,'IDENTICAL_TREE_PR_SOURCE_PARSE_ONLY');
+ assert.equal('package_created' in evidence,false);
+ assert.equal((await findPriorWindowsValidation({...args,syntaxKey:'a'.repeat(64)})).reused,false);
+ assert.equal((await findPriorWindowsValidation({...args,syntaxKey:'unverified'})).reused,false);
+ f.contract.steps[0].conclusion='skipped';
+ assert.equal((await findPriorWindowsValidation(args)).reused,false);
+});
+test('parser runtime proof is conservative on dirty checkouts, other runtimes and mismatches',()=>{
+ const runtime={version:'v22.23.5',platform:'linux',arch:'x64',env:{}};
+ const opts={expectedSha:qualified,runtime,readBinary:()=>Buffer.from('node'),git:args=>args[0]==='rev-parse'?qualified+'\n':'!! node_modules/\0'};
+ const key=syntaxProofKey(opts);
+ assert.match(key,/^[a-f0-9]{64}$/);
+ assert.notEqual(syntaxProofKey({...opts,runtime:{...runtime,version:'v22.23.6'}}),key);
+ assert.notEqual(syntaxProofKey({...opts,readBinary:()=>Buffer.from('different binary')}),key);
+ for(const status of [' M src/index.js\0','?? scripts/untracked.mjs\0','!! scripts/ignored.js\0']){
+  assert.equal(syntaxProofKey({...opts,git:args=>args[0]==='rev-parse'?qualified:status}),'');
+ }
+ assert.equal(syntaxProofKey({...opts,expectedSha:sha}),'');
+ assert.equal(syntaxProofKey({...opts,runtime:{...runtime,platform:'win32'}}),'');
 });

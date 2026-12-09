@@ -82,3 +82,25 @@ test('post-merge qualification reuse is restricted to automatic isolated package
  assert.ok(w.includes('No package is created or relabelled for this SHA'));
  assert.ok(w.includes('node --test tests/ci-windows-validation-plan.test.mjs tests/ci-windows-postmerge-validation-reuse.test.mjs'));
 });
+
+
+test('only pure source parsing may be reused; imports and package SHA gates remain mandatory',()=>{
+ const w=read('.github/workflows/windows-release-build.yml'), checker=read('scripts/check-syntax.mjs');
+ assert.match(w,/name: Repository syntax \[proof /);
+ assert.match(w,/if: steps\.route\.outputs\.package == 'true' && steps\.syntax_evidence\.outputs\.reused != 'true'\n        run: npm run check/);
+ assert.match(w,/if: steps\.route\.outputs\.package == 'true' && steps\.syntax_evidence\.outputs\.reused == 'true'\n        run: npm run check -- --imports-only/);
+ assert.match(checker,/if \(!importsOnly\) for \(const file of files\)/);
+ assert.match(checker,/for \(const file of files\.filter/);
+ assert.match(w,/WINDOWS_RELEASE_EXACT_SHA_MISMATCH/);
+ assert.match(w,/WINDOWS_RELEASE_ARCHIVE_PROVENANCE_MISMATCH/);
+});
+
+
+test('parser proof is collected before stateful test suites, after lockfile installation',()=>{
+ const w=read('.github/workflows/windows-release-build.yml');
+ const install=w.indexOf('      - name: Install exact lockfile');
+ const proof=w.indexOf('      - name: Verify identical-tree source parser evidence');
+ const suite=w.indexOf('      - name: GEN2-59 contract tests');
+ assert.ok(install>=0&&install<proof&&proof<suite);
+ assert.ok(w.includes("PYTHONDONTWRITEBYTECODE: '1'"));
+});

@@ -23,7 +23,11 @@ const discovered = [...ROOT_FILES];
 for (const dir of ROOT_DIRS) discovered.push(...await collect(dir));
 // Linux CI may add targeted files outside the standard roots. Check each
 // exact path once; invalid or missing extra files must never be dropped.
-const extra = process.argv.slice(2);
+const args = process.argv.slice(2);
+// CI may reuse only the parser proof; import existence is checked afresh.
+// The normal invocation always performs both checks.
+const importsOnly = args[0] === '--imports-only';
+const extra = importsOnly ? args.slice(1) : args;
 for (const file of extra) {
   if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:js|mjs)$/.test(file) ||
       file.split('/').some(part => part === '..' || part === '.' || !part)) {
@@ -34,7 +38,7 @@ const files = [...new Set([...discovered, ...extra])].sort();
 if (extra.length) console.log('Combined syntax inventory: ' + files.length + ' unique files.');
 
 let failures = 0;
-for (const file of files) {
+if (!importsOnly) for (const file of files) {
   const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
   if (result.status === 0) continue;
   failures += 1;
@@ -77,4 +81,4 @@ if (failures > 0) {
   console.error(`\n${failures} syntax/import check failure(s) across ${files.length} JavaScript modules.`);
   process.exit(1);
 }
-console.log(`Syntax check passed for ${files.length} JavaScript modules.`);
+console.log(importsOnly ? `Import check passed (parser not executed) for ${files.length} JavaScript modules.` : `Syntax check passed for ${files.length} JavaScript modules.`);
