@@ -733,3 +733,24 @@ test('taskbar clicks require both fresh foreground process and window identity',
   assert.match(readonly,/windows\.taskbar\.click.*expected_process and expected_window/);
   assert.match(readonly,/args\.action === "windows\.taskbar\.click" && \(args\.expected_window === undefined \|\| args\.expected_process === undefined\)/);
 });
+
+test('execution cycle releases exclusive native lease before every retry delay', () => {
+  const start = asset.lastIndexOf('while (-not $script:MelExitRequested) {');
+  assert.ok(start >= 0);
+  const loop = asset.slice(start, asset.indexOf('if ($script:ExpressUiWatch) { $script:ExpressUiWatch.Dispose() }', start));
+  const split = loop.lastIndexOf('} finally {');
+  // The actual per-cycle finally precedes the outer supervision finally.
+  const cycleFinally = loop.indexOf('} finally {', loop.indexOf('$failureState = "supervision_failed"'));
+  assert.ok(cycleFinally > 0 && split >= cycleFinally);
+  const body = loop.slice(0, cycleFinally);
+  const tail = loop.slice(cycleFinally);
+  assert.match(body, /\$retryDelayMs = 0\s+try \{/);
+  assert.doesNotMatch(body, /Start-Sleep\b/);
+  assert.match(body, /\$retryDelayMs = 2000\s+continue/);
+  assert.match(body, /\$retryDelayMs = 3000\s+continue/);
+  assert.match(tail, /\$executionCycle\.Dispose\(\) \}\s+if \(\$retryDelayMs -gt 0\) \{ Start-Sleep -Milliseconds \$retryDelayMs \}/);
+  assert.ok(body.includes('if (Test-ViaExecutionIntentPending)'));
+  assert.ok(body.includes('if (Test-ViaLocalSlotQuarantined)'));
+  assert.ok(body.includes('if ($script:LocalStatusRemoteHalted)'));
+  assert.ok(body.indexOf('Complete-ViaExecutionIntent') < body.indexOf('Poll-SignedProposalOnce'));
+});
