@@ -1,3 +1,4 @@
+import {isMax2ReceiptMission} from '../evolution/max2-owner-cutover.js';
 import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { listPendingRuntimeTeacherRequests, teacherBridgePublicView } from './runtime-teacher-bridge.js';
 import { isSupervisedAutonomyJob } from '../evolution/autonomy-supervisor.js';
@@ -166,6 +167,9 @@ function minimizePending(rows) {
 
 function safeInternalWorkPackage(jobs = []) {
   const eligible = jobs
+    // A public legacy work package instructs an external Teacher to apply
+    // code. MAX2 has its own receipt/owner/Bridge claim fence instead.
+    .filter((job) => !isMax2ReceiptMission(job))
     .filter((job) => job?.requested_by === 'mel-autonomy')
     .filter((job) => String(job?.status || '').toUpperCase() === 'TEACHER_APPROVED')
     .filter((job) => Boolean(job?.optional_context?.roadmap_id))

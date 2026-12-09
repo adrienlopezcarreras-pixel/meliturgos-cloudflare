@@ -23,7 +23,7 @@ function validNode(node,policy){
   ['PLAN','IMPLEMENT'].includes(p.phase)&&digest(p.requestDigest)&&
   typeof p.model==='string'&&p.model.length>0&&p.model.length<=120&&
   Number.isSafeInteger(p.outputLimit)&&p.outputLimit>0&&
-  (policy==='LOCAL_ONLY'?id(p.deviceId)&&p.outputLimit<=512:
+  (policy==='LOCAL_ONLY'?id(p.deviceId)&&p.outputLimit<=512&&(p.modelDigest===undefined||digest(p.modelDigest)):
    Number.isSafeInteger(p.reservedNeurons)&&p.reservedNeurons>0&&p.reservedNeurons<=5400&&p.outputLimit<=8192);
 }
 export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,ownerControlVersion,teacherRequestId,leaseOwner,
@@ -48,13 +48,19 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
   if(planningEvidenceOnly===true){
    if(dag.status!=='COMPLETED'||dag.nodes.some(n=>n.status!=='COMPLETED'||n.payload.phase!=='PLAN'))
     return wait('MAX2_PLANNING_RECEIPTS_INCOMPLETE');
-   // The current planner counts independent adapter identities, not retries.
-   // Local aliases are not independent model provenance. Do not invent it.
-   if(executionPolicy!=='METERED_CLOUD')return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+   // Local models are not independent remote providers. Require the exact
+   // signed model manifests and separate receipts, and return a distinct
+   // evidence type that cannot publish a legacy/cloud planning proposal.
+   if(executionPolicy==='LOCAL_ONLY'&&(!dag.max2_authority||
+     dag.nodes.length!==2||!dag.nodes.every(n=>digest(n.payload.modelDigest))||
+     new Set(dag.nodes.map(n=>n.payload.modelDigest)).size!==2||
+     new Set(dag.nodes.map(n=>n.payload.model.toLowerCase())).size!==2||
+     new Set(dag.nodes.map(n=>n.payload.deviceId)).size!==1))
+    return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
    if(!Array.isArray(expectedPlanningMessages)||!expectedPlanningMessages.length||
       dag.nodes.some(n=>JSON.stringify(inputsByNode[n.id]?.messages)!==JSON.stringify(expectedPlanningMessages)))
     return wait('MAX2_PLANNING_CONTEXT_MISMATCH');
-   if(!hasDistinctProviderAttempts(dag.nodes.map(n=>'workers-ai:'+n.payload.model)))
+   if(executionPolicy==='METERED_CLOUD'&&!hasDistinctProviderAttempts(dag.nodes.map(n=>'workers-ai:'+n.payload.model)))
     return wait('IMPLEMENTATION_MULTI_AI_NOT_PROVEN');
   }
   const expectedPlan=JSON.stringify(dag.nodes.map(n=>({id:n.id,kind:n.kind,idempotent:n.idempotent,depends_on:n.depends_on,payload:n.payload})));
@@ -76,7 +82,7 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
    if(job?.result_json?.work_dag?.integrity_sha256!==currentDag.integrity_sha256)throw deferred('MAX2_DAG_CHECKPOINT_CHANGED');
    const args={...authority,nodeId:node.id,jobRevision:job.updated_at,model:p.model,inputs};
    const local=executionPolicy==='LOCAL_ONLY';
-   const operation=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:p.phase,deviceId:p.deviceId}):
+   const operation=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:p.phase,deviceId:p.deviceId,modelDigest:p.modelDigest}):
      await createMax2ProviderOperation({...args,reservedNeurons:p.reservedNeurons});
    if(operation.requestDigest!==p.requestDigest)throw deferred('MAX2_DAG_REQUEST_MISMATCH');
    const step={env,repository,leaseOwner,operation,inputs,executionPolicy,verifyOwnerCutover,verifyRuntimeFence:verifyFence,signal,now,observeOnly};
@@ -104,13 +110,24 @@ export async function runMax2CandidateDag({env,jobId,candidateSha,workerSha,owne
     if(node.result?.resultDigest!==expected.resultDigest||node.artifacts?.length!==1||!same(node.artifacts[0])||
        currentDag.artifacts?.filter(a=>a.node_id===node.id).length!==1||
        !same(currentDag.artifacts.find(a=>a.node_id===node.id).artifact))throw deferred('MAX2_DAG_RECEIPT_MISMATCH');
-    observations.push({nodeId:node.id,model:node.payload.model,text:result.text,receiptId:expected.receiptId,resultDigest:expected.resultDigest});
+    observations.push({nodeId:node.id,model:node.payload.model,text:result.text,receiptId:expected.receiptId,resultDigest:expected.resultDigest,
+      ...(local&&result.modelDigest!==undefined?{modelDigest:result.modelDigest}:{}),...(local?{commandId:result.commandId}:{})});
    }
    return observations;
   }
   const completed=await verifyCompleted(dag);
   if(planningEvidenceOnly===true){
    if(!await verifyFence()||(await workMissionReceipt(dag)).status!=='COMPLETED')return wait('MAX2_PLANNING_RECEIPTS_INCOMPLETE');
+   if(executionPolicy==='LOCAL_ONLY'){
+    if(completed.length!==2||!completed.every(n=>digest(n.modelDigest)&&id(n.commandId))||
+       new Set(completed.map(n=>n.modelDigest)).size!==2||
+       new Set(completed.map(n=>n.commandId)).size!==2||
+       new Set(completed.map(n=>n.receiptId)).size!==2)
+     return wait('MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+    return {kind:'MAX2_LOCAL_PLANNING_EVIDENCE_OBSERVED',candidates:completed,
+     modelsAttempted:completed.map(n=>({model:n.model,modelDigest:n.modelDigest})),providersAttempted:[],
+     activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false,cloudConsumptionVerified:false};
+   }
    return {kind:'MAX2_PLANNING_EVIDENCE_OBSERVED',candidates:completed,
     providersAttempted:completed.map(n=>'workers-ai:'+n.model),activationAuthorized:false,releaseAuthorized:false,cloudFallbackAllowed:false};
   }
@@ -150,12 +167,12 @@ export async function prepareMax2ReceiptDag({env,jobId,candidateSha,workerSha,ow
       !Array.isArray(step.dependsOn??[])||!(step.dependsOn??[]).every(id))return wait('MAX2_DAG_CONTRACT_INVALID');
    const args={...authority,nodeId:step.nodeId,jobRevision:current.updated_at,model:step.model,inputs:step.inputs};
    const local=executionPolicy==='LOCAL_ONLY';
-   const op=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:step.phase,deviceId:step.deviceId}):
+   const op=local?await createMax2LocalOperation({...args,policy:'LOCAL_ONLY',phase:step.phase,deviceId:step.deviceId,modelDigest:step.modelDigest}):
     await createMax2ProviderOperation({...args,reservedNeurons:step.reservedNeurons});
    nodes.push({id:step.nodeId,kind:'TASK',idempotent:true,depends_on:step.dependsOn??[],
     payload:{schema:'mel.max2.receipt-step/v1',policy:executionPolicy,phase:step.phase,model:op.model,
       outputLimit:step.inputs.max_tokens,requestDigest:op.requestDigest,
-      ...(local?{deviceId:op.deviceId}:{reservedNeurons:op.reservedNeurons})}});
+      ...(local?{deviceId:op.deviceId,...(op.modelDigest!==undefined?{modelDigest:op.modelDigest}:{})}:{reservedNeurons:op.reservedNeurons})}});
   }
   const plan=nodes.map(n=>({id:n.id,kind:n.kind,idempotent:n.idempotent,depends_on:n.depends_on,payload:n.payload}));
   const binding={schema:'mel.max2.dag-authority/v1',...authority};

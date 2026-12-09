@@ -639,7 +639,13 @@ test('legacy planner and bridge cannot take over a receipt-backed MAX2 mission',
 });
 
 
-for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(preparedPacket?'prepared':'generated')+' code reaches canonical Bridge without legacy Mentor or replay',async()=>{
+import {setOwnerMaxAutonomy,setAutonomyControl,getAutonomyControl} from '../src/evolution/autonomy-control.js';
+import {releaseAutonomyRuntimeLease} from '../src/evolution/autonomy-runtime-lease.js';
+import {readMax2OwnerCutover,verifyMax2BridgeAuthorization} from '../src/evolution/max2-owner-cutover.js';
+import {runMax2RuntimeHandoff} from '../src/evolution/max2-runtime-handoff.js';
+import {readyJobsFromD1} from '../src/evolution/cloud-bridge-dispatch.js';
+
+for(const [preparedPacket,runtimePilot] of [[true,false],[false,false],[false,true]])test('MAX2 '+(runtimePilot?'owner-authorized runtime pilot':preparedPacket?'candidate prepared':'candidate generated')+' code reaches canonical Bridge without legacy Mentor or replay',async()=>{
  const db=sqliteD1();
  try{
   const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
@@ -651,11 +657,36 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
   const initial=await approvedJob(f.repository,{candidateBranch:branch});
   const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] repair observed outcome and add regression',
    optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'}});
-  await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
-    .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
-  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-bridge-test',now:t})).acquired,true);
-  await installNeuronCutoverSchema(db);await initializeTrackedNeuronMeter(db,{workerSha});
   const models=['@cf/openai/gpt-oss-20b','@cf/zai-org/glm-4.7-flash'],calls=[];
+  const modelSpecs=models.map(model=>({model,outputLimit:512,reservedNeurons:500}));
+  const implementationSpec=preparedPacket?null:{model:models[0],outputLimit:512,reservedNeurons:500};
+  let ownerControlVersion=1;
+  if(runtimePilot){
+   const launch={enabled:true,paused:false,source:'owner-ui-launch-gate',launch_approved_sha:workerSha,
+     launch_approved_at:new Date(t).toISOString(),launch_gate_digest:'d'.repeat(64)};
+   const active=await setOwnerMaxAutonomy(db,launch);
+   const request={schema:'mel.max2.cutover-request/v1',confirm:true,safetyReviewDigest:'e'.repeat(64),
+     jobId:job.id,candidateSha:HEAD_SHA,teacherRequestId:'approved-request',workerSha,
+     executionPolicy:'METERED_CLOUD',modelSpecs,implementationSpec,ttlMinutes:60};
+   const authorize=(overrides={})=>setOwnerMaxAutonomy(db,{...launch,expected_updated_at:active.updated_at,max2_cutover_request:request,...overrides});
+   await assert.rejects(authorize({source:'autonomous-launch-bind'}),{code:'MAX2_CUTOVER_AUTHORITY_REQUIRED'});
+   await assert.rejects(authorize({max2_cutover_request:{...request,confirm:false}}),{code:'MAX2_CUTOVER_AUTHORITY_REQUIRED'});
+   assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'previous-tick'})).acquired,true);
+   await assert.rejects(authorize(),{code:'AUTONOMY_CONTROL_CHANGED'});
+   assert.equal((await getAutonomyControl(db)).max2_cutover,undefined);
+   await releaseAutonomyRuntimeLease({db,owner:'previous-tick'});
+   const granted=await authorize();
+   ownerControlVersion=granted.owner_control_version;
+   assert.equal(granted.max2_cutover.jobId,job.id);
+   assert.equal((await readMax2OwnerCutover(db,job)).allowed,true);
+   assert.equal((await readMax2OwnerCutover(db,job,{now:granted.max2_cutover.expiresAt})).allowed,false);
+   assert.equal((await runMax2RuntimeHandoff({env:{DB:db},job})).code,'MAX2_RUNTIME_DISABLED');
+  }else{
+   await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+    .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  }
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-bridge-test'})).acquired,true);
+  await installNeuronCutoverSchema(db);await initializeTrackedNeuronMeter(db,{workerSha});
   const base='export function candidateRuntime(){ return true; }\n// MEL-WORK-01\n';
   const baseHash=createHash('sha256').update(base).digest('hex');
   const packet={roadmap_id:roadmap,tests:['test'],changes:[
@@ -668,6 +699,7 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
    return f.fetchImpl(target.replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
   };
   const env=withRuntimeNeuronMeter({...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_NEURON_METER_MODE:'TRACKED_LEGACY',
+   ...(runtimePilot?{MEL_MAX2_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha}:{}),
    MEL_WORKERS_AI_ZERO_COST_PROOF_JSON:max2ZeroCostFixture(t,models),AI:{run:async(model,payload)=>{
     calls.push(model);
     if(payload.messages[0].content.includes('PLAN APPROUVÉ (données de mission)')){
@@ -679,11 +711,19 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
     }
     return {response:'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte',usage:{prompt_tokens:1000,completion_tokens:500,total_tokens:1500}};
    }}},{background:true,buildSha:workerSha,now:()=>t});
-  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion:1,teacherRequestId:'approved-request',
+  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion,teacherRequestId:'approved-request',
    leaseOwner:'max2-bridge-test',executionPolicy:'METERED_CLOUD',verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true,now:()=>t};
-  const modelSpecs=models.map(model=>({model,outputLimit:512,reservedNeurons:500}));
-  const implementationSpec=preparedPacket?null:{model:models[0],outputLimit:512,reservedNeurons:500};
-  const run=(overrides={})=>runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,...overrides});
+  const run=async(overrides={})=>{
+   if(!runtimePilot)return runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,...overrides});
+   const result=await runMax2RuntimeHandoff({env,job:await f.repository.get(job.id),runtimeLeaseOwner:'max2-bridge-test',fetchImpl,...overrides});
+   assert.equal(result.handled,true);
+   return {...result,package:result.bridgePreparation,activationAuthorized:false};
+  };
+  if(runtimePilot){
+   assert.equal((await run({runtimeLeaseOwner:'wrong-owner'})).code,'MAX2_RUNTIME_AUTHORITY_REQUIRED');
+   assert.equal((await run({env:{...env,MEL_INFERENCE:'local-pc'}})).code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+   assert.equal(calls.length,0);
+  }
   assert.equal((await run()).kind,'MAX2_DAG_PREPARED');
   assert.equal((await run()).kind,'MAX2_DAG_STEP_PERSISTED');
   let done=await run();
@@ -691,7 +731,8 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
    assert.equal(done.code,'MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED',JSON.stringify(done));
    assert.equal((await run()).kind,'MAX2_IMPLEMENTATION_PREPARED');
    assert.equal(calls.length,2);
-   assert.equal((await run({implementationSpec:{...implementationSpec,outputLimit:513}})).code,'MAX2_IMPLEMENTATION_INTENT_CHANGED');
+   if(runtimePilot)assert.equal((await run({env:{...env,MEL_INFERENCE:'local-pc'}})).code,'MAX2_LOCAL_INDEPENDENT_ADAPTER_PROOF_REQUIRED');
+   else assert.equal((await run({implementationSpec:{...implementationSpec,outputLimit:513}})).code,'MAX2_IMPLEMENTATION_INTENT_CHANGED');
    done=await run();
   }
   assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
@@ -700,6 +741,9 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
   assert.equal(done.activationAuthorized,false);assert.equal(done.releaseAuthorized,false);
   assert.deepEqual(calls,preparedPacket?models:[...models,models[0]]);
   const terminal=await f.repository.get(job.id);
+  assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).allowed,runtimePilot);
+  assert.equal((await readyJobsFromD1(db)).some(row=>row.id===job.id),runtimePilot);
+  if(!runtimePilot)assert.equal(await f.repository.claimPrepared(job.id),null,'candidate-only receipt cannot authorize a production claim');
   assert.deepEqual(terminal.files_json.map(x=>x.path),[codePath,testPath]);
   assert.equal(terminal.tests_json[0].command,'test');
   const replay=await run();
@@ -718,5 +762,413 @@ for(const preparedPacket of [true,false])test('MAX2 candidate mission '+(prepare
   if(preparedPacket)assert.deepEqual(await f.repository.get(job.id),terminal);
   else assert.equal((await f.repository.get(job.id)).files_json[0].content,'export const tampered = true;');
   assert.deepEqual(calls,preparedPacket?models:[...models,models[0]]);
+  if(runtimePilot){
+   assert.equal((await verifyMax2BridgeAuthorization(db,await f.repository.get(job.id))).allowed,false);
+   assert.equal(await f.repository.claimPrepared(job.id),null);
+   const tampered=await f.repository.get(job.id);
+   await f.repository.update(job.id,{files_json:terminal.files_json},{expected:tampered});
+   const claimed=await f.repository.claimPrepared(job.id);
+   assert.equal(claimed?.status,'CLAIMED','exact authorized package must remain claimable');
+   await setAutonomyControl(db,{paused:true,source:'owner-ui',reason:'owner-stop'});
+   assert.equal((await verifyMax2BridgeAuthorization(db,claimed)).allowed,false,'owner stop revokes precommit authority');
+   assert.equal((await run()).kind,'WAIT');
+   assert.equal(calls.length,3);
+  }
+ }finally{db.close();}
+});
+
+import {createMax2LocalPlanningMessages,validateMax2LocalModelSpecs} from '../src/evolution/autonomy-implementation-planner.js';
+test('local light planner preserves bounded exact mission context and fails instead of truncating',()=>{
+ const job={goal:'Fix canonical runtime',optional_context:{roadmap_id:'MEL-WORK-01'},result_json:{}};
+ const bridge={review:{feedback:'Keep the exact scope'}};
+ const code={branch:'candidate/mel-clean-autonomy',candidate_sha:HEAD_SHA,files:[{path:'src/runtime.js',sha:'abc',excerpt:'return false;'}]};
+ const msg=createMax2LocalPlanningMessages(job,bridge,code)[0].content;
+ assert.ok(msg.includes(job.goal)&&msg.includes(bridge.review.feedback)&&msg.includes(code.files[0].excerpt));
+ assert.ok(new TextEncoder().encode(msg).length<=1900);
+ assert.throws(()=>createMax2LocalPlanningMessages({...job,goal:'x'.repeat(2000)},bridge,code),{code:'MAX2_LOCAL_PLANNING_CONTEXT_TOO_LARGE'});
+ assert.throws(()=>createMax2LocalPlanningMessages(job,bridge,{...code,branch:'main'}),{code:'MAX2_LOCAL_PLANNING_CONTEXT_REQUIRED'});
+});
+test('local planning requires two distinct pinned local artifacts without reservations',()=>{
+ const a={model:'a:1b',modelDigest:'a'.repeat(64),deviceId:'pc-1',outputLimit:256};
+ const b={model:'b:1b',modelDigest:'b'.repeat(64),deviceId:'pc-1',outputLimit:256};
+ assert.equal(validateMax2LocalModelSpecs([a,b]),true);
+ for(const patch of [{modelDigest:a.modelDigest},{model:'A:1b'},{model:'b:cloud'},{deviceId:'pc-2'},{outputLimit:513},{reservedNeurons:0}]){
+  assert.equal(validateMax2LocalModelSpecs([a,{...b,...patch}]),false);
+ }
+});
+
+for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])test('MAX2 LOCAL_ONLY '+(runtimePilot?'owner-fenced runtime':'candidate')+(focused?' exact focus':'')+' generates and publishes a bounded Bridge package using three durable local receipts, never cloud',async()=>{
+ const db=sqliteD1();
+ try{
+  const {roadmapCodeContract,roadmapContractRevision}=await import('../src/roadmap/roadmap-code-contracts.js');
+  const {ensureCompanionSovereigntyTables}=await import('../src/portability/companion-sovereignty-executor.js');
+  const {evaluateQueuedOptionalComputeClaim}=await import('../src/devices/companion-compute-admission.js');
+  const f=fixture({db}),branch='candidate/mel-clean-autonomy',workerSha='a'.repeat(40),t=Date.now();
+  const roadmap='MEL-AUDIT-07',contract=roadmapCodeContract(roadmap);
+  const codePath=contract.code_paths[0],testPath=contract.test_paths[0];
+  const initial=await approvedJob(f.repository,{candidateBranch:branch});
+  const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
+  const sourceLine='export function candidateRuntime(){ return true; }';
+  const testLine='import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),true));';
+  const padding=Array.from({length:100},(_,i)=>'// untouched padding '+i).join('\n');
+  const sourceFiles={[codePath]:padding+'\n'+sourceLine+'\n// preserve hidden tail\n',
+    [testPath]:padding+'\n'+testLine+'\n'};
+  const localFocus=focused?{schema:'mel.max2.local-focus/v1',candidateSha:HEAD_SHA,ranges:[
+    {path:codePath,startLine:101,endLine:101,excerptSha256:await planSha256(sourceLine)},
+    {path:testPath,startLine:101,endLine:101,excerptSha256:await planSha256(testLine)}]}:null;
+  const teacher=structuredClone(initial.result_json.teacher_bridge);
+  if(focused){teacher.request.spec={local_focus:localFocus};teacher.evidence.inspection_files=[codePath,testPath];}
+  const job=await f.repository.update(initial.id,{goal:'[MEL-AUDIT-07] fix boolean and regression',
+   optional_context:{roadmap_id:roadmap,roadmap_contract_revision:roadmapContractRevision(roadmap),priority:'P0'},
+   ...(focused?{result_json:{...initial.result_json,teacher_bridge:teacher}}:{})});
+  const a={model:'local-a:1b',modelDigest:'d'.repeat(64),deviceId:'pc-1',outputLimit:512};
+  const b={...a,model:'local-b:1b',modelDigest:'e'.repeat(64)};
+  const modelSpecs=[a,b],implementationSpec=a;
+  let ownerControlVersion=1;
+  if(runtimePilot){
+   const launch={enabled:true,paused:false,source:'owner-ui-launch-gate',launch_approved_sha:workerSha,
+     launch_approved_at:new Date(t).toISOString(),launch_gate_digest:'f'.repeat(64)};
+   const active=await setOwnerMaxAutonomy(db,launch);
+   const request={schema:'mel.max2.cutover-request/v1',confirm:true,safetyReviewDigest:'c'.repeat(64),
+     jobId:job.id,candidateSha:HEAD_SHA,teacherRequestId:'approved-request',workerSha,
+     executionPolicy:'LOCAL_ONLY',localPublication:true,modelSpecs,implementationSpec,ttlMinutes:60};
+   const granted=await setOwnerMaxAutonomy(db,{...launch,expected_updated_at:active.updated_at,max2_cutover_request:request});
+   ownerControlVersion=granted.owner_control_version;
+   assert.equal(granted.max2_cutover.localPublication,true);
+   // Control CAS timestamps are monotonic and may be one millisecond ahead
+   // of the current wall clock. Do not weaken the production grant fence.
+   const clockWait=Math.max(0,granted.max2_cutover.approvedAt-Date.now());
+   assert.ok(clockWait<=10,'fixture grant timestamp unexpectedly far in future');
+   if(clockWait)await new Promise(resolve=>setTimeout(resolve,clockWait+1));
+  }else{
+   await db.prepare("INSERT INTO dev_bridge_state(bridge_id,last_seen,status,metadata_json) VALUES(?,?,?,?)")
+    .bind('mel-autonomy-control',t,'MAX_AUTONOMY',JSON.stringify({paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:workerSha})).run();
+  }
+  assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-local-coder'})).acquired,true);
+  await ensureCompanionSovereigntyTables(db);
+  const metadata={engine_heartbeat_at:t,engine_version:'1.5.44',remote_access_enabled:true,local_only_ollama_contract:'v1',
+   local_only_model_digest_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
+   local_compute_telemetry:{observed_at:t,cpu_percent:5,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+  await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
+   .bind('pc-1','fixture','pc','windows','[]','[]',0,t,t,JSON.stringify(metadata)).run();
+  let cloudCalls=0;const calls=[];
+  const batch=db.batch.bind(db);
+  db.batch=async statements=>{
+   const out=await batch(statements);
+   const rows=(await db.prepare("SELECT * FROM computer_commands WHERE status='PENDING'").all()).results;
+   for(const row of rows){
+    const plan=JSON.parse(row.plan_json),payload=plan.steps[0].payload;
+    assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata},now:Date.now()}).ok,true);
+    assert.equal(payload.local_only,true);assert.equal(payload.required_compute_profile,'light');
+    assert.equal((await f.repository.get(job.id)).result_json.max2_local_journal.filter(x=>x.commandId===row.id).length,1);
+    calls.push(payload.model);
+    const isCoder=payload.messages[0].content.includes('PLAN APPROUVÉ:');
+    if(focused){
+     assert.ok(!payload.messages[0].content.includes('untouched padding')&&!payload.messages[0].content.includes('preserve hidden tail'));
+     assert.ok(payload.messages[0].content.includes(isCoder?'EXTRAITS PARTIELS AUTORISÉS':'L101-L101'));
+    }
+    const text=isCoder?JSON.stringify({summary:'Fix boolean',edits:[
+      {path:codePath,find:'return true;',replace:'return false;'},
+      ...(focused?[{path:testPath,find:'actual(),true',replace:'actual(),false'}]:
+       [{path:testPath,find:'',replace:'import test from "node:test"; import assert from "node:assert/strict"; import { candidateRuntime as actual } from "../'+codePath+'"; test("fixture regression",()=>assert.equal(actual(),false));'}])
+     ],tests:['test']}):
+     'DECISION: IMPLEMENT\nFICHIERS: '+codePath+', '+testPath+'\nCHANGEMENTS: correction minimale\nREUTILISATION: conserver le runtime\nTESTS: node --test\nRISQUES: régression\nROLLBACK: revert\nCRITERES_DE_FIN: CI verte';
+    const result={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',ollama_cloud_disabled:true,
+     model:payload.model,model_digest:payload.model_digest,text}]};
+    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
+     .bind(JSON.stringify(result),Date.now(),row.id).run();
+   }
+   return out;
+  };
+  const fetchImpl=url=>{
+   const target=String(url);
+   if(target.startsWith('https://raw.githubusercontent.com/')&&target.endsWith('/prepared/'+roadmap+'.json'))return Promise.resolve(new Response('missing',{status:404}));
+   if(focused&&target.startsWith('https://raw.githubusercontent.com/')){
+    const path=Object.keys(sourceFiles).find(p=>target.endsWith('/'+p));
+    if(path)return Promise.resolve(new Response(sourceFiles[path],{status:200,headers:{etag:'source-etag'}}));
+   }
+   return f.fetchImpl(target.replace('/commits/candidate%2Fmel-clean-autonomy','/commits/candidate%2Faugmentio-core'));
+  };
+  const env={...f.env,DB:db,MEL_GITHUB_BRANCH:branch,MEL_TEACHER_BRANCH:branch,MEL_INFERENCE:'local-pc',
+   MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:workerSha,
+   AI:{run:async()=>{cloudCalls++;throw Error('UNEXPECTED_CLOUD_CALL');}}};
+  const authority={jobId:job.id,candidateSha:HEAD_SHA,workerSha,ownerControlVersion,teacherRequestId:'approved-request',
+   leaseOwner:'max2-local-coder',executionPolicy:'LOCAL_ONLY',localPublication:true,modelSpecs,implementationSpec,
+   verifyOwnerCutover:async()=>true,verifyRuntimeFence:async()=>true};
+  const run=async(overrides={})=>{
+   if(!runtimePilot)return runApprovedMax2MissionTick({env,job,authority,modelSpecs,implementationSpec,fetchImpl,...overrides});
+   const result=await runMax2RuntimeHandoff({env,job:await f.repository.get(job.id),runtimeLeaseOwner:'max2-local-coder',fetchImpl,...overrides});
+   assert.equal(result.handled,true);return {...result,package:result.bridgePreparation};
+  };
+  if(runtimePilot){
+   assert.equal((await run({env:{...env,MEL_MAX2_LOCAL_PUBLICATION_ENABLED:'false'}})).code,'MAX2_LOCAL_PUBLICATION_DISABLED');
+   assert.equal(calls.length,0);
+  }
+  let done;
+  for(let i=0;i<8;i++){done=await run();if(done.kind==='MAX2_BRIDGE_PACKAGE_PREPARED')break;
+   assert.ok(done.kind!=='WAIT'||done.code==='MAX2_PREPARED_BRIDGE_PACKAGE_REQUIRED',JSON.stringify(done));}
+  assert.equal(done.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(done));
+  assert.deepEqual(calls,[a.model,b.model,a.model]);assert.equal(cloudCalls,0);
+  const terminal=await f.repository.get(job.id),p=terminal.result_json.implementation_proposal;
+  assert.deepEqual(p.providers_attempted,[]);assert.equal(p.models_attempted.length,2);
+  assert.equal(p.max2_receipt_proof.executionPolicy,'LOCAL_ONLY');
+  if(focused){
+   assert.deepEqual(p.max2_local_focus,localFocus);
+   assert.equal(terminal.files_json.find(x=>x.path===codePath).content,sourceFiles[codePath].replace('return true;','return false;'));
+   assert.equal(terminal.files_json.find(x=>x.path===testPath).content,sourceFiles[testPath].replace('actual(),true','actual(),false'));
+  }
+  assert.equal(terminal.result_json.max2_provider_journal,undefined);
+  assert.equal(terminal.result_json.max2_local_journal.length,3);
+  assert.equal(terminal.result_json.bridge_preparation.mentor.provenance.executionPolicy,'LOCAL_ONLY');
+  assert.equal(terminal.result_json.bridge_preparation.production_deploy_allowed,false);
+  const auth=await verifyMax2BridgeAuthorization(db,terminal);
+  assert.equal(auth.allowed,false);
+  if(runtimePilot){
+   assert.equal(auth.code,'MAX2_LOCAL_BRIDGE_LIVE_QUALIFICATION_REQUIRED',JSON.stringify(auth));
+   assert.equal(auth.localProofVerified,true);
+  }
+  const replay=await run();assert.equal(replay.kind,'MAX2_BRIDGE_PACKAGE_PREPARED',JSON.stringify(replay));
+  assert.equal(replay.package.reused,true);assert.deepEqual(await f.repository.get(job.id),terminal);
+  assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+  if(runtimePilot){
+   assert.equal(await f.repository.claimPrepared(job.id),null);
+   const receipt=terminal.result_json.max2_local_journal[2];
+   const row=await db.prepare('SELECT result_json FROM computer_commands WHERE id=?').bind(receipt.commandId).first();
+   const changed=JSON.parse(row.result_json);changed.outputs[0].text+=' tampered';
+   await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(JSON.stringify(changed),receipt.commandId).run();
+   assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).code,'MAX2_LOCAL_IMPLEMENTATION_RECEIPT_INVALID');
+   assert.equal(await f.repository.claimPrepared(job.id),null);
+   await db.prepare('UPDATE computer_commands SET result_json=? WHERE id=?').bind(row.result_json,receipt.commandId).run();
+   assert.equal((await verifyMax2BridgeAuthorization(db,terminal)).localProofVerified,true);
+   const {inspectMax2RepairEvidence}=await import('../src/evolution/max2-repair-evidence.js');
+   const failedSha='b'.repeat(40);
+   const executedTests=[{name:'test',command:'test',passed:false,executed:true,error:'Regression failed'}];
+   assert.deepEqual(terminal.result_json.bridge_preparation.max2_receipt_proof.requestedTests,terminal.tests_json);
+   const failed=await f.repository.update(job.id,{status:'REPAIR_REQUIRED',tests_json:executedTests,result_json:{...terminal.result_json,
+     candidate_ci_failure:{run_id:42,failed_candidate_sha:failedSha,candidate_sha:failedSha,base_sha:HEAD_SHA,
+      teacher_request_id:'approved-request',files:[codePath,testPath],observed_at:new Date().toISOString()}}},{expected:terminal});
+   const evidence=await inspectMax2RepairEvidence(failed);
+   assert.equal(evidence.kind,'MAX2_REPAIR_REVIEW_EVIDENCE_READY',JSON.stringify(evidence));
+   assert.equal(evidence.executionPolicy,'LOCAL_ONLY');assert.equal(evidence.proposedReviewSha,failedSha);
+   assert.equal(evidence.source,'CANDIDATE_CI_FAILURE');assert.equal(evidence.newOwnerGrantRequired,true);
+   assert.equal(evidence.authorizationGranted,false);assert.equal(evidence.freshExternalFailureVerified,false);
+   assert.match(evidence.repairEvidenceDigest,/^[a-f0-9]{64}$/);
+   assert.deepEqual(await inspectMax2RepairEvidence(failed),evidence);
+   const {verifyMax2RepairCandidateFailure}=await import('../src/evolution/max2-repair-evidence.js');
+   const repairRepo='adrienlopezcarreras-pixel/meliturgos-cloudflare';
+   const repairEnv={MEL_GITHUB_REPOSITORY:repairRepo,MEL_GITHUB_BRANCH:branch,MEL_GITHUB_TOKEN:'fixture-token-not-real'};
+   let readCount=0;
+   const repairFetch=(patch={},head=failedSha,jobsPatch={},latestPatch={})=>{
+    let runReads=0;
+    return async(url,init)=>{
+     readCount++;assert.equal(init.redirect,'manual');
+     const u=String(url);
+     if(u.endsWith('/actions/runs/42'))return Response.json({id:42,name:'full-candidate-ci',head_branch:branch,head_sha:failedSha,
+      status:'completed',conclusion:'failure',run_attempt:2,repository:{full_name:repairRepo},head_repository:{full_name:repairRepo},...patch,...(++runReads>1?latestPatch:{})});
+     if(u.endsWith('/actions/runs/42/attempts/2/jobs?per_page=100'))return Response.json({total_count:1,jobs:[{
+      id:431,run_id:42,run_attempt:2,head_sha:failedSha,status:'completed',conclusion:'failure',name:'Linux regression',
+      steps:[{number:4,name:'Run tests',conclusion:'failure'}]}],...jobsPatch});
+     if(u.endsWith('/git/ref/heads/candidate/mel-clean-autonomy'))return Response.json({object:{sha:head}});
+     if(u.endsWith('/commits/candidate%2Fmel-clean-autonomy'))return Response.json({sha:head});
+     if(u.includes('/contents/')&&u.endsWith('?ref='+failedSha))return Response.json({type:'file',content:'ZXhwb3J0IGNvbnN0IGZpeHR1cmUgPSB0cnVlOw==',encoding:'base64',sha:'c'.repeat(40)});
+     throw Error('unexpected network read');
+    };};
+   const verifyFailure=(patch={},head=failedSha,jobsPatch={},latestPatch={})=>verifyMax2RepairCandidateFailure({job:failed,env:repairEnv,fetchImpl:repairFetch(patch,head,jobsPatch,latestPatch)});
+   const freshProof=await verifyFailure();
+   assert.equal(freshProof.kind,'MAX2_REPAIR_EXTERNAL_FAILURE_VERIFIED',JSON.stringify(freshProof));
+   assert.equal(freshProof.freshExternalFailureVerified,true);assert.equal(freshProof.authorizationGranted,false);
+   assert.match(freshProof.externalDigest,/^[a-f0-9]{64}$/);assert.equal(readCount,4);
+   assert.equal(freshProof.external.runAttempt,2);
+   assert.deepEqual(freshProof.external.diagnostics,[{jobId:431,name:'Linux regression',conclusion:'failure',steps:[{number:4,name:'Run tests',conclusion:'failure'}]}]);
+   assert.equal((await verifyFailure({},failedSha,{total_count:2})).code,'MAX2_REPAIR_CI_JOBS_UNVERIFIED');
+   assert.equal((await verifyFailure({run_attempt:undefined})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
+   assert.equal((await verifyFailure({},failedSha,{}, {run_attempt:3,status:'in_progress',conclusion:null})).code,'MAX2_REPAIR_CI_ATTEMPT_CHANGED');
+   const wrongAttempt={id:431,run_id:42,run_attempt:1,head_sha:failedSha,status:'completed',conclusion:'failure',name:'Linux regression'};
+   assert.equal((await verifyFailure({},failedSha,{jobs:[wrongAttempt]})).code,'MAX2_REPAIR_CI_JOBS_UNVERIFIED');
+   assert.equal((await verifyFailure({conclusion:'success'})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
+   assert.equal((await verifyFailure({head_sha:HEAD_SHA})).code,'MAX2_REPAIR_CI_RUN_MISMATCH');
+   assert.equal((await verifyFailure({},HEAD_SHA)).code,'MAX2_REPAIR_CANDIDATE_STALE');
+   const {prepareMax2RepairReviewDraft}=await import('../src/evolution/max2-repair-evidence.js');
+   const council={status:'DEGRADED',degraded:true,degraded_reason:'NOT_ENOUGH_ZERO_COST_PROVIDERS',
+    phase:'STATE_OF_PLAY_BEFORE_DEVELOPMENT',teacher_required:true,council_ready_for_teacher:true,development_allowed:false,
+    providers_attempted:[],providers_succeeded:[],responses:[],context:{target_sha:failedSha,job_id:job.id,repair_evidence_digest:evidence.repairEvidenceDigest}};
+   const draft=(c=council)=>prepareMax2RepairReviewDraft({job:failed,env:repairEnv,council:c,fetchImpl:repairFetch()});
+   const review=await draft();
+   assert.equal(review.kind,'MAX2_REPAIR_TEACHER_DRAFT_READY',JSON.stringify(review));
+   assert.equal(review.request.target_sha,failedSha);
+   assert.equal(review.request.provenance.revision_of,'approved-request');
+   assert.equal(review.request.spec.repair_evidence_digest,evidence.repairEvidenceDigest);
+   assert.deepEqual(review.request.inspection.evidence.map(x=>x.path),[codePath,testPath]);
+   assert.equal(review.reviewQueued,false);assert.equal(review.authorizationGranted,false);
+   const again=await draft();
+   assert.deepEqual(again.request,review.request);
+   assert.deepEqual(again.handoff,review.handoff);
+   const {planSha256:focusHash}=await import('../src/portability/atomic-dispatch.mjs');
+   const repairFocus={schema:'mel.max2.local-focus/v1',candidateSha:failedSha,ranges:await Promise.all([codePath,testPath].map(async path=>({path,startLine:1,endLine:1,excerptSha256:await focusHash('export const fixture = true;')})))};
+   const focusedDraft=await prepareMax2RepairReviewDraft({job:failed,env:repairEnv,council,localFocus:repairFocus,fetchImpl:repairFetch()});
+   assert.equal(focusedDraft.kind,'MAX2_REPAIR_TEACHER_DRAFT_READY',JSON.stringify(focusedDraft));
+   assert.deepEqual(focusedDraft.request.spec.local_focus,repairFocus);
+   assert.notEqual(focusedDraft.request.request_id,review.request.request_id);
+   const invalidFocus=structuredClone(repairFocus);invalidFocus.ranges[0].excerptSha256='f'.repeat(64);
+   assert.equal((await prepareMax2RepairReviewDraft({job:failed,env:repairEnv,council,localFocus:invalidFocus,fetchImpl:repairFetch()})).code,'MAX2_LOCAL_FOCUS_EXCERPT_MISMATCH');
+   assert.match(review.request.request_id,/^max2-repair-[a-f0-9]{64}$/);
+   const {inspectMax2RepairReviewAnswer}=await import('../src/evolution/max2-repair-evidence.js');
+   const reply={request_id:review.request.request_id,target_sha:failedSha,packet_digest:review.handoff.integrity.digest,
+    verdict:'APPROVE_PLAN',feedback:'Correct the exact regression'};
+   const answer=(patch={})=>inspectMax2RepairReviewAnswer({job:failed,env:repairEnv,council,handoff:review.handoff,reply,fetchImpl:repairFetch(),...patch});
+   const matched=await answer();
+   assert.equal(matched.kind,'MAX2_REPAIR_REVIEW_ANSWER_MATCHED',JSON.stringify(matched));
+   assert.equal(matched.teacherAuthenticationVerified,false);assert.equal(matched.authorizationGranted,false);
+   assert.match(matched.reviewAnswerDigest,/^[a-f0-9]{64}$/);
+   const {authenticateMax2RepairReviewAnswer}=await import('../src/evolution/max2-repair-evidence.js');
+   const {planSha256}=await import('../src/portability/atomic-dispatch.mjs');
+   const keys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+   const pub=await crypto.subtle.exportKey('jwk',keys.publicKey);
+   const kid=await planSha256(JSON.stringify({crv:'P-256',kty:'EC',x:pub.x,y:pub.y}));
+   const signed={schema:'mel.max2.repair-teacher-attestation/v1',keyId:kid,reviewAnswerDigest:matched.reviewAnswerDigest};
+   const bytes=new TextEncoder().encode(JSON.stringify(signed));
+   const signature=Buffer.from(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keys.privateKey,bytes)).toString('base64url');
+   const attestation={...signed,signature};
+   const trustedEnv={...repairEnv,MEL_MAX2_REPAIR_TEACHER_PUBLIC_KEY_JWK:JSON.stringify(pub)};
+   const authenticate=(patch={})=>authenticateMax2RepairReviewAnswer({job:failed,env:trustedEnv,council,handoff:review.handoff,
+     reply,attestation,fetchImpl:repairFetch(),...patch});
+   const authenticated=await authenticate();
+   assert.equal(authenticated.kind,'MAX2_REPAIR_TEACHER_AUTHENTICATED',JSON.stringify(authenticated));
+   assert.equal(authenticated.teacherAuthenticationVerified,true);
+   assert.equal(authenticated.authorizationGranted,false);assert.equal(authenticated.reviewQueued,false);
+   assert.equal((await authenticate({env:repairEnv})).code,'MAX2_REPAIR_TEACHER_TRUST_KEY_REQUIRED');
+   assert.equal((await authenticate({reply:{...reply,feedback:'Altered signed feedback'}})).code,'MAX2_REPAIR_TEACHER_SIGNED_ANSWER_MISMATCH');
+   assert.equal((await authenticate({attestation:{...attestation,keyId:'a'.repeat(64)}})).code,'MAX2_REPAIR_TEACHER_ATTESTATION_INVALID');
+   const broken=Buffer.from(signature,'base64url');broken[0]^=1;
+   assert.equal((await authenticate({attestation:{...attestation,signature:broken.toString('base64url')}})).code,'MAX2_REPAIR_TEACHER_SIGNATURE_INVALID');
+   assert.equal((await authenticate({attestation:{...attestation,publicKey:pub}})).code,'MAX2_REPAIR_TEACHER_ATTESTATION_INVALID');
+   const wrongKeys=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+   const wrongPub=await crypto.subtle.exportKey('jwk',wrongKeys.publicKey);
+   assert.equal((await authenticate({env:{...repairEnv,MEL_MAX2_REPAIR_TEACHER_PUBLIC_KEY_JWK:JSON.stringify(wrongPub)}})).code,'MAX2_REPAIR_TEACHER_ATTESTATION_INVALID');
+   assert.deepEqual(await f.repository.get(job.id),failed);
+
+   assert.equal((await answer({reply:{...reply,target_sha:HEAD_SHA}})).code,'TEACHER_REVIEW_TARGET_SHA_MISMATCH');
+   assert.equal((await answer({reply:{...reply,packet_digest:'f'.repeat(64)}})).code,'TEACHER_REVIEW_PACKET_DIGEST_MISMATCH');
+   assert.equal((await answer({reply:{...reply,verdict:'REJECT'}})).code,'MAX2_REPAIR_TEACHER_REVIEW_NOT_APPROVED');
+   const altered=structuredClone(review.handoff);altered.request.objective+=' changed';
+   assert.equal((await answer({handoff:altered})).code,'TEACHER_HANDOFF_INTEGRITY_MISMATCH');
+   assert.deepEqual(await f.repository.get(job.id),failed);
+   const {prepareMax2RepairRevision,stageMax2RepairRevision}=await import('../src/evolution/max2-repair-revision.js');
+   const revise=()=>prepareMax2RepairRevision({job:failed,env:trustedEnv,council,handoff:review.handoff,reply,attestation,fetchImpl:repairFetch()});
+   const revision=await revise();
+   assert.equal(revision.kind,'MAX2_REPAIR_REVISION_PREPARED',JSON.stringify(revision));
+   assert.equal(revision.marker.attempt,1);assert.equal(revision.marker.executionPolicy,'LOCAL_ONLY');
+   assert.deepEqual((await revise()),revision);
+   assert.deepEqual(revision.result_json.max2_repair_archive[0].snapshot.result_json,failed.result_json);
+   assert.deepEqual(revision.result_json.max2_repair_archive[0].snapshot.files_json,failed.files_json);
+   assert.equal(revision.result_json.max2_local_journal,undefined);
+   assert.equal(revision.result_json.teacher_bridge.review.feedback,matched.evidence.feedback);
+   assert.equal(revision.authorizationGranted,false);
+   const stageArgs={env:{...trustedEnv,DB:db,MEL_MAX2_REPAIR_STAGING_ENABLED:'true'},jobId:job.id,
+    confirmation:{confirm:true,revisionDigest:revision.marker.revisionDigest,ownerControlVersion},
+    council,handoff:review.handoff,reply,attestation,fetchImpl:repairFetch()};
+   assert.equal((await stageMax2RepairRevision(stageArgs)).code,'MAX2_REPAIR_STAGE_STOP_REQUIRED');
+   assert.deepEqual(await f.repository.get(job.id),failed);
+   assert.equal((await draft({...council,providers_attempted:['workers-ai:test']})).code,'MAX2_REPAIR_LOCAL_COUNCIL_CONTRACT_REQUIRED');
+   assert.equal((await draft({...council,context:{...council.context,target_sha:HEAD_SHA}})).code,'MAX2_REPAIR_FRESH_COUNCIL_REQUIRED');
+
+   const badRequest=structuredClone(failed);
+   badRequest.result_json.bridge_preparation.max2_receipt_proof.requestedTests[0].name='test:smoke';
+   badRequest.result_json.bridge_preparation.max2_receipt_proof.requestedTests[0].command='test:smoke';
+   assert.equal((await inspectMax2RepairEvidence(badRequest)).code,'MAX2_REPAIR_PRIOR_PACKAGE_UNVERIFIED');
+   const tampered={...failed,files_json:[{...failed.files_json[0],content:'altered'},...failed.files_json.slice(1)]};
+   assert.equal((await inspectMax2RepairEvidence(tampered)).code,'MAX2_REPAIR_PRIOR_PACKAGE_UNVERIFIED');
+   const repairWait=await run();
+   assert.equal(repairWait.code,'MAX2_REPAIR_REAUTHORIZATION_REQUIRED');
+   assert.deepEqual(repairWait.repairEvidence,evidence);
+   assert.deepEqual(await f.repository.get(job.id),failed);
+   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+   const stop=await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
+   assert.equal((await run()).kind,'WAIT');
+   const stagedArgs={...stageArgs,confirmation:{...stageArgs.confirmation,ownerControlVersion:stop.owner_control_version}};
+   // A technical pause without an actual owner STOP is not sufficient.
+   const stopRow=await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first();
+   const technical=JSON.parse(stopRow.metadata_json);delete technical.owner_stopped;
+   await db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(JSON.stringify(technical),'mel-autonomy-control').run();
+   assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_STOP_REQUIRED');
+   await db.prepare('UPDATE dev_bridge_state SET metadata_json=? WHERE bridge_id=?').bind(stopRow.metadata_json,'mel-autonomy-control').run();
+   assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_CAS_CONFLICT');
+   await db.prepare("DELETE FROM dev_bridge_state WHERE bridge_id='runtime-lease:autonomy-heartbeat'").run();
+   assert.equal((await stageMax2RepairRevision({...stagedArgs,confirmation:{...stagedArgs.confirmation,revisionDigest:'a'.repeat(64)}})).code,'MAX2_REPAIR_STAGE_CONFIRMATION_MISMATCH');
+   const {maybeHandleAutonomyApi}=await import('../src/evolution/autonomy-api.js');
+   const ownerEnv={...stagedArgs.env,MELITURGOS_USER:'fixture-owner',MELITURGOS_PASSWORD:'fixture-password-not-real'};
+   let scheduled=0;
+   const ownerApi=(body,headers={},envOverride=ownerEnv,method='POST')=>maybeHandleAutonomyApi(new Request('https://fixture.example/api/gen2/autonomy/max2-repair',{
+    method,headers:{'content-type':'application/json',...headers},...(method==='POST'?{body:JSON.stringify(body)}:{})}),
+    envOverride,{fetchImpl:repairFetch(),waitUntil:()=>{scheduled++;},prepareLaunch:async()=>{throw Error('UNEXPECTED_LAUNCH');}});
+   const input={jobId:job.id,council,handoff:review.handoff,reply,attestation};
+   const authHeaders={authorization:'Bearer fixture-password-not-real'};
+   assert.equal((await ownerApi({...input,action:'preview'})).status,401);
+   assert.equal((await ownerApi({...input,action:'preview'},authHeaders,{...ownerEnv,MEL_MAX2_REPAIR_STAGING_ENABLED:'false'})).status,409);
+   assert.equal((await ownerApi(input,authHeaders,ownerEnv,'GET')).status,405);
+   const drafted=await (await ownerApi({jobId:job.id,council,action:'draft'},authHeaders)).json();
+   assert.equal(drafted.kind,'MAX2_REPAIR_TEACHER_DRAFT_READY');
+   assert.deepEqual(drafted.handoff,review.handoff);
+   const preview=await (await ownerApi({...input,action:'preview'},authHeaders)).json();
+   assert.equal(preview.kind,'MAX2_REPAIR_REVISION_PREPARED',JSON.stringify(preview));
+   assert.deepEqual(preview.marker,revision.marker);assert.equal(preview.ownerStopObserved,true);
+   assert.equal(preview.result_json,undefined);assert.equal(preview.ownerControlVersion,stop.owner_control_version);
+   assert.deepEqual(await f.repository.get(job.id),failed);
+   const staged=await (await ownerApi({...input,action:'stage',confirmation:stagedArgs.confirmation},authHeaders)).json();
+   assert.equal(staged.kind,'MAX2_REPAIR_REVISION_STAGED',JSON.stringify(staged));
+   assert.equal(scheduled,0);
+   const next=await f.repository.get(job.id);
+   assert.equal(next.status,'TEACHER_APPROVED');
+   assert.deepEqual(next.files_json,[]);assert.deepEqual(next.result_json,revision.result_json);
+   assert.equal((await verifyMax2BridgeAuthorization(db,next)).allowed,false);
+   assert.equal((await run()).kind,'WAIT');
+   assert.equal((await stageMax2RepairRevision(stagedArgs)).code,'MAX2_REPAIR_STAGE_SOURCE_REQUIRED');
+   assert.equal((await (await import('../src/evolution/autonomy-control.js')).getAutonomyControl(db)).paused,true);
+   const {canAuthorizeMax2RepairPilot,canAuthorizeMax2Pilot,readMax2OwnerCutover,normalizeMax2CutoverRequest}=await import('../src/evolution/max2-owner-cutover.js');
+   const repairRequest={schema:'mel.max2.cutover-request/v1',confirm:true,safetyReviewDigest:'c'.repeat(64),
+    jobId:job.id,candidateSha:failedSha,teacherRequestId:revision.marker.teacherRequestId,workerSha,executionPolicy:'LOCAL_ONLY',
+    localPublication:true,repairRevisionDigest:revision.marker.revisionDigest,modelSpecs,implementationSpec,ttlMinutes:60};
+   assert.equal(await canAuthorizeMax2RepairPilot(next,repairRequest),true);
+   const {max2RepairScope,assertMax2RepairSourceBytes}=await import('../src/evolution/max2-repair-scope.js');
+   const repairScope=max2RepairScope(next);
+   assert.deepEqual(repairScope.files.map(f=>f.path),[codePath,testPath]);
+   const focusedScopeJob=structuredClone(next);focusedScopeJob.result_json.teacher_bridge.request.spec.local_focus=repairFocus;
+   assert.deepEqual(max2RepairScope(focusedScopeJob).localFocus,repairFocus);
+   assert.equal(await canAuthorizeMax2RepairPilot(focusedScopeJob,repairRequest),false);
+   const reviewedSource=repairScope.files.map(f=>({path:f.path,content:'export const fixture = true;'}));
+   assert.equal(await assertMax2RepairSourceBytes(repairScope,reviewedSource),true);
+   await assert.rejects(assertMax2RepairSourceBytes(repairScope,[...reviewedSource,{path:'src/extra.js',content:'x'}]),{code:'MAX2_REPAIR_SOURCE_SCOPE_CHANGED'});
+   await assert.rejects(assertMax2RepairSourceBytes(repairScope,[{...reviewedSource[0],content:'export const fixture = false;'},reviewedSource[1]]),{code:'MAX2_REPAIR_SOURCE_SCOPE_CHANGED'});
+   assert.equal(canAuthorizeMax2Pilot(next,repairRequest),false);
+   const {assertMax2RepairPackageNovelty}=await import('../src/evolution/max2-repair-package-guard.js');
+   const originalFiles=next.result_json.max2_repair_archive[0].snapshot.files_json;
+   await assert.rejects(assertMax2RepairPackageNovelty(next,originalFiles),{code:'MAX2_REPAIR_REJECTED_CODE_REPLAY'});
+   const reordered=originalFiles.map(f=>({...f,reason:'different reason',content:f.path===testPath?f.content+'\\n// new test only':f.content})).reverse();
+   await assert.rejects(assertMax2RepairPackageNovelty(next,reordered),{code:'MAX2_REPAIR_REJECTED_CODE_REPLAY'});
+   assert.equal(await assertMax2RepairPackageNovelty(next,originalFiles.map(f=>({...f,content:f.path===codePath?f.content+'\\n// changed code':f.content}))),true);
+   await assert.rejects(prepareApprovedImplementationProposal({env,repository:f.repository,job:next,fetchImpl}),{code:'MAX2_RECEIPT_RUNTIME_REQUIRED'});
+   const {prepareApprovedBridgePackage}=await import('../src/evolution/autonomy-bridge-preparer.js');
+   await assert.rejects(prepareApprovedBridgePackage({env,repository:f.repository,job:next,fetchImpl}),{code:'MAX2_RECEIPT_RUNTIME_REQUIRED'});
+
+   assert.equal(await canAuthorizeMax2RepairPilot(next,{...repairRequest,repairRevisionDigest:'f'.repeat(64)}),false);
+   const alteredArchive=structuredClone(next);alteredArchive.result_json.max2_repair_archive[0].snapshot.goal+=' altered';
+   assert.equal(await canAuthorizeMax2RepairPilot(alteredArchive,repairRequest),false);
+   const alteredFeedback=structuredClone(next);alteredFeedback.result_json.teacher_bridge.review.feedback+=' altered';
+   assert.equal(await canAuthorizeMax2RepairPilot(alteredFeedback,repairRequest),false);
+   assert.equal(normalizeMax2CutoverRequest({...repairRequest,executionPolicy:'METERED_CLOUD'}),null);
+   // Explicit owner launch and the repair grant share one CAS; no ungranted
+   // intermediate running state is required.
+   const launch={enabled:true,paused:false,source:'owner-ui-launch-gate',launch_approved_sha:workerSha,
+    launch_approved_at:new Date().toISOString(),launch_gate_digest:'f'.repeat(64)};
+   const granted=await setOwnerMaxAutonomy(db,{...launch,expected_updated_at:stop.updated_at,max2_cutover_request:repairRequest});
+   assert.equal(granted.max2_cutover.repairRevisionDigest,revision.marker.revisionDigest);
+   assert.equal((await readMax2OwnerCutover(db,next)).allowed,true);
+   assert.equal((await readMax2OwnerCutover(db,alteredArchive)).allowed,false);
+   const blocked=await runMax2RuntimeHandoff({env,job:next,runtimeLeaseOwner:'fixture-repair',fetchImpl});
+   assert.equal(blocked.code,'MAX2_REPAIR_RUNTIME_DISABLED');
+   await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'owner-ui',reason:'owner-stop'});
+   assert.equal((await readMax2OwnerCutover(db,next)).allowed,false);
+   assert.equal(calls.length,3);assert.equal(cloudCalls,0);
+  }
  }finally{db.close();}
 });

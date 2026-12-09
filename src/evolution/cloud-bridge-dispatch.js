@@ -1,3 +1,4 @@
+import { isMax2ReceiptMission,verifyMax2BridgeAuthorization } from './max2-owner-cutover.js';
 // CODEX: approved READY work uses the existing cloud relay as its normal path.
 // Windows presence never delays dispatch. Queue receipts are not execution
 // proofs; the shared atomic D1 claim arbitrates every actual executor.
@@ -29,7 +30,7 @@ export async function localBridgeFallbackAllowed(env, job, { now = Date.now() } 
 
 export async function readyJobsFromD1(db) {
   try {
-    const rows = (await db.prepare(`SELECT id,status,result_json,files_json,tests_json FROM dev_jobs
+    const rows = (await db.prepare(`SELECT id,status,requested_by,result_json,files_json,tests_json FROM dev_jobs
       WHERE json_extract(result_json,'$.bridge_preparation.status')='READY'
         AND json_extract(result_json,'$.implementation_proposal.status')='READY'
         AND status IN ('TEACHER_APPROVED','READY_FOR_REVIEW')
@@ -45,6 +46,7 @@ export async function readyJobsFromD1(db) {
         };
         // CODEX: dispatch and atomic claim share one eligibility predicate.
         if (isPreparedDevBridgeJob(job) || isUnappliedReadyReviewJob(job)) {
+          if(isMax2ReceiptMission(job)&&!(await verifyMax2BridgeAuthorization(db,job)).allowed)continue;
           ready.push({ id: job.id, status: job.status, package_created_at: job.result_json.bridge_preparation.created_at, candidate_sha: job.result_json.bridge_preparation.candidate_sha });
         }
       } catch { /* Malformed metadata cannot authorize a publication. */ }

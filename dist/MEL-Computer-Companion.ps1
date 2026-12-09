@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.43"
+$Version = "1.5.44"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -2151,6 +2151,7 @@ function Send-Heartbeat {
   $body = @{
     engine_version = $Version
     local_only_ollama_contract = 'v1'
+    local_only_model_digest_contract = 'v1'
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
     windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
@@ -3887,14 +3888,40 @@ function Assert-OllamaCloudDisabled {
   finally { $client.Dispose() }
 }
 
+function Get-StrictLocalOllamaJson {
+  param([ValidateSet("tags","ps")][string]$Route)
+  $handler = New-Object System.Net.Http.HttpClientHandler
+  $handler.AllowAutoRedirect = $false
+  $handler.UseProxy = $false
+  $client = [System.Net.Http.HttpClient]::new($handler)
+  $client.Timeout = [TimeSpan]::FromSeconds(4)
+  try {
+    $reply = $client.GetAsync("http://127.0.0.1:11434/api/" + $Route).GetAwaiter().GetResult()
+    try {
+      if (-not $reply.IsSuccessStatusCode) { throw "SOVEREIGNTY_AI_LOCAL_METADATA_UNAVAILABLE" }
+      return ConvertFrom-Json -InputObject ($reply.Content.ReadAsStringAsync().GetAwaiter().GetResult())
+    } finally { $reply.Dispose() }
+  } finally { $client.Dispose() }
+}
+
 function Get-SovereigntyLocalAiState {
-  param([switch]$NoBootstrap,[string]$Profile="light",[switch]$RequireLocalOnly)
+  param([switch]$NoBootstrap,[string]$Profile="light",[switch]$RequireLocalOnly,
+    [string]$PinnedModel="",[string]$PinnedDigest="")
+  $pinned = -not [string]::IsNullOrWhiteSpace($PinnedDigest) -or -not [string]::IsNullOrWhiteSpace($PinnedModel)
+  if ($pinned -and (-not $NoBootstrap -or -not $RequireLocalOnly -or $Profile -cne "light" -or
+      $PinnedModel -cnotmatch '^[A-Za-z0-9_.:/-]{1,120}$' -or $PinnedModel -match 'cloud' -or
+      $PinnedDigest -cnotmatch '^[a-f0-9]{64}$')) {
+    throw "SOVEREIGNTY_AI_PINNED_MODEL_INVALID"
+  }
   if ($RequireLocalOnly -and -not $NoBootstrap) { throw "SOVEREIGNTY_AI_LOCAL_ONLY_NO_BOOTSTRAP_REQUIRED" }
   $base = "http://127.0.0.1:11434"
   $requested = ([string]$env:MEL_LOCAL_AI_MODEL).Trim()
   $bootstrapModel = if ([string]::IsNullOrWhiteSpace($requested)) { "qwen2.5:1.5b" } else { $requested }
 
-  $tags = Test-SovereigntyLocalAiEndpoint 4
+  if ($pinned -and -not [string]::IsNullOrWhiteSpace($requested) -and $requested -cne $PinnedModel) {
+    throw "SOVEREIGNTY_AI_MODEL_NOT_ALLOWED"
+  }
+  $tags = if ($RequireLocalOnly) { Get-StrictLocalOllamaJson -Route "tags" } else { Test-SovereigntyLocalAiEndpoint 4 }
   if ($null -eq $tags) {
     # Chat fallback MUST NOT launch an installation, server or model pull.
     if ($NoBootstrap) { throw "SOVEREIGNTY_AI_LOCAL_ENGINE_UNAVAILABLE" }
@@ -3941,6 +3968,13 @@ function Get-SovereigntyLocalAiState {
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
       $eligible = @($eligible | Where-Object { [string]$_.name -eq $requested })
     }
+    if ($pinned) {
+      $eligible = @($eligible | Where-Object { [string]$_.name -ceq $PinnedModel })
+      if ($eligible.Count -ne 1 -or $null -eq $eligible[0].PSObject.Properties['digest'] -or
+          ([string]$eligible[0].digest -creplace '^sha256:','') -cne $PinnedDigest) {
+        throw "SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH"
+      }
+    }
     if ($eligible.Count -lt 1) { throw "SOVEREIGNTY_AI_LOCAL_MODEL_OVER_BUDGET_OR_NOT_INSTALLED" }
     $model = [string]$eligible[0].name
 
@@ -3968,7 +4002,7 @@ function Get-SovereigntyLocalAiState {
     $model = [string]$models[0]
   }
 
-  return @{ endpoint=$base; model=[string]$model; installed_models=$models }
+  return @{ endpoint=$base; model=[string]$model; installed_models=$models; model_digest=$(if ($pinned) { $PinnedDigest } else { $null }) }
 }
 
 
@@ -3992,7 +4026,7 @@ function Get-LocalGpuConsent {
   } catch { return $false }
 }
 
-function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs,[bool]$strictLocal=$false) {
+function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs,[bool]$strictLocal=$false,[string]$commandId="") {
   # Native PowerShell Invoke-RestMethod is blocking. Use cancellable local
   # HttpClient I/O and re-check the owner's config while Ollama generates.
   # Cancellation is requested at the HTTP transport, not falsely asserted
@@ -4023,7 +4057,12 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED"
     }
     if ($strictLocal) { Assert-OllamaCloudDisabled }
+    if ($commandId) {
+      try { Assert-ActiveRemoteCommand $commandId }
+      catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+    }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) { throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" }
+    $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
     $pending = $client.PostAsync($uri,$content,$cts.Token)
     while (-not $pending.IsCompleted) {
       $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
@@ -4037,12 +4076,21 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
         $cts.Cancel()
         throw "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED"
       }
+      if ($commandId -and $nowMs -ge $nextAuthorityCheck) {
+        try { Assert-ActiveRemoteCommand $commandId }
+        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+        $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
+      }
       Start-Sleep -Milliseconds 300
     }
     $httpResponse = $pending.GetAwaiter().GetResult()
     try {
       if (-not $httpResponse.IsSuccessStatusCode) { throw "SOVEREIGNTY_AI_LOCAL_HTTP_FAILED" }
       $responseText = $httpResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+      if ($commandId) {
+        try { Assert-ActiveRemoteCommand $commandId }
+        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+      }
       # The network task may finish between two 300ms polls. A completed
       # HTTP request must not bypass the same owner and deadline checks.
       if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) {
@@ -4084,13 +4132,26 @@ function Assert-SovereigntyAiPreflight([string]$operation,$payload,[string]$prof
   if ((Get-LocalComputeProfile) -ne $profile) { throw "LOCAL_COMPUTE_PROFILE_CHANGED" }
 }
 
-function Perform-SovereigntyAi([string]$operation,$payload) {
+function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId="") {
   # Check owner consent and any deadline before Ollama bootstrap/install.
   $profile = Get-LocalComputeProfile
   Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
   $strictLocal = ($operation -eq "invoke" -and $null -ne $payload.PSObject.Properties['local_only'] -and $payload.local_only -is [bool] -and $payload.local_only)
   if ($strictLocal) { Assert-OllamaCloudDisabled }
-  $state = Get-SovereigntyLocalAiState -NoBootstrap:($operation -eq "invoke") -Profile $profile -RequireLocalOnly:$strictLocal
+  $pinnedDigest = ""
+  $pinnedModel = ""
+  if ($operation -eq "invoke" -and $null -ne $payload.PSObject.Properties['model_digest']) {
+    if (-not $strictLocal -or $payload.model_digest -isnot [string] -or
+        [string]$payload.model_digest -cnotmatch '^[a-f0-9]{64}$' -or
+        $null -eq $payload.PSObject.Properties['model'] -or
+        $payload.model -isnot [string] -or [string]$payload.model -cnotmatch '^[A-Za-z0-9_.:/-]{1,120}$') {
+      throw "SOVEREIGNTY_AI_PINNED_MODEL_INVALID"
+    }
+    $pinnedDigest = [string]$payload.model_digest
+    $pinnedModel = [string]$payload.model
+    Assert-ActiveRemoteCommand $commandId
+  }
+  $state = Get-SovereigntyLocalAiState -NoBootstrap:($operation -eq "invoke") -Profile $profile -RequireLocalOnly:$strictLocal -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest
   # Bootstrap is a separate operation and can take time: do not begin
   # generation after the caller's deadline or after an owner opt-out.
   Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
@@ -4155,10 +4216,10 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
       $deadlineMs = 0L
       try { $deadlineMs = [long]$payload.owner_inference_deadline_ms } catch {}
       try {
-        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal
+        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal -commandId $(if ($pinnedDigest) { $commandId } else { "" })
       } catch {
         $code = [string]$_.Exception.Message
-        if ($code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED") { throw $code }
+        if ($code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED") { throw $code }
         throw "SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED"
       }
       if ($strictLocal) {
@@ -4166,6 +4227,20 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
             ($null -ne $response.PSObject.Properties['remote_model'] -and -not [string]::IsNullOrWhiteSpace([string]$response.remote_model))) {
           throw "SOVEREIGNTY_AI_LOCAL_ONLY_REMOTE_RESULT"
         }
+      }
+      if ($pinnedDigest) {
+        # Verify the exact installed manifest again after the bounded inference.
+        # This is local engine evidence, not independent GPU or neuron proof.
+        if ($null -eq $response.PSObject.Properties['model'] -or [string]$response.model -cne $pinnedModel -or
+            $null -eq $response.PSObject.Properties['done'] -or $response.done -isnot [bool] -or -not $response.done -or
+            $null -eq $response.PSObject.Properties['done_reason'] -or [string]$response.done_reason -cne "stop") {
+          throw "SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE"
+        }
+        Assert-OllamaCloudDisabled
+        $after = Get-SovereigntyLocalAiState -NoBootstrap -Profile $profile -RequireLocalOnly -PinnedModel $pinnedModel -PinnedDigest $pinnedDigest
+        if ([string]$after.model_digest -cne $pinnedDigest -or (Get-LocalComputeProfile) -cne $profile -or
+            (Get-LocalGpuConsent) -ne $gpuConsent) { throw "SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH" }
+        Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
       }
       $text = ([string]$response.message.content).Trim()
       if ([string]::IsNullOrWhiteSpace($text)) { throw "SOVEREIGNTY_AI_LOCAL_EMPTY_RESPONSE" }
@@ -4184,7 +4259,9 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
       $gpuVramBytes = 0L
       $gpuEvidence = "UNVERIFIED"
       try {
-        $resident = Invoke-RestMethod -Uri ($state.endpoint + "/api/ps") -Method "GET" -TimeoutSec 3 -ErrorAction Stop
+        $resident = if ($strictLocal) { Get-StrictLocalOllamaJson -Route "ps" } else {
+          Invoke-RestMethod -Uri ($state.endpoint + "/api/ps") -Method "GET" -TimeoutSec 3 -ErrorAction Stop
+        }
         foreach ($modelRow in @($resident.models)) {
           if ([string]$modelRow.name -eq [string]$state.model) {
             $candidateVram = [Math]::Max(0L,[long]$modelRow.size_vram)
@@ -4196,7 +4273,7 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
           }
         }
       } catch {}
-      return @{
+      $result = @{
         action="sovereignty.ai.invoke"
         backend="ollama-localhost"
         model=[string]$state.model
@@ -4211,6 +4288,13 @@ function Perform-SovereigntyAi([string]$operation,$payload) {
           gpu_evidence=$gpuEvidence
         }
       }
+      if ($pinnedDigest) {
+        Assert-ActiveRemoteCommand $commandId
+        Assert-SovereigntyAiPreflight -operation $operation -payload $payload -profile $profile
+        if ((Get-LocalGpuConsent) -ne $gpuConsent) { throw "LOCAL_GPU_CONSENT_CHANGED" }
+        $result.model_digest = $pinnedDigest
+      }
+      return $result
     }
     default { throw "SOVEREIGNTY_AI_OPERATION_NOT_SUPPORTED" }
   }
@@ -5026,7 +5110,7 @@ function Perform-Step($step, [string]$commandId, [string]$planSchema="") {
     if ($planSchema -ne "mel.sovereignty.local-command/v1") { throw "SOVEREIGNTY_COMMAND_SCHEMA_REQUIRED" }
     if ($action.StartsWith("sovereignty.ai.")) {
       $op = $action.Substring("sovereignty.ai.".Length)
-      return Perform-SovereigntyAi $op $step.payload
+      return Perform-SovereigntyAi $op $step.payload $commandId
     }
     if ($action.StartsWith("sovereignty.runtime.")) {
       $op = $action.Substring("sovereignty.runtime.".Length)

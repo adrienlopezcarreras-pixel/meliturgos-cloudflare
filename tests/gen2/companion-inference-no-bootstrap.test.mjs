@@ -9,7 +9,7 @@ const state=a.slice(start,end);
 test('source/distributed PowerShell are identical; inference passes NoBootstrap explicitly',()=>{
  assert.equal(a,b);
  assert.match(a,/\$state = Get-SovereigntyLocalAiState -NoBootstrap:\(\$operation -eq "invoke"\) -Profile \$profile/);
- assert.match(state,/param\(\[switch\]\$NoBootstrap,\[string\]\$Profile="light",\[switch\]\$RequireLocalOnly\)/);
+ assert.match(state,/param\(\[switch\]\$NoBootstrap,\[string\]\$Profile="light",\[switch\]\$RequireLocalOnly,\s*\[string\]\$PinnedModel="",\[string\]\$PinnedDigest=""\)/);
 });
 test('all installation paths are behind non-inference only guards',()=>{
  const paths=state.split('Start-SovereigntyAiBootstrap');
@@ -37,4 +37,13 @@ test('strict local invocation requires running-server cloud disabled proof and r
  assert.match(a,/\$handler\.UseProxy = \$false/);
  assert.match(a,/if \(\$strictLocal\) \{ Assert-OllamaCloudDisabled \}/);
  assert.match(a,/ollama_cloud_disabled=\$strictLocal/);
+});
+
+test('pinned model commands require strict local metadata and reject incomplete or changed manifests',()=>{
+ assert.match(a,/function Get-StrictLocalOllamaJson/);
+ assert.match(a,/local_only_model_digest_contract = 'v1'/);
+ assert.match(a,/SOVEREIGNTY_AI_PINNED_MODEL_MISMATCH/);
+ assert.match(a,/SOVEREIGNTY_AI_PINNED_RESULT_INCOMPLETE/);
+ assert.match(a,/\$after = Get-SovereigntyLocalAiState -NoBootstrap -Profile \$profile -RequireLocalOnly -PinnedModel \$pinnedModel -PinnedDigest \$pinnedDigest/);
+ assert.match(a,/\$result\.model_digest = \$pinnedDigest/);
 });

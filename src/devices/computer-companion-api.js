@@ -7,6 +7,7 @@ import { authorizeGitHubActionsOidcRequest } from "../security/github-actions-oi
 import { evaluateComputerUsePlan } from "./computer-use.js";
 import { getVerifiedShardVaultCodeArchive } from "../continuity/shardvault-runtime.js";
 import { isLocalSovereigntyAction } from "../portability/local-sovereignty-actions.js";
+import {isMax2PinnedCommand,readMax2LocalCommandClaimFence} from "../evolution/max2-local-command-fence.js";
 import {
  evaluateMeasuredOptionalCompute,
  shouldInvalidateOptionalComputeTelemetryOnHeartbeat,
@@ -105,7 +106,7 @@ const MIN_SOVEREIGN_AI_ENGINE_VERSION="1.4.1";
 // the PC is told to refresh itself (engine_update_required). Bump it together
 // with $Version in assets/MEL-Computer-Companion.ps1 whenever the engine changes,
 // otherwise installed Companions keep the old engine forever.
-export const CURRENT_COMPANION_ENGINE_VERSION="1.5.43";
+export const CURRENT_COMPANION_ENGINE_VERSION="1.5.44";
 
 function versionAtLeast(actual,required){
  const a=String(actual||"").match(/^\d+(?:\.\d+){0,3}/)?.[0]?.split(".").map(Number)||[];
@@ -1009,6 +1010,7 @@ async function heartbeat(request,env,a){
  if(engineBeat){
   patch.engine_version=b.engine_version.trim();
   patch.local_only_ollama_contract=b.local_only_ollama_contract==="v1"?"v1":null;
+  patch.local_only_model_digest_contract=versionAtLeast(patch.engine_version,"1.5.44")&&patch.local_only_ollama_contract==="v1"&&b.local_only_model_digest_contract==="v1"?"v1":null;
  }
  if(engineBeat||b.remote_access_enabled===false){
   patch.local_control_grant=engineBeat&&b.remote_access_enabled===true&&
@@ -1193,10 +1195,19 @@ async function controlState(request,env,a,url){
  // A new opt-in does not revive a command cancelled by a prior STOP.
  const id=safe(url.searchParams.get("command_id"));
  if(!id)return json({ok:false,code:"COMPUTER_CONTROL_COMMAND_REQUIRED"},400);
- const command=await env.DB.prepare("SELECT status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
+ const command=await env.DB.prepare("SELECT id,device_id,session_id,status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
   .bind(id,a.device.id).first();
  if(!command)return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
  const plan=parse(command.plan_json,{});
+ if(isMax2PinnedCommand(plan)){
+  if(command.status!=="RUNNING")return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
+  try{
+   const fence=await readMax2LocalCommandClaimFence({env,row:command,plan,mode:'running'});
+   const live=fence.ok&&await env.DB.prepare("SELECT id FROM computer_commands WHERE id=? AND device_id=? AND status='RUNNING'"+fence.sql)
+    .bind(id,a.device.id,...fence.bindings).first();
+   if(!live)return json({ok:true,permitted:false,code:fence.code||"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});
+  }catch{return json({ok:true,permitted:false,code:"MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED"});}
+ }
  if(requiresPowerShellPermission(plan)){
   const grant=await checkPowerShellGrant(env,a.device.id,plan);
   if(!grant.ok){
@@ -1246,9 +1257,10 @@ async function claim(env,a){
    return json({ok:false,code:"COMPUTER_CLAIM_REVALIDATION_RACE"},409);
   return json({ok:true,halted:false,command:null,blocked_command:{id:r.id,code:"REMOTE_ACCESS_DISABLED_LOCALLY"}});
  }
- const computeVerdict=evaluateQueuedOptionalComputeClaim({
+ const max2Claim=await readMax2LocalCommandClaimFence({env,row:r,plan});
+ const computeVerdict=max2Claim.ok?evaluateQueuedOptionalComputeClaim({
    plan,device:a.device,now:Date.now()
- });
+ }):max2Claim;
  if(!computeVerdict.ok){
    const updated=await env.DB.prepare("UPDATE computer_commands SET status=?,finished_at=?,error_code=? WHERE id=? AND device_id=? AND status=?")
     .bind(COMPUTER_COMMAND_STATUS.FAILED,Date.now(),computeVerdict.code,r.id,a.device.id,"PENDING").run();
@@ -1274,8 +1286,8 @@ async function claim(env,a){
  if(needsPowerShell){
   claimBindings.push(plan.permission_grant_id,plan.permission_owner_id,a.device.id,a.device.id,Date.now());
  }
- const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence)
-  .bind(...claimBindings).run();
+ const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence+max2Claim.sql)
+  .bind(...claimBindings,...max2Claim.bindings).run();
  if(!update || update.success===false || Number(update.meta?.changes)!==1){
   if(needsPowerShell){
    const latestGrant=await checkPowerShellGrant(env,a.device.id,plan);
