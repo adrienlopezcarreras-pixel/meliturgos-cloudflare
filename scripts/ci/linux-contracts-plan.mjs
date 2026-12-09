@@ -1174,6 +1174,44 @@ export const families = [
   "full": true
 },
 {
+  "name": "shardvault-ci",
+  "paths": [
+    "src/continuity/shardvault-runtime.js",
+    "tests/gen2/sovereign-regeneration-bundle.test.mjs",
+    "src/portability/system-bundle.js",
+    "src/continuity/sovereign-regeneration-bundle.js",
+    "src/continuity/shardvault-memory-export.js",
+    "src/continuity/autonomous-repositories.js",
+    "shardvault/**",
+    "tests/shardvault-*.test.mjs",
+    ".github/workflows/deploy-cloudflare-release.yml",
+    ".github/workflows/shardvault-ci.yml",
+    ".github/workflows/shardvault-github-code-mirror.yml",
+    "src/platform/github-action-relay.js",
+    "wrangler.jsonc",
+    "src/continuity/shardvault-code-target-policy.js",
+    "src/evolution/launch-readiness.js",
+    "scripts/fulfill-preview-code-mirror.mjs",
+    "scripts/release-autonomy-deep-proof.sh",
+    ".github/workflows/deploy-candidate-preview.yml",
+    "tests/release-shardvault-prep.test.mjs",
+    "package.json",
+    "package-lock.json"
+  ],
+  "tests": [
+    "tests/shardvault-*.test.mjs",
+    "tests/release-shardvault-prep.test.mjs",
+    "tests/gen2/sovereign-regeneration-bundle.test.mjs"
+  ],
+  "syntax": [
+    "src/continuity/shardvault-runtime.js",
+    "src/continuity/shardvault-memory-export.js",
+    "src/continuity/sovereign-regeneration-bundle.js"
+  ],
+  "install": true,
+  "security": true
+},
+{
   "name": "candidate-fast-forward",
   "paths": [
     ".github/workflows/candidate-fast-forward.yml",
