@@ -103,6 +103,30 @@ internal static class ViaLocalExecutionFenceSmoke
                 Check(!ViaLocalSlotRecoveryMarker.TryCreate(root,Id,"companion",7),"EMPTY_MARKER_BYPASS");
                 Check(!ViaLocalSlotRecoveryMarker.TryCreate(Path.Combine(root,"missing"),Id,"companion",7),"MISSING_STORAGE_BYPASS");
                 Check(!ViaLocalSlotRecoveryMarker.TryCreate(root,Id,"companion",0),"INVALID_GENERATION");
+                Check(!ViaLocalSlotRecoveryMarker.TryCreate("relative",Id,"companion",7),"RELATIVE_STORAGE");
+                string physical=Path.Combine(root,"physical");
+                string nested=Path.Combine(physical,"nested");
+                string junction=Path.Combine(root,"junction");
+                Directory.CreateDirectory(nested);
+                // Windows junction fixture; no administrator privilege or network
+                // required. Remove junction without traversing it during cleanup.
+                try {
+                    var mk=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"cmd.exe"),
+                        "/d /c mklink /J \""+junction+"\" \""+physical+"\""){UseShellExecute=false,CreateNoWindow=true};
+                    using(var child=Process.Start(mk)){
+                        Check(child.WaitForExit(10000),"JUNCTION_FIXTURE_TIMEOUT");
+                        Check(child.ExitCode==0,"JUNCTION_FIXTURE_FAILED");
+                    }
+                    Check((File.GetAttributes(junction)&FileAttributes.ReparsePoint)!=0,"JUNCTION_FIXTURE_NOT_REPARSE");
+                    Check(!ViaLocalSlotRecoveryMarker.TryCreate(junction,Id,"companion",7),"JUNCTION_LEAF_ACCEPTED");
+                    Check(!ViaLocalSlotRecoveryMarker.TryCreate(Path.Combine(junction,"nested"),Id,"companion",7),"JUNCTION_ANCESTOR_ACCEPTED");
+                    Check(!File.Exists(Path.Combine(physical,ViaLocalSlotRecoveryMarker.FileName)),"JUNCTION_WRITE");
+                    Check(!File.Exists(Path.Combine(nested,ViaLocalSlotRecoveryMarker.FileName)),"JUNCTION_CHILD_WRITE");
+                    Check(ViaLocalSlotRecoveryMarker.TryCreate(nested,Id,"companion",7),"FIXED_PHYSICAL_CHILD_REJECTED");
+                } finally {
+                    if(Directory.Exists(junction))Directory.Delete(junction);
+                }
+                Console.WriteLine("PASS local path preflight: relative path, junction leaf and ancestor, direct fixed directory");
                 Console.WriteLine("PASS persistent recovery marker: competing processes, restart, new generation and incomplete marker");
             } finally { Directory.Delete(root,true); }
             Console.WriteLine("LOCAL_EXECUTION_FENCE_CONTRACT_OK; isolated model, no physical input or terminal release");
