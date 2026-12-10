@@ -821,6 +821,54 @@ jobs:
             [System.IO.File]::WriteAllBytes($asset.FullName, $original)
           }
 
+      - name: Reject invalid local-store signing inputs without private key access
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = ".windows-release/MEL-Windows-$env:RELEASE_VERSION"
+          $proof = '.windows-release/external-signing-stage.json'
+          $proofHash = (Get-FileHash -LiteralPath $proof -Algorithm SHA256).Hash.ToLowerInvariant()
+          $engine = Join-Path $stage 'MEL-Computer-Companion.ps1'
+          $engineHash = (Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant()
+          $before = @(Get-ChildItem -LiteralPath $stage -Force -File | Sort-Object Name | ForEach-Object {
+            $_.Name + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+          }) -join ';'
+          $common = @{
+            StageDir = $stage
+            UseCurrentUserCertificate = $true
+            PreserveSignedEngine = $true
+            ExpectedSignerThumbprint = ('A' * 40)
+            ExpectedStageProofSha256 = $proofHash
+            ExpectedSignedEngineSha256 = $engineHash
+          }
+          function Assert-LocalSigningRejected($overrides, [string]$expected) {
+            $params = $common.Clone()
+            foreach ($key in $overrides.Keys) { $params[$key] = $overrides[$key] }
+            $caught = $null
+            try { ./scripts/sign-windows-release.ps1 @params } catch { $caught = $_.Exception.Message }
+            if ($caught -cne $expected) { throw "WINDOWS_LOCAL_SIGN_TEST_FAILED:$expected got $caught" }
+          }
+          Assert-LocalSigningRejected @{ PreserveSignedEngine = $false } 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT'
+          Assert-LocalSigningRejected @{ PfxBase64 = 'not-a-pfx' } 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT'
+          Assert-LocalSigningRejected @{ ExpectedStageProofSha256 = '' } 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED'
+          Assert-LocalSigningRejected @{ ExpectedStageProofSha256 = ('0' * 64) } 'WINDOWS_SIGN_LOCAL_PROOF_MISMATCH'
+          Assert-LocalSigningRejected @{ ExpectedSignedEngineSha256 = ('0' * 64) } 'WINDOWS_SIGN_LOCAL_INPUT_CHANGED:MEL-Computer-Companion.ps1'
+          Assert-LocalSigningRejected @{} 'WINDOWS_SIGN_EMBEDDED_ENGINE_NOT_SIGNED'
+          $after = @(Get-ChildItem -LiteralPath $stage -Force -File | Sort-Object Name | ForEach-Object {
+            $_.Name + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+          }) -join ';'
+          if ($before -cne $after) { throw 'WINDOWS_LOCAL_SIGN_FIXTURE_CHANGED_STAGE' }
+          Write-Host 'WINDOWS_LOCAL_SIGN_NEGATIVE_TESTS=6/6'
+
+      - name: Verify local-store signing with disposable CI certificate
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        timeout-minutes: 2
+        shell: powershell
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/local-store-signing.ps1" -FixtureExe ".windows-release/MEL-Windows-$env:RELEASE_VERSION/MEL-Companion.exe"
+          if ($LASTEXITCODE -ne 0) { throw "WINDOWS_LOCAL_SIGN_FIXTURE_FAILED:$LASTEXITCODE" }
+
       - name: Build unsigned package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh

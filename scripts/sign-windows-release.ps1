@@ -1,7 +1,10 @@
 param(
   [Parameter(Mandatory=$true)][string]$StageDir,
-  [Parameter(Mandatory=$true)][string]$PfxBase64,
-  [Parameter(Mandatory=$true)][string]$PfxPassword,
+  [string]$PfxBase64,
+  [string]$PfxPassword,
+  [switch]$UseCurrentUserCertificate,
+  [string]$ExpectedStageProofSha256 = "",
+  [string]$ExpectedSignedEngineSha256 = "",
   [string]$ExpectedSignerThumbprint = "",
   [switch]$EngineOnly,
   [switch]$PreserveSignedEngine
@@ -11,8 +14,15 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 if (-not (Test-Path -LiteralPath $StageDir -PathType Container)) { throw "WINDOWS_SIGN_STAGE_MISSING" }
-if ([string]::IsNullOrWhiteSpace($PfxBase64)) { throw "WINDOWS_SIGN_PFX_MISSING" }
-if ([string]::IsNullOrWhiteSpace($PfxPassword)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
+if ($UseCurrentUserCertificate) {
+  if ($PfxBase64 -or $PfxPassword -or -not $PreserveSignedEngine -or $EngineOnly) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
+  if ($ExpectedStageProofSha256 -cnotmatch '^[0-9a-f]{64}$' -or
+      $ExpectedSignedEngineSha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'WINDOWS_SIGN_LOCAL_DIGESTS_REQUIRED' }
+} else {
+  if ($ExpectedStageProofSha256 -or $ExpectedSignedEngineSha256) { throw 'WINDOWS_SIGN_LOCAL_MODE_CONFLICT' }
+  if ([string]::IsNullOrWhiteSpace($PfxBase64)) { throw "WINDOWS_SIGN_PFX_MISSING" }
+  if ([string]::IsNullOrWhiteSpace($PfxPassword)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
+}
 if ($ExpectedSignerThumbprint -cnotmatch '^[0-9A-F]{40}$') { throw 'WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED' }
 $stage = Get-Item -LiteralPath $StageDir -Force
 if (($stage.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'WINDOWS_SIGN_STAGE_INVALID' }
@@ -33,6 +43,40 @@ foreach ($file in $targets) {
   }
 }
 
+# The local key may only sign an independently pinned external preparation.
+# Check every input before invoking Authenticode; the preserved engine has its own pin.
+if ($UseCurrentUserCertificate) {
+  if (($stage.Parent.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'WINDOWS_SIGN_STAGE_INVALID' }
+  $proofFile = Get-Item -LiteralPath (Join-Path $stage.Parent.FullName 'external-signing-stage.json') -Force
+  if ($proofFile.PSIsContainer -or ($proofFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      $proofFile.Length -gt 1MB -or
+      (Get-FileHash -LiteralPath $proofFile.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedStageProofSha256) {
+    throw 'WINDOWS_SIGN_LOCAL_PROOF_MISMATCH'
+  }
+  $proof = Get-Content -Raw -LiteralPath $proofFile.FullName | ConvertFrom-Json
+  $records = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+  $aliases = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($record in @($proof.files)) {
+    if ($record.name -isnot [string] -or [string]::IsNullOrWhiteSpace($record.name) -or
+        $record.name -cne [IO.Path]::GetFileName($record.name) -or
+        $record.sha256 -isnot [string] -or $record.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        -not $aliases.Add($record.name)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
+    $records.Add($record.name, $record.sha256)
+  }
+  $actual = @(Get-ChildItem -LiteralPath $stage.FullName -Force)
+  if ($actual.Count -ne $records.Count -or $records.Count -eq 0) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
+  foreach ($file in $actual) {
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        -not $records.ContainsKey($file.Name)) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
+    $expected = if ($file.Name -ceq $engineName) { $ExpectedSignedEngineSha256 } else { $records[$file.Name] }
+    if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+      throw "WINDOWS_SIGN_LOCAL_INPUT_CHANGED:$($file.Name)"
+    }
+    [void]$records.Remove($file.Name)
+  }
+  if ($records.Count -ne 0) { throw 'WINDOWS_SIGN_LOCAL_INVENTORY_INVALID' }
+}
+
 $engineHashBefore = $null
 if ($PreserveSignedEngine) {
   $engine = @($targets | Where-Object { $_.Name -ceq $engineName })[0]
@@ -49,13 +93,17 @@ if ($PreserveSignedEngine) {
 $cert = $null
 $pfxBytes = $null
 try {
-  if ($PfxBase64.Length -gt 4MB) { throw 'WINDOWS_SIGN_PFX_LIMIT' }
-  try {
-    $pfxBytes = [Convert]::FromBase64String($PfxBase64)
-    $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
-      $pfxBytes, $PfxPassword,
-      [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet)
-  } catch { throw 'WINDOWS_SIGN_PFX_IMPORT_FAILED' }
+  if ($UseCurrentUserCertificate) {
+    $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$ExpectedSignerThumbprint" -ErrorAction Stop
+  } else {
+    if ($PfxBase64.Length -gt 4MB) { throw 'WINDOWS_SIGN_PFX_LIMIT' }
+    try {
+      $pfxBytes = [Convert]::FromBase64String($PfxBase64)
+      $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        $pfxBytes, $PfxPassword,
+        [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet)
+    } catch { throw 'WINDOWS_SIGN_PFX_IMPORT_FAILED' }
+  }
   if (-not $cert.HasPrivateKey) { throw "WINDOWS_SIGN_PRIVATE_KEY_MISSING" }
   if ($cert.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint) { throw 'WINDOWS_SIGN_UNEXPECTED_SIGNER' }
   $now = [DateTime]::UtcNow
