@@ -53,3 +53,22 @@ test('original preview tests remain the fallback and every mutation follows the 
  assert.match(full,/name: Full test suite[\s\S]*?npm test 2>&1/);
  assert.match(full,/name: Runtime dependency security gate/);
 });
+
+test('candidate opts in only for its full test suite and keeps SHA-bound evidence and failure propagation',()=>{
+ const full=readFileSync(new URL('../.github/workflows/full-candidate-ci.yml',import.meta.url),'utf8');
+ const start=full.indexOf('      - name: Full test suite');
+ const end=full.indexOf('      - name: Generate SHA-bound mission test evidence',start);
+ assert.ok(start>=0&&end>start);
+ const step=full.slice(start,end);
+ assert.match(step,/env:\s*\n\s*MEL_CI_TEST_PARALLEL: '2'/);
+ assert.equal((full.match(/MEL_CI_TEST_PARALLEL/g)||[]).length,1);
+ assert.ok(step.includes('npm test 2>&1 | tee test-report.log'));
+ assert.ok(step.includes('code=${PIPESTATUS[0]}'));
+ assert.ok(step.includes('exit $code'));
+ assert.ok(full.indexOf('name: Runtime dependency security gate')>end);
+ const runner=readFileSync(new URL('../scripts/run-tests.mjs',import.meta.url),'utf8');
+ assert.ok(runner.includes('CI_TEST_PARALLEL_COHORT'));
+ assert.ok(runner.includes('PARALLEL_TAP_LOG_LIMIT_EXCEEDED'));
+ assert.ok(runner.includes('recordResult(pair[i],outcome.value.result,outcome.value.durationMs)'));
+ assert.ok(runner.includes('delete env.MEL_CI_TEST_PARALLEL'));
+});
