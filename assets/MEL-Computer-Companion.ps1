@@ -6945,18 +6945,27 @@ function Flush-CommandResult {
       }
       if ($ack.disposition -ceq "archive_expired_observation") {
         # Only the exact authenticated terminal disposition plus a matching
-        # locally owned intent may release this read-only observation.
+        # DPAPI execution intent may release this read-only observation.
+        # After a restart the active result may still await its first ack.
+        $intentPath = $script:ResultJournal + ".intent"
+        if ([IO.File]::GetAttributes($intentPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+          throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH"
+        }
+        $intentBytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($intentPath),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $stored = [Text.Encoding]::UTF8.GetString($intentBytes) | ConvertFrom-Json
         $owned = $script:OwnedExecutionIntent
-        if ($recoveringObservation -and $null -eq $owned) { $owned = $recoveryIntent }
+        if ($null -eq $owned) { $owned = $stored }
         if (!$singleObservation -or $null -eq $owned -or
             $owned.schema -cne "via.execution-intent.v1" -or $owned.device_id -cne $ComputerId -or
             $owned.lane -cne "generic" -or $owned.request_id -cne $body.command_id -or
             $owned.token -isnot [string] -or $owned.token -cnotmatch "^[a-f0-9]{32}$") {
           throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH"
         }
-        $intentPath = $script:ResultJournal + ".intent"
-        $intentBytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($intentPath),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
-        $stored = [Text.Encoding]::UTF8.GetString($intentBytes) | ConvertFrom-Json
+        if ($recoveringObservation -and ($recoveryIntent.token -cne $stored.token -or
+            $recoveryIntent.request_id -cne $stored.request_id -or $recoveryIntent.device_id -cne $stored.device_id -or
+            $recoveryIntent.lane -cne $stored.lane -or $recoveryIntent.schema -cne $stored.schema)) {
+          throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH"
+        }
         if ($stored.schema -cne $owned.schema -or $stored.device_id -cne $owned.device_id -or
             $stored.lane -cne $owned.lane -or $stored.request_id -cne $owned.request_id -or
             $stored.token -cne $owned.token) { throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH" }

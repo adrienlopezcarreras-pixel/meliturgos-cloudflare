@@ -278,7 +278,21 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   $script:OwnedExecutionIntent.request_id='wrong'
   if(Flush-CommandResult){throw 'OBSERVATION_WRONG_INTENT_ACCEPTED'}
   $script:OwnedExecutionIntent.request_id=$obsId
+  # Restart before the first authenticated archive acknowledgement.
+  $durableIntent=$script:OwnedExecutionIntent
+  $script:OwnedExecutionIntent=$null
+  $script:LastGenericReceiptAckId=$null
+  $intentPath=$script:ResultJournal+'.intent'
+  $intentCipher=[IO.File]::ReadAllBytes($intentPath)
+  [IO.File]::Delete($intentPath)
+  if(Flush-CommandResult){throw 'OBSERVATION_MISSING_DURABLE_INTENT_ACCEPTED'}
+  $wrongIntent=$durableIntent.Clone()
+  $wrongIntent.request_id='different-request'
+  Save-CommandResult $wrongIntent $intentPath
+  if(Flush-CommandResult){throw 'OBSERVATION_WRONG_DURABLE_INTENT_ACCEPTED'}
+  [IO.File]::WriteAllBytes($intentPath,$intentCipher)
   if(!(Flush-CommandResult)){throw 'OBSERVATION_ARCHIVE_BLOCKED'}
+  if($script:OwnedExecutionIntent.request_id -cne $obsId){throw 'OBSERVATION_RESTART_ACTIVE_INTENT_NOT_RESTORED'}
   if($script:LastGenericReceiptAckId -cne $obsId -or [IO.File]::Exists($script:ResultJournal)){throw 'OBSERVATION_ACK_MISSING'}
   $obsArchive=@(Get-ChildItem -LiteralPath $root -Filter 'observation-fixture.bin.observation-archived-*' -File)
   if($obsArchive.Count -ne 1 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($obsArchive[0].FullName)) -cne $obsCipher){throw 'OBSERVATION_EVIDENCE_CHANGED'}
