@@ -864,6 +864,14 @@ jobs:
           $after = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
             $_.Name + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
           }) -join ';'
+          $caught = $null
+          try {
+            ./scripts/sign-windows-release.ps1 -StageDir $stage -PfxBase64 'not-a-pfx' -PfxPassword 'synthetic-only' -ExpectedSignerThumbprint ('A' * 40) -PreserveSignedEngine
+          } catch { $caught = $_.Exception.Message }
+          if ($caught -cne 'WINDOWS_SIGN_EMBEDDED_ENGINE_NOT_SIGNED') { throw 'WINDOWS_SIGN_UNSIGNED_EMBEDDED_FIXTURE_FAILED' }
+          $after = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+            $_.Name + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+          }) -join ';'
           if ($before -cne $after) { throw 'WINDOWS_SIGN_NEGATIVE_FIXTURE_CHANGED_STAGE' }
 
       - name: Prove external signing finalization fails closed without signed provenance
@@ -982,6 +990,15 @@ jobs:
           foreach ($name in @('ViaLocalActionReceiptContract','ViaLocalActionJournal','ViaLocalActionJournal+Binding','ViaLocalActionJournal+TerminalCandidate')) {
             if ($null -eq $assembly.GetType($name,$false,$false)) { throw "WINDOWS_NATIVE_RECEIPT_TYPE_MISSING:$name" }
           }
+          $app = $assembly.GetType('MelApp',$true,$false)
+          $field = $app.GetField('CompanionB64',[Reflection.BindingFlags]'Static,NonPublic')
+          if ($null -eq $field -or !$field.IsLiteral) { throw 'WINDOWS_EMBEDDED_ENGINE_FIELD_MISSING' }
+          $embedded = [Convert]::FromBase64String([string]$field.GetRawConstantValue())
+          $sidecar = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath (Join-Path $stage 'MEL-Computer-Companion.ps1')).Path)
+          if ([Convert]::ToBase64String($embedded) -cne [Convert]::ToBase64String($sidecar)) {
+            throw 'WINDOWS_EMBEDDED_ENGINE_PACKAGE_BYTES_MISMATCH'
+          }
+          Write-Host 'WINDOWS_EMBEDDED_ENGINE_PACKAGE_BYTES_MATCH'
           Write-Host 'WINDOWS_NATIVE_RECEIPT_PACKAGE_TYPES_PRESENT=4/4'
           Write-Host 'Metadata presence only; native action receipt endpoint not activated by this build.'
 

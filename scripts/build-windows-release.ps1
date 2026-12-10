@@ -218,7 +218,19 @@ if (-not (Test-Path -LiteralPath $desktopSource -PathType Leaf)) { throw "WINDOW
 $portraitSource = Join-Path $repoRoot "windows-companion\MEL-portrait.png"
 if (-not (Test-Path -LiteralPath $portraitSource -PathType Leaf)) { throw "WINDOWS_PORTRAIT_MISSING" }
 Copy-Item -LiteralPath $portraitSource -Destination (Join-Path $stage "MEL-portrait.png")
-$companionSource = Join-Path $assetDir "MEL-Computer-Companion.ps1"
+# The exact engine shipped in the package must also be embedded in the EXE.
+# Sign this staged copy first; the repository source remains untouched.
+$companionSource = Join-Path $stage "MEL-Computer-Companion.ps1"
+$embeddedEngineHash = $null
+if ($Sign) {
+  $pfx = [string]$env:MEL_WINDOWS_SIGNING_PFX_BASE64
+  $password = [string]$env:MEL_WINDOWS_SIGNING_PFX_PASSWORD
+  if ([string]::IsNullOrWhiteSpace($pfx)) { throw "WINDOWS_SIGN_PFX_MISSING" }
+  if ([string]::IsNullOrWhiteSpace($password)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
+  if ($ExpectedSignerThumbprint -cnotmatch '^[0-9A-F]{40}$') { throw "WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED" }
+  & (Join-Path $PSScriptRoot "sign-windows-release.ps1") -StageDir $stage -PfxBase64 $pfx -PfxPassword $password -ExpectedSignerThumbprint $ExpectedSignerThumbprint -EngineOnly
+  $embeddedEngineHash = (Get-FileHash -LiteralPath $companionSource -Algorithm SHA256).Hash
+}
 $desktopText = [IO.File]::ReadAllText($desktopSource,[Text.Encoding]::UTF8)
 $versionMatch = [regex]::Match($desktopText, 'public const string Version = "([0-9]+\.[0-9]+\.[0-9]+)";')
 if (!$versionMatch.Success -or $versionMatch.Groups[1].Value -cne $Version) { throw "WINDOWS_NATIVE_RELEASE_VERSION_MISMATCH" }
@@ -278,7 +290,10 @@ if ($Sign) {
   if ([string]::IsNullOrWhiteSpace($pfx)) { throw "WINDOWS_SIGN_PFX_MISSING" }
   if ([string]::IsNullOrWhiteSpace($password)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
   if ($ExpectedSignerThumbprint -cnotmatch '^[0-9A-F]{40}$') { throw "WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED" }
-  & (Join-Path $PSScriptRoot "sign-windows-release.ps1") -StageDir $stage -PfxBase64 $pfx -PfxPassword $password -ExpectedSignerThumbprint $ExpectedSignerThumbprint
+  & (Join-Path $PSScriptRoot "sign-windows-release.ps1") -StageDir $stage -PfxBase64 $pfx -PfxPassword $password -ExpectedSignerThumbprint $ExpectedSignerThumbprint -PreserveSignedEngine
+  if ((Get-FileHash -LiteralPath $companionSource -Algorithm SHA256).Hash -cne $embeddedEngineHash) {
+    throw 'WINDOWS_SIGN_EMBEDDED_ENGINE_CHANGED'
+  }
 }
 
 if ($PrepareForExternalSigning) {

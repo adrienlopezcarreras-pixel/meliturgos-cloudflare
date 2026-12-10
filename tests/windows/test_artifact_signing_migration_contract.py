@@ -67,6 +67,19 @@ class SigningMigrationBaseline(unittest.TestCase):
         self.assertIn("-ExpectedSignerThumbprint $env:APPROVED_SIGNER", w)
         self.assertIn("WINDOWS_SIGN_NEGATIVE_FIXTURE_CHANGED_STAGE", w)
 
+    def test_signed_build_embeds_exact_signed_engine_before_compilation(self):
+        b, s, w = self.build, self.sign, self.workflow
+        self.assertIn('$companionSource = Join-Path $stage "MEL-Computer-Companion.ps1"', b)
+        self.assertLess(b.index("-EngineOnly"), b.index("$companionB64 ="))
+        self.assertLess(b.index("$companionB64 ="), b.index("& $csc @compileArgs"))
+        self.assertLess(b.index("& $csc @compileArgs"), b.index("-PreserveSignedEngine"))
+        self.assertIn("WINDOWS_SIGN_EMBEDDED_ENGINE_CHANGED", b)
+        self.assertIn("WINDOWS_SIGN_EMBEDDED_ENGINE_NOT_SIGNED", s)
+        self.assertIn("WINDOWS_SIGN_EMBEDDED_ENGINE_CHANGED", s)
+        self.assertIn("WINDOWS_SIGN_UNSIGNED_EMBEDDED_FIXTURE_FAILED", w)
+        self.assertIn("WINDOWS_EMBEDDED_ENGINE_PACKAGE_BYTES_MATCH", w)
+        self.assertIn("GetRawConstantValue()", w)
+
     def test_external_release_rejects_mixed_signers(self):
         b = self.build
         self.assertIn("WINDOWS_EXTERNAL_SIGN_SIGNER_MISSING", b)
