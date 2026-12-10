@@ -1243,3 +1243,45 @@ test('historical plan review recognizes only the exact loopback template and nev
   assert.equal((await maybeHandleComputerApi(ownerRequest(route),env)).status,409);
  }finally{DB.close()}
 });
+
+test('historical server replay fence is explicit, immutable, survives row deletion and cannot authorize native recovery',async()=>{
+ const {localPcCommand}=await import('../src/models/local-pc-model.js');
+ const DB=sqliteD1();
+ try{
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+  await DB.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,session_id TEXT NOT NULL,plan_json TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
+  const id='00000000-0000-0000-0000-0000000000ab',device='fence-fixture',at=Date.now()-10000;
+  const raw=JSON.stringify({schema:'mel.devices.pc-control.v1',owner_authorized:true,expires_at:at+210000,steps:[{id:'pc-control-1',action:'system.exec',payload:localPcCommand({messages:[{role:'user',content:'synthetic only'}]})}]});
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),x=>x.toString(16).padStart(2,'0')).join('');
+  const insert=(key=id)=>DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code) VALUES(?,?,?,?,'FAILED',?,?,?,'PERMISSION_GRANT_ID_MISSING')").bind(key,device,'local-model-'+key,raw,at,at+1,at+2).run();
+  await insert();
+  const route='/api/computer/v1/historical-replay-fence';
+  const query=route+'?computer_id='+device+'&command_id='+id;
+  const body={schema:'via.companion.historical-server-fence.v1',computer_id:device,command_id:id,plan_sha256:digest,archive_sha256:'a'.repeat(64),archive_length:2566,decision:'NEVER_REPLAY_TERMINAL_COMMAND_ID'};
+  const invoke=(data=body,headers={})=>maybeHandleComputerApi(new Request('https://mel.test'+route,{method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json',...headers},body:JSON.stringify(data)}),env);
+  assert.equal((await maybeHandleComputerApi(ownerRequest(query),env)).status,503);
+  assert.equal((await invoke({...body,decision:'OTHER'})).status,400);
+  assert.equal((await invoke(body,{origin:'https://other.example'})).status,403);
+  assert.equal((await invoke(body,{authorization:'Bearer invalid'})).status,403);
+  assert.equal((await invoke({...body,plan_sha256:'b'.repeat(64)})).status,409);
+  assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_historical_replay_fences'").first()).n,0);
+  const response=await invoke();
+  assert.equal(response.status,200);
+  const record=await response.json();
+  assert.equal(record.server_replay_fence_installed,true);
+  for(const key of ['native_quiescence_proven','persistent_effects_reviewed','native_replay_fence_installed','reconciliation_authorized'])assert.equal(record[key],false);
+  assert.equal(record.plan_sha256,digest);
+  assert.equal((await DB.prepare('SELECT status FROM computer_commands WHERE id=?').bind(id).first()).status,'FAILED');
+  assert.equal((await invoke({...body,archive_length:2567})).status,409);
+  await assert.rejects(()=>DB.prepare("UPDATE computer_commands SET status='PENDING' WHERE id=?").bind(id).run(),/HISTORICAL_COMMAND_NEVER_REPLAY/);
+  await DB.prepare("UPDATE computer_commands SET result_json='null' WHERE id=?").bind(id).run();
+  await assert.rejects(()=>DB.prepare("DELETE FROM computer_historical_replay_fences WHERE command_id=?").bind(id).run(),/HISTORICAL_FENCE_IMMUTABLE/);
+  await assert.rejects(()=>DB.prepare("UPDATE computer_historical_replay_fences SET archive_length=1 WHERE command_id=?").bind(id).run(),/HISTORICAL_FENCE_IMMUTABLE/);
+  await DB.prepare('DELETE FROM computer_commands WHERE id=?').bind(id).run();
+  await assert.rejects(()=>insert(),/HISTORICAL_COMMAND_NEVER_REPLAY/);
+  await assert.rejects(()=>insert(id.toUpperCase()),/HISTORICAL_COMMAND_NEVER_REPLAY/);
+  await insert('00000000-0000-0000-0000-0000000000ac');
+  assert.deepEqual(await (await invoke()).json(),record);
+  assert.deepEqual(await (await maybeHandleComputerApi(ownerRequest(query),env)).json(),record);
+ }finally{DB.close()}
+});
