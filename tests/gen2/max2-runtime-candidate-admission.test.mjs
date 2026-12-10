@@ -63,7 +63,7 @@ test('legacy synchronous preflight cannot silently use the cloud for a selected 
   assert.equal(result.kind, 'WAIT');
   assert.equal(result.code, 'MAX2_LOCAL_READINESS_REQUIRED');
 });
-function localEnv({enabled=true,stale=false,strict=true,pinned=true,profile='light',cpu=10,ram=8192,activeJobs=0}={}) {
+function localEnv({enabled=true,stale=false,strict=true,pinned=true,profile='light',cpu=10,ram=8192,activeJobs=0,queueState,queueAge=0}={}) {
   // Snapshot the fixture before the readiness check captures its clock.
   // Repeated Date.now() calls inside asynchronous DB mocks can otherwise
   // fabricate a heartbeat in the future relative to the selection time.
@@ -71,6 +71,7 @@ function localEnv({enabled=true,stale=false,strict=true,pinned=true,profile='lig
   const row=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:observed,
     metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:enabled,
       local_compute_profile:profile,local_only_ollama_contract:strict?'v1':null,local_only_model_digest_contract:pinned?'v1':null,engine_heartbeat_at:observed,
+      ...(queueState===undefined?{}:{command_queue_diag:{state:queueState,received_at:observed-queueAge}}),
       local_compute_telemetry:{observed_at:observed-(stale?20000:0),cpu_percent:cpu,free_ram_mb:ram,
         on_battery:false,user_busy:false,gpu_available:false,active_jobs:activeJobs}})});
   const db={prepare(sql){
@@ -122,4 +123,17 @@ test('MAX2 admission requires the saved light profile and CPU strictly below 15 
  }
  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({cpu:14.9}),evidence())).kind,'MAX2_LOCAL_CANDIDATE_ADMISSION_VALIDATED');
  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({activeJobs:1}),evidence())).code,'COMPUTE_BUSY');
+});
+
+test('fresh unresolved native journal vetoes new MAX2 admission even with low CPU',async()=>{
+ for(const queueState of ['receipt_pending','execution_intent_pending','local_slot_quarantined','historical_quarantine',
+  'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable']){
+  const result=await evaluateMax2LocalCandidateAdmission(localEnv({queueState,cpu:5}),evidence());
+  assert.equal(result.kind,'WAIT');
+  assert.equal(result.code,'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED');
+  assert.equal(result.providerInvocationAllowed,false);
+ }
+ for(const opts of [{queueState:'idle'},{queueState:'completed'},{queueState:'receipt_pending',queueAge:21000},
+  {queueState:'receipt_pending',queueAge:-100000},{queueState:'PRIVATE_UNRECOGNIZED'}])
+  assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv(opts),evidence())).kind,'MAX2_LOCAL_CANDIDATE_ADMISSION_VALIDATED');
 });
