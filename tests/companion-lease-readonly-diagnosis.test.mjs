@@ -52,3 +52,27 @@ test('HTTP diagnostics expose only status and bounded numeric Cloudflare error c
  const plain=await readLeaseDiagnosis({...config,fetchImpl:async()=>new Response('PRIVATE',{status:502})});
  assert.deepEqual(plain,{ok:false,code:'DIAGNOSTIC_HTTP_FAILED',http_status:502,cloudflare_codes:[]});
 });
+
+test('D1 7500 probes only connectivity and allowlisted schema, not lease data or writes',async t=>{
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("CREATE TABLE computer_devices(id TEXT PRIMARY KEY,platform TEXT,halted INTEGER,metadata TEXT,private_column TEXT)");
+ const seen=[];
+ const report=await readLeaseDiagnosis({...config,fetchImpl:async(url,init)=>{
+   const {sql,params}=JSON.parse(init.body);seen.push(sql);
+   if(sql===LEASE_SQL)return Response.json({errors:[{code:7500,message:'PRIVATE'}]},{status:400});
+   assert.deepEqual(params,[]);assert.match(sql,/^SELECT /);
+   return Response.json({success:true,result:[{success:true,meta:{rows_written:0},results:db.prepare(sql).all()}]});
+ }});
+ assert.equal(report.ok,false);assert.equal(seen.length,4);
+ assert.deepEqual(report.schema_probes.connectivity,{status:'VERIFIED'});
+ assert.deepEqual(report.schema_probes.device_schema,{status:'VERIFIED',missing:[]});
+ assert.deepEqual(report.schema_probes.lease_schema,{status:'MISSING_EXPECTED_COLUMNS',missing:['device_id','mission_id','state','issued_at','expires_at','heartbeat_at']});
+ assert.doesNotMatch(JSON.stringify(report),/PRIVATE|private_column|locked_count/);
+});
+test('failed read-only connectivity does not claim schema availability',async()=>{
+ let calls=0;
+ const r=await readLeaseDiagnosis({...config,fetchImpl:async()=>{
+  calls++;return calls===1?Response.json({errors:[{code:7500}]},{status:400}):Response.json({success:true,result:[{success:true,meta:{rows_written:1},results:[{probe:1}]}]});
+ }});
+ assert.equal(r.ok,false);assert.notEqual(r.schema_probes.connectivity.status,'VERIFIED');
+});
