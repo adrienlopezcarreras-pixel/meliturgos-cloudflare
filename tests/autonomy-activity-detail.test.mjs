@@ -101,14 +101,18 @@ test('the Activité panel reads the detailed feed and the top buttons report the
   const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
   assert.match(page, /jfetch\('\/api\/gen2\/autonomy\/activity'\)/);
   assert.match(page, /id="melFullFeedback"/);
-  for (const label of ['MAX 100 %', 'Cycle MEL']) assert.ok(page.includes("'" + label + "',qs('#melFullFeedback'))"), label);
+  assert.ok(page.includes("'Cycle MEL',qs('#melFullFeedback'))"), 'Cycle MEL');
+  assert.match(page, /id="max2LaunchFeedback"/);
+  assert.match(page, /autonomyAction\(topMax,[^\n]*'MAX2',feedback\)/);
+  assert.match(page, /const feedback=qs\('#max2LaunchFeedback'\)/);
   const api = await readFile(new URL('../src/evolution/autonomy-api.js', import.meta.url), 'utf8');
   assert.match(api, /'\/api\/gen2\/autonomy\/activity'/);
 });
 
 test('header buttons follow the real control state and never act during a release pause', async () => {
   const page = await readFile(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
-  assert.match(page, /'MAX en attente \(pause\)'/);
+  assert.match(page, /'MAX2 en attente · Arrêter'/);
+  assert.match(page, /'Lancer MAX2'/);
   assert.match(page, /max\.disabled=releasePause/);
   assert.match(page, /pause\.disabled=releasePause/);
   assert.match(page, /NEW_RELEASE_AWAITING_OWNER_LAUNCH/);
