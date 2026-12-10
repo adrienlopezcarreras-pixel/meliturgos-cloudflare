@@ -29,7 +29,7 @@ export function buildMax2LocalMandate(response, evidence) {
   if(models.some(v=>!v)||models[0].model.toLowerCase()===models[1].model.toLowerCase()||
      models[0].modelDigest===models[1].modelDigest) return null;
   const {jobId,candidateSha,workerSha,teacherRequestId}=identity;
-  return {enabled:true,max2_cutover:{schema:'mel.max2.cutover-request/v1',confirm:true,
+  return {enabled:true,max2_reviewed_owner_control_version:identity.ownerControlVersion,max2_cutover:{schema:'mel.max2.cutover-request/v1',confirm:true,
     jobId,candidateSha,workerSha,teacherRequestId,safetyReviewDigest:evidence.safetyReviewDigest,
     executionPolicy:'LOCAL_ONLY',localPublication:false,modelSpecs:models.slice(0,2),
     implementationSpec:models[2],ttlMinutes:evidence.ttlMinutes}};

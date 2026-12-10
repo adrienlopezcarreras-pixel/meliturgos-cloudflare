@@ -423,5 +423,21 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
  metadata.local_compute_telemetry.cpu_percent=10;
  job.status='WAITING_TEACHER';body=await (await read()).json();assert.equal(body.code,'MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');
  job.status='TEACHER_APPROVED';control.paused=true;body=await (await read()).json();assert.equal(body.code,'MAX2_OWNER_LAUNCH_REQUIRED');
+ // A UI-reviewed version cannot be reused after a later owner change.
+ control.paused=false;
+ const specs=[1,2,3].map(n=>({model:'model:'+n,modelDigest:String(n).repeat(64),deviceId:'pc',outputLimit:256}));
+ const cutover={schema:'mel.max2.cutover-request/v1',confirm:true,jobId:'job-1',candidateSha:candidate,workerSha:sha,
+  teacherRequestId:'teacher-1',safetyReviewDigest:digest,executionPolicy:'LOCAL_ONLY',localPublication:false,
+  modelSpecs:specs.slice(0,2),implementationSpec:specs[2],ttlMinutes:20};
+ const post=(version,grant=cutover)=>maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max',{
+  method:'POST',headers:{authorization:authHeader(),'content-type':'application/json'},
+  body:JSON.stringify({enabled:true,max2_reviewed_owner_control_version:version,max2_cutover:grant})}),env,opts);
+ body=await(await post(2)).json();assert.equal(body.code,'MAX2_REVIEW_CHANGED');
+ body=await(await post(0)).json();assert.equal(body.code,'MAX2_REVIEW_BINDING_INVALID');
+ metadata.local_compute_telemetry.cpu_percent=15;
+ body=await(await post(1)).json();assert.equal(body.reason_detail,'CPU_AT_OR_ABOVE_TARGET');
+ metadata.local_compute_telemetry.cpu_percent=10;
+ body=await(await post(1,{...cutover,implementationSpec:{...specs[2],deviceId:'other-pc'}})).json();
+ assert.equal(body.code,'MAX2_REVIEW_DEVICE_CHANGED');
  assert.equal(f.aiCalls.length,0);
 });
