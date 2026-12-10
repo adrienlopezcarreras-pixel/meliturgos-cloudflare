@@ -23,3 +23,17 @@ test('MAX refusal explains actual bounded launch blockers without displaying arb
   assert.doesNotMatch(message,/private arbitrary message/);
   assert.equal(apiErrorMessage({code:'AUTONOMY_LAUNCH_GATE_BLOCKED'},409),'Activation refusée');
 });
+
+test('MAX2 local readiness errors explain the exact known blocker and never echo unknown detail',async()=>{
+  const page=await readFile(new URL('../src/pages/full-interface-v2.js',import.meta.url),'utf8');
+  const fn=page.slice(page.indexOf('function apiErrorMessage'),page.indexOf('function rawFetch'));
+  const apiErrorMessage=new Function(fn+'\nreturn apiErrorMessage;')();
+  const explain=reason_detail=>apiErrorMessage({code:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',reason_detail},409);
+  assert.match(explain('CPU_AT_OR_ABOVE_TARGET'),/strictement inférieure à 15 %/);
+  assert.match(explain('OWNER_PROFILE_NOT_LIGHT'),/Sélectionner le profil léger/);
+  assert.match(explain('EFFECTIVE_PROFILE_NOT_LIGHT'),/profil effectif/);
+  assert.match(explain('CPU_SAMPLE_INVALID'),/Mesure CPU absente ou invalide/);
+  assert.match(explain('IDLE_SLOT_NOT_CONFIRMED'),/créneau local inactif/);
+  assert.match(explain('unexpected-sensitive-value'),/Aucun repli distant/);
+  assert.doesNotMatch(explain('unexpected-sensitive-value'),/unexpected-sensitive-value/);
+});
