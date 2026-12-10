@@ -99,6 +99,8 @@ test('preview bootstrap discovers without writes and initializes only exact iden
    anchor=true;
    return Response.json({ok:true,schema,anchor_verified:true,runtime_enabled:false,reconciliation_authorized:false});
   }
+  const expectedEpoch=new URL(url).searchParams.get('expected_epoch');
+  if(expectedEpoch!==null&&expectedEpoch!==epoch)return new Response('',{status:409});
   return Response.json({ok:true,schema,object_id:objectId,identity_pinned:true,anchor_verified:anchor,runtime_enabled:false,reconciliation_authorized:false});
  };
  const args={sha,password:'fixture',fetchImpl};
@@ -112,6 +114,9 @@ test('preview bootstrap discovers without writes and initializes only exact iden
  assert.equal(calls.filter(m=>m==='POST').length,1);
  calls=[];
  assert.equal((await provePreviewBootstrap({...args,input:init})).ok,true);
+ assert.ok(calls.every(m=>m==='GET'));
+ calls=[];
+ assert.equal((await provePreviewBootstrap({...args,input:{...init,epoch:'d'.repeat(32)}})).ok,false);
  assert.ok(calls.every(m=>m==='GET'));
  calls=[];
  assert.equal((await provePreviewBootstrap({...args,input:init,sha:'d'.repeat(40)})).ok,false);

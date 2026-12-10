@@ -30,7 +30,8 @@ export async function provePreviewBootstrap({input,sha,password,fetchImpl=fetch}
  const status=(v)=>exact(v,['ok','schema','object_id','identity_pinned','anchor_verified','runtime_enabled','reconciliation_authorized'])&&v.ok===true&&v.schema===SCHEMA&&HEX64.test(v.object_id)&&typeof v.identity_pinned==='boolean'&&typeof v.anchor_verified==='boolean'&&v.runtime_enabled===false&&v.reconciliation_authorized===false;
  try{
   if(!await exactSha())return fail('PREVIEW_BOOTSTRAP_SHA_MISMATCH');
-  const before=await request(ROUTE);
+  const statusRoute=input.mode==='initialize'?ROUTE+'?expected_epoch='+input.epoch:ROUTE;
+  const before=await request(statusRoute);
   if(!status(before))return fail('PREVIEW_BOOTSTRAP_STATUS_INVALID');
   if(input.mode==='discover'){
    if(!await exactSha())return fail('PREVIEW_BOOTSTRAP_SHA_MISMATCH');
@@ -42,7 +43,7 @@ export async function provePreviewBootstrap({input,sha,password,fetchImpl=fetch}
    const ack=await request(ROUTE,'POST',{schema:SCHEMA,decision:DECISION,object_id:input.objectId,epoch:input.epoch});
    if(!exact(ack,['ok','schema','anchor_verified','runtime_enabled','reconciliation_authorized'])||ack.ok!==true||ack.schema!==SCHEMA||ack.anchor_verified!==true||ack.runtime_enabled!==false||ack.reconciliation_authorized!==false)return fail('PREVIEW_BOOTSTRAP_ACK_INVALID');
   }
-  const after=await request(ROUTE);
+  const after=await request(statusRoute);
   if(!status(after)||after.object_id!==input.objectId||!after.identity_pinned||!after.anchor_verified||!await exactSha())return fail('PREVIEW_BOOTSTRAP_READBACK_UNVERIFIED');
   return {ok:true,mode:'initialize',object_id:after.object_id,identity_pinned:true,anchor_verified:true,runtime_enabled:false,reconciliation_authorized:false};
  }catch{return fail('PREVIEW_BOOTSTRAP_UNAVAILABLE');}

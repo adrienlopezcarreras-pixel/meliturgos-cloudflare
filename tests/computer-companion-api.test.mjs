@@ -1380,5 +1380,12 @@ test('historical server replay fence is explicit, immutable, survives row deleti
  const observed=await maybeHandleComputerApi(ownerRequest(route),pinned);
  assert.equal(observed.headers.get('cache-control'),'no-store');
  assert.equal((await observed.json()).anchor_verified,true);
+ const exactEpoch=await maybeHandleComputerApi(ownerRequest(route+'?expected_epoch='+epoch),pinned);
+ assert.equal(exactEpoch.status,200);assert.equal((await exactEpoch.json()).anchor_verified,true);
+ for(const suffix of ['?expected_epoch='+ 'c'.repeat(32),'?expected_epoch='+epoch+'&expected_epoch='+epoch]){
+  const rejected=await maybeHandleComputerApi(ownerRequest(route+suffix),pinned);
+  assert.equal(rejected.status,409);assert.equal((await rejected.json()).code,'HISTORICAL_BOOTSTRAP_EPOCH_MISMATCH');
+ }
+ assert.equal((await maybeHandleComputerApi(ownerRequest(route+'?expected_epoch='+epoch),env)).status,409);
  assert.equal(writes,1);
 });
