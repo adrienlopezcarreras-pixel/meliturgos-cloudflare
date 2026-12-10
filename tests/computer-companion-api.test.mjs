@@ -1283,5 +1283,10 @@ test('historical server replay fence is explicit, immutable, survives row deleti
   await insert('00000000-0000-0000-0000-0000000000ac');
   assert.deepEqual(await (await invoke()).json(),record);
   assert.deepEqual(await (await maybeHandleComputerApi(ownerRequest(query),env)).json(),record);
+  await DB.prepare('DROP TRIGGER computer_historical_fence_no_requeue').run();
+  const missing=await maybeHandleComputerApi(ownerRequest(query),env);
+  assert.equal(missing.status,503);
+  assert.equal((await missing.json()).code,'HISTORICAL_FENCE_TRIGGER_PROOF_MISSING');
+  assert.equal((await invoke()).status,503);
  }finally{DB.close()}
 });
