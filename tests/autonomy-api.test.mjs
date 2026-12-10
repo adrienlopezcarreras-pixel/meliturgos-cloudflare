@@ -377,3 +377,51 @@ test('MAX2 status presentation preserves observed veto when control is repainted
   paint.renderAutonomy({control});
   assert.equal(qs('#autonomyBadge').textContent,'MAX ARMÉ');
 });
+
+test('authenticated MAX2 initial cutover draft uses only exact local evidence and never writes or invokes',async()=>{
+ const sha='a'.repeat(40),candidate='b'.repeat(40),digest='c'.repeat(64),at=Date.now()-100;
+ const f=fixture();
+ const control={paused:false,max_autonomy:true,owner_control_version:1,launch_approved_sha:sha,
+  launch_gate_digest:digest,updated_at:at};
+ const request={type:'MEL_TEACHER_REVIEW_REQUEST',request_id:'teacher-1',target_sha:candidate,
+  candidate:{branch:CANDIDATE_BRANCH,sha:candidate},provenance:{job_id:'job-1'},
+  spec:{execution_policy:'LOCAL_ONLY',code_generation_allowed:false},council:{status:'DEGRADED',development_allowed:false}};
+ const job={id:'job-1',status:'TEACHER_APPROVED',requested_by:'mel-autonomy',updated_at:at,
+  plan_json:JSON.stringify({max2_execution_policy:'LOCAL_ONLY',preflight:{execution_policy:'LOCAL_ONLY',
+   provider_invocation_attempted:false,cloud_fallback_allowed:false,council:{degraded:true,development_allowed:false}}}),
+  result_json:JSON.stringify({teacher_bridge:{status:'ANSWERED',request,evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:candidate},
+   review:{request_id:'teacher-1',target_sha:candidate,verdict:'APPROVE_PLAN',development_allowed:true}}})};
+ const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',
+  local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_heartbeat_at:at,
+  local_compute_telemetry:{observed_at:at,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+ const device=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:at,metadata:JSON.stringify(metadata)});
+ const queries=[];
+ const DB={prepare(sql){
+  queries.push(sql);assert.match(sql,/^SELECT /i);assert.doesNotMatch(sql,/mel_ai_neuron|computer_commands/);
+  const row=()=>sql.includes('dev_bridge_state')?{status:'RUNNING',last_seen:at,metadata_json:JSON.stringify(control)}:
+    sql.includes('dev_jobs')?job:device();
+  return {all:async()=>({results:[row()]}),bind:()=>({first:async()=>row()})};
+ }};
+ const env={...f.env,DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',
+  MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha};
+ const forbidden=()=>assert.fail('read-only draft cannot launch or invoke');
+ const opts={prepareLaunch:forbidden,waitUntil:forbidden,fetchImpl:forbidden};
+ const read=(id='job-1',auth=true)=>maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max?job_id='+encodeURIComponent(id),
+  {headers:auth?{authorization:authHeader()}: {}}),env,opts);
+ assert.equal((await read('job-1',false)).status,401);assert.equal(queries.length,0);
+ assert.equal((await read('bad id')).status,400);assert.equal(queries.length,0);
+ let response=await read(),body=await response.json();
+ assert.equal(response.status,200,JSON.stringify(body));assert.equal(body.code,'MAX2_INITIAL_CUTOVER_DRAFT');
+ assert.equal(body.draft.confirm,false);assert.equal(body.draft.jobId,'job-1');assert.equal(body.draft.candidateSha,candidate);
+ assert.equal(body.draft.workerSha,sha);assert.equal(body.draft.teacherRequestId,'teacher-1');assert.equal(body.device_id,'pc');
+ assert.equal(body.activation_authorized,false);assert.equal(body.provider_invocation_attempted,false);
+ assert.equal(Object.hasOwn(body.draft,'safetyReviewDigest'),false);assert.equal(Object.hasOwn(body.draft,'modelSpecs'),false);
+ const {normalizeMax2CutoverRequest}=await import('../src/evolution/max2-owner-cutover.js');
+ assert.equal(normalizeMax2CutoverRequest(body.draft),null);
+ metadata.local_compute_telemetry.cpu_percent=15;
+ body=await (await read()).json();assert.equal(body.code,'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');assert.equal(body.reason_detail,'CPU_AT_OR_ABOVE_TARGET');
+ metadata.local_compute_telemetry.cpu_percent=10;
+ job.status='WAITING_TEACHER';body=await (await read()).json();assert.equal(body.code,'MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');
+ job.status='TEACHER_APPROVED';control.paused=true;body=await (await read()).json();assert.equal(body.code,'MAX2_OWNER_LAUNCH_REQUIRED');
+ assert.equal(f.aiCalls.length,0);
+});
