@@ -936,10 +936,21 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   const currentRepository = currentAutonomyRepository(jobRepository, activityEpoch, { singleFlight: true });
   const focused = Boolean(onlyJobId);
   globalThis.__melTickStage = 'teacher-replies';
-  const reconciliation = focused && !repairOnly && !only ? { ok: true, applied: [], skipped: 'FOCUSED_JOB' } : await reconcileRuntimeTeacherReplies({ repository: currentRepository, env, fetchImpl, localOnly:only, onlyJobId:only?onlyJobId:null, beforeWrite:only?async job=>{
-      const admission=await inspectMax2PreTeacherAdmission({env,repository:new D1DevJobRepository(env?.DB),job,runtimeLeaseOwner,signal:runtimeSignal,purpose:'mirror'});
+  // MAX2 reply writes use the canonical lease/owner/CAS fence in the same
+  // D1 statement, not just a pre-write authority snapshot.
+  const canonicalTeacherRepo = only ? new D1DevJobRepository(env?.DB) : null;
+  const teacherRepository = only ? {
+    list: () => currentRepository.list(),
+    get: id => currentRepository.get(id),
+    update: async (id, patch, options = {}) => {
+      const job = options.expected;
+      if (job?.id !== id) throw Object.assign(new Error('JOB_UPDATE_CONFLICT'),{code:'JOB_UPDATE_CONFLICT'});
+      const admission=await inspectMax2PreTeacherAdmission({env,repository:canonicalTeacherRepo,job,runtimeLeaseOwner,signal:runtimeSignal,purpose:'mirror'});
       if(!admission.allowed)throw Object.assign(new Error(admission.code),{code:admission.code});
-    }:null }).catch((error) => ({
+      return canonicalTeacherRepo.scopeAutonomyRuntimeWrites({owner:runtimeLeaseOwner,controlVersion:admission.ownerControlVersion,signal:runtimeSignal}).update(id,patch,options);
+    },
+  } : currentRepository;
+  const reconciliation = focused && !repairOnly && !only ? { ok: true, applied: [], skipped: 'FOCUSED_JOB' } : await reconcileRuntimeTeacherReplies({ repository: teacherRepository, env, fetchImpl, localOnly:only, onlyJobId:only?onlyJobId:null }).catch((error) => ({
     ok: false,
     error: error?.code || error?.message || 'TEACHER_RECONCILE_FAILED',
     applied: [],
