@@ -59,7 +59,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   const policy=readMax2OneClickPolicy(env),control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
   if(!max2OneClickIntentMatches(intent,control,policy))return wait('MAX2_LOCAL_TEACHER_OWNER_INTENT_REQUIRED');
   const spec=policy.modelSpecs[0],bridge=job.result_json.teacher_bridge,request=bridge.request;
-  if(!id(request.request_id)||!exactSha(intent.workerSha))return wait('MAX2_LOCAL_TEACHER_IDENTITY_INVALID');
+  if(!id(request.request_id)||!exactSha(intent.workerSha)||request.candidate.repository!==String(env.MEL_GITHUB_REPOSITORY||'adrienlopezcarreras-pixel/meliturgos-cloudflare'))return wait('MAX2_LOCAL_TEACHER_IDENTITY_INVALID');
   const identity={jobId:job.id,requestId:request.request_id,candidateSha:request.target_sha,
     workerSha:intent.workerSha,ownerControlVersion:intent.ownerControlVersion,
     model:spec.model,modelDigest:spec.modelDigest,deviceId:spec.deviceId,
@@ -112,7 +112,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
   async function observe(){
    const {j,record}=await current();
    if(!record)return wait('MAX2_LOCAL_TEACHER_RECEIPT_ABSENT');
-   if(!await authorized(j)||!same(record.identity,identity)||record.requestDigest!==requestDigest||
+   if(!await authorized(j)||record.schema!=='mel.max2.local-teacher-receipt/v1'||!same(record.identity,identity)||record.requestDigest!==requestDigest||
       !id(record.commandId)||!id(record.sessionId)||!digest(record.planDigest)||
       !Number.isSafeInteger(record.deadlineAt))return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
    const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
