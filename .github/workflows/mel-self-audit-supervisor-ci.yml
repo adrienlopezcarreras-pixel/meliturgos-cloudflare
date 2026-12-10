@@ -2,23 +2,7 @@ name: mel-self-audit-supervisor-ci
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'src/diagnostics/self-audit-supervisor.js'
-      - 'src/diagnostics/domain-audit.js'
-      - 'tests/domain-audit.test.mjs'
-      - 'src/diagnostics/error-ledger.js'
-      - 'src/diagnostics/outcome-loop.js'
-      - 'tests/error-ledger.test.mjs'
-      - 'tests/outcome-loop.test.mjs'
-      - 'src/capabilities/self-audit-capability.js'
-      - 'src/capabilities/default-bus.js'
-      - 'src/index.js'
-      - 'src/roadmap/master-roadmap.js'
-      - 'wrangler.jsonc'
-      - 'tests/gen2/self-audit-supervisor.test.mjs'
-      - '.github/workflows/mel-self-audit-supervisor-ci.yml'
+  # Canonical main pushes are owned by linux-main-specialized-ci.
 
 permissions:
   contents: read

@@ -9,7 +9,6 @@ on:
   # Automatic PR qualification is owned by Linux Contracts CI.
   push:
     branches:
-      - main
       - 'fix/shardvault-*'
     paths:
       - 'src/continuity/shardvault-runtime.js'

@@ -59,6 +59,7 @@ on:
       - 'src/learning-entry.js'
       - 'scripts/ci/run-max2-receipt-lab.sh'
       - '.github/workflows/candidate-fast-forward.yml'
+      - '.github/workflows/linux-main-specialized-ci.yml'
       - '.github/workflows/cloud-bridge-auth-ci.yml'
       - '.github/workflows/cloudflare-api-relay.yml'
       - '.github/workflows/companion-benchmark-ui-ci.yml'

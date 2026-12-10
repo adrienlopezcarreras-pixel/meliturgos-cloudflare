@@ -10,7 +10,6 @@ on:
   # Automatic PR qualification is owned by Linux Contracts CI.
   push:
     branches:
-      - main
       - 'audit/final-hardening-cleanup-20261007'
     paths:
       - 'src/media/**'

@@ -31,6 +31,7 @@ test('release-only changes keep ShardVault PR checks without redundant post-merg
   const pr = read('linux-contracts-ci.yml').split('  workflow_dispatch:')[0];
   assert.doesNotMatch(ci, /^  pull_request:/m);
   const push = ci.slice(ci.indexOf('  push:'), ci.indexOf('concurrency:'));
+  assert.doesNotMatch(push,/branches:\n      - main\n/);
   for (const p of ['.github/workflows/deploy-cloudflare-release.yml', 'scripts/release-autonomy-deep-proof.sh']) {
     assert.ok(pr.includes("'" + p + "'"), p);
     assert.ok(!push.includes("'" + p + "'"), p);

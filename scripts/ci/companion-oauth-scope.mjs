@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import {mainSpecializedPaths} from './linux-contracts-plan.mjs';
 
 const RELEASE = 'tests/release-weekly-heavy-proofs.test.mjs';
 // PR-only policy tests still need the full lane even without a main push trigger.
@@ -8,9 +9,8 @@ const POLICY = 'tests/companion-ci-concurrency.test.mjs';
 export function requiresFullOAuth(paths, workflow) {
   // Only release-contract-triggered PRs are eligible for the short lane.
   if (!Array.isArray(paths) || !paths.length || !paths.includes(RELEASE) || paths.includes(POLICY)) return true;
-  const section = workflow.match(/^  push:\n    branches: \[main\]\n    paths:\n((?:      - '[^'\n]+'\n)+)/m);
-  if (!section) return true;
-  const patterns = [...section[1].matchAll(/^      - '([^']+)'$/gm)].map(m => m[1]);
+  if (!/^  workflow_call:/m.test(workflow)) return true;
+  const patterns=mainSpecializedPaths['companion-auth-bootstrap-ci'];
   if (!patterns.includes('.github/workflows/companion-auth-bootstrap-ci.yml') ||
       !patterns.includes('scripts/ci/companion-oauth-scope.mjs')) return true;
   // Unknown glob forms are not eligible for optimization.

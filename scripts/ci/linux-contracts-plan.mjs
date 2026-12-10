@@ -1247,6 +1247,7 @@ export const families = [
   "name": "candidate-fast-forward",
   "paths": [
     ".github/workflows/candidate-fast-forward.yml",
+    ".github/workflows/linux-main-specialized-ci.yml",
     "scripts/ci/candidate-sync-coalescence.mjs",
     "scripts/ci/main-release-path-policy.json",
     "tests/ci-candidate-sync-coalescence.test.mjs",
@@ -1447,4 +1448,122 @@ export function selectCampaigns(changed,{manual=false}={}) {
  // Unexpected or empty change sets fail closed rather than silently dropping a gate.
  const evidence=changed.some(p=>evidencePaths.some(g=>pathMatches(g,p)));
  return linux||evolution||evidence?{linux,evolution}:{linux:true,evolution:true};
+}
+
+
+// Exact main-push policy migrated from the four independent legacy workflows.
+export const mainSpecializedPaths = {
+  "mel-self-audit-supervisor-ci": [
+    "src/diagnostics/self-audit-supervisor.js",
+    "src/diagnostics/domain-audit.js",
+    "tests/domain-audit.test.mjs",
+    "src/diagnostics/error-ledger.js",
+    "src/diagnostics/outcome-loop.js",
+    "tests/error-ledger.test.mjs",
+    "tests/outcome-loop.test.mjs",
+    "src/capabilities/self-audit-capability.js",
+    "src/capabilities/default-bus.js",
+    "src/index.js",
+    "src/roadmap/master-roadmap.js",
+    "wrangler.jsonc",
+    "tests/gen2/self-audit-supervisor.test.mjs",
+    ".github/workflows/mel-self-audit-supervisor-ci.yml"
+  ],
+  "mel-media-02-ci": [
+    "audit/final-hardening-cleanup-20261007",
+    "src/media/**",
+    "src/capabilities/creative-media-capabilities.js",
+    "src/capabilities/default-bus.js",
+    "browser-companion/runtime/**",
+    "wrangler.jsonc",
+    "src/roadmap/master-roadmap.js",
+    "tests/*media*.test.mjs",
+    "tests/procedural-audio-capabilities.test.mjs",
+    "tests/chat-audio-video-execution.test.mjs",
+    "scripts/verify-chat-media-browser.mjs",
+    "scripts/verify-public-media-provider.mjs",
+    "tests/fixtures/media/**",
+    "src/api/*media*.js",
+    "src/search/image-search.js",
+    "tests/image-subject-resolution.test.mjs",
+    "src/pages/chat-rich-renderer.js",
+    "src/visual-final-entry.js",
+    ".github/workflows/workers-ai-zero-cost-proof-refresh.yml"
+  ],
+  "shardvault-ci": [
+    "fix/shardvault-*",
+    "src/continuity/shardvault-runtime.js",
+    "src/continuity/shardvault-memory-export.js",
+    "src/continuity/sovereign-regeneration-bundle.js",
+    "src/portability/system-bundle.js",
+    "tests/gen2/sovereign-regeneration-bundle.test.mjs",
+    "src/continuity/autonomous-repositories.js",
+    "shardvault/**",
+    "tests/shardvault-*.test.mjs",
+    ".github/workflows/shardvault-github-code-mirror.yml",
+    "src/platform/github-action-relay.js",
+    "wrangler.jsonc",
+    "src/continuity/shardvault-code-target-policy.js",
+    "src/evolution/launch-readiness.js",
+    "scripts/fulfill-preview-code-mirror.mjs",
+    ".github/workflows/deploy-candidate-preview.yml",
+    "tests/release-shardvault-prep.test.mjs",
+    "package.json",
+    "package-lock.json"
+  ],
+  "companion-auth-bootstrap-ci": [
+    "src/companion-auth/**",
+    "src/devices/companion-mcp-oauth.js",
+    "src/devices/companion-mcp-integration.js",
+    "wrangler.companion-auth.jsonc",
+    "wrangler.jsonc",
+    "scripts/check-companion-auth-deploy.mjs",
+    "scripts/check-companion-powershell-discovery.mjs",
+    "scripts/check-companion-resource-stage.mjs",
+    "scripts/verify-production-companion-mcp.mjs",
+    "scripts/ci/companion-oauth-scope.mjs",
+    "tests/companion-mcp-oauth.test.mjs",
+    "scripts/prepare-companion-auth-release.mjs",
+    "scripts/read-production-provenance.mjs",
+    "package.json",
+    "package-lock.json",
+    "tests/companion-auth-bootstrap.test.mjs",
+    "tests/companion-auth-consent-page.test.mjs",
+    "tests/companion-auth-consent-scopes.test.mjs",
+    "tests/companion-auth-github-owner.test.mjs",
+    "tests/companion-auth-github-json.test.mjs",
+    "tests/companion-auth-github-client-id.test.mjs",
+    "tests/companion-auth-github-pkce.test.mjs",
+    "tests/companion-auth-github-exchange.test.mjs",
+    "tests/companion-auth-github-authorize.test.mjs",
+    "tests/companion-auth-github-ready.test.mjs",
+    "tests/companion-mcp-cloudflare-oauth.test.mjs",
+    ".github/workflows/companion-auth-bootstrap-ci.yml"
+  ]
+};
+export const mainSpecializedOrchestration = [".github/workflows/linux-main-specialized-ci.yml","scripts/ci/linux-contracts-plan.mjs"];
+
+export function selectMainSpecialized(changed,{files=[],unknown=false}={}){
+ if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string')||!Array.isArray(files))throw Error('invalid main specialized inputs');
+ const all=unknown||!changed.length||changed.some(p=>mainSpecializedOrchestration.includes(p));
+ const active=Object.keys(mainSpecializedPaths).filter(n=>all||changed.some(p=>mainSpecializedPaths[n].some(g=>pathMatches(g,p))));
+ const selected=active.length?active:Object.keys(mainSpecializedPaths);
+ const tests=new Set(),syntax=new Set();
+ let install=false,check=false,security=false,full=false,mediaBrowser=false;
+ for(const n of selected){
+  if(n==='companion-auth-bootstrap-ci')continue;
+  const f=families.find(x=>x.name===n);
+  if(!f)throw Error('missing specialized family '+n);
+  for(const t of f.tests){
+   if(t.includes('*')){
+    const matches=files.filter(p=>pathMatches(t,p));
+    if(!matches.length)throw Error('missing test glob '+t);
+    for(const p of matches)tests.add(p);
+   }else tests.add(t);
+  }
+  for(const p of f.syntax||[])syntax.add(p);
+  install ||= !!f.install; check ||= !!f.check; security ||= !!f.security;
+  full ||= !!f.full; mediaBrowser ||= !!f.mediaBrowser;
+ }
+ return {families:selected,tests:[...tests].sort(),syntax:[...syntax].sort(),install,check,security,full,mediaBrowser,oauth:selected.includes('companion-auth-bootstrap-ci')};
 }
