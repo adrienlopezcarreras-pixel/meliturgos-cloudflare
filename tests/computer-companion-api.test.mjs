@@ -1108,13 +1108,21 @@ test('opted-in expired single snapshot archives without accepting result; other 
    [{...plan,cleanup_on_completion:true},'COMPUTER_AGENT_TIMEOUT',null,'ui.snapshot',false],
    [{...plan,steps:[{action:'system.exec'}]},'COMPUTER_AGENT_TIMEOUT',null,'ui.snapshot',false],
    [plan,'COMPUTER_AGENT_TIMEOUT',null,'keyboard.type',false],
-   [plan,'COMPUTER_AGENT_TIMEOUT','{"outputs":[]}','ui.snapshot',false]
+   [plan,'COMPUTER_AGENT_TIMEOUT','{"outputs":[]}','ui.snapshot',false],
+   // A multi-step plan is not a single read-only observation.
+   [{...plan,steps:[{action:'ui.snapshot'},{action:'ui.snapshot'}]},'COMPUTER_AGENT_TIMEOUT',null,'ui.snapshot',false],
+   [{...plan,steps:[{action:'ui.snapshot'},{action:'keyboard.type'}]},'COMPUTER_AGENT_TIMEOUT',null,'ui.snapshot',false],
+   // Reject duplicate snapshot outputs and mixed outputs, even for an exact snapshot plan.
+   [plan,'COMPUTER_AGENT_TIMEOUT',null,['ui.snapshot','ui.snapshot'],false],
+   [plan,'COMPUTER_AGENT_TIMEOUT',null,['ui.snapshot','keyboard.type'],false],
+   [plan,'COMPUTER_AGENT_TIMEOUT',null,[],false],
+   [plan,'COMPUTER_AGENT_TIMEOUT',null,[null],false]
   ];
   for(const [index,[p,error,stored,action,allowed]] of cases.entries()){
    const id='00000000-0000-0000-0000-'+String(index+1).padStart(12,'0');
    await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,device,'session',JSON.stringify(p),'FAILED',now-3000,now-2000,now-1000,stored,error).run();
    for(let n=0;n<2;n++){
-    const response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/result',{method:'POST',headers:{authorization:'Bearer '+token,'x-mel-computer-id':device,'content-type':'application/json'},body:JSON.stringify({command_id:id,ok:false,receipt_recovery:'observation-archive-v1',result:{outputs:[{action,window_title:'PRIVATE_FIXTURE'}]}})}),env);
+    const response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/result',{method:'POST',headers:{authorization:'Bearer '+token,'x-mel-computer-id':device,'content-type':'application/json'},body:JSON.stringify({command_id:id,ok:false,receipt_recovery:'observation-archive-v1',result:{outputs:(Array.isArray(action)?action:[action]).map(value=>value===null?null:{action:value,window_title:'PRIVATE_FIXTURE'})}})}),env);
     assert.equal(response.status,200);
     assert.deepEqual(await response.json(),{ok:true,command_id:id,computer_id:device,disposition:allowed?'archive_expired_observation':'quarantine_terminal_receipt',executed:null,verified:false});
    }
