@@ -283,6 +283,21 @@ try {
     catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_HISTORY_MARKER_PIN') { throw };$denied=$true }
     Assert-True $denied 'PACKAGED_V2_HISTORICAL_MARKER_PIN_MISMATCH'
     Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_HISTORICAL_MARKER_UNCHANGED'
+    # No callback or path supplied by the client: native source reads the
+    # exact DPAPI marker written by this packaged PowerShell engine.
+    $typedRead=Get-MethodExact $journalType 'ReadImmediateMarkerTerminal'
+    $typedArgs=[object[]]@($markerHash,$ComputerId,[int]$PID,[int]$sessionId,$fields.client_sha256,$historyQuery,$fields.native_sha256,$fields.engine_sha256)
+    $typedTerminal=Invoke-Internal $typedRead $preparedJournal $typedArgs
+    Assert-True ($typedTerminal.GetType().GetField('Revision',$flags).GetValue($typedTerminal) -eq 2) 'PACKAGED_V2_TYPED_NATIVE_MARKER_RECEIPT'
+    $statusType=$assembly.GetType('ViaLocalStatusIpc',$true)
+    $typedSource=$statusType.GetMethod('CreateImmediateMarkerReceiptSource',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    if ($null -eq $typedSource) { throw 'PACKAGED_TYPED_RECEIPT_SOURCE_MISSING' }
+    $sourceArgs=[object[]]@($preparedJournal,$markerHash,$ComputerId,[int]$PID,[int]$sessionId,$fields.client_sha256,$fields.native_sha256,$fields.engine_sha256)
+    $source=$typedSource.Invoke($null,(Get-ClrArguments $sourceArgs))
+    $reply=$source.Invoke($historyQuery.PSObject.BaseObject)
+    Assert-True ($reply.GetType().GetField('EvidenceHash',$flags).GetValue($reply) -ceq $typedTerminal.GetType().GetField('EvidenceHash',$flags).GetValue($typedTerminal)) 'PACKAGED_V2_TYPED_RECEIPT_SOURCE_EXACT'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_TYPED_RECEIPT_MARKER_UNCHANGED'
+
 
   } else {
     Write-Host 'PACKAGED_V2_MARKER_ADAPTER_INTERACTIVE_CASE_SKIPPED_SESSION_ZERO'

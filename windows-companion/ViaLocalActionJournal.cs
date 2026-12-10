@@ -575,6 +575,119 @@ internal sealed class ViaLocalActionJournal
         });
     }
 
+    // Canonical compact JSON emitted by the ordered PowerShell V2 writer.
+    // Accept only this narrow ASCII grammar: exact field order, no escaped
+    // names/values, duplicate fields, alternate numbers or trailing bytes.
+    sealed class ImmediateMarkerReader
+    {
+        readonly string raw;
+        int offset;
+        internal ImmediateMarkerReader(byte[] bytes)
+        {
+            if(bytes==null||bytes.Length==0||bytes.Length>MaxEvidence)
+                throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_SIZE");
+            raw=Decode(bytes);
+        }
+        void Expect(string token)
+        {
+            if(offset>raw.Length-token.Length||
+                String.CompareOrdinal(raw,offset,token,0,token.Length)!=0)
+                throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_JSON");
+            offset+=token.Length;
+        }
+        internal string Field(string name,bool first)
+        {
+            Expect((first?"":",")+"\""+name+"\":\"");
+            int start=offset;
+            while(offset<raw.Length&&raw[offset]!='"') {
+                char c=raw[offset++];
+                if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+                    (c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'))
+                    throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_STRING");
+            }
+            if(offset==start)throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_STRING");
+            string value=raw.Substring(start,offset-start);Expect("\"");return value;
+        }
+        internal long Number(string name)
+        {
+            Expect(",\""+name+"\":");
+            int start=offset;
+            while(offset<raw.Length&&raw[offset]>='0'&&raw[offset]<='9')offset++;
+            return Positive(raw.Substring(start,offset-start));
+        }
+        internal void Begin() { Expect("{"); }
+        internal void BeginFields() { Expect(",\"activation_fields\":{"); }
+        internal void End()
+        {
+            Expect("}}");
+            if(offset!=raw.Length)throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_TRAILING");
+        }
+    }
+
+    // Read the original protected marker from the same directory as the
+    // retained engine lane. The marker hash/device/PID/session must be
+    // independently pinned by the authorized native host, never by a query.
+    // This is not a reconciliation authorization or an action admission.
+    internal TerminalCandidate ReadImmediateMarkerTerminal(string approvedMarkerHash,
+        string approvedDevice,int approvedEnginePID,int approvedSession,string approvedClientHash,
+        ViaLocalActionReceiptContract.Query query,string currentNativeHash,string currentEngineHash)
+    {
+        if(!Hex(approvedMarkerHash,64)||approvedDevice==null||approvedDevice.Length==0||
+            approvedEnginePID<=0||approvedSession<=0||!Hex(approvedClientHash,64)||!Hex(currentNativeHash,64)||
+            !Hex(currentEngineHash,64)||currentNativeHash==currentEngineHash)
+            throw new ArgumentException("LOCAL_IMMEDIATE_MARKER_PIN");
+        string directory=Path.GetDirectoryName(laneLock);
+        CheckDirectory(directory);
+        string marker=Path.Combine(directory,"via-local-slot-unreconciled.v1");
+        CheckLeaf(marker);
+        using(var stream=new FileStream(marker,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+            long length=stream.Length;
+            if(length<=0||length>MaxEvidence)throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_SIZE");
+            byte[] cipher=new byte[(int)length];byte[] plain=null;
+            try {
+                int offset=0;
+                while(offset<cipher.Length) {
+                    int count=stream.Read(cipher,offset,cipher.Length-offset);
+                    if(count<=0)throw new EndOfStreamException();
+                    offset+=count;
+                }
+                if(stream.Length!=length||Hash(cipher)!=approvedMarkerHash)
+                    throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_PIN");
+                plain=ProtectedData.Unprotect(cipher,null,DataProtectionScope.CurrentUser);
+                var reader=new ImmediateMarkerReader(plain);
+                reader.Begin();
+                string schema=reader.Field("schema",true),state=reader.Field("state",false);
+                string device=reader.Field("device_id",false),action=reader.Field("action_id",false);
+                long attempt=reader.Number("attempt");
+                string payload=reader.Field("payload_sha256",false),target=reader.Field("target_sha256",false);
+                string context=reader.Field("context_sha256",false),nonce=reader.Field("native_nonce",false);
+                long pid=reader.Number("engine_pid"),session=reader.Number("engine_session"),issued=reader.Number("issued_unix");
+                string mode=reader.Field("mode",false);
+                reader.BeginFields();
+                string[] names={"hwnd","pid","thread","session","creation_filetime","image_sha256","title_sha256",
+                    "action_id","attempt","observed_unix_ms","valid_until_unix_ms","grant_evidence_sha256",
+                    "client_sha256","native_sha256","engine_sha256","foreground_hwnd","foreground_pid",
+                    "foreground_thread","foreground_creation_filetime"};
+                string[] fields=new string[names.Length];
+                for(int i=0;i<names.Length;i++)fields[i]=reader.Field(names[i],i==0);
+                reader.End();
+                var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nonce);
+                var b=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+                if(schema!="via.native-local-pending-binding.v2"||state!="PREPARED_UNCERTAIN_NO_REPLAY"||
+                    mode!="LOCAL_ONLY"||device!=approvedDevice||pid!=approvedEnginePID||session!=approvedSession||
+                    session!=pair.Item1.Session||pair.Item2.ClientHash!=approvedClientHash||attempt!=1||action!=b.ActionId||payload!=b.PayloadHash||
+                    target!=b.TargetHash||context!=b.ContextHash||issued<pair.Item2.Observed/1000||
+                    issued>(pair.Item2.ValidUntil-1)/1000)
+                    throw new InvalidDataException("LOCAL_IMMEDIATE_MARKER_BINDING");
+                return ReadVerifiedPreparedTerminal(fields,nonce,query,currentNativeHash,currentEngineHash,
+                    candidate=>ViaLocalActivationEffect.Verify(candidate,fields,nonce));
+            } finally {
+                Array.Clear(cipher,0,cipher.Length);
+                if(plain!=null)Array.Clear(plain,0,plain.Length);
+            }
+        }
+    }
+
     // No write, no revision increment, no retry authorization. Exceptions
     // mean unavailable/uncertain; never convert one to NOT_ADMITTED.
     internal TerminalCandidate ReadTerminal(ViaLocalActionReceiptContract.Query query,string currentNativeHash,string currentEngineHash)
