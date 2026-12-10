@@ -46,10 +46,12 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy) {
   const reset=()=>{generation++;draft=null;form.reset();review.textContent='';note.textContent='';
     evidence.hidden=true;send.disabled=true;read.disabled=false;job.disabled=false;busy=false;};
   const invalidate=()=>{draft=null;generation++;review.textContent='';evidence.hidden=true;
-    check.checked=false;send.disabled=true;};
+    check.checked=false;send.disabled=true;
+    for(const id of ['max2MandateSafety','max2MandateTtl',...[1,2,3].flatMap(n=>['max2Model'+n,'max2Digest'+n,'max2Limit'+n])])el(id).value='';};
   const open=()=>{if(dialog.open)return;reset();dialog.showModal();job.focus();};
   for(const id of ['melFullMax2Mandate','mobileMax2Mandate'])if(el(id))el(id).onclick=open;
-  el('max2MandateClose').onclick=()=>dialog.close();
+  el('max2MandateClose').onclick=()=>{if(!busy)dialog.close();};
+  dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
   dialog.addEventListener('close',reset);
   job.addEventListener('input',()=>{invalidate();note.textContent='Relire le mandat pour cette mission.';});
   form.addEventListener('submit',e=>e.preventDefault());
@@ -70,13 +72,14 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy) {
     }catch(e){if(current===generation&&dialog.open)note.textContent='Lecture refusée : '+e.message;}
     finally{if(current===generation){read.disabled=false;job.disabled=false;busy=false;}}
   };
+  const readEvidence=()=>({confirmed:check.checked,safetyReviewDigest:el('max2MandateSafety').value.trim(),
+      ttlMinutes:Number(el('max2MandateTtl').value),models:[1,2,3].map(n=>({
+        model:el('max2Model'+n).value.trim(),modelDigest:el('max2Digest'+n).value.trim(),
+        outputLimit:Number(el('max2Limit'+n).value)}))});
   send.onclick=async()=>{
     if(busy||!draft||!check.checked)return;
     const identity=max2DraftIdentity(draft);
-    const input={confirmed:check.checked,safetyReviewDigest:el('max2MandateSafety').value.trim(),
-      ttlMinutes:Number(el('max2MandateTtl').value),models:[1,2,3].map(n=>({
-        model:el('max2Model'+n).value.trim(),modelDigest:el('max2Digest'+n).value.trim(),
-        outputLimit:Number(el('max2Limit'+n).value)}))};
+    const input=readEvidence();
     const request=buildMax2LocalMandate(draft,input);
     if(!request){note.textContent='Preuves exactes, deux planificateurs distincts, limites 1–512 et durée 5–120 requises.';return;}
     if(!globalThis.confirm('Autoriser cette seule mission MAX2 LOCAL_ONLY ? Aucun modèle distant ni publication locale.'))return;
@@ -86,7 +89,7 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy) {
       const fresh=await get(identity.jobId);
       if(current!==generation||!dialog.open)return;
       if(JSON.stringify(max2DraftIdentity(fresh))!==JSON.stringify(identity))throw Error('Mandat modifié : relire et confirmer de nouveau.');
-      if(!check.checked)throw Error('Confirmation retirée.');
+      if(JSON.stringify(readEvidence())!==JSON.stringify(input))throw Error('Preuves ou confirmation modifiées.');
       const reply=await jfetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(request)});
       if(current!==generation||!dialog.open)return;
       const grant=reply?.control?.max2_cutover;
