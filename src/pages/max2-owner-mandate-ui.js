@@ -83,6 +83,27 @@ export function discoverMax2MandateMission(state) {
   return {jobId:canonicalJobId,canonicalJobId,note:'Mission canonique détectée. Lecture du mandat…',retry:false};
 }
 
+// A successful HTTP response is not enough: verify the sealed grant against
+// every reviewed field. Never retry a mutation whose outcome is uncertain.
+export function matchesMax2MandateReceipt(reply, request) {
+  const grant=reply?.control?.max2_cutover, expected=request?.max2_cutover;
+  if(reply?.ok!==true||reply.persisted!==true||!grant||!expected||
+     grant.schema!=='mel.max2.owner-cutover/v1'||expected.schema!=='mel.max2.cutover-request/v1'||
+     expected.confirm!==true||expected.executionPolicy!=='LOCAL_ONLY'||expected.localPublication!==false) return false;
+  for(const key of ['jobId','candidateSha','workerSha','teacherRequestId','safetyReviewDigest','executionPolicy','localPublication'])
+    if(grant[key]!==expected[key])return false;
+  if(grant.repairRevisionDigest!==undefined||
+     !Number.isSafeInteger(grant.ownerControlVersion)||grant.ownerControlVersion<1||
+     grant.ownerControlVersion!==reply.control.owner_control_version||
+     !/^[a-f0-9]{64}$/.test(grant.launchGateDigest||'')||
+     !Number.isSafeInteger(grant.approvedAt)||grant.approvedAt<1||
+     !Number.isSafeInteger(grant.expiresAt)||grant.expiresAt-grant.approvedAt!==expected.ttlMinutes*60000) return false;
+  const sameSpec=(a,b)=>a&&b&&['model','modelDigest','deviceId','outputLimit'].every(k=>a[k]===b[k])&&a.reservedNeurons===undefined;
+  return Array.isArray(grant.modelSpecs)&&grant.modelSpecs.length===2&&
+    grant.modelSpecs.every((spec,i)=>sameSpec(spec,expected.modelSpecs?.[i]))&&
+    Boolean(sameSpec(grant.implementationSpec,expected.implementationSpec));
+}
+
 export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=message=>globalThis.confirm(message),
   timers={set:(fn,ms)=>globalThis.setTimeout(fn,ms),clear:id=>globalThis.clearTimeout(id)}) {
   const el=id=>document.getElementById(id);
@@ -191,15 +212,16 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
       if(JSON.stringify(readEvidence())!==JSON.stringify(input))throw Error('Preuves ou confirmation modifiées.');
       const reply=await post(request);
       if(current!==generation||!dialog.open)return;
-      const grant=reply?.control?.max2_cutover;
-      note.textContent=reply?.persisted===true&&grant?.jobId===identity.jobId&&grant?.candidateSha===identity.candidateSha&&
-        grant?.workerSha===identity.workerSha&&grant?.executionPolicy==='LOCAL_ONLY'
-        ?'Mandat enregistré. Exécution locale non encore démontrée.':'Réponse reçue : mandat à vérifier, aucune exécution démontrée.';
-      invalidate();await loadAutonomy();
+      note.textContent=matchesMax2MandateReceipt(reply,request)
+        ?'Mandat enregistré. Exécution locale non encore démontrée.':'Réponse reçue : mandat exact non confirmé. Vérifier son état avant toute nouvelle demande.';
+      invalidate();
+      // A failure to refresh the dashboard must not turn a verified receipt
+      // into a failed POST or invite another authorization.
+      try{await loadAutonomy();}catch{note.textContent+=' Actualisation du tableau de bord indisponible.';}
     }catch(e){if(current===generation&&dialog.open){invalidate();note.textContent='Mandat non confirmé : '+e.message+' — relire avant toute nouvelle demande.';}}
     finally{busy=false;read.disabled=false;job.disabled=false;}
   };
 }
 const modelFields=[1,2,3].map(n=>'<fieldset><legend>'+ (n===3?'Codeur':'Planificateur '+n) +'</legend><label>Nom Ollama <input id="max2Model'+n+'" autocomplete="off" maxlength="120"></label><label>Empreinte SHA-256 exacte <input id="max2Digest'+n+'" autocomplete="off" maxlength="64"></label><label>Limite de sortie (1–512) <input id="max2Limit'+n+'" type="number" min="1" max="512" step="1"></label></fieldset>').join('');
 export const MAX2_MANDATE_MARKUP='<dialog id="max2MandateDialog" aria-labelledby="max2MandateTitle" style="width:min(650px,95vw);max-height:85vh;overflow:auto;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:20px"><h2 id="max2MandateTitle">Autorisation initiale MAX2 — local uniquement</h2><p>Le lancement MAX propriétaire et la validation Teacher doivent déjà être acquis. La mission canonique est affichée automatiquement ; l’état local est relu toutes les 10 secondes pendant l’attente, sans commande Windows ni activation. Aucun modèle, aucune preuve ni autorisation n’est choisi automatiquement.</p><form id="max2MandateForm"><label>Identifiant exact de mission <input id="max2MandateJob" autocomplete="off" maxlength="180"></label><button id="max2MandateRead" type="button">Lire le mandat</button><pre id="max2MandateReview" class="output"></pre><div id="max2MandateEvidence" hidden><label>Empreinte SHA-256 de la revue de sécurité vérifiée <input id="max2MandateSafety" autocomplete="off" maxlength="64"></label>'+modelFields+'<label>Durée du mandat en minutes (5–120) <input id="max2MandateTtl" type="number" min="5" max="120" step="1"></label><label><input id="max2MandateConfirm" type="checkbox" style="width:auto"> Je confirme avoir vérifié ces preuves exactes sur le PC autorisé.</label></div><p id="max2MandateNote" role="status" aria-live="polite"></p><button id="max2MandateSend" type="button" disabled>Autoriser la mission</button> <button id="max2MandateClose" type="button">Fermer</button></form></dialog>';
-export const MAX2_MANDATE_SOURCE=[max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,mountMax2Mandate].map(fn=>fn.toString()).join('\n');
+export const MAX2_MANDATE_SOURCE=[max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,mountMax2Mandate].map(fn=>fn.toString()).join('\n');
