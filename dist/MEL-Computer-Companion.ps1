@@ -6455,6 +6455,63 @@ function Get-ViaLocalActivationBinding([System.Collections.IDictionary]$Fields,[
   return [pscustomobject]@{payload_sha256=$payload;target_sha256=$target;context_sha256=$context;fields=$f}
 }
 
+# V2 immediate activation codec. Historical V1 remains readable but is never
+# accepted by this entry point. Expiry is observation freshness, not a slot.
+function Get-ViaLocalImmediateActivationBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
+  $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','action_id','attempt',
+    'observed_unix_ms','valid_until_unix_ms','grant_evidence_sha256','client_sha256','native_sha256','engine_sha256',
+    'foreground_hwnd','foreground_pid','foreground_thread','foreground_creation_filetime')
+  if ($null -eq $Fields -or $Fields.Count -ne $names.Count -or $NativeNonce -cnotmatch '\A[0-9a-f]{32}\z' -or
+      $NativeNonce -ceq ('0'*32)) { throw 'VIA_IMMEDIATE_BINDING_ARGUMENT' }
+  $f=[ordered]@{}
+  foreach ($name in $names) {
+    if ($Fields.Keys -cnotcontains $name -or $Fields[$name] -isnot [string]) { throw 'VIA_IMMEDIATE_BINDING_FIELD' }
+    $value=$Fields[$name]
+    if ($name -clike '*_sha256' -or $name -ceq 'action_id') {
+      if ($value -cnotmatch '\A[0-9a-f]{64}\z' -or $value -ceq ('0'*64)) { throw 'VIA_IMMEDIATE_BINDING_HASH' }
+    } else {
+      [long]$number=0
+      if ($value -cnotmatch '\A[1-9][0-9]{0,18}\z' -or
+          -not [long]::TryParse($value,[Globalization.NumberStyles]::None,[Globalization.CultureInfo]::InvariantCulture,[ref]$number) -or $number -le 0) { throw 'VIA_IMMEDIATE_BINDING_NUMBER' }
+      if ($name -cin @('pid','thread','session','foreground_pid','foreground_thread') -and $number -gt [int]::MaxValue) { throw 'VIA_IMMEDIATE_BINDING_NUMBER' }
+    }
+    $f[$name]=$value
+  }
+  $observed=[long]$f.observed_unix_ms; $until=[long]$f.valid_until_unix_ms
+  if ($f.attempt -cne '1' -or $f.hwnd -ceq $f.foreground_hwnd -or $until -le $observed -or
+      $until-$observed -gt 5000) { throw 'VIA_IMMEDIATE_BINDING_CONTEXT' }
+  $payload=Get-ViaLocalBindingDigest @('via.local-action.activation-payload.v1','windows.window.activate',$f.hwnd,'notepad')
+  $target=Get-ViaLocalBindingDigest @('via.local-action.activation-target.v1',$f.hwnd,$f.pid,$f.thread,$f.session,$f.creation_filetime,'notepad',$f.image_sha256,$f.title_sha256)
+  $context=Get-ViaLocalBindingDigest @('via.local-action.activation-context.v2',$f.action_id,$f.attempt,$payload,$target,$NativeNonce,
+    $f.observed_unix_ms,$f.valid_until_unix_ms,$f.grant_evidence_sha256,$f.client_sha256,$f.native_sha256,$f.engine_sha256,
+    $f.foreground_hwnd,$f.foreground_pid,$f.foreground_thread,$f.foreground_creation_filetime,'LOCAL_ONLY','IMMEDIATE_ATTENDED')
+  return [pscustomobject]@{payload_sha256=$payload;target_sha256=$target;context_sha256=$context;fields=$f}
+}
+
+# These entry points reuse the original nonce state. No second scheduler or
+# second nonce lane. Caller must independently verify real owner consent;
+# sealing digests is not authorization. V1 and V2 never cross-consume.
+function Seal-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -ne $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_ALREADY_SEALED' }
+  $binding=Get-ViaLocalImmediateActivationBinding $Fields $NativeNonce
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+  $state.binding=$binding
+  return [pscustomobject]@{native_nonce=$NativeNonce;payload_sha256=$binding.payload_sha256;target_sha256=$binding.target_sha256;context_sha256=$binding.context_sha256}
+}
+function Consume-ViaLocalImmediatePreflight([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
+  $state=Get-ViaLocalPreflightState $NativeNonce
+  if ($null -eq $state.binding) { throw 'VIA_LOCAL_PREFLIGHT_NOT_SEALED' }
+  $binding=Get-ViaLocalImmediateActivationBinding $Fields $NativeNonce
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ([long]$binding.fields.observed_unix_ms -gt $now -or [long]$binding.fields.valid_until_unix_ms -le $now) { throw 'VIA_LOCAL_BINDING_STALE' }
+  if ($binding.payload_sha256 -cne $state.binding.payload_sha256 -or $binding.target_sha256 -cne $state.binding.target_sha256 -or
+      $binding.context_sha256 -cne $state.binding.context_sha256 -or $ExpectedContextHash -cne $state.binding.context_sha256) { throw 'VIA_LOCAL_PREFLIGHT_BINDING_MISMATCH' }
+  $script:ViaLocalPreflight=$null
+  return $binding
+}
+
 # In-process preflight state, single engine STA only. No marker, disk
 # write, lane acquisition or action at issue/seal. Restart invalidates all
 # outstanding nonces. These helpers are deliberately not exposed by IPC.
