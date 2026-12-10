@@ -56,6 +56,24 @@ test('GEN2-59 verifier fails closed on package, manifest and file checksum drift
   assert.match(verify, /WINDOWS_RELEASE_VERIFIED/);
 });
 
+test('explicit signed archive readback binds the extracted payload to independent signer and engine pins', async () => {
+  const verify = await read('scripts/verify-windows-release.ps1');
+  const pin = verify.indexOf('WINDOWS_RELEASE_SIGNED_READBACK_PINS_REQUIRED');
+  const unsigned = verify.indexOf('WINDOWS_RELEASE_SIGNED_READBACK_UNSIGNED');
+  const extract = verify.indexOf('Expand-Archive');
+  const inventory = verify.indexOf('WINDOWS_MANIFEST_UNLISTED_FILE');
+  const engine = verify.indexOf('WINDOWS_RELEASE_SIGNED_READBACK_ENGINE_MISMATCH');
+  const signature = verify.indexOf('Get-AuthenticodeSignature -LiteralPath $file.FullName');
+  const done = verify.indexOf('WINDOWS_RELEASE_SIGNED_READBACK_VERIFIED');
+  assert.ok(pin >= 0 && unsigned > pin && extract > unsigned && inventory > extract);
+  assert.ok(engine > inventory && signature > engine && done > signature);
+  assert.ok(verify.includes("$meta.signed -isnot [bool]"));
+  assert.ok(verify.includes("$_.Extension -in @('.ps1','.exe')"));
+  assert.ok(verify.includes("$sig.Status -ne 'Valid'"));
+  assert.ok(verify.includes("$sig.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $ExpectedSignerThumbprint"));
+  assert.ok(verify.includes(".Hash.ToLowerInvariant() -cne $ExpectedSignedEngineSha256"));
+});
+
 test('GEN2-59 workflow packages on windows-latest and requires exact SHA for manual release', async () => {
   const workflow = await read('.github/workflows/windows-release-build.yml');
   assert.match(workflow, /runs-on: windows-latest/);
