@@ -1189,17 +1189,33 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP ('unsigned-engine-stage-' + [guid]::NewGuid().ToString('N'))
           $caught = $null
           try {
-            ./scripts/stage-windows-release-engine.ps1 -StageDir ".windows-release/MEL-Windows-$env:RELEASE_VERSION" -MetadataPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json" -SourceSha $env:EXPECTED_SHA.ToLowerInvariant() -Version $env:RELEASE_VERSION -OutputDir $output
+            ./scripts/stage-windows-release-engine.ps1 -StageDir ".windows-release/MEL-Windows-$env:RELEASE_VERSION" -MetadataPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json" -SourceSha ($env:EXPECTED_SHA.ToLowerInvariant()) -Version $env:RELEASE_VERSION -OutputDir $output
           } catch { $caught = $_.Exception.Message }
           if ($caught -cne 'SIGNED_ENGINE_RELEASE_METADATA_INVALID' -or (Test-Path -LiteralPath $output)) {
             throw 'SIGNED_ENGINE_UNSIGNED_STAGE_NOT_REJECTED'
+          }
+          # A synthetic signed=true metadata flag must not bypass real Authenticode.
+          $fixture = Join-Path $env:RUNNER_TEMP ('engine-false-signed-' + [guid]::NewGuid().ToString('N') + '.json')
+          try {
+            $meta = Get-Content -Raw -LiteralPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json" | ConvertFrom-Json
+            $meta.signed = $true
+            $meta | ConvertTo-Json -Compress | Set-Content -LiteralPath $fixture -Encoding UTF8
+            $caught = $null
+            try {
+              ./scripts/stage-windows-release-engine.ps1 -StageDir ".windows-release/MEL-Windows-$env:RELEASE_VERSION" -MetadataPath $fixture -SourceSha ($env:EXPECTED_SHA.ToLowerInvariant()) -Version $env:RELEASE_VERSION -OutputDir $output
+            } catch { $caught = $_.Exception.Message }
+            if ($caught -cne 'SIGNED_ENGINE_AUTHENTICODE_INVALID' -or (Test-Path -LiteralPath $output)) {
+              throw 'SIGNED_ENGINE_FALSE_SIGNED_METADATA_NOT_REJECTED'
+            }
+          } finally {
+            if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Force }
           }
 
       - name: Stage exact signed engine for explicit future asset promotion
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
         shell: pwsh
         run: |
-          ./scripts/stage-windows-release-engine.ps1 -StageDir ".windows-release/MEL-Windows-$env:RELEASE_VERSION" -MetadataPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json" -SourceSha $env:EXPECTED_SHA.ToLowerInvariant() -Version $env:RELEASE_VERSION -OutputDir "$env:RUNNER_TEMP/mel-signed-engine-stage"
+          ./scripts/stage-windows-release-engine.ps1 -StageDir ".windows-release/MEL-Windows-$env:RELEASE_VERSION" -MetadataPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json" -SourceSha ($env:EXPECTED_SHA.ToLowerInvariant()) -Version $env:RELEASE_VERSION -OutputDir "$env:RUNNER_TEMP/mel-signed-engine-stage"
 
       - name: Upload signed engine staging proof (not a deployment)
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
