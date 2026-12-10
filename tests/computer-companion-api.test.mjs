@@ -1243,3 +1243,101 @@ test('historical plan review recognizes only the exact loopback template and nev
   assert.equal((await maybeHandleComputerApi(ownerRequest(route),env)).status,409);
  }finally{DB.close()}
 });
+
+test('historical server replay fence is explicit, immutable, survives row deletion and cannot authorize native recovery',async()=>{
+ const {localPcCommand}=await import('../src/models/local-pc-model.js');
+ const DB=sqliteD1();
+ try{
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+  // The independent storage is intentionally outside this SQLite D1 fixture.
+  const {CompanionHistoricalFenceRegistry}=await import('../src/devices/companion-historical-fence-registry.js');
+  const kv=new Map();
+  const registry=new CompanionHistoricalFenceRegistry({storage:{transaction:fn=>fn({get:async k=>kv.get(k),put:async(k,v)=>kv.set(k,v),list:async()=>new Map(kv)})}});
+  const epoch='1'.repeat(32);
+  const namespace={idFromName:n=>n,get:n=>({fetch:(url,init)=>registry.fetch(new Request(url,init))})};
+  env.COMPANION_HISTORICAL_FENCE_REQUIRED='true';
+  env.COMPANION_HISTORICAL_FENCE_EPOCH=epoch;
+  env.COMPANION_HISTORICAL_FENCE_REGISTRY=namespace;
+  await DB.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,session_id TEXT NOT NULL,plan_json TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
+  const id='00000000-0000-0000-0000-0000000000ab',device='fence-fixture',at=Date.now()-10000;
+  const raw=JSON.stringify({schema:'mel.devices.pc-control.v1',owner_authorized:true,expires_at:at+210000,steps:[{id:'pc-control-1',action:'system.exec',payload:localPcCommand({messages:[{role:'user',content:'synthetic only'}]})}]});
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),x=>x.toString(16).padStart(2,'0')).join('');
+  const insert=(key=id)=>DB.prepare("INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code) VALUES(?,?,?,?,'FAILED',?,?,?,'PERMISSION_GRANT_ID_MISSING')").bind(key,device,'local-model-'+key,raw,at,at+1,at+2).run();
+  await insert();
+  const route='/api/computer/v1/historical-replay-fence';
+  const query=route+'?computer_id='+device+'&command_id='+id;
+  const body={schema:'via.companion.historical-server-fence.v1',computer_id:device,command_id:id,plan_sha256:digest,archive_sha256:'a'.repeat(64),archive_length:2566,decision:'NEVER_REPLAY_TERMINAL_COMMAND_ID'};
+  const invoke=(data=body,headers={})=>maybeHandleComputerApi(new Request('https://mel.test'+route,{method:'POST',headers:{authorization:ownerAuth,'content-type':'application/json',...headers},body:JSON.stringify(data)}),env);
+  assert.equal((await maybeHandleComputerApi(ownerRequest(query),env)).status,503);
+  assert.equal((await invoke({...body,decision:'OTHER'})).status,400);
+  assert.equal((await invoke(body,{origin:'https://other.example'})).status,403);
+  assert.equal((await invoke(body,{authorization:'Bearer invalid'})).status,403);
+  assert.equal((await invoke({...body,plan_sha256:'b'.repeat(64)})).status,409);
+  assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_historical_replay_fences'").first()).n,0);
+  // A correct terminal row is not enough without a provisioned registry.
+  assert.equal((await invoke()).status,503);
+  assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_historical_replay_fences'").first()).n,0);
+  assert.equal((await registry.fetch(new Request('https://registry.internal/provision',{method:'POST',body:JSON.stringify({epoch,decision:'INITIALIZE_NEW_EMPTY_REGISTRY'})}))).status,200);
+  const response=await invoke();
+  assert.equal(response.status,200);
+  const record=await response.json();
+  assert.equal(record.server_replay_fence_installed,true);
+  for(const key of ['native_quiescence_proven','persistent_effects_reviewed','native_replay_fence_installed','reconciliation_authorized'])assert.equal(record[key],false);
+  assert.equal(record.plan_sha256,digest);
+  assert.equal((await DB.prepare('SELECT status FROM computer_commands WHERE id=?').bind(id).first()).status,'FAILED');
+  assert.equal((await invoke({...body,archive_length:2567})).status,409);
+  await assert.rejects(()=>DB.prepare("UPDATE computer_commands SET status='PENDING' WHERE id=?").bind(id).run(),/HISTORICAL_COMMAND_NEVER_REPLAY/);
+  await DB.prepare("UPDATE computer_commands SET result_json='null' WHERE id=?").bind(id).run();
+  await assert.rejects(()=>DB.prepare("DELETE FROM computer_historical_replay_fences WHERE command_id=?").bind(id).run(),/HISTORICAL_FENCE_IMMUTABLE/);
+  await assert.rejects(()=>DB.prepare("UPDATE computer_historical_replay_fences SET archive_length=1 WHERE command_id=?").bind(id).run(),/HISTORICAL_FENCE_IMMUTABLE/);
+  await DB.prepare('DELETE FROM computer_commands WHERE id=?').bind(id).run();
+  await assert.rejects(()=>insert(),/HISTORICAL_COMMAND_NEVER_REPLAY/);
+  await assert.rejects(()=>insert(id.toUpperCase()),/HISTORICAL_COMMAND_NEVER_REPLAY/);
+  await insert('00000000-0000-0000-0000-0000000000ac');
+  assert.deepEqual(await (await invoke()).json(),record);
+  assert.deepEqual(await (await maybeHandleComputerApi(ownerRequest(query),env)).json(),record);
+  await DB.prepare('DROP TRIGGER computer_historical_fence_no_requeue').run();
+  const missing=await maybeHandleComputerApi(ownerRequest(query),env);
+  assert.equal(missing.status,503);
+  assert.equal((await missing.json()).code,'HISTORICAL_FENCE_TRIGGER_PROOF_MISSING');
+  assert.equal((await invoke()).status,503);
+  // Simulate a partial logical restore: the tombstone survived but triggers
+  // are absent and a stale queue row was imported. Pair a disposable device,
+  // then prove the real claim/control routes independently refuse that ID.
+  const pairCode=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env);
+  assert.equal(pairCode.status,200);
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',
+    headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:(await pairCode.json()).code,computer_id:device,
+      name:'Restore fence fixture',platform:'windows',version:'2.3.23',allowed_apps:['powershell']})}),env);
+  assert.equal(pair.status,200);
+  const token=(await pair.json()).token;
+  await DB.prepare('DELETE FROM computer_commands').run();
+  await insert();
+  await DB.prepare('DROP TRIGGER computer_historical_fence_terminal').run();
+  // Even with a benign replacement plan and active device, the identity
+  // alone must be denied. No script is executed.
+  await DB.prepare("UPDATE computer_commands SET status='PENDING',plan_json=? WHERE id=?")
+    .bind(JSON.stringify({schema:'mel.devices.computer-use.v1',steps:[{action:'ui.snapshot'}]}),id).run();
+  const request=path=>new Request('https://mel.test'+path,{headers:{authorization:'Bearer '+token,'x-mel-computer-id':device}});
+  const denied=await maybeHandleComputerApi(request('/api/computer/v1/commands'),env);
+  assert.equal(denied.status,409);
+  assert.equal((await denied.json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
+  assert.equal((await DB.prepare('SELECT status FROM computer_commands WHERE id=?').bind(id).first()).status,'PENDING');
+  await DB.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=?").bind(id).run();
+  const control=await maybeHandleComputerApi(request('/api/computer/v1/control-state?command_id='+id),env);
+  assert.equal(control.status,200);
+  assert.equal((await control.json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
+  // Simulate rollback before the D1 fence existed. The independent registry
+  // is not part of this restore. The same historical ID still cannot execute.
+  await DB.prepare('DROP TABLE computer_historical_replay_fences').run();
+  await DB.prepare("UPDATE computer_commands SET status='PENDING' WHERE id=?").bind(id).run();
+  const rolled=await maybeHandleComputerApi(request('/api/computer/v1/commands'),env);
+  assert.equal(rolled.status,409);
+  assert.equal((await rolled.json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
+  await DB.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=?").bind(id).run();
+  assert.equal((await (await maybeHandleComputerApi(request('/api/computer/v1/control-state?command_id='+id),env)).json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
+  delete env.COMPANION_HISTORICAL_FENCE_REGISTRY;
+  const offline=await maybeHandleComputerApi(request('/api/computer/v1/control-state?command_id='+id),env);
+  assert.equal((await offline.json()).code,'HISTORICAL_REGISTRY_UNAVAILABLE');
+ }finally{DB.close()}
+});

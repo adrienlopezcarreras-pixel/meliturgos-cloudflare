@@ -14,7 +14,7 @@ function memoryStorage() {
   };
 }
 
-async function verifiedFixture() {
+async function verifiedFixture({ historicalFence = false } = {}) {
   const storage = memoryStorage();
   const backups = createVerifiedBackupService({
     storage,
@@ -22,8 +22,10 @@ async function verifiedFixture() {
     sources: {
       database: async () => ({
         type: 'MEL_D1_LOGICAL_EXPORT_V1',
-        tableCount: 1,
-        tables: [{ name: 'memories', schema: 'CREATE TABLE memories(id TEXT)', rowCount: 1, rows: [{ id: 'm1' }] }],
+        tableCount: historicalFence ? 2 : 1,
+        tables: [{ name: 'memories', schema: 'CREATE TABLE memories(id TEXT)', rowCount: 1, rows: [{ id: 'm1' }] },
+          ...(historicalFence ? [{name:'computer_historical_replay_fences',schema:'CREATE TABLE computer_historical_replay_fences(command_id TEXT PRIMARY KEY)',rowCount:1,
+            rows:[{command_id:'00000000-0000-0000-0000-000000000001'}]}] : [])],
       }),
       r2_inventory: async () => ({
         type: 'MEL_R2_INVENTORY_V1',
@@ -427,4 +429,34 @@ test('generic restore refuses unqualified production targets even for legacy sna
       error => error?.message === 'RESTORE_PERMISSION_RECONCILIATION_REQUIRED');
   }
   assert.deepEqual(calls, [], 'refusal precedes all adapter operations');
+});
+
+test('historical replay fences are included in patrimony; dropped or altered tombstones invalidate a restore comparison', () => {
+  const before=patrimonyFixture();
+  const name='computer_historical_replay_fences';
+  before.tables.push({name,schema:'CREATE TABLE '+name+'(command_id TEXT PRIMARY KEY,plan_sha256 TEXT)',
+    rowCount:1,rows:[{command_id:'00000000-0000-0000-0000-000000000001',plan_sha256:'a'.repeat(64)}]});
+  before.tableCount=before.tables.length;
+  assert.equal(comparePatrimonyExports(before,structuredClone(before)).identical,true);
+  const missing=structuredClone(before);
+  missing.tables=missing.tables.filter(t=>t.name!==name);missing.tableCount=missing.tables.length;
+  assert.equal(comparePatrimonyExports(before,missing).identical,false);
+  const altered=structuredClone(before);
+  altered.tables.find(t=>t.name===name).rows[0].plan_sha256='b'.repeat(64);
+  assert.equal(comparePatrimonyExports(before,altered).identical,false);
+});
+
+test('generic isolated restore cannot activate a snapshot with unqualified historical replay fences',async()=>{
+ const {storage,snapshot}=await verifiedFixture({historicalFence:true});
+ const calls=[];
+ const service=createRestoreService({storage,target:{
+  isolated:true,production:false,
+  async verifyCriticalCode(){calls.push('code');return {ok:true}},
+  async restoreDatabase(){calls.push('database')},
+  async activate(){calls.push('activate');return {ok:true}}
+ }});
+ assert.equal((await service.verify({id:snapshot.id})).ok,true,'snapshot integrity is not activation permission');
+ await assert.rejects(()=>service.restore({id:snapshot.id,approval:{approved:true,action:'RESTORE_SYSTEM',snapshot_id:snapshot.id}},
+   {owner:true,permissions:['backup:restore']}),/RESTORE_HISTORICAL_REPLAY_FENCE_RECONCILIATION_REQUIRED/);
+ assert.deepEqual(calls,[]);
 });
