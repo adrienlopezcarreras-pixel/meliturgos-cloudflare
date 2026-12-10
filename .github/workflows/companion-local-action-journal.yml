@@ -1,19 +1,11 @@
 name: Companion local action journal contract
 on:
-  pull_request:
-    paths:
-      - 'windows-companion/ViaLocalActionJournal.cs'
-      - 'windows-companion/ViaLocalActionReceiptContract.cs'
-      - 'tests/windows/companion-local-action-journal-smoke.cs'
-      - '.github/workflows/companion-local-action-journal.yml'
-      - '.github/workflows/companion-local-action-receipt-codec.yml'
-      - 'tests/windows/companion-local-action-receipt-contract-smoke.cs'
+  # Automatic qualification is owned by Companion Windows Runtime CI.
   workflow_dispatch:
-# A newer PR revision supersedes its older synthetic qualification. Manual
-# recovery runs keep independent identities; no production job is cancelled.
+# Manual recovery runs retain independent identities.
 concurrency:
-  group: companion-local-action-journal-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: companion-local-action-journal-${{ github.run_id }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
