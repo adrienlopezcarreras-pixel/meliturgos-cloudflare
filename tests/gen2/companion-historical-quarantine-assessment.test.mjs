@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assessHistoricalQuarantine} from '../../scripts/companion-historical-quarantine-assessment.mjs';
+import {assessHistoricalQuarantine, assessHistoricalQuarantineWithOwnerReview} from '../../scripts/companion-historical-quarantine-assessment.mjs';
 const fixture={
   "expected": {
     "computer_id": "fixture",
@@ -212,4 +212,45 @@ for (const [name, patch, state] of cases) test(name, () => {
   assert.equal(r.state,state);
   for(const key of ['native_quiescence_proven','persistent_effects_reviewed','replay_fence_installed','reconciliation_authorized']) assert.equal(r[key],false);
   assert.doesNotMatch(JSON.stringify(r),/fixture|00000000-0000-0000-0000-000000000001|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/);
+});
+
+const ownerReview={
+  "computer_id": "fixture",
+  "command_id": "00000000-0000-0000-0000-000000000001",
+  "ok": true,
+  "schema": "via.companion.historical-plan-review.v1",
+  "read_only": true,
+  "status": "FAILED",
+  "created_at": 10,
+  "claimed_at": 20,
+  "finished_at": 30,
+  "classification": "EXACT_LEGACY_OLLAMA_LOOPBACK_TEMPLATE",
+  "plan_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "native_quiescence_proven": false,
+  "persistent_effects_reviewed": false,
+  "replay_fence_installed": false,
+  "reconciliation_authorized": false
+};
+const ownerAssessment=(review,server=fixture.server,archive=fixture.archive)=>assessHistoricalQuarantineWithOwnerReview(fixture.expected,archive,fixture.receipt,fixture.boot,server,review);
+test('exact owner review joins independent metadata without granting any authority',()=>{
+ const result=ownerAssessment(ownerReview);
+ assert.equal(result.state,'EVIDENCE_CONSISTENT_FOR_REVIEW');
+ assert.equal(result.checks.owner_review_matches,true);
+ for(const field of ['native_quiescence_proven','persistent_effects_reviewed','replay_fence_installed','reconciliation_authorized'])assert.equal(result[field],false);
+ assert.doesNotMatch(JSON.stringify(result),/fixture|00000000-0000-0000-0000-000000000001|[ab]{64}/);
+});
+test('missing or mismatched owner review stays incomplete',()=>{
+ for(const review of [null,...[{"computer_id":"other"},{"command_id":"00000000-0000-0000-0000-000000000002"},{"created_at":11},{"claimed_at":21},{"finished_at":31},{"status":"SUCCEEDED"},{"plan_sha256":"bad"},{"classification":"other"},{"reconciliation_authorized":true},{"replay_fence_installed":true},{"native_quiescence_proven":true},{"persistent_effects_reviewed":true},{"read_only":false},{"ok":false}].map(p=>({...ownerReview,...p}))]){
+  const result=ownerAssessment(review);
+  assert.equal(result.state,'EVIDENCE_INCOMPLETE');
+  assert.equal(result.checks.owner_review_matches,false);
+  assert.ok(result.blockers.includes('HISTORICAL_OWNER_REVIEW_BINDING_UNCONFIRMED'));
+ }
+});
+test('owner review cannot override mismatched server or archive evidence',()=>{
+ assert.equal(ownerAssessment(ownerReview,{...fixture.server,status:'SUCCEEDED'}).state,'EVIDENCE_INCOMPLETE');
+ const r=ownerAssessment(ownerReview,fixture.server,{...fixture.archive,length:1});
+ assert.equal(r.checks.owner_review_matches,true);
+ assert.equal(r.state,'EVIDENCE_INCOMPLETE');
+ assert.equal(r.reconciliation_authorized,false);
 });

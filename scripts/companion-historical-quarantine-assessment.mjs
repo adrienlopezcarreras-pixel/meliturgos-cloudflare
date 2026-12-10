@@ -37,3 +37,32 @@ export function assessHistoricalQuarantine(expected, archive, receipt, boot, ser
     blockers, native_quiescence_proven:false, persistent_effects_reviewed:false,
     replay_fence_installed:false, reconciliation_authorized:false };
 }
+
+// Cross-check two separately collected readbacks; never treat either as native authority.
+function compareHistoricalOwnerReview(expected, server, review) {
+  const pos = n => Number.isSafeInteger(n) && n > 0;
+  const exact = typeof expected?.computer_id === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(expected.computer_id)
+    && typeof expected.command_id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(expected.command_id)
+    && server?.schema === 'via.companion.command-metadata.v1' && server.read_only === true && server.found === true
+    && server.computer_id === expected.computer_id && server.command_id === expected.command_id
+    && server.status === 'FAILED' && pos(server.created_at) && pos(server.claimed_at) && pos(server.finished_at)
+    && server.created_at <= server.claimed_at && server.claimed_at <= server.finished_at
+    && review?.ok === true && review.schema === 'via.companion.historical-plan-review.v1' && review.read_only === true
+    && review.computer_id === expected.computer_id && review.command_id === expected.command_id && review.status === server.status
+    && review.created_at === server.created_at && review.claimed_at === server.claimed_at && review.finished_at === server.finished_at
+    && review.classification === 'EXACT_LEGACY_OLLAMA_LOOPBACK_TEMPLATE'
+    && typeof review.plan_sha256 === 'string' && /^[a-f0-9]{64}$/.test(review.plan_sha256)
+    && review.native_quiescence_proven === false && review.persistent_effects_reviewed === false
+    && review.replay_fence_installed === false && review.reconciliation_authorized === false;
+  return !!exact;
+}
+
+export function assessHistoricalQuarantineWithOwnerReview(expected, archive, receipt, boot, server, review) {
+  const base = assessHistoricalQuarantine(expected, archive, receipt, boot, server);
+  const ownerMatches = compareHistoricalOwnerReview(expected, server, review);
+  const blockers = [...base.blockers];
+  if (!ownerMatches) blockers.push('HISTORICAL_OWNER_REVIEW_BINDING_UNCONFIRMED');
+  return { ...base, schema:'via.companion.historical-owner-assessment.v1',
+    state: blockers.length ? 'EVIDENCE_INCOMPLETE' : 'EVIDENCE_CONSISTENT_FOR_REVIEW',
+    checks:{...base.checks,owner_review_matches:ownerMatches},blockers };
+}
