@@ -6620,7 +6620,7 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
       $expected=$record | ConvertTo-Json -Depth 12 -Compress
       if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
     } finally { $stream.Dispose() }
-    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false}
+    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false;producer_terminal_attempted=$false;producer_handle=$null}
     $handedOff=$true
     return $result
   } finally { if (-not $handedOff) { $lease.Dispose() } }
@@ -6689,8 +6689,49 @@ function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$Nati
     $arguments[7]=$CurrentRevision;$arguments[8]=$now;$arguments[9]=$ExpectedContextHash
     # Native admission rechecks exact consent/context/time and journal state
     # under the same held lane. Failure leaves the existing marker untouched.
-    return $begin.Invoke($null,$arguments)
+    $producer=$begin.Invoke($null,$arguments)
+    $Prepared.producer_handle=$producer
+    return $producer
   } finally { $stream.Dispose() }
+}
+
+# Called only by the authenticated original attended producer after its
+# single authorized native effect. Observe the real foreground twice using
+# the existing engine primitive; never execute or fabricate a postcondition.
+# The trusted producer must supply the actual effect-start timestamp.
+function Complete-ViaLocalImmediateProducerObservation($Prepared,[long]$StartedUnixMs) {
+  if ($null -eq $Prepared -or $Prepared.producer_attempted -ne $true -or
+      $Prepared.producer_terminal_attempted -isnot [bool] -or $Prepared.producer_terminal_attempted -or
+      $null -eq $Prepared.producer_handle -or $Prepared.lease -isnot [IO.FileStream]) { throw 'VIA_IMMEDIATE_EFFECT_STATE' }
+  $Prepared.producer_terminal_attempted=$true
+  $lease=$Prepared.lease
+  if ($lease.SafeFileHandle.IsClosed -or $lease.SafeFileHandle.IsInvalid -or
+      -not [string]::Equals([IO.Path]::GetFullPath($lease.Name),[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock'),[StringComparison]::OrdinalIgnoreCase)) { throw 'VIA_IMMEDIATE_EFFECT_LANE' }
+  $record=$Prepared.binding
+  if ($record.schema -cne 'via.native-local-pending-binding.v2' -or
+      $record.mode -cne 'LOCAL_ONLY' -or $record.engine_pid -ne $PID -or
+      $record.device_id -cne [string]$ComputerId) { throw 'VIA_IMMEDIATE_EFFECT_MARKER' }
+  $bound=Get-ViaLocalImmediateActivationBinding $record.activation_fields ([string]$record.native_nonce)
+  if ($bound.context_sha256 -cne $record.context_sha256 -or $bound.target_sha256 -cne $record.target_sha256 -or
+      $bound.payload_sha256 -cne $record.payload_sha256 -or $StartedUnixMs -lt [long]$bound.fields.observed_unix_ms -or
+      $StartedUnixMs -ge [long]$bound.fields.valid_until_unix_ms) { throw 'VIA_IMMEDIATE_EFFECT_BINDING' }
+  $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  if ($now -lt $StartedUnixMs -or $now-$StartedUnixMs -gt 1000) { throw 'VIA_IMMEDIATE_EFFECT_TIME' }
+  $producer=$Prepared.producer_handle
+  if ($producer.GetType().FullName -cne 'ViaLocalActionJournal+ProducerAdmission') { throw 'VIA_IMMEDIATE_EFFECT_TYPE' }
+  $complete=$producer.GetType().GetMethod('CompleteObservedActivation',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+  if ($null -eq $complete) { throw 'VIA_IMMEDIATE_EFFECT_METHOD' }
+  $observed=Get-ViaLocalActivationAfterObservation $bound.fields
+  $names=@('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256','observed_unix_ms')
+  $after=New-Object 'string[]' 8
+  for ($i=0;$i -lt $names.Count;$i++) {
+    if ($observed[$names[$i]] -isnot [string]) { throw 'VIA_IMMEDIATE_EFFECT_OBSERVATION' }
+    $after[$i]=$observed[$names[$i]]
+  }
+  $arguments=New-Object 'object[]' 4
+  $arguments[0]=[string[]]@($bound.fields.Values);$arguments[1]=[string]$record.native_nonce
+  $arguments[2]=$StartedUnixMs;$arguments[3]=$after
+  return $complete.Invoke($producer.PSObject.BaseObject,$arguments)
 }
 
 # Historical V2 consultation only: original marker and terminal stay intact.
