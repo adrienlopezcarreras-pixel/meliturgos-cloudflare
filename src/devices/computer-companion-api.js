@@ -1,6 +1,6 @@
 import {readCompanionSixMissionInventory} from "./companion-six-mission-inventory.js";
 import { readHistoricalFenceRegistry, recordHistoricalFenceRegistry, historicalFenceClaimGuard } from "./companion-historical-fence-registry.js";
-import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
+import { isCompanionReceiptReason, isCompanionQueueState, isCompanionReceiptDeliveryState } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
 import { requireAuth, permissionBrokerPrincipal, permissionBrokerDeviceAllowed, rejectCrossSiteMutation } from "../core/security.js";
@@ -1215,7 +1215,7 @@ async function heartbeat(request,env,a){
    patch.engine_heartbeat_at=now;
    patch.engine_direct_heartbeat_at=now;
    // Separate from the native supervisor heartbeat; never retain an old engine diagnosis.
-   patch.command_queue_diag=["starting","supervision_failed","proposal_poll_failed","journal_read_failed","journal_delivery_failed","journal_cleanup_failed","claim_failed","halted","executing","processing_failed","completed","idle"].includes(b.command_queue_state)
+   patch.command_queue_diag=isCompanionQueueState(b.command_queue_state)
     ?{state:b.command_queue_state,received_at:now}:null;
    const sessionId=Number(b.windows_session_id);
    patch.windows_session_id=Number.isSafeInteger(sessionId)&&sessionId>=0?sessionId:null;
@@ -1257,7 +1257,7 @@ async function heartbeat(request,env,a){
     ?{receipt_failure:diag.receipt_failure}:{}),
    ...(engineBeat&&diag.receipt_delivery==="retry_pending"&&diag.receipt_failure==="http_rejected"&&Number.isInteger(diag.receipt_http_status)&&diag.receipt_http_status>=400&&diag.receipt_http_status<=599
     ?{receipt_http_status:diag.receipt_http_status}:{}),
-   ...(engineBeat&&["acknowledged","retry_pending","expired_or_device_changed","quarantined"].includes(diag.receipt_delivery)
+   ...(engineBeat&&isCompanionReceiptDeliveryState(diag.receipt_delivery)
     ?{receipt_delivery:diag.receipt_delivery}:{}),
    ...(engineBeat&&["connected","http_fallback"].includes(diag.wake_state)?{wake_state:diag.wake_state}:{}),
    ...(engineBeat&&["socket_closed","connect_timeout","transport_failure","wake_dns_failure","wake_tls_failure","wake_http_rejected","wake_network_failure","wake_protocol_error","wake_receive_failure","wake_connect_failure"].includes(diag.wake_failure)?{wake_failure:diag.wake_failure}:{}),

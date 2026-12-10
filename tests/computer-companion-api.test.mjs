@@ -381,6 +381,14 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
     const afterUi=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-engine-heartbeat').first();
     assert.equal(JSON.parse(afterUi.metadata).dev_executor_status,'RUNNING','native heartbeat cannot erase independent executor evidence');
     assert.deepEqual(JSON.parse(afterUi.metadata).command_queue_diag,JSON.parse(direct.metadata).command_queue_diag);
+    for (const state of ['execution_cycle_unavailable','receipt_pending','execution_intent_pending','local_slot_quarantined','historical_quarantine']) {
+      response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
+        method:'POST',headers,body:JSON.stringify({engine_version:'1.5.44',command_queue_state:state})
+      }),env);
+      assert.equal(response.status,200);
+      const blocked=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-engine-heartbeat').first();
+      assert.equal(JSON.parse(blocked.metadata).command_queue_diag.state,state);
+    }
     response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
       method:'POST',headers,body:JSON.stringify({engine_version:'1.5.2',command_queue_state:'PRIVATE_PATH_OR_COMMAND',dev_executor:{status:'RUNNING',heartbeat_at:Date.now()-120000}})
     }),env);
@@ -1084,6 +1092,7 @@ test('queue diagnosis preserves the durable result before a claim and never cont
  assert.match(loop,/if \(-not \(Flush-CommandResult\)\) \{ \$retryDelayMs = 2000; continue \}/);
  assert.match(loop,/\$executionCycle\.Dispose\(\) \}\s+if \(\$retryDelayMs -gt 0\) \{ Start-Sleep -Milliseconds \$retryDelayMs \}/);
  assert.match(companion,/\$body\.command_queue_state = \$script:CommandQueueState/);
+ assert.ok(loop.includes('if ($genericReceiptReady) { $script:CommandQueueState = "receipt_pending" }'),'generic journal failure must not be overwritten');
  assert.match(loop,/COMPUTER_CLAIM_ACK_INVALID/);
 });
 

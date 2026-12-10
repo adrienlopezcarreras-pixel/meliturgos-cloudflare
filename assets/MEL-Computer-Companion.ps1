@@ -6893,7 +6893,9 @@ while (-not $script:MelExitRequested) {
     $signedReceiptReady = Flush-SignedProposalReceipt
     Complete-ViaExecutionIntent
     if (-not $genericReceiptReady -or -not $signedReceiptReady) {
-      $script:CommandQueueState = "receipt_pending"
+      # Flush-CommandResult already sets a precise bounded failure state.
+      # Do not erase historical quarantine or a journal failure with a generic state.
+      if ($genericReceiptReady) { $script:CommandQueueState = "receipt_pending" }
       $retryDelayMs = 2000
       continue
     }
