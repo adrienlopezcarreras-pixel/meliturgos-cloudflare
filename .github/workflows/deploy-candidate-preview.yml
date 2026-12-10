@@ -433,7 +433,6 @@ jobs:
         run: node scripts/companion-historical-preview-bootstrap.mjs
 
       - name: Bind exact critical bundle through preview Worker
-        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail

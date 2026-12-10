@@ -136,7 +136,10 @@ test('workflow only injects preview bootstrap fields and runs proof after exact-
 
 test('historical maintenance never starts the unrelated preview proof chain',async()=>{
  const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
- const start=workflow.indexOf('      - name: Bind exact critical bundle through preview Worker');
+ const bind=workflow.indexOf('      - name: Bind exact critical bundle through preview Worker');
+ const start=workflow.indexOf('      - name: Smoke test isolated preview HTTP');
+ assert.ok(bind>0&&start>bind);
+ assert.ok(!workflow.slice(bind,start).includes('inputs.historical_registry_mode'));
  const end=workflow.indexOf('      - name: Verify production still responds');
  assert.ok(start>0&&end>start);
  const blocks=workflow.slice(start,end).split(/(?=^      - name: )/m).filter(Boolean);
