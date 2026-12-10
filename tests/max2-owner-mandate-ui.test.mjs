@@ -123,17 +123,13 @@ test('real UI handler sends nothing when explicit confirmation is cancelled',asy
   assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
 });
 
-test('canonical production audit inventories all five mandate buttons and blocks owner POST',async()=>{
+test('canonical production page exposes one launch and no manual MAX2 mandate fields',async()=>{
   const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
-  const {inventoryControls,controlReceipt}=await import('../scripts/ui-production-audit.mjs');
   const html=await(await onRequestGet()).text();
-  const receipt=controlReceipt(inventoryControls(html));
-  const mandate=receipt.controls.find(c=>c.id==='max2MandateSend');
-  assert.equal(mandate?.status,'BLOCKED');
-  assert.ok(mandate.api.includes('/api/gen2/autonomy/max'));
-  for(const id of ['melFullMax2Mandate','mobileMax2Mandate','max2MandateRead','max2MandateClose'])
-    assert.equal(receipt.controls.find(c=>c.id===id)?.status,'PASS');
-  assert.equal(receipt.mutations_performed,0);
+  assert.equal((html.match(/<button id="melFullMax"/g)||[]).length,1);
+  assert.match(html,/Lancer MAX2/);
+  assert.match(html,/max2_one_click:true/);
+  assert.doesNotMatch(html,/id="(?:max2MandateDialog|max2MandateSafety|melFullMax2Mandate|mobileMax2Mandate|mobileMaxAutonomy)"/);
 });
 
 test('opening the mandate automatically reads an eligible mission, never posts or preconfirms',async()=>{

@@ -4,8 +4,6 @@ import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../src/pages/full-interface-v2.js', import.meta.url), 'utf8');
 const objectiveRuntime = fs.readFileSync(new URL('../src/pages/objective-panel-runtime.js', import.meta.url), 'utf8');
-const mandateRuntime = fs.readFileSync(new URL('../src/pages/max2-owner-mandate-ui.js', import.meta.url), 'utf8');
-const mandateEntrances = new Set(['melFullMax2Mandate','mobileMax2Mandate']);
 
 function buttons() {
   return [...source.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].map((match, index) => ({
@@ -22,8 +20,9 @@ function attr(attrs, name) {
 
 test('full control surface stays bounded and free of retired Vercel controls', () => {
   const rows = buttons();
-  assert.ok(rows.filter(row=>!mandateEntrances.has(attr(row.attrs,'id'))).length <= 102, 'existing control surface budget unchanged');
-  assert.deepEqual(rows.filter(row=>mandateEntrances.has(attr(row.attrs,'id'))).map(row=>attr(row.attrs,'id')).sort(), [...mandateEntrances].sort(), 'exactly the two responsive mandate entrances are permitted');
+  assert.ok(rows.length <= 102, 'existing control surface budget unchanged');
+  assert.equal(rows.filter(row=>attr(row.attrs,'id')==='melFullMax'&&row.label==='Lancer MAX2').length,1);
+  assert.ok(!rows.some(row=>['melFullMax2Mandate','mobileMax2Mandate','mobileMaxAutonomy'].includes(attr(row.attrs,'id'))));
   assert.equal(rows.filter(row => attr(row.attrs, 'id') === 'pcMode').length, 1, 'one PC mode light');
   assert.equal(rows.filter(row => attr(row.attrs, 'id') === 'chatLoraMode').length, 1, 'one canonical LoRA mode button');
   assert.equal(rows.filter(row => /id="melRole(?:Assistant|Code)"/.test(row.attrs)).length, 2, 'exactly two role controls in Professor');
@@ -67,8 +66,7 @@ test('every id-bearing button is uniquely declared and wired outside its markup 
     const objectiveWired = objectiveControls.has(id)
       && objectiveRuntime.includes("document.getElementById('" + id + "')")
       && objectiveRuntime.includes(id + ".addEventListener('click'");
-    const mandateWired=mandateEntrances.has(id)&&mandateRuntime.includes("document.getElementById('"+id+"').onclick=open;");
-    assert.ok(occurrences >= 2 || objectiveSubmit || objectiveWired || mandateWired, 'orphan button without runtime wiring: ' + id);
+    assert.ok(occurrences >= 2 || objectiveSubmit || objectiveWired, 'orphan button without runtime wiring: ' + id);
   }
 });
 
@@ -124,10 +122,6 @@ test('responsive duplicate controls are limited to the audited autonomy/navigati
   ]);
 
   for (const label of duplicates) {
-    if(label==='mandat max2 local'){
-      assert.deepEqual(buttons().filter(row=>row.label.toLowerCase()===label).map(row=>attr(row.attrs,'id')).sort(),[...mandateEntrances].sort());
-      continue;
-    }
     assert.ok(allowed.has(label), 'new duplicate control label requires explicit audit: ' + label);
   }
 });

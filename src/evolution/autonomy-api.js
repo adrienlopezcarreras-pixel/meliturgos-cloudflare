@@ -11,6 +11,7 @@ import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
 import { readAutonomyControl } from './autonomy-control.js';
 import { canAuthorizeMax2Pilot } from './max2-owner-cutover.js';
+import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 import { isMax2LocalTeacherApproval } from './max2-preteacher-admission.js';
 import { readMax2LocalReadiness, readMax2LocalReleasePreflight } from './max2-local-only-policy.js';
 import { getAutonomyReadiness } from './autonomy-readiness.js';
@@ -536,6 +537,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
     const body = await request.clone().json().catch(() => ({}));
     const enabled = body?.enabled !== false;
     const max2Requested=Object.hasOwn(body||{},'max2_cutover');
+    const oneClickRequested=Object.hasOwn(body||{},'max2_one_click');
+    const oneClickPolicy=oneClickRequested?readMax2OneClickPolicy(env):null;
+    if(oneClickRequested&&(!enabled||body.max2_one_click!==true||max2Requested||!oneClickPolicy))
+      return Response.json({ok:false,code:'MAX2_ONE_CLICK_POLICY_UNAVAILABLE'},{status:409,headers:{'cache-control':'no-store'}});
     const disabled=max2OnlyDisabledReason(env);
     if(enabled&&disabled)return Response.json({ok:false,code:disabled},{status:409,headers:{'cache-control':'no-store'}});
     if(enabled&&max2OnlyRuntime(env)&&max2Requested&&body.max2_cutover?.executionPolicy!=='LOCAL_ONLY')
@@ -570,8 +575,15 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         return reviewRefusal('MAX2_REVIEW_DEVICE_CHANGED');
     }
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    if(oneClickRequested&&(!Number.isSafeInteger(body.max2_observed_control_version)||body.max2_observed_control_version<=0||
+       current.owner_control_version!==body.max2_observed_control_version||
+       current.updated_at!==body.max2_observed_control_revision))
+      return reviewRefusal('MAX2_LAUNCH_CONTROL_CHANGED');
     if(reviewBound&&current.owner_control_version!==reviewed)return reviewRefusal('MAX2_REVIEW_CHANGED');
-    if (enabled && current.max_autonomy === true && current.paused !== true && !max2Requested) {
+    if(oneClickRequested&&current.max2_cutover&&current.paused!==true)
+      return reviewRefusal('MAX2_EXISTING_MANDATE_RECONCILIATION_REQUIRED');
+    if (enabled && current.max_autonomy === true && current.paused !== true && !max2Requested &&
+      (!oneClickRequested||max2OneClickIntentMatches(current.max2_one_click_intent,current,oneClickPolicy))) {
       const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
       return Response.json({
         ok: true,
@@ -608,7 +620,9 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       memoryState: autonomyControlState,
       ...(enabled ? { expected_updated_at: current.updated_at } : {}),
       ...(max2Requested?{max2_cutover_request:body.max2_cutover,requireLocalTeacher:max2OnlyRuntime(env)}:{}),
+      ...(oneClickRequested?{max2_one_click_policy:oneClickPolicy}:{}),
     }); } catch (error) {
+      if(error?.code==='MAX2_ONE_CLICK_AUTHORITY_REQUIRED')return reviewRefusal(error.code);
       if(error?.code==='MAX2_CUTOVER_AUTHORITY_REQUIRED')return Response.json({ok:false,code:error.code},{status:409,headers:{'cache-control':'no-store'}});
       if (error?.code !== 'AUTONOMY_CONTROL_CHANGED') throw error;
       return Response.json({ok:false,code:'AUTONOMY_CONTROL_CHANGED'}, {status:409,headers:{'cache-control':'no-store'}});

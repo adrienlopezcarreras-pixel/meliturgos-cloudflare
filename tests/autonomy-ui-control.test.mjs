@@ -11,7 +11,9 @@ test('full mode exposes phone-only autonomy controls without replacing desktop l
   assert.match(html, /id="autonomyMode"/);
   assert.match(html, /id="autonomyNext"/);
   assert.match(html, /class="mobile-home-controls"/);
-  assert.match(html, /id="mobileMaxAutonomy"/);
+  assert.doesNotMatch(html, /id="mobileMaxAutonomy"/);
+  assert.match(html, /<header class="top">[\s\S]*?<button id="melFullMax"[^>]*>Lancer MAX2<\/button>[\s\S]*?<\/header>/);
+  assert.doesNotMatch(html, /id="(?:melFullMax2Mandate|mobileMax2Mandate|max2MandateDialog)"/);
   assert.match(html, /id="mobileStartCycle"/);
   assert.match(html, /id="mobilePauseAutonomy"/);
   assert.doesNotMatch(html, /id="mobileResumeAutonomy"/);
@@ -47,13 +49,44 @@ test('rollback safety pause permits explicit owner controls while deployment pau
       return nodes.get(id);
     };
     const control = {paused:true,max_autonomy:false,max_remembered:false,source,reason};
-    runInNewContext(helper + html.slice(start,end) + ';renderAutonomy({control});', {
+    runInNewContext(helper + html.slice(start,end) + ";renderAutonomy({control,runtime_configuration:{engine:'MAX2_ONLY'}});", {
       autonomyControl:{},control,qs,document:{querySelector:()=>null},
     });
-    for (const id of ['#melFullMax','#mobileMaxAutonomy','#melFullStop','#mobilePauseAutonomy']) {
+    for (const id of ['#melFullMax','#melFullStop','#mobilePauseAutonomy']) {
       assert.equal(qs(id).disabled, locked, source + ':' + id);
     }
     for (const id of ['#melFullCycle','#mobileStartCycle']) assert.equal(qs(id).disabled,true);
     assert.equal(control.paused,true,'render must never resume runtime');
   }
+});
+
+test('one visible MAX2 button sends only a bounded launch request, then stops the same delegation',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const html=await(await onRequestGet()).text();
+ const start=html.indexOf('let max2LaunchInFlight=false;'),end=html.indexOf('if(topCycle)',start);
+ assert.ok(start>=0&&end>start);
+ for(const active of [false,true]){
+  const control={paused:!active,max_autonomy:active,owner_control_version:42,updated_at:43,...(active?{max2_one_click_intent:{schema:'test'}}:{})};
+  const runtime_configuration={engine:'MAX2_ONLY'};
+  const topMax={disabled:false},calls=[];
+  const ctx={topMax,autonomyControl:control,autonomyRuntimeConfiguration:runtime_configuration,
+   qs:()=>({}),renderAutonomy:()=>{},loadAutonomy:async()=>{},
+   jfetch:async(url,opts)=>{calls.push({url,method:opts.method});return {ok:true,control,runtime_configuration};},
+   autonomyAction:async(button,url,body)=>{calls.push({url,body:JSON.parse(JSON.stringify(body))});}};
+  runInNewContext(html.slice(start,end),ctx);await topMax.onclick();
+  assert.deepEqual(calls,[{url:'/api/gen2/autonomy/state',method:'GET'},
+   {url:'/api/gen2/autonomy/max',body:active?{enabled:false}:{enabled:true,max2_one_click:true,max2_observed_control_version:42,max2_observed_control_revision:43}}]);
+ }
+});
+test('a stale start/stop label cannot send a mutation after state changes',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const html=await(await onRequestGet()).text();
+ const start=html.indexOf('let max2LaunchInFlight=false;'),end=html.indexOf('if(topCycle)',start);
+ const topMax={disabled:false},runtime_configuration={engine:'MAX2_ONLY'};
+ let writes=0;
+ runInNewContext(html.slice(start,end),{topMax,autonomyControl:{paused:true,max_autonomy:false},
+  autonomyRuntimeConfiguration:runtime_configuration,qs:()=>({}),renderAutonomy:()=>{},loadAutonomy:async()=>{},
+  jfetch:async()=>({ok:true,runtime_configuration,control:{paused:false,max_autonomy:true,max2_one_click_intent:{}}}),
+  autonomyAction:async()=>{writes++;}});
+ await topMax.onclick();assert.equal(writes,0);
 });

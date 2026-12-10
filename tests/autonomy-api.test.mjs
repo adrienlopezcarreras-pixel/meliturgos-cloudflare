@@ -373,11 +373,11 @@ test('MAX2 status presentation preserves observed veto when control is repainted
   const qs=id=>{if(!elements.has(id))elements.set(id,{classList:{toggle(){}}});return elements.get(id)};
   const ctx={qs,document:{querySelector:qs},isReleaseAutonomyPause:()=>false};
   const paint=runInNewContext(src.slice(start,end)+'\n({renderAutonomy,runtimeConfigurationText})',ctx);
-  const control={paused:false,max_autonomy:true};
+  const control={paused:false,max_autonomy:true,max2_one_click_intent:{schema:'test'}};
   const runtime={engine:'MAX2_ONLY',runtime_enabled:false,local_runtime_enabled:false,disabled_reason:'MAX2_RUNTIME_DISABLED',deployed_sha:'a'.repeat(40),launch_approved_sha:'b'.repeat(40),sha_match:false};
   paint.renderAutonomy({control,runtime_configuration:runtime,progress_watchdog:{status:'ADVANCING'}});
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
-  assert.match(qs('#melFullMax').textContent,/MAX bloqué/);
+  assert.match(qs('#melFullMax').textContent,/MAX2 bloqué/);
   paint.renderAutonomy(control);
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
   const note=paint.runtimeConfigurationText(runtime);
@@ -477,4 +477,41 @@ test('MAX2 current admission status explains CPU without confusing metadata with
   ['LOCAL_DB_UNAVAILABLE',/base locale indisponible/]])
    assert.match(format({...base,reason}),expected);
  assert.match(format(null),/non vérifiée/);
+});
+
+test('one-click MAX2 launch must be owner authenticated and configured LOCAL_ONLY, never accepts a browser policy override',async()=>{
+ const f=fixture(),base={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+ let launches=0;
+ const options={repository:f.repository,roadmap:TEST_ROADMAP,prepareLaunch:async()=>{launches++;throw Error('must not launch');}};
+ const send=(env,body,auth=true)=>maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max',{
+  method:'POST',headers:{...(auth?{authorization:authHeader()}:{}),'content-type':'application/json'},
+  body:JSON.stringify(body)}),env,options);
+ const configured={...base,MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models:[
+  {model:'local:1b',modelDigest:'a'.repeat(64)},{model:'coder:1b',modelDigest:'b'.repeat(64)}]})};
+ assert.equal((await send(configured,{enabled:true,max2_one_click:true},false)).status,401);
+ for(const [env,body] of [[base,{enabled:true,max2_one_click:true}],
+  [configured,{enabled:false,max2_one_click:true}],[configured,{enabled:true,max2_one_click:{}}],
+  [configured,{enabled:true,max2_one_click:true,max2_cutover:{}}]]){
+  const res=await send(env,body);assert.equal(res.status,409);
+  assert.equal((await res.json()).code,'MAX2_ONE_CLICK_POLICY_UNAVAILABLE');
+ }
+ assert.equal(launches,0);assert.equal(f.aiCalls.length,0);
+});
+
+test('one-click MAX2 rejects a stale or missing observed control before launch preparation',async()=>{
+ const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
+  MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models:[
+   {model:'local:1b',modelDigest:'a'.repeat(64)},{model:'coder:1b',modelDigest:'b'.repeat(64)}]})};
+ let launches=0;
+ const options={repository:f.repository,roadmap:TEST_ROADMAP,autonomyControlState:{control:{
+  paused:true,max_autonomy:false,owner_stopped:true,owner_control_version:43,updated_at:44,status:'PAUSED',source:'owner-ui'}},
+  prepareLaunch:async()=>{launches++;throw Error('must not launch');}};
+ for(const observed of [{},{max2_observed_control_version:42,max2_observed_control_revision:44},
+  {max2_observed_control_version:43,max2_observed_control_revision:43}]){
+  const res=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max',{
+   method:'POST',headers:{authorization:authHeader(),'content-type':'application/json'},
+   body:JSON.stringify({enabled:true,max2_one_click:true,...observed})}),env,options);
+  assert.equal(res.status,409);assert.equal((await res.json()).code,'MAX2_LAUNCH_CONTROL_CHANGED');
+ }
+ assert.equal(launches,0);
 });

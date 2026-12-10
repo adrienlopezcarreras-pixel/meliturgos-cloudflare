@@ -1,0 +1,56 @@
+// Consume only an already persisted owner delegation, under the canonical
+// scheduler lease. This cannot enable MAX, extend intent, repair or publish.
+import {readAutonomyControl,autonomyControlCasValues,AUTONOMY_CONTROL_CAS_PREDICATE} from './autonomy-control.js';
+import {readMax2OneClickPolicy,max2OneClickIntentMatches} from './max2-one-click-policy.js';
+import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
+import {canAuthorizeMax2Pilot,normalizeMax2CutoverRequest,sealMax2OwnerCutover} from './max2-owner-cutover.js';
+import {readMax2LocalReadiness} from './max2-local-only-policy.js';
+import {verifyMax2AutonomyLeaseFence} from './max2-runtime-lease-fence.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY} from './autonomy-runtime-lease.js';
+import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
+const wait=code=>({ok:false,code});
+const hash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(v)))),b=>b.toString(16).padStart(2,'0')).join('');
+export async function consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signal,now=Date.now}={}){
+ try{
+  const policy=readMax2OneClickPolicy(env),db=env?.DB;
+  if(!policy||!db?.prepare||signal?.aborted||!job?.id)return wait('MAX2_ONE_CLICK_UNAVAILABLE');
+  const control=await readAutonomyControl(db),intent=control.max2_one_click_intent;
+  const workerSha=String(env.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
+  if(!max2OneClickIntentMatches(intent,control,policy,now())||workerSha!==intent.workerSha)return wait('MAX2_ONE_CLICK_INTENT_REQUIRED');
+  if(!await verifyMax2AutonomyLeaseFence({db,owner:runtimeLeaseOwner,now:now()}))return wait('MAX2_ONE_CLICK_LEASE_REQUIRED');
+  const row=await db.prepare('SELECT id,status,requested_by,updated_at,plan_json,result_json FROM dev_jobs WHERE id=?').bind(job.id).first();
+  const current=row&&{...row,plan_json:JSON.parse(row.plan_json||'null'),result_json:JSON.parse(row.result_json||'{}')};
+  if(!current||current.updated_at!==job.updated_at||!isMax2LocalTeacherApproval(current))return wait('MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');
+  const bridge=current.result_json.teacher_bridge;
+  // This is a digest of a real machine-checked review, not a human signature.
+  const review={schema:'mel.max2.one-click-review/v1',policy,workerSha,launchGateDigest:intent.launchGateDigest,
+    ownerControlVersion:intent.ownerControlVersion,jobId:current.id,jobRevision:current.updated_at,
+    candidateSha:bridge.request.candidate.sha,teacherRequestId:bridge.request.request_id,
+    teacherReviewDigest:await hash({request:bridge.request,review:bridge.review,evidence:bridge.evidence})};
+  const safetyReviewDigest=await hash(review);
+  const request=normalizeMax2CutoverRequest({schema:'mel.max2.cutover-request/v1',confirm:true,
+    jobId:review.jobId,workerSha,candidateSha:review.candidateSha,teacherRequestId:review.teacherRequestId,
+    safetyReviewDigest,executionPolicy:'LOCAL_ONLY',localPublication:false,modelSpecs:policy.modelSpecs,
+    implementationSpec:policy.implementationSpec,ttlMinutes:policy.ttlMinutes});
+  if(!request||!canAuthorizeMax2Pilot(current,request))return wait('MAX2_ONE_CLICK_EXACT_REVIEW_REQUIRED');
+  const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
+  if(!local.ok)return wait(local.code);
+  if(local.device_id!==policy.implementationSpec.deviceId)return wait('MAX2_REVIEW_DEVICE_CHANGED');
+  const at=now();
+  if(signal?.aborted||!max2OneClickIntentMatches(intent,control,readMax2OneClickPolicy(env),at)||
+     !await verifyMax2AutonomyLeaseFence({db,owner:runtimeLeaseOwner,now:at}))return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
+  const grant=sealMax2OwnerCutover(request,control,{approvedAt:at});
+  if(!grant)return wait('MAX2_ONE_CLICK_INVALID_GRANT');
+  const updatedAt=Math.max(at,Number(control.updated_at)+1);
+  const next={...control,updated_at:updatedAt,max2_cutover:grant,max2_one_click_review:review};
+  delete next.max2_one_click_intent;
+  const sql='UPDATE dev_bridge_state SET last_seen=?,status=?,metadata_json=? WHERE '+AUTONOMY_CONTROL_CAS_PREDICATE+
+    " AND EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND status=? AND last_seen>?)"+
+    " AND NOT EXISTS (SELECT 1 FROM dev_bridge_state WHERE bridge_id=? AND upper(status) NOT IN ('CLEAR','RUNNING'))"+
+    " AND EXISTS (SELECT 1 FROM dev_jobs WHERE id=? AND status='TEACHER_APPROVED' AND updated_at=? AND result_json=? AND plan_json IS ?)";
+  const result=await db.prepare(sql).bind(updatedAt,next.status,JSON.stringify(next),...autonomyControlCasValues(control),
+    AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+runtimeLeaseOwner,at,MAINTENANCE_FENCE_ID,current.id,row.updated_at,row.result_json,row.plan_json).run();
+  if(Number(result?.meta?.changes??result?.changes??0)!==1)return wait('MAX2_ONE_CLICK_FENCE_CHANGED');
+  return {ok:true,code:'MAX2_ONE_CLICK_GRANT_RECORDED'};
+ }catch{return wait('MAX2_ONE_CLICK_RECONCILIATION_REQUIRED');}
+}
