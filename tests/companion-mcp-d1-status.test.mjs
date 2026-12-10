@@ -157,12 +157,8 @@ test('engine refresh reports only bounded states from a fresh Windows supervisor
   const rows=[...states.map(engine_refresh_status=>({...pc,engine_refresh_status,engine_refresh_error:'PRIVATE_PATH_OR_TOKEN'})),
     {...pc,engine_refresh_status:'PRIVATE_PATH_OR_TOKEN'},
     {...pc,engine_refresh_status:'FAILED',supervisor_seen:now-35000},
-    {...pc,engine_refresh_status:'SIGNATURE_REJECTED',supervisor_seen:now-35000},
     {...pc,engine_refresh_status:'FAILED',supervisor_seen:now+1},
     {...pc,engine_refresh_status:'FAILED',platform:'android'},
-    {...pc,engine_refresh_status:'SIGNATURE_REJECTED',platform:'android'},
-    {...pc,engine_refresh_status:'SIGNATURE_REJECTED',last_seen_at:now-35000},
-    {...pc,engine_refresh_status:'SIGNATURE_REJECTED',archived_at:now-500},
     {...pc,engine_refresh_status:'FAILED',last_seen_at:now-35000},
     {...pc,engine_refresh_status:'FAILED',archived_at:now-500},
     {...pc,engine_refresh_status:'CHECKING',engine_refresh_at:now+1}];
@@ -174,6 +170,25 @@ test('engine refresh reports only bounded states from a fresh Windows supervisor
   assert.equal(Object.hasOwn(devices.at(-1),'engine_refresh_at'),false);
   assert.ok(!JSON.stringify(devices).includes('PRIVATE_PATH_OR_TOKEN'));
   assert.ok(devices.every(d=>!Object.hasOwn(d,'engine_refresh_error')&&!Object.hasOwn(d,'engine_version')));
+});
+
+test('signature rejection is visible only for a fresh online non-archived Windows supervisor', async () => {
+  const now=1_800_000_000_000;
+  const pc={platform:'windows',last_seen_at:now-1,supervisor_seen:now-1,
+    engine_refresh_status:'SIGNATURE_REJECTED',engine_refresh_at:now-10000,engine_refresh_error:'PRIVATE_PATH_OR_TOKEN'};
+  const rows=[pc,
+    {...pc,supervisor_seen:now-35000},
+    {...pc,supervisor_seen:now+1},
+    {...pc,platform:'android'},
+    {...pc,last_seen_at:now-35000},
+    {...pc,archived_at:now-500}];
+  const {devices,truncated}=await readCompanionStatusFromD1({DB:fakeDb(rows)},now);
+  assert.equal(truncated,false);
+  assert.equal(devices.length,rows.length);
+  assert.equal(devices[0].engine_refresh_status,'SIGNATURE_REJECTED');
+  assert.equal(devices[0].engine_refresh_at,now-10000);
+  assert.ok(devices.slice(1).every(d=>!Object.hasOwn(d,'engine_refresh_status')&&!Object.hasOwn(d,'engine_refresh_at')));
+  assert.ok(!JSON.stringify(devices).includes('PRIVATE_PATH_OR_TOKEN'));
 });
 
 test('supervision aggregate separates halted and archived devices and never implies VIA is running', async () => {
