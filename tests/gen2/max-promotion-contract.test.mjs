@@ -315,7 +315,7 @@ test('concurrent candidate synchronization only accepts an exact live two-ref re
   const run=(push,readback,readFail=false)=>spawnSync('bash',['-c',
     'set -euo pipefail\n'+
     'git(){ case "$1" in merge-base) return 0;; push) echo PUSH_ATTEMPT; return "$MOCK_PUSH";; ls-remote) [ "$MOCK_READ_FAIL" = 0 ] || return 1; printf "%s\\n" "$MOCK_REFS";; *) return 99;; esac; }\n'+block
-  ],{encoding:'utf8',env:{...process.env,MAIN:main,CAND:candidate,CANDIDATE:'candidate/mel-clean-autonomy',MOCK_PUSH:String(push),MOCK_REFS:readback,MOCK_READ_FAIL:readFail?'1':'0'},timeout:5000});
+  ],{encoding:'utf8',env:{...process.env,MAIN:main,CAND:candidate,CANDIDATE:'candidate/mel-clean-autonomy',MOCK_PUSH:String(push),MOCK_REFS:readback,MOCK_READ_FAIL:readFail?'1':'0',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_ACTOR:'owner'},timeout:5000});
   const refs=(m,c)=>m+'\trefs/heads/main\n'+c+'\trefs/heads/candidate/mel-clean-autonomy';
   const success=run(0,'');
   assert.equal(success.status,0,success.stderr);assert.match(success.stdout,/CANDIDATE_FAST_FORWARDED_TO_MAIN/);
@@ -329,4 +329,26 @@ test('concurrent candidate synchronization only accepts an exact live two-ref re
   }
   assert.equal((concurrent.stdout.match(/PUSH_ATTEMPT/g)||[]).length,1);
   assert.doesNotMatch(block,/dispatch_ci|dispatch_release|refs\/heads\/main"\s*$/m);
+});
+
+test('automatic promotion yields only to a fresh exact canonical main synchronizer, retaining fallback',async()=>{
+ const workflow=await read('.github/workflows/mel-candidate-promotion.yml');
+ const start=workflow.indexOf('if git merge-base --is-ancestor "$CAND" "$MAIN"; then');
+ const end=workflow.indexOf('if ! git merge-base --is-ancestor "$MAIN" "$CAND"; then',start);
+ const block=workflow.slice(start,end).split('\n').map(l=>l.trimStart()).join('\n');
+ const main='a'.repeat(40),candidate='b'.repeat(40),repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',repo={full_name:repository};
+ const row={head_sha:main,head_branch:'main',event:'push',path:'.github/workflows/candidate-fast-forward.yml',repository:repo,head_repository:repo,status:'in_progress',created_at:new Date(Date.now()-10000).toISOString().replace(/\.\d{3}Z$/,'Z')};
+ const page=(r=row)=>({total_count:1,workflow_runs:[r]});
+ const run=(data,{event='workflow_dispatch',actor='github-actions[bot]',apiFail=false}={})=>spawnSync('bash',['-c',
+  'set -euo pipefail\n'+
+  'gh(){ [ "$MOCK_FAIL" = 0 ] || return 1; printf "%s\\n" "$MOCK_RUNS"; }\n'+
+  'git(){ case "$1" in merge-base) return 0;; push) echo PUSH_ATTEMPT; return 0;; *) return 99;; esac; }\n'+block
+ ],{encoding:'utf8',env:{...process.env,MAIN:main,CAND:candidate,CANDIDATE:'candidate/mel-clean-autonomy',GITHUB_REPOSITORY:repository,GITHUB_EVENT_NAME:event,GITHUB_ACTOR:actor,MOCK_RUNS:JSON.stringify(data),MOCK_FAIL:apiFail?'1':'0'},timeout:5000});
+ for(const event of ['workflow_dispatch','workflow_run','schedule']){
+  const r=run(page(),{event});
+  assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/CANDIDATE_SYNC_DEFERRED_TO_ACTIVE_MAIN_RUN/);assert.doesNotMatch(r.stdout,/PUSH_ATTEMPT/);
+ }
+ for(const [data,opts] of [[page(),{actor:'owner'}],[page(),{apiFail:true}],[page({...row,head_sha:candidate}),{}],[page({...row,status:'completed'}),{}],[page({...row,created_at:'2020-01-01T00:00:00Z'}),{}],[page({...row,repository:{full_name:'foreign/repo'}}),{}],[{total_count:2,workflow_runs:[row]},{}],[{total_count:0,workflow_runs:[]},{}]]){
+  const r=run(data,opts);assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/PUSH_ATTEMPT/);assert.doesNotMatch(r.stdout,/CANDIDATE_SYNC_DEFERRED/);
+ }
 });

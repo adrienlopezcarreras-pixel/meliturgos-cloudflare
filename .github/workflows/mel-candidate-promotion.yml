@@ -122,6 +122,23 @@ jobs:
           }
           if [ "$MAIN" = "$CAND" ]; then echo "IN_SYNC $MAIN"; exit 0; fi
           if git merge-base --is-ancestor "$CAND" "$MAIN"; then
+            # The normal main-push synchronizer owns the bounded batching and
+            # exact full-CI dispatch. Let a fresh, exact automatic run finish.
+            # Keep owner manual recovery, stale/missing evidence and diverged
+            # candidate reconciliation on the original path.
+            if [ "${GITHUB_EVENT_NAME:-}" = schedule ] || [ "${GITHUB_EVENT_NAME:-}" = workflow_run ] || { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] && [ "${GITHUB_ACTOR:-}" = 'github-actions[bot]' ]; }; then
+              if sync_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/candidate-fast-forward.yml/runs?branch=main&event=push&head_sha=$MAIN&per_page=100")" &&
+                 jq -e --arg sha "$MAIN" --arg repo "$GITHUB_REPOSITORY" '
+                   (.workflow_runs|type=="array") and (.total_count==(.workflow_runs|length)) and
+                   any(.workflow_runs[]; .head_sha==$sha and .head_branch=="main" and .event=="push" and
+                     .path==".github/workflows/candidate-fast-forward.yml" and .repository.full_name==$repo and .head_repository.full_name==$repo and
+                     (.status=="queued" or .status=="in_progress" or .status=="pending") and
+                     ((try (.created_at|fromdateiso8601) catch 0) as $created | $created>0 and (now-$created)>=0 and (now-$created)<600))
+                 ' <<< "$sync_runs" >/dev/null; then
+                echo "CANDIDATE_SYNC_DEFERRED_TO_ACTIVE_MAIN_RUN $MAIN"
+                exit 0
+              fi
+            fi
             if ! git push --force-with-lease="refs/heads/$CANDIDATE:$CAND" origin "$MAIN:refs/heads/$CANDIDATE"; then
               # Another canonical sync can win the lease. Verify both live refs
               # in one read; never retry the write or accept a different target.
