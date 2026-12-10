@@ -174,11 +174,11 @@ try {
   [void][IO.Directory]::CreateDirectory($v2Store)
   $v2j=New-Internal $journalType ([object[]]@($v2Store,$lane,('7'*64)))
   (Invoke-Internal $pp $v2j ([object[]]@($lease))) | Out-Null
-  $v2args=New-Object 'object[]' 9
+  $v2args=New-Object 'object[]' 10
   $v2args[0]=$v2j;$v2args[1]=$lease;$v2args[2]=[string[]]@($bound.fields.Values)
   $v2args[3]='b'*32;$v2args[4]=$consent;$v2args[5]='5'*64;$v2args[6]='6'*64
   # BeginPreparedFields also takes revision, current time and context.
-  $v2args=$v2args[0..6]+[object[]]@([long]8,[long]1796820000100,$bound.context_sha256)
+  $v2args[7]=[long]8;$v2args[8]=[long]1796820000100;$v2args[9]=$bound.context_sha256
   $v2producer=$beginFields.Invoke($null,(Get-ClrArguments $v2args))
   Assert-True ((Invoke-Internal $next $v2j ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_PS_TO_NATIVE_ADMISSION'
   Assert-True ((Invoke-Internal $complete $v2producer $terminalArgs) -eq 2) 'PACKAGED_V2_NATIVE_COMPLETE'
@@ -187,6 +187,63 @@ try {
   $v2lines=[Text.Encoding]::ASCII.GetString($v2canonical).Split([char]10)
   Assert-True ($v2lines[6] -ceq $bound.context_sha256 -and $v2lines[7] -ceq 'TERMINAL_DURABLE' -and $v2lines[10] -ceq '2') 'PACKAGED_V2_EXACT_TERMINAL'
   Assert-True ((Invoke-Internal $next $v2j ([object[]]@($lease))) -eq 3) 'PACKAGED_V2_NO_RECEIPT_WRITE'
+  # Full marker-to-native adapter in an independent fixture, only in a
+  # nonzero Windows session. No real input, peer, signing or owner grant.
+  foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission',
+      'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
+    $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
+    if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
+    . ([scriptblock]::Create($def[0].Extent.Text))
+  }
+  $session=[Diagnostics.Process]::GetCurrentProcess()
+  try { $sessionId=$session.SessionId } finally { $session.Dispose() }
+  if ($sessionId -gt 0) {
+    $lease.Dispose();$lease=$null
+    $MelDir=Join-Path $root 'prepared-v2-fixture'
+    [void][IO.Directory]::CreateDirectory($MelDir)
+    $ComputerId='isolated-packaged-v2'
+    $script:ResultJournal=Join-Path $MelDir 'result.bin'
+    $script:SignedReceiptJournal=$script:ResultJournal+'.signed'
+    $marker=Join-Path $MelDir 'via-local-slot-unreconciled.v1'
+    $preparedStore=Join-Path $MelDir 'producer'
+    [void][IO.Directory]::CreateDirectory($preparedStore)
+    $preparedJournal=New-Internal $journalType ([object[]]@($preparedStore,($script:ResultJournal+'.lane-lock'),('8'*64)))
+    $lease=Enter-ViaExecutionCycle
+    (Invoke-Internal $pp $preparedJournal ([object[]]@($lease))) | Out-Null
+    $lease.Dispose();$lease=$null
+    $script:ViaLocalPreflight=$null
+    $nonce=New-ViaLocalPreflightNonce
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $inv=[Globalization.CultureInfo]::InvariantCulture
+    $fields.session=$sessionId.ToString($inv)
+    $fields.observed_unix_ms=$now.ToString($inv)
+    $fields.valid_until_unix_ms=($now+5000).ToString($inv)
+    $bound=Get-ViaLocalImmediateActivationBinding $fields $nonce
+    $approved=[long]($now-1000);$expires=[long]($now+10000)
+    $approval=Get-ViaLocalBindingDigest @('via.local-action.activation-owner-consent.v2',('4'*64),('5'*64),('6'*64),
+      $fields.action_id,'1',$bound.payload_sha256,$bound.target_sha256,$approved.ToString($inv),$expires.ToString($inv),
+      $fields.client_sha256,$fields.native_sha256,$fields.engine_sha256,'8','LOCAL_ONLY','ATTENDED_SINGLE_ACTIVATION')
+    $fields.grant_evidence_sha256=Get-ViaLocalBindingDigest @('via.local-action.activation-consent-evidence.v2',$approval,$nonce,
+      $fields.observed_unix_ms,$fields.valid_until_unix_ms,'LOCAL_ONLY')
+    $consentType.GetField('TargetHash',$flags).SetValue($consent,$bound.target_sha256)
+    $consentType.GetField('Approved',$flags).SetValue($consent,$approved)
+    $consentType.GetField('Expires',$flags).SetValue($consent,$expires)
+    $sealed=Seal-ViaLocalImmediatePreflight $fields $nonce
+    $prepared=New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate
+    $lease=$prepared.lease
+    $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker))
+    $denied=$false
+    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]9) $sealed.context_sha256 | Out-Null }
+    catch { if ($_.Exception.GetBaseException().Message -cne 'ACTIVATION_ON_DEMAND_BINDING_INVALID') { throw };$denied=$true }
+    Assert-True ($denied -and (Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 1) 'PACKAGED_V2_REVOKED_MARKER_ADMISSION_DENIED'
+    $actualProducer=Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256
+    Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_BEGIN'
+    Assert-True ((Invoke-Internal $complete $actualProducer $terminalArgs) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_COMPLETE'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_MARKER_NEVER_REMOVED'
+  } else {
+    Write-Host 'PACKAGED_V2_MARKER_ADAPTER_INTERACTIVE_CASE_SKIPPED_SESSION_ZERO'
+  }
   Write-Host 'PACKAGED_PRODUCER_RECEIPT_BINDING_PASS=5'
   Write-Host 'PACKAGED_ENGINE_LANE_JOURNAL_INTEROP_PASS=10'
   Write-Host 'Isolated fixture only: no producer, endpoint, pairing, actual action or signature authorized.'
