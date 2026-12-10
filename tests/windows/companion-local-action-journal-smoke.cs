@@ -47,11 +47,74 @@ internal static class ViaLocalActionJournalSmoke
         catch(TargetInvocationException ex) { if(ex.InnerException==null)throw;throw ex.InnerException; }
     }
 
+
+    // Exact cross-language LITE v2 vector and real native journal primitives.
+    // These are synthetic data and a new isolated fixture only, not a PC action.
+    static void RunImmediateV2(string root)
+    {
+        var t=new ViaLocalOnDemandActivation.Target { Window=12345,PID=42,Thread=43,Session=1,
+            CreationFiletime=134000000000000000L,Process="notepad",ImageHash=H('1'),TitleHash=H('2') };
+        var p=new ViaLocalOnDemandActivation.Preparation { ActionId=H('a'),Attempt=1,Nonce=new string('b',32),
+            Observed=1796820000000L,ValidUntil=1796820005000L,ClientHash=H('e'),NativeHash=H('f'),EngineHash=H('3'),
+            ForegroundWindow=54321,ForegroundPID=51,ForegroundThread=52,ForegroundCreation=134000000000000100L };
+        var i=ViaLocalOnDemandActivation.Intent(t,p.ActionId);
+        Check(i[0]=="18820c410fd4e8818af1ec0ad40c05b31575eb1952f13e7ce4bb2c4dc2bae3cc","V2_GO_PAYLOAD_VECTOR");
+        Check(i[1]=="055f2f29464da24f8696e9467dca608801f185a59b1c8b527c6d1cf892dffa68","V2_GO_TARGET_VECTOR");
+        var c=new ViaLocalOnDemandActivation.Consent { ApprovalId=H('4'),OwnerHash=H('5'),DeviceHash=H('6'),
+            ActionId=p.ActionId,PayloadHash=i[0],TargetHash=i[1],Attempt=1,Approved=p.Observed-10000,Expires=p.Observed+20000,
+            ClientHash=p.ClientHash,NativeHash=p.NativeHash,EngineHash=p.EngineHash,Revision=8 };
+        long now=p.Observed+100;
+        var evidence=ViaLocalOnDemandActivation.ConsentEvidence(t,p,c,H('5'),H('6'),8,now);
+        Check(evidence[0]=="f20cd2896f3d2feafff94119441b0eba43dce709c8a4292ef7c0eafe7cfd69ff","V2_GO_APPROVAL_VECTOR");
+        Check(evidence[1]=="068b2e33b4767f51ac93d369eb29bbf10ec8ab1e42b16a3b62395f265c701305","V2_GO_CONSENT_VECTOR");
+        p.GrantEvidence=evidence[1];
+        const string context="4017d399c06993271e4adb743c36458e185892ffcb6cf1b1ee15ff5785a307f7";
+        Func<ViaLocalOnDemandActivation.Bound> verify=()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),8,now,context);
+        var b=verify();
+        Check(b.ContextHash==context,"V2_GO_CONTEXT_VECTOR");
+        Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),9,now,context),"V2_REVOKED_REVISION");
+        Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),8,p.ValidUntil,context),"V2_EXPIRED");
+        Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),8,p.Observed-1,context),"V2_BEFORE_OBSERVATION");
+        Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('7'),8,now,context),"V2_DEVICE_MISMATCH");
+        Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('7'),H('6'),8,now,context),"V2_OWNER_MISMATCH");
+        Reject(()=>ViaLocalOnDemandActivation.CheckPrepared(t,p,c,H('5'),H('6'),8,now,"b291f9e53832c5c22ac834ecd6daaff5a935679f0f848ac4e0c8d50b1ba4ba18"),"V2_REFUSES_LEGACY_CONTEXT");
+        p.Attempt=2;Reject(()=>verify(),"V2_REFUSES_SECOND_ATTEMPT");p.Attempt=1;
+        p.Nonce=new string('9',32);Reject(()=>verify(),"V2_REFUSES_REPLACEMENT_NONCE");p.Nonce=new string('b',32);
+        p.EngineHash=H('9');Reject(()=>verify(),"V2_REFUSES_REPLACEMENT_ENGINE");p.EngineHash=H('3');
+        p.ForegroundWindow=t.Window;Reject(()=>verify(),"V2_REFUSES_ALREADY_FOREGROUND");p.ForegroundWindow=54321;
+        p.ValidUntil++;Reject(()=>verify(),"V2_REFUSES_OVERLONG_OBSERVATION");p.ValidUntil--;
+        p.GrantEvidence=H('9');Reject(()=>verify(),"V2_REFUSES_SUBSTITUTED_GRANT");p.GrantEvidence=evidence[1];
+        t.CreationFiletime++;Reject(()=>verify(),"V2_REFUSES_REUSED_WINDOW_HANDLE");t.CreationFiletime--;
+        b=verify();
+        string dir=Path.Combine(root,"immediate-v2-fixture");
+        Directory.CreateDirectory(dir);
+        string lane=Path.Combine(root,"immediate-v2-fixture.lane-lock");
+        var journal=new ViaLocalActionJournal(dir,lane,H('8'));
+        byte[] synthetic=Encoding.ASCII.GetBytes("SYNTHETIC V2 terminal observation; not a physical action");
+        var q=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash);
+        using(var held=OpenLane(lane)) {
+            journal.ProvisionProducerLedger(held); // new synthetic fixture only
+            var admitted=ViaLocalActionJournal.ProducerAdmission.Begin(journal,held,b.ActionId,b.Attempt,
+                b.PayloadHash,b.TargetHash,b.ContextHash,b.Nonce,b.NativeHash,b.EngineHash);
+            Check(admitted.Intent.Revision==1,"V2_NATIVE_BEGIN_DURABLE");
+            Reject(()=>journal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_PENDING_NOT_TERMINAL");
+            Check(admitted.Complete(synthetic)==2,"V2_NATIVE_COMPLETE_DURABLE");
+            string committed=Snapshot(dir);
+            var canon=journal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000);
+            string[] fields=Encoding.ASCII.GetString(canon).Split('\n');
+            Check(fields.Length==18&&fields[6]==context&&fields[7]=="TERMINAL_DURABLE"&&fields[8]=="false"&&fields[10]=="2"&&fields[15]=="LOCAL_ONLY","V2_NATIVE_CANONICAL_RECEIPT");
+            Reject(()=>admitted.Complete(synthetic),"V2_NATIVE_SECOND_TERMINAL_REFUSED");
+            Reject(()=>journal.PrepareProducerTerminal(q,H('9'),b.EngineHash,77,1,now/1000),"V2_NATIVE_WRONG_BINARY_REFUSED");
+            Check(Snapshot(dir)==committed,"V2_NATIVE_READ_ONLY_AND_NO_REWRITE");
+        }
+    }
+
     public static int Main()
     {
         string root=Path.Combine(Path.GetTempPath(),"VIA-journal-fixture-"+Guid.NewGuid().ToString("N"));
         try {
             Directory.CreateDirectory(root);
+            RunImmediateV2(root);
             string lane=Path.Combine(root,"existing.lane-lock");
             string evidenceDir=Path.Combine(root,"evidence");
             Directory.CreateDirectory(evidenceDir);
