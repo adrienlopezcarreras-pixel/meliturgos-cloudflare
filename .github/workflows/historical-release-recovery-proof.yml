@@ -5,6 +5,10 @@ on:
       - '.github/workflows/historical-release-recovery-proof.yml'
       - 'scripts/read-historical-release-recovery.mjs'
       - 'tests/historical-release-recovery-proof.test.mjs'
+      - 'scripts/companion-historical-fence-release-policy.mjs'
+      - 'tests/companion-historical-fence-release-policy.test.mjs'
+      - 'scripts/read-production-provenance.mjs'
+      - 'tests/production-sha-provenance.test.mjs'
   workflow_dispatch:
     inputs:
       expected_main_sha:
@@ -33,8 +37,11 @@ jobs:
         with:
           node-version: '24'
       - run: |
+          set -euo pipefail
           node --check scripts/read-historical-release-recovery.mjs
-          node --test tests/historical-release-recovery-proof.test.mjs
+          node --check scripts/companion-historical-fence-release-policy.mjs
+          node --check scripts/read-production-provenance.mjs
+          node --test tests/historical-release-recovery-proof.test.mjs tests/companion-historical-fence-release-policy.test.mjs tests/production-sha-provenance.test.mjs
   observe:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: contracts
