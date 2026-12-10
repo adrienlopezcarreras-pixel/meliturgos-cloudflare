@@ -64,7 +64,8 @@ function rowToDevice(row, now = Date.now()) {
     screen: { x: Number(screen.x) || 0, y: Number(screen.y) || 0, width, height },
     last_seen_at: lastSeen,
     engine_heartbeat_at: engineSeen,
-    ui_event_history: metadata.ui_event_history
+    ui_event_history: metadata.ui_event_history,
+    command_queue_diag: metadata.command_queue_diag
   };
 }
 
@@ -276,6 +277,18 @@ export async function observeCompanionForMcp(env, { computer_id = "", include_sc
       event_history: resumeExpressEvents(snapshot, event_cursor),
       ...(snapshot.ui_events ? { event_received_at: receivedAt } : {})
     };
+  }
+  // Heartbeat events remain readable without queuing a command. A fresh,
+  // unresolved native journal, however, cannot claim an active observation.
+  const queue = device.command_queue_diag;
+  const now = Date.now();
+  const blocked = ["receipt_pending", "execution_intent_pending", "local_slot_quarantined",
+    "historical_quarantine", "journal_read_failed", "journal_delivery_failed",
+    "journal_cleanup_failed", "execution_cycle_unavailable"];
+  if (Number.isSafeInteger(queue?.received_at) && queue.received_at > 0 &&
+      queue.received_at <= now && now - queue.received_at <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS &&
+      blocked.includes(queue.state)) {
+    throw fail("COMPANION_OBSERVATION_QUEUE_BLOCKED");
   }
   const sessionId = crypto.randomUUID();
   const steps = [{ action: "ui.snapshot", ...(observation_surface ? { observation_surface } : {}), ...(element_name !== undefined ? { element_name } : {}),
