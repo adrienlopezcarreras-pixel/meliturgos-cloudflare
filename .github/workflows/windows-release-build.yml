@@ -863,9 +863,11 @@ jobs:
 
       - name: Verify local-store signing with disposable CI certificate
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        timeout-minutes: 2
         shell: powershell
         run: |
-          ./tests/windows/local-store-signing.ps1 -FixtureExe ".windows-release/MEL-Windows-$env:RELEASE_VERSION/MEL-Companion.exe"
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -File "tests/windows/local-store-signing.ps1" -FixtureExe ".windows-release/MEL-Windows-$env:RELEASE_VERSION/MEL-Companion.exe"
+          if ($LASTEXITCODE -ne 0) { throw "WINDOWS_LOCAL_SIGN_FIXTURE_FAILED:$LASTEXITCODE" }
 
       - name: Build unsigned package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
