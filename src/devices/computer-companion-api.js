@@ -224,103 +224,6 @@ async function pair(request,env){
  return json({ok:true,computer:normalizeDevice(row),token,token_storage:"DPAPI_CURRENT_USER_REQUIRED"});
 }
 
-async function ownerMissionInventory(request,env,url){
- const auth=requireAuth(request,env);if(!auth.ok)return auth.response;
- if(env.COMPANION_MISSION_INVENTORY_ENABLED!=="true")return json({ok:false,code:"COMPANION_MISSION_INVENTORY_DISABLED"},503);
- const deviceId=url.searchParams.get("computer_id");
- if(!deviceId||!/^[a-zA-Z0-9_-]{1,128}$/.test(deviceId))return json({ok:false,code:"COMPUTER_ID_INVALID"},400);
- // Never expose arbitrary lease data for a device outside the owner registry.
- let registered;
- try{
-  registered=await env.DB.prepare("SELECT id,halted FROM computer_devices WHERE id=? LIMIT 1").bind(deviceId).first();
- }catch{return json({ok:false,code:"COMPANION_MISSION_DEVICE_LOOKUP_UNAVAILABLE"},503);}
- if(!registered)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
- // A missing or malformed persisted STOP state must not be reported as running.
- if(registered.halted!==0&&registered.halted!==1)return json({ok:false,code:"COMPANION_MISSION_OWNER_STOP_STATE_UNKNOWN"},503);
- const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now(),ownerHalted:registered.halted===1});
- // Mission ownership and STOP state are security-sensitive; never cache an inventory snapshot.
- const response=result.ok?json(result):json({ok:false,code:result.reason},503);
- response.headers.set("cache-control","no-store");
- return response;
-}
-// Read-only historical classification; never grants permission to retire
-// ciphertext or infer native quiescence. Recognize only the exact legacy
-// generator's fixed loopback template; never interpret PowerShell or expose
-// the prompt, command text, model preference, stdout or stderr.
-export function classifyHistoricalLocalModelPlan(row){
- const exactKeys=(value,keys)=>value!==null&&typeof value==="object"&&!Array.isArray(value)&&
-  Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
- const unknown="UNRECOGNIZED_HISTORICAL_PLAN";
- if(!row||row.status!=="FAILED"||
-    row.error_code!=="PERMISSION_GRANT_ID_MISSING"||
-    row.session_id!=="local-model-"+row.id||
-    typeof row.plan_json!=="string"||row.plan_json.length>32768)return unknown;
- try{
-  const p=JSON.parse(row.plan_json);
-  const fields=["schema","owner_authorized","expires_at","steps"];
-  if(Object.hasOwn(p,"permission_owner_id"))fields.push("permission_owner_id");
-  if(!exactKeys(p,fields)||p.schema!=="mel.devices.pc-control.v1"||p.owner_authorized!==true||
-     !Number.isSafeInteger(row.created_at)||p.expires_at!==row.created_at+210000||
-     !Array.isArray(p.steps)||p.steps.length!==1)return unknown;
-  const step=p.steps[0];
-  if(!exactKeys(step,["id","action","payload"])||step.id!=="pc-control-1"||step.action!=="system.exec"||
-     !exactKeys(step.payload,["command","timeout_ms"])||step.payload.timeout_ms!==210000||
-     typeof step.payload.command!=="string"||step.payload.command.length>8192)return unknown;
-  const lines=step.payload.command.split("\n");
-  if(lines.length!==7)return unknown;
-  const body=lines[1].match(/^\$body=\[Convert\]::FromBase64String\('([A-Za-z0-9+/]+={0,2})'\)$/);
-  if(!body)return unknown;
-  const raw=atob(body[1]);
-  if(btoa(raw)!==body[1])return unknown;
-  const request=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(raw,c=>c.charCodeAt(0))));
-  if(!exactKeys(request,["model","messages","stream","think","options"])||
-     typeof request.model!=="string"||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(request.model)||
-     request.stream!==false||request.think!==false||
-     !exactKeys(request.options,["num_ctx","num_predict"])||request.options.num_ctx!==32768||request.options.num_predict!==4096||
-     !Array.isArray(request.messages)||request.messages.length>25||
-     !request.messages.every(m=>exactKeys(m,["role","content"])&&["system","assistant","user"].includes(m.role)&&typeof m.content==="string"))return unknown;
-  const fixed=[
-   "$ErrorActionPreference='Stop'",
-   "$body=[Convert]::FromBase64String('"+body[1]+"')",
-   "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\"+(request.model.includes("coder")?"local-coder.txt":"local-model.txt")+"'",
-   "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
-   "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 200",
-   "$t=[string]$r.message.content",
-   "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count}|ConvertTo-Json -Compress"
-  ];
-  return lines.every((line,i)=>line===fixed[i])?"EXACT_LEGACY_OLLAMA_LOOPBACK_TEMPLATE":"UNRECOGNIZED_HISTORICAL_PLAN";
- }catch{return unknown}
-}
-
-async function historicalPlanReview(request,env,url){
- // Unlike general status, do not accept relay/smoke or secondary identities.
- const owner=authenticatedPrimaryPowerShellOwner(request,env);
- const deviceId=url.searchParams.get("computer_id"),commandId=url.searchParams.get("command_id");
- if(!owner)return json({ok:false,code:"HISTORICAL_REVIEW_PRIMARY_OWNER_REQUIRED"},403);
- if(url.searchParams.getAll("historical_plan_review").length!==1||
-    url.searchParams.get("historical_plan_review")!=="1"||
-    url.searchParams.getAll("computer_id").length!==1||url.searchParams.getAll("command_id").length!==1||
-    !/^[A-Za-z0-9._:-]{1,128}$/.test(deviceId||"")||
-    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(commandId||""))
-  return json({ok:false,code:"HISTORICAL_REVIEW_EXACT_ID_REQUIRED"},400);
- if(!permissionBrokerDeviceAllowed(env,{owner,actor:String(env.MELITURGOS_USER||"")},deviceId))
-  return json({ok:false,code:"HISTORICAL_REVIEW_DEVICE_DENIED"},403);
- // Deliberately skip schema initialization and all write paths.
- let row;
- try{
-  row=await env.DB.prepare("SELECT id,device_id,session_id,status,created_at,claimed_at,finished_at,error_code,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(commandId,deviceId).first();
- }catch{return json({ok:false,code:"HISTORICAL_REVIEW_READ_UNAVAILABLE"},503)}
- if(!row||row.id!==commandId||row.device_id!==deviceId)return json({ok:false,code:"HISTORICAL_REVIEW_NOT_FOUND"},404);
- if(!mayQuarantineTerminalReceipt(row)||!Number.isSafeInteger(row.created_at)||row.created_at<=0||row.created_at>row.claimed_at)
-  return json({ok:false,code:"HISTORICAL_REVIEW_TERMINAL_REQUIRED"},409);
- if(typeof row.plan_json!=="string"||row.plan_json.length>32768)return json({ok:false,code:"HISTORICAL_REVIEW_PLAN_UNAVAILABLE"},409);
- return json({ok:true,schema:"via.companion.historical-plan-review.v1",read_only:true,
-  computer_id:deviceId,command_id:commandId,status:row.status,created_at:row.created_at,
-  claimed_at:row.claimed_at,finished_at:row.finished_at,
-  plan_sha256:await sha(row.plan_json),classification:classifyHistoricalLocalModelPlan(row),
-  native_quiescence_proven:false,persistent_effects_reviewed:false,reconciliation_authorized:false,replay_fence_installed:false});
-}
-
 // An explicit owner decision may retire the exact terminal command ID forever.
 // This is a deny-only server fence, not authority to touch native evidence.
 // Keep the tombstone outside computer_commands so device revocation and
@@ -421,6 +324,103 @@ async function historicalReplayFence(request,env,url){
   const saved=await read();
   return exact(saved)?verifiedDescription(saved):json({ok:false,code:"HISTORICAL_FENCE_CONFLICT_OR_CHANGED"},409);
  }catch{return json({ok:false,code:"HISTORICAL_FENCE_WRITE_UNCONFIRMED"},503)}
+}
+
+async function ownerMissionInventory(request,env,url){
+ const auth=requireAuth(request,env);if(!auth.ok)return auth.response;
+ if(env.COMPANION_MISSION_INVENTORY_ENABLED!=="true")return json({ok:false,code:"COMPANION_MISSION_INVENTORY_DISABLED"},503);
+ const deviceId=url.searchParams.get("computer_id");
+ if(!deviceId||!/^[a-zA-Z0-9_-]{1,128}$/.test(deviceId))return json({ok:false,code:"COMPUTER_ID_INVALID"},400);
+ // Never expose arbitrary lease data for a device outside the owner registry.
+ let registered;
+ try{
+  registered=await env.DB.prepare("SELECT id,halted FROM computer_devices WHERE id=? LIMIT 1").bind(deviceId).first();
+ }catch{return json({ok:false,code:"COMPANION_MISSION_DEVICE_LOOKUP_UNAVAILABLE"},503);}
+ if(!registered)return json({ok:false,code:"COMPUTER_NOT_FOUND"},404);
+ // A missing or malformed persisted STOP state must not be reported as running.
+ if(registered.halted!==0&&registered.halted!==1)return json({ok:false,code:"COMPANION_MISSION_OWNER_STOP_STATE_UNKNOWN"},503);
+ const result=await readCompanionSixMissionInventory({db:env.DB,deviceId,nowMs:Date.now(),ownerHalted:registered.halted===1});
+ // Mission ownership and STOP state are security-sensitive; never cache an inventory snapshot.
+ const response=result.ok?json(result):json({ok:false,code:result.reason},503);
+ response.headers.set("cache-control","no-store");
+ return response;
+}
+// Read-only historical classification; never grants permission to retire
+// ciphertext or infer native quiescence. Recognize only the exact legacy
+// generator's fixed loopback template; never interpret PowerShell or expose
+// the prompt, command text, model preference, stdout or stderr.
+export function classifyHistoricalLocalModelPlan(row){
+ const exactKeys=(value,keys)=>value!==null&&typeof value==="object"&&!Array.isArray(value)&&
+  Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+ const unknown="UNRECOGNIZED_HISTORICAL_PLAN";
+ if(!row||row.status!=="FAILED"||
+    row.error_code!=="PERMISSION_GRANT_ID_MISSING"||
+    row.session_id!=="local-model-"+row.id||
+    typeof row.plan_json!=="string"||row.plan_json.length>32768)return unknown;
+ try{
+  const p=JSON.parse(row.plan_json);
+  const fields=["schema","owner_authorized","expires_at","steps"];
+  if(Object.hasOwn(p,"permission_owner_id"))fields.push("permission_owner_id");
+  if(!exactKeys(p,fields)||p.schema!=="mel.devices.pc-control.v1"||p.owner_authorized!==true||
+     !Number.isSafeInteger(row.created_at)||p.expires_at!==row.created_at+210000||
+     !Array.isArray(p.steps)||p.steps.length!==1)return unknown;
+  const step=p.steps[0];
+  if(!exactKeys(step,["id","action","payload"])||step.id!=="pc-control-1"||step.action!=="system.exec"||
+     !exactKeys(step.payload,["command","timeout_ms"])||step.payload.timeout_ms!==210000||
+     typeof step.payload.command!=="string"||step.payload.command.length>8192)return unknown;
+  const lines=step.payload.command.split("\n");
+  if(lines.length!==7)return unknown;
+  const body=lines[1].match(/^\$body=\[Convert\]::FromBase64String\('([A-Za-z0-9+/]+={0,2})'\)$/);
+  if(!body)return unknown;
+  const raw=atob(body[1]);
+  if(btoa(raw)!==body[1])return unknown;
+  const request=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.from(raw,c=>c.charCodeAt(0))));
+  if(!exactKeys(request,["model","messages","stream","think","options"])||
+     typeof request.model!=="string"||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(request.model)||
+     request.stream!==false||request.think!==false||
+     !exactKeys(request.options,["num_ctx","num_predict"])||request.options.num_ctx!==32768||request.options.num_predict!==4096||
+     !Array.isArray(request.messages)||request.messages.length>25||
+     !request.messages.every(m=>exactKeys(m,["role","content"])&&["system","assistant","user"].includes(m.role)&&typeof m.content==="string"))return unknown;
+  const fixed=[
+   "$ErrorActionPreference='Stop'",
+   "$body=[Convert]::FromBase64String('"+body[1]+"')",
+   "$pref=Join-Path $env:LOCALAPPDATA 'MEL\\"+(request.model.includes("coder")?"local-coder.txt":"local-model.txt")+"'",
+   "if(Test-Path -LiteralPath $pref){$n=(Get-Content -LiteralPath $pref -Raw).Trim();if($n -match '^[A-Za-z0-9_.:/-]{1,80}$'){$o=[Text.Encoding]::UTF8.GetString($body)|ConvertFrom-Json;$o.model=$n;$body=[Text.Encoding]::UTF8.GetBytes(($o|ConvertTo-Json -Compress -Depth 8))}}",
+   "$r=Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/chat' -Method Post -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 200",
+   "$t=[string]$r.message.content",
+   "[ordered]@{action='local.model.chat';model=[string]$r.model;text_b64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($t));eval_count=$r.eval_count}|ConvertTo-Json -Compress"
+  ];
+  return lines.every((line,i)=>line===fixed[i])?"EXACT_LEGACY_OLLAMA_LOOPBACK_TEMPLATE":"UNRECOGNIZED_HISTORICAL_PLAN";
+ }catch{return unknown}
+}
+
+async function historicalPlanReview(request,env,url){
+ // Unlike general status, do not accept relay/smoke or secondary identities.
+ const owner=authenticatedPrimaryPowerShellOwner(request,env);
+ const deviceId=url.searchParams.get("computer_id"),commandId=url.searchParams.get("command_id");
+ if(!owner)return json({ok:false,code:"HISTORICAL_REVIEW_PRIMARY_OWNER_REQUIRED"},403);
+ if(url.searchParams.getAll("historical_plan_review").length!==1||
+    url.searchParams.get("historical_plan_review")!=="1"||
+    url.searchParams.getAll("computer_id").length!==1||url.searchParams.getAll("command_id").length!==1||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(deviceId||"")||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(commandId||""))
+  return json({ok:false,code:"HISTORICAL_REVIEW_EXACT_ID_REQUIRED"},400);
+ if(!permissionBrokerDeviceAllowed(env,{owner,actor:String(env.MELITURGOS_USER||"")},deviceId))
+  return json({ok:false,code:"HISTORICAL_REVIEW_DEVICE_DENIED"},403);
+ // Deliberately skip schema initialization and all write paths.
+ let row;
+ try{
+  row=await env.DB.prepare("SELECT id,device_id,session_id,status,created_at,claimed_at,finished_at,error_code,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(commandId,deviceId).first();
+ }catch{return json({ok:false,code:"HISTORICAL_REVIEW_READ_UNAVAILABLE"},503)}
+ if(!row||row.id!==commandId||row.device_id!==deviceId)return json({ok:false,code:"HISTORICAL_REVIEW_NOT_FOUND"},404);
+ if(!mayQuarantineTerminalReceipt(row)||!Number.isSafeInteger(row.created_at)||row.created_at<=0||row.created_at>row.claimed_at)
+  return json({ok:false,code:"HISTORICAL_REVIEW_TERMINAL_REQUIRED"},409);
+ if(typeof row.plan_json!=="string"||row.plan_json.length>32768)return json({ok:false,code:"HISTORICAL_REVIEW_PLAN_UNAVAILABLE"},409);
+ return json({ok:true,schema:"via.companion.historical-plan-review.v1",read_only:true,
+  computer_id:deviceId,command_id:commandId,status:row.status,created_at:row.created_at,
+  claimed_at:row.claimed_at,finished_at:row.finished_at,
+  plan_sha256:await sha(row.plan_json),classification:classifyHistoricalLocalModelPlan(row),
+  native_quiescence_proven:false,persistent_effects_reviewed:false,reconciliation_authorized:false,replay_fence_installed:false});
 }
 
 async function ownerStatus(request,env,url){
@@ -1371,6 +1371,20 @@ async function heartbeat(request,env,a){
    engine_refresh_error:safe(metadata.engine_refresh_error,180)||null
  })
 }
+// Independent deny check for a restored tombstone table whose triggers may
+// be missing. Absence of the table is a legacy database, NOT proof against
+// rollback to a snapshot taken before the decision. Such activation remains
+// subject to independent restore reconciliation, never inferred here.
+async function historicalCommandDeny(db,id){
+ try{
+  const table=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='computer_historical_replay_fences'").first();
+  if(table?.name!=="computer_historical_replay_fences")return {ok:true,sql:""};
+  const row=await db.prepare("SELECT command_id FROM computer_historical_replay_fences WHERE command_id=? COLLATE NOCASE LIMIT 1").bind(id).first();
+  return row?{ok:false,code:"HISTORICAL_COMMAND_NEVER_REPLAY"}:
+   {ok:true,sql:" AND NOT EXISTS (SELECT 1 FROM computer_historical_replay_fences hf WHERE hf.command_id=computer_commands.id COLLATE NOCASE)"};
+ }catch{return {ok:false,code:"HISTORICAL_FENCE_UNAVAILABLE"};}
+}
+
 async function controlState(request,env,a,url){
  // Device-authenticated, read only, and scoped to one command on this PC.
  // A new opt-in does not revive a command cancelled by a prior STOP.
@@ -1379,6 +1393,8 @@ async function controlState(request,env,a,url){
  const command=await env.DB.prepare("SELECT id,device_id,session_id,status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
   .bind(id,a.device.id).first();
  if(!command)return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
+ const historical=await historicalCommandDeny(env.DB,id);
+ if(!historical.ok)return json({ok:true,permitted:false,code:historical.code});
  const plan=parse(command.plan_json,{});
  if(isMax2PinnedCommand(plan)){
   if(command.status!=="RUNNING")return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
@@ -1413,6 +1429,8 @@ async function claim(env,a){
  if(a.device.halted)return json({ok:true,halted:true,command:null});
  const r=await env.DB.prepare("SELECT * FROM computer_commands WHERE device_id=? AND status=? ORDER BY created_at ASC LIMIT 1").bind(a.device.id,"PENDING").first();
  if(!r)return json({ok:true,halted:false,command:null});
+ const historical=await historicalCommandDeny(env.DB,r.id);
+ if(!historical.ok)return json({ok:false,code:historical.code},historical.code==="HISTORICAL_COMMAND_NEVER_REPLAY"?409:503);
  const plan=parse(r.plan_json,{});
  const needsPowerShell=requiresPowerShellPermission(plan);
  if(needsPowerShell){
@@ -1467,7 +1485,7 @@ async function claim(env,a){
  if(needsPowerShell){
   claimBindings.push(plan.permission_grant_id,plan.permission_owner_id,a.device.id,a.device.id,Date.now());
  }
- const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence+max2Claim.sql)
+ const update=await env.DB.prepare("UPDATE computer_commands SET status=?,claimed_at=? WHERE id=? AND device_id=? AND status=? AND EXISTS (SELECT 1 FROM computer_devices WHERE id=? AND halted=0)"+grantFence+max2Claim.sql+historical.sql)
   .bind(...claimBindings,...max2Claim.bindings).run();
  if(!update || update.success===false || Number(update.meta?.changes)!==1){
   if(needsPowerShell){
