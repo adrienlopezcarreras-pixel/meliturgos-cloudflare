@@ -283,3 +283,14 @@ test('runbook defines checkpoint observation as diagnostic and never a resume co
  assert.ok(d.includes('ne relance rien'));
  assert.ok(d.includes("ne prouve pas qu'un effet externe a été annulé"));
 });
+
+test('missing dedicated credential retains an explicit failed observation without fallback',()=>{
+ const w=readFileSync(new URL('../.github/workflows/max2-cutover-readonly-evidence.yml',import.meta.url),'utf8');
+ const branch=w.split('if [ -z "$MAX2_CLOUDFLARE_READONLY_TOKEN" ]; then')[1].split('fi')[0];
+ const payload=branch.match(/'({[^\n]+})' \| tee "\$RUNNER_TEMP\/max2-cutover-readonly-evidence\.json"/)?.[1];
+ assert.ok(payload);
+ assert.deepEqual(JSON.parse(payload),{ok:false,code:'MAX2_READONLY_CREDENTIAL_REQUIRED',observation_attempted:false,activation_authorized:false,production_readiness:false});
+ assert.match(branch,/exit 1/);
+ assert.doesNotMatch(branch,/node scripts\/read-max2-cutover-evidence/);
+ assert.match(w,/if: always\(\)/);
+});
