@@ -59,3 +59,34 @@ test('rollback safety pause permits explicit owner controls while deployment pau
     assert.equal(control.paused,true,'render must never resume runtime');
   }
 });
+
+test('one visible MAX2 button sends only a bounded launch request, then stops the same delegation',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const html=await(await onRequestGet()).text();
+ const start=html.indexOf('let max2LaunchInFlight=false;'),end=html.indexOf('if(topCycle)',start);
+ assert.ok(start>=0&&end>start);
+ for(const active of [false,true]){
+  const control={paused:!active,max_autonomy:active,...(active?{max2_one_click_intent:{schema:'test'}}:{})};
+  const runtime_configuration={engine:'MAX2_ONLY'};
+  const topMax={disabled:false},calls=[];
+  const ctx={topMax,autonomyControl:control,autonomyRuntimeConfiguration:runtime_configuration,
+   qs:()=>({}),renderAutonomy:()=>{},loadAutonomy:async()=>{},
+   jfetch:async(url,opts)=>{calls.push({url,method:opts.method});return {ok:true,control,runtime_configuration};},
+   autonomyAction:async(button,url,body)=>{calls.push({url,body:JSON.parse(JSON.stringify(body))});}};
+  runInNewContext(html.slice(start,end),ctx);await topMax.onclick();
+  assert.deepEqual(calls,[{url:'/api/gen2/autonomy/state',method:'GET'},
+   {url:'/api/gen2/autonomy/max',body:active?{enabled:false}:{enabled:true,max2_one_click:true}}]);
+ }
+});
+test('a stale start/stop label cannot send a mutation after state changes',async()=>{
+ const {runInNewContext}=await import('node:vm');
+ const html=await(await onRequestGet()).text();
+ const start=html.indexOf('let max2LaunchInFlight=false;'),end=html.indexOf('if(topCycle)',start);
+ const topMax={disabled:false},runtime_configuration={engine:'MAX2_ONLY'};
+ let writes=0;
+ runInNewContext(html.slice(start,end),{topMax,autonomyControl:{paused:true,max_autonomy:false},
+  autonomyRuntimeConfiguration:runtime_configuration,qs:()=>({}),renderAutonomy:()=>{},loadAutonomy:async()=>{},
+  jfetch:async()=>({ok:true,runtime_configuration,control:{paused:false,max_autonomy:true,max2_one_click_intent:{}}}),
+  autonomyAction:async()=>{writes++;}});
+ await topMax.onclick();assert.equal(writes,0);
+});
