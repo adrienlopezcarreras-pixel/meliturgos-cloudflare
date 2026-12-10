@@ -341,6 +341,7 @@ async function historicalReplayFence(request,env,url){
   if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).length!==keys.length||
     !keys.every(k=>Object.hasOwn(b,k))||b.schema!=="via.companion.historical-server-fence.v1"||
     b.decision!=="NEVER_REPLAY_TERMINAL_COMMAND_ID"||
+    typeof b.plan_sha256!=="string"||typeof b.archive_sha256!=="string"||
     !/^[a-f0-9]{64}$/.test(b.plan_sha256||"")||!/^[a-f0-9]{64}$/.test(b.archive_sha256||"")||
     !Number.isSafeInteger(b.archive_length)||b.archive_length<1||b.archive_length>1048576)
    return json({ok:false,code:"HISTORICAL_FENCE_EXPLICIT_DECISION_REQUIRED"},400);
@@ -365,10 +366,29 @@ async function historicalReplayFence(request,env,url){
    recorded_at:f.recorded_at,server_replay_fence_installed:true,
    native_quiescence_proven:false,persistent_effects_reviewed:false,
    native_replay_fence_installed:false,reconciliation_authorized:false});
+ const triggerStatements=[
+   "CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_update BEFORE UPDATE ON computer_historical_replay_fences BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END",
+   "CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_delete BEFORE DELETE ON computer_historical_replay_fences BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END",
+   "CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_replace BEFORE INSERT ON computer_historical_replay_fences WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=NEW.command_id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END",
+   "CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_requeue BEFORE INSERT ON computer_commands WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=NEW.id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_COMMAND_NEVER_REPLAY'); END",
+   "CREATE TRIGGER IF NOT EXISTS computer_historical_fence_terminal BEFORE UPDATE OF id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code ON computer_commands WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=OLD.id OR command_id=NEW.id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_COMMAND_NEVER_REPLAY'); END"
+ ];
+ // Never advertise a durable fence merely because a marker exists: verify
+ // the actual trigger definitions on every readback (including exact retry).
+ async function verifiedDescription(record){
+  try{
+   const names=triggerStatements.map(sql=>sql.match(/^CREATE TRIGGER IF NOT EXISTS (\w+)/)[1]);
+   const rows=(await db.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name IN (?,?,?,?,?)").bind(...names).all()).results||[];
+   const normalize=sql=>String(sql||"").replace(/\bIF NOT EXISTS\s+/i,"").replace(/\s+/g," ").trim().replace(/;$/,"");
+   if(rows.length!==names.length||!names.every((name,i)=>rows.some(r=>r.name===name&&normalize(r.sql)===normalize(triggerStatements[i]))))
+    return json({ok:false,code:"HISTORICAL_FENCE_TRIGGER_PROOF_MISSING"},503);
+   return describe(record);
+  }catch{return json({ok:false,code:"HISTORICAL_FENCE_UNAVAILABLE"},503)}
+ }
  // A read never creates schema or writes a marker.
  if(request.method==="GET"){
   let found;try{found=await read()}catch{return json({ok:false,code:"HISTORICAL_FENCE_UNAVAILABLE"},503)}
-  return same(found)?describe(found):json({ok:false,code:"HISTORICAL_FENCE_NOT_FOUND"},404);
+  return same(found)?verifiedDescription(found):json({ok:false,code:"HISTORICAL_FENCE_NOT_FOUND"},404);
  }
  // Check the existing fence before considering an absent command row (device
  // revocation is allowed). An exact retry is read-only and conflicts fail.
@@ -378,7 +398,7 @@ async function historicalReplayFence(request,env,url){
    return json({ok:false,code:"HISTORICAL_FENCE_UNAVAILABLE"},503);
  }
  const exact=f=>same(f)&&f.plan_sha256===b.plan_sha256&&f.archive_sha256===b.archive_sha256&&f.archive_length===b.archive_length;
- if(old)return exact(old)?describe(old):json({ok:false,code:"HISTORICAL_FENCE_CONFLICT"},409);
+ if(old)return exact(old)?verifiedDescription(old):json({ok:false,code:"HISTORICAL_FENCE_CONFLICT"},409);
  let row;
  try{row=await db.prepare("SELECT id,device_id,session_id,status,created_at,claimed_at,finished_at,error_code,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(commandId,deviceId).first()}
  catch{return json({ok:false,code:"HISTORICAL_REVIEW_READ_UNAVAILABLE"},503)}
@@ -394,16 +414,12 @@ async function historicalReplayFence(request,env,url){
  try{
   await db.batch([
    db.prepare("CREATE TABLE IF NOT EXISTS computer_historical_replay_fences(command_id TEXT PRIMARY KEY COLLATE NOCASE,device_id TEXT NOT NULL,owner_id TEXT NOT NULL,plan_sha256 TEXT NOT NULL,archive_sha256 TEXT NOT NULL,archive_length INTEGER NOT NULL,finished_at INTEGER NOT NULL,recorded_at INTEGER NOT NULL)"),
-   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_update BEFORE UPDATE ON computer_historical_replay_fences BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END"),
-   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_delete BEFORE DELETE ON computer_historical_replay_fences BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END"),
-   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_replace BEFORE INSERT ON computer_historical_replay_fences WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=NEW.command_id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END"),
-   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_requeue BEFORE INSERT ON computer_commands WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=NEW.id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_COMMAND_NEVER_REPLAY'); END"),
-   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_terminal BEFORE UPDATE OF id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code ON computer_commands WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=OLD.id OR command_id=NEW.id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_COMMAND_NEVER_REPLAY'); END"),
+   ...triggerStatements.map(sql=>db.prepare(sql)),
    db.prepare("INSERT INTO computer_historical_replay_fences(command_id,device_id,owner_id,plan_sha256,archive_sha256,archive_length,finished_at,recorded_at) SELECT id,device_id,?,?,?,?,finished_at,? FROM computer_commands WHERE id=? AND device_id=? AND session_id=? AND status='FAILED' AND created_at=? AND claimed_at=? AND finished_at=? AND error_code=? AND plan_json=? AND NOT EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=?)")
     .bind(owner,b.plan_sha256,b.archive_sha256,b.archive_length,Date.now(),commandId,deviceId,row.session_id,row.created_at,row.claimed_at,row.finished_at,row.error_code,row.plan_json,commandId)
   ]);
   const saved=await read();
-  return exact(saved)?describe(saved):json({ok:false,code:"HISTORICAL_FENCE_CONFLICT_OR_CHANGED"},409);
+  return exact(saved)?verifiedDescription(saved):json({ok:false,code:"HISTORICAL_FENCE_CONFLICT_OR_CHANGED"},409);
  }catch{return json({ok:false,code:"HISTORICAL_FENCE_WRITE_UNCONFIRMED"},503)}
 }
 
