@@ -64,7 +64,7 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false }
     // Owner-authorized MAX2 operations pin the exact local model digest.
     if (requirePinnedModel && metadata.local_only_model_digest_contract !== 'v1')
       return wait('LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');
-    if (requirePinnedModel && !supportsMax2ObservedCpuGuard(metadata))
+    if (!supportsMax2ObservedCpuGuard(metadata))
       return wait('LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
     // MAX2 green PC is the owner's light profile, not a higher profile
     // temporarily downscaled by free RAM. Match the claim-time CPU fence.
