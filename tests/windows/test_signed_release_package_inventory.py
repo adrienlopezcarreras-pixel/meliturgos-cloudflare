@@ -111,7 +111,9 @@ class SignedPackageInventoryTest(unittest.TestCase):
 
 
     def engine_stage(self, **changes):
-        self.files["MEL-Computer-Companion.ps1"] = b'\xef\xbb\xbf$Version = "1.5.45"\r\n'
+        self.files["MEL-Computer-Companion.ps1"] = (
+            b'\xef\xbb\xbf$Version = "1.5.45"\r\n'
+            b'# SIG # Begin signature block\r\n# YWJj\r\n# SIG # End signature block\r\n')
         self.fixture()
         proof = self.verify()
         stage = self.root / "stage"
@@ -183,7 +185,7 @@ class SignedPackageInventoryTest(unittest.TestCase):
         stage, proof = self.engine_stage()
         source = self.root / "dist"
         source.mkdir()
-        (source / module.ENGINE_NAME).write_bytes(b'\xef\xbb\xbf$Version = "1.5.45"\r\n# unsigned')
+        (source / module.ENGINE_NAME).write_bytes(b'\xef\xbb\xbf$Version = "1.5.45"\r\n')
         (source / "other").mkdir()
         (source / "other" / "asset.txt").write_bytes(b"untouched")
         pins = {"approved_publisher": "A" * 40,
@@ -229,6 +231,28 @@ class SignedPackageInventoryTest(unittest.TestCase):
             module.prepare_signed_dist(source, stage, proof, output, **pins)
         (source / "alias.txt").symlink_to(source / "other" / "asset.txt")
         with self.assertRaisesRegex(ValueError, "DIST_PATH_INVALID"):
+            module.prepare_signed_dist(source, stage, proof, output, **pins)
+        self.assertFalse(output.exists())
+
+    def test_signed_script_body_requires_exact_source_and_single_envelope(self):
+        source = b'\xef\xbb\xbf$Version = "1.5.45"\r\n# original'
+        envelope = b'\r\n# SIG # Begin signature block\r\n# YWJj\r\n# SIG # End signature block\r\n'
+        self.assertEqual(module.verify_signed_script_body(source, source + envelope), digest(source))
+        self.assertEqual(module.verify_signed_script_body(source + b"\r\n", source + envelope), digest(source + b"\r\n"))
+        for signed in (source, source.replace(b"original", b"modified") + envelope,
+                       source + b"\r\n# changed" + envelope, source + envelope + b"Write-Output 1",
+                       source + envelope + envelope, source + envelope.replace(b"YWJj", b"!!!!"),
+                       source + envelope.replace(b"YWJj", b"YWJj====")):
+            with self.subTest(signed=signed):
+                with self.assertRaisesRegex(ValueError, "PROMOTION_.*(MISMATCH|INVALID)"):
+                    module.verify_signed_script_body(source, signed)
+
+    def test_promotion_rejects_same_version_different_script_even_with_matching_pins(self):
+        source, stage, proof, output, pins = self.promotion_fixture()
+        engine = source / module.ENGINE_NAME
+        engine.write_bytes(engine.read_bytes() + b"# different code\r\n")
+        pins["expected_source_engine_sha256"] = digest(engine.read_bytes())
+        with self.assertRaisesRegex(ValueError, "PROMOTION_SCRIPT_BODY_MISMATCH"):
             module.prepare_signed_dist(source, stage, proof, output, **pins)
         self.assertFalse(output.exists())
 
