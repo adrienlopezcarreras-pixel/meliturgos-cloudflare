@@ -1250,16 +1250,20 @@ export const families = [
     "scripts/ci/candidate-sync-coalescence.mjs",
     "tests/ci-candidate-sync-coalescence.test.mjs",
     "scripts/ci/publish-atomic-pr-batch.mjs",
-    "tests/ci-publish-atomic-pr-batch.test.mjs"
+    "tests/ci-publish-atomic-pr-batch.test.mjs",
+    "scripts/ci/audit-workflow-fanout.mjs",
+    "tests/ci-audit-workflow-fanout.test.mjs"
   ],
   "tests": [
     "tests/ci-candidate-sync-coalescence.test.mjs",
     "tests/ci-publish-atomic-pr-batch.test.mjs",
+    "tests/ci-audit-workflow-fanout.test.mjs",
     "tests/gen2/max-promotion-contract.test.mjs"
   ],
   "syntax": [
     "scripts/ci/candidate-sync-coalescence.mjs",
-    "scripts/ci/publish-atomic-pr-batch.mjs"
+    "scripts/ci/publish-atomic-pr-batch.mjs",
+    "scripts/ci/audit-workflow-fanout.mjs"
   ]
 }
 ,{
