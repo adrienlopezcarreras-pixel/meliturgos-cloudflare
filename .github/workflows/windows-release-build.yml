@@ -275,7 +275,7 @@ jobs:
           import {execFileSync} from 'node:child_process';
           import {appendFileSync} from 'node:fs';
           import {selectUnifiedPlan} from './scripts/ci/windows-validation-plan.mjs';
-          import {findPriorWindowsValidation,findPriorServerFenceQualification} from './scripts/ci/windows-postmerge-validation-reuse.mjs';
+          import {findPriorWindowsValidation,findPriorServerFenceQualification,findPriorSignedStageQualification} from './scripts/ci/windows-postmerge-validation-reuse.mjs';
           const event=process.env.CI_EVENT;
           let changed=[];
           if(event==='pull_request'){
@@ -300,6 +300,12 @@ jobs:
             const evidence=await findPriorServerFenceQualification({event,branch:process.env.CI_BASE_REF,changed,sha:process.env.CI_HEAD,before:process.env.CI_BASE,repository:process.env.GITHUB_REPOSITORY,token:process.env.GH_TOKEN});
             console.log(JSON.stringify({server_fence_postmerge_device_qualification:evidence}));
             // Only identical-tree completed PR evidence; no new native artifact or release.
+            if(evidence.reused)Object.assign(plan,{package:false,ui:false,triad:false,shared_windows:false});
+          }
+          if(event==='push' && plan.package && plan.triad && plan.shared_windows){
+            const evidence=await findPriorSignedStageQualification({event,branch:process.env.CI_BASE_REF,changed,sha:process.env.CI_HEAD,before:process.env.CI_BASE,repository:process.env.GITHUB_REPOSITORY,token:process.env.GH_TOKEN});
+            console.log(JSON.stringify({signed_stage_postmerge_device_qualification:evidence}));
+            // Only already qualified identical-tree staging; never publish an old artifact.
             if(evidence.reused)Object.assign(plan,{package:false,ui:false,triad:false,shared_windows:false});
           }
           for(const [key,value] of Object.entries(plan))appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');

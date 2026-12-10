@@ -58,7 +58,6 @@ on:
       - 'src/visual-final-entry.js'
       - 'tests/*media*.test.mjs'
       - 'tests/chat-audio-video-execution.test.mjs'
-      - 'tests/companion-auth-bootstrap.test.mjs'
       - 'tests/companion-auth-consent-page.test.mjs'
       - 'tests/companion-auth-consent-scopes.test.mjs'
       - 'tests/companion-auth-github-authorize.test.mjs'

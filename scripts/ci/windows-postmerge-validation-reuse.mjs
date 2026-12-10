@@ -124,3 +124,38 @@ export async function findPriorServerFenceQualification({event,branch,changed,sh
   makeEvidence:({sha,checked,tree,run,pr})=>({reused:true,reason:'IDENTICAL_TREE_SERVER_FENCE_DEVICE_QUALIFICATION_ONLY',main_sha:sha,qualified_sha:checked,tree,run_id:run.id,pr:pr.number,package_created:false,apk_created:false})
  });
 }
+
+// Cloudflare staging of an already published signed engine is not a native
+// release. Reuse only the complete exact-tree PR Windows and triad proof.
+export const signedStageOnlyPaths=[
+  ".github/workflows/deploy-cloudflare-release.yml",
+  "scripts/stage-approved-companion-engine.py",
+  "tests/companion-auth-bootstrap.test.mjs",
+  "tests/mel-autonomous-release-dispatch.test.mjs",
+  "tests/windows/companion-powershell-engine.ps1",
+  "tests/windows/test_signed_deployment_input.py",
+  "tests/windows/test_signed_release_package_inventory.py"
+];
+
+export const signedStageRequiredJobs=[
+ ['contract',['Companion signing migration invariants (read-only)','Native PowerShell engine and bounded process contracts','Permission Broker V1 grant, authorization and revocation contracts']],
+ ['package',[...required,'Qualify native PowerShell engine 54 cases on Windows PowerShell 5.1','Verify native receipt components in the exact packaged executable','Prove packaged PowerShell engine is complete and executable','Verify packaged MCP LOCAL_ONLY isolation on Windows','Verify installed PowerShell engine ACL is per-user','Exercise real PowerShell MINI firmware stage with valid and tampered images']],
+ ['triad / plan',['Route exact PR or push change set']],
+ ['triad / triad / backend-companion-stress',['Backend, Companion, Android and MINI contracts','Mandatory Companion native engine, bounded pipes, version and heartbeat contracts']],
+ ['triad / triad / android-build-and-unit-tests',['Compile APK and run JVM unit tests (no device)']],
+ ['triad / triad / firmware-protocol-stress',['Run 10000 frame and 1000 codec block cycles','Check MINI / Android / Windows integration invariants']]
+];
+export async function findPriorSignedStageQualification({event,branch,changed,sha,before,repository,token,fetchImpl=fetch}={}){
+ const no=reason=>({reused:false,reason});
+ if(event!=='push'||branch!=='main'||!Array.isArray(changed)||!changed.includes('scripts/stage-approved-companion-engine.py')||!changed.includes('.github/workflows/deploy-cloudflare-release.yml')||!changed.some(p=>p==='tests/windows/companion-powershell-engine.ps1'||p==='tests/windows/test_signed_release_package_inventory.py')||changed.some(p=>!signedStageOnlyPaths.includes(p)))return no('NOT_ISOLATED_SIGNED_STAGE_MERGE');
+ return verifyExactMergedPrQualification({sha,before,repository,token,fetchImpl,
+  missingReason:'EXACT_SIGNED_STAGE_DEVICE_EVIDENCE_UNAVAILABLE',
+  jobPolicy:(jobs,run)=>signedStageRequiredJobs.every(([name,steps])=>hasSuccessfulQualificationJob(jobs,run,name,steps)),
+  artifactPolicy:(a,artifacts)=>{
+   const checked=a.name?.match(/^MEL-Windows-pull_request-\d+\.\d+\.\d+-([a-f0-9]{40})$/)?.[1];
+   if(!shaOk(checked))return null;
+   return ['mini-triad-windows-evidence-','mini-triad-android-evidence-','mini-triad-architecture-audit-'].every(prefix=>artifacts.filter(x=>x.name===prefix+checked&&x.expired===false&&pos(x.size_in_bytes)).length===1)?checked:null;
+  },
+  makeEvidence:({sha,checked,tree,run,pr})=>({reused:true,reason:'IDENTICAL_TREE_SIGNED_STAGE_DEVICE_QUALIFICATION_ONLY',main_sha:sha,qualified_sha:checked,tree,run_id:run.id,pr:pr.number,package_created:false,apk_created:false,release_approved:false})
+ });
+}

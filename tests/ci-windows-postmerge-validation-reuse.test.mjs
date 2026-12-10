@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {findPriorWindowsValidation,validationOnlyPaths,syntaxProofKey,hasSuccessfulQualificationJob,findPriorServerFenceQualification,serverFenceOnlyPaths,serverFenceRequiredJobs} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
+import {findPriorWindowsValidation,validationOnlyPaths,syntaxProofKey,hasSuccessfulQualificationJob,findPriorServerFenceQualification,serverFenceOnlyPaths,serverFenceRequiredJobs,findPriorSignedStageQualification,signedStageOnlyPaths,signedStageRequiredJobs} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
 const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',sha='a'.repeat(40),before='b'.repeat(40),head='c'.repeat(40),qualified='d'.repeat(40),tree='e'.repeat(40);
 const repo={full_name:repository};
 const ok={status:'completed',conclusion:'success'};
@@ -146,4 +146,29 @@ test('isolated local signing fixture reuses only complete exact-tree signing qua
  assert.equal((await findPriorWindowsValidation({...f.args,changed:[fixturePath,'src/index.js']})).reused,false);
  f.merge.tree.sha='f'.repeat(40);
  assert.equal((await findPriorWindowsValidation(f.args)).reused,false,'different tree');
+});
+
+
+function signedStageFixture(){
+ const f=fixture(),original=f.args.fetchImpl;
+ const jobs=signedStageRequiredJobs.map(([name,steps])=>({...ok,name,run_id:9,steps:steps.map(name=>({...ok,name}))}));
+ const artifacts=[f.artifact,...['mini-triad-windows-evidence-','mini-triad-android-evidence-','mini-triad-architecture-audit-'].map(prefix=>({name:prefix+qualified,expired:false,size_in_bytes:100}))];
+ f.args.changed=[...signedStageOnlyPaths];
+ f.args.fetchImpl=async url=>{
+  if(url.includes('/jobs?'))return {ok:true,json:async()=>({total_count:jobs.length,jobs})};
+  if(url.includes('/artifacts?'))return {ok:true,json:async()=>({total_count:artifacts.length,artifacts})};
+  return original(url);
+ };
+ return {...f,jobs,artifacts};
+}
+test('already signed stage can reuse only complete exact-tree device qualification, never release approval',async()=>{
+ const f=signedStageFixture(),e=await findPriorSignedStageQualification(f.args);
+ assert.equal(e.reused,true);assert.equal(e.qualified_sha,qualified);assert.equal(e.main_sha,sha);
+ assert.equal(e.package_created,false);assert.equal(e.apk_created,false);assert.equal(e.release_approved,false);
+ for(const patch of [{event:'workflow_dispatch'},{event:'pull_request'},{branch:'other'},{changed:[]},{changed:['scripts/stage-approved-companion-engine.py']},{changed:[...signedStageOnlyPaths,'assets/MEL-Computer-Companion.ps1']},{changed:[...signedStageOnlyPaths,'windows-companion/MEL-Companion.cs']},{changed:[...signedStageOnlyPaths,'scripts/build-windows-release.ps1']}]){
+  assert.equal((await findPriorSignedStageQualification({...f.args,...patch})).reused,false);
+ }
+ for(const change of [f=>f.merge.tree.sha='f'.repeat(40),f=>f.merge.parents[0].sha='f'.repeat(40),f=>f.jobs.pop(),f=>f.jobs[1].steps.find(s=>s.name.includes('54 cases')).conclusion='skipped',f=>f.artifacts[1].expired=true,f=>f.artifacts.pop()]){
+  const x=signedStageFixture();change(x);assert.equal((await findPriorSignedStageQualification(x.args)).reused,false);
+ }
 });

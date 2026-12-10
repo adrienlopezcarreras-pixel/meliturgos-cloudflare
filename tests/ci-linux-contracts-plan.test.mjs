@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2MandateExactPaths,max2InventoryExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,selectMainSpecialized,selectMainQualification} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths,max2MandateExactPaths,max2InventoryExactPaths,mainSpecializedPaths,mainSpecializedOrchestration,selectMainSpecialized,selectMainQualification,mainPrOnlyQualificationPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 import {authenticatedProofPaths,authenticatedProofOrchestration} from '../scripts/ci/main-authenticated-proof-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
@@ -713,7 +713,7 @@ test('one main specialized entry owns the four original exact path sets and keep
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual(triggered,[...new Set([...Object.values(mainSpecializedPaths).flat(),...mainSpecializedOrchestration,...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].sort());
+ assert.deepEqual(triggered,[...new Set([...Object.values(mainSpecializedPaths).flat(),...mainSpecializedOrchestration,...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].filter(path=>!mainPrOnlyQualificationPaths.includes(path)).sort());
  assert.equal(triggered.length,new Set(triggered).size);
  for(const [name,paths] of Object.entries(mainSpecializedPaths)){
   const legacy=read('.github/workflows/'+name+'.yml');
@@ -771,4 +771,22 @@ test('combined main qualification routes all six families with one push and avoi
  assert.match(entry,/uses: \.\/\.github\/workflows\/main-authenticated-proofs\.yml/);
  assert.equal((entry.match(/id: plan/g)||[]).length,1);
  assert.doesNotMatch(auth,/runs-on:|secrets: inherit/);
+});
+
+
+test('isolated OAuth bootstrap regression qualifies on PR and candidate without a main push launch',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const entry=read('.github/workflows/linux-main-specialized-ci.yml');
+ const pr=read('.github/workflows/linux-contracts-ci.yml');
+ const oauth=read('.github/workflows/companion-auth-bootstrap-ci.yml');
+ const patterns=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ assert.deepEqual(mainPrOnlyQualificationPaths,['tests/companion-auth-bootstrap.test.mjs']);
+ for(const path of mainPrOnlyQualificationPaths){
+  assert.ok(!patterns.some(p=>pathMatches(p,path)));
+  assert.ok(pr.includes("      - '"+path+"'"));
+  assert.ok(select([path]).oauth);
+  assert.ok(oauth.includes(path));
+ }
+ for(const path of ['src/companion-auth/index.js','wrangler.jsonc','wrangler.companion-auth.jsonc','package-lock.json','scripts/check-companion-auth-deploy.mjs'])assert.ok(patterns.some(p=>pathMatches(p,path)),path);
+ assert.match(read('.github/workflows/full-candidate-ci.yml'),/npm test/);
 });
