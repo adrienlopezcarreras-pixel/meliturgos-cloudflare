@@ -277,7 +277,90 @@ if ($Sign) {
   $password = [string]$env:MEL_WINDOWS_SIGNING_PFX_PASSWORD
   if ([string]::IsNullOrWhiteSpace($pfx)) { throw "WINDOWS_SIGN_PFX_MISSING" }
   if ([string]::IsNullOrWhiteSpace($password)) { throw "WINDOWS_SIGN_PASSWORD_MISSING" }
-  & (Join-Path $PSScriptRoot "sign-windows-release.ps1") -StageDir $stage -PfxBase64 $pfx -PfxPassword $password
+  if ($ExpectedSignerThumbprint -cnotmatch '^[0-9A-F]{40}
+}
+
+if ($PrepareForExternalSigning) {
+  $proofPath = Join-Path $stageRoot 'external-signing-stage.json'
+  $inventory = @(
+    Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+      [ordered]@{
+        name = $_.Name
+        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+      }
+    }
+  )
+  [ordered]@{ version = $Version; source_sha = $SourceSha.ToLowerInvariant(); files = $inventory } |
+    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $proofPath -Encoding UTF8
+  Write-Output 'WINDOWS_EXTERNAL_SIGN_STAGE_READY'
+  return
+}
+} # End build/staging path; external finalization reuses staged files after verification.
+
+$manifestFiles = @()
+foreach ($file in Get-ChildItem -LiteralPath $stage -File | Sort-Object Name) {
+  $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName
+  $manifestFiles += [ordered]@{
+    name = $file.Name
+    bytes = [int64]$file.Length
+    sha256 = $hash.Hash.ToLowerInvariant()
+  }
+}
+
+$manifestCore = [ordered]@{
+  schema = "mel.windows-release-manifest.v1"
+  version = $Version
+  source_sha = $SourceSha.ToLowerInvariant()
+  platform = "windows"
+  architecture = "any"
+  source = "assets"
+  files = $manifestFiles
+}
+$manifestJson = $manifestCore | ConvertTo-Json -Depth 8
+$manifestPath = Join-Path $stage "release-manifest.json"
+Set-Content -LiteralPath $manifestPath -Value $manifestJson -Encoding UTF8
+
+$manifestHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $manifestPath).Hash.ToLowerInvariant()
+
+$packageBase = "MEL-Windows-$Version"
+$zipPath = Join-Path $packageDir "$packageBase.zip"
+if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipStream = [IO.File]::Open($zipPath, [IO.FileMode]::CreateNew)
+try {
+  $archive = New-Object IO.Compression.ZipArchive($zipStream, [IO.Compression.ZipArchiveMode]::Create, $false)
+  try {
+    $epoch = [DateTimeOffset]::Parse("1980-01-01T00:00:00Z")
+    foreach ($file in Get-ChildItem -LiteralPath $stage -File | Sort-Object Name) {
+      $entry = $archive.CreateEntry($file.Name, [IO.Compression.CompressionLevel]::Optimal)
+      $entry.LastWriteTime = $epoch
+      $entryStream = $entry.Open()
+      try {
+        $input = [IO.File]::OpenRead($file.FullName)
+        try { $input.CopyTo($entryStream) } finally { $input.Dispose() }
+      } finally { $entryStream.Dispose() }
+    }
+  } finally { $archive.Dispose() }
+} finally { $zipStream.Dispose() }
+
+$zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+$releaseMeta = [ordered]@{
+  schema = "mel.windows-release.v1"
+  version = $Version
+  source_sha = $SourceSha.ToLowerInvariant()
+  manifest_sha256 = $manifestHash
+  package = [IO.Path]::GetFileName($zipPath)
+  package_sha256 = $zipHash
+  signed = [bool]($Sign -or $FinalizeExternalSigning)
+}
+$releaseMetaPath = Join-Path $packageDir "$packageBase.release.json"
+$releaseMeta | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $releaseMetaPath -Encoding UTF8
+
+Write-Output ($releaseMeta | ConvertTo-Json -Compress)
+) { throw "WINDOWS_SIGN_EXPECTED_SIGNER_REQUIRED" }
+  & (Join-Path $PSScriptRoot "sign-windows-release.ps1") -StageDir $stage -PfxBase64 $pfx -PfxPassword $password -ExpectedSignerThumbprint $ExpectedSignerThumbprint
 }
 
 if ($PrepareForExternalSigning) {
