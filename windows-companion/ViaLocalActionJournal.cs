@@ -410,7 +410,7 @@ internal sealed class ViaLocalActionJournal
             return BeginPrepared(journal,held,pair.Item1,pair.Item2,consent,owner,device,currentRevision,
                 now,expectedPreparedContext);
         }
-        internal long Complete(byte[] verifiedTerminalEvidence)
+        void BeginTerminalAttempt()
         {
             if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
                 throw new InvalidOperationException("LOCAL_PRODUCER_WRONG_THREAD");
@@ -418,11 +418,35 @@ internal sealed class ViaLocalActionJournal
             // Fail closed after any terminal attempt; no replacement handle,
             // re-admission, automatic retry or inferred terminal is allowed.
             terminalAttempted=true;
+        }
+        long CommitVerifiedTerminal(byte[] evidence)
+        {
             long revision=journal.NextProducerRevision(held,false);
             if(revision-1!=Intent.Revision)
                 throw new InvalidOperationException("LOCAL_PRODUCER_INTERLEAVED_REVISION");
-            journal.RecordTerminalCore(held,Intent,revision,verifiedTerminalEvidence);
+            journal.RecordTerminalCore(held,Intent,revision,evidence);
             return revision;
+        }
+        internal long Complete(byte[] verifiedTerminalEvidence)
+        {
+            BeginTerminalAttempt();
+            return CommitVerifiedTerminal(verifiedTerminalEvidence);
+        }
+        // The verifier belongs to the authenticated producer, not the client.
+        // Verification happens under the same retained lane, on a separate
+        // copy so a verifier cannot mutate the bytes subsequently committed.
+        // Any rejection consumes this terminal attempt, leaving the durable
+        // admission unresolved. No synthetic evidence or automatic retry.
+        internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
+        {
+            BeginTerminalAttempt();
+            journal.RequireExistingLane(held);
+            if(evidence==null||evidence.Length==0||evidence.Length>MaxEvidence||verify==null)
+                throw new ArgumentException("LOCAL_PRODUCER_TERMINAL_VERIFIER_REQUIRED");
+            byte[] snapshot=(byte[])evidence.Clone();
+            if(!verify(Intent,(byte[])snapshot.Clone()))
+                throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_UNVERIFIED");
+            return CommitVerifiedTerminal(snapshot);
         }
     }
 
