@@ -664,7 +664,9 @@ test('agent instructions, read-only recovery and native signing tooling do not r
  assert.equal(requests(isolated),false);
  for(const path of ['scripts/companion-historical-fence-release-policy.mjs','scripts/read-production-provenance.mjs','.github/workflows/deploy-cloudflare-release.yml','src/index.js','wrangler.jsonc','dist/MEL-Computer-Companion.ps1','assets/MEL-Computer-Companion.ps1'])assert.equal(requests([...isolated,path]),true,path);
  const recovery=readFileSync(new URL('../.github/workflows/historical-release-recovery-proof.yml',import.meta.url),'utf8');
- for(const path of isolated.slice(1,4))assert.ok(recovery.includes("      - '"+path+"'"),path);
+ const linux=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ for(const path of isolated.slice(1,4))assert.ok(linux.includes("      - '"+path+"'"),path);
+ assert.doesNotMatch(recovery,/^  pull_request:/m);
  assert.match(recovery,/^  workflow_dispatch:/m);
  const windows=readFileSync(new URL('../.github/workflows/windows-release-build.yml',import.meta.url),'utf8');
  assert.ok(windows.includes("'scripts/*windows-release*.ps1'"));
