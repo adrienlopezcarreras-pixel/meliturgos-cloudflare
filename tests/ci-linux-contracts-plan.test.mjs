@@ -335,7 +335,7 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...ownerReviewExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...ownerReviewExactPaths,...max2MandateExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
  assert.equal(triggered.length,new Set(triggered).size);
  assert.equal(evolutionPaths.length,17);
  assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
