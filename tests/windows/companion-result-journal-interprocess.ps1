@@ -509,7 +509,7 @@ try {
   # Exercise the new native binding primitive using actual DPAPI and lane lock,
   # without invoking any action, remote call, or terminal reconciliation.
   & {
-    foreach ($name in @('Get-ViaLocalBindingDigest','Get-ViaLocalActivationBinding','New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalPreflight','Consume-ViaLocalPreflight','New-ViaLocalPendingBinding','Test-ViaExecutionIntentPending','Test-ViaLocalSlotQuarantined','Save-CommandResult','Enter-ViaExecutionCycle')) {
+    foreach ($name in @('Get-ViaLocalBindingDigest','Get-ViaLocalActivationBinding','Get-ViaLocalImmediateActivationBinding','Seal-ViaLocalImmediatePreflight','Consume-ViaLocalImmediatePreflight','New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalPreflight','Consume-ViaLocalPreflight','New-ViaLocalPendingBinding','Test-ViaExecutionIntentPending','Test-ViaLocalSlotQuarantined','Save-CommandResult','Enter-ViaExecutionCycle')) {
       $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
       if (-not $fn) { throw "LOCAL_BINDING_FUNCTION_MISSING:$name" }
       . ([scriptblock]::Create($fn.Extent.Text))
@@ -534,6 +534,53 @@ try {
         $vector.context_sha256 -cne 'b291f9e53832c5c22ac834ecd6daaff5a935679f0f848ac4e0c8d50b1ba4ba18' -or
         (Get-ViaLocalActivationBinding $fields ('c'*32)).context_sha256 -ceq $vector.context_sha256) { throw 'LOCAL_BINDING_LITE_VECTOR' }
     Write-Host 'PASS: exact LITE activation vectors and nonce-bound context.'
+    # V2: exact independent Go/C# vector, no reservation fields.
+    $v2=[ordered]@{}
+    foreach ($key in $fields.Keys) {
+      if ($key -cnotin @('slot_id','slot_revision','slot_until_unix_ms')) { $v2[$key]=$fields[$key] }
+    }
+    $v2.grant_evidence_sha256='068b2e33b4767f51ac93d369eb29bbf10ec8ab1e42b16a3b62395f265c701305'
+    $vector2=Get-ViaLocalImmediateActivationBinding $v2 ('b'*32)
+    if ($vector2.payload_sha256 -cne $vector.payload_sha256 -or $vector2.target_sha256 -cne $vector.target_sha256 -or
+        $vector2.context_sha256 -cne '4017d399c06993271e4adb743c36458e185892ffcb6cf1b1ee15ff5785a307f7') { throw 'IMMEDIATE_V2_VECTOR' }
+    Write-Host 'PASS V2_PS_GO_CSHARP_VECTOR'
+    $refused=$false
+    try { Get-ViaLocalImmediateActivationBinding $fields ('b'*32) | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_BINDING_ARGUMENT') { throw }; $refused=$true }
+    if (-not $refused) { throw 'IMMEDIATE_V2_LEGACY_ACCEPTED' }
+    Write-Host 'PASS V2_PS_REJECT_SLOT_FIELDS'
+    $v2.attempt='2'
+    $refused=$false
+    try { Get-ViaLocalImmediateActivationBinding $v2 ('b'*32) | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_BINDING_CONTEXT') { throw }; $refused=$true }
+    if (-not $refused) { throw 'IMMEDIATE_V2_SECOND_ATTEMPT_ACCEPTED' }
+    $v2.attempt='1'
+    Write-Host 'PASS V2_PS_REJECT_SECOND_ATTEMPT'
+    $script:ViaLocalPreflight=$null
+    $now2=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $v2.observed_unix_ms=$now2.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $v2.valid_until_unix_ms=($now2+5000).ToString([Globalization.CultureInfo]::InvariantCulture)
+    $nonce2=New-ViaLocalPreflightNonce
+    $proof2=Seal-ViaLocalImmediatePreflight $v2 $nonce2
+    $refused=$false
+    try { Seal-ViaLocalImmediatePreflight $v2 $nonce2 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_PREFLIGHT_ALREADY_SEALED') { throw }; $refused=$true }
+    if (-not $refused) { throw 'IMMEDIATE_V2_DOUBLE_SEAL' }
+    Write-Host 'PASS V2_PS_DOUBLE_SEAL_REFUSED'
+    $refused=$false
+    try { Consume-ViaLocalImmediatePreflight $v2 $nonce2 ('f'*64) | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_PREFLIGHT_BINDING_MISMATCH') { throw }; $refused=$true }
+    if (-not $refused) { throw 'IMMEDIATE_V2_WRONG_CONTEXT_ACCEPTED' }
+    Write-Host 'PASS V2_PS_WRONG_CONTEXT_REFUSED'
+    $consumed2=Consume-ViaLocalImmediatePreflight $v2 $nonce2 $proof2.context_sha256
+    if ($consumed2.context_sha256 -cne $proof2.context_sha256 -or [IO.File]::Exists($marker)) { throw 'IMMEDIATE_V2_CONSUME' }
+    Write-Host 'PASS V2_PS_CONSUME_NO_MARKER'
+    $refused=$false
+    try { Consume-ViaLocalImmediatePreflight $v2 $nonce2 $proof2.context_sha256 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_LOCAL_PREFLIGHT_UNKNOWN_OR_EXPIRED') { throw }; $refused=$true }
+    if (-not $refused) { throw 'IMMEDIATE_V2_REPLAY_ACCEPTED' }
+    Write-Host 'PASS V2_PS_REPLAY_REFUSED'
+
     $script:ViaLocalPreflight=$null
     $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $fields.observed_unix_ms=$now.ToString([Globalization.CultureInfo]::InvariantCulture)
@@ -610,6 +657,54 @@ try {
       if (-not $refused -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -cne $before) { throw 'LOCAL_BINDING_REPLAY_OR_CHANGE' }
       Write-Host 'PASS: native binding persists before handoff, holds actual lane, preserves marker and refuses retry.'
     }
+    # A separate isolated V2 store; do not adopt, delete or rewrite the V1 marker.
+    $MelDir=Join-Path $root 'native-binding-v2'
+    [void][IO.Directory]::CreateDirectory($MelDir)
+    $script:ResultJournal=Join-Path $MelDir 'result-native.bin'
+    $script:SignedReceiptJournal=$script:ResultJournal+'.signed'
+    $marker2=Join-Path $MelDir 'via-local-slot-unreconciled.v1'
+    $v2.session=([Math]::Max(1,$sessionId)).ToString([Globalization.CultureInfo]::InvariantCulture)
+    $now2=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $v2.observed_unix_ms=$now2.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $v2.valid_until_unix_ms=($now2+5000).ToString([Globalization.CultureInfo]::InvariantCulture)
+    $nonce2=New-ViaLocalPreflightNonce
+    $proof2=Seal-ViaLocalImmediatePreflight $v2 $nonce2
+    $busy2=Enter-ViaExecutionCycle
+    if ($null -eq $busy2) { throw 'IMMEDIATE_V2_FIXTURE_LANE_MISSING' }
+    try {
+      $refused=$false
+      try { New-ViaLocalPendingBinding $v2 $nonce2 $proof2.context_sha256 -Immediate | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_LANE_BUSY') { throw }; $refused=$true }
+      if (-not $refused -or [IO.File]::Exists($marker2)) { throw 'IMMEDIATE_V2_BUSY_ACCEPTED' }
+    } finally { $busy2.Dispose() }
+    Write-Host 'PASS V2_PS_REAL_LANE_BUSY'
+    if ($sessionId -le 0) {
+      $refused=$false
+      try { New-ViaLocalPendingBinding $v2 $nonce2 $proof2.context_sha256 -Immediate | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_SESSION') { throw }; $refused=$true }
+      if (-not $refused -or [IO.File]::Exists($marker2)) { throw 'IMMEDIATE_V2_SESSION_ZERO' }
+      Write-Host 'PASS V2_PS_SESSION_ZERO_DENIED'
+    } else {
+      $prepared2=New-ViaLocalPendingBinding $v2 $nonce2 $proof2.context_sha256 -Immediate
+      try {
+        $record2=$prepared2.binding
+        if ($record2.schema -cne 'via.native-local-pending-binding.v2' -or
+            $record2.state -cne 'PREPARED_UNCERTAIN_NO_REPLAY' -or $record2.context_sha256 -cne $proof2.context_sha256 -or
+            $record2.native_nonce -cne $nonce2 -or $record2.activation_fields.Keys -contains 'slot_id' -or
+            -not (Test-ViaLocalSlotQuarantined)) { throw 'IMMEDIATE_V2_DURABLE_BINDING' }
+        if ((Get-ViaLocalImmediateActivationBinding $record2.activation_fields $record2.native_nonce).context_sha256 -cne $record2.context_sha256) { throw 'IMMEDIATE_V2_READBACK' }
+        $other=Enter-ViaExecutionCycle
+        if ($null -ne $other) { $other.Dispose(); throw 'IMMEDIATE_V2_LANE_LOST' }
+        $before2=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker2))
+      } finally { $prepared2.lease.Dispose() }
+      Write-Host 'PASS V2_PS_DURABLE_BINDING_AND_LANE'
+      $refused=$false
+      try { New-ViaLocalPendingBinding $v2 $nonce2 $proof2.context_sha256 -Immediate | Out-Null }
+      catch { if ($_.Exception.Message -cne 'VIA_LOCAL_BINDING_QUARANTINED') { throw }; $refused=$true }
+      if (-not $refused -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($marker2)) -cne $before2) { throw 'IMMEDIATE_V2_REPLAY_OR_CHANGE' }
+      Write-Host 'PASS V2_PS_MARKER_PRESERVED'
+    }
+
   }
 
   # Execute the actual engine loop in a child scope with synthetic callbacks.
