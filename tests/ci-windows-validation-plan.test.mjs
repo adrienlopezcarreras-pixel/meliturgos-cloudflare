@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {mainQualificationPaths} from '../scripts/ci/main-qualification-router.mjs';
 import {packagePaths,uiPaths,sharedPaths,selectPlan,selectUnifiedPlan,windowsPushPaths,triadPrPaths,triadPushPaths} from '../scripts/ci/windows-validation-plan.mjs';
 const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
 test('Windows package and UI share a machine only when selected, preserving manual and push behavior',()=>{
@@ -40,6 +41,9 @@ test('unified router preserves independent device and Windows events and shares 
  const patterns=s=>[...s.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
  assert.deepEqual([...new Set(patterns(trigger))].sort(),[...new Set([...packagePaths,...uiPaths,...sharedPaths,...triadPrPaths])].sort());
  assert.deepEqual(patterns(push).sort(),[...new Set([...windowsPushPaths,...triadPushPaths])].sort());
+ assert.deepEqual([...mainQualificationPaths.windows].sort(),patterns(push).sort());
+ assert.doesNotMatch(w,/^  push:\n    branches:\n      - main\n/m);
+ assert.match(w,/^  workflow_call:/m);
  assert.deepEqual(selectUnifiedPlan(['android-companion/app/src/Main.kt']),{package:false,ui:false,triad:true,shared_windows:false});
  assert.deepEqual(selectUnifiedPlan(['windows-companion/MEL-Companion.cs']),{package:true,ui:true,triad:true,shared_windows:true});
  assert.deepEqual(selectUnifiedPlan(['src/security/permission-broker.js']),{package:true,ui:false,triad:false,shared_windows:false});
