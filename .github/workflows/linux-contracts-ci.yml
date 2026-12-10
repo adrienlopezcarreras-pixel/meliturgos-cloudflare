@@ -147,6 +147,10 @@ on:
       - 'release-tools/predeploy-backup-refresh/runner.mjs'
       - 'release-tools/predeploy-backup-refresh/system-restore-proof.mjs'
       - 'release-tools/predeploy-backup-refresh/worker.js'
+      - '.github/workflows/historical-release-recovery-proof.yml'
+      - 'scripts/read-historical-release-recovery.mjs'
+      - 'tests/historical-release-recovery-proof.test.mjs'
+      - 'tests/production-sha-provenance.test.mjs'
       - 'scripts/companion-historical-fence-release-policy.mjs'
       - 'tests/companion-historical-fence-release-policy.test.mjs'
       - 'scripts/check-release-council-proof.mjs'
@@ -665,6 +669,7 @@ jobs:
           const plan=selectPlan(changed,{manual,files,baseRef:process.env.CI_BASE_REF||'main'});
           if(evidence.length&&!plan.routingTests.includes('tests/ci-mel-evidence-plan.test.mjs'))plan.routingTests.push('tests/ci-mel-evidence-plan.test.mjs');
           plan.tests=plan.tests.filter(t=>!plan.routingTests.includes(t));
+          appendFileSync(process.env.GITHUB_OUTPUT,'historical_node24='+plan.families.includes('historical-release-recovery-proof')+'\n');
           writeFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json',JSON.stringify(plan));
           // Register the exact merge checkout, not a possibly stale event base.
           // This is only an intent to run the independent full gate, never a pass.
@@ -726,7 +731,7 @@ jobs:
           if(plan.check)run('npm',['run','check','--',...plan.syntax]);
           else for(const file of plan.syntax)run(process.execPath,['--check',file]);
           if(plan.proof)run(process.execPath,['scripts/check-release-proof-shell.mjs']);
-          if(!plan.tests.length&&!plan.max2Lab&&!plan.oauth)throw Error('empty selected test suite');
+          if(!plan.tests.length&&!plan.max2Lab&&!plan.oauth&&!plan.families.includes('historical-release-recovery-proof'))throw Error('empty selected test suite');
           if(plan.tests.length)run(process.execPath,['--test',...plan.tests]);
           // Keep the mock-provider flag confined to its original test environment.
           if(plan.zeroCostTests.length)execFileSync(process.execPath,['--test',...plan.zeroCostTests],{stdio:'inherit',env:{...process.env,MEL_TEST_VERIFIED_ZERO_COST_PROVIDERS:'1'}});
@@ -798,6 +803,27 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CI_HEAD"
           npm test
           node scripts/runtime-security-gate.mjs
+
+      - name: Set up Node 24 for historical recovery contracts
+        if: ${{ !cancelled() && steps.plan.outputs.historical_node24 == 'true' }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Historical recovery synthetic contracts on exact merge checkout
+        if: ${{ !cancelled() && steps.plan.outputs.historical_node24 == 'true' }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node -p 'process.versions.node.split(".")[0]')" = 24
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git worktree add --detach "$RUNNER_TEMP/historical-contracts" "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/historical-contracts"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --check scripts/read-historical-release-recovery.mjs
+          node --check scripts/companion-historical-fence-release-policy.mjs
+          node --check scripts/read-production-provenance.mjs
+          node --test tests/historical-release-recovery-proof.test.mjs tests/companion-historical-fence-release-policy.test.mjs tests/production-sha-provenance.test.mjs
 
   # Reuse original exact-SHA evidence jobs, including their artifacts and security gates.
   # A separate Linux test failure does not suppress already-routed evidence jobs.

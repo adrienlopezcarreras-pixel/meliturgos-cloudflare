@@ -1262,6 +1262,19 @@ export const families = [
     "scripts/ci/publish-atomic-pr-batch.mjs"
   ]
 }
+,{
+  "name": "historical-release-recovery-proof",
+  "paths": [
+    ".github/workflows/historical-release-recovery-proof.yml",
+    "scripts/read-historical-release-recovery.mjs",
+    "tests/historical-release-recovery-proof.test.mjs",
+    "scripts/companion-historical-fence-release-policy.mjs",
+    "tests/companion-historical-fence-release-policy.test.mjs",
+    "scripts/read-production-provenance.mjs",
+    "tests/production-sha-provenance.test.mjs"
+  ],
+  "tests": []
+}
 ];
 export const sharedPaths = [
   ".github/workflows/linux-contracts-ci.yml",
