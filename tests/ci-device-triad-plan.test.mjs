@@ -40,7 +40,13 @@ test('original paths and complete reusable jobs stay wired',()=>{
  }
  assert.doesNotMatch(router,/^  (pull_request|push):/m);
  assert.match(router,/^  workflow_call:/m);
- assert.match(entry,/^  push:\n    branches:\n      - main/m);
+ const master=read('.github/workflows/candidate-fast-forward.yml');
+ const scopes=JSON.parse(read('scripts/ci/main-qualification-paths.json'));
+ assert.doesNotMatch(entry,/^  push:\n    branches:\n      - main/m);
+ assert.match(entry,/^  workflow_call:/m);
+ assert.match(master,/^  push:\n    branches: \[main\]/m);
+ assert.ok(master.includes('uses: ./.github/workflows/windows-release-build.yml'));
+ for(const path of [...sharedPaths,...suites.flatMap(s=>s.push)])assert.ok(scopes.windows.includes(path),path);
  assert.match(router,/node --test tests\/windows-native-triad-phase-label.test.mjs tests\/companion-triad-activity-readonly.test.mjs/);
  assert.match(router,/permissions:\n  contents: read/);
 });
