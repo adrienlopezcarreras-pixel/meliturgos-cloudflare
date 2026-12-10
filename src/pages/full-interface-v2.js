@@ -1004,7 +1004,7 @@ function renderAutonomy(state){
   else if(autonomyControl.paused===true){badgeText='PAUSE';modeText='En pause'+(autonomyControl.reason?' · '+autonomyControl.reason:'')}
   else if(maxEnabled&&runtimeBlock){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='Moteur désactivé · '+runtimeBlock}
   else if(maxEnabled&&autonomyControl.repairing){badgeText='MAX RÉPARE';modeText='Réparation automatique · autres missions en pause'}
-  else if(maxEnabled&&tripped){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='MAX 100 % bloqué'}
+  else if(maxEnabled&&tripped){badgeText='MAX BLOQUÉ';badgeKind='bad';modeText='MAX2 bloqué'}
   else if(maxEnabled&&wdStatus==='ADVANCING'){badgeText='MAX AVANCE';badgeKind='good';modeText='MAX 100 % · progression mesurée'}
   else if(maxEnabled&&wdStatus==='WAITING_EXTERNAL'){badgeText='MAX ATTENTE';modeText='MAX 100 % · attente externe'}
   else if(maxEnabled&&wdStatus==='IDLE'){badgeText='MAX IDLE';badgeKind='neutral';modeText='MAX 100 % · aucun travail restant'}
@@ -1031,10 +1031,8 @@ function renderAutonomy(state){
   qs('#autonomyNext').textContent=next?.id?(next.id+' · '+next.title):'Aucune nouvelle étape sélectionnée';
   const max2Mode=autonomyRuntimeConfiguration?.engine==='MAX2_ONLY';
   const delegated=Boolean(autonomyControl.max2_one_click_intent||autonomyControl.max2_cutover);
-  const maxWaiting=autonomyControl.paused===true&&autonomyControl.max_remembered===true;
   const maxLabel=maxEnabled&&delegated?(runtimeBlock?'MAX2 bloqué · Arrêter':!tripped&&wdStatus==='ADVANCING'?'MAX2 actif · Arrêter':'MAX2 en attente · Arrêter'):'Lancer MAX2';
   const max=qs('#melFullMax');if(max){max.disabled=releasePause||!max2Mode||Boolean(runtimeBlock&&!delegated);max.classList.toggle('max-active',maxEnabled&&delegated);max.textContent=maxLabel;max.title=maxEnabled&&delegated?'Autorisation locale enregistrée ; aucune exécution supposée. Cliquer pour arrêter.':'Lancer MAX2 local uniquement, sans saisie de mandat.';}
-  if(qs('#mobileMaxAutonomy')){qs('#mobileMaxAutonomy').disabled=true;}
   const pause=qs('#melFullStop');if(pause){pause.textContent=releasePause?'Pause de mise en prod…':autonomyControl.paused===true?'Reprendre MEL':'Mettre MEL en pause';pause.disabled=releasePause;pause.title=releasePause?'Une release interrompue reste en pause jusqu’à une nouvelle validation complète.':autonomyControl.paused===true?'Relancer l’autonomie (avec MAX si choisi).':'Arrêter tout développement autonome jusqu’à reprise.';}
   for(const id of ['#melFullCycle','#mobileStartCycle']){const b=qs(id);if(b){b.disabled=autonomyControl.paused===true;b.title=autonomyControl.paused===true?'MEL est en pause : aucun cycle ne peut s’exécuter.':'Lance tout de suite un cycle (sinon il tourne seul chaque minute).'}}
   const act=qs('#melFullActivity');if(act)act.title='Tout ce que MEL fait : travaux, étapes, journal, pont cloud, MEL WORK.';const watch=document.querySelector('.canonical-watch-link');if(watch)watch.title='Ce que la veille a trouvé et ce qu’elle propose de développer.';
@@ -1148,7 +1146,7 @@ function activitySection(title,body){return '<div class="act-sec"><div class="ac
 function activityMarkup(a){
   if(!a||a.ok!==true)return 'Activité indisponible.';
   const c=a.control||{},wd=a.watchdog||{},wc=wd.counters||{},pc=a.pc_executor,fmtW=v=>{const n=finiteMetric(v);return n===null?'—':String(n)};
-  const mode=a.survival?.active===true?'⚡ Mode survie : elle décide tout. Un message de vous dans le chat la ramène.':c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'&&c.paused?'⏸ Release terminée : active MAX ou reprends MEL':c.paused&&(c.reason==='predeploy-release-safety'||/^release-/.test(String(c.source||'')))?'⏸ Pause de mise en production : levée automatiquement après les vérifications'+(c.max_remembered?', puis MAX reprend':''):c.paused?'⏸ En pause'+(c.reason?' ('+c.reason+')':''):c.max_autonomy?'⚡ MAX 100 % (auto-développement sans validation humaine)':'Autonomie supervisée (chaque plan attend ta validation)';
+  const mode=a.survival?.active===true?'⚡ Mode survie : elle décide tout. Un message de vous dans le chat la ramène.':c.reason==='NEW_RELEASE_AWAITING_OWNER_LAUNCH'&&c.paused?'⏸ Release terminée : cliquer sur Lancer MAX2':c.paused&&(c.reason==='predeploy-release-safety'||/^release-/.test(String(c.source||'')))?'⏸ Pause de mise en production : levée automatiquement après les vérifications'+(c.max_remembered?', puis MAX reprend':''):c.paused?'⏸ En pause'+(c.reason?' ('+c.reason+')':''):c.max_autonomy?'⚡ MAX2 local (progression et autorisation à vérifier)':'Autonomie supervisée (chaque plan attend ta validation)';
   let h=activitySection('Mode',
     '<div><b>'+esc(mode)+'</b></div>'
     +'<div class="act-kv">Garde-fou de progression : <b>'+esc(wd.status||'—')+'</b>'+(wd.tripped?' · <span class="act-bad">bloqué après '+esc(wd.consecutive_stalls??'?')+' cycles sans progrès</span>':'')+'</div>'
@@ -1238,11 +1236,26 @@ if(mobilePause)mobilePause.onclick=()=>autonomyAction(mobilePause,autonomyContro
 if(mobileStart)mobileStart.onclick=()=>autonomyAction(mobileStart,'/api/gen2/autonomy/tick',{},'Cycle MEL').catch(()=>{});
 if(mobileActivity)mobileActivity.onclick=async()=>{const panel=qs('#mobileActivityPanel');if(!panel)return;if(!panel.hidden){panel.hidden=true;return}panel.hidden=false;await showActivity(panel)};
 const topMax=qs('#melFullMax'),topCycle=qs('#melFullCycle'),topPause=qs('#melFullStop'),topActivity=qs('#melFullActivity'),desktopPanel=qs('#desktopActivityPanel');
+let max2LaunchInFlight=false;
 if(topMax)topMax.onclick=async()=>{
-  if(topMax.disabled||autonomyRuntimeConfiguration?.engine!=='MAX2_ONLY')return;
-  const active=autonomyControl.paused===false&&autonomyControl.max_autonomy===true&&
-    Boolean(autonomyControl.max2_one_click_intent||autonomyControl.max2_cutover);
-  await autonomyAction(topMax,'/api/gen2/autonomy/max',active?{enabled:false}:{enabled:true,max2_one_click:true},'MAX2',qs('#max2LaunchFeedback')).catch(()=>{});
+  if(max2LaunchInFlight||topMax.disabled||autonomyRuntimeConfiguration?.engine!=='MAX2_ONLY')return;
+  const active=c=>c?.paused===false&&c.max_autonomy===true&&Boolean(c.max2_one_click_intent||c.max2_cutover);
+  const stopping=active(autonomyControl);
+  max2LaunchInFlight=true;topMax.disabled=true;
+  const feedback=qs('#max2LaunchFeedback');
+  try{
+    const fresh=await jfetch('/api/gen2/autonomy/state',{method:'GET',cache:'no-store'});
+    if(fresh?.ok!==true||fresh.runtime_configuration?.engine!=='MAX2_ONLY'||active(fresh.control)!==stopping){
+      if(fresh?.ok===true)renderAutonomy(fresh);
+      if(feedback)feedback.textContent='État modifié : vérifier le bouton MAX2.';
+      return;
+    }
+    await autonomyAction(topMax,'/api/gen2/autonomy/max',stopping?{enabled:false}:{enabled:true,max2_one_click:true},'MAX2',feedback);
+  }catch{
+    // Do not resend a mutation when the network outcome is unknown.
+    await loadAutonomy();
+    if(feedback)feedback.textContent='État MAX2 relu après interruption ; aucun renvoi automatique.';
+  }finally{max2LaunchInFlight=false;renderAutonomy(autonomyControl);}
 };
 if(topCycle)topCycle.onclick=()=>autonomyAction(topCycle,'/api/gen2/autonomy/tick',{},'Cycle MEL',qs('#melFullFeedback')).catch(()=>{});
 if(topPause)topPause.onclick=()=>autonomyAction(topPause,autonomyControl.paused===true?'/api/gen2/autonomy/resume':'/api/gen2/autonomy/pause',autonomyControl.paused===true?{}:{reason:'owner-control-center-pause'},autonomyControl.paused===true?'Reprise de MEL':'Mise en pause',qs('#melFullFeedback')).catch(()=>{});
