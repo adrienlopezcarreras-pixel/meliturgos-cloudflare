@@ -36,7 +36,7 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,firstFailure=false}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,terminalStatus='SUCCEEDED',driftAfterDispatch=false,firstFailure=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -73,13 +73,9 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
     assert.equal(plan.steps[0].payload.local_only,true);assert.equal(plan.steps[0].payload.model_digest,modelDigest);
     const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
      ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response)}]};
-    if(firstFailure&&dispatches===1){
-     await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code='LOCAL_TEST_TRANSIENT' WHERE id=?")
-       .bind(Date.now(),row.id).run();
-    }else{
-     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
-       .bind(JSON.stringify(output),Date.now(),row.id).run();
-    }
+    await db.prepare("UPDATE computer_commands SET status=?,result_json=?,finished_at=? WHERE id=?")
+      .bind(firstFailure&&dispatches===1?'FAILED':terminalStatus,JSON.stringify(output),Date.now(),row.id).run();
+    if(driftAfterDispatch)head='f'.repeat(40);
    }
    return result;
   };
@@ -144,6 +140,20 @@ test('a revised review sees the prior Teacher feedback as evidence',()=>{
  assert.equal(JSON.parse(messages[1].content).previousReview.feedback,'Specify the test and acceptance criteria.');
 });
 
+test('confirmed candidate drift archives a correlated terminal failure or malformed verdict without approving or replaying',async()=>{
+ for(const opts of [{terminalStatus:'FAILED'},{response:{verdict:'INVALID'}}]){
+  await fixture(async f=>{
+   const out=await f.run();
+   assert.equal(out.kind,'LOCAL_TEACHER_STALE_ARCHIVED',JSON.stringify(out));
+   const j=await f.canonical.get(f.job.id);
+   assert.equal(j.status,'QUEUED');
+   assert.equal(j.result_json.teacher_bridge_history[0].stale_reason,'CANDIDATE_SHA_DRIFT');
+   assert.equal(j.result_json.max2_local_teacher_receipts.length,1);
+   assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job:j,intent:f.intent,policy:f.policy}),false);
+   assert.equal(f.dispatches(),1);
+  },{...opts,driftAfterDispatch:true});
+ }
+});
 test('a proven terminal failure is archived; the next tick uses a different command, preserving the failed receipt',()=>fixture(async f=>{
  const first=await f.run();
  assert.equal(first.kind,'LOCAL_TEACHER_RETRY_ARCHIVED',JSON.stringify(first));

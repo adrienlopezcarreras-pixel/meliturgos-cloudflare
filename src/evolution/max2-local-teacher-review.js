@@ -202,28 +202,35 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    }
    if(row.session_id!==record.sessionId||typeof row.plan_json!=='string'||
       await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
-   if(row.status==='FAILED'){
-    if(!Number.isSafeInteger(row.created_at)||row.created_at<=0||!Number.isSafeInteger(row.finished_at)||
-       row.finished_at<row.created_at||(row.claimed_at!==null&&
-       (!Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||row.claimed_at>row.finished_at)))
-      return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
-    return archiveRetry(j,record,'TERMINAL_FAILURE',{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at});
-   }
-   if(row.status!=='SUCCEEDED')return wait('MAX2_LOCAL_TEACHER_COMMAND_PENDING');
-   const plan=JSON.parse(row.plan_json),result=JSON.parse(row.result_json),p=plan.steps?.[0]?.payload;
+   // Never release a pending, running or uncorrelated command for a new review.
+   if(!['SUCCEEDED','FAILED'].includes(row.status))return wait('MAX2_LOCAL_TEACHER_COMMAND_PENDING');
+   if(!Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||row.finished_at<row.created_at)
+    return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
+   const plan=JSON.parse(row.plan_json),p=plan.steps?.[0]?.payload;
    if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||p?.model!==spec.model||
       p.model_digest!==spec.modelDigest||p.local_only!==true||p.required_compute_profile!=='light'||
       !same(p.messages,messages)||p.max_tokens!==spec.outputLimit||p.owner_inference_deadline_ms!==record.deadlineAt||
-      !Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||
-      row.finished_at<row.created_at||row.finished_at>=record.deadlineAt||
-      evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false)
+      !Number.isSafeInteger(record.deadlineAt))
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
-   const answer=parseLocalTeacherVerdict(result.outputs[0].text);
-   if(!answer)return archiveRetry(j,record,'INVALID_VERDICT',{finishedAt:row.finished_at,resultDigest:await planSha256(row.result_json)});
+   // A correlated terminal command cannot still be dispatched. Preserve its
+   // receipt and archive a confirmed stale request before parsing a verdict.
+   // For an unchanged candidate, archive only correlated terminal failures.
    const head=await readHead();
    if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
    if(head!==identity.candidateSha)return archiveStale(j,head);
+   if(row.status==='FAILED'){
+    if(row.created_at<=0||(row.claimed_at!==null&&
+       (!Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||row.claimed_at>row.finished_at)))
+      return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+    return archiveRetry(j,record,'TERMINAL_FAILURE',{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at});
+   }
+   if(row.finished_at>=record.deadlineAt)return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
+   let result;try{result=JSON.parse(row.result_json);}catch{return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');}
+   if(evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false)
+    return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
+   const answer=parseLocalTeacherVerdict(result.outputs[0].text);
+   if(!answer)return archiveRetry(j,record,'INVALID_VERDICT',{finishedAt:row.finished_at,resultDigest:await planSha256(row.result_json)});
    if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
    const resultDigest=await planSha256(row.result_json);
    // Use the existing exact-review transition with the scoped canonical repo;
