@@ -296,7 +296,9 @@ jobs:
       - name: Companion signing migration invariants (read-only)
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -m unittest discover -s tests/windows -p 'test_artifact_signing_migration_contract.py' -v
+        run: |
+          python3 -m unittest discover -s tests/windows -p 'test_artifact_signing_migration_contract.py' -v
+          python3 -m unittest discover -s tests/windows -p 'test_signed_release_package_inventory.py' -v
       - name: Install exact lockfile
         if: steps.route.outputs.package == 'true'
         run: npm ci
@@ -1282,6 +1284,11 @@ jobs:
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Checkout exact approved verification code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.expected_sha }}
+          persist-credentials: false
       - name: Download exact validated Windows artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1312,6 +1319,10 @@ jobs:
           unzip -p "signed-windows/$package_base.zip" release-manifest.json > "$RUNNER_TEMP/mel-release-manifest.json"
           internal_manifest_hash="$(sha256sum "$RUNNER_TEMP/mel-release-manifest.json" | cut -d' ' -f1)"
           [[ "${expected_manifest_hash,,}" == "${internal_manifest_hash,,}" ]] || { echo "WINDOWS_RELEASE_INTERNAL_MANIFEST_HASH_MISMATCH"; exit 1; }
+          python3 scripts/verify-windows-release-package.py \
+            --zip "signed-windows/$package_base.zip" \
+            --metadata "signed-windows/$package_base.release.json" \
+            --sha "${EXPECTED_SHA,,}" --version "$RELEASE_VERSION"
           tag="mel-companion-windows-v${RELEASE_VERSION}-${EXPECTED_SHA:0:12}"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "WINDOWS_RELEASE_TAG_ALREADY_PUBLISHED"
