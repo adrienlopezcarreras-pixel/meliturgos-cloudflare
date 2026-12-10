@@ -473,16 +473,34 @@ internal sealed class ViaLocalActionJournal
     internal byte[] PrepareProducerTerminal(ViaLocalActionReceiptContract.Query query,
         string currentNativeHash,string currentEngineHash,int pid,int session,long issuedUnix)
     {
-        RequireProducerMode();
-        TerminalCandidate candidate=ReadTerminal(query,currentNativeHash,currentEngineHash);
+        TerminalCandidate candidate=ReadProducerTerminal(query,currentNativeHash,currentEngineHash);
         Binding intent=candidate.Intent;
-        // Producer-mode history is strictly alternating. Do not expose a raw
-        // or interleaved record as a qualified producer terminal.
-        if(intent.Revision%2!=1||candidate.Revision-1!=intent.Revision)
-            throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_SEQUENCE");
         return ViaLocalActionReceiptContract.CanonicalTerminal(query,intent.ActionId,intent.Attempt,
             intent.PayloadHash,intent.TargetHash,intent.ContextHash,candidate.EvidenceHash,
             candidate.Revision,pid,session,intent.NativeHash,intent.EngineHash,issuedUnix);
+    }
+
+    TerminalCandidate ReadProducerTerminal(ViaLocalActionReceiptContract.Query query,
+        string currentNativeHash,string currentEngineHash)
+    {
+        RequireProducerMode();
+        TerminalCandidate candidate=ReadTerminal(query,currentNativeHash,currentEngineHash);
+        if(candidate.Intent.Revision%2!=1||candidate.Revision-1!=candidate.Intent.Revision)
+            throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_SEQUENCE");
+        return candidate;
+    }
+
+    // Read-only receipt-source adapter. The verifier is supplied by the
+    // trusted native producer, not by the querying client. It must attest
+    // authoritative terminal evidence, not merely its syntax or digest.
+    // No default verifier, no fallback to raw mode, no repair/retry.
+    internal TerminalCandidate ReadVerifiedProducerTerminal(ViaLocalActionReceiptContract.Query query,
+        string currentNativeHash,string currentEngineHash,Func<TerminalCandidate,bool> verify)
+    {
+        if(verify==null)throw new ArgumentNullException("verify");
+        TerminalCandidate candidate=ReadProducerTerminal(query,currentNativeHash,currentEngineHash);
+        if(!verify(candidate))throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_UNVERIFIED");
+        return candidate;
     }
 
     // No write, no revision increment, no retry authorization. Exceptions
