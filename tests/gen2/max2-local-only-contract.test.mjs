@@ -47,3 +47,12 @@ test('identity and receipt fields must be strings, never coerced arrays or numbe
  assert.equal(classifyMax2LocalReceipt(op,{...receipt,resultDigest:[receipt.resultDigest]}).kind,'WAIT');
  assert.equal(evaluateMax2LocalAdmission(op,{...proof,observedAt:0},1).kind,'WAIT');
 });
+
+ test('v2 Companion global CPU guard permits 15-69 percent but keeps LIGHT target and refuses overload',()=>{
+ for(const cpuPercent of [15,30,69.9]){
+  const r=evaluateMax2LocalAdmission(op,{...proof,cpuPercent,observedCpuGuard:'v2'},now);
+  assert.equal(r.kind,'LOCAL_ADMISSION_VALIDATED');assert.equal(r.cpuTargetPercent,15);
+ }
+ for(const [cpuPercent,observedCpuGuard] of [[15,'v1'],[15,undefined],[70,'v2'],[100,'v2']])
+  assert.equal(evaluateMax2LocalAdmission(op,{...proof,cpuPercent,observedCpuGuard},now).kind,'WAIT');
+});
