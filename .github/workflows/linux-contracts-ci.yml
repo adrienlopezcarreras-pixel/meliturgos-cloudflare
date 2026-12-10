@@ -708,7 +708,7 @@ jobs:
           import {execFileSync} from 'node:child_process';
           import {readFileSync} from 'node:fs';
           const plan=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json','utf8'));
-          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit'});
+          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit',env:cmd==='npm'&&args.length===1&&args[0]==='test'?{...process.env,MEL_CI_TEST_PARALLEL:'2'}:process.env});
           if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
           if(plan.npmAudit)run('npm',['audit','--omit=dev','--audit-level=high']);
           if(plan.check)run('npm',['run','check','--',...plan.syntax]);
@@ -727,7 +727,7 @@ jobs:
           }
           if(plan.full){
             run('git',['switch','-c','candidate/linux-contracts-ci']);
-            execFileSync('npm',['test'],{stdio:'inherit',env:{...process.env,MEL_CI_TEST_PARALLEL:'2'}});
+            run('npm',['test']);
           }
           JS
       - name: Retain browser matrix, inventory, requests and screenshots
