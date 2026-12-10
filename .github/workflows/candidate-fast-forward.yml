@@ -123,3 +123,10 @@ jobs:
             exit 1
           fi
           echo "CANDIDATE_FULL_CI_DISPATCHED exact_ref=candidate/mel-clean-autonomy expected_sha=$candidate_sha http=$code"
+      # Observe the prospective consolidated release route without changing
+      # the existing production entrypoint or making any production writes.
+      - name: Observe consolidated main release routing
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/candidate-sync-coalescence.mjs --observe-release-request
