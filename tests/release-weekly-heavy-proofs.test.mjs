@@ -108,3 +108,47 @@ test('production Companion probe independently verifies the PowerShell scope and
   await assert.rejects(verifyProductionCompanionMcp({desktop:true,powerShell:'true',request:mock([status,desktop,powerShell])}),/COMPANION_SCOPE_MODE_INVALID/);
   assert.deepEqual(calls,[]);
 });
+
+
+test('authenticated main observations share one entry without sharing credentials or reducing proof coverage',async()=>{
+ const {authenticatedProofPaths,authenticatedProofOrchestration,selectAuthenticatedProofs}=await import('../scripts/ci/main-authenticated-proof-plan.mjs');
+ const read=p=>readFileSync(p,'utf8');
+ const entry=read('.github/workflows/main-authenticated-proofs.yml');
+ const resource=read('.github/workflows/companion-resource-stage-readonly.yml');
+ const provider=read('.github/workflows/gen2-36-authenticated-provider-smokes.yml');
+ const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ assert.deepEqual(triggered,[...new Set([...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].sort());
+ assert.equal(authenticatedProofPaths.resource.length,6);
+ assert.equal(authenticatedProofPaths.provider.length,5);
+ assert.deepEqual(selectAuthenticatedProofs(['wrangler.jsonc']),{resource:true,provider:true});
+ assert.deepEqual(selectAuthenticatedProofs(['scripts/check-companion-resource-stage.mjs']),{resource:true,provider:false});
+ assert.deepEqual(selectAuthenticatedProofs(['src/capabilities/platform-read-capabilities.js']),{resource:false,provider:true});
+ for(const path of authenticatedProofOrchestration)assert.deepEqual(selectAuthenticatedProofs([path]),{resource:true,provider:true});
+ for(const paths of [[],['unknown']])assert.deepEqual(selectAuthenticatedProofs(paths),{resource:true,provider:true});
+ for(const old of [resource,provider]){
+  assert.doesNotMatch(old,/^  push:/m);
+  assert.match(old,/^  workflow_call:/m);
+  assert.match(old,/^  workflow_dispatch:/m);
+ }
+ assert.match(resource,/^  pull_request:/m);
+ assert.match(resource,/--observe-canonical/);
+ assert.match(resource,/test "\$GITHUB_ACTOR" = "\$OWNER"/);
+ assert.match(provider,/gen2-36-provider-write-smoke\.yml\/dispatches/);
+ assert.match(provider,/CLOUDFLARE_AUTH_SMOKE_FAILED/);
+ const routeStart=entry.indexOf('\n  route:\n');
+ const resourceStart=entry.indexOf('\n  resource:\n');
+ const providerStart=entry.indexOf('\n  provider:\n');
+ assert.ok(routeStart>=0&&resourceStart>routeStart&&providerStart>resourceStart);
+ const route=entry.slice(routeStart,resourceStart);
+ const readOnly=entry.slice(resourceStart,providerStart);
+ const writeProof=entry.slice(providerStart);
+ assert.doesNotMatch(route,/secrets\.|actions: write/);
+ assert.match(readOnly,/COMPANION_CLOUDFLARE_READONLY_TOKEN:/);
+ assert.doesNotMatch(readOnly,/CLOUDFLARE_API_TOKEN:|actions: write/);
+ assert.match(writeProof,/CLOUDFLARE_API_TOKEN:/);
+ assert.match(writeProof,/actions: write/);
+ assert.doesNotMatch(writeProof,/COMPANION_CLOUDFLARE_READONLY_TOKEN/);
+ assert.doesNotMatch(entry,/secrets: inherit/);
+ assert.match(entry,/checkout SHA mismatch/);
+ assert.match(entry,/github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
+});

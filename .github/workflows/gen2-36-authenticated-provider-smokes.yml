@@ -1,23 +1,23 @@
 name: gen2-36-authenticated-provider-smokes
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/gen2-36-authenticated-provider-smokes.yml'
-      - '.github/workflows/gen2-36-provider-write-smoke.yml'
-      - 'src/capabilities/platform-control-capabilities.js'
-      - 'src/capabilities/platform-read-capabilities.js'
-      - 'wrangler.jsonc'
+  # Canonical main pushes are routed by main-authenticated-proofs.
+  workflow_call:
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      CLOUDFLARE_API_TOKEN:
+        required: false
   workflow_dispatch:
 
 permissions:
   contents: read
-  actions: write
 
 jobs:
   github-dispatch-smoke:
+    permissions:
+      contents: read
+      actions: write
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
