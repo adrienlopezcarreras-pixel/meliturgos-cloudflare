@@ -148,12 +148,13 @@ test('canonical scheduler with real disposable SQLite queues exactly one local T
       JSON.stringify({kind:'AUTONOMY_RUNTIME_LEASE',expires_at:expiry})).run();
   const env={DB,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',
     MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',MEL_DEPLOYED_GIT_SHA:sha,MEL_GITHUB_REPOSITORY:'owner/repo',
-    MEL_GITHUB_BRANCH:'candidate/mel-clean-autonomy'};
+    MEL_GITHUB_BRANCH:'candidate/mel-clean-autonomy',MEL_CANONICAL_CANDIDATE_SHA:sha};
   Object.defineProperties(env,{AI:{get(){throw Error('UNEXPECTED_AI');}},
     MEL_CLOUD_AI:{get(){throw Error('UNEXPECTED_CLOUD');}}});
-  let reads=0;
+  let reads=0,reply=null;
   const fetchImpl=async url=>{
     const target=String(url);
+    if(target.endsWith('/teacher-bridge/replies.jsonl'))return new Response(reply?JSON.stringify(reply):'',{status:200});
     if(target.includes('/commits/'))return Response.json({sha});
     if(target.includes('/git/ref/heads/'))return Response.json({object:{sha}});
     if(target.startsWith('https://raw.githubusercontent.com/')){
@@ -175,10 +176,15 @@ test('canonical scheduler with real disposable SQLite queues exactly one local T
   assert.ok(reads>0);
   const previousReads=reads;
   const second=await runAutonomyRuntimeTick(env,options);
-  assert.equal(second.max2?.code,'MAX2_WAITING_TEACHER');
+  assert.equal(second.max2?.code,'MAX2_TEACHER_TRANSPORT_TOKEN_REQUIRED');
   assert.equal(second.advanced,false);
   assert.deepEqual(await repository.get(job.id),stored);
   assert.equal(reads,previousReads);
+  reply={request_id:stored.result_json.teacher_bridge.request.request_id,target_sha:sha,verdict:'APPROVE_PLAN',feedback:'Fixture review of exact candidate.'};
+  const third=await runAutonomyRuntimeTick(env,options);
+  assert.equal((await repository.get(job.id)).status,'TEACHER_APPROVED');
+  assert.equal(third.reconciliation?.applied?.[0]?.request_id,reply.request_id);
+  assert.ok(third.progress?.events?.includes('MAX2_TEACHER_REPLY_RECONCILED'));
   assert.equal((await repository.list()).filter(j=>j.requested_by==='mel-autonomy').length,1);
 });
 
@@ -221,4 +227,15 @@ test('production initial grant must bind the exact approved local request rather
     j=>delete j.result_json.teacher_bridge.evidence,
     j=>j.result_json.teacher_bridge.request.spec.execution_policy='METERED_CLOUD'
   ]){const changed=structuredClone(job);change(changed);assert.equal(isMax2LocalTeacherApproval(changed),false);}
+});
+
+
+test('deployed autonomy rejects explicit retired MAX1 and unknown engine selection',async()=>{
+ const {max2OnlyRuntime,max2OnlyDisabledReason}=await import('../../src/evolution/max2-runtime-handoff.js');
+ for(const mode of ['MAX1','LEGACY','']){
+  const env={MEL_AUTONOMY_ENGINE:mode,MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+  assert.equal(max2OnlyRuntime(env),true);
+  assert.equal(max2OnlyDisabledReason(env),'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED');
+ }
+ assert.equal(max2OnlyDisabledReason({MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'}),null);
 });
