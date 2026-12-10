@@ -110,6 +110,19 @@ jobs:
             --approved-publisher "$APPROVED_PUBLISHER" \
             --approved-engine-sha256 "$APPROVED_ENGINE_SHA256"
           test -z "$(git status --porcelain --untracked-files=all -- dist assets/MEL-Computer-Companion.ps1)"
+      - name: Check signed engine compatibility with exact dispatch commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          git show "$GITHUB_SHA:scripts/check-signed-engine-activation.py" > "$RUNNER_TEMP/check-signed-engine-activation.py"
+          python3 "$RUNNER_TEMP/check-signed-engine-activation.py" \
+            --receipt "$RUNNER_TEMP/signed-engine-candidate/promotion-receipt.json" \
+            --target-sha "$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/signed-engine-candidate/activation-readiness.json"
+          # The historical candidate is retained even when superseded.
+          # No production mutation or activation approval is granted here.
       - name: Preserve candidate and receipt without deployment
         uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
         with:
