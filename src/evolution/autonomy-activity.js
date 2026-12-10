@@ -266,9 +266,7 @@ export function describeJob(job, now = Date.now()) {
         : status === 'FAILED' ? 'Recette non validée : voir le diagnostic.' : 'Recertification logicielle en attente ou en cours.')
       : r.council_review?.decision === 'REJECTED' && r.council_review?.mode === 'VERIFY_EXISTING'
         ? 'Vérification refusée par le Council : preuves ou comportement à corriger.'
-      : status === 'WAITING_TEACHER' && job?.plan_json?.max2_execution_policy === 'LOCAL_ONLY'
-        ? 'Revue Teacher exacte en attente ; aucun calcul ni code autorisé avant validation.'
-        : status === 'COMPLETED' && roadmapObjectiveProven(job) ? 'Terminé : code livré et objectif prouvé.' : (STATUS_TEXT[status] || 'Statut ' + status + '.'),
+      : status === 'COMPLETED' && roadmapObjectiveProven(job) ? 'Terminé : code livré et objectif prouvé.' : (STATUS_TEXT[status] || 'Statut ' + status + '.'),
     created_at: num(job?.created_at),
     updated_at: updated || null,
     idle_minutes: updated ? Math.max(0, Math.round((now - updated) / 60000)) : null,
