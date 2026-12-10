@@ -67,3 +67,17 @@ test('native Permission Center loads device inventory under the verified owner a
  assert.match(form,/inventory.Count\(d=>V\(d,"device_id"\)==device/);
  assert.match(form,/RequireOwner\(owner\);\s*if\(LoadGrants\(\)\)status.Text=remove/);
 });
+
+
+test('native Permission Center requests a permanent exact-device grant and checks its receipt and audit',()=>{
+ const form=source.slice(source.indexOf('class BrokerPermissionsForm : Form'),source.indexOf('class MainForm : Form'));
+ assert.ok(form.includes('const long PermanentGrantMarker = 9007199254740991L'));
+ assert.ok(form.includes('{"until_revoked",true}'));
+ assert.ok(form.includes('device,"companion:powershell","until_revoked:true"'));
+ assert.ok(form.includes('IsPermanent(found)!=IsPermanent(grant)'));
+ assert.ok(form.includes('IsPermanent(Obj(e,"details"))'));
+ assert.ok(form.includes('expiry==PermanentGrantMarker'));
+ assert.ok(form.includes('jusqu’à révocation'));
+ assert.ok(!form.includes('{"ttl_seconds",3600}'));
+ assert.ok(form.includes('VerifyGrant(grant,owner,false)'));
+});
