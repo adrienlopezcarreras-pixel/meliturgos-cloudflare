@@ -6564,7 +6564,7 @@ function Consume-ViaLocalPreflight([System.Collections.IDictionary]$Fields,[stri
 # the peer and recheck STOP/consent/slot/target before any native side effect.
 # This function owns the actual shared lane lock; caller owns the returned
 # live handle, and must dispose it on every exit. The marker survives disposal.
-function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash) {
+function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[string]$NativeNonce,[string]$ExpectedContextHash,[switch]$Immediate) {
   if ($null -eq $Fields -or [string]::IsNullOrWhiteSpace($ComputerId)) { throw 'VIA_LOCAL_BINDING_ARGUMENT' }
   # Use the same fixed local directory and file names as the existing engine.
   if (Test-ViaLocalSlotQuarantined) { throw 'VIA_LOCAL_BINDING_QUARANTINED' }
@@ -6590,10 +6590,11 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
     $session=[Diagnostics.Process]::GetCurrentProcess()
     try { $engineSession=$session.SessionId } finally { $session.Dispose() }
     if ($engineSession -le 0 -or [string]$Fields['session'] -cne $engineSession.ToString([Globalization.CultureInfo]::InvariantCulture)) { throw 'VIA_LOCAL_BINDING_SESSION' }
-    $binding=Consume-ViaLocalPreflight $Fields $NativeNonce $ExpectedContextHash
+    $binding=if ($Immediate) { Consume-ViaLocalImmediatePreflight $Fields $NativeNonce $ExpectedContextHash }
+      else { Consume-ViaLocalPreflight $Fields $NativeNonce $ExpectedContextHash }
     $nonce=$NativeNonce
     $record=[ordered]@{
-      schema='via.native-local-pending-binding.v1'; state='PREPARED_UNCERTAIN_NO_REPLAY'
+      schema=$(if ($Immediate) { 'via.native-local-pending-binding.v2' } else { 'via.native-local-pending-binding.v1' }); state='PREPARED_UNCERTAIN_NO_REPLAY'
       device_id=[string]$ComputerId; action_id=$binding.fields.action_id; attempt=[int]$binding.fields.attempt
       payload_sha256=$binding.payload_sha256; target_sha256=$binding.target_sha256; context_sha256=$binding.context_sha256
       native_nonce=$nonce; engine_pid=[int]$PID; engine_session=[int]$engineSession
