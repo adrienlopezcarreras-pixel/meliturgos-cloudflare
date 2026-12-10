@@ -135,9 +135,13 @@ test('authenticated main observations share one entry without sharing credential
  assert.match(resource,/test "\$GITHUB_ACTOR" = "\$OWNER"/);
  assert.match(provider,/gen2-36-provider-write-smoke\.yml\/dispatches/);
  assert.match(provider,/CLOUDFLARE_AUTH_SMOKE_FAILED/);
- const route=entry.slice(entry.indexOf('  route:'),entry.indexOf('  resource:'));
- const readOnly=entry.slice(entry.indexOf('  resource:'),entry.indexOf('  provider:'));
- const writeProof=entry.slice(entry.indexOf('  provider:'));
+ const routeStart=entry.indexOf('\n  route:\n');
+ const resourceStart=entry.indexOf('\n  resource:\n');
+ const providerStart=entry.indexOf('\n  provider:\n');
+ assert.ok(routeStart>=0&&resourceStart>routeStart&&providerStart>resourceStart);
+ const route=entry.slice(routeStart,resourceStart);
+ const readOnly=entry.slice(resourceStart,providerStart);
+ const writeProof=entry.slice(providerStart);
  assert.doesNotMatch(route,/secrets\.|actions: write/);
  assert.match(readOnly,/COMPANION_CLOUDFLARE_READONLY_TOKEN:/);
  assert.doesNotMatch(readOnly,/CLOUDFLARE_API_TOKEN:|actions: write/);

@@ -5,7 +5,11 @@ import fs from 'node:fs';
 const workflow = fs.readFileSync('.github/workflows/gen2-36-authenticated-provider-smokes.yml', 'utf8');
 
 test('GEN2-36 authenticated provider smoke is main-only and uses explicit GitHub Actions write permission', () => {
-  assert.match(workflow, /branches:\s*\n\s*- main/);
+  const caller=fs.readFileSync('.github/workflows/main-authenticated-proofs.yml','utf8');
+  assert.match(caller,/^  push:\n    branches: \[main\]/m);
+  assert.doesNotMatch(workflow,/^  push:/m);
+  assert.match(workflow,/^  workflow_call:/m);
+  assert.match(caller,/uses: \.\/\.github\/workflows\/gen2-36-authenticated-provider-smokes\.yml/);
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /actions: write/);
   assert.match(workflow, /gen2-36-provider-write-smoke\.yml\/dispatches/);
