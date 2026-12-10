@@ -541,6 +541,29 @@ internal sealed class ViaLocalActionJournal
         return candidate;
     }
 
+    // Historical reconciliation is a consultation, not a second admission.
+    // The marker fields and nonce must come from the original durable record,
+    // the challenge and pins from the authenticated consultation context.
+    // Observation expiry is deliberately not reapplied to historical reads.
+    // Neither the marker nor journal is modified, even on a mismatch.
+    internal TerminalCandidate ReadVerifiedPreparedTerminal(string[] fields,string originalNonce,
+        ViaLocalActionReceiptContract.Query query,string currentNativeHash,string currentEngineHash,
+        Func<TerminalCandidate,bool> verify)
+    {
+        if(verify==null)throw new ArgumentNullException("verify");
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,originalNonce);
+        var b=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+        if(query==null||query.ActionId!=b.ActionId||query.Attempt!=b.Attempt||
+            query.PayloadHash!=b.PayloadHash||query.TargetHash!=b.TargetHash||query.ContextHash!=b.ContextHash||
+            currentNativeHash!=b.NativeHash||currentEngineHash!=b.EngineHash)
+            throw new InvalidDataException("LOCAL_PRODUCER_PREPARED_TERMINAL_BINDING");
+        return ReadVerifiedProducerTerminal(query,currentNativeHash,currentEngineHash,candidate=>{
+            if(candidate.Intent.NativeRequestId!=originalNonce)
+                throw new InvalidDataException("LOCAL_PRODUCER_PREPARED_TERMINAL_NONCE");
+            return verify(candidate);
+        });
+    }
+
     // No write, no revision increment, no retry authorization. Exceptions
     // mean unavailable/uncertain; never convert one to NOT_ADMITTED.
     internal TerminalCandidate ReadTerminal(ViaLocalActionReceiptContract.Query query,string currentNativeHash,string currentEngineHash)
