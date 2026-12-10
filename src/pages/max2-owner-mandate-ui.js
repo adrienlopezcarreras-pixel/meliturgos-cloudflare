@@ -104,6 +104,28 @@ export function matchesMax2MandateReceipt(reply, request) {
     Boolean(sameSpec(grant.implementationSpec,expected.implementationSpec));
 }
 
+// Import only exact, owner-selected names from a pasted Ollama /api/tags
+// inventory. A pasted inventory is not attestation, and never authorizes work.
+export function readMax2OllamaManifestInventory(raw, names) {
+  if(typeof raw!=='string'||raw.length>262144||!Array.isArray(names)||names.length!==3||
+     names.some(n=>typeof n!=='string'||!/^[A-Za-z0-9_.:/-]{1,120}$/.test(n)||/cloud/i.test(n))||
+     names[0].toLowerCase()===names[1].toLowerCase())return null;
+  try {
+    const models=JSON.parse(raw)?.models;
+    if(!Array.isArray(models)||models.length>512)return null;
+    const manifests=names.map(name=>{
+      const matches=models.filter(m=>m&&(m.name===name||m.model===name));
+      if(matches.length!==1)return null;
+      const m=matches[0];
+      if((m.name!==undefined&&m.name!==name)||(m.model!==undefined&&m.model!==name)||
+        typeof m.digest!=='string'||!/^(?:sha256:)?[a-f0-9]{64}$/.test(m.digest))return null;
+      return {model:name,modelDigest:m.digest.replace(/^sha256:/,'')};
+    });
+    if(manifests.some(m=>!m)||manifests[0].modelDigest===manifests[1].modelDigest)return null;
+    return manifests;
+  }catch{return null;}
+}
+
 export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=message=>globalThis.confirm(message),
   timers={set:(fn,ms)=>globalThis.setTimeout(fn,ms),clear:id=>globalThis.clearTimeout(id)}) {
   const el=id=>document.getElementById(id);
@@ -118,7 +140,7 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
   const reset=()=>{cancelRetry();generation++;draft=null;form.reset();review.textContent='';note.textContent='';
     evidence.hidden=true;send.disabled=true;read.disabled=false;job.disabled=false;busy=false;};
   const invalidate=()=>{cancelRetry();draft=null;generation++;review.textContent='';evidence.hidden=true;
-    check.checked=false;send.disabled=true;
+    check.checked=false;send.disabled=true;el('max2ManifestInventory').value='';
     for(const id of ['max2MandateSafety','max2MandateTtl',...[1,2,3].flatMap(n=>['max2Model'+n,'max2Digest'+n,'max2Limit'+n])])el(id).value='';};
   // One read-only request at a time. A draft can race with a changed CPU,
   // receipt or owner state; re-read state once before another automatic draft.
@@ -173,6 +195,17 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
   dialog.addEventListener('close',reset);
   job.addEventListener('input',()=>{invalidate();read.disabled=false;note.textContent='Relire le mandat pour cette mission.';});
   form.addEventListener('submit',e=>e.preventDefault());
+  el('max2ManifestInventory').addEventListener('change',()=>{
+    if(busy||!draft)return;
+    const raw=el('max2ManifestInventory').value;
+    const names=[1,2,3].map(n=>el('max2Model'+n).value.trim());
+    const manifests=readMax2OllamaManifestInventory(raw,names);
+    check.checked=false;
+    // Do not leave stale fingerprints after a failed import.
+    for(const n of [1,2,3])el('max2Digest'+n).value=manifests?.[n-1]?.modelDigest||'';
+    note.textContent=manifests?'Empreintes importées. Vérifier la provenance locale et confirmer séparément la revue de sécurité.':
+      'Inventaire refusé : vérifier les trois noms exacts et les empreintes Ollama distinctes des planificateurs.';
+  });
   const get=id=>jfetch(endpoint+'?job_id='+encodeURIComponent(id),{method:'GET',cache:'no-store'});
   document.getElementById('max2MandateRead').onclick=async()=>{
     if(busy||read.disabled)return;
@@ -223,5 +256,5 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
   };
 }
 const modelFields=[1,2,3].map(n=>'<fieldset><legend>'+ (n===3?'Codeur':'Planificateur '+n) +'</legend><label>Nom Ollama <input id="max2Model'+n+'" autocomplete="off" maxlength="120"></label><label>Empreinte SHA-256 exacte <input id="max2Digest'+n+'" autocomplete="off" maxlength="64"></label><label>Limite de sortie (1–512) <input id="max2Limit'+n+'" type="number" min="1" max="512" step="1"></label></fieldset>').join('');
-export const MAX2_MANDATE_MARKUP='<dialog id="max2MandateDialog" aria-labelledby="max2MandateTitle" style="width:min(650px,95vw);max-height:85vh;overflow:auto;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:20px"><h2 id="max2MandateTitle">Autorisation initiale MAX2 — local uniquement</h2><p>Le lancement MAX propriétaire et la validation Teacher doivent déjà être acquis. La mission canonique est affichée automatiquement ; l’état local est relu toutes les 10 secondes pendant l’attente, sans commande Windows ni activation. Aucun modèle, aucune preuve ni autorisation n’est choisi automatiquement.</p><form id="max2MandateForm"><label>Identifiant exact de mission <input id="max2MandateJob" autocomplete="off" maxlength="180"></label><button id="max2MandateRead" type="button">Lire le mandat</button><pre id="max2MandateReview" class="output"></pre><div id="max2MandateEvidence" hidden><label>Empreinte SHA-256 de la revue de sécurité vérifiée <input id="max2MandateSafety" autocomplete="off" maxlength="64"></label>'+modelFields+'<label>Durée du mandat en minutes (5–120) <input id="max2MandateTtl" type="number" min="5" max="120" step="1"></label><label><input id="max2MandateConfirm" type="checkbox" style="width:auto"> Je confirme avoir vérifié ces preuves exactes sur le PC autorisé.</label></div><p id="max2MandateNote" role="status" aria-live="polite"></p><button id="max2MandateSend" type="button" disabled>Autoriser la mission</button> <button id="max2MandateClose" type="button">Fermer</button></form></dialog>';
-export const MAX2_MANDATE_SOURCE=[max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,mountMax2Mandate].map(fn=>fn.toString()).join('\n');
+export const MAX2_MANDATE_MARKUP='<dialog id="max2MandateDialog" aria-labelledby="max2MandateTitle" style="width:min(650px,95vw);max-height:85vh;overflow:auto;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:20px"><h2 id="max2MandateTitle">Autorisation initiale MAX2 — local uniquement</h2><p>Le lancement MAX propriétaire et la validation Teacher doivent déjà être acquis. La mission canonique est affichée automatiquement ; l’état local est relu toutes les 10 secondes pendant l’attente, sans commande Windows ni activation. Aucun modèle, aucune preuve ni autorisation n’est choisi automatiquement.</p><form id="max2MandateForm"><label>Identifiant exact de mission <input id="max2MandateJob" autocomplete="off" maxlength="180"></label><button id="max2MandateRead" type="button">Lire le mandat</button><pre id="max2MandateReview" class="output"></pre><div id="max2MandateEvidence" hidden><label>Empreinte SHA-256 de la revue de sécurité vérifiée <input id="max2MandateSafety" autocomplete="off" maxlength="64"></label>'+modelFields+'<label>Inventaire Ollama local facultatif (JSON de /api/tags, noms exacts déjà saisis) <textarea id="max2ManifestInventory" maxlength="262144" rows="3" autocomplete="off"></textarea></label><p>Sur le PC autorisé : <code>Invoke-RestMethod http://127.0.0.1:11434/api/tags | ConvertTo-Json -Depth 8</code>. Coller le résultat puis quitter le champ. Aucun calcul ni mandat automatique.</p><label>Durée du mandat en minutes (5–120) <input id="max2MandateTtl" type="number" min="5" max="120" step="1"></label><label><input id="max2MandateConfirm" type="checkbox" style="width:auto"> Je confirme avoir vérifié ces preuves exactes sur le PC autorisé.</label></div><p id="max2MandateNote" role="status" aria-live="polite"></p><button id="max2MandateSend" type="button" disabled>Autoriser la mission</button> <button id="max2MandateClose" type="button">Fermer</button></form></dialog>';
+export const MAX2_MANDATE_SOURCE=[max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,mountMax2Mandate].map(fn=>fn.toString()).join('\n');
