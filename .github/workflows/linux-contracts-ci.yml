@@ -159,6 +159,8 @@ on:
       - 'scripts/ci/candidate-sync-coalescence.mjs'
       - 'scripts/ci/publish-atomic-pr-batch.mjs'
       - 'tests/ci-publish-atomic-pr-batch.test.mjs'
+      - 'scripts/ci/audit-workflow-fanout.mjs'
+      - 'tests/ci-audit-workflow-fanout.test.mjs'
       - 'scripts/ci/companion-device-plan.mjs'
       - 'scripts/ci/linux-contracts-plan.mjs'
       - 'scripts/ci/mel-autonomy-plan.mjs'
