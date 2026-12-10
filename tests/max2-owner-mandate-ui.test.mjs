@@ -187,7 +187,7 @@ test('light profile blocker explains only canonical details without selecting or
     ['OWNER_PROFILE_NOT_LIGHT',/Choisir le profil léger/],
     ['EFFECTIVE_PROFILE_NOT_LIGHT',/profil léger effectif/],
     ['CPU_SAMPLE_INVALID',/mesure CPU locale valide/],
-    ['CPU_AT_OR_ABOVE_TARGET',/inférieur à 15 %/],
+    ['CPU_AT_OR_ABOVE_TARGET',/Ancien moteur COMPANION.*inférieur à 15 %.*Mettre à jour/],
     ['IDLE_SLOT_NOT_CONFIRMED',/Aucun calcul actif/],
     ['unknown-private-data',null],
     ['constructor',null],
@@ -214,7 +214,7 @@ test('light profile blocker explains only canonical details without selecting or
 test('resource WAIT describes actual LIGHT constraints and never submits a mandate',async()=>{
   for(const [reason,expected] of [
     ['INSUFFICIENT_FREE_RAM',/2 Gio.*1 Gio.*1 Gio/],
-    ['PC_CPU_BUSY',/inférieure à 15 %/],
+    ['PC_CPU_BUSY',/priorité de COMPANION.*70 %/],
     ['PC_PRIORITY',/PC reste prioritaire/],
     ['COMPUTE_BUSY',/calcul local occupe/],
     ['COMPUTE_TELEMETRY_STALE',/mesure locale récente/],
