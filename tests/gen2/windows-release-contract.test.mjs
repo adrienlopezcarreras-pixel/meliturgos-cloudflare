@@ -355,6 +355,18 @@ test('unsigned Windows package reuses one exact staged compile without granting 
   assert.ok(workflow.includes('Build signed package'));
 });
 
+test('external signing finalization creates a fresh package output directory after verifying the stage', async () => {
+  const build = await read('scripts/build-windows-release.ps1');
+  const end = build.indexOf('} # End build/staging path; external finalization reuses staged files after verification.');
+  const mkdir = build.indexOf('New-Item -ItemType Directory -Force -Path $packageDir | Out-Null', end);
+  const manifest = build.indexOf('$manifestFiles = @()', end);
+  const archive = build.indexOf('[IO.FileMode]::CreateNew', manifest);
+  assert.ok(end >= 0 && mkdir > end && manifest > mkdir && archive > manifest);
+  const finalize = build.slice(build.indexOf('} elseif ($FinalizeExternalSigning) {'), build.indexOf('} else {\nif (Test-Path $stageRoot)'));
+  assert.ok(finalize.includes('WINDOWS_EXTERNAL_SIGN_INVALID'));
+  assert.ok(!finalize.includes('New-Item -ItemType Directory -Force -Path $packageDir'));
+});
+
 test('native engine refresh preserves downloaded signed bytes instead of re-encoding', async () => {
   const source = await read('windows-companion/MEL-Companion.cs');
   const download=source.slice(source.indexOf('static byte[] DownloadEnginePayload'),source.indexOf('static bool ValidatePowerShellFile'));
