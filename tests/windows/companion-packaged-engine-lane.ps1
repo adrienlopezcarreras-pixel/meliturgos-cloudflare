@@ -286,13 +286,13 @@ try {
     # No callback or path supplied by the client: native source reads the
     # exact DPAPI marker written by this packaged PowerShell engine.
     $typedRead=Get-MethodExact $journalType 'ReadImmediateMarkerTerminal'
-    $typedArgs=[object[]]@($markerHash,$ComputerId,[int]$PID,[int]$sessionId,$historyQuery,$fields.native_sha256,$fields.engine_sha256)
+    $typedArgs=[object[]]@($markerHash,$ComputerId,[int]$PID,[int]$sessionId,$fields.client_sha256,$historyQuery,$fields.native_sha256,$fields.engine_sha256)
     $typedTerminal=Invoke-Internal $typedRead $preparedJournal $typedArgs
     Assert-True ($typedTerminal.GetType().GetField('Revision',$flags).GetValue($typedTerminal) -eq 2) 'PACKAGED_V2_TYPED_NATIVE_MARKER_RECEIPT'
     $statusType=$assembly.GetType('ViaLocalStatusIpc',$true)
     $typedSource=$statusType.GetMethod('CreateImmediateMarkerReceiptSource',[Reflection.BindingFlags]'Static,NonPublic,Public')
     if ($null -eq $typedSource) { throw 'PACKAGED_TYPED_RECEIPT_SOURCE_MISSING' }
-    $sourceArgs=[object[]]@($preparedJournal,$markerHash,$ComputerId,[int]$PID,[int]$sessionId,$fields.native_sha256,$fields.engine_sha256)
+    $sourceArgs=[object[]]@($preparedJournal,$markerHash,$ComputerId,[int]$PID,[int]$sessionId,$fields.client_sha256,$fields.native_sha256,$fields.engine_sha256)
     $source=$typedSource.Invoke($null,(Get-ClrArguments $sourceArgs))
     $reply=$source.Invoke($historyQuery.PSObject.BaseObject)
     Assert-True ($reply.GetType().GetField('EvidenceHash',$flags).GetValue($reply) -ceq $typedTerminal.GetType().GetField('EvidenceHash',$flags).GetValue($typedTerminal)) 'PACKAGED_V2_TYPED_RECEIPT_SOURCE_EXACT'
