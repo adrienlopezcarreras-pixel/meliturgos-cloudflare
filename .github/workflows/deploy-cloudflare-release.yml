@@ -948,6 +948,17 @@ jobs:
           NODE
           rm -f production-secret-names.json
 
+      - name: Stage verified published Companion engine for this exact release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$COMPANION_DESKTOP_RELEASE" = "true" ]; then args+=(--require-signed); fi
+          python3 scripts/stage-approved-companion-engine.py --repo "$GITHUB_REPOSITORY" \
+            --expected-sha "$EXPECTED_SHA" --receipt companion-signed-deployment-input.json "${args[@]}"
+
       - name: Capture Companion release asset source inventory
         continue-on-error: true
         timeout-minutes: 2
@@ -1398,7 +1409,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: companion-asset-source-receipt-${{ env.EXPECTED_SHA }}-${{ github.run_attempt }}
-          path: companion-asset-source-receipt.json
+          path: |
+            companion-asset-source-receipt.json
+            companion-signed-deployment-input.json
           if-no-files-found: warn
           retention-days: 14
 
