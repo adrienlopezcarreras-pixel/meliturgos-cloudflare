@@ -40,7 +40,7 @@ test('browser source parses and confirmation is never preselected',()=>{
 
 function sealedReply(request){
   const cutover=normalizeMax2CutoverRequest(request.max2_cutover);
-  const control={owner_control_version:3,launch_gate_digest:'f'.repeat(64),updated_at:100000};
+  const control={owner_control_version:3,launch_approved_sha:cutover.workerSha,launch_gate_digest:'f'.repeat(64),updated_at:100000};
   return {ok:true,persisted:true,control:{...control,max2_cutover:sealMax2OwnerCutover(cutover,control)}};
 }
 test('exact sealed local mandate receipt is verified and all reviewed fields are bound',()=>{
@@ -48,6 +48,9 @@ test('exact sealed local mandate receipt is verified and all reviewed fields are
   assert.equal(matchesMax2MandateReceipt(sealedReply(request),request),true);
   for(const mutate of [
     r=>r.ok=false,r=>r.persisted=false,r=>r.control.owner_control_version++,
+    r=>{r.control.owner_control_version=2;r.control.max2_cutover.ownerControlVersion=2;},
+    r=>r.control.launch_approved_sha='e'.repeat(40),
+    r=>r.control.launch_gate_digest='e'.repeat(64),
     r=>r.control.max2_cutover.teacherRequestId='different-review',
     r=>r.control.max2_cutover.safetyReviewDigest='d'.repeat(64),
     r=>r.control.max2_cutover.localPublication=true,
@@ -371,4 +374,14 @@ test('import only fills exact fingerprints, clears confirmation, and never submi
   field.value='bad';field.events.change();
   for(const n of [1,2,3])assert.equal(f.el('max2Digest'+n).value,'');
   assert.match(f.el('max2MandateNote').textContent,/Inventaire refusé/);
+});
+
+test('changing any reviewed evidence clears consent and a changed model clears its fingerprint',async()=>{
+  for(const id of ['max2MandateSafety','max2MandateTtl','max2Digest1','max2Limit2','max2Model3','max2ManifestInventory']){
+    const f=uiFixture();await f.prepare();const field=f.el(id);field.value='changed';field.events.input();
+    assert.equal(f.el('max2MandateConfirm').checked,false);
+    if(id==='max2Model3')assert.equal(f.el('max2Digest3').value,'');
+    await f.el('max2MandateSend').onclick();
+    assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+  }
 });
