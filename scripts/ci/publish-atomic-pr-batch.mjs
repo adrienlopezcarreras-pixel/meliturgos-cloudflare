@@ -38,6 +38,24 @@ export function publishAtomicPrBatch({expectedHead,expectedRemote,apply=false,gi
  if(readRemote()!==expectedHead)throw Error('PUSH_RESULT_NOT_EXACT_DO_NOT_RETRY');
  return {...result,status:'PUBLISHED',pushed:true};
 }
+// Advisory preflight: detect exact path collisions before uploading a PR.
+// No fetch, merge, checkout, publication, or claim of semantic compatibility.
+export function planConcurrentBatch({base,upstream,head,git=gitDefault}={}){
+ if(![base,upstream,head].every(shaOk))throw Error('EXACT_PREFLIGHT_SHA_REQUIRED');
+ for(const id of [base,upstream,head])if(git(['rev-parse',id+'^{commit}'])!==id)throw Error('PREFLIGHT_COMMIT_UNVERIFIED');
+ git(['merge-base','--is-ancestor',base,upstream]);
+ git(['merge-base','--is-ancestor',base,head]);
+ // Multiple possible merge bases are ambiguous; never silently choose one.
+ if(git(['merge-base','--all',upstream,head])!==base)throw Error('PREFLIGHT_BASE_NOT_EXACT');
+ const changed=target=>new Set(git(['diff','--name-only','--no-renames','-z',base,target,'--']).split('\0').filter(Boolean));
+ const upstreamFiles=changed(upstream),batchFiles=changed(head),overlap=[];
+ for(const local of batchFiles)for(const remote of upstreamFiles){
+  // Include file/directory conflicts and both sides of renames (no-renames).
+  if(local===remote||local.startsWith(remote+'/')||remote.startsWith(local+'/'))overlap.push({batch:local,upstream:remote});
+ }
+ overlap.sort((a,b)=>a.batch.localeCompare(b.batch)||a.upstream.localeCompare(b.upstream));
+ return {status:overlap.length?'PATH_OVERLAP':'NO_PATH_OVERLAP',base,upstream,head,batch_files:batchFiles.size,upstream_files:upstreamFiles.size,overlap,merge_verified:false,tests_verified:false,pushed:false};
+}
 // Signed input preservation is NOT a qualification or a development PR.
 // Inspect exact committed bytes; do not read a mutable worktree copy.
 const evidencePath='dist/MEL-Computer-Companion.ps1';
@@ -58,7 +76,10 @@ export function planPinnedSignedInput({commit,parent,blob,sha256,git=gitDefault,
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
  try{
   const args=process.argv.slice(2);
-  if(args[0]==='--plan-signed-input'){
+  if(args[0]==='--plan-overlap'){
+   if(args.length!==4)throw Error('USAGE: publish-atomic-pr-batch.mjs --plan-overlap <base> <upstream> <head>');
+   console.log(JSON.stringify(planConcurrentBatch({base:args[1],upstream:args[2],head:args[3]}),null,2));
+  }else if(args[0]==='--plan-signed-input'){
    if(args.length!==5)throw Error('USAGE: publish-atomic-pr-batch.mjs --plan-signed-input <commit> <parent> <blob> <sha256>');
    console.log(JSON.stringify(planPinnedSignedInput({commit:args[1],parent:args[2],blob:args[3],sha256:args[4]}),null,2));
   }else{
