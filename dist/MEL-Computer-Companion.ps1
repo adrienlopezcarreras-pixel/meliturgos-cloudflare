@@ -6626,6 +6626,69 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
   } finally { if (-not $handedOff) { $lease.Dispose() } }
 }
 
+# Internal adapter only. The caller must be the authenticated local producer,
+# holding its original lane and independently verified live consent, peer,
+# target, pins and STOP state. Never expose this to remote command dispatch.
+# No execution, journal provisioning, marker removal, retry or signing here.
+function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$NativeConsent,
+    [string]$OwnerHash,[string]$DeviceHash,[long]$CurrentRevision,[string]$ExpectedContextHash) {
+  if ($null -eq $Prepared -or $null -eq $NativeJournal -or $null -eq $NativeConsent -or
+      $Prepared.lease -isnot [IO.FileStream] -or $null -eq $Prepared.binding) { throw 'VIA_IMMEDIATE_PRODUCER_ARGUMENT' }
+  $lease=$Prepared.lease
+  $record=$Prepared.binding
+  $lane=[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock')
+  if ($lease.SafeFileHandle.IsClosed -or $lease.SafeFileHandle.IsInvalid -or
+      -not [string]::Equals([IO.Path]::GetFullPath($lease.Name),$lane,[StringComparison]::OrdinalIgnoreCase)) { throw 'VIA_IMMEDIATE_PRODUCER_LANE' }
+  if ($record.schema -cne 'via.native-local-pending-binding.v2' -or
+      $record.state -cne 'PREPARED_UNCERTAIN_NO_REPLAY' -or $record.mode -cne 'LOCAL_ONLY' -or
+      $record.device_id -cne [string]$ComputerId -or $record.engine_pid -ne $PID -or
+      $record.context_sha256 -cne $ExpectedContextHash -or $record.activation_fields -isnot [System.Collections.IDictionary]) { throw 'VIA_IMMEDIATE_PRODUCER_MARKER' }
+  $self=[Diagnostics.Process]::GetCurrentProcess()
+  try { if ($self.SessionId -le 0 -or $record.engine_session -ne $self.SessionId) { throw 'VIA_IMMEDIATE_PRODUCER_SESSION' } }
+  finally { $self.Dispose() }
+  $directory=[IO.Path]::GetFullPath($MelDir)
+  if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($script:ResultJournal)) -ine $directory) { throw 'VIA_IMMEDIATE_PRODUCER_PATH' }
+  $marker=Join-Path $directory 'via-local-slot-unreconciled.v1'
+  if ([IO.File]::GetAttributes($marker) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { throw 'VIA_IMMEDIATE_PRODUCER_MARKER_PATH' }
+  # Hold the read handle through admission; bind the exact DPAPI record,
+  # including the original nonce, to the independently retained context.
+  $stream=[IO.FileStream]::new($marker,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    if ($stream.Length -le 0 -or $stream.Length -gt 65536) { throw 'VIA_IMMEDIATE_PRODUCER_MARKER_SIZE' }
+    $cipher=New-Object 'byte[]' ([int]$stream.Length)
+    $offset=0
+    while ($offset -lt $cipher.Length) {
+      $count=$stream.Read($cipher,$offset,$cipher.Length-$offset)
+      if ($count -le 0) { throw 'VIA_IMMEDIATE_PRODUCER_MARKER_TRUNCATED' }
+      $offset+=$count
+    }
+    $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $saved=[Text.UTF8Encoding]::new($false,$true).GetString($plain)
+    if ($stream.Length -ne $cipher.Length -or $saved -cne ($record | ConvertTo-Json -Depth 12 -Compress)) { throw 'VIA_IMMEDIATE_PRODUCER_MARKER_MISMATCH' }
+    $bound=Get-ViaLocalImmediateActivationBinding $record.activation_fields ([string]$record.native_nonce)
+    if ($bound.payload_sha256 -cne $record.payload_sha256 -or $bound.target_sha256 -cne $record.target_sha256 -or
+        $bound.context_sha256 -cne $ExpectedContextHash -or $bound.fields.action_id -cne $record.action_id -or
+        [int]$bound.fields.attempt -ne $record.attempt) { throw 'VIA_IMMEDIATE_PRODUCER_BINDING' }
+    # The assembly is supplied by the already authenticated native host.
+    # This helper never loads an assembly from a path or a request.
+    $journalType=$NativeJournal.GetType()
+    if ($journalType.FullName -cne 'ViaLocalActionJournal' -or
+        $NativeConsent.GetType() -ne $journalType.Assembly.GetType('ViaLocalOnDemandActivation+Consent',$true)) { throw 'VIA_IMMEDIATE_PRODUCER_TYPE' }
+    $producerType=$journalType.Assembly.GetType('ViaLocalActionJournal+ProducerAdmission',$true)
+    $begin=$producerType.GetMethod('BeginPreparedFields',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    if ($null -eq $begin) { throw 'VIA_IMMEDIATE_PRODUCER_METHOD' }
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $arguments=New-Object 'object[]' 10
+    $arguments[0]=$NativeJournal.PSObject.BaseObject;$arguments[1]=$lease.PSObject.BaseObject
+    $arguments[2]=[string[]]@($bound.fields.Values);$arguments[3]=[string]$record.native_nonce
+    $arguments[4]=$NativeConsent.PSObject.BaseObject;$arguments[5]=$OwnerHash;$arguments[6]=$DeviceHash
+    $arguments[7]=$CurrentRevision;$arguments[8]=$now;$arguments[9]=$ExpectedContextHash
+    # Native admission rechecks exact consent/context/time and journal state
+    # under the same held lane. Failure leaves the existing marker untouched.
+    return $begin.Invoke($null,$arguments)
+  } finally { $stream.Dispose() }
+}
+
 # A single durable pre-action intent is shared by the two polling lanes.
 # Only its creating process can retire it on a matching terminal ACK.
 # A restarted process must preserve it pending authorized reconciliation.
