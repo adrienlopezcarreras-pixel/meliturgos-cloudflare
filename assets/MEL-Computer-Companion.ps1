@@ -1097,7 +1097,7 @@ function Test-SignedCatalogGrant($current,[string]$session) {
   try {
     $grant=Get-Content -Raw -Encoding UTF8 -LiteralPath $SignedControlGrantPath -ErrorAction Stop | ConvertFrom-Json
     return ($grant.id -ceq $session -and $grant.device -ceq $ComputerId -and $grant.server -ceq $Server -and
-      $grant.scope -ceq "desktop_v2" -and $grant.catalog_apps -eq $true)
+      $grant.scope -ceq "desktop_v2" -and $grant.catalog_apps -is [bool] -and $grant.catalog_apps -eq $true)
   } catch { return $false }
 }
 
@@ -2679,6 +2679,7 @@ function Test-SignedCatalogProcess([uint32]$targetPid) {
     if ($process.SessionId -ne (Get-Process -Id $PID -ErrorAction Stop).SessionId) { return $false }
     $owner=Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter "ProcessId=$targetPid" -ErrorAction Stop) -MethodName GetOwnerSid -ErrorAction Stop
     if ($owner.ReturnValue -ne 0 -or $owner.Sid -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { return $false }
+    $started=$process.StartTime.ToUniversalTime().Ticks
     $path=[IO.Path]::GetFullPath($process.MainModule.FileName)
     $shell=New-Object -ComObject Shell.Application -ErrorAction Stop
     $folder=$shell.NameSpace("shell:AppsFolder")
@@ -2687,9 +2688,17 @@ function Test-SignedCatalogProcess([uint32]$targetPid) {
       $item=$folder.ParseName([string]$entry.AppID)
       if (-not $item) { continue }
       $candidate=Get-SignedCatalogExecutable $item
-      if ($candidate -and $candidate.Equals($path,[StringComparison]::OrdinalIgnoreCase)) { return $true }
+      if ($candidate -and $candidate.Equals($path,[StringComparison]::OrdinalIgnoreCase)) {
+        # Catalog enumeration may take time. Revalidate the process identity.
+        $process.Refresh()
+        if ($process.HasExited -or $process.StartTime.ToUniversalTime().Ticks -ne $started) { return $false }
+        return $path.Equals([IO.Path]::GetFullPath($process.MainModule.FileName),[StringComparison]::OrdinalIgnoreCase)
+      }
     }
   } catch { return $false }
+  finally {
+    if ($process) { $process.Dispose() }
+  }
   return $false
 }
 
