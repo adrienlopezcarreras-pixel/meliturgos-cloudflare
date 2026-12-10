@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {max2DraftIdentity,buildMax2LocalMandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
+import {max2DraftIdentity,buildMax2LocalMandate,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
 import {normalizeMax2CutoverRequest} from '../src/evolution/max2-owner-cutover.js';
 const d=()=>({ok:true,code:'MAX2_INITIAL_CUTOVER_DRAFT',executionPolicy:'LOCAL_ONLY',activation_authorized:false,provider_invocation_attempted:false,
   device_id:'pc-local',profile:'light',owner_control_version:2,draft:{schema:'mel.max2.cutover-request/v1',confirm:false,
@@ -35,4 +35,41 @@ test('browser source parses and confirmation is never preselected',()=>{
   assert.match(MAX2_MANDATE_MARKUP,/id="max2MandateSend" type="button" disabled/);
   assert.match(MAX2_MANDATE_MARKUP,/id="max2MandateConfirm" type="checkbox"/);
   assert.doesNotMatch(MAX2_MANDATE_MARKUP,/type="checkbox" checked/);
+});
+
+function uiFixture({fresh=d(),confirm=true}={}){
+  const nodes=new Map();
+  const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,disabled:false,hidden:false,textContent:'',open:false,
+    events:{},addEventListener(k,v){this.events[k]=v;},focus(){},reset(){},showModal(){this.open=true;},close(){this.open=false;this.events.close?.();}});return nodes.get(id);};
+  const calls=[];let gets=0;
+  const jfetch=async(url,opts)=>{calls.push({url,opts});if(opts.method==='GET')return gets++===0?d():fresh;
+    return {persisted:true,control:{max2_cutover:JSON.parse(opts.body).max2_cutover}};};
+  mountMax2Mandate({getElementById:el},jfetch,async()=>{},()=>confirm);
+  async function prepare(){
+    el('melFullMax2Mandate').onclick();el('max2MandateJob').value='job-1';await el('max2MandateRead').onclick();
+    const evidence=e();
+    el('max2MandateSafety').value=evidence.safetyReviewDigest;el('max2MandateTtl').value='20';
+    evidence.models.forEach((v,i)=>{const n=i+1;el('max2Model'+n).value=v.model;el('max2Digest'+n).value=v.modelDigest;el('max2Limit'+n).value=String(v.outputLimit);});
+    el('max2MandateConfirm').checked=true;
+  }
+  return {el,calls,prepare};
+}
+test('real UI handler does not send before owner confirmation and posts exactly once after fresh exact read',async()=>{
+  const f=uiFixture();await f.prepare();assert.equal(f.calls.length,1);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
+  assert.ok(normalizeMax2CutoverRequest(JSON.parse(f.calls[2].opts.body).max2_cutover));
+  await f.el('max2MandateSend').onclick();assert.equal(f.calls.length,3);
+  assert.match(f.el('max2MandateNote').textContent,/non encore démontrée/);
+});
+test('real UI handler refuses changed owner version before POST and clears reviewed evidence',async()=>{
+  const f=uiFixture({fresh:{...d(),owner_control_version:3}});await f.prepare();
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET']);
+  assert.equal(f.el('max2MandateSafety').value,'');
+  assert.equal(f.el('max2MandateConfirm').checked,false);
+});
+test('real UI handler sends nothing when explicit confirmation is cancelled',async()=>{
+  const f=uiFixture({confirm:false});await f.prepare();await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
 });
