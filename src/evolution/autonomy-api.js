@@ -9,6 +9,10 @@ import { D1DevJobRepository } from '../dev/d1-dev-job-repository.js';
 import { AutonomySupervisor, isSupervisedAutonomyJob } from './autonomy-supervisor.js';
 import { runAutonomyRuntimeTick } from './autonomy-runtime.js';
 import { max2OnlyDisabledReason, max2OnlyRuntime } from './max2-runtime-handoff.js';
+import { readAutonomyControl } from './autonomy-control.js';
+import { canAuthorizeMax2Pilot } from './max2-owner-cutover.js';
+import { isMax2LocalTeacherApproval } from './max2-preteacher-admission.js';
+import { readMax2LocalReadiness } from './max2-local-only-policy.js';
 import { getAutonomyReadiness } from './autonomy-readiness.js';
 import { getAutonomyControl, setAutonomyControl, setOwnerMaxAutonomy, isReleaseAutonomyPause, isRollbackAutonomyPause, isOwnerAutonomyStop } from './autonomy-control.js';
 import { AUTONOMY_RUNTIME_CRON } from './autonomy-schedule.js';
@@ -235,6 +239,56 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
 
   const auth = requireAuth(request, env);
   if (!auth.ok) return auth.response;
+
+  // Reuse the canonical owner MAX endpoint for a read-only initial cutover
+  // draft. No migration, launch preparation, model call, lease or grant.
+  if (isMax && request.method === 'GET') {
+    const reply = (code, extra = {}, status = 409) => Response.json({
+      ok: status === 200, code, executionPolicy: 'LOCAL_ONLY',
+      activation_authorized: false, provider_invocation_attempted: false,
+      ...extra,
+    }, { status, headers: { 'cache-control': 'no-store' } });
+    if (!max2OnlyRuntime(env)) return reply('MAX2_LOCAL_ONLY_REQUIRED');
+    const disabled = max2OnlyDisabledReason(env);
+    if (disabled) return reply(disabled);
+    const jobId = url.searchParams.get('job_id');
+    if (!jobId || !/^[A-Za-z0-9_.:-]{1,180}$/.test(jobId))
+      return reply('MAX2_EXACT_JOB_REQUIRED', {}, 400);
+    if (!env.DB?.prepare) return reply('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
+    try {
+      const control = await readAutonomyControl(env.DB);
+      const workerSha = readRuntimeConfiguration(env, control).deployed_sha;
+      if (!workerSha || control.paused !== false || control.max_autonomy !== true ||
+          control.owner_stopped === true || control.repair || control.repair_invalid ||
+          control.max2_cutover || control.max2_release_reauthorization_required ||
+          control.launch_approved_sha !== workerSha || !control.launch_gate_digest ||
+          !Number.isSafeInteger(control.owner_control_version) || control.owner_control_version <= 0)
+        return reply('MAX2_OWNER_LAUNCH_REQUIRED');
+      const row = await env.DB.prepare('SELECT id,status,requested_by,updated_at,plan_json,result_json FROM dev_jobs WHERE id=?')
+        .bind(jobId).first();
+      const job = row && { ...row, plan_json: JSON.parse(row.plan_json || 'null'), result_json: JSON.parse(row.result_json || '{}') };
+      const bridge = job?.result_json?.teacher_bridge;
+      const candidateSha = bridge?.request?.candidate?.sha;
+      const teacherRequestId = bridge?.request?.request_id;
+      if (!isMax2LocalTeacherApproval(job) || !canAuthorizeMax2Pilot(job, { jobId, candidateSha, teacherRequestId }))
+        return reply('MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');
+      if (!/^[a-f0-9]{40}$/.test(candidateSha) || !/^[A-Za-z0-9_.:-]{1,180}$/.test(teacherRequestId))
+        return reply('MAX2_EXACT_REVIEW_REQUIRED');
+      const local = await readMax2LocalReadiness(env, { requirePinnedModel: true });
+      if (!local.ok) return reply(local.code, { reason_detail: local.detail ?? null });
+      // These are actual observed IDs, not model inventory or a safety
+      // attestation. The owner must supply both independently verified
+      // planning manifests, the coder manifest and the reviewed digest.
+      return reply('MAX2_INITIAL_CUTOVER_DRAFT', {
+        draft: { schema: 'mel.max2.cutover-request/v1', confirm: false,
+          jobId, candidateSha, workerSha, teacherRequestId,
+          executionPolicy: 'LOCAL_ONLY', localPublication: false },
+        device_id: local.device_id, profile: local.profile,
+        owner_control_version: control.owner_control_version,
+        missing_fields: ['safetyReviewDigest','modelSpecs','implementationSpec','ttlMinutes'],
+      }, 200);
+    } catch { return reply('MAX2_CUTOVER_DRAFT_UNAVAILABLE'); }
+  }
 
   if (isMax2Repair) {
     // Separate owner-authenticated candidate operation. This route never
