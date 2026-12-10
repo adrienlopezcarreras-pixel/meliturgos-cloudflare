@@ -44,11 +44,16 @@ export function discoverMax2MandateMission(state) {
   const admission=state.max2_local_admission;
   if(admission?.local_readiness==='WAIT')
     return wait('Calcul local en attente : '+String(admission.reason||'MAX2_LOCAL_READINESS_REQUIRED'));
-  if(control?.paused!==false||control.max_autonomy!==true||control.owner_stopped===true||
-     control.repair||control.repair_invalid||control.max2_cutover||
-     control.max2_release_reauthorization_required||
-     state.runtime_configuration?.sha_match!==true)
-    return wait('Lancement MAX propriétaire requis ou mandat déjà présent.');
+  if(control?.repair||control?.repair_invalid)
+    return wait('Réparation MAX2 en cours ou état de réparation invalide. Vérifier la réconciliation avant toute nouvelle autorisation.');
+  if(control?.max2_cutover)
+    return wait('Mandat MAX2 déjà présent. Vérifier son état ; ne pas créer un second mandat.');
+  if(control?.max2_release_reauthorization_required)
+    return wait('Réautorisation du commit de production requise. Fermer puis vérifier « Activer MAX 100 % » dans Avancé.');
+  if(control?.paused!==false||control.max_autonomy!==true||control.owner_stopped===true)
+    return wait('Lancement MAX propriétaire requis. Fermer puis vérifier « Activer MAX 100 % » dans Avancé.');
+  if(state.runtime_configuration?.sha_match!==true)
+    return wait('SHA de lancement non confirmé pour le commit déployé. Vérifier la version et le contrôle propriétaire.');
   if(admission?.local_readiness!=='READY'||admission.runtime_enabled!==true||
      admission.local_runtime_enabled!==true)
     return wait('Disponibilité locale non confirmée.');
