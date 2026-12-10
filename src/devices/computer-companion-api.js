@@ -1,4 +1,5 @@
 import {readCompanionSixMissionInventory} from "./companion-six-mission-inventory.js";
+import { readHistoricalFenceRegistry, recordHistoricalFenceRegistry, historicalFenceClaimGuard } from "./companion-historical-fence-registry.js";
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
@@ -285,6 +286,9 @@ async function historicalReplayFence(request,env,url){
    const normalize=sql=>String(sql||"").replace(/\bIF NOT EXISTS\s+/i,"").replace(/\s+/g," ").trim().replace(/;$/,"");
    if(rows.length!==names.length||!names.every((name,i)=>rows.some(r=>r.name===name&&normalize(r.sql)===normalize(triggerStatements[i]))))
     return json({ok:false,code:"HISTORICAL_FENCE_TRIGGER_PROOF_MISSING"},503);
+   const independent=await readHistoricalFenceRegistry(env.COMPANION_HISTORICAL_FENCE_REGISTRY,env.COMPANION_HISTORICAL_FENCE_EPOCH,commandId);
+   if(!independent.ok||!independent.denied||!["command_id","device_id","owner_id","plan_sha256","archive_sha256","archive_length","finished_at"].every(k=>independent.record[k]===record[k]))
+    return json({ok:false,code:"HISTORICAL_FENCE_INDEPENDENT_PROOF_REQUIRED"},503);
    return describe(record);
   }catch{return json({ok:false,code:"HISTORICAL_FENCE_UNAVAILABLE"},503)}
  }
@@ -310,6 +314,9 @@ async function historicalReplayFence(request,env,url){
     classifyHistoricalLocalModelPlan(row)!=="EXACT_LEGACY_OLLAMA_LOOPBACK_TEMPLATE"||
     await sha(row.plan_json)!==b.plan_sha256)
   return json({ok:false,code:"HISTORICAL_FENCE_EXACT_TERMINAL_PLAN_REQUIRED"},409);
+ const independent=await recordHistoricalFenceRegistry(env.COMPANION_HISTORICAL_FENCE_REGISTRY,env.COMPANION_HISTORICAL_FENCE_EPOCH,{
+  command_id:commandId,device_id:deviceId,owner_id:owner,plan_sha256:b.plan_sha256,archive_sha256:b.archive_sha256,archive_length:b.archive_length,finished_at:row.finished_at});
+ if(!independent.ok)return json({ok:false,code:independent.code},independent.code==="HISTORICAL_REGISTRY_CONFLICT"?409:503);
  // D1 batch is atomic. Recheck all reviewed fields in the insert itself.
  // Triggers block re-insertion (including REPLACE) even if device revocation
  // removes the command; protect terminal identity/status while allowing
@@ -1375,7 +1382,10 @@ async function heartbeat(request,env,a){
 // be missing. Absence of the table is a legacy database, NOT proof against
 // rollback to a snapshot taken before the decision. Such activation remains
 // subject to independent restore reconciliation, never inferred here.
-async function historicalCommandDeny(db,id){
+async function historicalCommandDeny(env,id){
+ const independent=await historicalFenceClaimGuard(env,id);
+ if(!independent.ok)return independent;
+ const db=env.DB;
  try{
   const table=await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='computer_historical_replay_fences'").first();
   if(table?.name!=="computer_historical_replay_fences")return {ok:true,sql:""};
@@ -1393,7 +1403,7 @@ async function controlState(request,env,a,url){
  const command=await env.DB.prepare("SELECT id,device_id,session_id,status,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1")
   .bind(id,a.device.id).first();
  if(!command)return json({ok:true,permitted:false,code:"COMPUTER_CONTROL_COMMAND_NOT_RUNNING"});
- const historical=await historicalCommandDeny(env.DB,id);
+ const historical=await historicalCommandDeny(env,id);
  if(!historical.ok)return json({ok:true,permitted:false,code:historical.code});
  const plan=parse(command.plan_json,{});
  if(isMax2PinnedCommand(plan)){
@@ -1429,7 +1439,7 @@ async function claim(env,a){
  if(a.device.halted)return json({ok:true,halted:true,command:null});
  const r=await env.DB.prepare("SELECT * FROM computer_commands WHERE device_id=? AND status=? ORDER BY created_at ASC LIMIT 1").bind(a.device.id,"PENDING").first();
  if(!r)return json({ok:true,halted:false,command:null});
- const historical=await historicalCommandDeny(env.DB,r.id);
+ const historical=await historicalCommandDeny(env,r.id);
  if(!historical.ok)return json({ok:false,code:historical.code},historical.code==="HISTORICAL_COMMAND_NEVER_REPLAY"?409:503);
  const plan=parse(r.plan_json,{});
  const needsPowerShell=requiresPowerShellPermission(plan);
@@ -1498,6 +1508,10 @@ async function claim(env,a){
   }
   return json({ok:false,code:"COMPUTER_CLAIM_NOT_CONFIRMED"},409);
  }
+ // Recheck the independent fence after the conditional claim, before any
+ // command bytes leave the server. An ambiguous decision withholds delivery.
+ const independentAfter=await historicalFenceClaimGuard(env,r.id);
+ if(!independentAfter.ok)return json({ok:false,code:independentAfter.code},independentAfter.code==="HISTORICAL_COMMAND_NEVER_REPLAY"?409:503);
  return json({ok:true,halted:false,command:{id:r.id,session_id:r.session_id,plan}});
 }
 // A timed-out, read-only observation is no longer useful. Acknowledge its

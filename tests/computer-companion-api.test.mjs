@@ -1249,6 +1249,15 @@ test('historical server replay fence is explicit, immutable, survives row deleti
  const DB=sqliteD1();
  try{
   const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'};
+  // The independent storage is intentionally outside this SQLite D1 fixture.
+  const {CompanionHistoricalFenceRegistry}=await import('../src/devices/companion-historical-fence-registry.js');
+  const kv=new Map();
+  const registry=new CompanionHistoricalFenceRegistry({storage:{transaction:fn=>fn({get:async k=>kv.get(k),put:async(k,v)=>kv.set(k,v),list:async()=>new Map(kv)})}});
+  const epoch='1'.repeat(32);
+  const namespace={idFromName:n=>n,get:n=>({fetch:(url,init)=>registry.fetch(new Request(url,init))})};
+  env.COMPANION_HISTORICAL_FENCE_REQUIRED='true';
+  env.COMPANION_HISTORICAL_FENCE_EPOCH=epoch;
+  env.COMPANION_HISTORICAL_FENCE_REGISTRY=namespace;
   await DB.prepare("CREATE TABLE computer_commands(id TEXT PRIMARY KEY,device_id TEXT NOT NULL,session_id TEXT NOT NULL,plan_json TEXT NOT NULL,status TEXT NOT NULL,created_at INTEGER NOT NULL,claimed_at INTEGER,finished_at INTEGER,result_json TEXT,error_code TEXT)").run();
   const id='00000000-0000-0000-0000-0000000000ab',device='fence-fixture',at=Date.now()-10000;
   const raw=JSON.stringify({schema:'mel.devices.pc-control.v1',owner_authorized:true,expires_at:at+210000,steps:[{id:'pc-control-1',action:'system.exec',payload:localPcCommand({messages:[{role:'user',content:'synthetic only'}]})}]});
@@ -1265,6 +1274,10 @@ test('historical server replay fence is explicit, immutable, survives row deleti
   assert.equal((await invoke(body,{authorization:'Bearer invalid'})).status,403);
   assert.equal((await invoke({...body,plan_sha256:'b'.repeat(64)})).status,409);
   assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_historical_replay_fences'").first()).n,0);
+  // A correct terminal row is not enough without a provisioned registry.
+  assert.equal((await invoke()).status,503);
+  assert.equal((await DB.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name='computer_historical_replay_fences'").first()).n,0);
+  assert.equal((await registry.fetch(new Request('https://registry.internal/provision',{method:'POST',body:JSON.stringify({epoch,decision:'INITIALIZE_NEW_EMPTY_REGISTRY'})}))).status,200);
   const response=await invoke();
   assert.equal(response.status,200);
   const record=await response.json();
@@ -1314,5 +1327,17 @@ test('historical server replay fence is explicit, immutable, survives row deleti
   const control=await maybeHandleComputerApi(request('/api/computer/v1/control-state?command_id='+id),env);
   assert.equal(control.status,200);
   assert.equal((await control.json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
+  // Simulate rollback before the D1 fence existed. The independent registry
+  // is not part of this restore. The same historical ID still cannot execute.
+  await DB.prepare('DROP TABLE computer_historical_replay_fences').run();
+  await DB.prepare("UPDATE computer_commands SET status='PENDING' WHERE id=?").bind(id).run();
+  const rolled=await maybeHandleComputerApi(request('/api/computer/v1/commands'),env);
+  assert.equal(rolled.status,409);
+  assert.equal((await rolled.json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
+  await DB.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=?").bind(id).run();
+  assert.equal((await (await maybeHandleComputerApi(request('/api/computer/v1/control-state?command_id='+id),env)).json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
+  delete env.COMPANION_HISTORICAL_FENCE_REGISTRY;
+  const offline=await maybeHandleComputerApi(request('/api/computer/v1/control-state?command_id='+id),env);
+  assert.equal((await offline.json()).code,'HISTORICAL_REGISTRY_UNAVAILABLE');
  }finally{DB.close()}
 });
