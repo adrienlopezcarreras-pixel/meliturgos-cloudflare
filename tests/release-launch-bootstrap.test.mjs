@@ -1732,5 +1732,11 @@ test('MAX2 release preflight is exact-SHA, read-only and never a launch or infer
  delete metadata.local_only_model_digest_contract;row.metadata=JSON.stringify(metadata);
  proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');assert.equal(proof.production_readiness,false);
  metadata.local_only_model_digest_contract='v1';metadata.local_compute_telemetry.cpu_percent=15;row.metadata=JSON.stringify(metadata);
- proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');assert.equal(proof.production_readiness,false);
+ proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');assert.equal(proof.reason_detail,'CPU_AT_OR_ABOVE_TARGET');assert.equal(proof.production_readiness,false);
+ metadata.local_compute_telemetry.cpu_percent=10;metadata.local_compute_profile='balanced';row.metadata=JSON.stringify(metadata);
+ proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');assert.equal(proof.reason_detail,'OWNER_PROFILE_NOT_LIGHT');
+ metadata.local_compute_profile='light';metadata.local_compute_telemetry.active_jobs=1;row.metadata=JSON.stringify(metadata);
+ proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'COMPUTE_BUSY');assert.equal(proof.reason_detail,null);
+ metadata.local_compute_telemetry.active_jobs=0;row.metadata=JSON.stringify(metadata);
+ proof=await call();assert.equal(proof.local_readiness,'READY');assert.equal(proof.reason_detail,null);assert.equal(proof.activation_authorized,false);
 });

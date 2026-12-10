@@ -29,7 +29,7 @@ export function isMax2LocalMission(env, job) {
 }
 
 export async function readMax2LocalReadiness(env, { requirePinnedModel = false } = {}) {
-  const wait = code => ({ ok: false, code });
+  const wait = (code, detail) => ({ ok: false, code, ...(detail ? { detail } : {}) });
   if (!env?.DB?.prepare) return wait('MAX2_LOCAL_CANONICAL_DB_REQUIRED');
   try {
     const ready = await localPcModelReady(env);
@@ -48,11 +48,15 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false }
       return wait('LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');
     // MAX2 green PC is the owner's light profile, not a higher profile
     // temporarily downscaled by free RAM. Match the claim-time CPU fence.
-    if (decision.profile !== 'light' || decision.effective_profile !== 'light' ||
-        !Number.isFinite(metadata.local_compute_telemetry?.cpu_percent) ||
-        metadata.local_compute_telemetry.cpu_percent >= 15 ||
-        metadata.local_compute_telemetry.active_jobs !== 0)
-      return wait('LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
+    const lightWait = detail => wait('LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE', detail);
+    if (decision.profile !== 'light') return lightWait('OWNER_PROFILE_NOT_LIGHT');
+    if (decision.effective_profile !== 'light') return lightWait('EFFECTIVE_PROFILE_NOT_LIGHT');
+    if (!Number.isFinite(metadata.local_compute_telemetry?.cpu_percent))
+      return lightWait('CPU_SAMPLE_INVALID');
+    if (metadata.local_compute_telemetry.cpu_percent >= 15)
+      return lightWait('CPU_AT_OR_ABOVE_TARGET');
+    if (metadata.local_compute_telemetry.active_jobs !== 0)
+      return lightWait('IDLE_SLOT_NOT_CONFIRMED');
     return { ok: true, device_id: ready.device_id, profile: decision.effective_profile,
       gpu_consent: decision.gpu_consent, execution_policy: 'LOCAL_ONLY' };
   } catch {
@@ -71,6 +75,7 @@ export async function readMax2LocalReleasePreflight(env) {
     local_runtime_enabled: env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
     local_readiness: ready.ok ? 'READY' : 'WAIT',
     reason: ready.ok ? 'LOCAL_ADMISSION_METADATA_READY' : ready.code,
+    reason_detail: ready.detail ?? null,
     profile: ready.ok ? ready.profile : null,
     cpu_target_percent: 15,
     cloud_invocation_allowed: false,

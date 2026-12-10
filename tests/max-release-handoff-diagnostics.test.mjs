@@ -90,6 +90,12 @@ test('MAX2 release preflight log reports allowlisted WAIT reasons without privat
  for(const reason of ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPUTE_TELEMETRY_STALE','LOCAL_COMPUTE_DISABLED','LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED']){
   const r=execute({...base,reason});assert.equal(r.reason,reason);assert.equal(r.mode_marker_scope,'REQUEST_ENV_ONLY');assert.equal(r.production_readiness,false);
  }
+ for(const detail of ['OWNER_PROFILE_NOT_LIGHT','EFFECTIVE_PROFILE_NOT_LIGHT','CPU_SAMPLE_INVALID','CPU_AT_OR_ABOVE_TARGET','IDLE_SLOT_NOT_CONFIRMED']){
+  assert.equal(execute({...base,reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',reason_detail:detail}).reason_detail,detail);
+ }
+ const unknown=execute({...base,reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',reason_detail:'PRIVATE_CPU_VALUE'});
+ assert.equal(unknown.reason_detail,'UNCLASSIFIED_LIGHT_DETAIL');assert.doesNotMatch(JSON.stringify(unknown),/PRIVATE_CPU_VALUE/);
+ assert.equal(execute({...base,reason:'COMPUTE_BUSY',reason_detail:'OWNER_PROFILE_NOT_LIGHT'}).reason_detail,null);
  for(const reason of ['private-token-abc','LOCAL_ADMISSION_METADATA_READY',undefined]){
   const r=execute({...base,reason});assert.equal(r.reason,'UNCLASSIFIED_WAIT_REASON');assert.doesNotMatch(JSON.stringify(r),/private-token-abc/);
  }
