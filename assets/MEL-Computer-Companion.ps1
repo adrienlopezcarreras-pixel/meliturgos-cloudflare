@@ -2674,6 +2674,9 @@ function Get-SignedCatalogExecutable($item) {
 
 function Test-SignedCatalogProcess([uint32]$targetPid) {
   if ($targetPid -eq 0 -or $targetPid -eq $PID) { return $false }
+  $process=$null
+  $shell=$null
+  $folder=$null
   try {
     $process=Get-Process -Id $targetPid -ErrorAction Stop
     if ($process.SessionId -ne (Get-Process -Id $PID -ErrorAction Stop).SessionId) { return $false }
@@ -2685,9 +2688,16 @@ function Test-SignedCatalogProcess([uint32]$targetPid) {
     $folder=$shell.NameSpace("shell:AppsFolder")
     if (-not $folder) { return $false }
     foreach ($entry in @(Get-StartApps -ErrorAction Stop)) {
-      $item=$folder.ParseName([string]$entry.AppID)
-      if (-not $item) { continue }
-      $candidate=Get-SignedCatalogExecutable $item
+      $item=$null
+      try {
+        $item=$folder.ParseName([string]$entry.AppID)
+        if (-not $item) { continue }
+        $candidate=Get-SignedCatalogExecutable $item
+      } finally {
+        if ($item -and [Runtime.InteropServices.Marshal]::IsComObject($item)) {
+          [void][Runtime.InteropServices.Marshal]::ReleaseComObject($item)
+        }
+      }
       if ($candidate -and $candidate.Equals($path,[StringComparison]::OrdinalIgnoreCase)) {
         # Catalog enumeration may take time. Revalidate the process identity.
         $process.Refresh()
@@ -2698,6 +2708,11 @@ function Test-SignedCatalogProcess([uint32]$targetPid) {
   } catch { return $false }
   finally {
     if ($process) { $process.Dispose() }
+    foreach ($com in @($folder,$shell)) {
+      if ($com -and [Runtime.InteropServices.Marshal]::IsComObject($com)) {
+        [void][Runtime.InteropServices.Marshal]::ReleaseComObject($com)
+      }
+    }
   }
   return $false
 }
