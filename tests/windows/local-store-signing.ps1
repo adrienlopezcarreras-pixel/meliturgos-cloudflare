@@ -29,15 +29,23 @@ try {
   $dataHash = (Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash
   $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject ('CN=MEL isolated CI fixture ' + [Guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddHours(2))
   $pin = $cert.Thumbprint.ToUpperInvariant()
+  Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_CERT_CREATED'
+  # The CurrentUser Root store may ask for interactive confirmation when adding
+  # a self-signed root. Hosted Windows runners are disposable and elevated.
+  # Use their machine root store, not the interactive current-user root store.
   foreach ($name in @('Root','TrustedPublisher')) {
-    $store = [Security.Cryptography.X509Certificates.X509Store]::new($name, 'CurrentUser')
+    $location = if ($name -eq 'Root') { 'LocalMachine' } else { 'CurrentUser' }
+    $store = [Security.Cryptography.X509Certificates.X509Store]::new($name, $location)
     $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
     $trust += $store
     $store.Add($cert)
+    Write-Host "WINDOWS_LOCAL_SIGN_FIXTURE_TRUST_ADDED:$location/$name"
   }
+  Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_ENGINE_SIGNING'
   $sig = Set-AuthenticodeSignature -LiteralPath $engine -Certificate $cert -HashAlgorithm SHA256
   if ($sig.Status -ne 'Valid') { throw "WINDOWS_LOCAL_SIGN_FIXTURE_ENGINE_INVALID:$($sig.Status)" }
   $engineHash = (Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant()
+  Write-Host 'WINDOWS_LOCAL_SIGN_FIXTURE_PACKAGE_SIGNING'
   & $signer -StageDir $stage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $proofHash -ExpectedSignedEngineSha256 $engineHash
   foreach ($target in @($engine,$updater,$exe)) {
     $sig = Get-AuthenticodeSignature -LiteralPath $target
