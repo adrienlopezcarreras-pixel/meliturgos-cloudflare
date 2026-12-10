@@ -195,26 +195,40 @@ export function selectPlan(changed,{event='pull_request'}={}) {
 }
 
 /** Delegate only the informational global regression, never a device test. */
-export async function findTriadInformationalRegressionOwner({event,repository,headRepo,baseRef,base,head,number,changed,files,token,fetchImpl=fetch}={}){
+export async function findTriadInformationalRegressionOwner({event,repository,headRepo,baseRef,base,head,mergeSha,number,changed,files,token,fetchImpl=fetch}={}){
  const no=reason=>({delegated:false,reason});
  const sha=v=>/^[a-f0-9]{40}$/.test(v||'')&&!/^0+$/.test(v);
- if(event!=='pull_request'||repository!=='adrienlopezcarreras-pixel/meliturgos-cloudflare'||headRepo!==repository||baseRef!=='main'||!sha(base)||!sha(head)||!Number.isSafeInteger(number)||number<1||!token||!Array.isArray(changed)||!changed.length||!Array.isArray(files)||!files.length)return no('CONTEXT_NOT_ELIGIBLE');
+ const pos=v=>Number.isSafeInteger(v)&&v>0;
+ if(event!=='pull_request'||repository!=='adrienlopezcarreras-pixel/meliturgos-cloudflare'||headRepo!==repository||baseRef!=='main'||!sha(base)||!sha(head)||!sha(mergeSha)||!pos(number)||!token||!Array.isArray(changed)||!changed.length||!Array.isArray(files)||!files.length)return no('CONTEXT_NOT_ELIGIBLE');
+ const root='https://api.github.com/repos/'+repository;
+ async function get(path){
+  const res=await fetchImpl(root+path,{headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},redirect:'error',signal:AbortSignal.timeout(15000)});
+  if(!res?.ok)throw Error('READ_FAILED');
+  return res.json();
+ }
  try{
   if(!selectLinuxCampaigns(changed).linux)return no('LINUX_CAMPAIGN_NOT_SELECTED');
   const plan=selectLinuxPlan(changed,{files,baseRef});
   if(!plan.full||!plan.install||plan.ignoreScripts)return no('LINUX_FULL_REGRESSION_NOT_SELECTED');
-  // Do not infer the independent gate from the planner alone: verify an actual
-  // canonical workflow run registered for this exact PR head and base.
-  const response=await fetchImpl('https://api.github.com/repos/'+repository+'/actions/workflows/linux-contracts-ci.yml/runs?event=pull_request&head_sha='+head+'&per_page=100',{headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},redirect:'error',signal:AbortSignal.timeout(15000)});
-  if(!response?.ok)return no('LINUX_RUN_UNAVAILABLE');
-  const data=await response.json();
+  // A run's pull_requests metadata can be empty or stale. Require a completed
+  // registration step from the canonical Linux job proving the actual merge
+  // checkout and both parents, PR number and current attempt instead.
+  const data=await get('/actions/workflows/linux-contracts-ci.yml/runs?event=pull_request&head_sha='+head+'&per_page=100');
   if(!Array.isArray(data.workflow_runs)||data.total_count!==data.workflow_runs.length)return no('LINUX_RUN_LIST_INCOMPLETE');
-  const matches=data.workflow_runs.filter(r=>r.path==='.github/workflows/linux-contracts-ci.yml'&&r.event==='pull_request'&&r.head_sha===head&&r.repository?.full_name===repository&&r.head_repository?.full_name===repository&&Number.isSafeInteger(r.id)&&r.id>0&&Array.isArray(r.pull_requests)&&r.pull_requests.some(pr=>pr.number===number&&pr.head?.sha===head&&pr.base?.sha===base&&pr.base?.ref===baseRef)).sort((a,b)=>b.id-a.id);
+  const matches=data.workflow_runs.filter(r=>r.path==='.github/workflows/linux-contracts-ci.yml'&&r.event==='pull_request'&&r.head_sha===head&&r.repository?.full_name===repository&&r.head_repository?.full_name===repository&&pos(r.id)&&pos(r.run_attempt)).sort((a,b)=>b.id-a.id);
   const run=matches[0];
   if(!run||!(['queued','in_progress'].includes(run.status)||(run.status==='completed'&&run.conclusion==='success')))return no('LINUX_RUN_NOT_ACTIVE_OR_SUCCESSFUL');
-  return {delegated:true,reason:'INDEPENDENT_LINUX_FULL_GATE_REGISTERED',run_id:run.id,status:run.status,conclusion:run.conclusion??null,head,base,pr:number};
+  const jobPage=await get('/actions/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=100');
+  if(!Array.isArray(jobPage.jobs)||jobPage.total_count!==jobPage.jobs.length)return no('LINUX_JOB_LIST_INCOMPLETE');
+  const jobs=jobPage.jobs.filter(j=>j.name==='contracts');
+  if(jobs.length!==1||jobs[0].run_id!==run.id||jobs[0].run_attempt!==run.run_attempt||!(jobs[0].status==='in_progress'||(jobs[0].status==='completed'&&jobs[0].conclusion==='success'))||!Array.isArray(jobs[0].steps))return no('LINUX_JOB_UNVERIFIED');
+  const marker='Full Linux regression registered ['+[mergeSha,base,head,number].join('.')+']';
+  const registration=jobs[0].steps.filter(s=>s.name===marker);
+  if(registration.length!==1||registration[0].status!=='completed'||registration[0].conclusion!=='success')return no('LINUX_EXACT_CHECKOUT_REGISTRATION_UNAVAILABLE');
+  return {delegated:true,reason:'INDEPENDENT_LINUX_FULL_GATE_EXACT_CHECKOUT_REGISTERED',run_id:run.id,run_attempt:run.run_attempt,status:run.status,conclusion:run.conclusion??null,head,base,merge_sha:mergeSha,pr:number};
  }catch{return no('LINUX_EVIDENCE_UNAVAILABLE');}
 }
+
 
 
 // Deliberately narrow: these Windows-only source changes cannot alter the

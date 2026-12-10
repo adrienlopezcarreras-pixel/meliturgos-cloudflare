@@ -624,6 +624,8 @@ jobs:
           CI_BASE: ${{ github.event.pull_request.base.sha }}
           CI_BASE_REF: ${{ github.event.pull_request.base.ref }}
           CI_HEAD: ${{ github.event.pull_request.head.sha }}
+          CI_PR_NUMBER: ${{ github.event.pull_request.number }}
+          CI_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           node --test tests/ci-linux-contracts-plan.test.mjs tests/gen2-17-ci-concurrency.test.mjs
           node --input-type=module <<'JS'
@@ -650,6 +652,22 @@ jobs:
           if(evidence.length&&!plan.routingTests.includes('tests/ci-mel-evidence-plan.test.mjs'))plan.routingTests.push('tests/ci-mel-evidence-plan.test.mjs');
           plan.tests=plan.tests.filter(t=>!plan.routingTests.includes(t));
           writeFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json',JSON.stringify(plan));
+          // Register the exact merge checkout, not a possibly stale event base.
+          // This is only an intent to run the independent full gate, never a pass.
+          if(!manual&&plan.full&&plan.install&&!plan.ignoreScripts&&process.env.CI_BASE_REF==='main'&&process.env.CI_HEAD_REPO===process.env.GITHUB_REPOSITORY&&/^[1-9][0-9]*$/.test(process.env.CI_PR_NUMBER||'')){
+            try{
+              const git=args=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024});
+              const checkout=git(['rev-parse','HEAD']).trim();
+              const parents=git(['show','-s','--format=%P','HEAD']).trim().split(' ');
+              if(checkout===process.env.GITHUB_SHA&&/^[a-f0-9]{40}$/.test(checkout)&&parents.length===2&&/^[a-f0-9]{40}$/.test(parents[0])&&parents[1]===process.env.CI_HEAD){
+                const actualChanged=git(['diff','--name-only','--no-renames','-z',parents[0]+'...'+parents[1]]).split('\0').filter(Boolean);
+                const actual=selectPlan(actualChanged,{files,baseRef:'main'});
+                if(actualChanged.length&&selectCampaigns(actualChanged).linux&&actual.full&&actual.install&&!actual.ignoreScripts){
+                  appendFileSync(process.env.GITHUB_OUTPUT,'full_registration='+[checkout,parents[0],parents[1],process.env.CI_PR_NUMBER].join('.')+'\n');
+                }
+              }
+            }catch{console.log('Exact Linux full gate registration unavailable; Triad keeps its own informational regression.');}
+          }
           appendFileSync(process.env.GITHUB_OUTPUT,'install='+plan.install+'\nignore_scripts='+plan.ignoreScripts+'\nprofessor_browser='+plan.professorBrowser+'\nmax2_lab='+(plan.max2Lab===true)+'\noauth='+(plan.oauth===true)+'\n');
           console.log(JSON.stringify(plan,null,2));
           // Routing assertions only import Node built-ins and repository-local planners.
@@ -657,6 +675,20 @@ jobs:
           } else if(evidence.length) {
             execFileSync(process.execPath,['--test','tests/ci-mel-evidence-plan.test.mjs'],{stdio:'inherit'});
           }
+          JS
+      - name: Full Linux regression registered [${{ steps.plan.outputs.full_registration }}]
+        if: steps.plan.outputs.full_registration != ''
+        env:
+          REGISTRATION: ${{ steps.plan.outputs.full_registration }}
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          import {execFileSync} from 'node:child_process';
+          const p=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json','utf8'));
+          const [checkout,base,head,number,...extra]=process.env.REGISTRATION.split('.');
+          const git=args=>execFileSync('git',args,{encoding:'utf8'}).trim();
+          if(extra.length||![checkout,base,head].every(s=>/^[a-f0-9]{40}$/.test(s||''))||!(/^[1-9][0-9]*$/).test(number||'')||checkout!==process.env.GITHUB_SHA||git(['rev-parse','HEAD'])!==checkout||git(['show','-s','--format=%P','HEAD'])!==base+' '+head||!p.full||!p.install||p.ignoreScripts)throw Error('LINUX_FULL_GATE_REGISTRATION_INVALID');
+          console.log('Registered exact checkout for independent full regression; results remain pending.');
           JS
       - name: Install exact lockfile once if needed
         if: steps.plan.outputs.install == 'true'

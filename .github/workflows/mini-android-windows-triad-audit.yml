@@ -81,14 +81,15 @@ jobs:
           let evidence={delegated:false,reason:'LOCAL_CONTEXT_UNAVAILABLE'};
           try{
             const git=(args)=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024});
-            const base=process.env.PR_BASE,head=process.env.PR_HEAD;
-            if(!/^[a-f0-9]{40}$/.test(base||'')||! /^[a-f0-9]{40}$/.test(head||''))throw Error('missing PR identity');
+            const head=process.env.PR_HEAD;
+            if(!/^[a-f0-9]{40}$/.test(head||''))throw Error('missing PR identity');
             const checkout=git(['rev-parse','HEAD']).trim();
             const parents=git(['show','-s','--format=%P','HEAD']).trim().split(' ');
-            if(checkout!==process.env.GITHUB_SHA||parents.length!==2||parents[0]!==base||parents[1]!==head)throw Error('unexpected merge checkout');
+            if(checkout!==process.env.GITHUB_SHA||parents.length!==2||!(/^[a-f0-9]{40}$/).test(parents[0])||parents[1]!==head)throw Error('unexpected merge checkout');
+            const base=parents[0]; // Actual merge parent; event base may be stale.
             const changed=git(['diff','--name-only','--no-renames','-z',base+'...'+head]).split('\0').filter(Boolean);
             const files=git(['ls-files','-z']).split('\0').filter(Boolean);
-            evidence=await findTriadInformationalRegressionOwner({event:process.env.GITHUB_EVENT_NAME,repository:process.env.GITHUB_REPOSITORY,headRepo:process.env.PR_HEAD_REPO,baseRef:process.env.PR_BASE_REF,base,head,number:Number(process.env.PR_NUMBER),changed,files,token:process.env.GH_TOKEN});
+            evidence=await findTriadInformationalRegressionOwner({event:process.env.GITHUB_EVENT_NAME,repository:process.env.GITHUB_REPOSITORY,headRepo:process.env.PR_HEAD_REPO,baseRef:process.env.PR_BASE_REF,base,head,mergeSha:checkout,number:Number(process.env.PR_NUMBER),changed,files,token:process.env.GH_TOKEN});
           }catch{}
           console.log(JSON.stringify({triad_informational_regression:evidence}));
           appendFileSync(process.env.GITHUB_OUTPUT,'delegated='+evidence.delegated+'\n');

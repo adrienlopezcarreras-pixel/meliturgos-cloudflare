@@ -76,22 +76,46 @@ test('main Triad keeps every device contract but does not duplicate the informat
 });
 
 
-test('only registered independent full Linux qualification can own the informational Triad repeat',async()=>{
- const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',base='a'.repeat(40),head='b'.repeat(40);
+test('only exact registered independent full Linux qualification owns the informational Triad repeat',async()=>{
+ const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',base='a'.repeat(40),head='b'.repeat(40),mergeSha='c'.repeat(40);
  const files=execFileSync('git',['ls-files','-z'],{encoding:'utf8',maxBuffer:32*1024*1024}).split('\0').filter(Boolean);
- const run={id:123,path:'.github/workflows/linux-contracts-ci.yml',event:'pull_request',status:'in_progress',head_sha:head,repository:{full_name:repository},head_repository:{full_name:repository},pull_requests:[{number:42,head:{sha:head},base:{sha:base,ref:'main'}}]};
- const args={event:'pull_request',repository,headRepo:repository,baseRef:'main',base,head,number:42,changed:['assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1','windows-companion/MEL-Companion.cs'],files,token:'fixture',fetchImpl:async()=>({ok:true,json:async()=>({total_count:1,workflow_runs:[run]})})};
+ const run={id:123,run_attempt:2,path:'.github/workflows/linux-contracts-ci.yml',event:'pull_request',status:'in_progress',head_sha:head,repository:{full_name:repository},head_repository:{full_name:repository},pull_requests:[]};
+ const registration={name:'Full Linux regression registered ['+[mergeSha,base,head,42].join('.')+']',status:'completed',conclusion:'success'};
+ const job={name:'contracts',run_id:123,run_attempt:2,status:'in_progress',steps:[registration]};
+ const fetchImpl=async url=>{
+  if(url.includes('/actions/workflows/'))return {ok:true,json:async()=>({total_count:1,workflow_runs:[run]})};
+  if(url.endsWith('/actions/runs/123/attempts/2/jobs?per_page=100'))return {ok:true,json:async()=>({total_count:1,jobs:[job]})};
+  throw Error('unexpected '+url);
+ };
+ const args={event:'pull_request',repository,headRepo:repository,baseRef:'main',base,head,mergeSha,number:42,changed:['assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1','windows-companion/MEL-Companion.cs'],files,token:'fixture',fetchImpl};
  const result=await findTriadInformationalRegressionOwner(args);
- assert.equal(result.delegated,true,JSON.stringify(result));assert.equal(result.status,'in_progress');assert.equal(result.conclusion,null);
- for(const patch of [{event:'workflow_dispatch'},{event:'push'},{headRepo:'foreign/repo'},{baseRef:'other'},{changed:[]},{changed:['tests/gen2/companion-benchmark-ui.test.mjs']},{token:''},{fetchImpl:async()=>({ok:false})}]){
+ assert.equal(result.delegated,true,JSON.stringify(result));assert.equal(result.status,'in_progress');assert.equal(result.conclusion,null);assert.equal(result.merge_sha,mergeSha);
+ for(const patch of [{event:'workflow_dispatch'},{event:'push'},{headRepo:'foreign/repo'},{baseRef:'other'},{changed:[]},{changed:['tests/gen2/companion-benchmark-ui.test.mjs']},{token:''},{mergeSha:'d'.repeat(40)},{base:'d'.repeat(40)},{number:43},{fetchImpl:async()=>({ok:false})}]){
   assert.equal((await findTriadInformationalRegressionOwner({...args,...patch})).delegated,false);
+ }
+ // An empty or stale event PR list is not proof: only the exact registered step is.
+ run.pull_requests=[{number:42,head:{sha:head},base:{sha:'d'.repeat(40),ref:'main'}}];
+ assert.equal((await findTriadInformationalRegressionOwner(args)).delegated,true);
+ for(const [object,key,value] of [[registration,'conclusion','skipped'],[registration,'status','in_progress'],[job,'run_attempt',1],[job,'run_id',999],[job,'status','queued'],[run,'status','cancelled']]){
+  const old=object[key];object[key]=value;
+  assert.equal((await findTriadInformationalRegressionOwner(args)).delegated,false);
+  object[key]=old;
  }
  run.status='completed';run.conclusion='failure';
  assert.equal((await findTriadInformationalRegressionOwner(args)).delegated,false);
- run.conclusion='success';
+ run.conclusion='success';job.status='completed';job.conclusion='success';
  assert.equal((await findTriadInformationalRegressionOwner(args)).delegated,true);
- run.pull_requests[0].base.sha='c'.repeat(40);
+ job.steps.push({...registration});
  assert.equal((await findTriadInformationalRegressionOwner(args)).delegated,false);
+});
+test('Linux registers exact checkout before its independent full suite and Triad reads actual merge parent',()=>{
+ const linux=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const triad=readFileSync(new URL('../.github/workflows/mini-android-windows-triad-audit.yml',import.meta.url),'utf8');
+ assert.ok(linux.includes('Full Linux regression registered ['));
+ assert.ok(linux.includes("if(actualChanged.length&&selectCampaigns(actualChanged).linux&&actual.full&&actual.install&&!actual.ignoreScripts)"));
+ assert.ok(linux.indexOf('Full Linux regression registered [')<linux.indexOf('Run selected security, syntax, business tests and at most one full regression'));
+ assert.ok(triad.includes('const base=parents[0]'));
+ assert.ok(triad.includes('mergeSha:checkout'));
 });
 test('Triad delegation retains all mandatory checks and manual fallback',()=>{
  const w=readFileSync(new URL('../.github/workflows/mini-android-windows-triad-audit.yml',import.meta.url),'utf8');
