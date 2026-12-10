@@ -67,3 +67,19 @@ test('post-completion HTTP path revalidates deadline and owner consent before an
  const send=piece.indexOf('$pending = $client.PostAsync');
  assert.ok(piece.indexOf('Get-LocalComputeProfile')<send);
 });
+
+test('MAX2 light requests guard observed CPU before POST, during I/O and before accepting response',()=>{
+ const start=src.indexOf('function Invoke-OllamaWithCooperativeCancel(');
+ const end=src.indexOf('function Assert-SovereigntyAiPreflight(',start);
+ const piece=src.slice(start,end);
+ const post=piece.indexOf('$pending = $client.PostAsync');
+ assert.ok(post>0);
+ assert.match(piece.slice(0,post),/Assert-Max2LightCpuSample/);
+ assert.match(piece.slice(post),/\$guardLightCpu -and \$nowMs -ge \$nextCpuCheck/);
+ assert.match(piece.slice(post),/Assert-Max2LightCpuSample \$cpuBaseline \(Read-Max2CpuCounters\)/);
+ assert.match(piece,/\$cts\.Cancel\(\); throw/);
+ assert.match(piece,/-ge 15\.0/);
+ assert.match(src,/guardLightCpu:\(\$null -ne \$payload\.PSObject\.Properties\['required_compute_profile'\]\)/);
+ assert.match(src,/SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE/);
+ assert.match(src,/SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED/);
+});
