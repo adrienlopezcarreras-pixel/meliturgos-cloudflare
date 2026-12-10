@@ -799,3 +799,17 @@ test('catalog desktop authorization is separate from legacy grant and sensitive 
   assert.ok(native.includes('!MelApp.HasCatalogControlGrant()'));
   assert.ok(native.includes('MessageBoxDefaultButton.Button2'));
 });
+
+test('native catalog permission checks one grant snapshot and distinguishes legacy consent', async () => {
+  const native=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  const validate=native.slice(native.indexOf('static bool IsSignedControlGrant('),native.indexOf('public static bool HasSignedControlGrant('));
+  for (const token of ['"device"','"server"','Guid.TryParseExact','"desktop_v2"']) assert.ok(validate.includes(token),token);
+  const grant=native.slice(native.indexOf('public static bool HasCatalogControlGrant()'),native.indexOf('public static void SavePermissions('));
+  assert.equal(grant.split('File.ReadAllText(').length-1,1);
+  assert.ok(grant.includes('IsSignedControlGrant(grant, true)'));
+  assert.ok(grant.includes('value is bool && (bool)value'));
+  assert.ok(!grant.includes('HasSignedControlGrant(true)'));
+  const initial=native.slice(native.indexOf('generalAccess.Checked=remoteAccess.Checked'),native.indexOf('generalAccess.CheckedChanged+='));
+  assert.ok(initial.includes('MelApp.HasCatalogControlGrant()'));
+  assert.ok(native.includes('pilotage général non autorisé'));
+});
