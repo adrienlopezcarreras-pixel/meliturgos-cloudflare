@@ -84,10 +84,11 @@ test('recovery requests the modern read adapter and records only verified invent
 });
 
 
-test('only superseded historical recovery PR contracts may be cancelled; live owner proofs stay independent',()=>{
+test('live owner historical proofs stay independent from synthetic PR contracts',()=>{
  const workflow=readFileSync(new URL('../.github/workflows/historical-release-recovery-proof.yml',import.meta.url),'utf8');
- assert.ok(workflow.includes("group: historical-recovery-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}"));
- assert.ok(workflow.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+ assert.ok(workflow.includes("group: historical-recovery-${{ github.run_id }}"));
+ assert.match(workflow,/cancel-in-progress: false/);
+ assert.doesNotMatch(workflow,/^  pull_request:/m);
  assert.match(workflow,/^  workflow_dispatch:/m);
  assert.ok(workflow.includes("if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"));
  assert.match(workflow,/needs: contracts/);

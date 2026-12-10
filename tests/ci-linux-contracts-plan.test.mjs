@@ -665,3 +665,23 @@ test('MAX2 owner mandate UI triggers exact Linux qualification and remains inclu
  assert.ok(combined.syntax.includes(max2MandateExactPaths[0]));
  assert.ok(combined.tests.includes('tests/exact-candidate-snapshot.test.mjs'));
 });
+
+
+test('historical recovery PR contracts share Linux runner with original Node 24 commands and preserve manual live proofs',()=>{
+ const family=families.find(x=>x.name==='historical-release-recovery-proof');assert.ok(family);
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ const legacy=readFileSync(new URL('../.github/workflows/historical-release-recovery-proof.yml',import.meta.url),'utf8');
+ assert.deepEqual(family.paths,[".github/workflows/historical-release-recovery-proof.yml","scripts/read-historical-release-recovery.mjs","tests/historical-release-recovery-proof.test.mjs","scripts/companion-historical-fence-release-policy.mjs","tests/companion-historical-fence-release-policy.test.mjs","scripts/read-production-provenance.mjs","tests/production-sha-provenance.test.mjs"]);
+ for(const path of family.paths){assert.ok(selectCampaigns([path]).linux);assert.ok(select([path]).families.includes(family.name),path);assert.ok(entry.includes("      - '"+path+"'"),path);}
+ assert.equal(select(['scripts/read-historical-release-recovery.mjs']).install,false);
+ assert.equal(select(['scripts/read-historical-release-recovery.mjs']).full,false);
+ assert.ok(!select(['tests/gen2/companion-benchmark-ui.test.mjs']).families.includes(family.name));
+ assert.ok(select(['scripts/read-historical-release-recovery.mjs','src/devices/computer-companion-api.js']).tests.includes('tests/computer-companion-api.test.mjs'));
+ assert.doesNotMatch(legacy,/^  pull_request:/m);assert.match(legacy,/^  workflow_dispatch:/m);
+ const phase=entry.slice(entry.indexOf('      - name: Set up Node 24 for historical recovery contracts'),entry.indexOf('  # Reuse original exact-SHA evidence jobs'));
+ assert.ok(phase.includes("node-version: '24'"));assert.ok(phase.includes("steps.plan.outputs.historical_node24 == 'true'"));
+ for(const command of legacy.match(/^          node --(?:check|test) .+$/gm))assert.ok(phase.includes(command),command);
+ assert.ok(phase.includes('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"'));
+ assert.ok(legacy.includes('needs: contracts'));assert.ok(legacy.includes('COMPANION_CLOUDFLARE_READONLY_TOKEN'));
+ assert.doesNotMatch(phase,/secrets\.|id-token:/);
+});

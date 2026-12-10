@@ -1,14 +1,6 @@
 name: Historical release recovery proof
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/historical-release-recovery-proof.yml'
-      - 'scripts/read-historical-release-recovery.mjs'
-      - 'tests/historical-release-recovery-proof.test.mjs'
-      - 'scripts/companion-historical-fence-release-policy.mjs'
-      - 'tests/companion-historical-fence-release-policy.test.mjs'
-      - 'scripts/read-production-provenance.mjs'
-      - 'tests/production-sha-provenance.test.mjs'
+  # Synthetic PR contracts run inside Linux Contracts CI on Node 24.
   workflow_dispatch:
     inputs:
       expected_main_sha:
@@ -23,11 +15,10 @@ on:
       deployed_sha:
         required: true
         type: string
-# Only obsolete synthetic PR tests can be interrupted. Owner-dispatched
-# live recovery proofs retain independent run identities.
+# Owner-dispatched live recovery proofs retain independent run identities.
 concurrency:
-  group: historical-recovery-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: historical-recovery-${{ github.run_id }}
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
