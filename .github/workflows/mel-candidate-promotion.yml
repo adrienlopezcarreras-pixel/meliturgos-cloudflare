@@ -85,6 +85,7 @@ jobs:
                  (.workflow_runs|type=="array") and (.total_count==(.workflow_runs|length)) and
                  any(.workflow_runs[]; .head_sha==$sha and .head_branch=="main" and .event=="push" and
                    .path==".github/workflows/mel-autonomous-production-release.yml" and .repository.full_name==$repo and .head_repository.full_name==$repo and
+                   (.actor.login=="adrienlopezcarreras-pixel" or .actor.login=="github-actions[bot]") and
                    (.status=="queued" or .status=="in_progress" or .status=="pending" or .status=="requested" or .status=="waiting") and
                    ((try (.created_at|fromdateiso8601) catch 0) as $created | $created>0 and (now-$created)>=0 and (now-$created)<600))
                ' <<< "$release_runs" >/dev/null; then
