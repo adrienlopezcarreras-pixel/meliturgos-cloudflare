@@ -4150,6 +4150,35 @@ internal sealed class ViaLocalStatusIpc : IDisposable
                 intent.NativeHash,intent.EngineHash);
         },report);
     }
+    // Typed V2 source: no client-supplied verifier or marker path. The
+    // authorized local host must independently retain the marker digest,
+    // device, original engine PID and session. The factory still neither
+    // provisions a store/key nor starts the pipe.
+    internal static Func<ViaLocalActionReceiptContract.Query,LocalTerminalEvidence> CreateImmediateMarkerReceiptSource(
+        ViaLocalActionJournal journal,string markerHash,string device,int originalEnginePID,int originalSession,
+        string nativeHash,string engineHash)
+    {
+        if(journal==null||!IsHex(markerHash,64)||String.IsNullOrEmpty(device)||
+            originalEnginePID<=0||originalSession<=0||!IsHex(nativeHash,64)||!IsHex(engineHash,64)||nativeHash==engineHash)
+            throw new ArgumentException("LOCAL_IMMEDIATE_RECEIPT_SOURCE_PIN");
+        return q=>{
+            var candidate=journal.ReadImmediateMarkerTerminal(markerHash,device,originalEnginePID,originalSession,q,nativeHash,engineHash);
+            var intent=candidate.Intent;
+            return new LocalTerminalEvidence(intent.ActionId,intent.Attempt,intent.PayloadHash,
+                intent.TargetHash,intent.ContextHash,candidate.EvidenceHash,candidate.Revision,
+                intent.NativeHash,intent.EngineHash);
+        };
+    }
+    internal static ViaLocalStatusIpc CreateImmediateMarkerReceiptConsultation(string clientHash,string x,string y,
+        string statusX,string statusY,string nativeHash,string engineHash,ViaLocalActionJournal journal,
+        string markerHash,string device,int originalEnginePID,int originalSession,Action<string> report=null)
+    {
+        using(var current=Process.GetCurrentProcess()) {
+            if(current.SessionId!=originalSession)throw new InvalidOperationException("LOCAL_IMMEDIATE_RECEIPT_SESSION");
+        }
+        var source=CreateImmediateMarkerReceiptSource(journal,markerHash,device,originalEnginePID,originalSession,nativeHash,engineHash);
+        return CreateReceiptConsultation(clientHash,x,y,statusX,statusY,nativeHash,engineHash,source,report);
+    }
     internal void Start()
     {
         if(thread!=null||((name==ViaLocalActionReceiptContract.PipeName)!=(terminalSource!=null))||
