@@ -21,10 +21,11 @@ export class CompanionHistoricalFenceRegistry {
   async fetch(request) {
     if(request.method!=='POST')return deny(405,'HISTORICAL_REGISTRY_METHOD');
     const path=new URL(request.url).pathname;
-    if(!['/provision','/lookup','/record'].includes(path))return deny(404,'HISTORICAL_REGISTRY_ROUTE');
+    if(!['/provision','/anchor','/lookup','/record'].includes(path))return deny(404,'HISTORICAL_REGISTRY_ROUTE');
     let body;try{body=await request.json();}catch{return deny(400,'HISTORICAL_REGISTRY_INPUT');}
     if(!matches(EPOCH,body?.epoch))return deny(400,'HISTORICAL_REGISTRY_EPOCH');
     if(path==='/provision' && (!exact(body,['epoch','decision'])||body.decision!=='INITIALIZE_NEW_EMPTY_REGISTRY'))return deny(400,'HISTORICAL_REGISTRY_INPUT');
+    if(path==='/anchor' && !exact(body,['epoch']))return deny(400,'HISTORICAL_REGISTRY_INPUT');
     if(path==='/lookup' && (!exact(body,['epoch','command_id'])||!matches(UUID,body.command_id)))return deny(400,'HISTORICAL_REGISTRY_INPUT');
     if(path==='/record' && (!exact(body,['epoch','decision','record'])||body.decision!=='NEVER_REPLAY_TERMINAL_COMMAND_ID'||!valid(body.record)))return deny(400,'HISTORICAL_REGISTRY_INPUT');
     try{
@@ -40,6 +41,9 @@ export class CompanionHistoricalFenceRegistry {
           return [200,{ok:true,epoch:body.epoch,provisioned:true}];
         }
         if(!exact(anchor,['schema','epoch'])||anchor.schema!==SCHEMA||anchor.epoch!==body.epoch)return [503,{ok:false,code:'HISTORICAL_REGISTRY_UNAVAILABLE'}];
+        // Read-only preflight: neither a missing anchor nor an epoch conflict
+        // may trigger provisioning or imply any command is safe to replay.
+        if(path==='/anchor')return [200,{ok:true,epoch:body.epoch,anchor_present:true}];
         const id=path==='/lookup'?body.command_id:body.record.command_id;
         const old=await tx.get(key(id));
         if(old!==undefined&&!validSaved(old,id))return [503,{ok:false,code:'HISTORICAL_REGISTRY_CORRUPT'}];
@@ -53,6 +57,21 @@ export class CompanionHistoricalFenceRegistry {
       return answer(...out);
     }catch{return deny(503,'HISTORICAL_REGISTRY_UNAVAILABLE');}
   }
+}
+
+// Inspect an existing singleton anchor through the internal binding only.
+// This does not provision, authorize claims or certify every stored record.
+export async function inspectHistoricalFenceAnchor(namespace,epoch){
+  const unavailable={ok:false,code:'HISTORICAL_REGISTRY_UNAVAILABLE'};
+  if(!matches(EPOCH,epoch)||!namespace?.idFromName||!namespace?.get)return unavailable;
+  try{
+    const stub=namespace.get(namespace.idFromName('historical-command-fences-v1'));
+    const response=await stub.fetch('https://historical-fence.internal/anchor',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({epoch})});
+    if(!response.ok)return unavailable;
+    const r=await response.json();
+    if(!exact(r,['schema','ok','epoch','anchor_present'])||r.schema!==SCHEMA||r.ok!==true||r.epoch!==epoch||r.anchor_present!==true)return unavailable;
+    return {ok:true,anchor_present:true};
+  }catch{return unavailable;}
 }
 
 // Read through a singleton binding with an independently pinned epoch.

@@ -136,3 +136,5 @@ export default {
 };
 
 export { CompanionProposalWake } from "./devices/companion-proposal-wake.js";
+// Export only; registry provisioning and bindings require a separate release decision.
+export { CompanionHistoricalFenceRegistry } from "./devices/companion-historical-fence-registry.js";
