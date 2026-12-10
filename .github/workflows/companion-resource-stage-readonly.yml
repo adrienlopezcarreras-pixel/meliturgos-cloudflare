@@ -1,14 +1,12 @@
 name: Companion resource stage read-only preflight
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/companion-resource-stage-readonly.yml'
-      - 'scripts/check-companion-resource-stage.mjs'
-      - 'scripts/read-production-provenance.mjs'
-      - 'tests/production-sha-provenance.test.mjs'
-      - 'wrangler.jsonc'
-      - 'wrangler.companion-auth.jsonc'
+  # Canonical main pushes are routed by main-authenticated-proofs.
+  workflow_call:
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID:
+        required: false
+      COMPANION_CLOUDFLARE_READONLY_TOKEN:
+        required: false
   pull_request:
     paths:
       - '.github/workflows/companion-resource-stage-readonly.yml'

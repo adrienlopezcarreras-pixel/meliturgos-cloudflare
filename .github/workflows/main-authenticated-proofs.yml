@@ -1,0 +1,71 @@
+name: Main authenticated proofs
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/companion-resource-stage-readonly.yml'
+      - '.github/workflows/gen2-36-authenticated-provider-smokes.yml'
+      - '.github/workflows/gen2-36-provider-write-smoke.yml'
+      - '.github/workflows/main-authenticated-proofs.yml'
+      - 'scripts/check-companion-resource-stage.mjs'
+      - 'scripts/ci/main-authenticated-proof-plan.mjs'
+      - 'scripts/read-production-provenance.mjs'
+      - 'src/capabilities/platform-control-capabilities.js'
+      - 'src/capabilities/platform-read-capabilities.js'
+      - 'tests/production-sha-provenance.test.mjs'
+      - 'wrangler.companion-auth.jsonc'
+      - 'wrangler.jsonc'
+permissions:
+  contents: read
+jobs:
+  route:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      resource: ${{ steps.plan.outputs.resource }}
+      provider: ${{ steps.plan.outputs.provider }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Route exact canonical push without credentials
+        id: plan
+        env:
+          CI_BASE: ${{ github.event.before }}
+          CI_HEAD: ${{ github.sha }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+          import {selectAuthenticatedProofs} from './scripts/ci/main-authenticated-proof-plan.mjs';
+          const git=args=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024});
+          if(git(['rev-parse','HEAD']).trim()!==process.env.CI_HEAD)throw Error('checkout SHA mismatch');
+          let changed=[],unknown=false;
+          try{
+            if(!/^[a-f0-9]{40}$/.test(process.env.CI_BASE||'')||/^0+$/.test(process.env.CI_BASE))throw Error('missing base');
+            changed=git(['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'..'+process.env.CI_HEAD]).split('\0').filter(Boolean);
+          }catch{unknown=true;}
+          const result=selectAuthenticatedProofs(changed,{unknown});
+          console.log(JSON.stringify(result));
+          for(const [key,value] of Object.entries(result))appendFileSync(process.env.GITHUB_OUTPUT,key+'='+value+'\n');
+          JS
+  resource:
+    needs: route
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.route.outputs.resource != 'false' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/companion-resource-stage-readonly.yml
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      COMPANION_CLOUDFLARE_READONLY_TOKEN: ${{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN }}
+  provider:
+    needs: route
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.route.outputs.provider != 'false' }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/gen2-36-authenticated-provider-smokes.yml
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
