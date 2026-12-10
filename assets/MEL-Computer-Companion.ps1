@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.46"
+$Version = "1.5.47"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -1092,7 +1092,8 @@ function Get-SignedControlGrant([switch]$Extended) {
 
 # A legacy desktop_v2 grant must never silently become a catalog grant.
 function Test-SignedCatalogGrant($current,[string]$session) {
-  if (-not $session -or $current.remote_access_enabled -ne $true -or $current.allow_installed_apps -ne $true -or
+  if (-not $session -or $current.remote_access_enabled -isnot [bool] -or $current.allow_installed_apps -isnot [bool] -or
+      $current.remote_access_enabled -ne $true -or $current.allow_installed_apps -ne $true -or
       $session -cne (Get-SignedControlGrant -Extended)) { return $false }
   try {
     $grant=Get-Content -Raw -Encoding UTF8 -LiteralPath $SignedControlGrantPath -ErrorAction Stop | ConvertFrom-Json
@@ -2659,15 +2660,30 @@ function Select-SignedAppEntry($entries,[string]$name) {
 # Do not expand an untrusted request into a path, a shell command or arguments.
 function Get-SignedCatalogExecutable($item) {
   try {
-    $candidate=[string]$item.ExtendedProperty("System.Link.TargetParsingPath")
-    if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate=[string]$item.ExtendedProperty("System.ParsingPath") }
-    if ($candidate -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetExtension($candidate) -ine ".exe") { return $null }
+    $candidate=$null
+    try { $candidate=[string]$item.ExtendedProperty("System.Link.TargetParsingPath") } catch {}
+    if ([string]::IsNullOrWhiteSpace($candidate)) {
+      $candidate=[string]$item.ExtendedProperty("System.ParsingPath")
+    } else {
+      # Do not silently drop launcher arguments or accept a shell command.
+      $arguments=[string]$item.ExtendedProperty("System.Link.Arguments")
+      if (-not [string]::IsNullOrWhiteSpace($arguments)) { return $null }
+    }
+    if ($candidate -notmatch '^[A-Za-z]:\\[^:]+$' -or [IO.Path]::GetExtension($candidate) -ine ".exe") { return $null }
     $full=[IO.Path]::GetFullPath($candidate)
     $windows=[IO.Path]::GetFullPath($env:WINDIR).TrimEnd([char]92) + [char]92
     if ($full.StartsWith($windows,[StringComparison]::OrdinalIgnoreCase)) { return $null }
     $leaf=[IO.Path]::GetFileNameWithoutExtension($full)
     if ($leaf -in @("powershell","pwsh","cmd","wscript","cscript","mshta","rundll32","regsvr32","mmc","WindowsTerminal","OpenConsole","regedit","taskmgr","msiexec","runas","MEL-Companion","MEL-Computer-Companion")) { return $null }
+    if (([IO.DriveInfo]::new([IO.Path]::GetPathRoot($full))).DriveType -ne [IO.DriveType]::Fixed) { return $null }
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $null }
+    $file=[IO.FileInfo]::new($full)
+    if (-not $file.Exists -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    $part=$file.Directory
+    while ($null -ne $part) {
+      if (-not $part.Exists -or ($part.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+      $part=$part.Parent
+    }
     return $full
   } catch { return $null }
 }

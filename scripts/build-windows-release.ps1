@@ -206,6 +206,11 @@ $benchmarkSource = Join-Path $repoRoot "scripts\companion-local-ai-benchmark.ps1
 if (-not (Test-Path -LiteralPath $benchmarkSource -PathType Leaf)) { throw "WINDOWS_LOCAL_AI_BENCHMARK_MISSING" }
 Copy-Item -LiteralPath $benchmarkSource -Destination (Join-Path $stage "MEL-Local-AI-Benchmark.ps1")
 
+# Owner-run catalog registration: shipped for manual invocation only.
+$catalogRegistrationSource = Join-Path $repoRoot 'scripts\windows\register-companion-catalog-app.ps1'
+if (-not (Test-Path -LiteralPath $catalogRegistrationSource -PathType Leaf)) { throw 'WINDOWS_CATALOG_REGISTRATION_MISSING' }
+Copy-Item -LiteralPath $catalogRegistrationSource -Destination (Join-Path $stage 'MEL-Register-Catalog-App.ps1')
+
 # Owner-run cleanup, started only from the Companion button.
 foreach ($cleanupName in @("MEL-Grand-Nettoyage.ps1","MEL-Nettoyage-GitHub.ps1","MEL-Restaurer-Branches.ps1","MEL-Sauvegarde-Locale-D1.ps1")) {
   $cleanupSource = Join-Path $repoRoot ("windows-companion\" + $cleanupName)

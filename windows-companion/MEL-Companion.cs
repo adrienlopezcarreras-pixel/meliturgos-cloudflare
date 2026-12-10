@@ -16,7 +16,7 @@ static class MelApp
 {
     public const string DefaultServer = "https://meliturgos.adrien-lopezcarreras.workers.dev";
     // Increment the patch version for every owner-facing Windows delivery.
-    public const string Version = "2.3.23";
+    public const string Version = "2.3.24";
     public static readonly string MelDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MEL");
     public static readonly string ConfigPath = Path.Combine(MelDir, "computer.json");
     public static readonly string InstalledExe = Path.Combine(MelDir, "MEL-Companion.exe");
@@ -645,28 +645,34 @@ static class MelApp
 
     static readonly string SignedControlGrantPath = Path.Combine(MelDir, "signed-control-grant.json");
 
+    static bool IsSignedControlGrant(Dictionary<string, object> grant, bool extended)
+    {
+        if (grant == null) return false;
+        var id = S(grant, "id");
+        Guid parsedId;
+        return S(grant, "device") == ComputerId && S(grant, "server") == Server &&
+            Guid.TryParseExact(id, "N", out parsedId) && id == parsedId.ToString("N") &&
+            (!extended || S(grant, "scope") == "desktop_v2");
+    }
+
     public static bool HasSignedControlGrant(bool extended = false)
     {
         try
         {
-            var grant = Obj(File.ReadAllText(SignedControlGrantPath, Encoding.UTF8));
-            var id = S(grant, "id");
-            Guid parsedId;
-            return S(grant, "device") == ComputerId && S(grant, "server") == Server &&
-                Guid.TryParseExact(id, "N", out parsedId) && id == parsedId.ToString("N") &&
-                (!extended || S(grant, "scope") == "desktop_v2");
+            return IsSignedControlGrant(Obj(File.ReadAllText(SignedControlGrantPath, Encoding.UTF8)), extended);
         }
         catch { return false; }
     }
 
     public static bool HasCatalogControlGrant()
     {
-        if (!HasSignedControlGrant(true)) return false;
         try
         {
+            // Validate identity, scope and catalog flag against the SAME snapshot.
             var grant = Obj(File.ReadAllText(SignedControlGrantPath, Encoding.UTF8));
             object value;
-            return grant.TryGetValue("catalog_apps", out value) && value is bool && (bool)value;
+            return IsSignedControlGrant(grant, true) &&
+                grant.TryGetValue("catalog_apps", out value) && value is bool && (bool)value;
         }
         catch { return false; }
     }
@@ -2210,7 +2216,9 @@ class PermissionsForm : Form
         }
         int pathHeadingY=755;
         installedApps=new CheckBox {
-            Text="Applications du catalogue Windows (PowerShell reste soumis à sa case dédiée)",
+            Text="Applications du catalogue Windows (PowerShell reste soumis à sa case dédiée)" +
+                (MelApp.ConfigBool("remote_access_enabled") && MelApp.ConfigBool("allow_installed_apps") &&
+                    MelApp.HasCatalogControlGrant() ? " — autorisation enregistrée" : " — pilotage général non autorisé"),
             Checked=MelApp.ConfigBool("allow_installed_apps"),
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
             Size=new Size(740,52),Location=new Point(24,366)
@@ -2285,7 +2293,7 @@ class PermissionsForm : Form
         // One explicit local selection grants the three existing permission scopes.
         // Do not infer expanded consent from a legacy remote-access switch alone.
         generalAccess.Checked=remoteAccess.Checked && signedControl.Checked &&
-            installedApps.Checked && allLocalPaths.Checked && appBoxes.Where(cb=>!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)).All(cb=>cb.Checked);
+            MelApp.HasCatalogControlGrant() && installedApps.Checked && allLocalPaths.Checked && appBoxes.Where(cb=>!String.Equals(Convert.ToString(cb.Tag),"powershell",StringComparison.OrdinalIgnoreCase)).All(cb=>cb.Checked);
         generalAccess.CheckedChanged+=delegate {
             if(syncingGeneralAccess) return;
             syncingGeneralAccess=true;

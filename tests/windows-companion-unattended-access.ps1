@@ -336,6 +336,12 @@ try {
   $grant.catalog_apps=$true
   $grant | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $SignedControlGrantPath
   if(-not (Test-SignedCatalogGrant $current $session)){throw 'CATALOG_EXPLICIT_GRANT_REJECTED'}
+  $current.allow_installed_apps='true'
+  if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_STRING_INSTALLED_SWITCH_ACCEPTED'}
+  $current.allow_installed_apps=$true
+  $current.remote_access_enabled=1
+  if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_NUMERIC_REMOTE_SWITCH_ACCEPTED'}
+  $current.remote_access_enabled=$true
   $current.allow_installed_apps=$false
   if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_INSTALLED_SWITCH_IGNORED'}
   $current.allow_installed_apps=$true
@@ -347,9 +353,25 @@ try {
   if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_REVOKED_GRANT_ACCEPTED'}
   $fixtureExe=Join-Path $catalogFixtureRoot 'fixture-app.exe'
   [IO.File]::WriteAllBytes($fixtureExe,[byte[]]@(0))
-  $fakeItem=[pscustomobject]@{Candidate=$fixtureExe}
-  $fakeItem | Add-Member -MemberType ScriptMethod -Name ExtendedProperty -Value {param($key) $this.Candidate}
+  $fakeItem=[pscustomobject]@{Candidate=$fixtureExe;Arguments='';Direct=$false}
+  $fakeItem | Add-Member -MemberType ScriptMethod -Name ExtendedProperty -Value {
+    param($key)
+    switch($key){
+      'System.Link.TargetParsingPath' { if($this.Direct){throw 'NO_LINK_PROPERTY'}; return $this.Candidate }
+      'System.ParsingPath' { return $this.Candidate }
+      'System.Link.Arguments' { return $this.Arguments }
+      default { throw 'UNEXPECTED_CATALOG_PROPERTY' }
+    }
+  }
   if((Get-SignedCatalogExecutable $fakeItem) -cne $fixtureExe){throw 'CATALOG_VALID_EXE_REJECTED'}
+  $fakeItem.Arguments='--fixture'
+  if(Get-SignedCatalogExecutable $fakeItem){throw 'CATALOG_SHORTCUT_ARGUMENTS_ACCEPTED'}
+  $fakeItem.Arguments=''
+  $fakeItem.Direct=$true
+  if((Get-SignedCatalogExecutable $fakeItem) -cne $fixtureExe){throw 'CATALOG_DIRECT_PATH_FALLBACK_REJECTED'}
+  $fakeItem.Direct=$false
+  $fakeItem.Candidate=$fixtureExe+':stream.exe'
+  if(Get-SignedCatalogExecutable $fakeItem){throw 'CATALOG_ALTERNATE_STREAM_ACCEPTED'}
   foreach($bad in @('C:\Windows\notepad.exe','\\server\share\app.exe','C:\app.cmd','C:\missing.exe')){
     $fakeItem.Candidate=$bad
     if(Get-SignedCatalogExecutable $fakeItem){throw "CATALOG_UNSAFE_TARGET_ACCEPTED:$bad"}
@@ -362,3 +384,13 @@ try {
 }finally{
   Remove-Item -LiteralPath $catalogFixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# Exercise the exact inventory acceptance entry point without reading the live catalog.
+$inventoryFixture = & (Join-Path $PSScriptRoot 'windows\companion-catalog-inventory-smoke.ps1') -FixtureOnly | ConvertFrom-Json
+if ($inventoryFixture.engine_parse -ne 'ok' -or $inventoryFixture.resolver_fixture -ne 'ok' -or $inventoryFixture.catalog_read -ne $false -or $inventoryFixture.launch_tested -ne $false -or $inventoryFixture.control_tested -ne $false) { throw 'CATALOG_INVENTORY_FIXTURE_WRONG_RESULT' }
+Write-Host 'COMPANION_CATALOG_INVENTORY_FIXTURE_OK'
+
+# Exercise portable path validation without writing a real Start menu shortcut.
+$portableFixture = & (Join-Path $PSScriptRoot '..\scripts\windows\register-companion-catalog-app.ps1') -FixtureOnly
+if (@($portableFixture).Count -ne 1 -or $portableFixture -ne 'COMPANION_PORTABLE_REGISTRATION_FIXTURE_OK') { throw 'PORTABLE_REGISTRATION_FIXTURE_WRONG_RESULT' }
+Write-Host $portableFixture
