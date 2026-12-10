@@ -30,8 +30,10 @@ function configHasBootstrap(config){
 
 export function readHistoricalFenceVersion(version){
   const bindings=version?.resources?.bindings;
-  if(!Array.isArray(bindings)||bindings.some(b=>!record(b)||typeof b.name!=='string'||typeof b.type!=='string'))
-    return fail('HISTORICAL_RELEASE_VERSION_UNVERIFIED');
+  if(bindings==null)return {...fail('HISTORICAL_RELEASE_VERSION_UNVERIFIED'),detail:'BINDINGS_MISSING'};
+  if(!Array.isArray(bindings))return {...fail('HISTORICAL_RELEASE_VERSION_UNVERIFIED'),detail:'BINDINGS_NOT_ARRAY'};
+  if(bindings.some(b=>!record(b)||typeof b.name!=='string'||typeof b.type!=='string'))
+    return {...fail('HISTORICAL_RELEASE_VERSION_UNVERIFIED'),detail:'BINDING_ENTRY_INVALID'};
   if(versionHasBootstrap(bindings))return fail('HISTORICAL_RELEASE_BOOTSTRAP_REQUIRES_DEDICATED_PROCEDURE');
   const named=key=>bindings.filter(b=>b.name===key);
   const b=named(BINDING),r=named(REQUIRED),e=named(EPOCH);
@@ -148,6 +150,13 @@ export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,pr
   if(!previous.value)return rejected('HISTORICAL_RELEASE_VERSION_UNVERIFIED',previous.detail);
   const last=await stable();
   if(last.value!==currentId)return rejected('HISTORICAL_RELEASE_VERSION_UNVERIFIED',last.detail||'DEPLOYMENT_PIN_CHANGED');
+  // Identify which exact version lacks a valid binding inventory without
+  // emitting raw binding names, values, secrets or provider response bodies.
+  for(const [label,entry] of [['CURRENT',current.value],['PREVIOUS',previous.value]]){
+    const checked=readHistoricalFenceVersion(entry);
+    if(!checked.ok&&checked.detail)return rejected(checked.code,label+'_'+checked.detail);
+    if(!checked.ok)return checked;
+  }
   if(phase==='predeploy')return compareHistoricalFenceReleaseConfig(current.value,config);
   if(phase==='verify')return compareHistoricalFenceReleaseVersions(previous.value,current.value);
   return allowAutomaticHistoricalFenceRollback(current.value,previous.value);
