@@ -1527,6 +1527,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          COMPANION_CLOUDFLARE_READONLY_TOKEN: ${{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN }}
         run: |
           set -euo pipefail
           if [ ! -f production-deploy-started.marker ]; then
@@ -1656,6 +1657,11 @@ jobs:
             exit 57
           fi
           if [ "${PREVIOUS_MAX_AUTONOMY}" != "true" ] || [ "${PREDEPLOY_MAX2_REAUTH_REQUIRED:-false}" = "true" ]; then
+            # Finish only the temporary rollback marker after the independent
+            # stable Worker/version proof. Leave PAUSED/MAX=false and owner
+            # control unchanged; never call the MAX restore endpoint here.
+            node scripts/finalize-paused-release-rollback.mjs > paused-rollback-finalization.json
+            node -e 'const p=require("./paused-rollback-finalization.json"); if(p.ok!==true||p.paused!==true||p.max_autonomy!==false||p.launch_approval_granted!==false||p.owner_control_preserved!==true)process.exit(1); console.log(p.status)'
             echo "Previous stable Worker restored with autonomy PAUSED and MAX disabled."
             exit 0
           fi
