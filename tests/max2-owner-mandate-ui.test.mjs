@@ -73,3 +73,16 @@ test('real UI handler sends nothing when explicit confirmation is cancelled',asy
   const f=uiFixture({confirm:false});await f.prepare();await f.el('max2MandateSend').onclick();
   assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
 });
+
+test('canonical production audit inventories all five mandate buttons and blocks owner POST',async()=>{
+  const {onRequestGet}=await import('../src/pages/full-interface-v2.js');
+  const {inventoryControls,controlReceipt}=await import('../scripts/ui-production-audit.mjs');
+  const html=await(await onRequestGet()).text();
+  const receipt=controlReceipt(inventoryControls(html));
+  const mandate=receipt.controls.find(c=>c.id==='max2MandateSend');
+  assert.equal(mandate?.status,'BLOCKED');
+  assert.ok(mandate.api.includes('/api/gen2/autonomy/max'));
+  for(const id of ['melFullMax2Mandate','mobileMax2Mandate','max2MandateRead','max2MandateClose'])
+    assert.equal(receipt.controls.find(c=>c.id===id)?.status,'PASS');
+  assert.equal(receipt.mutations_performed,0);
+});
