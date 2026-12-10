@@ -30,7 +30,7 @@ test('pending delegation is bounded by exact owner control, SHA, gate, policy an
  assert.equal(max2OneClickIntentMatches(i,c,p,i.expiresAt),false);
  assert.equal(max2OneClickIntentMatches(i,c,{...p,localPublication:true},now),false);
 });
-async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false}={}){
+async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false,engineVersion='1.5.45',cpuGuard='v1'}={}){
  const now=Date.now()-50,db=sqliteD1({maintenanceFence:true});
  await db.prepare('CREATE TABLE dev_jobs (id TEXT PRIMARY KEY,status TEXT,requested_by TEXT,updated_at INTEGER,plan_json TEXT,result_json TEXT)').run();
  await db.prepare('CREATE TABLE computer_devices(id TEXT PRIMARY KEY,platform TEXT,halted INTEGER,last_seen_at INTEGER,metadata TEXT)').run();
@@ -51,8 +51,8 @@ async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false}
  await insert(MAINTENANCE_FENCE_ID,'CLEAR',now,{});
  await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?)').bind(job.id,job.status,job.requested_by,now,JSON.stringify(job.plan_json),JSON.stringify(job.result_json)).run();
  const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',
-  local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_version:'1.5.45',
-  max2_observed_cpu_guard_contract:'v1',engine_heartbeat_at:now,
+  local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_version:engineVersion,
+  max2_observed_cpu_guard_contract:cpuGuard,engine_heartbeat_at:now,
   local_compute_telemetry:{observed_at:now,cpu_percent:cpu,free_ram_mb:ram,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
  await db.prepare('INSERT INTO computer_devices VALUES(?,?,?,?,?)').bind('pc','windows',0,now,JSON.stringify(metadata)).run();
  const snapshot=async()=>JSON.parse((await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first()).metadata_json);
@@ -80,4 +80,30 @@ test('canonical mission revision mismatch cannot consume the delegation',async()
  const f=await fixture();try{await f.db.prepare('UPDATE dev_jobs SET updated_at=updated_at+1').run();
   const before=await f.snapshot();assert.equal((await f.run()).ok,false);assert.deepEqual(await f.snapshot(),before);
  }finally{f.db.close();}
+});
+
+// Cross-PR regression: the one-click CAS must use the actual advertised
+// Companion engine contract, not restore the retired global 15% threshold.
+test('one-click grants use Companion v2 resource boundaries while preserving legacy and STOP fences',async()=>{
+ for(const opts of [
+  {cpu:15,engineVersion:'1.5.46',cpuGuard:'v2',allowed:true},
+  {cpu:69,engineVersion:'1.5.46',cpuGuard:'v2',allowed:true},
+  {cpu:70,engineVersion:'1.5.46',cpuGuard:'v2',allowed:false},
+  {cpu:15,engineVersion:'1.5.46',cpuGuard:'v1',allowed:false},
+  {cpu:10,engineVersion:'1.5.45',cpuGuard:'v2',allowed:false},
+  {cpu:20,engineVersion:'1.5.46',cpuGuard:'v2',stop:true,allowed:false},
+  {cpu:20,engineVersion:'1.5.46',cpuGuard:'v2',ram:1024,allowed:false},
+ ]){
+  const f=await fixture(opts);try{
+   const before=await f.snapshot(),result=await f.run(),after=await f.snapshot();
+   assert.equal(result.ok,opts.allowed,JSON.stringify({opts,result}));
+   if(opts.allowed){
+    assert.equal(after.max2_one_click_intent,undefined);
+    assert.equal(after.max2_cutover.executionPolicy,'LOCAL_ONLY');
+    assert.equal(after.max2_cutover.localPublication,false);
+    assert.equal((await f.run()).ok,false);
+    assert.deepEqual(await f.snapshot(),after);
+   }else assert.deepEqual(after,before);
+  }finally{f.db.close();}
+ }
 });
