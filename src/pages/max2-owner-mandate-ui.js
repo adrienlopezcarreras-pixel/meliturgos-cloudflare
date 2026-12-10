@@ -34,7 +34,7 @@ export function buildMax2LocalMandate(response, evidence) {
     executionPolicy:'LOCAL_ONLY',localPublication:false,modelSpecs:models.slice(0,2),
     implementationSpec:models[2],ttlMinutes:evidence.ttlMinutes}};
 }
-export function mountMax2Mandate(document,jfetch,loadAutonomy) {
+export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=message=>globalThis.confirm(message)) {
   const el=id=>document.getElementById(id);
   const dialog=el('max2MandateDialog');
   if(!dialog||typeof dialog.showModal!=='function')return;
@@ -82,7 +82,7 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy) {
     const input=readEvidence();
     const request=buildMax2LocalMandate(draft,input);
     if(!request){note.textContent='Preuves exactes, deux planificateurs distincts, limites 1–512 et durée 5–120 requises.';return;}
-    if(!globalThis.confirm('Autoriser cette seule mission MAX2 LOCAL_ONLY ? Aucun modèle distant ni publication locale.'))return;
+    if(!confirmOwner('Autoriser cette seule mission MAX2 LOCAL_ONLY ? Aucun modèle distant ni publication locale.'))return;
     const current=generation;busy=true;send.disabled=true;read.disabled=true;job.disabled=true;
     note.textContent='Relecture des preuves avant envoi unique…';
     try{
