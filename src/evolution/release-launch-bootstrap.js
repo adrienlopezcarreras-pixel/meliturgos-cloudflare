@@ -1089,14 +1089,24 @@ export async function maybeHandleReleaseLaunchBootstrap(request, env, {
   // A deployment may inherit RUNNING/MAX control state from the previous SHA.
   // While the owner is present, force the new release into PAUSED. Only the
   // owner-authenticated Resume/MAX endpoint may approve and start this SHA.
-  // In survival (one year without an owner message) she must not stop: the
-  // same release keeps MAX running. A later owner message ends survival.
+  // Legacy survival cannot authorize a new MAX2 release.
   const survival = (phase === 'pause' || phase === 'all')
     ? await readSurvivalState(env?.DB).catch(() => ({ active: false }))
     : { active: false };
-  const releaseControl = (phase === 'pause' || phase === 'all')
-    ? await setControl(env?.DB, releaseAutonomyPatch(survival.active === true))
-    : null;
+  let releaseControl = null;
+  if (phase === 'pause' || phase === 'all') {
+    try {
+      releaseControl = await setControl(env?.DB, releaseAutonomyPatch(survival.active === true && !max2OnlyRuntime(env)));
+    } catch (error) {
+      // Preserve fail-closed semantics and report only known conflict codes.
+      const codes = new Set(['AUTONOMY_CONTROL_CHANGED','AUTONOMY_ROLLBACK_IN_PROGRESS',
+        'AUTONOMY_REPAIR_SCOPE_INVALID','MAX2_RELEASE_REAUTHORIZATION_REQUIRED']);
+      if (!codes.has(error?.code)) throw error;
+      return Response.json({ok:false,status:'RELEASE_PAUSE_CONFLICT',code:error.code,
+        phase,autonomy_started:false,owner_launch_required:true},
+        {status:409,headers:{'cache-control':'no-store'}});
+    }
+  }
 
   if (phase === 'capability-watch-proof') {
     const proof = await proveCapabilityWatch(env);
