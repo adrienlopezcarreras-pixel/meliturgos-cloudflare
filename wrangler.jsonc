@@ -64,6 +64,8 @@
   ],
   "vars": {
     "MEL_AUTONOMY_ENGINE": "MAX2_ONLY",
+    "MEL_MAX2_RUNTIME_ENABLED": "true",
+    "MEL_MAX2_LOCAL_RUNTIME_ENABLED": "true",
     "OWNER_NAME": "Adrien",
     "MELITURGOS_USER": "adrien",
     "MEL_GITHUB_REPOSITORY": "adrienlopezcarreras-pixel/meliturgos-cloudflare",

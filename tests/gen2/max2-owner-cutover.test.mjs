@@ -355,3 +355,37 @@ test('direct legacy Teacher entry cannot start an autonomous cloud council in MA
   job,repository:{get:async()=>job,update:forbidden},fetchImpl:forbidden}),{code:'MAX2_LOCAL_PRETEACHER_REQUIRED'});
  assert.equal(calls,0);assert.deepEqual(job,before);
 });
+
+test('canonical production configuration enables LOCAL_ONLY runtime without authorizing any mission or cloud inference',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const config=JSON.parse(await readFile(new URL('../../wrangler.jsonc',import.meta.url),'utf8'));
+ const vars=config.vars;
+ assert.equal(vars.MEL_AUTONOMY_ENGINE,'MAX2_ONLY');
+ assert.equal(vars.MEL_MAX2_RUNTIME_ENABLED,'true');
+ assert.equal(vars.MEL_MAX2_LOCAL_RUNTIME_ENABLED,'true');
+ assert.notEqual(vars.MEL_MAX2_LOCAL_PUBLICATION_ENABLED,'true');
+ assert.notEqual(vars.MEL_MAX2_REPAIR_RUNTIME_ENABLED,'true');
+ assert.notEqual(config.env.preview.vars.MEL_MAX2_RUNTIME_ENABLED,'true');
+ const {max2OnlyDisabledReason}=await import('../../src/evolution/max2-runtime-handoff.js');
+ const {isMax2LocalOnly,readMax2LocalReleasePreflight}=await import('../../src/evolution/max2-local-only-policy.js');
+ const {evaluateMax2RuntimeCandidateAdmission}=await import('../../src/evolution/max2-runtime-candidate-admission.js');
+ assert.equal(max2OnlyDisabledReason(vars),null);
+ assert.equal(isMax2LocalOnly(vars),true);
+ assert.equal((await readMax2LocalReleasePreflight(vars)).mode_selected,false);
+ assert.equal((await readMax2LocalReleasePreflight(vars)).activation_authorized,false);
+ const {job,db,control}=fixture();
+ delete control.max2_cutover;
+ job.status='PLANNING';
+ const before=structuredClone(job);
+ let calls=0;
+ const env={...vars,DB:db};
+ Object.defineProperties(env,{AI:{get(){calls++;throw Error('UNEXPECTED_AI');}},
+  MEL_CLOUD_AI:{get(){calls++;throw Error('UNEXPECTED_CLOUD');}}});
+ assert.equal(evaluateMax2RuntimeCandidateAdmission(env,{}).code,'MAX2_LOCAL_READINESS_REQUIRED');
+ const result=await runMax2RuntimeHandoff({env,job});
+ assert.equal(result.kind,'WAIT');
+ assert.equal(result.code,'MAX2_OWNER_CUTOVER_REQUIRED');
+ assert.equal(result.cloudFallbackAllowed,false);
+ assert.deepEqual(job,before);
+ assert.equal(calls,0);
+});
