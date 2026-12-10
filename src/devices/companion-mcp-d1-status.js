@@ -1,3 +1,5 @@
+import { isCompanionQueueState, isCompanionReceiptDeliveryState } from "./companion-receipt-diagnostics.js";
+
 /**
  * Server-side D1 status reader for the MCP read-only tool.
  * This module does NOT authenticate requests. Only pass it to handleCompanionMcp
@@ -95,9 +97,9 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       ...(row?.platform === "windows" && online && freshEngine &&
         Number.isSafeInteger(row?.command_queue_seen) && row.command_queue_seen > 0 && row.command_queue_seen <= now &&
         now - row.command_queue_seen <= COMPANION_OBSERVATION_HEARTBEAT_MAX_AGE_MS &&
-        ["starting","supervision_failed","proposal_poll_failed","journal_read_failed","journal_delivery_failed","journal_cleanup_failed","claim_failed","halted","executing","processing_failed","completed","idle"].includes(row.command_queue_state)
+        isCompanionQueueState(row.command_queue_state)
         ? { command_queue_state: row.command_queue_state, command_queue_observed_at: row.command_queue_seen } : {}),
-      ...(online && freshEngine && ["acknowledged", "retry_pending", "expired_or_device_changed", "quarantined"].includes(row?.receipt_delivery)
+      ...(online && freshEngine && isCompanionReceiptDeliveryState(row?.receipt_delivery)
         ? { receipt_delivery: row.receipt_delivery,
           ...(row.receipt_delivery === "retry_pending" &&
             ["ack_mismatch", "http_rejected", "transport_or_local_failure"].includes(row.receipt_failure)
