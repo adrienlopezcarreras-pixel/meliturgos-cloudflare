@@ -375,6 +375,8 @@ on:
       - 'tests/ci-mel-runtime-plan.test.mjs'
       - 'tests/ci-validation-policy.test.mjs'
       - 'tests/cloud-bridge-execution.test.mjs'
+      - 'scripts/companion-historical-owner-review.mjs'
+      - 'tests/companion-historical-owner-review.test.mjs'
       - 'src/dev/dev-bridge.js'
       - 'src/dev/exact-candidate-snapshot.js'
       - 'tests/exact-candidate-snapshot.test.mjs'
