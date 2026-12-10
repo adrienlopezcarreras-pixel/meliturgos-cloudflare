@@ -1092,6 +1092,38 @@ test('expired read-only observation receipt releases the journal without revivin
  }finally{DB.close();}
 });
 
+
+test('opted-in expired single snapshot archives without accepting result; other commands retain quarantine',async()=>{
+ const DB=sqliteD1();
+ try{
+  const env={DB,MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test'}, device='pc-observation-archive';
+  const code=(await (await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env)).json()).code;
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:code,computer_id:device,platform:'windows'})}),env);
+  assert.equal(pair.status,200);
+  const {token}=await pair.json(), now=Date.now();
+  const plan={schema:'mel.devices.computer-use.v1',steps:[{action:'ui.snapshot'}]};
+  const cases=[
+   [plan,'COMPUTER_AGENT_TIMEOUT',null,'ui.snapshot',true],
+   [plan,'COMPUTER_COMMAND_CANCELLED',null,'ui.snapshot',true],
+   [{...plan,cleanup_on_completion:true},'COMPUTER_AGENT_TIMEOUT',null,'ui.snapshot',false],
+   [{...plan,steps:[{action:'system.exec'}]},'COMPUTER_AGENT_TIMEOUT',null,'ui.snapshot',false],
+   [plan,'COMPUTER_AGENT_TIMEOUT',null,'keyboard.type',false],
+   [plan,'COMPUTER_AGENT_TIMEOUT','{"outputs":[]}','ui.snapshot',false]
+  ];
+  for(const [index,[p,error,stored,action,allowed]] of cases.entries()){
+   const id='00000000-0000-0000-0000-'+String(index+1).padStart(12,'0');
+   await DB.prepare('INSERT INTO computer_commands(id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,result_json,error_code) VALUES(?,?,?,?,?,?,?,?,?,?)').bind(id,device,'session',JSON.stringify(p),'FAILED',now-3000,now-2000,now-1000,stored,error).run();
+   for(let n=0;n<2;n++){
+    const response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/result',{method:'POST',headers:{authorization:'Bearer '+token,'x-mel-computer-id':device,'content-type':'application/json'},body:JSON.stringify({command_id:id,ok:false,receipt_recovery:'observation-archive-v1',result:{outputs:[{action,window_title:'PRIVATE_FIXTURE'}]}})}),env);
+    assert.equal(response.status,200);
+    assert.deepEqual(await response.json(),{ok:true,command_id:id,computer_id:device,disposition:allowed?'archive_expired_observation':'quarantine_terminal_receipt',executed:null,verified:false});
+   }
+   const row=await DB.prepare('SELECT status,finished_at,result_json,error_code FROM computer_commands WHERE id=?').bind(id).first();
+   assert.deepEqual({...row},{status:'FAILED',finished_at:now-1000,result_json:stored,error_code:error});
+  }
+ }finally{DB.close();}
+});
+
 test('queue diagnosis preserves the durable result before a claim and never contains the journal payload',async()=>{
  const companion=await readFile(new URL('../assets/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
  const flush=companion.slice(companion.indexOf('function Flush-CommandResult {'),companion.indexOf('function Submit-CommandResult'));

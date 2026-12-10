@@ -1610,9 +1610,15 @@ async function result(request,env,a){
     saved.result_json===JSON.stringify(b.result??null)&&
     (saved.error_code||null)===(b.error_code?safe(b.error_code):null))
    return json({ok:true,already_recorded:true});
+ // A late read-only observation is not a successful execution. Only the
+ // explicitly opted-in client may archive this exact terminal disposition.
+ if(b.receipt_recovery==="observation-archive-v1"&&typeof b.ok==="boolean"&&
+    mayDiscardExpiredObservationReceipt(saved)&&Array.isArray(b.result?.outputs)&&
+    b.result.outputs.length===1&&b.result.outputs[0]?.action==="ui.snapshot")
+  return json({ok:true,command_id:id,computer_id:a.device.id,disposition:"archive_expired_observation",executed:null,verified:false});
  // Only new engines explicitly supporting ciphertext quarantine get this
  // disposition. Older engines must retain their existing refusal behavior.
- if(b.receipt_recovery==="quarantine-v1"&&typeof b.ok==="boolean"&&mayQuarantineTerminalReceipt(saved))
+ if(["quarantine-v1","observation-archive-v1"].includes(b.receipt_recovery)&&typeof b.ok==="boolean"&&mayQuarantineTerminalReceipt(saved))
   return json({ok:true,command_id:id,computer_id:a.device.id,disposition:"quarantine_terminal_receipt",executed:null,verified:false});
  // The device identity and command ID are already bound by the exact SELECT.
  // Leave the FAILED row, error code and terminal timestamp unchanged; neither
