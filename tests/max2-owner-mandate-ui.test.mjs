@@ -9,6 +9,7 @@ const e=()=>({confirmed:true,safetyReviewDigest:'c'.repeat(64),ttlMinutes:20,mod
 test('explicit exact owner input satisfies canonical local cutover validator',()=>{
   const body=buildMax2LocalMandate(d(),e());
   assert.equal(body.enabled,true);
+  assert.equal(body.max2_reviewed_owner_control_version,2);
   assert.ok(normalizeMax2CutoverRequest(body.max2_cutover));
   assert.equal(body.max2_cutover.localPublication,false);
   assert.equal(body.max2_cutover.modelSpecs[0].deviceId,'pc-local');

@@ -541,7 +541,29 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
       return Response.json({ok:false,code:'MAX2_LOCAL_PUBLICATION_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
     if(max2Requested&&body.max2_cutover?.repairRevisionDigest!==undefined&&env.MEL_MAX2_REPAIR_RUNTIME_ENABLED!=='true')
       return Response.json({ok:false,code:'MAX2_REPAIR_RUNTIME_DISABLED'},{status:409,headers:{'cache-control':'no-store'}});
+    // Bind the browser's reviewed control version to the POST, not only
+    // to its preceding GET. The existing CAS still fences later changes.
+    // Other explicit owner API callers retain the canonical grant checks.
+    const reviewed=body?.max2_reviewed_owner_control_version;
+    const reviewBound=Object.hasOwn(body||{},'max2_reviewed_owner_control_version');
+    const reviewRefusal=(code,extra={})=>Response.json({ok:false,code,...extra},{status:409,headers:{'cache-control':'no-store'}});
+    if(reviewBound){
+      const cutover=body?.max2_cutover;
+      if(!enabled||!max2Requested||!max2OnlyRuntime(env)||cutover?.executionPolicy!=='LOCAL_ONLY'||
+        cutover?.repairRevisionDigest!==undefined||!Number.isSafeInteger(reviewed)||reviewed<=0)
+        return reviewRefusal('MAX2_REVIEW_BINDING_INVALID');
+      const observed=await readAutonomyControl(env.DB).catch(()=>null);
+      if(observed?.owner_control_version!==reviewed||observed.paused!==false||observed.max_autonomy!==true||
+        observed.owner_stopped===true||observed.max2_cutover||observed.max2_release_reauthorization_required)
+        return reviewRefusal('MAX2_REVIEW_CHANGED');
+      const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
+      if(!local.ok)return reviewRefusal(local.code,{reason_detail:local.detail??null});
+      const specs=[...(Array.isArray(cutover.modelSpecs)?cutover.modelSpecs:[]),cutover.implementationSpec];
+      if(specs.length!==3||specs.some(spec=>spec?.deviceId!==local.device_id))
+        return reviewRefusal('MAX2_REVIEW_DEVICE_CHANGED');
+    }
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    if(reviewBound&&current.owner_control_version!==reviewed)return reviewRefusal('MAX2_REVIEW_CHANGED');
     if (enabled && current.max_autonomy === true && current.paused !== true && !max2Requested) {
       const state = await getAutonomyState(env, { repository: repo, autonomyControlState, roadmap });
       return Response.json({
