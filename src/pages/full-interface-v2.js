@@ -136,6 +136,16 @@ function apiErrorMessage(payload,status){
   if(code==='PIPEDREAM_CONNECT_TOKEN_FAILED'&&Number(payload?.upstream_status)===400)return 'Pipedream Connect Production n’est pas disponible pour ce projet. Utilise Development (gratuit) ou un plan Production.';
   if(code==='PIPEDREAM_AUTH_FAILED')return 'Identifiants Pipedream refusés. Vérifie le Client ID et le Client Secret.';
   if(code==='PIPEDREAM_NOT_CONFIGURED')return 'Pipedream n’est pas encore configuré.';
+  if(code==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'){
+    const reason=payload?.reason_detail;
+    const message=reason==='CPU_AT_OR_ABOVE_TARGET'?'CPU à 15 % ou plus : MAX2 attend une mesure strictement inférieure à 15 %.':
+      reason==='OWNER_PROFILE_NOT_LIGHT'?'Sélectionner le profil léger sur le PC autorisé.':
+      reason==='EFFECTIVE_PROFILE_NOT_LIGHT'?'Le profil effectif du PC ne correspond pas au profil léger.':
+      reason==='CPU_SAMPLE_INVALID'?'Mesure CPU absente ou invalide : attendre une télémétrie valide.':
+      reason==='IDLE_SLOT_NOT_CONFIRMED'?'Un créneau local inactif doit être confirmé.':
+      'Profil léger indisponible : vérifier le PC et sa télémétrie.';
+    return 'MAX2 local en attente : '+message+' Aucun repli distant.';
+  }
   if(code==='AUTONOMY_LAUNCH_GATE_BLOCKED'){
     const safe=v=>typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,119}$/.test(v);
     const blockers=Array.isArray(payload?.readiness?.blockers)?payload.readiness.blockers.filter(safe).slice(0,5):[];
