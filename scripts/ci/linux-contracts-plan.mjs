@@ -230,6 +230,8 @@ export const families = [
       "release-tools/predeploy-backup-refresh/d1-export.mjs",
       "release-tools/predeploy-backup-refresh/runner.mjs",
       "release-tools/predeploy-backup-refresh/worker.js",
+      "scripts/companion-historical-fence-release-policy.mjs",
+      "tests/companion-historical-fence-release-policy.test.mjs",
       "scripts/check-release-council-proof.mjs",
       "scripts/check-release-proof-shell.mjs",
       "scripts/check-syntax.mjs",

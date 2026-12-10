@@ -13,10 +13,26 @@ const VERSION=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const fail=code=>({ok:false,code});
 const record=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 
+
+const BOOTSTRAP_FIELDS=["COMPANION_HISTORICAL_FENCE_BOOTSTRAP","COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED","COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID","COMPANION_HISTORICAL_FENCE_BOOTSTRAP_EPOCH"];
+// Bootstrap is deliberately not a runtime registry. Ordinary production
+// releases must never introduce, retain, or silently remove a staging binding.
+// Preview configuration is not examined by these top-level production guards.
+function versionHasBootstrap(bindings){
+  return bindings.some(b=>BOOTSTRAP_FIELDS.includes(b.name)||
+    (b.type==='durable_object_namespace'&&b.class_name===CLASS&&b.name!==BINDING));
+}
+function configHasBootstrap(config){
+  return config.durable_objects.bindings.some(b=>BOOTSTRAP_FIELDS.includes(b.name)||
+    (b.class_name===CLASS&&b.name!==BINDING))||
+    BOOTSTRAP_FIELDS.some(k=>Object.hasOwn(config.vars,k));
+}
+
 export function readHistoricalFenceVersion(version){
   const bindings=version?.resources?.bindings;
   if(!Array.isArray(bindings)||bindings.some(b=>!record(b)||typeof b.name!=='string'||typeof b.type!=='string'))
     return fail('HISTORICAL_RELEASE_VERSION_UNVERIFIED');
+  if(versionHasBootstrap(bindings))return fail('HISTORICAL_RELEASE_BOOTSTRAP_REQUIRES_DEDICATED_PROCEDURE');
   const named=key=>bindings.filter(b=>b.name===key);
   const b=named(BINDING),r=named(REQUIRED),e=named(EPOCH);
   if(!b.length&&!r.length&&!e.length)return {ok:true,active:false};
@@ -33,6 +49,7 @@ export function readHistoricalFenceConfig(config){
   const vars=config?.vars,bindings=config?.durable_objects?.bindings;
   if(!record(vars)||!Array.isArray(bindings)||bindings.some(b=>!record(b)||typeof b.name!=='string'))
     return fail('HISTORICAL_RELEASE_CONFIG_UNVERIFIED');
+  if(configHasBootstrap(config))return fail('HISTORICAL_RELEASE_BOOTSTRAP_REQUIRES_DEDICATED_PROCEDURE');
   const b=bindings.filter(x=>x.name===BINDING);
   if(!b.length&&!Object.hasOwn(vars,REQUIRED)&&!Object.hasOwn(vars,EPOCH))return {ok:true,active:false};
   if(b.length!==1||b[0].class_name!==CLASS||Object.keys(b[0]).some(k=>!['name','class_name'].includes(k))||

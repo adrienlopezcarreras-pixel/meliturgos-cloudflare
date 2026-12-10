@@ -72,3 +72,23 @@ test('live guard reads exact stable version metadata twice and performs no mutat
   assert.equal((await inspectHistoricalFenceRelease({...common,phase:'predeploy',config:configOff,fetchImpl:fixture(currentVersion,off)})).ok,false);
   assert.equal((await inspectHistoricalFenceRelease({...common,phase:'rollback',fetchImpl:async()=>new Response('',{status:403})})).ok,false);
 });
+
+test('ordinary releases refuse production bootstrap bindings and bootstrap switches, including rollback',()=>{
+ const name='COMPANION_HISTORICAL_FENCE_BOOTSTRAP';
+ const binding={name,type:'durable_object_namespace',class_name:'CompanionHistoricalFenceRegistry',namespace_id:ns};
+ const staged={resources:{bindings:[...inactive.resources.bindings,binding]}};
+ const aliased={resources:{bindings:[{...binding,name:'OTHER_REGISTRY_ALIAS'}]}};
+ const stagedConfig={...configOff,durable_objects:{bindings:[{name,class_name:'CompanionHistoricalFenceRegistry'}]}};
+ const error='HISTORICAL_RELEASE_BOOTSTRAP_REQUIRES_DEDICATED_PROCEDURE';
+ for(const v of [staged,aliased,{resources:{bindings:[{name:'COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED',type:'plain_text',text:'false'}]}}]){
+  assert.equal(readHistoricalFenceVersion(v).code,error);
+  assert.equal(compareHistoricalFenceReleaseVersions(inactive,v).code,error);
+  assert.equal(compareHistoricalFenceReleaseVersions(v,inactive).code,error);
+  assert.equal(allowAutomaticHistoricalFenceRollback(v,inactive).code,error);
+ }
+ for(const config of [stagedConfig,{...configOff,vars:{COMPANION_HISTORICAL_FENCE_BOOTSTRAP_EPOCH:epoch}},
+  {...configOff,durable_objects:{bindings:[{name:'OTHER_REGISTRY_ALIAS',class_name:'CompanionHistoricalFenceRegistry'}]}}]){
+  assert.equal(compareHistoricalFenceReleaseConfig(inactive,config).code,error);
+ }
+ assert.deepEqual(compareHistoricalFenceReleaseConfig(inactive,{...configOff,env:{preview:stagedConfig}}),{ok:true,active:false});
+});
