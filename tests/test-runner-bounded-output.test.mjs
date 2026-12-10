@@ -6,6 +6,8 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {availableParallelism} from 'node:os';
 
 test('[GPT6] runner bounds retained TAP text and preserves streaming output', () => {
   const source=fs.readFileSync('scripts/run-tests.mjs','utf8');
@@ -67,4 +69,41 @@ test('full runner emits bounded real file timings without changing failure statu
  assert.ok(summary.slowest.length<=20&&summary.slowest.every((row,i,a)=>i===0||a[i-1].duration_ms>=row.duration_ms));
  assert.match(run.stdout,/Failed test files:/);
  assert.ok(run.stdout.trimEnd().endsWith('1 passed, 1 failed'));
+});
+
+test('reviewed opt-in pair preserves complete ordered TAP, failures and exact-once inventory',t=>{
+ if(process.platform!=='linux'||availableParallelism()<2)return;
+ const cwd=mkdtempSync(join(tmpdir(),'ci-parallel-pair-'));
+ t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+ mkdirSync(join(cwd,'tests'));
+ const sources=[
+  "import test from 'node:test'; test('first fixture',async()=>{await new Promise(r=>setTimeout(r,150));});\n",
+  "import test from 'node:test'; test('second fixture',()=>{throw Error('parallel fixture failure')});\n"
+ ];
+ const names=['tests/a.test.mjs','tests/b.test.mjs'];
+ const blob=source=>{const bytes=Buffer.from(source);return createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');};
+ const pair=names.map((name,i)=>[name,blob(sources[i])]);
+ const runner=join(cwd,'runner.mjs');
+ let source=fs.readFileSync('scripts/run-tests.mjs','utf8');
+ source=source.replace(/const reviewedParallelPairs = \[[\s\S]*?\n\];/,'const reviewedParallelPairs = '+JSON.stringify([pair])+';');
+ assert.ok(source.includes(JSON.stringify([pair])));
+ writeFileSync(runner,source);
+ names.forEach((name,i)=>writeFileSync(join(cwd,name),sources[i]));
+ const run=patch=>spawnSync(process.execPath,[runner],{cwd,encoding:'utf8',env:{...process.env,GITHUB_ACTIONS:'true',RUNNER_OS:'Linux',MEL_CI_TEST_PARALLEL:'2',NODE_TEST_CONTEXT:'child-v8',...patch},timeout:15000,maxBuffer:2*1024*1024});
+ function verify(result,parallel){
+  assert.ifError(result.error);assert.equal(result.status,1,result.stdout+result.stderr);
+  assert.equal(result.stdout.includes('CI_TEST_PARALLEL_COHORT '),parallel,result.stdout);
+  const rows=result.stdout.split('\n').filter(l=>l.startsWith('CI_TEST_FILE_TIMING ')).map(l=>JSON.parse(l.slice('CI_TEST_FILE_TIMING '.length)));
+  assert.deepEqual(rows.map(x=>[x.file,x.status]),[[names[0],'passed'],[names[1],'failed']]);
+  assert.match(result.stdout,/ok 1 - first fixture/);assert.match(result.stdout,/not ok 1 - second fixture/);
+  assert.match(result.stdout,/parallel fixture failure/);assert.match(result.stdout,/Failed test files:/);
+  const summary=JSON.parse(result.stdout.split('\n').find(l=>l.startsWith('CI_TEST_TIMING_SUMMARY ')).slice('CI_TEST_TIMING_SUMMARY '.length));
+  assert.equal(summary.files,2);assert.equal(summary.parallel_files,parallel?2:0);assert.equal(summary.failed,1);
+ }
+ verify(run({}),true);
+ verify(run({MEL_CI_TEST_PARALLEL:'0'}),false);
+ verify(run({GITHUB_ACTIONS:'false'}),false);
+ // If either source changes, the entire pair returns to the serial path.
+ writeFileSync(join(cwd,names[0]),sources[0]+'// changed source');
+ verify(run({}),false);
 });

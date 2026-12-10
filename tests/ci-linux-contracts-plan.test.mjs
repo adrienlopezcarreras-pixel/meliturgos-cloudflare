@@ -615,3 +615,17 @@ test('exact local Bridge changes always qualify snapshot, integration and real c
  assert.ok(combined.tests.includes('tests/computer-companion-api.test.mjs'));
  assert.ok(combined.install&&combined.security);
 });
+
+test('hung child guard is automatic on canonical Linux and remains manually callable',()=>{
+ const legacy=readFileSync(new URL('../.github/workflows/run-tests-hung-child-guard-ci.yml',import.meta.url),'utf8');
+ const entry=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ assert.doesNotMatch(legacy,/^  pull_request:/m);
+ assert.match(legacy,/^  workflow_dispatch:/m);
+ for(const file of ['scripts/run-tests.mjs','tests/run-tests-hung-child-guard.test.mjs','.github/workflows/run-tests-hung-child-guard-ci.yml']){
+  const p=select([file]);
+  assert.ok(selectCampaigns([file]).linux,file);
+  assert.ok(p.tests.includes('tests/run-tests-hung-child-guard.test.mjs'),file);
+  assert.ok(p.install&&p.check,file);
+  assert.ok(entry.includes("      - '"+file+"'"),file);
+ }
+});

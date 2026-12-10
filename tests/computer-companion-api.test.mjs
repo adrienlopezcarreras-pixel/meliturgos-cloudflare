@@ -1350,3 +1350,35 @@ test('historical server replay fence is explicit, immutable, survives row deleti
   assert.equal((await offline.json()).code,'HISTORICAL_REGISTRY_UNAVAILABLE');
  }finally{DB.close()}
 });
+
+ test('historical registry bootstrap is primary owner, pinned, preview-only, explicit and never authorizes recovery',async()=>{
+ const {CompanionHistoricalFenceRegistry}=await import('../src/devices/companion-historical-fence-registry.js');
+ const kv=new Map();
+ let writes=0;
+ const registry=new CompanionHistoricalFenceRegistry({storage:{transaction:fn=>fn({get:async k=>kv.get(k),put:async(k,v)=>{writes++;kv.set(k,v)},list:async()=>new Map(kv)})}});
+ const objectId='a'.repeat(64),epoch='b'.repeat(32);
+ const ns={idFromName:()=>({toString:()=>objectId}),get:()=>({fetch:(url,init)=>registry.fetch(new Request(url,init))})};
+ const env={MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test',MEL_RUNTIME_ENV:'preview',MEL_PREVIEW_ISOLATED:'true',COMPANION_HISTORICAL_FENCE_BOOTSTRAP:ns};
+ const route='/api/computer/v1/historical-registry-bootstrap';
+ const body={schema:'via.companion.historical-bootstrap.v1',decision:'INITIALIZE_NEW_EMPTY_REGISTRY',object_id:objectId,epoch};
+ const post=(b=body,e=env)=>maybeHandleComputerApi(ownerRequest(route,'POST',b),e);
+ assert.equal((await maybeHandleComputerApi(new Request('https://mel.test'+route),env)).status,403);
+ assert.equal((await post()).status,409);
+ const before=await (await maybeHandleComputerApi(ownerRequest(route),env)).json();
+ assert.equal(before.identity_pinned,false);assert.equal(before.anchor_verified,false);assert.equal(writes,0);
+ const pinned={...env,COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED:'true',COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID:objectId,COMPANION_HISTORICAL_FENCE_BOOTSTRAP_EPOCH:epoch};
+ assert.equal((await post(body,{...pinned,MEL_RUNTIME_ENV:'production'})).status,409);
+ assert.equal((await post(body,{...pinned,COMPANION_HISTORICAL_FENCE_REQUIRED:'true'})).status,409);
+ assert.equal((await post(body,{...pinned,COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID:'c'.repeat(64)})).status,409);
+ assert.equal((await post({...body,epoch:'c'.repeat(32)},pinned)).status,400);
+ assert.equal((await maybeHandleComputerApi(new Request('https://mel.test'+route,{method:'POST',headers:{authorization:ownerAuth,origin:'https://other.example','content-type':'application/json'},body:JSON.stringify(body)}),pinned)).status,403);
+ assert.equal(writes,0);
+ const response=await post(body,pinned);assert.equal(response.status,200);
+ assert.deepEqual(await response.json(),{ok:true,schema:body.schema,anchor_verified:true,runtime_enabled:false,reconciliation_authorized:false});
+ assert.equal(writes,1);
+ assert.equal((await post(body,pinned)).status,200);assert.equal(writes,1);
+ const observed=await maybeHandleComputerApi(ownerRequest(route),pinned);
+ assert.equal(observed.headers.get('cache-control'),'no-store');
+ assert.equal((await observed.json()).anchor_verified,true);
+ assert.equal(writes,1);
+});

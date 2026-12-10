@@ -5,7 +5,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import {
   readHistoricalFenceRegistry,
   recordHistoricalFenceRegistry,
-  historicalFenceClaimGuard
+  historicalFenceClaimGuard, inspectHistoricalFenceAnchor, historicalFenceBootstrapObjectId, provisionHistoricalFenceAnchor
 } from '../src/devices/companion-historical-fence-registry.js';
 
 // This fixture uses the exact registry source inside local workerd, not a
@@ -45,7 +45,13 @@ test('local workerd SQLite registry survives a restored local D1 command', {time
   assert.equal((await mf.dispatchFetch('http://localhost/provision', {method:'POST'})).status,404);
   assert.equal((await historicalFenceClaimGuard(env,command_id)).ok,false);
   assert.equal((await recordHistoricalFenceRegistry(ns,epoch,record)).ok,false);
-  assert.equal((await call('provision',{epoch,decision:'INITIALIZE_NEW_EMPTY_REGISTRY'})).status,200);
+  const objectId=historicalFenceBootstrapObjectId(ns);
+  assert.match(objectId,/^[a-f0-9]{64}$/);
+  assert.equal((await inspectHistoricalFenceAnchor(ns,epoch)).ok,false);
+  assert.equal((await provisionHistoricalFenceAnchor(ns,epoch,objectId==='0'.repeat(64)?'1'.repeat(64):'0'.repeat(64))).ok,false);
+  assert.equal((await inspectHistoricalFenceAnchor(ns,epoch)).ok,false);
+  assert.deepEqual(await provisionHistoricalFenceAnchor(ns,epoch,objectId),{ok:true,anchor_present:true});
+  assert.deepEqual(await inspectHistoricalFenceAnchor(ns,epoch),{ok:true,anchor_present:true});
   assert.deepEqual(await historicalFenceClaimGuard(env,command_id),{ok:true,configured:true});
 
   await db.prepare('CREATE TABLE commands (id TEXT PRIMARY KEY, status TEXT NOT NULL)').run();

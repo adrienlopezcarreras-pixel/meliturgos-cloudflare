@@ -1,12 +1,7 @@
 name: run-tests-hung-child-guard-ci
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'scripts/run-tests.mjs'
-      - 'tests/run-tests-hung-child-guard.test.mjs'
-      - '.github/workflows/run-tests-hung-child-guard-ci.yml'
+  # Automatic PR qualification is owned by Linux Contracts CI.
   workflow_dispatch:
 
 permissions:

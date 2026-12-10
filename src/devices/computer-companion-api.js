@@ -1,5 +1,5 @@
 import {readCompanionSixMissionInventory} from "./companion-six-mission-inventory.js";
-import { readHistoricalFenceRegistry, recordHistoricalFenceRegistry, historicalFenceClaimGuard } from "./companion-historical-fence-registry.js";
+import { readHistoricalFenceRegistry, recordHistoricalFenceRegistry, historicalFenceClaimGuard, historicalFenceRegistryRequired, inspectHistoricalFenceAnchor, historicalFenceBootstrapObjectId, provisionHistoricalFenceAnchor } from "./companion-historical-fence-registry.js";
 import { isCompanionReceiptReason, isCompanionQueueState, isCompanionReceiptDeliveryState } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
@@ -229,6 +229,42 @@ async function pair(request,env){
 // This is a deny-only server fence, not authority to touch native evidence.
 // Keep the tombstone outside computer_commands so device revocation and
 // result retention cannot erase it. No raw plan or receipt is stored here.
+// Separate, explicitly enabled preview-only initial provisioning path.
+ // No device token, secondary principal, D1 row or browser cross-site request
+ // can establish a new anchor. Production activation remains a separate release.
+async function historicalRegistryBootstrap(request,env){
+ const reply=(body,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store"}});
+ if(!authenticatedPrimaryPowerShellOwner(request,env))return reply({ok:false,code:"HISTORICAL_REVIEW_PRIMARY_OWNER_REQUIRED"},403);
+ if(request.method!=="GET"&&request.method!=="POST")return reply({ok:false,code:"HISTORICAL_FENCE_METHOD"},405);
+ if(env.MEL_RUNTIME_ENV!=="preview"||env.MEL_PREVIEW_ISOLATED!=="true"||historicalFenceRegistryRequired(env))
+  return reply({ok:false,code:"HISTORICAL_BOOTSTRAP_DISABLED"},409);
+ const ns=env.COMPANION_HISTORICAL_FENCE_BOOTSTRAP;
+ const objectId=historicalFenceBootstrapObjectId(ns);
+ if(!objectId)return reply({ok:false,code:"HISTORICAL_REGISTRY_UNAVAILABLE"},503);
+ const epoch=env.COMPANION_HISTORICAL_FENCE_BOOTSTRAP_EPOCH;
+ const pinnedId=env.COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID;
+ const pinned=typeof epoch==="string"&&/^[a-f0-9]{32}$/.test(epoch)&&pinnedId===objectId;
+ if(request.method==="GET"){
+  const anchor=pinned?await inspectHistoricalFenceAnchor(ns,epoch):null;
+  return reply({ok:true,schema:"via.companion.historical-bootstrap.v1",object_id:objectId,
+   identity_pinned:pinned,anchor_verified:anchor?.ok===true,runtime_enabled:false,reconciliation_authorized:false});
+ }
+ const denied=rejectCrossSiteMutation(request);if(denied)return denied;
+ if(env.COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED!=="true"||!pinned)
+  return reply({ok:false,code:"HISTORICAL_BOOTSTRAP_NOT_AUTHORIZED"},409);
+ if(!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type")||""))
+  return reply({ok:false,code:"HISTORICAL_FENCE_JSON_REQUIRED"},415);
+ const b=await request.json().catch(()=>null);
+ const keys=["schema","decision","object_id","epoch"];
+ if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).length!==keys.length||
+    !keys.every(k=>Object.hasOwn(b,k))||b.schema!=="via.companion.historical-bootstrap.v1"||
+    b.decision!=="INITIALIZE_NEW_EMPTY_REGISTRY"||b.object_id!==objectId||b.epoch!==epoch)
+  return reply({ok:false,code:"HISTORICAL_BOOTSTRAP_EXPLICIT_DECISION_REQUIRED"},400);
+ const verified=await provisionHistoricalFenceAnchor(ns,epoch,objectId);
+ if(!verified.ok)return reply({ok:false,code:verified.code},503);
+ return reply({ok:true,schema:b.schema,anchor_verified:true,runtime_enabled:false,reconciliation_authorized:false});
+}
+
 async function historicalReplayFence(request,env,url){
  const owner=authenticatedPrimaryPowerShellOwner(request,env);
  if(!owner)return json({ok:false,code:"HISTORICAL_REVIEW_PRIMARY_OWNER_REQUIRED"},403);
@@ -2036,6 +2072,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.revoke&&request.method==="POST")return ownerRevoke(request,env);
  if(url.pathname===COMPUTER_ROUTES.archiveDevice&&request.method==="POST")return ownerArchiveDevice(request,env);
  if(url.pathname===COMPUTER_ROUTES.status&&request.method==="GET")return ownerStatus(request,env,url);
+ if(url.pathname===COMPUTER_API_BASE+"/historical-registry-bootstrap")return historicalRegistryBootstrap(request,env);
  if(url.pathname===COMPUTER_API_BASE+"/historical-replay-fence")return historicalReplayFence(request,env,url);
  if(url.pathname==="/api/computer/v1/mission-inventory"&&request.method==="GET")return ownerMissionInventory(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.commands&&request.method==="POST")return ownerCommand(request,env);

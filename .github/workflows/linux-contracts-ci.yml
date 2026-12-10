@@ -179,6 +179,7 @@ on:
       - 'scripts/roadmap-proof-backlog.mjs'
       - 'scripts/run-external-contingency-monitor.mjs'
       - 'scripts/run-tests.mjs'
+      - '.github/workflows/run-tests-hung-child-guard-ci.yml'
       - 'scripts/runtime-security-gate.mjs'
       - 'scripts/sanitize-preview-watch-http.mjs'
       - 'scripts/ci/preview-full-candidate-proof.mjs'
@@ -574,6 +575,7 @@ on:
       - 'tests/taskmarket-*.test.mjs'
       - 'tests/taskmarket-readonly-companion.test.mjs'
       - 'tests/test-runner-bounded-output.test.mjs'
+      - 'tests/run-tests-hung-child-guard.test.mjs'
       - 'tests/tool-context-grounding.test.mjs'
       - 'tests/ui-audit-controls.test.mjs'
       - 'tests/ui-control-contract-exhaustive.test.mjs'
@@ -710,7 +712,7 @@ jobs:
           import {execFileSync} from 'node:child_process';
           import {readFileSync} from 'node:fs';
           const plan=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/linux-ci-plan.json','utf8'));
-          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit'});
+          const run=(cmd,args)=>execFileSync(cmd,args,{stdio:'inherit',env:cmd==='npm'&&args.length===1&&args[0]==='test'?{...process.env,MEL_CI_TEST_PARALLEL:'2'}:process.env});
           if(plan.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
           if(plan.npmAudit)run('npm',['audit','--omit=dev','--audit-level=high']);
           if(plan.check)run('npm',['run','check','--',...plan.syntax]);
