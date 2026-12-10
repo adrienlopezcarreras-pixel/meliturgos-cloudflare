@@ -8,7 +8,7 @@ export function autonomyControlCasValues(control) {
 }
 
 const CONTROL_ID = 'mel-autonomy-control';
-export const AUTONOMY_CONTROL_CAS_PREDICATE = "bridge_id=? AND last_seen=? AND status=? AND json_extract(metadata_json,'$.source')=?";
+export const AUTONOMY_CONTROL_CAS_PREDICATE = "bridge_id=? AND last_seen=? AND status=? AND json_extract(metadata_json,'$.source') IS ?";
 
 export function isReleaseAutonomyPause(control) {
   return control?.paused === true
@@ -212,7 +212,7 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
     ...(metadata.max2_cutover ? {max2_cutover:normalizeMax2OwnerCutover(metadata.max2_cutover)} : {}),
     ...(metadata.max2_release_reauthorization_required === true || (paused && metadata.max2_cutover != null) || (metadata.max2_cutover != null && !normalizeMax2OwnerCutover(metadata.max2_cutover)) ? { max2_release_reauthorization_required: true } : {}),
   };
-  Object.defineProperty(control, storedCas, { value: [CONTROL_ID, row.last_seen, row.status, metadata.source] });
+  Object.defineProperty(control, storedCas, { value: [CONTROL_ID, row.last_seen, row.status, metadata.source ?? null] });
   return control;
 }
 

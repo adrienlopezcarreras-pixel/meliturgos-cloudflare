@@ -310,3 +310,35 @@ test('runtime launch binding cannot overwrite rollback or owner STOP during read
     } finally {db.close();}
   }
 });
+
+test('release CAS accepts null or absent legacy source and preserves owner STOP',async()=>{
+  for(const missing of [true,false]){
+    const db=sqliteD1();
+    try{
+      const stopped=await setOwnerMaxAutonomy(db,{enabled:false,paused:true,source:'owner-ui',reason:'owner-stop'});
+      const sql=missing?"UPDATE dev_bridge_state SET metadata_json=json_remove(metadata_json,'$.source') WHERE bridge_id=?":
+        "UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.source',NULL) WHERE bridge_id=?";
+      await db.prepare(sql).bind('mel-autonomy-control').run();
+      assert.equal((await getAutonomyControl(db)).source,'runtime');
+      const paused=await setAutonomyControl(db,{paused:true,max_autonomy:false,source:'release-launch-bootstrap',reason:'NEW_RELEASE_AWAITING_OWNER_LAUNCH'});
+      assert.equal(paused.paused,true);assert.equal(paused.max_autonomy,false);
+      assert.equal(paused.owner_stopped,true);
+      assert.equal(paused.owner_control_version,stopped.owner_control_version);
+      const after=await getAutonomyControl(db);
+      assert.equal(after.owner_stopped,true);assert.equal(after.reason,'owner-stop');
+    }finally{db.close();}
+  }
+});
+test('null-safe CAS rejects concurrent source changes',async()=>{
+  const {AUTONOMY_CONTROL_CAS_PREDICATE,autonomyControlCasValues}=await import('../src/evolution/autonomy-control.js');
+  const db=sqliteD1();
+  try{
+    await setOwnerMaxAutonomy(db,{enabled:false,paused:true,source:'owner-ui',reason:'owner-stop'});
+    await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_remove(metadata_json,'$.source') WHERE bridge_id=?").bind('mel-autonomy-control').run();
+    const before=await getAutonomyControl(db);
+    const predicate=()=>db.prepare('SELECT COUNT(*) AS n FROM dev_bridge_state WHERE '+AUTONOMY_CONTROL_CAS_PREDICATE).bind(...autonomyControlCasValues(before)).first();
+    assert.equal(Number((await predicate()).n),1);
+    await db.prepare("UPDATE dev_bridge_state SET metadata_json=json_set(metadata_json,'$.source','owner-ui') WHERE bridge_id=?").bind('mel-autonomy-control').run();
+    assert.equal(Number((await predicate()).n),0);
+  }finally{db.close();}
+});

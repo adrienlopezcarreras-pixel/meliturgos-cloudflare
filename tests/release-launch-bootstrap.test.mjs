@@ -1742,3 +1742,29 @@ test('MAX2 release preflight is exact-SHA, read-only and never a launch or infer
  metadata.local_compute_telemetry.active_jobs=0;row.metadata=JSON.stringify(metadata);
  proof=await call();assert.equal(proof.local_readiness,'READY');assert.equal(proof.reason_detail,null);assert.equal(proof.activation_authorized,false);
 });
+
+test('MAX2 release pause does not turn legacy survival into a launch grant',async()=>{
+  const seen=[];
+  const DB={prepare(sql){assert.match(sql,/SELECT max\(timestamp\)/);return {first:async()=>({last:Date.now()-400*86400000})};}};
+  const request=new Request('https://mel.test/api/internal/release-launch-bootstrap',{method:'POST',
+    headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},body:JSON.stringify({phase:'pause'})});
+  const response=await maybeHandleReleaseLaunchBootstrap(request,{DB,MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,MEL_AUTONOMY_ENGINE:'MAX2_ONLY'},
+    {setControl:async(_db,patch)=>{seen.push(patch);return patch;},runAutonomyTick:async()=>assert.fail('no tick'),prepare:async()=>assert.fail('no launch')});
+  assert.equal(response.status,200);assert.equal((await response.json()).status,'RELEASE_PAUSED');
+  assert.equal(seen.length,1);assert.equal(seen[0].paused,true);
+  assert.equal(seen[0].max_autonomy,false);assert.equal(seen[0].launch_approved_sha,null);
+});
+test('release pause conflicts expose canonical reasons, never a successful pause or launch',async()=>{
+  for(const code of ['AUTONOMY_CONTROL_CHANGED','AUTONOMY_ROLLBACK_IN_PROGRESS',
+    'AUTONOMY_REPAIR_SCOPE_INVALID','MAX2_RELEASE_REAUTHORIZATION_REQUIRED']){
+    const request=new Request('https://mel.test/api/internal/release-launch-bootstrap',{method:'POST',
+      headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},body:JSON.stringify({phase:'pause'})});
+    const result=await maybeHandleReleaseLaunchBootstrap(request,{DB:{},MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,
+      MEL_AUTONOMY_ENGINE:'MAX2_ONLY'},{setControl:async()=>{throw Object.assign(Error('private fixture detail'),{code});},
+      prepare:async()=>assert.fail('must not launch'),runAutonomyTick:async()=>assert.fail('must not tick')});
+    assert.equal(result.status,409);
+    const body=await result.json();assert.equal(body.code,code);assert.equal(body.ok,false);
+    assert.equal(body.status,'RELEASE_PAUSE_CONFLICT');assert.equal(body.autonomy_started,false);
+    assert.equal(JSON.stringify(body).includes('private fixture detail'),false);
+  }
+});

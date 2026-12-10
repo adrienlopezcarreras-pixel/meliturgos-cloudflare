@@ -195,7 +195,7 @@ for PAUSE_ATTEMPT in $(seq 1 12); do
   fi
   echo "Launch pause propagation attempt ${PAUSE_ATTEMPT}/12 returned HTTP ${PAUSE_CODE}."
   if [ -s production-launch-pause.json ]; then
-    node -e 'const fs=require("fs"); const raw=fs.readFileSync("production-launch-pause.json","utf8"); try { const d=JSON.parse(raw); console.log(JSON.stringify({status:d?.status||null},null,2)); } catch { console.log(JSON.stringify({transient_non_json_response:raw.slice(0,240)})); }'
+    node -e 'const fs=require("fs"); const allowed=new Set(["RELEASE_PAUSED","RELEASE_PAUSE_FAILED","RELEASE_PAUSE_CONFLICT","AUTONOMY_CONTROL_CHANGED","AUTONOMY_ROLLBACK_IN_PROGRESS","AUTONOMY_REPAIR_SCOPE_INVALID","MAX2_RELEASE_REAUTHORIZATION_REQUIRED","BOOTSTRAP_AUTH_REQUIRED","CONFLICT"]); try {const d=JSON.parse(fs.readFileSync("production-launch-pause.json","utf8"));const safe=v=>allowed.has(v)?v:null;console.log(JSON.stringify({status:safe(d?.status),code:safe(d?.code),error:safe(d?.error)}));} catch {console.log("RELEASE_PAUSE_NON_JSON_RESPONSE");}'
   fi
   sleep 2
 done
