@@ -120,7 +120,7 @@ export async function readCompanionStatusFromD1(env, now = Date.now()) {
       ...(row?.platform === "windows" && online && freshSupervisor &&
         !row.archived_at &&
         ["NOT_RUN","NOT_CONFIGURED","CHECKING","INVALID_REMOTE_PAYLOAD","INVALID_REMOTE_CONTRACT",
-          "ENGINE_VERSION_REJECTED","CURRENT","SYNTAX_REJECTED","FAILED","RESTART_FAILED","UPDATED"].includes(row.engine_refresh_status)
+          "ENGINE_VERSION_REJECTED","CURRENT","SIGNATURE_REJECTED","SYNTAX_REJECTED","FAILED","RESTART_FAILED","UPDATED"].includes(row.engine_refresh_status)
         ? { engine_refresh_status: row.engine_refresh_status,
           ...(Number.isSafeInteger(row.engine_refresh_at) && row.engine_refresh_at > 0 &&
             row.engine_refresh_at <= supervisorSeen && row.engine_refresh_at <= now

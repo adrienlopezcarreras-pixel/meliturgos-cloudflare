@@ -153,12 +153,12 @@ test('engine refresh reports only bounded states from a fresh Windows supervisor
   const now=1_800_000_000_000;
   const pc={platform:'windows',last_seen_at:now-1,supervisor_seen:now-1,engine_refresh_at:now-10000};
   const states=['NOT_RUN','NOT_CONFIGURED','CHECKING','INVALID_REMOTE_PAYLOAD','INVALID_REMOTE_CONTRACT',
-    'ENGINE_VERSION_REJECTED','CURRENT','SYNTAX_REJECTED','FAILED','RESTART_FAILED','UPDATED'];
+    'ENGINE_VERSION_REJECTED','CURRENT','SIGNATURE_REJECTED','SYNTAX_REJECTED','FAILED','RESTART_FAILED','UPDATED'];
   const rows=[...states.map(engine_refresh_status=>({...pc,engine_refresh_status,engine_refresh_error:'PRIVATE_PATH_OR_TOKEN'})),
     {...pc,engine_refresh_status:'PRIVATE_PATH_OR_TOKEN'},
-    {...pc,engine_refresh_status:'FAILED',supervisor_seen:now-35000},
+    {...pc,engine_refresh_status:'SIGNATURE_REJECTED',supervisor_seen:now-35000},
     {...pc,engine_refresh_status:'FAILED',supervisor_seen:now+1},
-    {...pc,engine_refresh_status:'FAILED',platform:'android'},
+    {...pc,engine_refresh_status:'SIGNATURE_REJECTED',platform:'android'},
     {...pc,engine_refresh_status:'FAILED',last_seen_at:now-35000},
     {...pc,engine_refresh_status:'FAILED',archived_at:now-500},
     {...pc,engine_refresh_status:'CHECKING',engine_refresh_at:now+1}];
