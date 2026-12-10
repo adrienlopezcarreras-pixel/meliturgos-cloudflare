@@ -370,6 +370,10 @@ on:
       - 'tests/ci-mel-runtime-plan.test.mjs'
       - 'tests/ci-validation-policy.test.mjs'
       - 'tests/cloud-bridge-execution.test.mjs'
+      - 'src/dev/dev-bridge.js'
+      - 'src/dev/exact-candidate-snapshot.js'
+      - 'tests/exact-candidate-snapshot.test.mjs'
+      - 'tests/integration/dev-bridge.test.mjs'
       - 'tests/cloud-bridge-output-contract.test.mjs'
       - 'tests/cloud-first-autonomy.test.mjs'
       - 'tests/companion-dev-executor-controls.test.mjs'
@@ -599,6 +603,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     outputs:
+      bridge_windows: ${{ steps.plan.outputs.bridge_windows }}
       oauth: ${{ steps.plan.outputs.oauth }}
       evidence_roadmap: ${{ steps.plan.outputs.evidence_roadmap }}
       evidence_binder: ${{ steps.plan.outputs.evidence_binder }}
@@ -624,7 +629,7 @@ jobs:
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync,writeFileSync} from 'node:fs';
-          import {selectPlan,selectCampaigns,selectEvidenceCampaigns} from './scripts/ci/linux-contracts-plan.mjs';
+          import {selectPlan,selectCampaigns,selectEvidenceCampaigns,bridgeExactPaths} from './scripts/ci/linux-contracts-plan.mjs';
           const manual=process.env.CI_EVENT==='workflow_dispatch';
           let changed=[];
           if(!manual){
@@ -633,6 +638,7 @@ jobs:
             }
             changed=execFileSync('git',['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'...'+process.env.CI_HEAD],{maxBuffer:32*1024*1024}).toString().split('\0').filter(Boolean);
           }
+          appendFileSync(process.env.GITHUB_OUTPUT,'bridge_windows='+(!manual&&changed.some(p=>bridgeExactPaths.includes(p)))+'\n');
           const campaigns=selectCampaigns(changed,{manual});
           const evidence=selectEvidenceCampaigns(changed,{manual,baseRef:process.env.CI_BASE_REF||'main'});
           const evidenceMapping={roadmap:'roadmap-proof-backlog-ci',binder:'predeploy-binder-safety-ci',r2:'gen2-47-r2-byte-backup-ci'};
@@ -761,6 +767,30 @@ jobs:
     needs: contracts
     if: ${{ !cancelled() && needs.contracts.outputs.evidence_r2 == 'true' }}
     uses: ./.github/workflows/gen2-47-r2-byte-backup-ci.yml
+
+  exact-bridge-windows:
+    needs: contracts
+    if: needs.contracts.outputs.bridge_windows == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - name: Qualify exact committed Git bytes on Windows without a package build
+        shell: pwsh
+        env:
+          CI_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ($env:CI_HEAD.Length -ne 40 -or $env:CI_HEAD -cnotmatch '^[a-f0-9]+$' -or (git rev-parse HEAD) -cne $env:CI_HEAD) { throw 'BRIDGE_WINDOWS_SHA_MISMATCH' }
+          node --test tests/exact-candidate-snapshot.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test --test-name-pattern 'LocalDevBridge stages the exact approved commit' tests/integration/dev-bridge.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # Keep the original Node 24 OAuth environment and read-only dry-run.
   oauth:

@@ -1272,9 +1272,14 @@ export function pathMatches(pattern,path) {
  return new RegExp('^'+re+'$').test(path);
 }
 export const isolatedFixturePaths = ['tests/cloud-bridge-execution.test.mjs'];
+export const bridgeExactPaths = ["src/dev/dev-bridge.js","src/dev/exact-candidate-snapshot.js","tests/exact-candidate-snapshot.test.mjs","tests/integration/dev-bridge.test.mjs"];
+const bridgeExactTests = ['tests/exact-candidate-snapshot.test.mjs','tests/integration/dev-bridge.test.mjs','tests/cloud-bridge-execution.test.mjs'];
+const bridgeExactSyntax = ['src/dev/dev-bridge.js','src/dev/exact-candidate-snapshot.js'];
 export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
+ const bridgeExact=changed.some(p=>bridgeExactPaths.includes(p));
+ if(!manual&&bridgeExact&&changed.every(p=>bridgeExactPaths.includes(p)||isolatedFixturePaths.includes(p)))return {families:['exact-bridge-contracts'],tests:[...bridgeExactTests].sort(),zeroCostTests:[],syntax:[...bridgeExactSyntax],routingTests:[],install:true,ignoreScripts:false,security:true,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
  const eligible=families.filter(f=>manual||!f.branches||f.branches.includes(baseRef));
  const matched=eligible.filter(f=>all||changed.some(p=>f.paths.some(g=>pathMatches(g,p))));
@@ -1334,6 +1339,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
   if(max2Changed&&!max2Tests.length)throw Error('missing MAX2 laboratory tests');
   for(const t of max2Tests)tests.add(t);
  }
+ if(bridgeExact){for(const file of bridgeExactTests)tests.add(file);for(const file of bridgeExactSyntax)syntax.add(file);install=security=true;}
  for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
@@ -1368,7 +1374,7 @@ export function selectEvidenceCampaigns(changed,{manual=false,baseRef='main'}={}
 export function selectCampaigns(changed,{manual=false}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(manual)return {linux:true,evolution:false};
- const linux=changed.some(p=>isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
+ const linux=changed.some(p=>bridgeExactPaths.includes(p)||isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
  const evolution=changed.some(p=>evolutionPaths.some(g=>pathMatches(g,p)));
  // Unexpected or empty change sets fail closed rather than silently dropping a gate.
  const evidence=changed.some(p=>evidencePaths.some(g=>pathMatches(g,p)));

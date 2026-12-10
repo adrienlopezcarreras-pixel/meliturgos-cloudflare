@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
@@ -308,7 +308,7 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
  assert.equal(triggered.length,new Set(triggered).size);
  assert.equal(evolutionPaths.length,17);
  assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
@@ -322,7 +322,17 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.match(phase,/CI_HEAD: \$\{\{ github.event.pull_request.head.sha \}\}/);
  assert.equal((phase.match(/test "\$\(git rev-parse HEAD\)" = "\$CI_HEAD"/g)||[]).length,2);
  for(const line of legacy.split('\n').map(l=>l.trim()).filter(l=>l.startsWith('node --check ')||l.startsWith('run: node --test ')||['run: npm ci','run: npm run check','run: npm test','run: node scripts/runtime-security-gate.mjs','git checkout -B candidate/evolution-pr-ci HEAD'].includes(l)))assert.ok(phase.includes(line.replace(/^run: /,'')),line);
- assert.equal((entry.match(/runs-on:/g)||[]).length,1);
+ // A single Linux campaign plus the conditional, exact-SHA Windows Bridge proof.
+ assert.deepEqual([...entry.matchAll(/^    runs-on: (.+)$/gm)].map(m=>m[1]),['ubuntu-24.04','windows-2022']);
+ const windows=entry.slice(entry.indexOf('  exact-bridge-windows:'),entry.indexOf('  # Keep the original Node 24 OAuth'));
+ assert.match(windows,/needs: contracts/);
+ assert.match(windows,/if: needs\.contracts\.outputs\.bridge_windows == 'true'/);
+ assert.match(windows,/ref: \$\{\{ github.event.pull_request.head.sha \}\}/);
+ assert.match(windows,/BRIDGE_WINDOWS_SHA_MISMATCH/);
+ assert.match(windows,/node --test tests\/exact-candidate-snapshot\.test\.mjs/);
+ assert.match(windows,/node --test --test-name-pattern 'LocalDevBridge stages the exact approved commit' tests\/integration\/dev-bridge\.test\.mjs/);
+ assert.doesNotMatch(windows,/npm ci|npm test|publish|deploy/i);
+ assert.ok(entry.includes("bridge_windows='+(!manual&&changed.some(p=>bridgeExactPaths.includes(p)))"));
  assert.ok(phase.includes("!cancelled() && steps.plan.outputs.evolution == 'true'"));
  assert.ok(entry.includes("if: steps.plan.outputs.linux == 'true'"));
 });
@@ -563,4 +573,18 @@ test('Media workflow-definition-only changes qualify before merge, without repea
  assert.match(push,/branches:\n      - main\n/);
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.match(legacy,/run: npm test/);
+});
+
+test('exact local Bridge changes always qualify snapshot, integration and real cloud fixture together',()=>{
+ for(const file of bridgeExactPaths){
+  const p=select([file]);
+  assert.deepEqual(selectCampaigns([file]),{linux:true,evolution:false});
+  assert.deepEqual(p.families,['exact-bridge-contracts']);
+  assert.deepEqual(p.tests,['tests/cloud-bridge-execution.test.mjs','tests/exact-candidate-snapshot.test.mjs','tests/integration/dev-bridge.test.mjs']);
+  assert.ok(p.install&&p.security);assert.equal(p.full,false);
+ }
+ const combined=select([bridgeExactPaths[0],'src/devices/computer-companion-api.js']);
+ assert.ok(combined.tests.includes('tests/integration/dev-bridge.test.mjs'));
+ assert.ok(combined.tests.includes('tests/computer-companion-api.test.mjs'));
+ assert.ok(combined.install&&combined.security);
 });
