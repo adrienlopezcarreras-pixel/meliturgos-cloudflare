@@ -1788,7 +1788,8 @@ static class MelApp
     }
     static void ConfigureLocalObservationSession()
     {
-        if(!CanConfigureObservation()||!LocalObservationSession.EnsureRevocationEvents())throw new InvalidOperationException("VIA_OBSERVATION_LOCAL_SETUP_UNAVAILABLE");
+        if(!CanConfigureObservation())throw new InvalidOperationException("VIA_OBSERVATION_LOCAL_SETUP_UNAVAILABLE");
+        if(!LocalObservationSession.EnsureRevocationEvents())throw new InvalidOperationException("VIA_OBSERVATION_REVOCATION_EVENTS_UNAVAILABLE");
         long setupRevision=LocalObservationSession.Revision;
         using(var picker=new OpenFileDialog{Title="Sélectionner le binaire LITE approuvé",Filter="Exécutable Windows (*.exe)|*.exe",CheckFileExists=true,Multiselect=false}) {
             if(picker.ShowDialog()!=DialogResult.OK)return;
@@ -1850,7 +1851,11 @@ static class MelApp
         permissions.Click += delegate { using (var form = new PermissionsForm()) form.ShowDialog(); };
         localObservation.Click += delegate {
             try { ConfigureLocalObservationSession(); }
-            catch(Exception ex) { MessageBox.Show("Session de lecture refusée : "+ex.GetType().Name,"VIA LITE",MessageBoxButtons.OK,MessageBoxIcon.Warning); }
+            catch(Exception ex) {
+                string reason=ex.Message=="VIA_OBSERVATION_LOCAL_SETUP_UNAVAILABLE"?"La lecture LITE exige une session Windows interactive, un moteur local actif et aucune autorisation de contrôle distant active. Le contrôle distant existant n’a pas été modifié.":
+                    ex.Message=="VIA_OBSERVATION_REVOCATION_EVENTS_UNAVAILABLE"?"Les événements Windows nécessaires à la révocation de la session sont indisponibles.":ex.GetType().Name;
+                MessageBox.Show("Session de lecture refusée : "+reason,"VIA LITE",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
         };
         revokeObservation.Click += delegate { LocalObservationSession.Revoke(); };
 
@@ -2335,7 +2340,8 @@ class PermissionsForm : Form
 class BrokerPermissionsForm : Form
 {
     readonly ListBox grants=new ListBox(); readonly ListBox audit=new ListBox(); readonly Label status=new Label();
-    readonly Button create=new Button{Text="Autoriser PowerShell (1 h)",Width=190,Height=36,Enabled=false};
+    const long PermanentGrantMarker = 9007199254740991L;
+    readonly Button create=new Button{Text="Autoriser jusqu’à révocation",Width=220,Height=36,Enabled=false};
     readonly Button revoke=new Button{Text="Révoquer le droit sélectionné",Width=205,Height=36,Enabled=false};
     readonly ListBox devices=new ListBox();
     readonly Button bindDevice=new Button{Text="Associer ce PC",Width=145,Height=36,Enabled=false};
@@ -2365,6 +2371,12 @@ class BrokerPermissionsForm : Form
     string V(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)&&v!=null?Convert.ToString(v,System.Globalization.CultureInfo.InvariantCulture):"";}
     Dictionary<string,object> Obj(Dictionary<string,object> row,string key){object v;return row!=null&&row.TryGetValue(key,out v)?v as Dictionary<string,object>:null;}
     bool Ok(Dictionary<string,object> row){object v;return row!=null&&row.TryGetValue("ok",out v)&&v is bool&&(bool)v;}
+    bool IsPermanent(Dictionary<string,object> row){object v;long expiry;return row!=null&&row.TryGetValue("until_revoked",out v)&&v is bool&&(bool)v&&Int64.TryParse(V(row,"expires_at"),out expiry)&&expiry==PermanentGrantMarker;}
+    string GrantDuration(Dictionary<string,object> row){
+        if(IsPermanent(row))return "jusqu’à révocation";
+        long expiry;if(!Int64.TryParse(V(row,"expires_at"),out expiry))return "durée inconnue";
+        try{return "expire "+new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).AddMilliseconds(expiry).ToLocalTime().ToString("dd/MM/yyyy HH:mm");}catch{return "durée non vérifiée";}
+    }
     List<Dictionary<string,object>> Items(Dictionary<string,object> row,string key){
         object value;if(!Ok(row)||!row.TryGetValue(key,out value)||value==null||value is string||!(value is System.Collections.IEnumerable))throw new InvalidOperationException("Inventaire Broker non confirmé.");
         var result=new List<Dictionary<string,object>>();
@@ -2383,13 +2395,13 @@ class BrokerPermissionsForm : Form
             object canEnroll;if(!deviceInventory.TryGetValue("can_enroll",out canEnroll)||!(canEnroll is bool)||associated.Any(d=>String.IsNullOrEmpty(V(d,"device_id"))||!new string[]{"ACTIVE","REVOKED","MISSING","ROTATED","HALTED"}.Contains(V(d,"status"))))throw new InvalidOperationException("Inventaire appareils non confirmé.");
             RequireOwner(owner);
             foreach(var row in associated){deviceRows.Add(row);devices.Items.Add(V(row,"device_id")+" · "+V(row,"status"));}
-            foreach(var row in entries){rows.Add(row);grants.Items.Add(V(row,"scope")+" · "+V(row,"resource")+" · "+V(row,"effective_status")+" · expire "+V(row,"expires_at"));}
+            foreach(var row in entries){rows.Add(row);grants.Items.Add(V(row,"scope")+" · "+V(row,"resource")+" · "+V(row,"effective_status")+" · "+GrantDuration(row));}
             foreach(var row in events)audit.Items.Add(V(row,"action")+" · "+V(row,"actor")+" · "+V(row,"grant_id")+" · "+V(row,"at"));
             viewedOwner=owner;create.Enabled=true;revoke.Enabled=true;bindDevice.Enabled=(bool)canEnroll&&!String.IsNullOrEmpty(MelApp.ComputerId);unbindDevice.Enabled=deviceRows.Any(d=>V(d,"status")!="REVOKED");status.Text="Propriétaire : "+owner+" · "+rows.Count+" droit(s)";return true;
         }catch(Exception ex){ClearView();status.Text="Broker indisponible : "+ex.Message;return false;}
     }
     string JournalFingerprint(string owner,string device){
-        using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(MelApp.Json.Serialize(new string[]{brokerOrigin.AbsoluteUri,owner,device,"companion:powershell","3600"})))).Replace("-","").ToLowerInvariant();
+        using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(MelApp.Json.Serialize(new string[]{brokerOrigin.AbsoluteUri,owner,device,"companion:powershell","until_revoked:true"})))).Replace("-","").ToLowerInvariant();
     }
     string PendingKey(string path,out bool retry){
         retry=File.Exists(path);
@@ -2408,10 +2420,11 @@ class BrokerPermissionsForm : Form
         if(V(inventory,"schema")!="mel.permission-broker.grants/v1"||entries.Count!=1||V(entries[0],"owner")!=owner||V(entries[0],"id")!=id)throw new InvalidOperationException("Reçu absent de l'inventaire exact.");
         var found=entries[0];
         foreach(var field in new string[]{"scope","resource","device_id","status","created_at","expires_at","revoked_at"})if(V(found,field)!=V(grant,field))throw new InvalidOperationException("Reçu divergent de l'inventaire.");
+        if(IsPermanent(found)!=IsPermanent(grant))throw new InvalidOperationException("Durée permanente non confirmée dans l’inventaire.");
         if(revoked){
             if(V(grant,"status")!="REVOKED"||String.IsNullOrEmpty(V(grant,"revoked_at"))||events.Count(e=>V(e,"grant_id")==id&&V(e,"action")=="GRANT_REVOKED"&&V(e,"at")==V(grant,"revoked_at"))!=1)throw new InvalidOperationException("Révocation non journalisée.");
         }else{
-            if(events.Count(e=>V(e,"grant_id")==id&&V(e,"action")=="GRANT_CREATED"&&V(e,"actor")==V(grant,"issued_by")&&V(e,"at")==V(grant,"created_at")&&V(Obj(e,"details"),"scope")==V(grant,"scope")&&V(Obj(e,"details"),"resource")==V(grant,"resource")&&V(Obj(e,"details"),"device_id")==V(grant,"device_id")&&V(Obj(e,"details"),"expires_at")==V(grant,"expires_at"))!=1)throw new InvalidOperationException("Attribution non journalisée.");
+            if(events.Count(e=>V(e,"grant_id")==id&&V(e,"action")=="GRANT_CREATED"&&V(e,"actor")==V(grant,"issued_by")&&V(e,"at")==V(grant,"created_at")&&V(Obj(e,"details"),"scope")==V(grant,"scope")&&V(Obj(e,"details"),"resource")==V(grant,"resource")&&V(Obj(e,"details"),"device_id")==V(grant,"device_id")&&V(Obj(e,"details"),"expires_at")==V(grant,"expires_at")&&(!IsPermanent(grant)||IsPermanent(Obj(e,"details"))))!=1)throw new InvalidOperationException("Attribution non journalisée.");
             if(V(grant,"status")=="REVOKED"&&events.Count(e=>V(e,"grant_id")==id&&V(e,"action")=="GRANT_REVOKED"&&V(e,"at")==V(grant,"revoked_at"))!=1)throw new InvalidOperationException("Ancienne révocation non journalisée.");
         }
         RequireOwner(owner);
@@ -2464,7 +2477,7 @@ class BrokerPermissionsForm : Form
     }
     void CreateGrant(){
         if(viewedOwner==null||String.IsNullOrWhiteSpace(MelApp.ComputerId))return;
-        if(MessageBox.Show("Attribuer à cet appareil un droit PowerShell valable une heure ? Une demande non confirmée sera reprise avec le même identifiant.","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        if(MessageBox.Show("Attribuer à cet appareil un droit PowerShell permanent jusqu’à révocation ? Une demande non confirmée sera reprise avec le même identifiant.","Permission Broker",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         var owner=viewedOwner;var device=MelApp.ComputerId;create.Enabled=false;revoke.Enabled=false;
         try{
             RequireOwner(owner);
@@ -2476,10 +2489,10 @@ class BrokerPermissionsForm : Form
                     try{acquired=gate.WaitOne(0);}catch(AbandonedMutexException){acquired=true;}
                     if(!acquired)throw new InvalidOperationException("Demande déjà en cours.");
                     bool retry;var key=PendingKey(path,out retry);RequireOwner(owner);
-                    var payload=new Dictionary<string,object>{{"scope","companion:powershell"},{"resource",device},{"device_id",device},{"ttl_seconds",3600}};
+                    var payload=new Dictionary<string,object>{{"scope","companion:powershell"},{"resource",device},{"device_id",device},{"until_revoked",true}};
                     var receipt=Api("/grants","POST",MelApp.Json.Serialize(payload),owner,key);var grant=Obj(receipt,"grant");object replayed;
                     long created,expires;
-                    if(!Ok(receipt)||!receipt.TryGetValue("replayed",out replayed)||!(replayed is bool)||((bool)replayed&&!retry)||V(grant,"scope")!="companion:powershell"||V(grant,"resource")!=device||V(grant,"device_id")!=device||!Int64.TryParse(V(grant,"created_at"),out created)||!Int64.TryParse(V(grant,"expires_at"),out expires)||expires-created!=3600000||!(V(grant,"status")=="ACTIVE"||V(grant,"status")=="REVOKED"))throw new InvalidOperationException("Attribution non confirmée.");
+                    if(!Ok(receipt)||!receipt.TryGetValue("replayed",out replayed)||!(replayed is bool)||((bool)replayed&&!retry)||V(grant,"scope")!="companion:powershell"||V(grant,"resource")!=device||V(grant,"device_id")!=device||!Int64.TryParse(V(grant,"created_at"),out created)||!Int64.TryParse(V(grant,"expires_at"),out expires)||!IsPermanent(grant)||!(V(grant,"status")=="ACTIVE"||V(grant,"status")=="REVOKED"))throw new InvalidOperationException("Attribution non confirmée.");
                     VerifyGrant(grant,owner,false);
                     File.Delete(path);
                     var active=V(grant,"status")=="ACTIVE"&&expires>(DateTime.UtcNow.Ticks-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc).Ticks)/TimeSpan.TicksPerMillisecond;
