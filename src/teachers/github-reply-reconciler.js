@@ -165,7 +165,7 @@ export async function reconcileRuntimeTeacherReplies({ repository, env = {}, fet
   // Focused MAX2 ticks must reconcile their own pending review without mutating
   // another mission. Filter before the pending-list limit, not after it.
   const scoped = onlyJobId ? {
-    list: async () => { const job = await repository.get(onlyJobId); return job ? [job] : []; },
+    list: async () => (await repository.list()).filter(job => job.id === onlyJobId),
     get: async id => id === onlyJobId ? repository.get(id) : null,
     update: async (id, patch, options) => {
       if (id !== onlyJobId) throw Object.assign(new Error('TEACHER_FOCUS_MISMATCH'),{code:'TEACHER_FOCUS_MISMATCH'});
