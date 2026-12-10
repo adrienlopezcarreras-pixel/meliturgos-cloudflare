@@ -58,7 +58,7 @@ Préparer les changements cohérents et leurs tests avant un seul envoi de branc
 
 - API Git : créer blobs, arbre et commit du lot, puis mettre à jour uniquement la branche de travail après vérification du HEAD. Préserver les commits concurrents.
 - Git local : tester le lot, puis utiliser `node scripts/ci/publish-atomic-pr-batch.mjs <SHA-local> <SHA-distant>` en simulation, ajouter `--apply` pour publier. Aucun force-push ni publication sur main/candidate/release.
-- Audit CI en lecture seule : `node scripts/ci/audit-workflow-fanout.mjs runs.json` sur un export GitHub Actions. Distinguer nouveaux SHA, relances et répétitions exactes ; ne pas assimiler annulations et minutes facturées.
+- Audit CI en lecture seule : `node scripts/ci/audit-workflow-fanout.mjs runs.json` sur un export GitHub Actions. Distinguer nouveaux SHA, relances et répétitions exactes ; ne pas assimiler annulations et minutes facturées. Option `--jobs jobs.json` : tableau de pages exactes `{run_id,run_attempt,total_count,jobs}` de l'API jobs par tentative ; mesurer le temps runner observé, les pages manquantes et les secondes des runs annulés, jamais une facture.
 - Garder toutes les qualifications du SHA exact. En cas d'échec, corriger la cause et regrouper les correctifs connus ; ne jamais masquer un échec.
 
 Le premier agent qui a réellement fini avec les garde-fous applicables verts a priorité à la promotion. Si un autre agent a déjà intégré ou promu le même arbre, ne pas créer de doublon.
