@@ -4,7 +4,7 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-export const validationOnlyPaths = [".github/workflows/windows-release-build.yml","scripts/ci/windows-validation-plan.mjs","tests/ci-windows-validation-plan.test.mjs","scripts/ci/windows-postmerge-validation-reuse.mjs","tests/ci-windows-postmerge-validation-reuse.test.mjs"];
+export const validationOnlyPaths = [".github/workflows/windows-release-build.yml","scripts/ci/windows-validation-plan.mjs","tests/ci-windows-validation-plan.test.mjs","scripts/ci/windows-postmerge-validation-reuse.mjs","tests/ci-windows-postmerge-validation-reuse.test.mjs","tests/windows/local-store-signing.ps1"];
 const workflow='.github/workflows/windows-release-build.yml';
 const shaOk=s=>/^[a-f0-9]{40}$/.test(s||'')&&!/^0+$/.test(s);
 const success=x=>x?.status==='completed'&&x?.conclusion==='success';
@@ -22,6 +22,8 @@ export function syntaxProofKey({expectedSha,git=(args)=>execFileSync('git',args,
   return hash.digest('hex');
  }catch{onUnavailable('RUNTIME_PROOF_UNAVAILABLE');return '';}
 }
+const localSigningFixture='tests/windows/local-store-signing.ps1';
+const localSigningSteps=["Reject invalid local-store signing inputs without private key access","Verify local-store signing with disposable CI certificate"];
 const required=['Prove exact checkout','Parse PowerShell sources','Build unsigned package','Verify release package','Prove archive metadata matches the packaged SHA','Upload Windows release artifacts'];
 export async function findPriorWindowsValidation({event,branch,changed,sha,before,repository,token,syntaxKey=null,fetchImpl=fetch}={}){
  const no=reason=>({reused:false,reason});
@@ -30,7 +32,7 @@ export async function findPriorWindowsValidation({event,branch,changed,sha,befor
  if(event!=='push'||branch!=='main'||repository!=='adrienlopezcarreras-pixel/meliturgos-cloudflare'||!token||!shaOk(sha)||!shaOk(before)||!Array.isArray(changed)||!changed.length||changed.some(p=>typeof p!=='string'||(!parseOnly&&!validationOnlyPaths.includes(p))))return no('NOT_ISOLATED_MAIN_VALIDATION_CHANGE');
  return verifyExactMergedPrQualification({sha,before,repository,token,fetchImpl,
   missingReason:'EXACT_TREE_EVIDENCE_UNAVAILABLE',
-  jobPolicy:(jobs,run)=>hasSuccessfulQualificationJob(jobs,run,'package',required)&&(!parseOnly||hasSuccessfulQualificationJob(jobs,run,'contract',['Repository syntax [proof '+syntaxKey+']'])),
+  jobPolicy:(jobs,run)=>hasSuccessfulQualificationJob(jobs,run,'package',changed.includes(localSigningFixture)?[...required,...localSigningSteps]:required)&&(!parseOnly||hasSuccessfulQualificationJob(jobs,run,'contract',['Repository syntax [proof '+syntaxKey+']'])),
   artifactPolicy:a=>a.name?.match(/^MEL-Windows-pull_request-\d+\.\d+\.\d+-([a-f0-9]{40})$/)?.[1],
   makeEvidence:({sha,checked,tree,run,pr})=>parseOnly?
    {reused:true,reason:'IDENTICAL_TREE_PR_SOURCE_PARSE_ONLY',main_sha:sha,qualified_sha:checked,tree,run_id:run.id,pr:pr.number,syntax_key:syntaxKey}:

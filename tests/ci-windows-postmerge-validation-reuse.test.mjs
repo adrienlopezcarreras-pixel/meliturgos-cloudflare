@@ -8,7 +8,7 @@ function fixture(){
  const commit={sha,tree:{sha:tree},parents:[{sha:before}]};
  const pr={number:1,merged_at:'2026-12-09',state:'closed',merge_commit_sha:sha,base:{ref:'main',repo},head:{sha:head,repo}};
  const run={...ok,id:9,run_attempt:1,event:'pull_request',path:'.github/workflows/windows-release-build.yml',head_sha:head,repository:repo,head_repository:repo};
- const job={...ok,name:'package',run_id:9,steps:['Prove exact checkout','Parse PowerShell sources','Build unsigned package','Verify release package','Prove archive metadata matches the packaged SHA','Upload Windows release artifacts'].map(name=>({...ok,name}))};
+ const job={...ok,name:'package',run_id:9,steps:['Prove exact checkout','Parse PowerShell sources','Build unsigned package','Verify release package','Prove archive metadata matches the packaged SHA','Upload Windows release artifacts','Reject invalid local-store signing inputs without private key access','Verify local-store signing with disposable CI certificate'].map(name=>({...ok,name}))};
  const contract={...ok,name:'contract',run_id:9,steps:[{...ok,name:'Repository syntax [proof '+'f'.repeat(64)+']'}]};
  const artifact={name:'MEL-Windows-pull_request-1.2.3-'+qualified,expired:false,size_in_bytes:100};
  const merge={sha:qualified,tree:{sha:tree},parents:[{sha:before},{sha:head}]};
@@ -126,4 +126,24 @@ test('workflow only bypasses redundant native and triad jobs together after exac
  assert.ok(w.includes("if(event==='push' && plan.package && plan.triad && plan.shared_windows)"));
  assert.ok(w.includes('if(evidence.reused)Object.assign(plan,{package:false,ui:false,triad:false,shared_windows:false})'));
  assert.ok(w.includes('findPriorServerFenceQualification'));
+});
+
+
+test('isolated local signing fixture reuses only complete exact-tree signing qualification',async()=>{
+ const fixturePath='tests/windows/local-store-signing.ps1', requiredSigning=["Reject invalid local-store signing inputs without private key access","Verify local-store signing with disposable CI certificate"];
+ const f=fixture();f.args.changed=[fixturePath];
+ f.job.steps=f.job.steps.filter(step=>!requiredSigning.includes(step.name));
+ assert.ok(validationOnlyPaths.includes(fixturePath));
+ assert.equal((await findPriorWindowsValidation(f.args)).reused,false,'missing signing steps');
+ f.job.steps.push(...requiredSigning.map(name=>({...ok,name})));
+ assert.equal((await findPriorWindowsValidation(f.args)).reused,true);
+ for(const name of requiredSigning){
+  const step=f.job.steps.find(s=>s.name===name);step.conclusion='skipped';
+  assert.equal((await findPriorWindowsValidation(f.args)).reused,false,name);
+  step.conclusion='success';
+ }
+ assert.equal((await findPriorWindowsValidation({...f.args,changed:[fixturePath,'scripts/sign-windows-release.ps1']})).reused,false);
+ assert.equal((await findPriorWindowsValidation({...f.args,changed:[fixturePath,'src/index.js']})).reused,false);
+ f.merge.tree.sha='f'.repeat(40);
+ assert.equal((await findPriorWindowsValidation(f.args)).reused,false,'different tree');
 });
