@@ -40,10 +40,12 @@ test('GEN2-59 signing is secret-backed and happens before release hashing', asyn
   assert.match(sign, /Set-AuthenticodeSignature/);
   assert.doesNotMatch(sign, /EphemeralKeySet/);
   assert.match(sign, /X509KeyStorageFlags\]::UserKeySet/);
-  assert.match(sign, /X509KeyStorageFlags\]::Exportable/);
+  assert.doesNotMatch(sign, /X509KeyStorageFlags\]::Exportable/);
   assert.match(sign, /\.Dispose\(\)/);
   assert.match(sign, /WINDOWS_SIGN_PRIVATE_KEY_MISSING/);
-  assert.match(sign, /Remove-Item -Force \$tempPfx/);
+  assert.doesNotMatch(sign, /WriteAllBytes|\$tempPfx/);
+  assert.match(sign, /\[Array\]::Clear\(\$pfxBytes/);
+  assert.match(sign, /WINDOWS_SIGN_UNEXPECTED_SIGNER/);
 });
 
 test('GEN2-59 verifier fails closed on package, manifest and file checksum drift', async () => {
