@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
-import {normalizeMax2CutoverRequest} from '../src/evolution/max2-owner-cutover.js';
+import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
+import {normalizeMax2CutoverRequest,sealMax2OwnerCutover} from '../src/evolution/max2-owner-cutover.js';
 const d=()=>({ok:true,code:'MAX2_INITIAL_CUTOVER_DRAFT',executionPolicy:'LOCAL_ONLY',activation_authorized:false,provider_invocation_attempted:false,
   device_id:'pc-local',profile:'light',owner_control_version:2,draft:{schema:'mel.max2.cutover-request/v1',confirm:false,
   jobId:'job-1',candidateSha:'a'.repeat(40),workerSha:'b'.repeat(40),teacherRequestId:'review-1',executionPolicy:'LOCAL_ONLY',localPublication:false}});
@@ -38,6 +38,32 @@ test('browser source parses and confirmation is never preselected',()=>{
   assert.doesNotMatch(MAX2_MANDATE_MARKUP,/type="checkbox" checked/);
 });
 
+function sealedReply(request){
+  const cutover=normalizeMax2CutoverRequest(request.max2_cutover);
+  const control={owner_control_version:3,launch_gate_digest:'f'.repeat(64),updated_at:100000};
+  return {ok:true,persisted:true,control:{...control,max2_cutover:sealMax2OwnerCutover(cutover,control)}};
+}
+test('exact sealed local mandate receipt is verified and all reviewed fields are bound',()=>{
+  const request=buildMax2LocalMandate(d(),e());
+  assert.equal(matchesMax2MandateReceipt(sealedReply(request),request),true);
+  for(const mutate of [
+    r=>r.ok=false,r=>r.persisted=false,r=>r.control.owner_control_version++,
+    r=>r.control.max2_cutover.teacherRequestId='different-review',
+    r=>r.control.max2_cutover.safetyReviewDigest='d'.repeat(64),
+    r=>r.control.max2_cutover.localPublication=true,
+    r=>r.control.max2_cutover.executionPolicy='METERED_CLOUD',
+    r=>r.control.max2_cutover.repairRevisionDigest='a'.repeat(64),
+    r=>r.control.max2_cutover.launchGateDigest='invalid',
+    r=>r.control.max2_cutover.expiresAt++,
+    r=>r.control.max2_cutover.modelSpecs.reverse(),
+    r=>r.control.max2_cutover.modelSpecs[0].modelDigest='f'.repeat(64),
+    r=>r.control.max2_cutover.modelSpecs[1].deviceId='other-pc',
+    r=>r.control.max2_cutover.modelSpecs[0].reservedNeurons=1,
+    r=>r.control.max2_cutover.implementationSpec.outputLimit++,
+    r=>r.control.max2_cutover.implementationSpec=null
+  ]){const reply=sealedReply(request);mutate(reply);assert.equal(matchesMax2MandateReceipt(reply,request),false);}
+});
+
 const readyState=()=>({ok:true,runtime_configuration:{engine:'MAX2_ONLY',sha_match:true},
   control:{paused:false,max_autonomy:true,owner_stopped:false},
   max2_local_admission:{local_readiness:'READY',runtime_enabled:true,local_runtime_enabled:true},
@@ -54,7 +80,7 @@ test('discovery only selects one canonical Teacher-approved active mission',()=>
   const s=readyState();s.max2_local_admission={local_readiness:'WAIT',reason:'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED'};
   assert.match(discoverMax2MandateMission(s).note,/MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED/);
 });
-function uiFixture({fresh=d(),confirm=true,state=null,draftRead=null}={}){
+function uiFixture({fresh=d(),confirm=true,state=null,draftRead=null,postReply=sealedReply,refresh=async()=>{}}={}){
   const nodes=new Map();
   const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,disabled:false,hidden:false,textContent:'',open:false,
     events:{},addEventListener(k,v){this.events[k]=v;},focus(){},reset(){},showModal(){this.open=true;},close(){this.open=false;this.events.close?.();}});return nodes.get(id);};
@@ -63,8 +89,8 @@ function uiFixture({fresh=d(),confirm=true,state=null,draftRead=null}={}){
   const timers={set(fn,ms){assert.equal(ms,10000);const id=++timerId;pending.set(id,fn);return id;},clear(id){pending.delete(id);}};
   const tick=async()=>{assert.equal(pending.size,1);const [id,fn]=pending.entries().next().value;pending.delete(id);await fn();};
   const jfetch=async(url,opts)=>{if(url==='/api/gen2/autonomy/state'){stateCalls.push({url,opts});return typeof state==='function'?await state():state;}calls.push({url,opts});if(opts.method==='GET'){const attempt=gets++;return draftRead?await draftRead(attempt):attempt===0?d():fresh;}
-    return {persisted:true,control:{max2_cutover:JSON.parse(opts.body).max2_cutover}};};
-  mountMax2Mandate({getElementById:el},jfetch,async()=>{},()=>confirm,timers);
+    return postReply(JSON.parse(opts.body));};
+  mountMax2Mandate({getElementById:el},jfetch,refresh,()=>confirm,timers);
   async function prepare(){
     await el('melFullMax2Mandate').onclick();el('max2MandateJob').value='job-1';await el('max2MandateRead').onclick();
     const evidence=e();
@@ -296,4 +322,20 @@ test('initial transport failure recovers automatically and repeated failures are
   for(let i=0;i<3;i++)await offline.tick();
   assert.equal(offline.pending.size,0);assert.equal(offline.stateCalls.length,4);
   assert.deepEqual(offline.calls,[]);assert.equal(offline.el('max2MandateSend').disabled,true);
+});
+
+test('uncertain receipt is never announced as recorded or automatically resubmitted',async()=>{
+  const f=uiFixture({postReply:request=>{const reply=sealedReply(request);reply.control.max2_cutover.implementationSpec.modelDigest='a'.repeat(64);return reply;}});
+  await f.prepare();await f.el('max2MandateSend').onclick();
+  assert.match(f.el('max2MandateNote').textContent,/mandat exact non confirmé/);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
+});
+test('dashboard refresh failure cannot erase an already verified mandate receipt',async()=>{
+  const f=uiFixture({refresh:async()=>{throw Error('offline');}});
+  await f.prepare();await f.el('max2MandateSend').onclick();
+  assert.match(f.el('max2MandateNote').textContent,/Mandat enregistré/);
+  assert.match(f.el('max2MandateNote').textContent,/Actualisation du tableau de bord indisponible/);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
 });
