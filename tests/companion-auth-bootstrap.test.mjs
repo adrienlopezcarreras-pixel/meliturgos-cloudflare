@@ -944,7 +944,10 @@ test('canonical release captures asset source evidence without changing the exis
   assert.match(lane,/continue-on-error: true/);
   assert.match(lane,/secrets\.COMPANION_CLOUDFLARE_READONLY_TOKEN/);
   assert.doesNotMatch(lane,/secrets\.CLOUDFLARE_API_TOKEN|wrangler deploy/);
-  assert.match(workflow.slice(artifact),/path: companion-asset-source-receipt\.json/);
+  const staging=workflow.indexOf('name: Stage verified published Companion engine for this exact release');
+  assert.ok(staging>=0&&staging<capture);
+  const upload=workflow.slice(artifact,workflow.indexOf('\n      - name:',artifact));
+  assert.match(upload,/path: \|\r?\n\s+companion-asset-source-receipt\.json\r?\n\s+companion-signed-deployment-input\.json\r?\n/);
 });
 
 test('canonical observation is separate from owner dispatch and uses no deployment credential',()=>{
