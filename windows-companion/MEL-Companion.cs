@@ -732,21 +732,97 @@ static class MelApp
         return match.Success && System.Version.TryParse(match.Groups[1].Value, out version) ? version : null;
     }
 
+    // An external signer can append a signature to the packaged PS1 after
+    // compilation. Require exact embedded source bytes plus signature only.
+    static bool MatchesEmbeddedEngineBody(byte[] embedded, byte[] sidecar)
+    {
+        if (embedded == null || sidecar == null || embedded.Length == 0 ||
+            sidecar.Length > MaxEnginePayloadBytes || sidecar.Length < embedded.Length) return false;
+        for (int i = 0; i < embedded.Length; i++)
+            if (embedded[i] != sidecar[i]) return false;
+        if (embedded.Length == sidecar.Length) return true;
+        try
+        {
+            string body = DecodeEnginePayload(embedded);
+            if (body.IndexOf("# SIG # Begin signature block", StringComparison.Ordinal) >= 0 ||
+                body.IndexOf("# SIG # End signature block", StringComparison.Ordinal) >= 0) return false;
+            string tail = new UTF8Encoding(false, true).GetString(sidecar, embedded.Length, sidecar.Length - embedded.Length);
+            var match = System.Text.RegularExpressions.Regex.Match(tail,
+                @"\A((?:\r\n|\n){0,2})# SIG # Begin signature block(?:\r\n|\n)((?:# [A-Za-z0-9+/=]+(?:\r\n|\n))+)# SIG # End signature block(?:\r\n|\n)?\z");
+            if (!match.Success || (match.Groups[1].Length == 0 && !body.EndsWith("\n", StringComparison.Ordinal))) return false;
+            var payload = String.Concat(match.Groups[2].Value.Split(new[] { "\r\n", "\n" },
+                StringSplitOptions.RemoveEmptyEntries).Select(line => line.Substring(2)));
+            byte[] decoded = Convert.FromBase64String(payload);
+            return decoded.Length > 0 && Convert.ToBase64String(decoded) == payload;
+        }
+        catch { return false; }
+    }
+
+    // Only an intentionally unsigned development build can use an unsigned
+    // embedded fixture. Invalid executable signatures fail closed.
+    static int ReadExecutableSignatureState()
+    {
+        try
+        {
+            string safe = Application.ExecutablePath.Replace("'", "''");
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"));
+            psi.Arguments = "-NoProfile -NonInteractive -Command \"$s=Get-AuthenticodeSignature -LiteralPath '" + safe +
+                "';if($s.Status -eq 'Valid' -and $null -ne $s.SignerCertificate){exit 0}elseif($s.Status -eq 'NotSigned'){exit 41}else{exit 42}\"";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            using (var process = Process.Start(psi))
+            {
+                if (process == null) return 42;
+                if (!process.WaitForExit(10000))
+                {
+                    try { process.Kill(); } catch { }
+                    return 42;
+                }
+                return process.ExitCode == 0 || process.ExitCode == 41 ? process.ExitCode : 42;
+            }
+        }
+        catch { return 42; }
+    }
+
     static void InstallEmbeddedEngine()
     {
         var embedded = Convert.FromBase64String(CompanionB64);
-        var embeddedVersion = ReadEngineVersion(Encoding.UTF8.GetString(embedded));
+        var embeddedVersion = ReadEngineVersion(DecodeEnginePayload(embedded));
         if (embeddedVersion == null) throw new InvalidDataException("MEL_EMBEDDED_ENGINE_VERSION_INVALID");
         if (File.Exists(CompanionPath))
         {
             var installedVersion = ReadEngineVersion(File.ReadAllText(CompanionPath));
             if (installedVersion == null || installedVersion.CompareTo(embeddedVersion) >= 0) return;
         }
-
-        var temp = CompanionPath + ".install-" + Guid.NewGuid().ToString("N") + ".tmp";
+        int signatureState = ReadExecutableSignatureState();
+        if (signatureState != 0 && signatureState != 41)
+            throw new InvalidDataException("MEL_EMBEDDED_EXECUTABLE_SIGNATURE_INVALID");
+        bool signedRelease = signatureState == 0;
+        var temp = CompanionPath + ".install-" + Guid.NewGuid().ToString("N") + ".ps1";
         try
         {
-            File.WriteAllBytes(temp, embedded);
+            byte[] candidate = embedded;
+            if (signedRelease)
+            {
+                string sidecar = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "MEL-Computer-Companion.ps1");
+                if (!String.Equals(Path.GetFullPath(sidecar), Path.GetFullPath(CompanionPath), StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(sidecar))
+                {
+                    var info = new FileInfo(sidecar);
+                    if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new InvalidDataException("MEL_EMBEDDED_ENGINE_SIDECAR_INVALID");
+                    using (var stream = File.Open(sidecar, FileMode.Open, FileAccess.Read, FileShare.Read))
+                        candidate = ReadEnginePayload(stream, stream.Length);
+                    if (!MatchesEmbeddedEngineBody(embedded, candidate))
+                        throw new InvalidDataException("MEL_EMBEDDED_ENGINE_SIDECAR_MISMATCH");
+                }
+            }
+            File.WriteAllBytes(temp, candidate);
+            if (signedRelease && !ValidateEnginePublisher(temp))
+                throw new InvalidDataException("MEL_EMBEDDED_ENGINE_SIGNATURE_INVALID");
+            if (!ValidatePowerShellFile(temp) || !File.ReadAllBytes(temp).SequenceEqual(candidate))
+                throw new InvalidDataException("MEL_EMBEDDED_ENGINE_STAGING_INVALID");
             if (!File.Exists(CompanionPath)) File.Move(temp, CompanionPath);
             else
             {

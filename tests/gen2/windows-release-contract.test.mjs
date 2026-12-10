@@ -369,3 +369,15 @@ test('native engine refresh preserves downloaded signed bytes instead of re-enco
   assert.ok(refresh.indexOf('File.WriteAllBytes(temp, latestBytes)') < refresh.indexOf('ValidateEnginePublisher(temp)'));
   assert.ok(refresh.indexOf('ValidateEnginePublisher(temp)') < refresh.indexOf('File.Replace(temp, CompanionPath'));
 });
+
+test('native initial signed install requires exact engine body and verified publisher', async () => {
+  const s = await read('windows-companion/MEL-Companion.cs');
+  const body = s.slice(s.indexOf('static void InstallEmbeddedEngine()'), s.indexOf('public static void InstallFiles(bool startup)'));
+  assert.ok(body.includes('ReadExecutableSignatureState()'));
+  assert.ok(body.includes('MatchesEmbeddedEngineBody(embedded, candidate)'));
+  assert.ok(body.includes('ReadEnginePayload(stream, stream.Length)'));
+  assert.ok(body.includes('signedRelease && !ValidateEnginePublisher(temp)'));
+  assert.ok(body.indexOf('ValidateEnginePublisher(temp)') < body.indexOf('File.Move(temp, CompanionPath)'));
+  assert.ok(body.indexOf('ValidatePowerShellFile(temp)') < body.indexOf('File.Replace(temp, CompanionPath'));
+  assert.ok(body.includes('installedVersion.CompareTo(embeddedVersion) >= 0'));
+});
