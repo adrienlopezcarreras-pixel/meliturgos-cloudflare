@@ -2663,7 +2663,7 @@ function Get-SignedCatalogExecutable($item) {
     if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate=[string]$item.ExtendedProperty("System.ParsingPath") }
     if ($candidate -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetExtension($candidate) -ine ".exe") { return $null }
     $full=[IO.Path]::GetFullPath($candidate)
-    $windows=[IO.Path]::GetFullPath($env:WINDIR).TrimEnd("\\") + "\\"
+    $windows=[IO.Path]::GetFullPath($env:WINDIR).TrimEnd([char]92) + [char]92
     if ($full.StartsWith($windows,[StringComparison]::OrdinalIgnoreCase)) { return $null }
     $leaf=[IO.Path]::GetFileNameWithoutExtension($full)
     if ($leaf -in @("powershell","pwsh","cmd","wscript","cscript","mshta","rundll32","regsvr32","mmc","WindowsTerminal","OpenConsole","regedit","taskmgr","msiexec","runas","MEL-Companion","MEL-Computer-Companion")) { return $null }
