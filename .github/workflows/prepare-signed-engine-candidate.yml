@@ -1,0 +1,120 @@
+name: prepare-signed-engine-candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact SHA of the previously signed Windows release
+        required: true
+        type: string
+      version:
+        description: Exact desktop version of that release
+        required: true
+        type: string
+      approved_publisher:
+        description: Independently approved signer thumbprint (uppercase hexadecimal)
+        required: true
+        type: string
+      approved_engine_sha256:
+        description: Independently approved exact signed engine SHA-256
+        required: true
+        type: string
+      approval:
+        description: Type PREPARE_SIGNED_ENGINE (candidate only, not production)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      APPROVED_PUBLISHER: ${{ inputs.approved_publisher }}
+      APPROVED_ENGINE_SHA256: ${{ inputs.approved_engine_sha256 }}
+      APPROVAL: ${{ inputs.approval }}
+    steps:
+      - name: Require owner approval
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = "workflow_dispatch"
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$APPROVAL" = "PREPARE_SIGNED_ENGINE"
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$APPROVED_PUBLISHER" =~ ^[0-9A-F]{40}$ ]]
+          [[ "$APPROVED_ENGINE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+      - name: Checkout exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.expected_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prove source and signed release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          git merge-base --is-ancestor "$EXPECTED_SHA" refs/remotes/origin/main
+          tag="mel-companion-windows-v$RELEASE_VERSION-${EXPECTED_SHA:0:12}"
+          tag_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          test "$tag_commit" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain --untracked-files=all -- dist assets/MEL-Computer-Companion.ps1)"
+          test -z "$(git ls-files --others --ignored --exclude-standard -- dist)"
+          printf 'RELEASE_TAG=%s\nTAG_COMMIT=%s\n' "$tag" "$tag_commit" >> "$GITHUB_ENV"
+      - name: Validate release metadata before downloading exact assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/signed-release-input" "$RUNNER_TEMP/signed-engine-input"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/signed-release-info.json"
+          python3 - "$RUNNER_TEMP/signed-release-info.json" <<'PY'
+          import importlib.util, os, sys
+          from pathlib import Path
+          spec=importlib.util.spec_from_file_location("verifier","scripts/verify-windows-release-package.py")
+          verifier=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(verifier)
+          path=Path(sys.argv[1])
+          verifier.require(path.stat().st_size<=verifier.MAX_MANIFEST,"WINDOWS_PACKAGE_METADATA_LIMIT")
+          verifier.verify_release_identity(verifier.parse_json(path.read_bytes()),
+              os.environ["EXPECTED_SHA"],os.environ["RELEASE_VERSION"],os.environ["TAG_COMMIT"])
+          PY
+          package="MEL-Windows-$RELEASE_VERSION"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$package.zip" --pattern "$package.release.json" \
+            --dir "$RUNNER_TEMP/signed-release-input"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern MEL-Computer-Companion.ps1 --pattern signed-engine-receipt.json \
+            --dir "$RUNNER_TEMP/signed-engine-input"
+      - name: Prepare isolated signed asset candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="MEL-Windows-$RELEASE_VERSION"
+          python3 scripts/verify-windows-release-package.py \
+            --zip "$RUNNER_TEMP/signed-release-input/$package.zip" \
+            --metadata "$RUNNER_TEMP/signed-release-input/$package.release.json" \
+            --sha "$EXPECTED_SHA" --version "$RELEASE_VERSION" \
+            --engine-stage "$RUNNER_TEMP/signed-engine-input" \
+            --release-info "$RUNNER_TEMP/signed-release-info.json" --tag-commit "$TAG_COMMIT" \
+            --repo-root "$GITHUB_WORKSPACE" --prepare-dist "$RUNNER_TEMP/signed-engine-candidate" \
+            --approved-publisher "$APPROVED_PUBLISHER" \
+            --approved-engine-sha256 "$APPROVED_ENGINE_SHA256"
+          test -z "$(git status --porcelain --untracked-files=all -- dist assets/MEL-Computer-Companion.ps1)"
+      - name: Preserve candidate and receipt without deployment
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: MEL-Signed-Dist-Candidate-${{ inputs.expected_sha }}
+          path: ${{ runner.temp }}/signed-engine-candidate/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 7
