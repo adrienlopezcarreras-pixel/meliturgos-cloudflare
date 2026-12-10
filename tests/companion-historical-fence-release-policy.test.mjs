@@ -196,3 +196,51 @@ test('exact malformed binding inventories identify the failing version without r
   assert.ok(!JSON.stringify(verdict).includes('PRIVATE_VALUE'));
  }
 });
+
+test('modern exact version adapter is opt-in only, pins deployment and compares both representations',async()=>{
+ const previousVersion='00000000-0000-0000-0000-000000000001';
+ const currentVersion='00000000-0000-0000-0000-000000000002';
+ const common={phase:'verify',accountId:'1'.repeat(32),apiToken:'synthetic',previousVersion,delay:async()=>{}};
+ function fixture(mode){
+  let reads=0,pins=0;
+  const fetchImpl=async(url,init)=>{
+   assert.equal(init.method,'GET');assert.equal(init.redirect,'error');
+   if(url.endsWith('/deployments')){
+    pins++;
+    return Response.json({success:true,result:[{versions:[{version_id:mode==='drift'&&pins>1?previousVersion:currentVersion,percentage:100}]}]});
+   }
+   const id=url.split('/').at(-1);
+   if(url.includes('/workers/workers/')){
+    reads++;
+    const bindings=mode==='duplicate'?[{name:'B',type:'plain_text',text:'a'},{name:'B',type:'plain_text',text:'a'}]:
+     mode==='inherit'?[{name:'B',type:'inherit'}]:mode==='active'&&id===currentVersion?active().resources.bindings:[{name:'B',type:'plain_text',text:'a'}];
+    const env=Object.fromEntries(bindings.map(({name,...entry})=>[name,entry]));
+    if(mode==='conflict')env.B={type:'plain_text',text:'different'};
+    return Response.json({success:true,result:{id:mode==='wrong-id'?previousVersion:id,bindings,...(mode==='missing-env'?{}:{env})}});
+   }
+   if(mode==='auth')return new Response('',{status:403});
+   if(mode==='notfound')return new Response('',{status:404});
+   if(mode==='malformed')return Response.json({success:true,result:{id,resources:{bindings:{}}}});
+   return Response.json({success:true,result:{id,resources:{}}});
+  };
+  return {run:extra=>inspectHistoricalFenceRelease({...common,fetchImpl,...extra}),reads:()=>reads};
+ }
+ for(const mode of ['missing','notfound']){
+  const f=fixture(mode);
+  assert.deepEqual(await f.run({allowModernVersionRead:true}),{ok:true,active:false,version_inventory_source:'modern-exact-version'});
+  assert.equal(f.reads(),2);
+ }
+ for(const mode of ['auth','malformed','drift']){
+  const f=fixture(mode);
+  assert.equal((await f.run({allowModernVersionRead:true})).ok,false);
+  assert.equal(f.reads(),0);
+ }
+ for(const mode of ['duplicate','inherit','conflict','wrong-id','missing-env','active']){
+  const f=fixture(mode);
+  assert.equal((await f.run({allowModernVersionRead:true})).ok,false);
+  assert.ok(f.reads()>0);
+ }
+ for(const extra of [{},{allowModernVersionRead:true,phase:'rollback'},{allowModernVersionRead:true,phase:'predeploy',config:configOff}]){
+  const f=fixture('missing');assert.equal((await f.run(extra)).ok,false);assert.equal(f.reads(),0);
+ }
+});
