@@ -437,6 +437,17 @@ internal sealed class ViaLocalActionJournal
         // copy so a verifier cannot mutate the bytes subsequently committed.
         // Any rejection consumes this terminal attempt, leaving the durable
         // admission unresolved. No synthetic evidence or automatic retry.
+        // Narrow typed terminal producer. Only the authenticated local engine
+        // may call this with its own live observation after the original
+        // attended action. No action, authorization or retry is provided here.
+        internal long CompleteObservedActivation(string[] originalFields,string originalNonce,
+            long startedUnixMs,string[] afterFields)
+        {
+            BeginTerminalAttempt();
+            journal.RequireExistingLane(held);
+            byte[] evidence=ViaLocalActivationEffect.Build(Intent,originalFields,originalNonce,startedUnixMs,afterFields);
+            return CommitVerifiedTerminal(evidence);
+        }
         internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
         {
             BeginTerminalAttempt();
@@ -732,3 +743,61 @@ internal static class ViaLocalOnDemandActivation
         return bound;
     }
 }
+
+ // Exact canonical effect evidence shared with the LITE client. A valid
+ // record proves consistency with a native producer observation, not that
+ // the action was authorized or that the observation source was authentic.
+ internal static class ViaLocalActivationEffect
+ {
+     const string Schema="via.local-action.activation-effect.v2";
+     static string N(long x) { return x.ToString(CultureInfo.InvariantCulture); }
+     static long ReadNumber(string x)
+     {
+         long n;
+         if(!Int64.TryParse(x,NumberStyles.None,CultureInfo.InvariantCulture,out n)||n<=0||N(n)!=x)
+             throw new InvalidDataException("LOCAL_ACTIVATION_EFFECT_NUMBER");
+         return n;
+     }
+     internal static byte[] Build(ViaLocalActionJournal.Binding intent,string[] originalFields,
+         string originalNonce,long startedUnixMs,string[] afterFields)
+     {
+         var pair=ViaLocalOnDemandActivation.ParseEngineFields(originalFields,originalNonce);
+         var t=pair.Item1;var p=pair.Item2;var b=ViaLocalOnDemandActivation.Build(t,p);
+         if(intent==null||intent.ActionId!=b.ActionId||intent.Attempt!=1||
+            intent.PayloadHash!=b.PayloadHash||intent.TargetHash!=b.TargetHash||
+            intent.ContextHash!=b.ContextHash||intent.NativeRequestId!=originalNonce||
+            intent.NativeHash!=b.NativeHash||intent.EngineHash!=b.EngineHash||
+            afterFields==null||afterFields.Length!=8)
+             throw new InvalidDataException("LOCAL_ACTIVATION_EFFECT_BINDING");
+         string[] after=(string[])afterFields.Clone();
+         string[] expected={N(t.Window),N(t.PID),N(t.Thread),N(t.Session),N(t.CreationFiletime),t.ImageHash,t.TitleHash};
+         for(int i=0;i<expected.Length;i++)
+             if(after[i]!=expected[i])throw new InvalidDataException("LOCAL_ACTIVATION_EFFECT_TARGET");
+         long observed=ReadNumber(after[7]);
+         if(startedUnixMs<p.Observed||startedUnixMs>=p.ValidUntil||
+            observed<startedUnixMs||observed-startedUnixMs>1000)
+             throw new InvalidDataException("LOCAL_ACTIVATION_EFFECT_TIME");
+         var fields=new[]{Schema,b.ActionId,"1",b.PayloadHash,b.TargetHash,b.ContextHash,originalNonce,
+             N(startedUnixMs),after[7],after[0],after[1],after[2],after[3],after[4],after[5],after[6],
+             "FOREGROUND_TARGET_CONFIRMED","LOCAL_ONLY"};
+         return Encoding.ASCII.GetBytes(String.Join("\n",fields)+"\n");
+     }
+     internal static bool Verify(ViaLocalActionJournal.TerminalCandidate candidate,
+         string[] originalFields,string originalNonce)
+     {
+         if(candidate==null)return false;
+         try {
+             byte[] raw=candidate.CopyEvidence();
+             if(raw.Length==0||raw.Length>2048)return false;
+             foreach(byte ch in raw)if(ch>127)return false;
+             string[] f=Encoding.ASCII.GetString(raw).Split('\n');
+             if(f.Length!=19||f[0]!=Schema||f[18]!="")return false;
+             string[] after={f[9],f[10],f[11],f[12],f[13],f[14],f[15],f[8]};
+             byte[] expected=Build(candidate.Intent,originalFields,originalNonce,ReadNumber(f[7]),after);
+             if(raw.Length!=expected.Length)return false;
+             for(int i=0;i<raw.Length;i++)if(raw[i]!=expected[i])return false;
+             return true;
+         } catch(ArgumentException) { return false; }
+           catch(InvalidDataException) { return false; }
+     }
+ }

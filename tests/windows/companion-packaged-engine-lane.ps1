@@ -190,7 +190,7 @@ try {
   # Full marker-to-native adapter in an independent fixture, only in a
   # nonzero Windows session. No real input, peer, signing or owner grant.
   foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
-      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence','Complete-ViaLocalImmediateProducerObservation',
       'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
     $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
     if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
@@ -239,18 +239,39 @@ try {
     catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED') { throw };$denied=$true }
     Assert-True $denied 'PACKAGED_V2_MARKER_HANDOFF_ONE_USE'
     Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_BEGIN'
-    Assert-True ((Invoke-Internal $complete $actualProducer $terminalArgs) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_COMPLETE'
+    # Synthetic foreground source for the isolated adapter test only.
+    # The production helper uses the real existing double observation.
+    function Get-ViaLocalActivationAfterObservation([System.Collections.IDictionary]$Expected) {
+      $observed=[ordered]@{}
+      foreach ($name in @('hwnd','pid','thread','session','creation_filetime','image_sha256','title_sha256')) {
+        $observed[$name]=[string]$Expected[$name]
+      }
+      $observed.observed_unix_ms=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds().ToString([Globalization.CultureInfo]::InvariantCulture)
+      return $observed
+    }
+    $started=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Assert-True ((Complete-ViaLocalImmediateProducerObservation $prepared $started) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_TYPED_COMPLETE'
+    $denied=$false
+    try { Complete-ViaLocalImmediateProducerObservation $prepared $started | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_EFFECT_STATE') { throw };$denied=$true }
+    Assert-True $denied 'PACKAGED_V2_EFFECT_HANDOFF_ONE_USE'
     Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_MARKER_NEVER_REMOVED'
     # Read-only historical consultation uses the same original marker even
     # after its freshness interval. The test verifier is synthetic only.
     $historyQuery=New-Internal $queryType ([object[]]@(('d'*64),$fields.action_id,[int]1,$sealed.payload_sha256,$sealed.target_sha256,$sealed.context_sha256))
     $historyMethod=Get-MethodExact $journalType 'ReadVerifiedPreparedTerminal'
     $historyVerifierType=$historyMethod.GetParameters()[5].ParameterType
-    $expectedEvidence=[Convert]::ToBase64String($evidence)
+    $effectType=$assembly.GetType('ViaLocalActivationEffect',$true)
+    $verifyEffect=$effectType.GetMethod('Verify',[Reflection.BindingFlags]'Static,NonPublic,Public')
+    $retainedFields=[string[]]@($prepared.binding.activation_fields.Values)
+    $retainedNonce=[string]$prepared.binding.native_nonce
     $fixtureVerifier={
       param($candidate)
-      $method=$candidate.GetType().GetMethod('CopyEvidence',[Reflection.BindingFlags]'Instance,NonPublic,Public')
-      return ([Convert]::ToBase64String([byte[]]$method.Invoke($candidate,@())) -ceq $expectedEvidence)
+      $verifyArgs=New-Object 'object[]' 3
+      $verifyArgs[0]=$candidate.PSObject.BaseObject
+      $verifyArgs[1]=$retainedFields
+      $verifyArgs[2]=$retainedNonce
+      return [bool]$verifyEffect.Invoke($null,$verifyArgs)
     }.GetNewClosure()
     $historyVerifier=[Management.Automation.LanguagePrimitives]::ConvertTo($fixtureVerifier,$historyVerifierType)
     $markerHash=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant()
