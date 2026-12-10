@@ -38,6 +38,7 @@ const PERMISSION_TABLE_IDS = Object.freeze({
   permission_audit: 'event_id',
   permission_device_bindings: 'device_id',
   permission_job_bindings: 'job_id',
+  computer_historical_replay_fences: 'command_id',
 });
 function patrimonyNames(...exports) {
   return [...PATRIMONY_TABLES, ...Object.keys(PERMISSION_TABLE_IDS).filter(name =>
@@ -304,6 +305,13 @@ export function createRestoreService(options = {}) {
       // reconciliation adapter exists, this path is restricted to isolated targets.
       requireValue(target.isolated === true && target.production !== true,
         'RESTORE_PERMISSION_RECONCILIATION_REQUIRED', 409);
+
+      // A tables-only restore cannot reconstitute the immutable replay
+      // triggers or prove monotonicity against newer deny decisions.
+      // Refuse even isolated activation of such a snapshot until a dedicated
+      // reconstruction adapter verifies both fences and independent history.
+      requireValue(!snapshot.exports.database.tables.some(table => table.name === 'computer_historical_replay_fences'),
+        'RESTORE_HISTORICAL_REPLAY_FENCE_RECONCILIATION_REQUIRED', 409);
 
       // The system snapshot intentionally stores an R2 inventory, not every R2
       // object byte. Critical executable code must therefore be proven from the
