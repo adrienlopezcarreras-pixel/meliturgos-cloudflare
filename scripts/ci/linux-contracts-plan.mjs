@@ -1261,9 +1261,9 @@ export const families = [
     "tests/gen2/max-promotion-contract.test.mjs"
   ],
   "syntax": [
+    "scripts/ci/audit-workflow-fanout.mjs",
     "scripts/ci/candidate-sync-coalescence.mjs",
-    "scripts/ci/publish-atomic-pr-batch.mjs",
-    "scripts/ci/audit-workflow-fanout.mjs"
+    "scripts/ci/publish-atomic-pr-batch.mjs"
   ]
 }
 ,{
