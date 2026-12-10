@@ -52,6 +52,14 @@ il faut les preuves métier, les tests et la CI du SHA exact.
 
 Avant d’écrire, relire le HEAD candidate, le HEAD release, les derniers commits, branches/PR et runs pertinents. Choisir un lot atomique encore libre. Relire le HEAD candidate juste avant toute écriture. Ne jamais forcer la candidate. Si elle a avancé, reconstruire uniquement son lot au-dessus du nouveau HEAD et préserver le travail concurrent.
 
+### Publication des lots de développement
+
+Préparer les changements cohérents et leurs tests avant un seul envoi de branche PR. Ne pas publier un commit par fichier ni relancer une qualification verte pour un arbre identique. Un lot prêt ou une nouvelle correction à qualifier part immédiatement : aucun créneau, aucune attente d'une autre mission.
+
+- API Git : créer blobs, arbre et commit du lot, puis mettre à jour uniquement la branche de travail après vérification du HEAD. Préserver les commits concurrents.
+- Git local : tester le lot, puis utiliser `node scripts/ci/publish-atomic-pr-batch.mjs <SHA-local> <SHA-distant>` en simulation, ajouter `--apply` pour publier. Aucun force-push ni publication sur main/candidate/release.
+- Garder toutes les qualifications du SHA exact. En cas d'échec, corriger la cause et regrouper les correctifs connus ; ne jamais masquer un échec.
+
 Le premier agent qui a réellement fini avec les garde-fous applicables verts a priorité à la promotion. Si un autre agent a déjà intégré ou promu le même arbre, ne pas créer de doublon.
 
 ## Règle de clôture — OBLIGATION ABSOLUE après chaque passage
