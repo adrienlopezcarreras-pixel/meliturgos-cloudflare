@@ -478,3 +478,22 @@ test('MAX2 current admission status explains CPU without confusing metadata with
    assert.match(format({...base,reason}),expected);
  assert.match(format(null),/non vérifiée/);
 });
+
+test('one-click MAX2 launch must be owner authenticated and configured LOCAL_ONLY, never accepts a browser policy override',async()=>{
+ const f=fixture(),base={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true'};
+ let launches=0;
+ const options={repository:f.repository,roadmap:TEST_ROADMAP,prepareLaunch:async()=>{launches++;throw Error('must not launch');}};
+ const send=(env,body,auth=true)=>maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max',{
+  method:'POST',headers:{...(auth?{authorization:authHeader()}:{}),'content-type':'application/json'},
+  body:JSON.stringify(body)}),env,options);
+ const configured={...base,MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models:[
+  {model:'local:1b',modelDigest:'a'.repeat(64)},{model:'coder:1b',modelDigest:'b'.repeat(64)}]})};
+ assert.equal((await send(configured,{enabled:true,max2_one_click:true},false)).status,401);
+ for(const [env,body] of [[base,{enabled:true,max2_one_click:true}],
+  [configured,{enabled:false,max2_one_click:true}],[configured,{enabled:true,max2_one_click:{}}],
+  [configured,{enabled:true,max2_one_click:true,max2_cutover:{}}]]){
+  const res=await send(env,body);assert.equal(res.status,409);
+  assert.equal((await res.json()).code,'MAX2_ONE_CLICK_POLICY_UNAVAILABLE');
+ }
+ assert.equal(launches,0);assert.equal(f.aiCalls.length,0);
+});
