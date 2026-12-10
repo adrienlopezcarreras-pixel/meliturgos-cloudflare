@@ -244,19 +244,58 @@ static class MelApp
         }
     }
 
-    // Http's StreamReader consumes a UTF-8 BOM. Restore it before hashing,
-    // parsing and installing: Windows PowerShell 5.1 otherwise falls back
-    // to the system ANSI code page for a script without a BOM.
-    static byte[] EncodeCompanionEngineScript(string script)
+    // Authenticode covers bytes, not a decoded/re-encoded PowerShell string.
+    // Keep the exact response and only decode a separate copy for inspection.
+    const int MaxEnginePayloadBytes = 4 * 1024 * 1024;
+    static byte[] ReadEnginePayload(Stream stream, long declaredLength)
     {
-        if (script.Length > 0 && script[0] == '\uFEFF') script = script.Substring(1);
-        var encoding = new UTF8Encoding(true, true);
-        var preamble = encoding.GetPreamble();
-        var payload = encoding.GetBytes(script);
-        var bytes = new byte[preamble.Length + payload.Length];
-        Buffer.BlockCopy(preamble, 0, bytes, 0, preamble.Length);
-        Buffer.BlockCopy(payload, 0, bytes, preamble.Length, payload.Length);
-        return bytes;
+        if (stream == null || declaredLength < -1 || declaredLength > MaxEnginePayloadBytes)
+            throw new InvalidDataException("ENGINE_PAYLOAD_SIZE_INVALID");
+        using (var buffer = new MemoryStream())
+        {
+            var chunk = new byte[16384];
+            var timer = Stopwatch.StartNew();
+            int count;
+            while ((count = stream.Read(chunk, 0, chunk.Length)) > 0)
+            {
+                if (timer.ElapsedMilliseconds > 30000 || buffer.Length + count > MaxEnginePayloadBytes)
+                    throw new InvalidDataException("ENGINE_PAYLOAD_LIMIT");
+                buffer.Write(chunk, 0, count);
+            }
+            if (timer.ElapsedMilliseconds > 30000 ||
+                (declaredLength >= 0 && buffer.Length != declaredLength))
+                throw new InvalidDataException("ENGINE_PAYLOAD_INCOMPLETE");
+            return buffer.ToArray();
+        }
+    }
+
+    static string DecodeEnginePayload(byte[] bytes)
+    {
+        // The release contract requires UTF-8 BOM for Windows PowerShell 5.1.
+        // Never manufacture a BOM or replace malformed characters after signing.
+        if (bytes == null || bytes.Length < 3 || bytes.Length > MaxEnginePayloadBytes ||
+            bytes[0] != 0xEF || bytes[1] != 0xBB || bytes[2] != 0xBF)
+            throw new InvalidDataException("ENGINE_PAYLOAD_ENCODING_INVALID");
+        return new UTF8Encoding(false, true).GetString(bytes, 3, bytes.Length - 3);
+    }
+
+    static byte[] DownloadEnginePayload(string url, Dictionary<string,string> headers)
+    {
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        var req = (HttpWebRequest)WebRequest.Create(url);
+        req.Method = "GET";
+        req.Timeout = 15000;
+        req.ReadWriteTimeout = 15000;
+        req.AllowAutoRedirect = false;
+        req.Accept = "application/octet-stream, text/plain";
+        if (headers != null) foreach (var kv in headers) req.Headers[kv.Key] = kv.Value;
+        using (var response = (HttpWebResponse)req.GetResponse())
+        {
+            if (response.StatusCode != HttpStatusCode.OK)
+                throw new InvalidDataException("ENGINE_PAYLOAD_HTTP_REJECTED");
+            using (var stream = response.GetResponseStream())
+                return ReadEnginePayload(stream, response.ContentLength);
+        }
     }
 
     static bool ValidatePowerShellFile(string path)
@@ -338,7 +377,23 @@ static class MelApp
             LastEngineRefreshStatus = "CHECKING";
             LastEngineRefreshError = "";
 
-            var latest = Http(Server + "/api/computer/v1/companion", "GET", null, DeviceHeaders());
+            byte[] latestBytes;
+            string latest;
+            try
+            {
+                latestBytes = DownloadEnginePayload(Server + "/api/computer/v1/companion", DeviceHeaders());
+                latest = DecodeEnginePayload(latestBytes);
+            }
+            catch (InvalidDataException)
+            {
+                LastEngineRefreshStatus = "INVALID_REMOTE_PAYLOAD";
+                return false;
+            }
+            catch (DecoderFallbackException)
+            {
+                LastEngineRefreshStatus = "INVALID_REMOTE_PAYLOAD";
+                return false;
+            }
             if (string.IsNullOrWhiteSpace(latest) || latest.Length < 10000)
             {
                 LastEngineRefreshStatus = "INVALID_REMOTE_PAYLOAD";
@@ -358,7 +413,6 @@ static class MelApp
                 return false;
             }
 
-            var latestBytes = EncodeCompanionEngineScript(latest);
             var latestHash = Sha256Hex(latestBytes);
             var currentHash = File.Exists(CompanionPath) ? Sha256Hex(File.ReadAllBytes(CompanionPath)) : "";
             if (string.Equals(latestHash, currentHash, StringComparison.OrdinalIgnoreCase))

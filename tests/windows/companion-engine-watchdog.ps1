@@ -51,30 +51,52 @@ Assert-WatchdogCase 'future start timestamp fails closed' $false @(
 )
 Write-Host 'PASS: native Companion stale-engine watchdog predicate (9 cases).'
 
-# The real HTTP refresh decodes the script to a .NET string before saving.
-# Verify the compiled native helper restores the BOM, preserves the exact
-# published script bytes, and feeds the actual Windows PowerShell parser.
-$encode=$appType.GetMethod('EncodeCompanionEngineScript',$flags)
+# Signed payload transport must preserve exact bytes and reject invalid encoding.
+$read=$appType.GetMethod('ReadEnginePayload',$flags)
+$decode=$appType.GetMethod('DecodeEnginePayload',$flags)
 $validate=$appType.GetMethod('ValidatePowerShellFile',$flags)
-if($null -eq $encode -or $null -eq $validate){throw 'ENGINE_REFRESH_VALIDATOR_MISSING'}
-# Reflection does not perform PowerShell's automatic PSObject unwrapping.
+if($null -eq $read -or $null -eq $decode -or $null -eq $validate){throw 'ENGINE_REFRESH_VALIDATOR_MISSING'}
 function Invoke-NativeStringMethod([Reflection.MethodInfo]$method,[string]$value) {
   $arguments=New-Object 'System.Object[]' 1
-  $arguments[0]=$value.PSObject.BaseObject
-  return ,($method.Invoke($null,$arguments))
+  $arguments[0]=$value
+  return $method.Invoke($null,$arguments)
+}
+function Read-FixturePayload([byte[]]$bytes,[long]$length) {
+  $stream=New-Object System.IO.MemoryStream(,$bytes)
+  try {
+    $arguments=New-Object 'System.Object[]' 2
+    $arguments[0]=$stream
+    $arguments[1]=$length
+    return ,([byte[]]$read.Invoke($null,$arguments))
+  } finally { $stream.Dispose() }
+}
+function Decode-FixturePayload([byte[]]$bytes) {
+  $arguments=New-Object 'System.Object[]' 1
+  $arguments[0]=$bytes
+  return $decode.Invoke($null,$arguments)
+}
+function Assert-Rejected([scriptblock]$action,[string]$name) {
+  $rejected=$false
+  try { & $action | Out-Null } catch [System.Reflection.TargetInvocationException] { $rejected=$true }
+  if(!$rejected){throw $name}
 }
 $asset=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\assets\MEL-Computer-Companion.ps1')).Path
 $original=[System.IO.File]::ReadAllBytes($asset)
 $decoded=[System.IO.File]::ReadAllText($asset)
-[byte[]]$encoded=(Invoke-NativeStringMethod $encode $decoded)
-[byte[]]$encodedWithBom=(Invoke-NativeStringMethod $encode (([string][char]0xFEFF)+$decoded))
-if($encoded.Length -lt 3 -or $encoded[0] -ne 0xEF -or $encoded[1] -ne 0xBB -or $encoded[2] -ne 0xBF){
-  throw 'ENGINE_REFRESH_UTF8_BOM_MISSING'
-}
+[byte[]]$encoded=Read-FixturePayload $original $original.Length
+[byte[]]$chunked=Read-FixturePayload $original -1
 if([Convert]::ToBase64String($encoded) -cne [Convert]::ToBase64String($original) -or
-   [Convert]::ToBase64String($encodedWithBom) -cne [Convert]::ToBase64String($original)){
+   [Convert]::ToBase64String($chunked) -cne [Convert]::ToBase64String($original)){
   throw 'ENGINE_REFRESH_PUBLISHED_BYTES_CHANGED'
 }
+if((Decode-FixturePayload $encoded) -cne $decoded){throw 'ENGINE_REFRESH_DECODE_CHANGED'}
+Assert-Rejected { Read-FixturePayload $original ($original.Length+1) } 'ENGINE_REFRESH_TRUNCATION_ACCEPTED'
+Assert-Rejected { Read-FixturePayload $original (4MB+1) } 'ENGINE_REFRESH_DECLARED_LIMIT_ACCEPTED'
+$oversize=New-Object byte[] (4MB+1)
+Assert-Rejected { Read-FixturePayload $oversize -1 } 'ENGINE_REFRESH_STREAM_LIMIT_ACCEPTED'
+Assert-Rejected { Decode-FixturePayload ([byte[]](0x61,0x62,0x63)) } 'ENGINE_REFRESH_MISSING_BOM_ACCEPTED'
+Assert-Rejected { Decode-FixturePayload ([byte[]](0xEF,0xBB,0xBF,0xC0,0xAF)) } 'ENGINE_REFRESH_BAD_UTF8_ACCEPTED'
+Write-Host 'PASS: native refresh exact transport, strict decoding, bounded length and five negative cases.'
 $fixtureRoot=Join-Path ([System.IO.Path]::GetTempPath()) ('MEL refresh '+[Guid]::NewGuid().ToString('N'))
 try{
   [void][System.IO.Directory]::CreateDirectory($fixtureRoot)
@@ -82,9 +104,9 @@ try{
   [System.IO.File]::WriteAllBytes($valid,$encoded)
   if(-not [bool](Invoke-NativeStringMethod $validate $valid)){throw 'ENGINE_REFRESH_VALID_SCRIPT_REJECTED'}
   $invalid=Join-Path $fixtureRoot 'invalid.ps1'
-  [System.IO.File]::WriteAllBytes($invalid,[byte[]](Invoke-NativeStringMethod $encode 'function Broken {'))
+  [System.IO.File]::WriteAllBytes($invalid,[byte[]](@(0xEF,0xBB,0xBF)+[System.Text.Encoding]::UTF8.GetBytes('function Broken {')))
   if([bool](Invoke-NativeStringMethod $validate $invalid)){throw 'ENGINE_REFRESH_INVALID_SCRIPT_ACCEPTED'}
-  Write-Host 'PASS: native refresh restores the exact UTF-8 BOM script and rejects invalid PowerShell syntax.'
+  Write-Host 'PASS: native refresh preserves the exact UTF-8 BOM script and rejects invalid PowerShell syntax.'
 }finally{
   Remove-Item -LiteralPath $fixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

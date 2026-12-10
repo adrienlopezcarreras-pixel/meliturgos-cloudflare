@@ -352,3 +352,18 @@ test('unsigned Windows package reuses one exact staged compile without granting 
   assert.match(step, /WINDOWS_UNSIGNED_STAGE_EXE_CHANGED/);
   assert.ok(workflow.includes('Build signed package'));
 });
+
+test('native engine refresh preserves downloaded signed bytes instead of re-encoding', async () => {
+  const source = await read('windows-companion/MEL-Companion.cs');
+  const download=source.slice(source.indexOf('static byte[] DownloadEnginePayload'),source.indexOf('static bool ValidatePowerShellFile'));
+  const refresh=source.slice(source.indexOf('public static bool MaybeRefreshCompanionEngine'),source.indexOf('static bool FinishEngineRefresh'));
+  assert.ok(download.includes('req.AllowAutoRedirect = false'));
+  assert.ok(download.includes('ReadEnginePayload(stream, response.ContentLength)'));
+  assert.ok(refresh.includes('latestBytes = DownloadEnginePayload'));
+  assert.ok(refresh.includes('latest = DecodeEnginePayload(latestBytes)'));
+  assert.ok(refresh.includes('Sha256Hex(latestBytes)'));
+  assert.ok(refresh.includes('File.WriteAllBytes(temp, latestBytes)'));
+  assert.ok(!refresh.includes('EncodeCompanionEngineScript'));
+  assert.ok(refresh.indexOf('File.WriteAllBytes(temp, latestBytes)') < refresh.indexOf('ValidateEnginePublisher(temp)'));
+  assert.ok(refresh.indexOf('ValidateEnginePublisher(temp)') < refresh.indexOf('File.Replace(temp, CompanionPath'));
+});
