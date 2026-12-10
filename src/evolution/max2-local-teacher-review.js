@@ -13,6 +13,9 @@ import {applyRuntimeTeacherReply} from '../teachers/runtime-teacher-bridge.js';
 
 const wait=code=>({handled:true,kind:'WAIT',code,advanced:false,releaseAuthorized:false,cloudFallbackAllowed:false});
 const field='max2_local_teacher_receipts';
+const archiveField='max2_local_teacher_retry_archive';
+const maxRetriesPerRequest=2;
+const maxArchiveEntries=16;
 const exactSha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,180}$/.test(v);
@@ -113,7 +116,9 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    if(!Array.isArray(records)||records.length>8)throw Error('MAX2_LOCAL_TEACHER_JOURNAL_INVALID');
    const matches=records.filter(r=>r?.requestId===identity.requestId);
    if(matches.length>1)throw Error('MAX2_LOCAL_TEACHER_JOURNAL_CONFLICT');
-   return {j,records,record:matches[0]};
+   const archive=j?.result_json?.[archiveField]??[];
+   if(!Array.isArray(archive)||archive.length>maxArchiveEntries)throw Error('MAX2_LOCAL_TEACHER_ARCHIVE_INVALID');
+   return {j,records,record:matches[0],archive};
   }
   async function authorized(j){
    if(signal?.aborted||!localTeacherEnabled(env)||!isMax2LocalTeacherRequest(j)||j.status!=='WAITING_TEACHER'||
@@ -152,17 +157,59 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
    const local=await readMax2LocalReadiness(env,{requirePinnedModel:true});
    return local.ok&&local.device_id===spec.deviceId&&!signal?.aborted;
   }
+  // A retry is a new bounded review, never a replay of the old command.
+  // Only an exact terminal row or an atomic NOT_SUBMITTED receipt can retire
+  // a binding. The owner/lease CAS and next-tick PC readiness still apply.
+  async function archiveRetry(j,record,reason,proof){
+   if(!await authorized(j))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+   const fresh=await current();
+   if(fresh.j.updated_at!==j.updated_at||!same(fresh.record,record))return wait('MAX2_LOCAL_TEACHER_AUTHORITY_CHANGED');
+   if(fresh.archive.length>=maxArchiveEntries||
+      fresh.archive.filter(a=>a?.receipt?.requestId===identity.requestId).length>=maxRetriesPerRequest)
+     return wait('MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+   const archived={schema:'mel.max2.local-teacher-retry/v1',receipt:record,reason,proof,archivedAt:Date.now()};
+   const next={...j.result_json,[field]:fresh.records.filter(r=>r.commandId!==record.commandId),
+      [archiveField]:[...fresh.archive,archived]};
+   const saved=await repository.update(j.id,{result_json:next},{expected:j});
+   if(saved?.status!=='WAITING_TEACHER'||!same(saved.result_json?.[archiveField]?.at(-1),archived)||
+      saved.result_json?.[field]?.some(r=>r.commandId===record.commandId))
+     return wait('MAX2_LOCAL_TEACHER_ARCHIVE_UNVERIFIED');
+   return {...wait('MAX2_LOCAL_TEACHER_RETRY_READY'),kind:'LOCAL_TEACHER_RETRY_ARCHIVED',advanced:true};
+  }
   async function observe(){
    const {j,record}=await current();
    if(!record)return wait('MAX2_LOCAL_TEACHER_RECEIPT_ABSENT');
    if(!await authorized(j)||record.schema!=='mel.max2.local-teacher-receipt/v1'||!same(record.identity,identity)||record.requestDigest!==requestDigest||
       !id(record.commandId)||!id(record.sessionId)||!digest(record.planDigest)||
       !Number.isSafeInteger(record.deadlineAt))return wait('MAX2_LOCAL_TEACHER_RECEIPT_UNVERIFIED');
-   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
     .bind(record.commandId,spec.deviceId).first();
-   if(!row||row.session_id!==record.sessionId||typeof row.plan_json!=='string'||
+   if(!row){
+    // Expired RESERVED can prove no queue insertion; mere absence cannot.
+    const raw=await db.prepare('SELECT state_json FROM mel_sovereignty_runtime_state WHERE id=?')
+      .bind('companion-ai-prevalidation:remote-receipt').first();
+    const s=JSON.parse(raw?.state_json||'null');
+    if(s?.schema==='mel.ai.remote-receipt/v1'&&s.status==='SETTLED'&&s.dispatch_phase==='RESERVED'&&
+       s.source_sha===identity.workerSha&&s.receipt?.command_id===record.commandId&&
+       s.receipt?.device_id===spec.deviceId&&s.receipt?.action==='sovereignty.ai.invoke'&&
+       s.receipt?.deadline_at===record.deadlineAt&&s.diagnosis?.command_id===record.commandId&&
+       s.diagnosis?.device_id===spec.deviceId&&s.diagnosis?.outcome==='NOT_SUBMITTED'&&
+       s.diagnosis?.reason==='EXPIRED_RESERVATION_NOT_DISPATCHED'&&
+       Number.isSafeInteger(s.settled_at)&&s.settled_at>=record.deadlineAt&&
+       !await db.prepare('SELECT id FROM computer_commands WHERE id=? LIMIT 1').bind(record.commandId).first())
+      return archiveRetry(j,record,'NOT_SUBMITTED',{settledAt:s.settled_at,receiptDigest:await planSha256(raw.state_json)});
+    return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+   }
+   if(row.session_id!==record.sessionId||typeof row.plan_json!=='string'||
       await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
-   if(row.status!=='SUCCEEDED')return wait(row.status==='FAILED'?'MAX2_LOCAL_TEACHER_TERMINAL_FAILURE':'MAX2_LOCAL_TEACHER_COMMAND_PENDING');
+   if(row.status==='FAILED'){
+    if(!Number.isSafeInteger(row.created_at)||row.created_at<=0||!Number.isSafeInteger(row.finished_at)||
+       row.finished_at<row.created_at||(row.claimed_at!==null&&
+       (!Number.isSafeInteger(row.claimed_at)||row.claimed_at<row.created_at||row.claimed_at>row.finished_at)))
+      return wait('MAX2_LOCAL_TEACHER_OUTCOME_UNKNOWN');
+    return archiveRetry(j,record,'TERMINAL_FAILURE',{createdAt:row.created_at,claimedAt:row.claimed_at,finishedAt:row.finished_at});
+   }
+   if(row.status!=='SUCCEEDED')return wait('MAX2_LOCAL_TEACHER_COMMAND_PENDING');
    const plan=JSON.parse(row.plan_json),result=JSON.parse(row.result_json),p=plan.steps?.[0]?.payload;
    if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||p?.model!==spec.model||
@@ -173,7 +220,7 @@ export async function runMax2LocalTeacherReview({env,job,repository,runtimeLease
       evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false)
     return wait('MAX2_LOCAL_TEACHER_RESULT_UNVERIFIED');
    const answer=parseLocalTeacherVerdict(result.outputs[0].text);
-   if(!answer)return wait('MAX2_LOCAL_TEACHER_VERDICT_INVALID');
+   if(!answer)return archiveRetry(j,record,'INVALID_VERDICT',{finishedAt:row.finished_at,resultDigest:await planSha256(row.result_json)});
    const head=await readHead();
    if(!head)return wait('MAX2_LOCAL_TEACHER_CANDIDATE_UNVERIFIED');
    if(head!==identity.candidateSha)return archiveStale(j,head);

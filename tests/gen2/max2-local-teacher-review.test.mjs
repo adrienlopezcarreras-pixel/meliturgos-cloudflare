@@ -36,7 +36,7 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer,firstFailure=false}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -73,8 +73,13 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=an
     assert.equal(plan.steps[0].payload.local_only,true);assert.equal(plan.steps[0].payload.model_digest,modelDigest);
     const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
      ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response)}]};
-    await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
-      .bind(JSON.stringify(output),Date.now(),row.id).run();
+    if(firstFailure&&dispatches===1){
+     await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=?,error_code='LOCAL_TEST_TRANSIENT' WHERE id=?")
+       .bind(Date.now(),row.id).run();
+    }else{
+     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
+       .bind(JSON.stringify(output),Date.now(),row.id).run();
+    }
    }
    return result;
   };
@@ -138,3 +143,33 @@ test('a revised review sees the prior Teacher feedback as evidence',()=>{
  const messages=buildLocalTeacherMessages(j);
  assert.equal(JSON.parse(messages[1].content).previousReview.feedback,'Specify the test and acceptance criteria.');
 });
+
+test('a proven terminal failure is archived; the next tick uses a different command, preserving the failed receipt',()=>fixture(async f=>{
+ const first=await f.run();
+ assert.equal(first.kind,'LOCAL_TEACHER_RETRY_ARCHIVED',JSON.stringify(first));
+ assert.equal(f.dispatches(),1);
+ const j=await f.canonical.get(f.job.id);
+ assert.equal(j.status,'WAITING_TEACHER');
+ assert.equal(j.result_json.max2_local_teacher_receipts.length,0);
+ const old=j.result_json.max2_local_teacher_retry_archive[0];
+ assert.equal(old.reason,'TERMINAL_FAILURE');
+ const second=await f.run();
+ assert.equal(second.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(second));
+ const next=await f.canonical.get(f.job.id);
+ assert.equal(next.status,'TEACHER_APPROVED');
+ assert.equal(f.dispatches(),2);
+ assert.notEqual(next.result_json.max2_local_teacher_receipts[0].commandId,old.receipt.commandId);
+ assert.deepEqual(next.result_json.max2_local_teacher_retry_archive[0],old);
+},{firstFailure:true}));
+test('verified malformed responses have a bounded retry budget and never approve',()=>fixture(async f=>{
+ for(let i=0;i<2;i++){
+  const out=await f.run();
+  assert.equal(out.kind,'LOCAL_TEACHER_RETRY_ARCHIVED',JSON.stringify(out));
+ }
+ const stop=await f.run();
+ assert.equal(stop.code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT',JSON.stringify(stop));
+ assert.equal(f.dispatches(),3);
+ assert.equal((await f.run()).code,'MAX2_LOCAL_TEACHER_RETRY_LIMIT');
+ assert.equal(f.dispatches(),3);
+ assert.equal((await f.canonical.get(f.job.id)).status,'WAITING_TEACHER');
+},{response:{verdict:'UNKNOWN',feedback:'No valid verdict from the model.'}}));
