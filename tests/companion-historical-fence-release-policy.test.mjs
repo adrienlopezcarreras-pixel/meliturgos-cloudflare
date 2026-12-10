@@ -139,3 +139,45 @@ test('forward verification retries only transient metadata reads with an unchang
  const changed=scenario(404,{changedRegistry:true});
  assert.equal((await changed.run()).code,'HISTORICAL_RELEASE_ACTIVATION_REQUIRES_PROOF');
 });
+
+test('previous metadata retry is pinned; malformed metadata and predeploy never retry',async()=>{
+ const previousVersion='00000000-0000-0000-0000-000000000001';
+ const currentVersion='00000000-0000-0000-0000-000000000002';
+ const common={phase:'verify',accountId:'1'.repeat(32),apiToken:'synthetic',previousVersion};
+ function scenario(mode){
+  let pins=0,previousReads=0,currentReads=0;const delays=[];
+  const fetchImpl=async(url,init)=>{
+   assert.equal(init.method,'GET');assert.equal(init.redirect,'error');
+   if(url.endsWith('/deployments')){
+    pins++;
+    const id=mode==='predeploy'?previousVersion:mode==='previous-drift'&&pins>1?previousVersion:currentVersion;
+    return Response.json({success:true,result:[{versions:[{version_id:id,percentage:100}]}]});
+   }
+   const id=url.split('/').at(-1);
+   if(id===previousVersion){
+    previousReads++;
+    if(mode==='predeploy'||mode==='previous-drift'&&previousReads===1)return new Response('',{status:404});
+    if(mode==='transport'&&previousReads===1)throw new Error('private transport detail');
+   }else{
+    currentReads++;
+    if(mode==='malformed')return new Response('not json');
+    if(mode==='invalid-result')return Response.json({success:false,result:null});
+   }
+   return Response.json({success:true,result:{...inactive,id}});
+  };
+  return {run:()=>inspectHistoricalFenceRelease({...common,phase:mode==='predeploy'?'predeploy':'verify',config:configOff,fetchImpl,delay:async ms=>delays.push(ms)}),counts:()=>({pins,previousReads,currentReads,delays})};
+ }
+ const transport=scenario('transport');
+ assert.deepEqual(await transport.run(),{ok:true,active:false});
+ assert.deepEqual(transport.counts(),{pins:3,previousReads:2,currentReads:1,delays:[500]});
+ const drift=scenario('previous-drift');
+ assert.equal((await drift.run()).detail,'PREVIOUS_DEPLOYMENT_PIN_LOST');
+ assert.equal(drift.counts().previousReads,1);
+ for(const [mode,detail] of [['malformed','CURRENT_INVALID_JSON'],['invalid-result','CURRENT_API_RESULT_UNVERIFIED'],['predeploy','CURRENT_HTTP_404']]){
+  const s=scenario(mode);
+  const verdict=await s.run();
+  assert.equal(verdict.ok,false);
+  assert.equal(verdict.detail,detail);
+  assert.deepEqual(s.counts().delays,[]);
+ }
+});
