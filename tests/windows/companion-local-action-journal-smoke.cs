@@ -191,6 +191,38 @@ internal static class ViaLocalActionJournalSmoke
             Check(effectHistory.Revision==2&&Convert.ToBase64String(effectHistory.CopyEvidence())==Convert.ToBase64String(effectBytes),"V2_EFFECT_DURABLE_HISTORICAL_VERIFY");
             Reject(()=>effect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_SECOND_TERMINAL_REFUSED");
             Check(effectSnapshot==Snapshot(effectDir),"V2_EFFECT_HISTORICAL_NO_WRITE");
+            // Actual create-only DPAPI fixture in the original lane directory.
+            string markerPath=Path.Combine(Path.GetDirectoryName(lane),"via-local-slot-unreconciled.v1");
+            string[] markerNames={"hwnd","pid","thread","session","creation_filetime","image_sha256","title_sha256","action_id","attempt",
+                "observed_unix_ms","valid_until_unix_ms","grant_evidence_sha256","client_sha256","native_sha256","engine_sha256",
+                "foreground_hwnd","foreground_pid","foreground_thread","foreground_creation_filetime"};
+            var markerJson=new System.Text.StringBuilder();
+            markerJson.Append("{\"schema\":\"via.native-local-pending-binding.v2\",\"state\":\"PREPARED_UNCERTAIN_NO_REPLAY\",\"device_id\":\"fixture-device\",\"action_id\":\"");
+            markerJson.Append(b.ActionId).Append("\",\"attempt\":1,\"payload_sha256\":\"").Append(b.PayloadHash)
+                .Append("\",\"target_sha256\":\"").Append(b.TargetHash).Append("\",\"context_sha256\":\"").Append(b.ContextHash)
+                .Append("\",\"native_nonce\":\"").Append(p.Nonce).Append("\",\"engine_pid\":77,\"engine_session\":1,\"issued_unix\":1796820000,\"mode\":\"LOCAL_ONLY\",\"activation_fields\":{");
+            for(int i=0;i<markerNames.Length;i++) {
+                if(i!=0)markerJson.Append(",");
+                markerJson.Append("\"").Append(markerNames[i]).Append("\":\"").Append(engineFields[i]).Append("\"");
+            }
+            markerJson.Append("}}");
+            byte[] markerCipher=System.Security.Cryptography.ProtectedData.Protect(System.Text.Encoding.ASCII.GetBytes(markerJson.ToString()),
+                null,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+            using(var markerFile=new FileStream(markerPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            { markerFile.Write(markerCipher,0,markerCipher.Length);markerFile.Flush(true); }
+            string markerHash;
+            using(var markerSha=System.Security.Cryptography.SHA256.Create())
+                markerHash=BitConverter.ToString(markerSha.ComputeHash(markerCipher)).Replace("-","").ToLowerInvariant();
+            var markerTerminal=effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,q,b.NativeHash,b.EngineHash);
+            Check(markerTerminal.Revision==2&&Convert.ToBase64String(markerTerminal.CopyEvidence())==Convert.ToBase64String(effectBytes),"V2_MARKER_NATIVE_TYPED_SOURCE");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(H('9'),"fixture-device",77,1,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_PIN");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"different-device",77,1,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_DEVICE");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",78,1,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_PID");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,2,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_SESSION");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,wrongQuery,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_QUERY");
+            Reject(()=>journal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_UNTYPED_EFFECT_REJECTED");
+            Check(Convert.ToBase64String(File.ReadAllBytes(markerPath))==Convert.ToBase64String(markerCipher)&&effectSnapshot==Snapshot(effectDir),"V2_MARKER_NATIVE_READ_ONLY");
+
             string failedEffectDir=Path.Combine(root,"immediate-v2-effect-failed");
             Directory.CreateDirectory(failedEffectDir);
             var failedEffectJournal=new ViaLocalActionJournal(failedEffectDir,lane,H('9'));
