@@ -6,7 +6,7 @@ const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA=/^[a-f0-9]{40}$/;
 const CODE=/^[A-Z0-9_]{1,120}$/;
 const fail=(code,detail)=>Object.assign(new Error(code),{code,...(detail?{detail}:{})});
-const SAFE_DETAIL=/^(?:(?:CURRENT|PREVIOUS)_)?(?:HTTP_[1-5][0-9]{2}|HTTP_UNKNOWN|INVALID_JSON|API_RESULT_UNVERIFIED|TRANSPORT_UNAVAILABLE|VERSION_ID_MISMATCH|DEPLOYMENT_NOT_SINGLE_STABLE_VERSION|DEPLOYMENT_PIN_LOST|BINDINGS_MISSING|BINDINGS_NOT_ARRAY|BINDING_ENTRY_INVALID|DEPLOYMENT_PIN_CHANGED|PREDEPLOY_VERSION_MISMATCH)$/;
+const SAFE_DETAIL=/^(?:(?:CURRENT|PREVIOUS)_)?(?:MODERN_)?(?:HTTP_[1-5][0-9]{2}|HTTP_UNKNOWN|INVALID_JSON|API_RESULT_UNVERIFIED|TRANSPORT_UNAVAILABLE|VERSION_ID_MISMATCH|DEPLOYMENT_NOT_SINGLE_STABLE_VERSION|DEPLOYMENT_PIN_LOST|BINDINGS_MISSING|BINDINGS_NOT_ARRAY|BINDING_ENTRY_INVALID|BINDINGS_UNVERIFIED|DEPLOYMENT_PIN_CHANGED|PREDEPLOY_VERSION_MISMATCH)$/;
 const checkedDetail=value=>typeof value==='string'&&SAFE_DETAIL.test(value)?value:undefined;
 const checkedCode=(value,fallback)=>typeof value==='string'&&CODE.test(value)?value:fallback;
 
@@ -42,7 +42,7 @@ export async function readHistoricalReleaseRecovery({
       proof.launch_approval_granted!==false)throw fail('RECOVERY_LIVE_IDENTITY_MISMATCH');
  }
  const before=await observe(options);requireIdentity(before);
- const continuity=await inspect({...options,phase:'verify',previousVersion});
+ const continuity=await inspect({...options,phase:'verify',previousVersion,allowModernVersionRead:true});
  if(pinLost)throw fail('RECOVERY_DEPLOYMENT_PIN_LOST');
  if(continuity?.ok!==true||typeof continuity.active!=='boolean')
    throw fail(checkedCode(continuity?.code,'RECOVERY_CONTINUITY_UNVERIFIED'),checkedDetail(continuity?.detail));
@@ -53,6 +53,7 @@ export async function readHistoricalReleaseRecovery({
  return {schema:'mel.historical-release-recovery/v1',deployed_sha:after.deployed_sha,
    cloudflare_version_id:after.cloudflare_version_id,previous_version_id:previousVersion,
    historical_continuity_verified:true,registry_active:continuity.active,
+   version_inventory_source:continuity.version_inventory_source==='modern-exact-version'?'modern-exact-version':'legacy-exact-version',
    proof_source:'read-only-live-identity-and-historical-continuity',observed_at:after.observed_at,
    rollback_authorized:false,launch_approval_granted:false,release_certified:false};
 }
