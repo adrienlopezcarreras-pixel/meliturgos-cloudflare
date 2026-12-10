@@ -116,7 +116,13 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>begin(),"V2_PREPARED_SECOND_ADMISSION_REFUSED");
             Check(admitted.Intent.Revision==1,"V2_NATIVE_BEGIN_DURABLE");
             Reject(()=>journal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_PENDING_NOT_TERMINAL");
-            Check(admitted.Complete(synthetic)==2,"V2_NATIVE_COMPLETE_DURABLE");
+            Check(admitted.CompleteVerified(synthetic,(intent,bytes)=>{
+                bool exact=intent.ContextHash==context&&Convert.ToBase64String(bytes)==Convert.ToBase64String(synthetic);
+                bytes[0]=0;
+                return exact;
+            })==2,"V2_NATIVE_COMPLETE_DURABLE");
+            Check(Convert.ToBase64String(journal.ReadTerminal(q,b.NativeHash,b.EngineHash).CopyEvidence())==
+                Convert.ToBase64String(synthetic),"V2_COMPLETE_VERIFIER_CANNOT_MUTATE_EVIDENCE");
             string committed=Snapshot(dir);
             var canon=journal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000);
             string[] fields=Encoding.ASCII.GetString(canon).Split('\n');
@@ -140,6 +146,16 @@ internal static class ViaLocalActionJournalSmoke
             var wrongQuery=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,H('9'));
             Reject(()=>journal.ReadVerifiedProducerTerminal(wrongQuery,b.NativeHash,b.EngineHash,verifier),"V2_SOURCE_REJECTS_WRONG_CONTEXT");
             Check(calls==1&&Snapshot(dir)==committed,"V2_SOURCE_REJECTIONS_NO_WRITE_OR_VERIFIER_BYPASS");
+            string deniedDir=Path.Combine(root,"immediate-v2-denied-terminal");
+            Directory.CreateDirectory(deniedDir);
+            var deniedJournal=new ViaLocalActionJournal(deniedDir,lane,H('7'));
+            deniedJournal.ProvisionProducerLedger(held);
+            var denied=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(deniedJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
+            string pending=Snapshot(deniedDir);
+            Reject(()=>denied.CompleteVerified(synthetic,(intent,bytes)=>false),"V2_COMPLETE_REFUSES_UNVERIFIED");
+            Reject(()=>denied.Complete(synthetic),"V2_COMPLETE_CANNOT_RETRY_REJECTED_EVIDENCE");
+            Reject(()=>deniedJournal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_COMPLETE_REJECTION_NOT_TERMINAL");
+            Check(pending==Snapshot(deniedDir),"V2_COMPLETE_REJECTION_PRESERVES_ADMISSION");
         }
     }
 
