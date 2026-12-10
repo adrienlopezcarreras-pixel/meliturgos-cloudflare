@@ -3,6 +3,15 @@
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { getOwnerCompanionComputeReadiness } from '../devices/companion-compute-admission.js';
 
+// The same 20-second observation horizon as the Companion owner status.
+const receiptVetoStates=new Set(['receipt_pending','execution_intent_pending','local_slot_quarantined','historical_quarantine',
+  'journal_read_failed','journal_delivery_failed','journal_cleanup_failed','execution_cycle_unavailable']);
+export function hasFreshMax2CompanionReceiptVeto(metadata,now=Date.now()){
+  const queue=metadata?.command_queue_diag;
+  const at=queue?.received_at;
+  return Number.isSafeInteger(at)&&at>0&&at<=now&&now-at<=20000&&receiptVetoStates.has(queue.state);
+}
+
 const requestLocalMarker = env => env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
 
 export function isMax2LocalOnly(env, dag = null) {
@@ -45,6 +54,10 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false }
       return wait('MAX2_LOCAL_DEVICE_UNVERIFIED');
     const metadata = JSON.parse(row.metadata || '{}');
     if (metadata.remote_access_enabled !== true) return wait('COMPANION_REMOTE_ACCESS_DISABLED');
+    // Known fresh unresolved native receipts block new work. This never
+    // clears, retries or adjudicates a journal. Missing/stale diagnostics
+    // do not become proof of recovery; canonical claim fences still apply.
+    if (hasFreshMax2CompanionReceiptVeto(metadata)) return wait('MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED');
     const decision = getOwnerCompanionComputeReadiness({ ...row, metadata });
     if (!decision.allowed) return wait(decision.reason || 'MAX2_LOCAL_PC_NOT_READY');
     if (metadata.local_only_ollama_contract !== 'v1') return wait('LOCAL_AI_STRICT_ENGINE_REQUIRED');
