@@ -23,7 +23,16 @@ export async function readLeaseDiagnosis({accountId,apiToken,databaseId,deviceId
   const response=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+accountId+'/d1/database/'+databaseId+'/query',{
    method:'POST',redirect:'error',headers:{authorization:'Bearer '+apiToken,'content-type':'application/json'},
    signal:AbortSignal.timeout(30000),body:JSON.stringify({sql:LEASE_SQL,params:[deviceId]})});
-  if(!response.ok)return fail('DIAGNOSTIC_HTTP_FAILED');
+  if(!response.ok){
+   const http_status=Number.isInteger(response.status)&&response.status>=300&&response.status<=599?response.status:null;
+   // Cloudflare error text can contain SQL or account details. Only emit bounded numeric codes.
+   let cloudflare_codes=[];
+   try{
+    const error=await response.json();
+    if(Array.isArray(error?.errors))cloudflare_codes=[...new Set(error.errors.slice(0,8).map(x=>x?.code).filter(x=>Number.isSafeInteger(x)&&x>=1&&x<=999999))];
+   }catch{}
+   return {ok:false,code:'DIAGNOSTIC_HTTP_FAILED',http_status,cloudflare_codes};
+  }
   const body=await response.json(),result=body?.result?.[0];
   if(body?.success!==true||result?.success!==true||result.meta?.rows_written!==0||
    !Array.isArray(result.results)||result.results.length!==1)return fail('DIAGNOSTIC_SNAPSHOT_UNPROVEN');
