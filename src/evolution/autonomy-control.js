@@ -1,6 +1,7 @@
 import { normalizeMax2CutoverRequest,normalizeMax2OwnerCutover,sealMax2OwnerCutover,canAuthorizeMax2Pilot,canAuthorizeMax2RepairPilot } from './max2-owner-cutover.js';
 import { migrate } from '../persistence/migrations.js';
 import {isMax2LocalTeacherApproval} from './max2-preteacher-admission.js';
+import {makeMax2OneClickIntent,normalizeMax2OneClickIntent,max2OneClickIntentMatches} from './max2-one-click-policy.js';
 
 const storedCas = Symbol('autonomy-control-stored-cas');
 export function autonomyControlCasValues(control) {
@@ -70,7 +71,7 @@ export function isLegacyOwnerMaxStop(control) {
 // not restore the generic MAX switch as if it were a new MAX2 grant.
 export function requiresMax2ReleaseReauthorization(control) {
   return control?.max2_release_reauthorization_required === true ||
-    (control?.paused === true && control?.max2_cutover != null);
+    (control?.paused === true && (control?.max2_cutover != null || control?.max2_one_click_intent != null));
 }
 
 export function shouldResumeAfterRollback(control) {
@@ -210,7 +211,9 @@ export async function readAutonomyControl(db, { memoryState = null } = {}) {
     launch_approved_at: metadata.launch_approved_at || null,
     launch_gate_digest: /^[a-f0-9]{64}$/i.test(String(metadata.launch_gate_digest || '')) ? String(metadata.launch_gate_digest).toLowerCase() : null,
     ...(metadata.max2_cutover ? {max2_cutover:normalizeMax2OwnerCutover(metadata.max2_cutover)} : {}),
-    ...(metadata.max2_release_reauthorization_required === true || (paused && metadata.max2_cutover != null) || (metadata.max2_cutover != null && !normalizeMax2OwnerCutover(metadata.max2_cutover)) ? { max2_release_reauthorization_required: true } : {}),
+    ...(metadata.max2_one_click_intent ? {max2_one_click_intent:normalizeMax2OneClickIntent(metadata.max2_one_click_intent)} : {}),
+    ...(metadata.max2_one_click_review?.schema==='mel.max2.one-click-review/v1' ? {max2_one_click_review:metadata.max2_one_click_review} : {}),
+    ...(metadata.max2_release_reauthorization_required === true || (paused && (metadata.max2_cutover != null || metadata.max2_one_click_intent != null)) || (metadata.max2_cutover != null && !normalizeMax2OwnerCutover(metadata.max2_cutover)) ? { max2_release_reauthorization_required: true } : {}),
   };
   Object.defineProperty(control, storedCas, { value: [CONTROL_ID, row.last_seen, row.status, metadata.source ?? null] });
   return control;
@@ -229,6 +232,7 @@ export async function setAutonomyControl(db, {
   expected_updated_at,
   repair,
   max2_cutover_request,
+  max2_one_click_policy,
   requireLocalTeacher = false,
 } = {}) {
   if (!db && !memoryState) {
@@ -266,7 +270,7 @@ export async function setAutonomyControl(db, {
     ? max_autonomy
     : (typeof owner_override === 'boolean' ? owner_override : current.max_autonomy === true);
   const nextMax = nextPaused ? false : requestedMax;
-  const max2Reauth = requiresMax2ReleaseReauthorization(current) || (releasePause && current.max2_cutover != null);
+  const max2Reauth = requiresMax2ReleaseReauthorization(current) || (releasePause && (current.max2_cutover != null || current.max2_one_click_intent != null));
   if (max2Reauth && !ownerActor && !nextPaused) {
     throw Object.assign(new Error('MAX2_RELEASE_REAUTHORIZATION_REQUIRED'), {code:'MAX2_RELEASE_REAUTHORIZATION_REQUIRED',status:409});
   }
@@ -347,6 +351,21 @@ export async function setAutonomyControl(db, {
     next.max2_cutover=current.max2_cutover;
   }
 
+  // An explicit owner action records a bounded pending delegation. Technical
+  // writers may preserve it only on the same live control version and SHA.
+  if(max2_one_click_policy!==undefined){
+    const intent=makeMax2OneClickIntent(max2_one_click_policy,next);
+    if(!db||source!=='owner-ui-launch-gate'||expected_updated_at===undefined||
+       max2_cutover_request!==undefined||!intent||(current.max2_cutover&&current.paused!==true))
+      throw Object.assign(Error('MAX2_ONE_CLICK_AUTHORITY_REQUIRED'),{code:'MAX2_ONE_CLICK_AUTHORITY_REQUIRED',status:409});
+    next.max2_one_click_intent=intent;
+  }else if(max2OneClickIntentMatches(current.max2_one_click_intent,next,current.max2_one_click_intent?.policy)){
+    next.max2_one_click_intent=current.max2_one_click_intent;
+  }
+  if(current.max2_one_click_review&&next.max2_cutover&&
+     current.max2_cutover?.safetyReviewDigest===next.max2_cutover.safetyReviewDigest)
+    next.max2_one_click_review=current.max2_one_click_review;
+
   if (!db) {
     memoryState.control = { ...next };
     return { ...next };
@@ -395,6 +414,7 @@ export async function setOwnerMaxAutonomy(db, {
   memoryState = null,
   expected_updated_at,
   max2_cutover_request,
+  max2_one_click_policy,
   requireLocalTeacher = false,
 } = {}) {
   return setAutonomyControl(db, {
@@ -408,6 +428,7 @@ export async function setOwnerMaxAutonomy(db, {
     memoryState,
     expected_updated_at,
     max2_cutover_request,
+    max2_one_click_policy,
     requireLocalTeacher,
   });
 }
