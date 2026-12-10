@@ -1,0 +1,3 @@
+# Preserve exact engine bytes for Authenticode and native embedded/sidecar binding.
+/assets/MEL-Computer-Companion.ps1 -text
+/dist/MEL-Computer-Companion.ps1 -text

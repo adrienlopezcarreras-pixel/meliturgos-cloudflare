@@ -381,3 +381,18 @@ test('native initial signed install requires exact engine body and verified publ
   assert.ok(body.indexOf('ValidatePowerShellFile(temp)') < body.indexOf('File.Replace(temp, CompanionPath'));
   assert.ok(body.includes('installedVersion.CompareTo(embeddedVersion) >= 0'));
 });
+
+
+test('engine checkout is byte-preserving and the package pins the raw source before signing', async () => {
+  const attrs = await read('.gitattributes');
+  assert.match(attrs, /^\/assets\/MEL-Computer-Companion\.ps1 -text$/m);
+  assert.match(attrs, /^\/dist\/MEL-Computer-Companion\.ps1 -text$/m);
+  const build = await read('scripts/build-windows-release.ps1');
+  const pin = build.indexOf('rev-parse --verify "${SourceSha}:assets/MEL-Computer-Companion.ps1"');
+  const hash = build.indexOf('hash-object --no-filters -- $companionSource');
+  const mismatch = build.indexOf('WINDOWS_ENGINE_SOURCE_BYTES_MISMATCH');
+  const sign = build.indexOf('-EngineOnly');
+  const embed = build.indexOf('[IO.File]::ReadAllBytes($companionSource)');
+  assert.ok(pin >= 0 && pin < hash && hash < mismatch && mismatch < sign && sign < embed);
+  assert.match(build, /\$stagedEngineBlob -cne \$expectedEngineBlob/);
+});

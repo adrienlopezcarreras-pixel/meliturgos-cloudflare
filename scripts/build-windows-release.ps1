@@ -221,6 +221,12 @@ Copy-Item -LiteralPath $portraitSource -Destination (Join-Path $stage "MEL-portr
 # The exact engine shipped in the package must also be embedded in the EXE.
 # Sign this staged copy first; the repository source remains untouched.
 $companionSource = Join-Path $stage "MEL-Computer-Companion.ps1"
+# Authenticode and the native sidecar binding are byte-sensitive. Reject
+# checkout filters, CRLF conversion or dirty sources before signing/embedding.
+$expectedEngineBlob = (& git -C $repoRoot rev-parse --verify "${SourceSha}:assets/MEL-Computer-Companion.ps1")
+if ($LASTEXITCODE -ne 0 -or $expectedEngineBlob -cnotmatch '^[0-9a-f]{40}$') { throw "WINDOWS_ENGINE_SOURCE_BLOB_UNRESOLVED" }
+$stagedEngineBlob = (& git -C $repoRoot hash-object --no-filters -- $companionSource)
+if ($LASTEXITCODE -ne 0 -or $stagedEngineBlob -cne $expectedEngineBlob) { throw "WINDOWS_ENGINE_SOURCE_BYTES_MISMATCH" }
 $embeddedEngineHash = $null
 if ($Sign) {
   $pfx = [string]$env:MEL_WINDOWS_SIGNING_PFX_BASE64
