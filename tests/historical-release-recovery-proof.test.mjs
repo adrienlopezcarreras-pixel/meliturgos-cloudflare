@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {readHistoricalReleaseRecovery} from '../scripts/read-historical-release-recovery.mjs';
 const previous='00000000-0000-0000-0000-000000000001',current='00000000-0000-0000-0000-000000000002',sha='a'.repeat(40);
 const live={proof_source:'live-worker-and-cloudflare-deployment',cloudflare_version_id:current,deployed_sha:sha,launch_approval_granted:false,observed_at:'2026-12-10T00:00:00Z'};
@@ -80,4 +81,17 @@ test('recovery requests the modern read adapter and records only verified invent
  assert.equal(proof.version_inventory_source,'modern-exact-version');
  assert.equal(proof.rollback_authorized,false);
  assert.equal(proof.release_certified,false);
+});
+
+
+test('only superseded historical recovery PR contracts may be cancelled; live owner proofs stay independent',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/historical-release-recovery-proof.yml',import.meta.url),'utf8');
+ assert.ok(workflow.includes("group: historical-recovery-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}"));
+ assert.ok(workflow.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+ assert.match(workflow,/^  workflow_dispatch:/m);
+ assert.ok(workflow.includes("if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"));
+ assert.match(workflow,/needs: contracts/);
+ assert.ok(workflow.includes('test "$GITHUB_ACTOR" = "$OWNER"'));
+ assert.ok(workflow.includes('test "$TRIGGERING_ACTOR" = "$OWNER"'));
+ assert.ok(workflow.includes('test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"'));
 });
