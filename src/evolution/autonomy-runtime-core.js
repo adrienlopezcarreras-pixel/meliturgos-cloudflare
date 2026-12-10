@@ -66,6 +66,7 @@ const USEFUL_AUTONOMY_EVENTS = new Set([
   'MAX2_TEACHER_REPLY_RECONCILED',
   'MAX2_LOCAL_TEACHER_REVIEW_RECORDED',
   'MAX2_LOCAL_TEACHER_STALE_ARCHIVED',
+  'MAX2_LOCAL_TEACHER_RETRY_ARCHIVED',
   'MAX2_LEGACY_TEACHER_ARCHIVED',
   'IMPLEMENTATION_PREPARED',
   'BRIDGE_PACKAGE_PREPARED',
@@ -792,6 +793,7 @@ async function prepareAutonomyTeacherRequestInternal({ env, repository, job, fet
       objective: current.goal,
       teacher_revision: priorReview ? {
         previous_request_id: priorReview.request_id || null,
+        verdict: priorReview.verdict || null,
         feedback: priorReview.feedback || '',
       } : null,
       ...(productionLocalOnly ? {execution_policy:'LOCAL_ONLY',code_generation_allowed:false} : {}),
@@ -1073,7 +1075,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     runtimeSignal?.throwIfAborted();
     if(pilot.handled){
       const current=await jobRepository.get(job.id),state=await supervisor.state();
-      const events=pilot.advanced?[pilot.kind==='TEACHER_REQUEST_QUEUED'?'MAX2_TEACHER_REQUEST_QUEUED':pilot.kind==='LEGACY_TEACHER_ARCHIVED'?'MAX2_LEGACY_TEACHER_ARCHIVED':pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED'?'MAX2_LOCAL_TEACHER_REVIEW_RECORDED':pilot.kind==='LOCAL_TEACHER_STALE_ARCHIVED'?'MAX2_LOCAL_TEACHER_STALE_ARCHIVED':'MAX2_RECEIPT_STEP_PERSISTED']:[];
+      const events=pilot.advanced?[pilot.kind==='TEACHER_REQUEST_QUEUED'?'MAX2_TEACHER_REQUEST_QUEUED':pilot.kind==='LEGACY_TEACHER_ARCHIVED'?'MAX2_LEGACY_TEACHER_ARCHIVED':pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED'?'MAX2_LOCAL_TEACHER_REVIEW_RECORDED':pilot.kind==='LOCAL_TEACHER_STALE_ARCHIVED'?'MAX2_LOCAL_TEACHER_STALE_ARCHIVED':pilot.kind==='LOCAL_TEACHER_RETRY_ARCHIVED'?'MAX2_LOCAL_TEACHER_RETRY_ARCHIVED':'MAX2_RECEIPT_STEP_PERSISTED']:[];
       if(pilot.bridgePreparation?.status==='READY'&&pilot.bridgePreparation.reused!==true)events.push('BRIDGE_PACKAGE_PREPARED');
       if(reconciliation?.applied?.some(row=>row.job_id===job.id && row.status==='TEACHER_APPROVED'))events.push('MAX2_TEACHER_REPLY_RECONCILED');
       if(ensured.created===true)events.push('JOB_CREATED');
