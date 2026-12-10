@@ -86,6 +86,13 @@ class SignedPackageInventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PATH_INVALID"):
             self.verify()
 
+    def test_windows_reserved_device_names(self):
+        for name in ["NUL.txt", "COM1.ps1", "aux", "LPT9.exe"]:
+            with self.subTest(name=name):
+                self.fixture(extra=[(name, b"no")])
+                with self.assertRaisesRegex(ValueError, "PATH_INVALID"):
+                    self.verify()
+
     def test_unsigned_and_wrong_source(self):
         for change in [{"signed": False}, {"signed": "true"}, {"source_sha": "b" * 40}]:
             self.fixture(meta_changes=change)

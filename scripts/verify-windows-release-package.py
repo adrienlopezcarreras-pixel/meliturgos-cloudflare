@@ -58,7 +58,11 @@ def hash_stream(stream, limit):
 def valid_name(name):
     return (isinstance(name, str) and len(name) <= 128 and
             NAME.fullmatch(name) is not None and name not in {".", ".."} and
-            not name.endswith("."))
+            not name.endswith(".") and
+            name.split(".", 1)[0].upper() not in {
+                "CON", "PRN", "AUX", "NUL",
+                *(f"COM{i}" for i in range(1, 10)),
+                *(f"LPT{i}" for i in range(1, 10))})
 
 
 def verify_package(zip_path, meta_path, expected_sha, version):
