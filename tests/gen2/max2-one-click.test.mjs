@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readMax2OneClickPolicy,makeMax2OneClickIntent,max2OneClickIntentMatches,normalizeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
+import {consumeMax2OneClickIntent} from '../../src/evolution/max2-one-click-consumer.js';
+import {readMax2OwnerCutover} from '../../src/evolution/max2-owner-cutover.js';
+import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-lease.js';
+import {MAINTENANCE_FENCE_ID} from '../../src/maintenance/maintenance-gate.js';
+import {sqliteD1} from '../helpers/sqlite-d1.mjs';
+const sha='a'.repeat(40),candidate='b'.repeat(40),digest='c'.repeat(64);
+const models=[{model:'qwen2.5:1.5b',modelDigest:'d'.repeat(64)},{model:'qwen2.5-coder:1.5b',modelDigest:'e'.repeat(64)}];
+const envFor=(overrides={})=>({MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
+ MEL_DEPLOYED_GIT_SHA:sha,MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models}),...overrides});
+const owner=now=>({paused:false,max_autonomy:true,owner_control_version:now,updated_at:now,
+ launch_approved_sha:sha,launch_gate_digest:digest,status:'MAX_AUTONOMY',source:'owner-ui-launch-gate'});
+test('one click policy pins distinct local manifests and cannot enable publication or remote models',()=>{
+ const p=readMax2OneClickPolicy(envFor());assert.ok(p);
+ assert.equal(p.executionPolicy,'LOCAL_ONLY');assert.equal(p.localPublication,false);
+ assert.equal(p.modelSpecs[0].outputLimit,256);assert.deepEqual(p.implementationSpec,p.modelSpecs[1]);
+ for(const x of [{MEL_AUTONOMY_ENGINE:'MAX1'},{MEL_MAX2_LOCAL_RUNTIME_ENABLED:'false'},
+  {MEL_MAX2_ONE_CLICK_LOCAL_MODELS:'{}'},{MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models:[models[0],models[0]]})},
+  {MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models:[models[0],{...models[1],model:'cloud:latest'}]})}])
+   assert.equal(readMax2OneClickPolicy(envFor(x)),null);
+});
+test('pending delegation is bounded by exact owner control, SHA, gate, policy and 24 hours',()=>{
+ const now=Date.now(),c=owner(now),p=readMax2OneClickPolicy(envFor()),i=makeMax2OneClickIntent(p,c,now);
+ assert.ok(normalizeMax2OneClickIntent(i));assert.ok(max2OneClickIntentMatches(i,c,p,now));
+ for(const patch of [{paused:true},{owner_stopped:true},{owner_control_version:now+1},{launch_approved_sha:candidate},
+  {launch_gate_digest:'f'.repeat(64)},{repair:{}},{max2_cutover:{}},{max2_release_reauthorization_required:true}])
+   assert.equal(max2OneClickIntentMatches(i,{...c,...patch},p,now),false);
+ assert.equal(max2OneClickIntentMatches(i,c,p,i.expiresAt),false);
+ assert.equal(max2OneClickIntentMatches(i,c,{...p,localPublication:true},now),false);
+});
+async function fixture({cpu=10,ram=8192,teacher=true,lease='lease-1',stop=false}={}){
+ const now=Date.now()-50,db=sqliteD1({maintenanceFence:true});
+ await db.prepare('CREATE TABLE dev_jobs (id TEXT PRIMARY KEY,status TEXT,requested_by TEXT,updated_at INTEGER,plan_json TEXT,result_json TEXT)').run();
+ await db.prepare('CREATE TABLE computer_devices(id TEXT PRIMARY KEY,platform TEXT,halted INTEGER,last_seen_at INTEGER,metadata TEXT)').run();
+ const env=envFor({DB:db}),control=owner(now),policy=readMax2OneClickPolicy(env);
+ control.max2_one_click_intent=makeMax2OneClickIntent(policy,control,now);
+ if(stop){control.paused=true;control.owner_stopped=true;}
+ const bridge={status:teacher?'ANSWERED':'WAITING_TEACHER',request:{type:'MEL_TEACHER_REVIEW_REQUEST',request_id:'teacher-1',
+  target_sha:candidate,candidate:{branch:'candidate/mel-clean-autonomy',sha:candidate},provenance:{job_id:'job-1'},
+  spec:{execution_policy:'LOCAL_ONLY',code_generation_allowed:false},council:{status:'DEGRADED',development_allowed:false}},
+  evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:candidate},
+  review:{request_id:'teacher-1',target_sha:candidate,verdict:'APPROVE_PLAN',development_allowed:true}};
+ const job={id:'job-1',status:'TEACHER_APPROVED',requested_by:'mel-autonomy',updated_at:now,
+  plan_json:{max2_execution_policy:'LOCAL_ONLY',preflight:{execution_policy:'LOCAL_ONLY',provider_invocation_attempted:false,
+   cloud_fallback_allowed:false,council:{degraded:true,development_allowed:false}}},result_json:{teacher_bridge:bridge}};
+ const insert=async(id,status,lastSeen,meta)=>db.prepare('INSERT INTO dev_bridge_state VALUES(?,?,?,?)').bind(id,lastSeen,status,JSON.stringify(meta)).run();
+ await insert('mel-autonomy-control',control.status,now,control);
+ await insert(AUTONOMY_RUNTIME_LEASE_KEY,'LEASED:'+lease,now+60000,{kind:'AUTONOMY_RUNTIME_LEASE',expires_at:now+60000});
+ await insert(MAINTENANCE_FENCE_ID,'CLEAR',now,{});
+ await db.prepare('INSERT INTO dev_jobs VALUES(?,?,?,?,?,?)').bind(job.id,job.status,job.requested_by,now,JSON.stringify(job.plan_json),JSON.stringify(job.result_json)).run();
+ const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',
+  local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_version:'1.5.45',
+  max2_observed_cpu_guard_contract:'v1',engine_heartbeat_at:now,
+  local_compute_telemetry:{observed_at:now,cpu_percent:cpu,free_ram_mb:ram,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
+ await db.prepare('INSERT INTO computer_devices VALUES(?,?,?,?,?)').bind('pc','windows',0,now,JSON.stringify(metadata)).run();
+ const snapshot=async()=>JSON.parse((await db.prepare('SELECT metadata_json FROM dev_bridge_state WHERE bridge_id=?').bind('mel-autonomy-control').first()).metadata_json);
+ const run=()=>consumeMax2OneClickIntent({env,job,runtimeLeaseOwner:'lease-1'});
+ return {db,env,job,control,snapshot,run};
+}
+test('real SQLite CAS consumes one explicit delegation into an exact local grant, once only',async()=>{
+ const f=await fixture();try{
+  const result=await f.run();assert.equal(result.ok,true,JSON.stringify(result));
+  const next=await f.snapshot();assert.equal(next.max2_one_click_intent,undefined);
+  assert.equal(next.max2_cutover.localPublication,false);assert.equal(next.max2_cutover.executionPolicy,'LOCAL_ONLY');
+  assert.equal(next.max2_cutover.ownerControlVersion,f.control.owner_control_version);
+  assert.equal(next.max2_one_click_review.teacherRequestId,'teacher-1');
+  const auth=await readMax2OwnerCutover(f.db,f.job);assert.equal(auth.allowed,true,JSON.stringify(auth));
+  assert.equal((await f.run()).ok,false);assert.deepEqual(await f.snapshot(),next);
+ }finally{f.db.close();}
+});
+test('CPU, RAM, Teacher, STOP and lease blockers leave the stored delegation unchanged',async()=>{
+ for(const opts of [{cpu:15},{ram:1024},{teacher:false},{lease:'other'},{stop:true}]){
+  const f=await fixture(opts);try{const before=await f.snapshot();assert.equal((await f.run()).ok,false,JSON.stringify(opts));
+   assert.deepEqual(await f.snapshot(),before);}finally{f.db.close();}
+ }
+});
+test('canonical mission revision mismatch cannot consume the delegation',async()=>{
+ const f=await fixture();try{await f.db.prepare('UPDATE dev_jobs SET updated_at=updated_at+1').run();
+  const before=await f.snapshot();assert.equal((await f.run()).ok,false);assert.deepEqual(await f.snapshot(),before);
+ }finally{f.db.close();}
+});
