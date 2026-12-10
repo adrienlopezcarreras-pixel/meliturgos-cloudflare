@@ -6,7 +6,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {planPinnedSignedInput,publishAtomicPrBatch} from '../scripts/ci/publish-atomic-pr-batch.mjs';
+import {planConcurrentBatch,planPinnedSignedInput,publishAtomicPrBatch} from '../scripts/ci/publish-atomic-pr-batch.mjs';
 const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40);
 function fixture({branch='fix/batch',head=b,remote=a,dirty='',sameTree=false,diverged=false,race=false,unconfirmed=false}={}){
  const calls=[];let reads=0,pushed=false;
@@ -86,4 +86,24 @@ test('real Git CLI preserves exact paths and bytes and pushes one local-only bat
   assert.equal(git(remote,'rev-parse','refs/heads/fix/batch'),head);
   assert.equal(cli(head,head,'--apply').status,'UNCHANGED_SHA');
  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('preflight detects shared paths and directory conflicts without treating a clean list as merge proof',()=>{
+ const git=args=>{
+  if(args[0]==='rev-parse')return args[1].slice(0,40);
+  if(args[0]==='merge-base')return args[1]==='--all'?a:'';
+  if(args[0]==='diff')return args[5]===b?'src/a.js\0dir\0':'src/a.js\0dir/file.js\0other.js\0';
+  throw Error('unexpected command');
+ };
+ const x=planConcurrentBatch({base:a,upstream:b,head:c,git});
+ assert.equal(x.status,'PATH_OVERLAP');
+ assert.deepEqual(x.overlap,[{batch:'dir/file.js',upstream:'dir'},{batch:'src/a.js',upstream:'src/a.js'}]);
+ assert.equal(x.merge_verified,false);assert.equal(x.tests_verified,false);assert.equal(x.pushed,false);
+ const y=planConcurrentBatch({base:a,upstream:b,head:c,git:args=>args[0]==='diff'&&args[5]===c?'unrelated\0':git(args)});
+ assert.equal(y.status,'NO_PATH_OVERLAP');assert.equal(y.merge_verified,false);
+});
+test('preflight rejects symbolic and ambiguous bases before any publication',()=>{
+ const git=args=>args[0]==='rev-parse'?args[1].slice(0,40):args[0]==='merge-base'&&args[1]==='--all'?a+'\n'+d:'';
+ assert.throws(()=>planConcurrentBatch({base:'main',upstream:b,head:c,git}),/EXACT_PREFLIGHT_SHA_REQUIRED/);
+ assert.throws(()=>planConcurrentBatch({base:a,upstream:b,head:c,git}),/PREFLIGHT_BASE_NOT_EXACT/);
 });
