@@ -767,7 +767,10 @@ test('native signed receipt cleanup follows exact durable ACK archive readback',
   const settled = flush.indexOf('$script:LastSignedReceiptAckId =');
   assert.ok(ack >= 0 && ack < archive && archive < readback && readback < original && original < retire && retire < settled);
   assert.match(flush,/receipt_ciphertext_b64=\[Convert\]::ToBase64String\(\$encrypted\)/);
-  assert.match(flush,/if \(!\$archivePresent\) \{ Save-CommandResult \$record \$archive \}/);
+  assert.match(flush,/if \(!\$archivePresent\) \{[\s\S]+SIGNED_PROPOSAL_RECEIPT_ACK_INVALID[\s\S]+Save-CommandResult \$record \$archive/);
+  assert.ok(flush.indexOf('if (!$archivePresent)') < flush.indexOf('ToUnixTimeSeconds() - [long]$body.issued_at'));
+  assert.ok(flush.indexOf('if (!$archivePresent)') < flush.indexOf('Invoke-MelJson -Path "/api/computer/v1/proposals/receipt"'));
+  assert.match(flush,/ack_executed=\[bool\]\$body\.executed/);
   assert.match(flush,/\$saved\.ack_executed -isnot \[bool\]/);
   assert.match(flush,/\$saved\.receipt_ciphertext_b64 -cne \$record\.receipt_ciphertext_b64/);
   assert.match(flush,/ProtectedData\]::Unprotect\(\[IO.File\]::ReadAllBytes\(\$archive\)/);

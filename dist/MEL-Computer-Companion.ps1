@@ -1858,19 +1858,10 @@ function Flush-SignedProposalReceipt {
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_JOURNAL_QUARANTINED"
       return $false
     }
-    if ($body.computer_id -cne $ComputerId -or
-        [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
-      # Expiry or a changed device is not proof of non-execution.
-      # Preserve the ciphertext until an authorized reconciliation exists.
+    if ($body.computer_id -cne $ComputerId) {
       $script:SignedReceiptDeliveryState = "expired_or_device_changed"
       Write-Warning "SIGNED_PROPOSAL_RECEIPT_EXPIRED_OR_DEVICE_CHANGED"
       return $false
-    }
-    Assert-LocalRemoteAccess
-    $ack = Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 2
-    if ($null -eq $ack -or $ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or
-        $ack.executed -isnot [bool] -or $ack.executed -cne $body.executed) {
-      throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
     }
     # Retain exact original DPAPI ciphertext and the validated ACK fields
     # before retiring the active journal. This historical archive is not a
@@ -1886,7 +1877,7 @@ function Flush-SignedProposalReceipt {
       request_id=[string]$body.request_id
       receipt_ciphertext_b64=[Convert]::ToBase64String($encrypted)
       ack_status='acknowledged'
-      ack_executed=[bool]$ack.executed
+      ack_executed=[bool]$body.executed
     }
     # Keep the existing single engine lane lock and protected journal root.
     # Reject ambiguous/reparse ancestors rather than following an alias.
@@ -1905,7 +1896,24 @@ function Flush-SignedProposalReceipt {
     } catch {
       if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { throw }
     }
-    if (!$archivePresent) { Save-CommandResult $record $archive }
+    # A durable matching archive proves an ACK was already accepted. A
+    # crash between archiving and retiring the active duplicate must not
+    # require a second network ACK, particularly after the receipt expires.
+    # An unarchived expired receipt remains blocked; no new ACK is invented.
+    if (!$archivePresent) {
+      if ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$body.issued_at -ge 300) {
+        $script:SignedReceiptDeliveryState = "expired_or_device_changed"
+        Write-Warning "SIGNED_PROPOSAL_RECEIPT_EXPIRED_OR_DEVICE_CHANGED"
+        return $false
+      }
+      Assert-LocalRemoteAccess
+      $ack = Invoke-MelJson -Path "/api/computer/v1/proposals/receipt" -Method "POST" -Body $body -TimeoutSec 2
+      if ($null -eq $ack -or $ack.status -cne "acknowledged" -or $ack.request_id -cne $body.request_id -or
+          $ack.executed -isnot [bool] -or $ack.executed -cne $body.executed) {
+        throw "SIGNED_PROPOSAL_RECEIPT_ACK_INVALID"
+      }
+      Save-CommandResult $record $archive
+    }
     $attributes = [IO.File]::GetAttributes($archive)
     if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
       throw 'SIGNED_PROPOSAL_ARCHIVE_PATH_UNTRUSTED'
@@ -1923,6 +1931,8 @@ function Flush-SignedProposalReceipt {
         $saved.ack_executed -cne $record.ack_executed) {
       throw 'SIGNED_PROPOSAL_ARCHIVE_READBACK_MISMATCH'
     }
+    # Reconciliation never consumes an unrelated or ambiguous intent.
+    # Complete-ViaExecutionIntent retains its independent ownership checks.
     # Do not retire a journal that changed during the acknowledgement/archive.
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($journal)) -cne $record.receipt_ciphertext_b64) {
       throw 'SIGNED_PROPOSAL_ARCHIVE_ACTIVE_JOURNAL_CHANGED'

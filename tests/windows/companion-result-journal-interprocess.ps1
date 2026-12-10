@@ -326,6 +326,35 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($signedArchive)) -cne [Convert]::ToBase64String($archivedCipher)) {
     throw 'EXISTING_SIGNED_ARCHIVE_REWRITTEN'
   }
+  # Expired but already archived ACK: model the crash window, retaining the
+  # original DPAPI bytes. No network request or action is allowed.
+  $expiredBody=$signedBody.Clone()
+  $expiredBody.request_id='9'*32
+  $expiredBody.issued_at-=301
+  Save-CommandResult $expiredBody $script:SignedReceiptJournal
+  $expiredCipher=[Convert]::ToBase64String([IO.File]::ReadAllBytes($script:SignedReceiptJournal))
+  $expiredArchive=$script:SignedReceiptJournal+'.acked-'+$expiredBody.request_id+'.bin'
+  $expiredRecord=[ordered]@{
+    schema='via.signed-receipt-ack-archive.v1'
+    computer_id=$ComputerId
+    request_id=$expiredBody.request_id
+    receipt_ciphertext_b64=$expiredCipher
+    ack_status='acknowledged'
+    ack_executed=$true
+  }
+  Save-CommandResult $expiredRecord $expiredArchive
+  $expiredArchiveBefore=[Convert]::ToBase64String([IO.File]::ReadAllBytes($expiredArchive))
+  $callsBefore=$script:SignedNetworkCalls
+  $script:SignedReceiptRetryAt=[DateTime]::MinValue
+  if (!(Flush-SignedProposalReceipt) -or [IO.File]::Exists($script:SignedReceiptJournal)) {
+    throw 'EXPIRED_ARCHIVED_ACK_NOT_RECONCILED'
+  }
+  if ($script:SignedNetworkCalls -ne $callsBefore -or
+      $script:LastSignedReceiptAckId -cne $expiredBody.request_id -or
+      [Convert]::ToBase64String([IO.File]::ReadAllBytes($expiredArchive)) -cne $expiredArchiveBefore) {
+    throw 'EXPIRED_ARCHIVED_ACK_CHANGED_EVIDENCE_OR_NETWORK'
+  }
+  Write-Host 'PASS: expired exact archived ACK reconciles locally without network or replay.'
   # The same request id with different receipt ciphertext is not the same
   # archived evidence, even when the ACK fields match.
   Save-CommandResult $signedBody $script:SignedReceiptJournal
