@@ -6620,7 +6620,7 @@ function New-ViaLocalPendingBinding([System.Collections.IDictionary]$Fields,[str
       $expected=$record | ConvertTo-Json -Depth 12 -Compress
       if ($stream.Length -ne $cipher.Length -or $saved -cne $expected) { throw 'VIA_LOCAL_BINDING_MARKER_MISMATCH' }
     } finally { $stream.Dispose() }
-    $result=[pscustomobject]@{lease=$lease;binding=$record}
+    $result=[pscustomobject]@{lease=$lease;binding=$record;producer_attempted=$false}
     $handedOff=$true
     return $result
   } finally { if (-not $handedOff) { $lease.Dispose() } }
@@ -6634,6 +6634,10 @@ function Start-ViaLocalImmediateProducerAdmission($Prepared,$NativeJournal,$Nati
     [string]$OwnerHash,[string]$DeviceHash,[long]$CurrentRevision,[string]$ExpectedContextHash) {
   if ($null -eq $Prepared -or $null -eq $NativeJournal -or $null -eq $NativeConsent -or
       $Prepared.lease -isnot [IO.FileStream] -or $null -eq $Prepared.binding) { throw 'VIA_IMMEDIATE_PRODUCER_ARGUMENT' }
+  if ($Prepared.producer_attempted -isnot [bool] -or $Prepared.producer_attempted) { throw 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED' }
+  # The in-memory handoff is one-use even if the native call fails. The
+  # persistent quarantine survives failure/restart; no recovery by retry.
+  $Prepared.producer_attempted=$true
   $lease=$Prepared.lease
   $record=$Prepared.binding
   $lane=[IO.Path]::GetFullPath($script:ResultJournal+'.lane-lock')
