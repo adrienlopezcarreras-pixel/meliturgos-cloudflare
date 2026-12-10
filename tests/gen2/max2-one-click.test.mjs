@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readMax2OneClickPolicy,makeMax2OneClickIntent,max2OneClickIntentMatches,normalizeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
+import {normalizeMax2OneClickPolicy,readMax2OneClickPolicy,makeMax2OneClickIntent,max2OneClickIntentMatches,normalizeMax2OneClickIntent} from '../../src/evolution/max2-one-click-policy.js';
 import {consumeMax2OneClickIntent} from '../../src/evolution/max2-one-click-consumer.js';
 import {readMax2OwnerCutover} from '../../src/evolution/max2-owner-cutover.js';
 import {AUTONOMY_RUNTIME_LEASE_KEY} from '../../src/evolution/autonomy-runtime-lease.js';
@@ -20,6 +20,19 @@ test('one click policy pins distinct local manifests and cannot enable publicati
   {MEL_MAX2_ONE_CLICK_LOCAL_MODELS:'{}'},{MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models:[models[0],models[0]]})},
   {MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models:[models[0],{...models[1],model:'cloud:latest'}]})}])
    assert.equal(readMax2OneClickPolicy(envFor(x)),null);
+});
+test('one-click implementation must be the exact configured second local model',()=>{
+ const p=readMax2OneClickPolicy(envFor());assert.ok(p);
+ assert.deepEqual(normalizeMax2OneClickPolicy(p),p);
+ const now=Date.now(),control=owner(now),intent=makeMax2OneClickIntent(p,control,now);
+ for(const implementationSpec of [p.modelSpecs[0],{...p.implementationSpec,model:'other-local:1b'},
+  {...p.implementationSpec,modelDigest:'f'.repeat(64)}, {...p.implementationSpec,model:p.implementationSpec.model.toUpperCase()}]){
+  const policy={...p,implementationSpec};
+  assert.equal(normalizeMax2OneClickPolicy(policy),null);
+  assert.equal(makeMax2OneClickIntent(policy,control,now),null);
+  assert.equal(normalizeMax2OneClickIntent({...intent,policy}),null);
+  assert.equal(max2OneClickIntentMatches({...intent,policy},control,p,now),false);
+ }
 });
 test('pending delegation is bounded by exact owner control, SHA, gate, policy and 24 hours',()=>{
  const now=Date.now(),c=owner(now),p=readMax2OneClickPolicy(envFor()),i=makeMax2OneClickIntent(p,c,now);

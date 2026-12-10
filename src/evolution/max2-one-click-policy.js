@@ -14,7 +14,8 @@ export function normalizeMax2OneClickPolicy(v){
    ![...v.modelSpecs,v.implementationSpec].every(isMax2LocalModelSpec))return null;
  const [a,b]=v.modelSpecs,c=v.implementationSpec;
  if(a.model.toLowerCase()===b.model.toLowerCase()||a.modelDigest===b.modelDigest||
-   a.deviceId!==b.deviceId||a.deviceId!==c.deviceId||[a,b,c].some(s=>s.outputLimit!==256))return null;
+   a.deviceId!==b.deviceId||a.deviceId!==c.deviceId||[a,b,c].some(s=>s.outputLimit!==256)||
+   c.model!==b.model||c.modelDigest!==b.modelDigest)return null;
  const spec=s=>({model:s.model,modelDigest:s.modelDigest,deviceId:s.deviceId,outputLimit:s.outputLimit});
  return {schema:policySchema,executionPolicy:'LOCAL_ONLY',localPublication:false,
   reviewPolicy:v.reviewPolicy,ttlMinutes:120,modelSpecs:[spec(a),spec(b)],implementationSpec:spec(c)};
