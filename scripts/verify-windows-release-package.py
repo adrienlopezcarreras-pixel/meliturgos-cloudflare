@@ -139,8 +139,62 @@ def verify_package(zip_path, meta_path, expected_sha, version):
     return {"schema": "mel.windows-release-inventory-proof/v1", "source_sha": expected_sha,
             "version": version, "package_sha256": archive_hash, "files_verified": len(expected),
             "engine_sha256": expected["MEL-Computer-Companion.ps1"][1],
+            "engine_bytes": expected["MEL-Computer-Companion.ps1"][0],
+            "package_exe_sha256": expected["MEL-Companion.exe"][1],
+            "manifest_sha256": meta["manifest_sha256"],
             "inventory_verified": True, "authenticode_verified_by_this_tool": False}
 
+
+def verify_engine_stage(stage_dir, proof):
+    """Bind the Windows-job receipt and exact engine bytes to the verified ZIP.
+
+    This is an integrity check inside the same trusted workflow run. The
+    receipt is not a standalone signature verification or activation grant.
+    """
+    require(stage_dir.is_dir() and not stage_dir.is_symlink(),
+            "WINDOWS_PACKAGE_ENGINE_STAGE_INVALID")
+    names = {path.name for path in stage_dir.iterdir()}
+    require(names == {"MEL-Computer-Companion.ps1", "signed-engine-receipt.json"},
+            "WINDOWS_PACKAGE_ENGINE_STAGE_INVENTORY_MISMATCH")
+    receipt_path = stage_dir / "signed-engine-receipt.json"
+    engine_path = stage_dir / "MEL-Computer-Companion.ps1"
+    for path, limit in ((receipt_path, MAX_MANIFEST), (engine_path, 4 * 1024 * 1024)):
+        item = path.lstat()
+        require(stat.S_ISREG(item.st_mode) and 0 < item.st_size <= limit,
+                "WINDOWS_PACKAGE_ENGINE_STAGE_FILE_INVALID")
+    receipt = parse_json(receipt_path.read_bytes())
+    require(receipt.get("schema") == "mel.windows-signed-engine-stage.v1" and
+            receipt.get("source_sha") == proof["source_sha"] and
+            receipt.get("desktop_version") == proof["version"] and
+            receipt.get("package_sha256") == proof["package_sha256"] and
+            receipt.get("manifest_sha256") == proof["manifest_sha256"] and
+            receipt.get("package_exe_sha256") == proof["package_exe_sha256"] and
+            receipt.get("engine_sha256") == proof["engine_sha256"] and
+            type(receipt.get("engine_bytes")) is int and
+            receipt["engine_bytes"] == proof["engine_bytes"],
+            "WINDOWS_PACKAGE_ENGINE_RECEIPT_MISMATCH")
+    require(receipt.get("authenticode_valid") is True and
+            receipt.get("archive_entries_verified") is True and
+            receipt.get("installed_publisher_verified") is False and
+            receipt.get("production_deployed") is False and
+            receipt.get("activation_approved") is False and
+            isinstance(receipt.get("package_signer_thumbprint"), str) and
+            re.fullmatch(r"[0-9A-F]{40}", receipt["package_signer_thumbprint"]),
+            "WINDOWS_PACKAGE_ENGINE_RECEIPT_FLAGS_INVALID")
+    with engine_path.open("rb") as stream:
+        raw = stream.read(4 * 1024 * 1024 + 1)
+    require(len(raw) == proof["engine_bytes"] and
+            hashlib.sha256(raw).hexdigest() == proof["engine_sha256"],
+            "WINDOWS_PACKAGE_ENGINE_STAGE_HASH_MISMATCH")
+    require(raw.startswith(b"\xef\xbb\xbf"),
+            "WINDOWS_PACKAGE_ENGINE_STAGE_ENCODING_INVALID")
+    text = raw.decode("utf-8-sig", errors="strict")
+    versions = re.findall(r'(?m)^\s*\$Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"[ \t]*\r?$', text)
+    require(len(versions) == 1 and versions[0] == receipt.get("engine_version"),
+            "WINDOWS_PACKAGE_ENGINE_STAGE_VERSION_MISMATCH")
+    return {**proof, "engine_stage_verified": True,
+            "engine_version": versions[0], "activation_approved": False,
+            "authenticode_verified_by_this_tool": False}
 
 def main():
     parser = argparse.ArgumentParser()
@@ -148,9 +202,13 @@ def main():
     parser.add_argument("--metadata", type=Path, required=True)
     parser.add_argument("--sha", required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--engine-stage", type=Path)
     args = parser.parse_args()
     try:
-        print(json.dumps(verify_package(args.zip, args.metadata, args.sha, args.version)))
+        proof = verify_package(args.zip, args.metadata, args.sha, args.version)
+        if args.engine_stage is not None:
+            proof = verify_engine_stage(args.engine_stage, proof)
+        print(json.dumps(proof))
     except Exception as error:
         code = str(error)
         print(code if re.fullmatch(r"WINDOWS_PACKAGE_[A-Z_]+", code)

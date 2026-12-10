@@ -1353,6 +1353,11 @@ jobs:
         with:
           name: MEL-Windows-workflow_dispatch-${{ needs.contract.outputs.release_version }}-${{ inputs.expected_sha }}
           path: signed-windows
+      - name: Download exact signed engine artifact from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: MEL-Signed-Engine-${{ needs.contract.outputs.release_version }}-${{ inputs.expected_sha }}
+          path: signed-engine
       - name: Verify approved release target and publish signed package
         shell: bash
         run: |
@@ -1381,13 +1386,14 @@ jobs:
           python3 scripts/verify-windows-release-package.py \
             --zip "signed-windows/$package_base.zip" \
             --metadata "signed-windows/$package_base.release.json" \
-            --sha "${EXPECTED_SHA,,}" --version "$RELEASE_VERSION"
+            --sha "${EXPECTED_SHA,,}" --version "$RELEASE_VERSION" --engine-stage signed-engine
           tag="mel-companion-windows-v${RELEASE_VERSION}-${EXPECTED_SHA:0:12}"
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "WINDOWS_RELEASE_TAG_ALREADY_PUBLISHED"
             exit 1
           fi
           gh release create "$tag" "signed-windows/$package_base.zip" "signed-windows/$package_base.release.json" \
+            "signed-engine/MEL-Computer-Companion.ps1" "signed-engine/signed-engine-receipt.json" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$EXPECTED_SHA" \
             --title "MEL Companion Windows $RELEASE_VERSION (${EXPECTED_SHA:0:12})" \
