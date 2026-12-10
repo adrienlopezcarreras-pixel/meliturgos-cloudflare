@@ -861,6 +861,12 @@ jobs:
           if ($before -cne $after) { throw 'WINDOWS_LOCAL_SIGN_FIXTURE_CHANGED_STAGE' }
           Write-Host 'WINDOWS_LOCAL_SIGN_NEGATIVE_TESTS=6/6'
 
+      - name: Verify local-store signing with disposable CI certificate
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: powershell
+        run: |
+          ./tests/windows/local-store-signing.ps1 -FixtureExe ".windows-release/MEL-Windows-$env:RELEASE_VERSION/MEL-Companion.exe"
+
       - name: Build unsigned package
         if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
         shell: pwsh
