@@ -1248,6 +1248,7 @@ export const families = [
   "paths": [
     ".github/workflows/candidate-fast-forward.yml",
     "scripts/ci/candidate-sync-coalescence.mjs",
+    "scripts/ci/main-release-path-policy.json",
     "tests/ci-candidate-sync-coalescence.test.mjs",
     "scripts/ci/publish-atomic-pr-batch.mjs",
     "tests/ci-publish-atomic-pr-batch.test.mjs",

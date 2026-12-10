@@ -144,9 +144,10 @@ test('only valid early exit snapshots generate writer proof outputs',()=>{
 });
 
 
-test('main release routing shadow preserves real changes and suppresses only verified CI-only diffs',()=>{
+test('main release routing preserves real changes and suppresses only verified CI-only diffs',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const patterns=readReleaseIgnorePatterns(yaml);assert.ok(patterns.includes('.github/workflows/candidate-fast-forward.yml'));
+ const policy=readFileSync(new URL('../scripts/ci/main-release-path-policy.json',import.meta.url),'utf8');
+ const patterns=readReleaseIgnorePatterns(policy);assert.ok(patterns.includes('.github/workflows/candidate-fast-forward.yml'));
  const make=files=>({status:'ahead',base_commit:{sha:a},merge_base_commit:{sha:a},files});
  const row=(filename,status='modified',extra={})=>({filename,status,...extra});
  const args={main:b,release:a,runs:[],patterns,now:7200000};
@@ -157,10 +158,10 @@ test('main release routing shadow preserves real changes and suppresses only ver
  assert.equal(plan([row('tests/ci-moved.test.mjs','renamed')]).reason,'UNVERIFIED_RENAME_SOURCE');
  assert.equal(plan(Array.from({length:300},(_,i)=>row('scripts/ci/'+i+'.mjs'))).request,true);
  assert.equal(planMainReleaseRequest({...args,comparison:{...make([row('scripts/ci/a.mjs')]),merge_base_commit:{sha:c}}}).request,true);
- assert.equal(readReleaseIgnorePatterns(yaml.replace('    paths-ignore:','    paths:')),null);
- assert.equal(readReleaseIgnorePatterns(yaml.replace("'scripts/ci/**'","'!scripts/ci/**'")),null);
+ assert.equal(readReleaseIgnorePatterns(policy.replace('"ignore"','"unknown"')),null);
+ assert.equal(readReleaseIgnorePatterns(policy.replace('"scripts/ci/**"','"!scripts/ci/**"')),null);
 });
-test('shadow batches active, recent and exact already-attempted releases without authorizing mutations',()=>{
+test('router batches active, recent and exact already-attempted releases without authorizing mutations',()=>{
  const args={main:b,release:a,now:7200000};
  const old=new Date(0).toISOString(),recent=new Date(7199000).toISOString();
  assert.equal(planMainReleaseRequest({...args,runs:[{status:'in_progress'}]}).reason,'ACTIVE_PRODUCTION_RELEASE');
@@ -169,9 +170,10 @@ test('shadow batches active, recent and exact already-attempted releases without
  assert.equal(planMainReleaseRequest({...args,runs:[{status:'completed',created_at:'invalid'}]}).request,true);
  assert.equal(planMainReleaseRequest({...args,main:a,runs:[]}).reason,'POINTER_WITHOUT_EXACT_ATTEMPT');
 });
-test('shadow API uses only reads, binds policy to exact main, and never suppresses unknown evidence',async()=>{
+test('router API uses only reads, binds policy to exact main, and never suppresses unknown evidence',async()=>{
  const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare';
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
+ const policy=readFileSync(new URL('../scripts/ci/main-release-path-policy.json',import.meta.url),'utf8');
  let calls=[],moved=false,mainReads=0;
  const fetchImpl=async(url,options)=>{
   assert.ok(!options.method||options.method==='GET');calls.push(url);
@@ -179,7 +181,7 @@ test('shadow API uses only reads, binds policy to exact main, and never suppress
   if(url.endsWith('/branches/main'))value={commit:{sha:moved&&++mainReads>1?c:b}};
   else if(url.endsWith('/branches/release/mel-hardware-v0.1.0'))value={commit:{sha:a}};
   else if(url.includes('/actions/workflows/'))value={workflow_runs:[]};
-  else if(url.includes('/contents/')){assert.ok(url.endsWith('?ref='+b));value={encoding:'base64',content:Buffer.from(yaml).toString('base64')};}
+  else if(url.includes('/contents/')){assert.ok(url.endsWith('?ref='+b));value={encoding:'base64',content:Buffer.from(policy).toString('base64')};}
   else if(url.includes('/compare/'))value={status:'ahead',base_commit:{sha:a},merge_base_commit:{sha:a},files:[{filename:'scripts/ci/example.mjs',status:'modified'}]};
   else throw Error('unexpected URL');
   return {ok:true,json:async()=>value};
@@ -191,6 +193,7 @@ test('shadow API uses only reads, binds policy to exact main, and never suppress
  assert.equal((await inspectMainReleaseRequest({repository,token:'fixture',fetchImpl:async()=>({ok:false})})).request,true);
  assert.equal((await inspectMainReleaseRequest({repository:'foreign/repo',token:'fixture',fetchImpl})).request,true);
  const workflow=readFileSync(new URL('../.github/workflows/candidate-fast-forward.yml',import.meta.url),'utf8');
- assert.match(workflow,/run: node scripts\/ci\/candidate-sync-coalescence\.mjs --observe-release-request/);
- assert.match(yaml,/^  push:\n    branches: \[main\]/m);
+ assert.match(workflow,/run: node scripts\/ci\/candidate-sync-coalescence\.mjs --route-release-request/);
+ assert.doesNotMatch(yaml,/^  push:/m);
+ assert.match(yaml,/^  workflow_call:/m);
 });

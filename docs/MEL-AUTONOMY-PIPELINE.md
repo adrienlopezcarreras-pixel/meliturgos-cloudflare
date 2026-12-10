@@ -15,7 +15,7 @@ document à jour dans la même PR.
 | 5 | Pont cloud : applique et teste sur la candidate | `.github/workflows/gen2-42-apply-ready-bridge.yml` | `bridge-apply-result.json`, run GitHub |
 | 6 | CI complète de la candidate (SHA exact) | `.github/workflows/full-candidate-ci.yml` | run `success` sur `head_sha` |
 | 7 | Council puis promotion vers `main` | `.github/workflows/mel-candidate-promotion.yml`, `src/evolution/council-review.js` | `COUNCIL_REVIEW … APPROVED`, push `main` |
-| 8 | Release de production (fenêtre de 1 h) | `.github/workflows/mel-autonomous-production-release.yml`, `deploy-cloudflare-release.yml` | version déployée = SHA de `main` |
+| 8 | Release de production (fenêtre de 1 h) | `candidate-fast-forward.yml` appelle `mel-autonomous-production-release.yml` sans second déclenchement push ; `deploy-cloudflare-release.yml` reste le seul déploiement | version déployée = SHA de `main` |
 
 ## Invariants
 
@@ -66,3 +66,5 @@ Les workflows de déploiement de previews et ceux qui n'ont jamais tourné sont 
 | 2026-09-30 | `mel-sov-01-live-proof.yml` | workflow_dispatch |
 | jamais | `lora-promote-from-huggingface.yml` | workflow_dispatch |
 | jamais | `owner-max-autorelease.yml` | workflow_dispatch |
+
+Les demandes automatiques de release issues de `main` sont routées dans le run `candidate-fast-forward` existant. La politique de chemins est unique (`scripts/ci/main-release-path-policy.json`), le workflow de release reste appelable, manuel, horaire et déclenché après un déploiement. Une observation indisponible ne supprime pas la demande : le dispatcher canonique conserve les protections, le SHA exact et la fenêtre de regroupement.

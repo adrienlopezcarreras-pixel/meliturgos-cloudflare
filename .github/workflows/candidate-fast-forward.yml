@@ -19,6 +19,8 @@ permissions:
 
 jobs:
   fast-forward:
+    outputs:
+      release_request: ${{ steps.release_route.outputs.request }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -123,10 +125,18 @@ jobs:
             exit 1
           fi
           echo "CANDIDATE_FULL_CI_DISPATCHED exact_ref=candidate/mel-clean-autonomy expected_sha=$candidate_sha http=$code"
-      # Observe the prospective consolidated release route without changing
-      # the existing production entrypoint or making any production writes.
-      - name: Observe consolidated main release routing
-        if: github.event_name == 'push'
+      # Routing remains independent of candidate qualification failures.
+      # An unavailable route is conservative: request the canonical gate.
+      - name: Route consolidated main release request
+        id: release_route
+        if: always() && !cancelled() && github.event_name == 'push' && (github.actor == 'adrienlopezcarreras-pixel' || github.actor == 'github-actions[bot]')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci/candidate-sync-coalescence.mjs --observe-release-request
+        run: node scripts/ci/candidate-sync-coalescence.mjs --route-release-request
+
+  request-release:
+    needs: fast-forward
+    if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (github.actor == 'adrienlopezcarreras-pixel' || github.actor == 'github-actions[bot]') && needs.fast-forward.outputs.release_request != 'false'
+    uses: ./.github/workflows/mel-autonomous-production-release.yml
+    with:
+      reconcile_only: true

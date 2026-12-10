@@ -25,101 +25,17 @@ on:
   workflow_run:
     workflows: [deploy-cloudflare-release]
     types: [completed]
-  # A CI-only change should not immediately request a production deployment.
-  # The hourly reconciliation and manual/catch-up paths remain unchanged.
-  # Use an explicit allowlist of ignored validation files, never all workflows.
-  # Owner-merged PRs reach main without a MEL promotion, and GitHub skips most
-  # hourly schedules. A push releases only when no release started in the last
-  # hour (MEL_RELEASE_BATCH_WINDOW_MS), so releases stay batched.
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'scripts/ci/**'
-      - '.github/workflows/candidate-fast-forward.yml'
-      # Development instructions, read-only recovery observations and Windows
-      # signing preparation do not change the live Worker or distributed bytes.
-      # The historical deployment safety policy itself remains a release input.
-      - 'AGENTS.md'
-      - '.github/workflows/historical-release-recovery-proof.yml'
-      - 'scripts/read-historical-release-recovery.mjs'
-      - 'tests/historical-release-recovery-proof.test.mjs'
-      - 'scripts/sign-windows-release.ps1'
-      - 'tests/windows/local-store-signing.ps1'
-      - 'tests/windows/test_artifact_signing_migration_contract.py'
-      - 'tests/ci-*.test.mjs'
-      - 'tests/companion-mcp-*.test.mjs'
-      - 'tests/gen2/max-promotion-contract.test.mjs'
-      - 'tests/gen2/teacher-handoff-packet.test.mjs'
-      - 'tests/gen2/runtime-teacher-handoff.test.mjs'
-      - '.github/workflows/mel-council-03-teacher-handoff-ci.yml'
-      - '.github/workflows/linux-contracts-ci.yml'
-      - '.github/workflows/mel-media-02-ci.yml'
-      - '.github/workflows/gen2-36-platform-connectors-ci.yml'
-      - '.github/workflows/max2-receipt-lab-contracts.yml'
-      - '.github/workflows/companion-main-contracts-ci.yml'
-      - '.github/workflows/companion-device-contracts-ci.yml'
-      - '.github/workflows/companion-compute-contracts-ci.yml'
-      - '.github/workflows/companion-benchmark-ui-ci.yml'
-      - '.github/workflows/companion-independent-gpu-consent-ci.yml'
-      - '.github/workflows/companion-native-compute-optin-ci.yml'
-      - '.github/workflows/companion-local-ai-latency-ci.yml'
-      - '.github/workflows/companion-ollama-result-route-ci.yml'
-      - '.github/workflows/native-chat-companion-fallback-ci.yml'
-      - '.github/workflows/mel-work-free-validation.yml'
-      - '.github/workflows/mel-runtime-contracts-ci.yml'
-      - '.github/workflows/mel-evidence-contracts-ci.yml'
-      - '.github/workflows/mel-autonomy-contracts-ci.yml'
-      - '.github/workflows/gen2-17-multi-cycle-ci.yml'
-      - '.github/workflows/gen2-44-observability-ci.yml'
-      - '.github/workflows/gen2-45-audit-ci.yml'
-      - '.github/workflows/gen2-55-data-integrity-ci.yml'
-      - '.github/workflows/mel-context-02-long-context-ci.yml'
-      - '.github/workflows/mel-res-03-provider-escape-ci.yml'
-      - '.github/workflows/mel-self-audit-supervisor-ci.yml'
-      - '.github/workflows/companion-mcp-readonly.yml'
-      - '.github/workflows/companion-proposal-contract.yml'
-      - '.github/workflows/evolution-inbox-ci.yml'
-      - '.github/workflows/professor-ui-audit-ci.yml'
-      - '.github/workflows/device-triad-validation-ci.yml'
-      - '.github/workflows/mini-android-windows-triad-audit.yml'
-      - '.github/workflows/android-companion-maintenance-ci.yml'
-      - '.github/workflows/mini-partition-preflight-ci.yml'
-      - '.github/workflows/windows-native-triad-phase-contract.yml'
-      - '.github/workflows/windows-triad-readonly-contract.yml'
-      - '.github/workflows/companion-ui-snapshot-windows-ci.yml'
-      - '.github/workflows/windows-release-build.yml'
-      - 'scripts/build-windows-release.ps1'
-      # Package inventory/staging changes qualify in Windows release CI;
-      # actual dist assets and runtime files still request immediate MEL.
-      - 'scripts/verify-windows-release-package.py'
-      - 'tests/windows/test_signed_release_package_inventory.py'
-      - 'scripts/stage-windows-release-engine.ps1'
-      - 'tests/gen2/windows-release-contract.test.mjs'
-      - '.github/workflows/companion-local-action-journal.yml'
-      - '.github/workflows/companion-local-action-receipt-codec.yml'
-      # Native journal/codec changes are qualified by Windows CI; the hourly
-      # MEL reconciliation still covers a missed production release.
-      - 'windows-companion/ViaLocalActionJournal.cs'
-      - 'windows-companion/ViaLocalActionReceiptContract.cs'
-      - 'tests/windows/companion-local-action-journal-smoke.cs'
-      - 'tests/windows/companion-local-action-receipt-contract-smoke.cs'
-      - '.github/workflows/shardvault-ci.yml'
-      - '.github/workflows/shardvault-github-code-mirror.yml'
-      - '.github/workflows/companion-auth-bootstrap-ci.yml'
-      - 'tests/shardvault-ci-single-owner.test.mjs'
-      - 'tests/companion-ci-concurrency.test.mjs'
-      - 'tests/mel-autonomous-release-dispatch.test.mjs'
-      - 'tests/autonomy-quality-gate.test.mjs'
-      - 'tests/cloud-bridge-execution.test.mjs'
-      - 'tests/work-improvement-watch.test.mjs'
-      - '.github/workflows/roadmap-contract-revisions-ci.yml'
-      - 'tests/roadmap-contract-revision-policy.test.mjs'
-      - 'scripts/check-syntax.mjs'
-      - '.github/workflows/companion-local-execution-fence.yml'
-      - '.github/workflows/companion-windows-runtime-ci.yml'
-  # Merges delivered as main pushes request one release, not two.
-  # MEL candidate promotion dispatches explicitly after a GITHUB_TOKEN write;
-  # hourly reconciliation catches integrations without a delivered push.
+  # Main pushes are handled by candidate-fast-forward. The called job shares
+  # the same production serialization and dispatcher as manual/recovery runs.
+  workflow_call:
+    inputs:
+      reconcile_only:
+        type: boolean
+        required: true
+      full_r2_backup:
+        type: boolean
+        default: false
+  # Hourly reconciliation remains a fallback for missed push/dispatch events.
   schedule:
     - cron: '7 * * * *'
 
@@ -133,7 +49,7 @@ concurrency:
 
 jobs:
   promote-and-dispatch:
-    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository) || github.actor == 'adrienlopezcarreras-pixel' || github.actor == 'github-actions[bot]') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/deploy-cloudflare-release.yml' && github.event.workflow_run.repository.full_name == github.repository && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.status == 'completed') || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository) || github.actor == 'adrienlopezcarreras-pixel' || github.actor == 'github-actions[bot]') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/deploy-cloudflare-release.yml' && github.event.workflow_run.repository.full_name == github.repository && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.status == 'completed') || (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || ((github.event_name == 'push' || github.event_name == 'workflow_call') && github.ref == 'refs/heads/main' && inputs.reconcile_only == true)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
