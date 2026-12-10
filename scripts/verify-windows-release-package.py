@@ -243,6 +243,42 @@ def inventory_digest(entries):
     return hashlib.sha256(json.dumps(rows, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
+def verify_signed_script_body(source, signed):
+    """Prove byte-preserved source, allowing only an appended signature block.
+
+    The lexical envelope is not a cryptographic signature check: the Windows
+    Authenticode gate and independent digest/publisher pins remain mandatory.
+    Refuse signing providers that modify the script body or encoding.
+    """
+    begin = b"# SIG # Begin signature block"
+    end = b"# SIG # End signature block"
+    require(source.startswith(b"\xef\xbb\xbf") and
+            len(source) <= 4 * 1024 * 1024 and len(signed) <= 4 * 1024 * 1024 and
+            begin not in source and end not in source,
+            "WINDOWS_PACKAGE_PROMOTION_SOURCE_SIGNATURE_INVALID")
+    require(signed.startswith(source), "WINDOWS_PACKAGE_PROMOTION_SCRIPT_BODY_MISMATCH")
+    suffix = signed[len(source):]
+    # The signer may add a line break and one separator blank line. No
+    # whitespace edits, newline normalization or code changes are permitted.
+    match = re.fullmatch(
+        rb'((?:\r\n|\n){0,2})# SIG # Begin signature block(?:\r\n|\n)'
+        rb'((?:# [A-Za-z0-9+/=]+(?:\r\n|\n))+)'
+        rb'# SIG # End signature block(?:\r\n|\n)?', suffix)
+    require(match is not None, "WINDOWS_PACKAGE_PROMOTION_SIGNATURE_BLOCK_INVALID")
+    require(bool(match.group(1)) or source.endswith(b"\n"),
+            "WINDOWS_PACKAGE_PROMOTION_SIGNATURE_BLOCK_INVALID")
+    # Require one syntactically valid base64 envelope, not arbitrary comments.
+    import base64
+    payload = b"".join(line[2:] for line in match.group(2).splitlines())
+    try:
+        decoded = base64.b64decode(payload, validate=True)
+    except (ValueError, TypeError) as error:
+        raise ValueError("WINDOWS_PACKAGE_PROMOTION_SIGNATURE_BLOCK_INVALID") from error
+    require(bool(decoded) and base64.b64encode(decoded) == payload,
+            "WINDOWS_PACKAGE_PROMOTION_SIGNATURE_BLOCK_INVALID")
+    return hashlib.sha256(source).hexdigest()
+
+
 def prepare_signed_dist(source, stage, proof, output, *,
                         approved_publisher, approved_engine_sha256, expected_source_engine_sha256):
     """Materialize an isolated dist candidate; never write the original dist.
@@ -281,6 +317,12 @@ def prepare_signed_dist(source, stage, proof, output, *,
     versions = re.findall(r'(?m)^\s*\$Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"[ \t]*\r?$', text)
     require(len(versions) == 1 and versions[0] == verified["engine_version"],
             "WINDOWS_PACKAGE_PROMOTION_VERSION_MISMATCH")
+    with (stage / ENGINE_NAME).open("rb") as stream:
+        raw_signed = stream.read(4 * 1024 * 1024 + 1)
+    require(len(raw_signed) == verified["engine_bytes"] and
+            hashlib.sha256(raw_signed).hexdigest() == approved_engine_sha256,
+            "WINDOWS_PACKAGE_PROMOTION_STAGE_CHANGED")
+    body_sha = verify_signed_script_body(raw_source, raw_signed)
     output.mkdir()
     try:
         candidate = output / "dist"
@@ -315,6 +357,8 @@ def prepare_signed_dist(source, stage, proof, output, *,
                   "engine_version": verified["engine_version"],
                   "package_sha256": proof["package_sha256"],
                   "source_engine_sha256": expected_source_engine_sha256,
+                  "signed_script_body_sha256": body_sha,
+                  "source_script_body_preserved": True,
                   "engine_sha256": approved_engine_sha256,
                   "package_signer_thumbprint": approved_publisher,
                   "source_inventory_sha256": inventory_digest(before),
