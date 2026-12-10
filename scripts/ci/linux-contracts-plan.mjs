@@ -1079,6 +1079,20 @@ export const families = [
   "install": true
 },
 {
+  "name": "preview-shardvault-stress-evidence-ci",
+  "paths": [
+    ".github/workflows/deploy-candidate-preview.yml",
+    ".github/workflows/preview-shardvault-transport-ci.yml",
+    ".github/workflows/preview-shardvault-stress-evidence-ci.yml",
+    "tests/preview-shardvault-transport-retry.test.mjs",
+    "tests/preview-shardvault-stress-sanitized-diagnostics.test.mjs"
+  ],
+  "tests": [
+    "tests/preview-shardvault-stress-sanitized-diagnostics.test.mjs",
+    "tests/preview-shardvault-transport-retry.test.mjs"
+  ]
+},
+{
   "name": "github-action-relay",
   "paths": [
     ".github/workflows/github-action-relay.yml",

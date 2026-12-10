@@ -60,6 +60,33 @@ test('ShardVault PR qualification shares Linux but preserves all legacy proof co
  assert.equal(p.tests.length,new Set(p.tests).size);
  assert.throws(()=>select(['tests/shardvault-ci-single-owner.test.mjs'],{files:[]}),/missing test glob/);
 });
+test('Preview ShardVault transport and sanitized stress share one automatic Linux qualification',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const family=families.find(x=>x.name==='preview-shardvault-stress-evidence-ci');
+ assert.ok(family);
+ const legacy=['preview-shardvault-transport-ci','preview-shardvault-stress-evidence-ci'].map(name=>read('.github/workflows/'+name+'.yml'));
+ for(const w of legacy){
+  assert.doesNotMatch(w,/^  pull_request:/m);
+  assert.match(w,/^  workflow_dispatch:/m);
+ }
+ const originalTests=[...new Set(legacy.flatMap(w=>w.match(/^        run: node --test (.+)$/m)[1].split(' ')))].sort();
+ assert.deepEqual([...family.tests].sort(),originalTests);
+ for(const path of family.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  for(const baseRef of ['main','integration']){
+   const p=select([path],{baseRef});
+   assert.ok(p.families.includes(family.name),path);
+   assert.ok(selectCampaigns([path]).linux,path);
+   for(const file of originalTests)assert.equal(p.tests.filter(t=>t===file).length,1,file);
+  }
+  if(path!=='.github/workflows/deploy-candidate-preview.yml'){
+   const p=select([path]);
+   assert.equal(p.install,false);
+   assert.equal(p.full,false);
+  }
+ }
+});
 test('OAuth PRs call original Node 24 proof once while manual and main recovery remain available',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const legacy=read('.github/workflows/companion-auth-bootstrap-ci.yml');
