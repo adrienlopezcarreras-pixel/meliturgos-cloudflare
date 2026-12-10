@@ -213,14 +213,15 @@ internal static class ViaLocalActionJournalSmoke
             string markerHash;
             using(var markerSha=System.Security.Cryptography.SHA256.Create())
                 markerHash=BitConverter.ToString(markerSha.ComputeHash(markerCipher)).Replace("-","").ToLowerInvariant();
-            var markerTerminal=effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,q,b.NativeHash,b.EngineHash);
+            var markerTerminal=effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,p.ClientHash,q,b.NativeHash,b.EngineHash);
             Check(markerTerminal.Revision==2&&Convert.ToBase64String(markerTerminal.CopyEvidence())==Convert.ToBase64String(effectBytes),"V2_MARKER_NATIVE_TYPED_SOURCE");
-            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(H('9'),"fixture-device",77,1,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_PIN");
-            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"different-device",77,1,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_DEVICE");
-            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",78,1,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_PID");
-            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,2,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_SESSION");
-            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,wrongQuery,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_QUERY");
-            Reject(()=>journal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_UNTYPED_EFFECT_REJECTED");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(H('9'),"fixture-device",77,1,p.ClientHash,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_PIN");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"different-device",77,1,p.ClientHash,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_DEVICE");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",78,1,p.ClientHash,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_PID");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,2,p.ClientHash,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_SESSION");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,p.ClientHash,wrongQuery,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_QUERY");
+            Reject(()=>journal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,p.ClientHash,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_UNTYPED_EFFECT_REJECTED");
+            Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,H('9'),q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_CLIENT");
             Check(Convert.ToBase64String(File.ReadAllBytes(markerPath))==Convert.ToBase64String(markerCipher)&&effectSnapshot==Snapshot(effectDir),"V2_MARKER_NATIVE_READ_ONLY");
 
             string failedEffectDir=Path.Combine(root,"immediate-v2-effect-failed");
