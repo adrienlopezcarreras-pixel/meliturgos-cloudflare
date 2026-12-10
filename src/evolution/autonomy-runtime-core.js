@@ -1040,11 +1040,18 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     const preparation=only?await prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl}):null;
     // A one-click intent is consumed once, against the selected canonical
     // mission, by this same lease holder. No new scheduler or automatic enable.
+    let delegation=null;
     if(only&&!preparation&&job.status==='TEACHER_APPROVED'){
       const {consumeMax2OneClickIntent}=await import('./max2-one-click-consumer.js');
-      await consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signal:runtimeSignal});
+      delegation=await consumeMax2OneClickIntent({env,job,runtimeLeaseOwner,signal:runtimeSignal});
     }
     const pilot=preparation||await runMax2RuntimeHandoff({env,job,runtimeLeaseOwner,signal:runtimeSignal,fetchImpl});
+    // A pending delegation waiting for RAM, CPU or a valid lease is not a
+    // missing manual form. Keep the actual blocker, without counting a grant
+    // or an admission as completed inference.
+    if(pilot?.code==='MAX2_OWNER_CUTOVER_REQUIRED'&&delegation?.ok===false&&
+       !['MAX2_ONE_CLICK_INTENT_REQUIRED','MAX2_ONE_CLICK_UNAVAILABLE'].includes(delegation.code))
+      pilot.code=delegation.code;
     runtimeSignal?.throwIfAborted();
     if(pilot.handled){
       const current=await jobRepository.get(job.id),state=await supervisor.state();
