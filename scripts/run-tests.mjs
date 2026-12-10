@@ -2,6 +2,31 @@ import { readdir } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { availableParallelism, tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { mkdtempSync, openSync, closeSync, writeSync, createReadStream, readFileSync, rmSync } from "node:fs";
+import { once } from "node:events";
+
+// Opt-in, hosted Linux only. Each reviewed fixture has process-private mock
+// state and in-memory DBs. A source change drops that file back to serial.
+// The rest of the suite never overlaps this small cohort.
+const reviewedParallelPairs = [
+  [["tests/computer-agent.test.mjs","598aafe0ba1ed3fe50cc7e95c13edbc062d6b9ba"],["tests/chat-global-deadline.test.mjs","8db7de38b1d5baea9f19aeb3ad400182628f4c22"]],
+  [["tests/gen2/companion-sovereignty-timeout-cancel.test.mjs","ed3e299f7b26136131eb3f38a42f8b2a5daa91d3"],["tests/chat-stream.test.mjs","4536bb0168e0d6c3fead1504537f19b18337214d"]]
+];
+function verifiedParallelPairs(files) {
+  if(process.env.MEL_CI_TEST_PARALLEL !== "2" || process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_OS !== "Linux" || process.platform !== "linux" || availableParallelism() < 2) return [];
+  const existing = new Map(files.map(file=>[file.split(path.sep).join("/"),file]));
+  function verify([name,expected]) {
+    const file=existing.get(name);
+    if(!file) return false;
+    try {
+      const bytes=readFileSync(file);
+      return createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex") === expected;
+    } catch { return false; }
+  }
+  return reviewedParallelPairs.filter(pair=>pair.length===2&&pair.every(verify)).map(pair=>pair.map(([name])=>existing.get(name)));
+}
 
 async function collectTests(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -23,7 +48,7 @@ const files = (await collectTests("tests"))
 let failures = 0;
 let passed = 0;
 
-async function runFile(file) {
+async function runFile(file, writeLog = null) {
   // Node 22+'s test runner can finish after all tests complete even when
   // a fixture leaves an event-loop handle open. The parent still enforces a
   // hard per-file deadline and treats every nonzero exit as a failure.
@@ -38,6 +63,7 @@ async function runFile(file) {
   // An independent child must emit TAP, not the enclosing node:test runner's
   // private binary IPC protocol when invoked by a nested regression fixture.
   delete env.NODE_TEST_CONTEXT;
+  delete env.MEL_CI_TEST_PARALLEL; // Nested fixture runners retain their original serial semantics.
   const cp = spawn(process.execPath, ["--test-force-exit", file], {
     stdio: ["inherit", "pipe", "pipe"],
     env
@@ -96,13 +122,13 @@ async function runFile(file) {
   cp.stdout.on("data", (b) => {
     const chunk = b.toString();
     out = (out + chunk).slice(-TAP_TAIL_LIMIT);
-    process.stdout.write(b);
+    if (writeLog) writeLog(b); else process.stdout.write(b);
     inspectTapSummary();
   });
   cp.stderr.on("data", (b) => {
     const chunk = b.toString();
     out = (out + chunk).slice(-TAP_TAIL_LIMIT);
-    process.stderr.write(b);
+    if (writeLog) writeLog(b); else process.stderr.write(b);
     inspectTapSummary();
   });
 
@@ -139,17 +165,15 @@ async function runFile(file) {
 // Callers that keep only the tail of a long log (the Bridge keeps 32 KB of
 // ~1 MB) must still see which file and which subtest failed.
 const failureRecap = [];
-// Read-only profiling: preserve the serial execution order, result and timeout
+// Preserve per-file results and timeout semantics; ordinary runs remain serial.
+// Read-only profiling for all completed files, including the opt-in cohort.
 // semantics. Keep a bounded slowest-file inventory for the final recap.
 const timingStart = performance.now();
 const slowestFiles = [];
 let measuredFileMs = 0;
 const TIMING_TOP_LIMIT = 20;
-for (const file of files) {
-  const started = performance.now();
-  const result = await runFile(file);
+function recordResult(file,result,durationMs) {
   const display = file.split(path.sep).join("/");
-  const durationMs = Math.max(0, Math.round(performance.now() - started));
   measuredFileMs += durationMs;
   const timing = { file: display, duration_ms: durationMs, status: result.rc === 0 ? "passed" : "failed", timed_out: result.timed_out };
   slowestFiles.push(timing);
@@ -183,10 +207,60 @@ for (const file of files) {
   }
 }
 
+
+async function runMeasured(file, writeLog = null) {
+  const started=performance.now();
+  const result=await runFile(file,writeLog);
+  return {result,durationMs:Math.max(0,Math.round(performance.now()-started))};
+}
+
+async function runReviewedPair(pair) {
+  const dir=mkdtempSync(path.join(tmpdir(),"mel-ci-test-pair-"));
+  const limit=16*1024*1024;
+  try {
+    const logs=pair.map((_,i)=>path.join(dir,String(i)+".tap"));
+    // Two subprocesses, never two shared TAP streams. Spool per-file output
+    // and replay it intact before the existing timing / failure receipt.
+    const settled=await Promise.allSettled(pair.map(async (file,i)=>{
+      const fd=openSync(logs[i],"wx",0o600);
+      let bytes=0,overflow=false;
+      try {
+        const measured=await runMeasured(file,chunk=>{
+          if(bytes+chunk.length>limit){overflow=true;return;}
+          if(!overflow){writeSync(fd,chunk);bytes+=chunk.length;}
+        });
+        if(overflow){
+          measured.result.rc=1;
+          measured.result.out+="\nPARALLEL_TAP_LOG_LIMIT_EXCEEDED";
+        }
+        return {...measured,overflow};
+      } finally { closeSync(fd); }
+    }));
+    for(let i=0;i<pair.length;i++){
+      const outcome=settled[i];
+      if(outcome.status!=="fulfilled")throw outcome.reason;
+      for await(const chunk of createReadStream(logs[i])){
+        if(!process.stdout.write(chunk))await once(process.stdout,"drain");
+      }
+      if(outcome.value.overflow)console.error("PARALLEL_TAP_LOG_LIMIT_EXCEEDED: "+pair[i]);
+      recordResult(pair[i],outcome.value.result,outcome.value.durationMs);
+    }
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+}
+const pairs=verifiedParallelPairs(files);
+const parallelFiles=new Set(pairs.flat());
+if(pairs.length)console.log("CI_TEST_PARALLEL_COHORT "+JSON.stringify({workers:2,files:[...parallelFiles]}));
+for(const pair of pairs)await runReviewedPair(pair);
+for(const file of files){
+  if(parallelFiles.has(file))continue;
+  const measured=await runMeasured(file);
+  recordResult(file,measured.result,measured.durationMs);
+}
+
 console.log("CI_TEST_TIMING_SUMMARY " + JSON.stringify({
   schema: 1, files: passed + failures, passed, failed: failures,
   elapsed_ms: Math.max(0, Math.round(performance.now() - timingStart)),
-  measured_file_ms: measuredFileMs, slowest: slowestFiles
+  measured_file_ms: measuredFileMs, parallel_files: parallelFiles.size, slowest: slowestFiles
 }));
 if (failureRecap.length) console.log(`\nFailed test files:\n${failureRecap.join("\n")}`);
 console.log(`\n${passed} passed, ${failures} failed`);
