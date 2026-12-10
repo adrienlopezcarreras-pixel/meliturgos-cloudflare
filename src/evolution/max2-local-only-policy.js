@@ -3,8 +3,13 @@
 import { localPcModelReady } from '../models/local-pc-model.js';
 import { getOwnerCompanionComputeReadiness } from '../devices/companion-compute-admission.js';
 
+const requestLocalMarker = env => env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true;
+
 export function isMax2LocalOnly(env, dag = null) {
-  if (env?.MEL_INFERENCE === 'local-pc' || env?.AI?.__melLocalPc === true ||
+  // The canonical production engine selector is also a local-only veto,
+  // even without a request-scoped green PC marker. Direct MAX2 callers
+  // must not enter the metered lane when the PC is offline or unselected.
+  if (env?.MEL_AUTONOMY_ENGINE === 'MAX2_ONLY' || requestLocalMarker(env) ||
       dag?.max2_execution_policy === 'LOCAL_ONLY') return true;
   // Unreadable DAG state is not evidence that metered execution is safe.
   // Treat it as a local-only veto, not as permission to execute locally.
@@ -70,7 +75,8 @@ export async function readMax2LocalReleasePreflight(env) {
   const ready = await readMax2LocalReadiness(env, { requirePinnedModel: true });
   return {
     schema: 'mel.max2.local-release-preflight/v1',
-    mode_selected: isMax2LocalOnly(env),
+    // Preserve the request-marker semantics of the existing release proof.
+    mode_selected: requestLocalMarker(env),
     runtime_enabled: env?.MEL_MAX2_RUNTIME_ENABLED === 'true',
     local_runtime_enabled: env?.MEL_MAX2_LOCAL_RUNTIME_ENABLED === 'true',
     local_readiness: ready.ok ? 'READY' : 'WAIT',
