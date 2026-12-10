@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [string]$EnginePath = (Join-Path $PSScriptRoot '..\..\assets\MEL-Computer-Companion.ps1'),
-  [string[]]$RequiredAppName = @()
+  [string[]]$RequiredAppName = @(),
+  [switch]$FixtureOnly
 )
 $ErrorActionPreference = 'Stop'
 # Read-only acceptance probe: parse the actual engine without executing its
@@ -46,9 +47,20 @@ $fixture = @(
 if ((Get-CatalogNameOutcome $fixture 'Fixture Alpha').state -ne 'unique') { throw 'CATALOG_DUPLICATE_ID_REGRESSION' }
 if ((Get-CatalogNameOutcome $fixture 'Fixture Beta').state -ne 'ambiguous') { throw 'CATALOG_AMBIGUITY_REGRESSION' }
 if ((Get-CatalogNameOutcome $fixture 'Fixture').state -ne 'missing') { throw 'CATALOG_PARTIAL_NAME_REGRESSION' }
+if ($FixtureOnly) {
+  [ordered]@{
+    schema='companion.catalog.inventory-smoke.v1'
+    engine_parse='ok'
+    resolver_fixture='ok'
+    catalog_read=$false
+    launch_tested=$false
+    control_tested=$false
+  } | ConvertTo-Json -Compress
+  return
+}
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $entries = @(Get-StartApps -ErrorAction Stop)
-$eligible = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+$eligible = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $catalogErrors = 0
 $shell = $null
 $folder = $null
