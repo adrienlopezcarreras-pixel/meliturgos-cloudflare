@@ -17,10 +17,10 @@ export const authenticatedProofPaths={
   ]
 };
 export const authenticatedProofOrchestration=[".github/workflows/main-authenticated-proofs.yml","scripts/ci/main-authenticated-proof-plan.mjs"];
-export function selectAuthenticatedProofs(changed,{unknown=false}={}){
+export function selectAuthenticatedProofs(changed,{unknown=false,allowNoMatch=false}={}){
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw Error('invalid changed paths');
  const all=unknown||!changed.length||changed.some(p=>authenticatedProofOrchestration.includes(p));
  const resource=all||changed.some(p=>authenticatedProofPaths.resource.includes(p));
  const provider=all||changed.some(p=>authenticatedProofPaths.provider.includes(p));
- return resource||provider?{resource,provider}:{resource:true,provider:true};
+ return resource||provider||allowNoMatch?{resource,provider}:{resource:true,provider:true};
 }

@@ -4,8 +4,12 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/companion-auth-bootstrap-ci.yml'
+      - '.github/workflows/companion-resource-stage-readonly.yml'
       - '.github/workflows/deploy-candidate-preview.yml'
+      - '.github/workflows/gen2-36-authenticated-provider-smokes.yml'
+      - '.github/workflows/gen2-36-provider-write-smoke.yml'
       - '.github/workflows/linux-main-specialized-ci.yml'
+      - '.github/workflows/main-authenticated-proofs.yml'
       - '.github/workflows/mel-self-audit-supervisor-ci.yml'
       - '.github/workflows/shardvault-github-code-mirror.yml'
       - '.github/workflows/workers-ai-zero-cost-proof-refresh.yml'
@@ -17,6 +21,7 @@ on:
       - 'scripts/check-companion-resource-stage.mjs'
       - 'scripts/ci/companion-oauth-scope.mjs'
       - 'scripts/ci/linux-contracts-plan.mjs'
+      - 'scripts/ci/main-authenticated-proof-plan.mjs'
       - 'scripts/fulfill-preview-code-mirror.mjs'
       - 'scripts/prepare-companion-auth-release.mjs'
       - 'scripts/read-production-provenance.mjs'
@@ -27,6 +32,8 @@ on:
       - 'src/api/*media*.js'
       - 'src/capabilities/creative-media-capabilities.js'
       - 'src/capabilities/default-bus.js'
+      - 'src/capabilities/platform-control-capabilities.js'
+      - 'src/capabilities/platform-read-capabilities.js'
       - 'src/capabilities/self-audit-capability.js'
       - 'src/companion-auth/**'
       - 'src/continuity/autonomous-repositories.js'
@@ -71,6 +78,7 @@ on:
       - 'tests/image-subject-resolution.test.mjs'
       - 'tests/outcome-loop.test.mjs'
       - 'tests/procedural-audio-capabilities.test.mjs'
+      - 'tests/production-sha-provenance.test.mjs'
       - 'tests/release-shardvault-prep.test.mjs'
       - 'tests/shardvault-*.test.mjs'
       - 'wrangler.companion-auth.jsonc'
@@ -86,6 +94,8 @@ jobs:
     timeout-minutes: 65
     outputs:
       oauth: ${{ steps.plan.outputs.oauth }}
+      resource: ${{ steps.plan.outputs.resource }}
+      provider: ${{ steps.plan.outputs.provider }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -104,7 +114,7 @@ jobs:
           node --input-type=module <<'JS'
           import {execFileSync} from 'node:child_process';
           import {appendFileSync,writeFileSync} from 'node:fs';
-          import {selectMainSpecialized} from './scripts/ci/linux-contracts-plan.mjs';
+          import {selectMainQualification} from './scripts/ci/linux-contracts-plan.mjs';
           const git=args=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024});
           if(git(['rev-parse','HEAD']).trim()!==process.env.CI_HEAD)throw Error('checkout SHA mismatch');
           let changed=[],unknown=false;
@@ -113,10 +123,10 @@ jobs:
             changed=git(['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'..'+process.env.CI_HEAD]).split('\0').filter(Boolean);
           }catch{unknown=true;}
           const files=git(['ls-files','-z']).split('\0').filter(Boolean);
-          const plan=selectMainSpecialized(changed,{files,unknown});
+          const plan=selectMainQualification(changed,{files,unknown});
           console.log(JSON.stringify(plan,null,2));
           writeFileSync(process.env.RUNNER_TEMP+'/main-specialized-plan.json',JSON.stringify(plan));
-          for(const k of ['install','oauth'])appendFileSync(process.env.GITHUB_OUTPUT,k+'='+plan[k]+'\n');
+          for(const k of ['install','oauth','resource','provider'])appendFileSync(process.env.GITHUB_OUTPUT,k+'='+plan[k]+'\n');
           JS
       - name: Install exact lockfile once
         if: steps.plan.outputs.install == 'true'
@@ -145,3 +155,18 @@ jobs:
     needs: contracts
     if: ${{ !cancelled() && needs.contracts.outputs.oauth != 'false' }}
     uses: ./.github/workflows/companion-auth-bootstrap-ci.yml
+
+  authenticated:
+    needs: contracts
+    if: ${{ !cancelled() && (needs.contracts.outputs.resource != 'false' || needs.contracts.outputs.provider != 'false') }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/main-authenticated-proofs.yml
+    with:
+      resource: ${{ needs.contracts.outputs.resource != 'false' }}
+      provider: ${{ needs.contracts.outputs.provider != 'false' }}
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      COMPANION_CLOUDFLARE_READONLY_TOKEN: ${{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

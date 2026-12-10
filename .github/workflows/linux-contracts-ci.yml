@@ -60,6 +60,8 @@ on:
       - 'scripts/ci/run-max2-receipt-lab.sh'
       - '.github/workflows/candidate-fast-forward.yml'
       - '.github/workflows/linux-main-specialized-ci.yml'
+      - '.github/workflows/main-authenticated-proofs.yml'
+      - 'scripts/ci/main-authenticated-proof-plan.mjs'
       - '.github/workflows/cloud-bridge-auth-ci.yml'
       - '.github/workflows/cloudflare-api-relay.yml'
       - '.github/workflows/companion-benchmark-ui-ci.yml'
