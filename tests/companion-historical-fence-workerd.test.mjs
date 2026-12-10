@@ -22,7 +22,7 @@ test('local workerd SQLite registry survives a restored local D1 command', {time
       FIXTURE_REGISTRY: {className: 'CompanionHistoricalFenceRegistry', useSQLite: true}
     },
     d1Databases: {FIXTURE_DB: 'companion-fence-local-fixture'}
-  }), enableDevRegistry: false, cf: false});
+  })});
   t.after(() => mf.dispose());
   const ns = await mf.getDurableObjectNamespace('FIXTURE_REGISTRY');
   const db = await mf.getD1Database('FIXTURE_DB');
