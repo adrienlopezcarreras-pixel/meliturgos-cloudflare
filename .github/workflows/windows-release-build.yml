@@ -1182,6 +1182,34 @@ jobs:
             if ($sig.Status -ne 'Valid') { throw "WINDOWS_RELEASE_SIGNATURE_INVALID:$($file.Name):$($sig.Status)" }
           }
 
+      - name: Reject unsigned engine staging without touching installed files
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE != 'true')
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP ('unsigned-engine-stage-' + [guid]::NewGuid().ToString('N'))
+          $caught = $null
+          try {
+            ./scripts/stage-windows-release-engine.ps1 -StageDir ".windows-release/MEL-Windows-$env:RELEASE_VERSION" -MetadataPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json" -SourceSha $env:EXPECTED_SHA.ToLowerInvariant() -Version $env:RELEASE_VERSION -OutputDir $output
+          } catch { $caught = $_.Exception.Message }
+          if ($caught -cne 'SIGNED_ENGINE_RELEASE_METADATA_INVALID' -or (Test-Path -LiteralPath $output)) {
+            throw 'SIGNED_ENGINE_UNSIGNED_STAGE_NOT_REJECTED'
+          }
+
+      - name: Stage exact signed engine for explicit future asset promotion
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
+        shell: pwsh
+        run: |
+          ./scripts/stage-windows-release-engine.ps1 -StageDir ".windows-release/MEL-Windows-$env:RELEASE_VERSION" -MetadataPath "artifacts/windows/MEL-Windows-$env:RELEASE_VERSION.release.json" -SourceSha $env:EXPECTED_SHA.ToLowerInvariant() -Version $env:RELEASE_VERSION -OutputDir "$env:RUNNER_TEMP/mel-signed-engine-stage"
+
+      - name: Upload signed engine staging proof (not a deployment)
+        if: needs.contract.outputs.package == 'true' && (env.SIGNED_RELEASE == 'true')
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08
+        with:
+          name: MEL-Signed-Engine-${{ env.RELEASE_VERSION }}-${{ env.EXPECTED_SHA }}
+          path: ${{ runner.temp }}/mel-signed-engine-stage/*
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Prove archive metadata matches the packaged SHA
         if: needs.contract.outputs.package == 'true'
         shell: pwsh
