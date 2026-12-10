@@ -4264,6 +4264,13 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       $current = Read-Max2CpuCounters
       Assert-Max2LightCpuSample $cpuBaseline $current
       $cpuBaseline = $current
+      # The extra sampling interval must not extend previously observed
+      # owner authority or cloud-disable evidence across the POST boundary.
+      if ($strictLocal) { Assert-OllamaCloudDisabled }
+      if ($commandId) {
+        try { Assert-ActiveRemoteCommand $commandId }
+        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+      }
       # Recheck after the preflight sample; do not send after consent or expiry.
       if ((Get-LocalComputeProfile) -ne $profile -or (Get-LocalGpuConsent) -ne $gpuConsent) {
         throw "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED"

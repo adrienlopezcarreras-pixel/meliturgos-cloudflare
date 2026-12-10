@@ -83,3 +83,17 @@ test('MAX2 light requests guard observed CPU before POST, during I/O and before 
  assert.match(src,/SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE/);
  assert.match(src,/SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED/);
 });
+
+test('the CPU preflight interval cannot extend owner authority across the POST boundary',()=>{
+ const start=src.indexOf('function Invoke-OllamaWithCooperativeCancel(');
+ const end=src.indexOf('$pending = $client.PostAsync',start);
+ const pre=src.slice(start,end);
+ const sample=pre.lastIndexOf('Assert-Max2LightCpuSample $cpuBaseline $current');
+ assert.ok(sample>0);
+ const after=pre.slice(sample);
+ assert.match(after,/Assert-OllamaCloudDisabled/);
+ assert.match(after,/Assert-ActiveRemoteCommand \$commandId/);
+ assert.match(after,/SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED/);
+ assert.match(after,/SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED/);
+ assert.match(after,/SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED/);
+});
