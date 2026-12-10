@@ -36,7 +36,7 @@ test('local Teacher requires exact inspected candidate and cannot accept bare or
   JSON.stringify({...answer,publish:true}),JSON.stringify({...answer,verdict:'APPROVED'})])
    assert.equal(parseLocalTeacherVerdict(bad),null);
 });
-async function fixture(fn,{stop=false,head=candidate,withIntent=true}={}){
+async function fixture(fn,{stop=false,head=candidate,withIntent=true,response=answer}={}){
  const db=sqliteD1();
  try{
   const at=Date.now(),canonical=new D1DevJobRepository(db),j=waiting();
@@ -72,7 +72,7 @@ async function fixture(fn,{stop=false,head=candidate,withIntent=true}={}){
     assert.equal(persisted.result_json.max2_local_teacher_receipts.filter(r=>r.commandId===row.id).length,1);
     assert.equal(plan.steps[0].payload.local_only,true);assert.equal(plan.steps[0].payload.model_digest,modelDigest);
     const output={outputs:[{action:'sovereignty.ai.invoke',backend:'ollama-localhost',network_scope:'localhost-only',
-     ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(answer)}]};
+     ollama_cloud_disabled:true,model,model_digest:modelDigest,text:JSON.stringify(response)}]};
     await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',result_json=?,finished_at=? WHERE id=?")
       .bind(JSON.stringify(output),Date.now(),row.id).run();
    }
@@ -109,4 +109,32 @@ test('STOP and missing intent never dispatch; verified SHA drift archives reques
    assert.equal(j.result_json.teacher_bridge_history[0].stale_reason,'CANDIDATE_SHA_DRIFT');}
   else {assert.equal(out.advanced,false);assert.equal(j.status,'WAITING_TEACHER');}
  },opts);
+});
+
+test('local Teacher records negative verdicts as real state transitions, without granting implementation',async()=>{
+ for(const [verdict,status] of [['NEEDS_CHANGES','QUEUED'],['REJECT','FAILED']]){
+  const response={verdict,feedback:'The plan must explicitly identify the regression and its acceptance criteria.'};
+  await fixture(async f=>{
+   const out=await f.run();
+   assert.equal(out.kind,'LOCAL_TEACHER_REVIEW_RECORDED',JSON.stringify(out));
+   assert.equal(out.verdict,verdict);
+   const j=await f.canonical.get(f.job.id);
+   assert.equal(j.status,status);
+   assert.equal(f.dispatches(),1);
+   assert.equal(await verifyMax2LocalTeacherApprovalReceipt({env:f.env,job:j,intent:f.intent,policy:f.policy}),false);
+   if(verdict==='REJECT'){
+    assert.equal(j.result_json.teacher_bridge.review.verdict,verdict);
+    assert.equal(j.result_json.autonomy_block_reason,'TEACHER_REJECT');
+   }else{
+    assert.equal(j.result_json.teacher_bridge,null);
+    assert.equal(j.result_json.last_teacher_review.feedback,response.feedback);
+   }
+  },{response});
+ }
+});
+test('a revised review sees the prior Teacher feedback as evidence',()=>{
+ const j=waiting();
+ j.result_json.teacher_bridge.request.spec.teacher_revision={verdict:'NEEDS_CHANGES',feedback:'Specify the test and acceptance criteria.'};
+ const messages=buildLocalTeacherMessages(j);
+ assert.equal(JSON.parse(messages[1].content).previousReview.feedback,'Specify the test and acceptance criteria.');
 });
