@@ -42,8 +42,21 @@ export function discoverMax2MandateMission(state) {
     return wait('État MAX2 indisponible ou moteur non sélectionné.');
   const control=state.control;
   const admission=state.max2_local_admission;
-  if(admission?.local_readiness==='WAIT')
-    return wait('Calcul local en attente : '+String(admission.reason||'MAX2_LOCAL_READINESS_REQUIRED'));
+  if(admission?.local_readiness==='WAIT'){
+    const reason=String(admission.reason||'MAX2_LOCAL_READINESS_REQUIRED');
+    // Only canonical, bounded reason details are rendered; they never grant compute.
+    const guidance={
+      OWNER_PROFILE_NOT_LIGHT:'Choisir le profil léger dans COMPANION sur le PC.',
+      EFFECTIVE_PROFILE_NOT_LIGHT:'Le profil léger effectif doit être confirmé par COMPANION.',
+      CPU_SAMPLE_INVALID:'Attendre une mesure CPU locale valide.',
+      CPU_AT_OR_ABOVE_TARGET:'Le CPU doit être strictement inférieur à 15 %.',
+      IDLE_SLOT_NOT_CONFIRMED:'Aucun calcul actif ne doit être en cours.'
+    };
+    const detail=admission.reason_detail;
+    const extra=reason==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'&&
+      typeof detail==='string'&&Object.hasOwn(guidance,detail)?' — '+detail+' : '+guidance[detail]:'';
+    return wait('Calcul local en attente : '+reason+extra);
+  }
   if(control?.repair||control?.repair_invalid)
     return wait('Réparation MAX2 en cours ou état de réparation invalide. Vérifier la réconciliation avant toute nouvelle autorisation.');
   if(control?.max2_cutover)
