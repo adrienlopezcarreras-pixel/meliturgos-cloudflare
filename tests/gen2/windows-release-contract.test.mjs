@@ -426,3 +426,18 @@ test('engine checkout is byte-preserving and the package pins the raw source bef
   assert.ok(pin >= 0 && pin < hash && hash < mismatch && mismatch < sign && sign < embed);
   assert.match(build, /\$stagedEngineBlob -cne \$expectedEngineBlob/);
 });
+
+test('portable catalog registration is shipped, verified and never invoked by installation', async () => {
+  const build=await read('scripts/build-windows-release.ps1');
+  const verify=await read('scripts/verify-windows-release.ps1');
+  const sign=await read('scripts/sign-windows-release.ps1');
+  const script=await read('scripts/windows/register-companion-catalog-app.ps1');
+  const desktop=await read('windows-companion/MEL-Companion.cs');
+  assert.match(build,/Copy-Item -LiteralPath \$catalogRegistrationSource -Destination \(Join-Path \$stage 'MEL-Register-Catalog-App.ps1'\)/);
+  assert.ok(build.indexOf('Copy-Item -LiteralPath $catalogRegistrationSource')<build.indexOf('$manifestFiles = @()'));
+  assert.ok(verify.includes('WINDOWS_CATALOG_REGISTRATION_MISSING'));
+  assert.match(sign,/Get-ChildItem -LiteralPath \$stage.FullName -Filter \*\.ps1 -File/);
+  assert.doesNotMatch(build, /(?:&|Start-Process).*catalogRegistrationSource/i);
+  assert.doesNotMatch(desktop, /MEL-Register-Catalog-App\.ps1/);
+  assert.match(script,/MessageBoxDefaultButton\]::Button2/);
+});
