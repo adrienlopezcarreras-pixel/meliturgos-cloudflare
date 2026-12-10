@@ -233,11 +233,11 @@ try {
     $prepared=New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate
     $lease=$prepared.lease
     $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker))
-    $denied=$false
-    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]9) $sealed.context_sha256 | Out-Null }
-    catch { if ($_.Exception.GetBaseException().Message -cne 'ACTIVATION_ON_DEMAND_BINDING_INVALID') { throw };$denied=$true }
-    Assert-True ($denied -and (Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 1) 'PACKAGED_V2_REVOKED_MARKER_ADMISSION_DENIED'
     $actualProducer=Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256
+    $denied=$false
+    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED') { throw };$denied=$true }
+    Assert-True $denied 'PACKAGED_V2_MARKER_HANDOFF_ONE_USE'
     Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_BEGIN'
     Assert-True ((Invoke-Internal $complete $actualProducer $terminalArgs) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_COMPLETE'
     Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_MARKER_NEVER_REMOVED'
