@@ -127,3 +127,22 @@ test('workflow only bypasses redundant native and triad jobs together after exac
  assert.ok(w.includes('if(evidence.reused)Object.assign(plan,{package:false,ui:false,triad:false,shared_windows:false})'));
  assert.ok(w.includes('findPriorServerFenceQualification'));
 });
+
+
+test('isolated local signing fixture reuses only complete exact-tree signing qualification',async()=>{
+ const fixturePath='tests/windows/local-store-signing.ps1', requiredSigning=["Reject invalid local-store signing inputs without private key access","Verify local-store signing with disposable CI certificate"];
+ const f=fixture();f.args.changed=[fixturePath];
+ assert.ok(validationOnlyPaths.includes(fixturePath));
+ assert.equal((await findPriorWindowsValidation(f.args)).reused,false,'missing signing steps');
+ f.job.steps.push(...requiredSigning.map(name=>({...ok,name})));
+ assert.equal((await findPriorWindowsValidation(f.args)).reused,true);
+ for(const name of requiredSigning){
+  const step=f.job.steps.find(s=>s.name===name);step.conclusion='skipped';
+  assert.equal((await findPriorWindowsValidation(f.args)).reused,false,name);
+  step.conclusion='success';
+ }
+ assert.equal((await findPriorWindowsValidation({...f.args,changed:[fixturePath,'scripts/sign-windows-release.ps1']})).reused,false);
+ assert.equal((await findPriorWindowsValidation({...f.args,changed:[fixturePath,'src/index.js']})).reused,false);
+ f.merge.tree.sha='f'.repeat(40);
+ assert.equal((await findPriorWindowsValidation(f.args)).reused,false,'different tree');
+});
