@@ -85,7 +85,7 @@ test('cloud bridge and Companion share one exact-main runner without losing manu
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.deepEqual(cloudBridgeTests,legacy.match(/^        run: node --test (.+)$/m)[1].split(/\s+/));
  for(const path of cloudBridgePaths){
-  if(path==='tests/mel-autonomous-release-dispatch.test.mjs')assert.ok(!entry.includes("      - '"+path+"'"),path);
+  if(cloudBridgeTests.includes(path))assert.ok(!entry.includes("      - '"+path+"'"),path);
   else assert.ok(entry.includes("      - '"+path+"'"),path);
   assert.ok(selectMainPlan([path]).cloudBridge,path);
  }
@@ -135,4 +135,26 @@ test('MCP test-only merges avoid the redundant main runner but preserve PR, full
  assert.match(candidate,/npm test 2>&1/);
  const runner=readFileSync(new URL('../scripts/run-tests.mjs',import.meta.url),'utf8');
  assert.ok(runner.includes('entry.name.endsWith(".test.mjs")'));
+});
+
+
+test('isolated Bridge regression tests avoid redundant main runner while mixed runtime changes retain it',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const entry=read('.github/workflows/companion-main-contracts-ci.yml');
+ const linux=read('.github/workflows/linux-contracts-ci.yml');
+ const candidate=read('.github/workflows/full-candidate-ci.yml');
+ const push=entry.slice(entry.indexOf('  push:'),entry.indexOf('  workflow_dispatch:'));
+ const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const triggered=paths=>paths.some(path=>patterns.some(pattern=>pathMatches(pattern,path)));
+ const product=['src/core/dev-bridge-auth.js','src/capabilities/github-code-capabilities.js','.github/workflows/gen2-42-apply-ready-bridge.yml','.github/workflows/full-candidate-ci.yml','.github/workflows/mel-candidate-promotion.yml','scripts/mel-autonomous-release-dispatch.mjs','scripts/run-tests.mjs','.github/workflows/cloud-bridge-auth-ci.yml'];
+ assert.equal(triggered(cloudBridgeTests),false);
+ for(const testFile of cloudBridgeTests){
+  assert.equal(triggered([testFile]),false,testFile);
+  assert.ok(linux.includes("      - '"+testFile+"'"),testFile);
+  assert.ok(selectMainPlan([testFile]).tests.includes(testFile),testFile);
+  for(const path of product)assert.equal(triggered([testFile,path]),true,path);
+ }
+ assert.match(candidate,/npm test 2>&1/);
+ assert.match(entry,/checkout SHA mismatch/);
+ assert.match(entry,/^  workflow_dispatch:/m);
 });
