@@ -368,3 +368,11 @@ test('MAX2 distinguishes exact claim wait and terminal failure without replay or
  assert.equal(dispatches(),1);
  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
 }));
+
+
+test('v2 claim accepts ordinary PC load but retains Companion overload and resource limits',()=>{
+ const now=Date.now();const metadata={engine_heartbeat_at:now,engine_version:'1.5.46',max2_observed_cpu_guard_contract:'v2',local_compute_enabled:true,local_compute_profile:'light',local_compute_telemetry:{observed_at:now,cpu_percent:25,free_ram_mb:8192,on_battery:false,user_busy:true,gpu_available:false,active_jobs:0}};
+ const plan={schema:'mel.sovereignty.local-command/v1',steps:[{action:'sovereignty.ai.invoke',payload:{required_compute_profile:'light',owner_inference_deadline_ms:now+12000}}]};
+ const check=(patch={})=>evaluateQueuedOptionalComputeClaim({plan,device:{halted:0,metadata:{...metadata,local_compute_telemetry:{...metadata.local_compute_telemetry,...patch}}},now});
+ assert.equal(check().ok,true);assert.equal(check({cpu_percent:69.9}).ok,true);assert.equal(check({cpu_percent:70}).code,'LOCAL_AI_PC_CPU_BUSY');assert.equal(check({free_ram_mb:1024}).ok,false);assert.equal(check({active_jobs:1}).ok,false);
+});
