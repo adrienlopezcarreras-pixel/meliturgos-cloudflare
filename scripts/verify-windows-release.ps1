@@ -115,7 +115,7 @@ try {
     if ((Get-FileHash -LiteralPath $engine -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedSignedEngineSha256) {
       throw 'WINDOWS_RELEASE_SIGNED_READBACK_ENGINE_MISMATCH'
     }
-    $targets = @(Get-ChildItem -LiteralPath $temp -File | Where-Object { $_.Extension -in @('.ps1','.exe') })
+    $targets = @(Get-ChildItem -LiteralPath $temp -Force -File | Where-Object { $_.Extension -in @('.ps1','.exe') })
     foreach ($file in $targets) {
       $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
       if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
