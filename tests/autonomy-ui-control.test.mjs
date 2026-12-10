@@ -49,7 +49,7 @@ test('rollback safety pause permits explicit owner controls while deployment pau
       return nodes.get(id);
     };
     const control = {paused:true,max_autonomy:false,max_remembered:false,source,reason};
-    runInNewContext(helper + html.slice(start,end) + ';renderAutonomy({control,runtime_configuration:{engine:'MAX2_ONLY'}});', {
+    runInNewContext(helper + html.slice(start,end) + ";renderAutonomy({control,runtime_configuration:{engine:'MAX2_ONLY'}});", {
       autonomyControl:{},control,qs,document:{querySelector:()=>null},
     });
     for (const id of ['#melFullMax','#melFullStop','#mobilePauseAutonomy']) {
