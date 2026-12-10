@@ -373,11 +373,11 @@ test('MAX2 status presentation preserves observed veto when control is repainted
   const qs=id=>{if(!elements.has(id))elements.set(id,{classList:{toggle(){}}});return elements.get(id)};
   const ctx={qs,document:{querySelector:qs},isReleaseAutonomyPause:()=>false};
   const paint=runInNewContext(src.slice(start,end)+'\n({renderAutonomy,runtimeConfigurationText})',ctx);
-  const control={paused:false,max_autonomy:true};
+  const control={paused:false,max_autonomy:true,max2_one_click_intent:{schema:'test'}};
   const runtime={engine:'MAX2_ONLY',runtime_enabled:false,local_runtime_enabled:false,disabled_reason:'MAX2_RUNTIME_DISABLED',deployed_sha:'a'.repeat(40),launch_approved_sha:'b'.repeat(40),sha_match:false};
   paint.renderAutonomy({control,runtime_configuration:runtime,progress_watchdog:{status:'ADVANCING'}});
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
-  assert.match(qs('#melFullMax').textContent,/MAX bloqué/);
+  assert.match(qs('#melFullMax').textContent,/MAX2 bloqué/);
   paint.renderAutonomy(control);
   assert.equal(qs('#autonomyBadge').textContent,'MAX BLOQUÉ');
   const note=paint.runtimeConfigurationText(runtime);
