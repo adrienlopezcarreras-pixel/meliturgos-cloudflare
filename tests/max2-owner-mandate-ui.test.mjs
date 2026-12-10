@@ -54,7 +54,7 @@ test('discovery only selects one canonical Teacher-approved active mission',()=>
   const s=readyState();s.max2_local_admission={local_readiness:'WAIT',reason:'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED'};
   assert.match(discoverMax2MandateMission(s).note,/MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED/);
 });
-function uiFixture({fresh=d(),confirm=true,state=null}={}){
+function uiFixture({fresh=d(),confirm=true,state=null,draftRead=null}={}){
   const nodes=new Map();
   const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,disabled:false,hidden:false,textContent:'',open:false,
     events:{},addEventListener(k,v){this.events[k]=v;},focus(){},reset(){},showModal(){this.open=true;},close(){this.open=false;this.events.close?.();}});return nodes.get(id);};
@@ -62,7 +62,7 @@ function uiFixture({fresh=d(),confirm=true,state=null}={}){
   const pending=new Map();
   const timers={set(fn,ms){assert.equal(ms,10000);const id=++timerId;pending.set(id,fn);return id;},clear(id){pending.delete(id);}};
   const tick=async()=>{assert.equal(pending.size,1);const [id,fn]=pending.entries().next().value;pending.delete(id);await fn();};
-  const jfetch=async(url,opts)=>{if(url==='/api/gen2/autonomy/state'){stateCalls.push({url,opts});return typeof state==='function'?await state():state;}calls.push({url,opts});if(opts.method==='GET')return gets++===0?d():fresh;
+  const jfetch=async(url,opts)=>{if(url==='/api/gen2/autonomy/state'){stateCalls.push({url,opts});return typeof state==='function'?await state():state;}calls.push({url,opts});if(opts.method==='GET'){const attempt=gets++;return draftRead?await draftRead(attempt):attempt===0?d():fresh;}
     return {persisted:true,control:{max2_cutover:JSON.parse(opts.body).max2_cutover}};};
   mountMax2Mandate({getElementById:el},jfetch,async()=>{},()=>confirm,timers);
   async function prepare(){
@@ -250,4 +250,50 @@ test('ambiguous mission is never auto-selected, even during local wait',async()=
   state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
   const f=uiFixture({state});await f.el('melFullMax2Mandate').onclick();
   assert.equal(f.el('max2MandateJob').value,'');assert.deepEqual(f.calls,[]);assert.equal(f.pending.size,1);
+});
+
+test('READY can race with CPU or Companion WAIT: automatically rediscover and recover without POST',async()=>{
+  let state=readyState();
+  const f=uiFixture({state:()=>state,draftRead:n=>{
+    if(n===0){state=readyState();state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE',reason_detail:'CPU_AT_OR_ABOVE_TARGET'};throw Error('CPU busy');}
+    return d();
+  }});
+  await f.el('melFullMax2Mandate').onclick();
+  assert.equal(f.pending.size,1);assert.equal(f.el('max2MandateRead').disabled,true);
+  assert.equal(f.el('max2MandateSend').disabled,true);
+  await f.tick();assert.match(f.el('max2MandateNote').textContent,/CPU_AT_OR_ABOVE_TARGET/);
+  assert.equal(f.pending.size,1);
+  state=readyState();await f.tick();
+  assert.equal(f.pending.size,0);assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET']);
+  assert.equal(f.el('max2MandateConfirm').checked,false);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET']);
+});
+test('persistent draft refusal in READY is bounded to one automatic retry',async()=>{
+  const f=uiFixture({state:readyState(),draftRead:()=>{throw Error('MAX2_LOCAL_TEACHER_REVIEW_REQUIRED');}});
+  await f.el('melFullMax2Mandate').onclick();
+  assert.equal(f.pending.size,1);await f.tick();
+  assert.equal(f.pending.size,0);assert.equal(f.stateCalls.length,2);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET']);
+  assert.match(f.el('max2MandateNote').textContent,/Lecture refusée/);
+  assert.equal(f.el('max2MandateSend').disabled,true);
+});
+test('owner stop between state and draft prevents second draft GET',async()=>{
+  let state=readyState();
+  const f=uiFixture({state:()=>state,draftRead:()=>{state.control.owner_stopped=true;throw Error('MAX2_OWNER_LAUNCH_REQUIRED');}});
+  await f.el('melFullMax2Mandate').onclick();await f.tick();
+  assert.equal(f.pending.size,0);assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+  assert.match(f.el('max2MandateNote').textContent,/Lancement MAX propriétaire requis/);
+  assert.equal(f.el('max2MandateSend').disabled,true);
+});
+test('initial transport failure recovers automatically and repeated failures are bounded',async()=>{
+  let n=0;
+  const f=uiFixture({state:()=>{if(n++===0)throw Error('offline');return readyState();}});
+  await f.el('melFullMax2Mandate').onclick();assert.equal(f.pending.size,1);await f.tick();
+  assert.equal(f.pending.size,0);assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+  const offline=uiFixture({state:()=>{throw Error('offline');}});
+  await offline.el('melFullMax2Mandate').onclick();
+  for(let i=0;i<3;i++)await offline.tick();
+  assert.equal(offline.pending.size,0);assert.equal(offline.stateCalls.length,4);
+  assert.deepEqual(offline.calls,[]);assert.equal(offline.el('max2MandateSend').disabled,true);
 });

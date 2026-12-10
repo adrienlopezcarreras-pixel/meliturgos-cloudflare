@@ -99,13 +99,16 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
   const invalidate=()=>{cancelRetry();draft=null;generation++;review.textContent='';evidence.hidden=true;
     check.checked=false;send.disabled=true;
     for(const id of ['max2MandateSafety','max2MandateTtl',...[1,2,3].flatMap(n=>['max2Model'+n,'max2Digest'+n,'max2Limit'+n])])el(id).value='';};
-  // One read-only request at a time; the next check starts only after completion.
-  // Stop on manual input, close, owner/repair/SHA veto, or a successful draft read.
-  const discover=async(current,previousValue,retrying=false)=>{
+  // One read-only request at a time. A draft can race with a changed CPU,
+  // receipt or owner state; re-read state once before another automatic draft.
+  // Neither a retry nor a displayed ID is evidence of authorization.
+  const schedule=(current,previousValue,draftFailures=0,networkFailures=0)=>{
+    cancelRetry();retryTimer=timers.set(()=>{
+      retryTimer=null;return discover(current,previousValue,draftFailures,networkFailures);
+    },10000);
+  };
+  const discover=async(current,previousValue,draftFailures=0,networkFailures=0)=>{
     if(current!==generation||!dialog.open||busy||job.value!==previousValue)return;
-    const schedule=()=>{cancelRetry();retryTimer=timers.set(()=>{
-      retryTimer=null;return discover(current,job.value,true);
-    },10000);};
     try{
       const state=await jfetch('/api/gen2/autonomy/state',{method:'GET',cache:'no-store'});
       if(current!==generation||!dialog.open||busy||job.value!==previousValue)return;
@@ -114,17 +117,25 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
       read.disabled=Boolean(discovery.canonicalJobId&&!discovery.jobId);
       note.textContent=discovery.note;
       if(discovery.jobId){
-        await read.onclick();
+        const loaded=await read.onclick();
+        // read.onclick invalidates the old generation exactly once.
+        if(loaded===false&&draftFailures===0&&generation===current+1&&dialog.open&&
+           !busy&&job.value===discovery.jobId){
+          read.disabled=true;
+          note.textContent='Mandat non disponible après la lecture de l’état. Nouvelle vérification locale…';
+          schedule(generation,job.value,1);
+        }
       }else if(discovery.retry){
-        schedule();
+        schedule(current,job.value);
       }
     }catch{
       if(current!==generation||!dialog.open||busy||job.value!==previousValue)return;
-      if(retrying){
+      if(networkFailures<3){
         note.textContent='État local temporairement indisponible. Nouvelle lecture automatique…';
-        schedule();
+        schedule(current,previousValue,draftFailures,networkFailures+1);
       }else{
-        note.textContent='Détection automatique indisponible. Saisir un identifiant exact pour une lecture manuelle.';
+        note.textContent='Détection automatique indisponible après trois nouvelles lectures. Fermer puis rouvrir, ou saisir un identifiant exact.';
+        read.disabled=false;
       }
     }
   };
@@ -155,7 +166,8 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
       draft=data;review.textContent=JSON.stringify(identity,null,2);evidence.hidden=false;
       note.textContent='Mandat préparé, non autorisé. Vérifier les preuves et les modèles Ollama indépendamment.';
       send.disabled=false;
-    }catch(e){if(current===generation&&dialog.open)note.textContent='Lecture refusée : '+e.message;}
+      return true;
+    }catch(e){if(current===generation&&dialog.open)note.textContent='Lecture refusée : '+e.message;return false;}
     finally{if(current===generation){read.disabled=false;job.disabled=false;busy=false;}}
   };
   const readEvidence=()=>({confirmed:check.checked,safetyReviewDigest:el('max2MandateSafety').value.trim(),
