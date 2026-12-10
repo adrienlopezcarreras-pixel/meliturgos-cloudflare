@@ -51,7 +51,12 @@ jobs:
           if ((git rev-parse HEAD) -cne $env:SOURCE_SHA -or $LASTEXITCODE) { throw 'EXTERNAL_RELEASE_SOURCE' }
           git merge-base --is-ancestor $env:SOURCE_SHA refs/remotes/origin/main
           if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_NOT_ANCESTOR' }
-          if (@(git ls-remote --tags origin "refs/tags/$env:RELEASE_TAG").Count -ne 0 -or $LASTEXITCODE) { throw 'EXTERNAL_RELEASE_TAG_EXISTS' }
+          function Assert-NoTag {
+            $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+            if ($LASTEXITCODE -or @($refs | Where-Object ref -ceq "refs/tags/$env:RELEASE_TAG").Count -ne 0) { throw 'EXTERNAL_RELEASE_TAG_EXISTS_OR_UNVERIFIED' }
+          }
+          Assert-NoTag
+          if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'EXTERNAL_RELEASE_BINARY_REDIRECTION_UNAVAILABLE' }
           function Hash([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
           $endpoint = "repos/$env:GITHUB_REPOSITORY/releases/$env:DRAFT_ID"
           function Read-Draft {
@@ -70,10 +75,16 @@ jobs:
           $inputIds = @($draft.assets | ForEach-Object { $_.id } | Sort-Object)
           $work = Join-Path $env:RUNNER_TEMP 'owner-external-companion'
           New-Item -ItemType Directory -Path $work | Out-Null
-          foreach ($n in $names) {
-            gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern $n --dir $work
-            if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_DOWNLOAD_FAILED' }
+          function Download-Asset($release,[string]$name,[string]$destination) {
+            $assets = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' })
+            if ($assets.Count -ne 1 -or $assets[0].id.ToString() -cnotmatch '^[1-9][0-9]{0,18}$' -or
+                $assets[0].size -le 0 -or $assets[0].size -gt 256MB) { throw 'EXTERNAL_RELEASE_ASSET_INVALID' }
+            $target = Join-Path $destination $name
+            if (Test-Path -LiteralPath $target) { throw 'EXTERNAL_RELEASE_DOWNLOAD_EXISTS' }
+            gh api "repos/$env:GITHUB_REPOSITORY/releases/assets/$($assets[0].id)" -H 'Accept: application/octet-stream' > $target
+            if ($LASTEXITCODE -or (Get-Item -LiteralPath $target).Length -ne $assets[0].size) { throw 'EXTERNAL_RELEASE_DOWNLOAD_FAILED' }
           }
+          foreach ($n in $names) { Download-Asset $draft $n $work }
           $zip = Join-Path $work $names[0]
           $meta = Join-Path $work $names[1]
           if ((Hash $zip) -cne $env:PACKAGE_SHA256 -or (Hash $meta) -cne $env:METADATA_SHA256) { throw 'EXTERNAL_RELEASE_PIN_MISMATCH' }
@@ -123,18 +134,20 @@ jobs:
           $check = Join-Path $work 'readback'
           New-Item -ItemType Directory -Path $check | Out-Null
           foreach ($n in @($names + 'MEL-Computer-Companion.ps1' + 'signed-engine-receipt.json')) {
-            gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern $n --dir $check
-            if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_READBACK_FAILED' }
+            Download-Asset $again $n $check
             $original = if ($n -in $names) { Join-Path $work $n } else { Join-Path $engineOut $n }
             if ((Hash (Join-Path $check $n)) -cne (Hash $original)) { throw 'EXTERNAL_RELEASE_READBACK_MISMATCH' }
           }
           $final = Read-Draft
           if ((@($final.assets | ForEach-Object { $_.id } | Sort-Object) -join ',') -cne (@($again.assets | ForEach-Object { $_.id } | Sort-Object) -join ',')) { throw 'EXTERNAL_RELEASE_DRAFT_CHANGED' }
-          gh release edit $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --draft=false --latest=false
+          Assert-NoTag
+          gh api $endpoint --method PATCH -F draft=false -f make_latest=false | Out-Null
           if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_PUBLICATION_FAILED' }
           $published = gh api $endpoint | ConvertFrom-Json
           if ($LASTEXITCODE -or $published.draft -ne $false -or $published.tag_name -cne $env:RELEASE_TAG -or
               (@($published.assets | ForEach-Object { $_.id } | Sort-Object) -join ',') -cne (@($final.assets | ForEach-Object { $_.id } | Sort-Object) -join ',')) {
             throw 'EXTERNAL_RELEASE_PUBLICATION_UNVERIFIED'
           }
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $tag.ref -cne "refs/tags/$env:RELEASE_TAG" -or $tag.object.type -cne 'commit' -or $tag.object.sha -cne $env:SOURCE_SHA) { throw 'EXTERNAL_RELEASE_PUBLISHED_TAG_UNVERIFIED' }
           Write-Host 'EXTERNAL_COMPANION_RELEASE_PUBLISHED=PASS'
