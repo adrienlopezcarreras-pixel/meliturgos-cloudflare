@@ -1,0 +1,77 @@
+name: Historical release recovery proof
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/historical-release-recovery-proof.yml'
+      - 'scripts/read-historical-release-recovery.mjs'
+      - 'tests/historical-release-recovery-proof.test.mjs'
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        required: true
+        type: string
+      previous_version:
+        required: true
+        type: string
+      current_version:
+        required: true
+        type: string
+      deployed_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: |
+          node --check scripts/read-historical-release-recovery.mjs
+          node --test tests/historical-release-recovery-proof.test.mjs
+  observe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Require owner and exact main
+        env:
+          OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTOR" = "$OWNER"
+          test "$TRIGGERING_ACTOR" = "$OWNER"
+          test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Read-only live recovery evidence
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          COMPANION_CLOUDFLARE_READONLY_TOKEN: ${{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN }}
+          PREVIOUS_CLOUDFLARE_VERSION_ID: ${{ inputs.previous_version }}
+          EXPECTED_CURRENT_VERSION_ID: ${{ inputs.current_version }}
+          EXPECTED_DEPLOYED_SHA: ${{ inputs.deployed_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node scripts/read-historical-release-recovery.mjs > historical-release-recovery.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: historical-release-recovery
+          path: historical-release-recovery.json
+          if-no-files-found: error
+          retention-days: 30
