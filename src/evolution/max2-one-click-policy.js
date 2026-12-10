@@ -32,7 +32,7 @@ export function readMax2OneClickPolicy(env){
 }
 export function normalizeMax2OneClickIntent(v){
  const policy=normalizeMax2OneClickPolicy(v?.policy);
- if(v?.schema!==intentSchema||!policy||!SHA.test(v.workerSha||'')||!DIGEST.test(v.launchGateDigest||'')||
+ if(v?.schema!==intentSchema||!policy||typeof v.workerSha!=='string'||!SHA.test(v.workerSha)||typeof v.launchGateDigest!=='string'||!DIGEST.test(v.launchGateDigest)||
    !positive(v.ownerControlVersion)||!positive(v.issuedAt)||v.expiresAt!==v.issuedAt+WAIT_MS)return null;
  return {schema:intentSchema,policy,workerSha:v.workerSha,launchGateDigest:v.launchGateDigest,
   ownerControlVersion:v.ownerControlVersion,issuedAt:v.issuedAt,expiresAt:v.expiresAt};
