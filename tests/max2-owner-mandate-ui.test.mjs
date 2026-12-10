@@ -58,10 +58,13 @@ function uiFixture({fresh=d(),confirm=true,state=null}={}){
   const nodes=new Map();
   const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,disabled:false,hidden:false,textContent:'',open:false,
     events:{},addEventListener(k,v){this.events[k]=v;},focus(){},reset(){},showModal(){this.open=true;},close(){this.open=false;this.events.close?.();}});return nodes.get(id);};
-  const calls=[],stateCalls=[];let gets=0;
+  const calls=[],stateCalls=[];let gets=0,timerId=0;
+  const pending=new Map();
+  const timers={set(fn,ms){assert.equal(ms,10000);const id=++timerId;pending.set(id,fn);return id;},clear(id){pending.delete(id);}};
+  const tick=async()=>{assert.equal(pending.size,1);const [id,fn]=pending.entries().next().value;pending.delete(id);await fn();};
   const jfetch=async(url,opts)=>{if(url==='/api/gen2/autonomy/state'){stateCalls.push({url,opts});return typeof state==='function'?await state():state;}calls.push({url,opts});if(opts.method==='GET')return gets++===0?d():fresh;
     return {persisted:true,control:{max2_cutover:JSON.parse(opts.body).max2_cutover}};};
-  mountMax2Mandate({getElementById:el},jfetch,async()=>{},()=>confirm);
+  mountMax2Mandate({getElementById:el},jfetch,async()=>{},()=>confirm,timers);
   async function prepare(){
     await el('melFullMax2Mandate').onclick();el('max2MandateJob').value='job-1';await el('max2MandateRead').onclick();
     const evidence=e();
@@ -69,7 +72,7 @@ function uiFixture({fresh=d(),confirm=true,state=null}={}){
     evidence.models.forEach((v,i)=>{const n=i+1;el('max2Model'+n).value=v.model;el('max2Digest'+n).value=v.modelDigest;el('max2Limit'+n).value=String(v.outputLimit);});
     el('max2MandateConfirm').checked=true;
   }
-  return {el,calls,stateCalls,prepare};
+  return {el,calls,stateCalls,prepare,pending,tick};
 }
 test('real UI handler does not send before owner confirmation and posts exactly once after fresh exact read',async()=>{
   const f=uiFixture();await f.prepare();assert.equal(f.calls.length,1);
@@ -117,7 +120,8 @@ test('opening the mandate automatically reads an eligible mission, never posts o
 test('blocked local state is explained without opening a draft',async()=>{
   const s=readyState();s.max2_local_admission={local_readiness:'WAIT',reason:'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED'};
   const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
-  assert.equal(f.calls.length,0);assert.equal(f.el('max2MandateJob').value,'');
+  assert.equal(f.calls.length,0);assert.equal(f.el('max2MandateJob').value,'job-1');
+  assert.equal(f.el('max2MandateRead').disabled,true);assert.equal(f.pending.size,1);
   assert.match(f.el('max2MandateNote').textContent,/MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED/);
 });
 test('late discovery never overwrites a manual entry',async()=>{
@@ -141,7 +145,7 @@ test('mandate discovery distinguishes blockers without selecting any mission',as
     const s=readyState();mutate(s);
     const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
     assert.match(f.el('max2MandateNote').textContent,expected);
-    assert.equal(f.el('max2MandateJob').value,'');
+    assert.equal(f.el('max2MandateJob').value,'job-1');
     assert.equal(f.el('max2MandateSend').disabled,true);
     await f.el('max2MandateSend').onclick();
     assert.deepEqual(f.calls,[]);
@@ -167,7 +171,7 @@ test('light profile blocker explains only canonical details without selecting or
     assert.match(note,/LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE/);
     if(expected){assert.match(note,expected);assert.ok(note.includes(detail));}
     else assert.equal(note,'Calcul local en attente : LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');
-    assert.equal(f.el('max2MandateJob').value,'');
+    assert.equal(f.el('max2MandateJob').value,'job-1');
     assert.equal(f.el('max2MandateSend').disabled,true);
     await f.el('max2MandateSend').onclick();
     assert.deepEqual(f.calls,[]);
@@ -176,4 +180,74 @@ test('light profile blocker explains only canonical details without selecting or
   const s=readyState();
   s.max2_local_admission={local_readiness:'WAIT',reason:'OTHER_REASON',reason_detail:'CPU_AT_OR_ABOVE_TARGET'};
   assert.equal(discoverMax2MandateMission(s).note,'Calcul local en attente : OTHER_REASON');
+});
+
+test('signed Companion capability wait displays mission and automatically reads only after READY',async()=>{
+  let state=readyState();
+  state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};
+  const f=uiFixture({state:()=>state});
+  await f.el('melFullMax2Mandate').onclick();
+  assert.equal(f.el('max2MandateJob').value,'job-1');
+  assert.match(f.el('max2MandateNote').textContent,/moteur COMPANION signé/);
+  assert.equal(f.el('max2MandateRead').disabled,true);
+  await f.el('max2MandateRead').onclick();
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls,[]);
+  await f.tick();
+  assert.equal(f.pending.size,1);
+  state=readyState();
+  await f.tick();
+  assert.equal(f.pending.size,0);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+  assert.equal(f.el('max2MandateConfirm').checked,false);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+});
+test('owner stop takes precedence over local WAIT and stops automatic polling',async()=>{
+  let state=readyState();
+  state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};
+  const f=uiFixture({state:()=>state});await f.el('melFullMax2Mandate').onclick();
+  state.control.owner_stopped=true;
+  await f.tick();
+  assert.equal(f.pending.size,0);
+  assert.match(f.el('max2MandateNote').textContent,/Lancement MAX propriétaire requis/);
+  assert.equal(f.el('max2MandateJob').value,'job-1');
+  assert.equal(f.el('max2MandateRead').disabled,true);
+  assert.deepEqual(f.calls,[]);
+});
+test('manual editing or closing cancels scheduled read-only polling',async()=>{
+  const state=readyState();state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
+  for(const manual of [true,false]){
+    const f=uiFixture({state});await f.el('melFullMax2Mandate').onclick();
+    assert.equal(f.pending.size,1);
+    if(manual){
+      f.el('max2MandateJob').value='manual-job';f.el('max2MandateJob').events.input();
+      assert.equal(f.el('max2MandateRead').disabled,false);
+    }else f.el('max2MandateClose').onclick();
+    assert.equal(f.pending.size,0);assert.deepEqual(f.calls,[]);
+  }
+});
+test('pending recheck cannot overwrite manual input, even if it later reports READY',async()=>{
+  let resolve;let n=0;
+  const waiting=readyState();waiting.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED'};
+  const f=uiFixture({state:()=>n++===0?waiting:new Promise(r=>{resolve=r;})});
+  await f.el('melFullMax2Mandate').onclick();const tick=f.tick();
+  f.el('max2MandateJob').value='manual-job';f.el('max2MandateJob').events.input();
+  resolve(readyState());await tick;
+  assert.equal(f.el('max2MandateJob').value,'manual-job');
+  assert.deepEqual(f.calls,[]);assert.equal(f.pending.size,0);
+});
+test('transient network failure during a wait schedules a new GET, not a mutation',async()=>{
+  let n=0;const waiting=readyState();waiting.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
+  const f=uiFixture({state:()=>{if(n++===0)return waiting;if(n===2)throw Error('offline');return readyState();}});
+  await f.el('melFullMax2Mandate').onclick();await f.tick();
+  assert.equal(f.pending.size,1);assert.deepEqual(f.calls,[]);
+  await f.tick();assert.equal(f.pending.size,0);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+});
+test('ambiguous mission is never auto-selected, even during local wait',async()=>{
+  const state=readyState();state.active_jobs.push({...state.active_jobs[0],id:'other'});
+  state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_STRICT_ENGINE_REQUIRED'};
+  const f=uiFixture({state});await f.el('melFullMax2Mandate').onclick();
+  assert.equal(f.el('max2MandateJob').value,'');assert.deepEqual(f.calls,[]);assert.equal(f.pending.size,1);
 });
