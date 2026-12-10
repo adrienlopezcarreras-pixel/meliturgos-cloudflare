@@ -153,6 +153,7 @@ jobs:
           const { previewBootstrapInput } = await import('./scripts/companion-historical-preview-bootstrap.mjs');
           const historical=previewBootstrapInput({mode:process.env.MEL_PREVIEW_HISTORICAL_MODE||'skip',objectId:process.env.MEL_PREVIEW_HISTORICAL_OBJECT||'',epoch:process.env.MEL_PREVIEW_HISTORICAL_EPOCH||'',decision:process.env.MEL_PREVIEW_HISTORICAL_DECISION||'',event:process.env.GITHUB_EVENT_NAME});
           if(!historical.ok)throw Error(historical.code);
+          if(historical.mode!=='skip'&&(process.env.MEL_PREVIEW_COMPANION_DESKTOP_VALIDATION==='true'||process.env.MEL_PREVIEW_COMPANION_OAUTH_VALIDATION==='true'))throw Error('PREVIEW_BOOTSTRAP_MAINTENANCE_ONLY');
           if(historical.mode==='initialize'){
             if(config.env.preview.vars.MEL_RUNTIME_ENV!=='preview'||config.env.preview.vars.MEL_PREVIEW_ISOLATED!=='true')throw Error('PREVIEW_BOOTSTRAP_ISOLATION_REQUIRED');
             Object.assign(config.env.preview.vars,{
@@ -547,6 +548,7 @@ jobs:
           rm -f shardvault-code-expectation.retry.json
 
       - name: Smoke test isolated preview HTTP
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         id: preview_http_smoke
         shell: bash
         run: |
@@ -595,6 +597,7 @@ jobs:
           echo "Preview authenticated HTTP smoke passed."
 
       - name: Smoke all canonical UI surfaces and safe button APIs
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -646,6 +649,7 @@ jobs:
           echo "Canonical UI surface and read-only control smoke passed."
 
       - name: Inspect capability contracts without starting persistent stress
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -706,6 +710,7 @@ jobs:
           retention-days: 3
 
       - name: Prove preview is paused then enable isolated autonomy proof
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         id: preview_autonomy_proof
         shell: bash
         run: |
@@ -780,6 +785,7 @@ jobs:
           NODE
 
       - name: Run isolated GEN2-42 sourced watch proof
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -884,7 +890,7 @@ jobs:
           PY
 
       - name: Upload GEN2-42 preview proof
-        if: always()
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: gen2-42-preview-proof-${{ github.sha }}
@@ -893,6 +899,7 @@ jobs:
           retention-days: 7
 
       - name: Initialize isolated ShardVault snapshot before external promotions
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -924,6 +931,7 @@ jobs:
           rm -f shardvault-bootstrap.json
 
       - name: Live ShardVault external target probe
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1205,7 +1213,7 @@ jobs:
           PY
 
       - name: Upload ShardVault live probe evidence
-        if: always()
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: shardvault-live-probe-${{ github.sha }}
@@ -1214,6 +1222,7 @@ jobs:
           retention-days: 3
 
       - name: Prove ShardVault external code reconstruction
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1376,6 +1385,7 @@ jobs:
           NODE
 
       - name: Stress preview UI API and recovery paths
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1491,7 +1501,7 @@ jobs:
           echo "Bounded preview stress and recovery tests passed."
 
       - name: Upload ShardVault reconstruction and stress evidence
-        if: always()
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: shardvault-reconstruction-stress-${{ github.sha }}
@@ -1505,6 +1515,7 @@ jobs:
           retention-days: 7
 
       - name: Prove autonomy launch readiness on isolated preview
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1575,7 +1586,7 @@ jobs:
           PY
 
       - name: Upload autonomy launch readiness evidence
-        if: always()
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: autonomy-launch-readiness-${{ github.sha }}
@@ -1584,6 +1595,7 @@ jobs:
           retention-days: 7
 
       - name: Refresh zero-cost Benchmark and LoRA readiness
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1667,7 +1679,7 @@ jobs:
           PY
 
       - name: Upload learning refresh evidence
-        if: always()
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: preview-learning-refresh-${{ github.sha }}
@@ -1678,6 +1690,7 @@ jobs:
           retention-days: 7
 
       - name: Rebase GEN2-42 Teacher handoff through canonical tick
+        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1700,7 +1713,7 @@ jobs:
           rm -f gen2-42-autonomy-tick.raw.json gen2-42-teacher-pending.raw.json
 
       - name: Upload GEN2-42 Teacher rebase proof
-        if: always()
+        if: ${{ always() && (github.event_name != 'workflow_dispatch' || inputs.historical_registry_mode == '' || inputs.historical_registry_mode == 'skip') }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: gen2-42-teacher-rebase-${{ github.sha }}
