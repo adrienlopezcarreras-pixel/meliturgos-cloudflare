@@ -35,6 +35,15 @@ on:
     branches: [main]
     paths-ignore:
       - 'scripts/ci/**'
+      # Development instructions, read-only recovery observations and Windows
+      # signing preparation do not change the live Worker or distributed bytes.
+      # The historical deployment safety policy itself remains a release input.
+      - 'AGENTS.md'
+      - '.github/workflows/historical-release-recovery-proof.yml'
+      - 'scripts/read-historical-release-recovery.mjs'
+      - 'tests/historical-release-recovery-proof.test.mjs'
+      - 'scripts/sign-windows-release.ps1'
+      - 'tests/windows/test_artifact_signing_migration_contract.py'
       - 'tests/ci-*.test.mjs'
       - 'tests/companion-mcp-*.test.mjs'
       - 'tests/gen2/max-promotion-contract.test.mjs'
