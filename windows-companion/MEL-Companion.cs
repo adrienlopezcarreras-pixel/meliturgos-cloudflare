@@ -4134,6 +4134,22 @@ internal sealed class ViaLocalStatusIpc : IDisposable
             return server;
         } catch { k.Dispose();throw; }
     }
+    // Explicit construction only. Startup must independently authorize the
+    // producer store, verifier, key and pins; this factory never provisions
+    // a journal, starts the pipe, executes an action or grants consent.
+    internal static ViaLocalStatusIpc CreateProducerReceiptConsultation(string clientHash,string x,string y,
+        string statusX,string statusY,string nativeHash,string engineHash,ViaLocalActionJournal journal,
+        Func<ViaLocalActionJournal.TerminalCandidate,bool> verify,Action<string> report=null)
+    {
+        if(journal==null||verify==null)throw new ArgumentNullException("producer journal or verifier");
+        return CreateReceiptConsultation(clientHash,x,y,statusX,statusY,nativeHash,engineHash,q=>{
+            var candidate=journal.ReadVerifiedProducerTerminal(q,nativeHash,engineHash,verify);
+            var intent=candidate.Intent;
+            return new LocalTerminalEvidence(intent.ActionId,intent.Attempt,intent.PayloadHash,
+                intent.TargetHash,intent.ContextHash,candidate.EvidenceHash,candidate.Revision,
+                intent.NativeHash,intent.EngineHash);
+        },report);
+    }
     internal void Start()
     {
         if(thread!=null||((name==ViaLocalActionReceiptContract.PipeName)!=(terminalSource!=null))||

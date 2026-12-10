@@ -33,7 +33,8 @@ jobs:
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $sourcePath = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
           $receiptCodec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
-          & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath $receiptCodec
+          $receiptJournal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
+          & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath $receiptCodec $receiptJournal
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_NATIVE_COMPILE_FAILED' }
       - name: Construct native Permission Center without credentials or network
         shell: powershell

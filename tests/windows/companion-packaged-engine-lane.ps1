@@ -143,6 +143,129 @@ try {
   Assert-True ([Text.Encoding]::ASCII.GetString($canonical) -ceq $expected) 'PACKAGED_PRODUCER_CANONICAL_FROM_JOURNAL'
   $lease=Enter-ViaExecutionCycle
   Assert-True ((Invoke-Internal $next $pj ([object[]]@($lease))) -eq 3) 'PACKAGED_PRODUCER_CANONICAL_NO_REVISION_WRITE'
+  # Connect the actual packaged PowerShell codec to the packaged native
+  # admission and terminal journal with the original engine handle.
+  # Synthetic authority only; no external action and no pipe started.
+  foreach ($name in @('Get-ViaLocalBindingDigest','Get-ViaLocalImmediateActivationBinding')) {
+    $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
+    if ($def.Count -ne 1) { throw "PACKAGED_V2_ENGINE_FUNCTION_MISSING:$name" }
+    . ([scriptblock]::Create($def[0].Extent.Text))
+  }
+  $fields=[ordered]@{
+    hwnd='12345';pid='42';thread='43';session='1';creation_filetime='134000000000000000'
+    image_sha256=('1'*64);title_sha256=('2'*64);action_id=('a'*64);attempt='1'
+    observed_unix_ms='1796820000000';valid_until_unix_ms='1796820005000'
+    grant_evidence_sha256='068b2e33b4767f51ac93d369eb29bbf10ec8ab1e42b16a3b62395f265c701305'
+    client_sha256=('e'*64);native_sha256=('f'*64);engine_sha256=('3'*64)
+    foreground_hwnd='54321';foreground_pid='51';foreground_thread='52';foreground_creation_filetime='134000000000000100'
+  }
+  $bound=Get-ViaLocalImmediateActivationBinding $fields ('b'*32)
+  Assert-True ($bound.context_sha256 -ceq '4017d399c06993271e4adb743c36458e185892ffcb6cf1b1ee15ff5785a307f7') 'PACKAGED_V2_THREE_LANGUAGE_CONTEXT'
+  $consentType=$assembly.GetType('ViaLocalOnDemandActivation+Consent',$true)
+  $consent=New-Internal $consentType ([object[]]@())
+  $consentFields=@{ApprovalId=('4'*64);OwnerHash=('5'*64);DeviceHash=('6'*64);ActionId=$fields.action_id
+    PayloadHash=$bound.payload_sha256;TargetHash=$bound.target_sha256;Attempt=[int]1
+    Approved=[long]1796819990000;Expires=[long]1796820020000;ClientHash=$fields.client_sha256
+    NativeHash=$fields.native_sha256;EngineHash=$fields.engine_sha256;Revision=[long]8}
+  foreach ($name in $consentFields.Keys) { $consentType.GetField($name,$flags).SetValue($consent,$consentFields[$name].PSObject.BaseObject) }
+  $beginFields=$producerType.GetMethod('BeginPreparedFields',[Reflection.BindingFlags]'Static,NonPublic,Public')
+  if ($null -eq $beginFields) { throw 'PACKAGED_V2_BEGIN_FIELDS_MISSING' }
+  $v2Store=Join-Path $root 'producer-v2-evidence'
+  [void][IO.Directory]::CreateDirectory($v2Store)
+  $v2j=New-Internal $journalType ([object[]]@($v2Store,$lane,('7'*64)))
+  (Invoke-Internal $pp $v2j ([object[]]@($lease))) | Out-Null
+  $v2args=New-Object 'object[]' 10
+  $v2args[0]=$v2j;$v2args[1]=$lease;$v2args[2]=[string[]]@($bound.fields.Values)
+  $v2args[3]='b'*32;$v2args[4]=$consent;$v2args[5]='5'*64;$v2args[6]='6'*64
+  # BeginPreparedFields also takes revision, current time and context.
+  $v2args[7]=[long]8;$v2args[8]=[long]1796820000100;$v2args[9]=$bound.context_sha256
+  $v2producer=$beginFields.Invoke($null,(Get-ClrArguments $v2args))
+  Assert-True ((Invoke-Internal $next $v2j ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_PS_TO_NATIVE_ADMISSION'
+  Assert-True ((Invoke-Internal $complete $v2producer $terminalArgs) -eq 2) 'PACKAGED_V2_NATIVE_COMPLETE'
+  $v2query=New-Internal $queryType ([object[]]@(('d'*64),$fields.action_id,[int]1,$bound.payload_sha256,$bound.target_sha256,$bound.context_sha256))
+  $v2canonical=Invoke-Internal $prepare $v2j ([object[]]@($v2query,$fields.native_sha256,$fields.engine_sha256,[int]42,[int]1,[long]1796820000))
+  $v2lines=[Text.Encoding]::ASCII.GetString($v2canonical).Split([char]10)
+  Assert-True ($v2lines[6] -ceq $bound.context_sha256 -and $v2lines[7] -ceq 'TERMINAL_DURABLE' -and $v2lines[10] -ceq '2') 'PACKAGED_V2_EXACT_TERMINAL'
+  Assert-True ((Invoke-Internal $next $v2j ([object[]]@($lease))) -eq 3) 'PACKAGED_V2_NO_RECEIPT_WRITE'
+  # Full marker-to-native adapter in an independent fixture, only in a
+  # nonzero Windows session. No real input, peer, signing or owner grant.
+  foreach ($name in @('New-ViaLocalPreflightNonce','Get-ViaLocalPreflightState','Seal-ViaLocalImmediatePreflight',
+      'Consume-ViaLocalImmediatePreflight','New-ViaLocalPendingBinding','Start-ViaLocalImmediateProducerAdmission','Get-ViaLocalImmediateTerminalEvidence',
+      'Test-ViaLocalSlotQuarantined','Test-ViaExecutionIntentPending','Save-CommandResult')) {
+    $def=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
+    if ($def.Count -ne 1) { throw "PACKAGED_MARKER_FUNCTION_MISSING:$name" }
+    . ([scriptblock]::Create($def[0].Extent.Text))
+  }
+  $session=[Diagnostics.Process]::GetCurrentProcess()
+  try { $sessionId=$session.SessionId } finally { $session.Dispose() }
+  if ($sessionId -gt 0) {
+    $lease.Dispose();$lease=$null
+    $MelDir=Join-Path $root 'prepared-v2-fixture'
+    [void][IO.Directory]::CreateDirectory($MelDir)
+    $ComputerId='isolated-packaged-v2'
+    $script:ResultJournal=Join-Path $MelDir 'result.bin'
+    $script:SignedReceiptJournal=$script:ResultJournal+'.signed'
+    $marker=Join-Path $MelDir 'via-local-slot-unreconciled.v1'
+    $preparedStore=Join-Path $MelDir 'producer'
+    [void][IO.Directory]::CreateDirectory($preparedStore)
+    $preparedJournal=New-Internal $journalType ([object[]]@($preparedStore,($script:ResultJournal+'.lane-lock'),('8'*64)))
+    $lease=Enter-ViaExecutionCycle
+    (Invoke-Internal $pp $preparedJournal ([object[]]@($lease))) | Out-Null
+    $lease.Dispose();$lease=$null
+    $script:ViaLocalPreflight=$null
+    $nonce=New-ViaLocalPreflightNonce
+    $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $inv=[Globalization.CultureInfo]::InvariantCulture
+    $fields.session=$sessionId.ToString($inv)
+    $fields.observed_unix_ms=$now.ToString($inv)
+    $fields.valid_until_unix_ms=($now+5000).ToString($inv)
+    $bound=Get-ViaLocalImmediateActivationBinding $fields $nonce
+    $approved=[long]($now-1000);$expires=[long]($now+10000)
+    $approval=Get-ViaLocalBindingDigest @('via.local-action.activation-owner-consent.v2',('4'*64),('5'*64),('6'*64),
+      $fields.action_id,'1',$bound.payload_sha256,$bound.target_sha256,$approved.ToString($inv),$expires.ToString($inv),
+      $fields.client_sha256,$fields.native_sha256,$fields.engine_sha256,'8','LOCAL_ONLY','ATTENDED_SINGLE_ACTIVATION')
+    $fields.grant_evidence_sha256=Get-ViaLocalBindingDigest @('via.local-action.activation-consent-evidence.v2',$approval,$nonce,
+      $fields.observed_unix_ms,$fields.valid_until_unix_ms,'LOCAL_ONLY')
+    $consentType.GetField('TargetHash',$flags).SetValue($consent,$bound.target_sha256)
+    $consentType.GetField('Approved',$flags).SetValue($consent,$approved)
+    $consentType.GetField('Expires',$flags).SetValue($consent,$expires)
+    $sealed=Seal-ViaLocalImmediatePreflight $fields $nonce
+    $prepared=New-ViaLocalPendingBinding $fields $nonce $sealed.context_sha256 -Immediate
+    $lease=$prepared.lease
+    $before=[Convert]::ToBase64String([IO.File]::ReadAllBytes($marker))
+    $actualProducer=Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256
+    $denied=$false
+    try { Start-ViaLocalImmediateProducerAdmission $prepared $preparedJournal $consent ('5'*64) ('6'*64) ([long]8) $sealed.context_sha256 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_PRODUCER_ALREADY_ATTEMPTED') { throw };$denied=$true }
+    Assert-True $denied 'PACKAGED_V2_MARKER_HANDOFF_ONE_USE'
+    Assert-True ((Invoke-Internal $next $preparedJournal ([object[]]@($lease))) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_BEGIN'
+    Assert-True ((Invoke-Internal $complete $actualProducer $terminalArgs) -eq 2) 'PACKAGED_V2_ACTUAL_MARKER_TO_COMPLETE'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_MARKER_NEVER_REMOVED'
+    # Read-only historical consultation uses the same original marker even
+    # after its freshness interval. The test verifier is synthetic only.
+    $historyQuery=New-Internal $queryType ([object[]]@(('d'*64),$fields.action_id,[int]1,$sealed.payload_sha256,$sealed.target_sha256,$sealed.context_sha256))
+    $historyMethod=Get-MethodExact $journalType 'ReadVerifiedPreparedTerminal'
+    $historyVerifierType=$historyMethod.GetParameters()[5].ParameterType
+    $expectedEvidence=[Convert]::ToBase64String($evidence)
+    $fixtureVerifier={
+      param($candidate)
+      $method=$candidate.GetType().GetMethod('CopyEvidence',[Reflection.BindingFlags]'Instance,NonPublic,Public')
+      return ([Convert]::ToBase64String([byte[]]$method.Invoke($candidate,@())) -ceq $expectedEvidence)
+    }.GetNewClosure()
+    $historyVerifier=[Management.Automation.LanguagePrimitives]::ConvertTo($fixtureVerifier,$historyVerifierType)
+    $markerHash=(Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash.ToLowerInvariant()
+    $lease.Dispose();$lease=$null
+    $history=Get-ViaLocalImmediateTerminalEvidence $preparedJournal $historyQuery $historyVerifier $markerHash $fields.native_sha256 $fields.engine_sha256
+    Assert-True ($history.GetType().GetField('Revision',$flags).GetValue($history) -eq 2) 'PACKAGED_V2_HISTORICAL_MARKER_TO_NATIVE_RECEIPT'
+    $denied=$false
+    try { Get-ViaLocalImmediateTerminalEvidence $preparedJournal $historyQuery $historyVerifier ('9'*64) $fields.native_sha256 $fields.engine_sha256 | Out-Null }
+    catch { if ($_.Exception.Message -cne 'VIA_IMMEDIATE_HISTORY_MARKER_PIN') { throw };$denied=$true }
+    Assert-True $denied 'PACKAGED_V2_HISTORICAL_MARKER_PIN_MISMATCH'
+    Assert-True ([Convert]::ToBase64String([IO.File]::ReadAllBytes($marker)) -ceq $before) 'PACKAGED_V2_HISTORICAL_MARKER_UNCHANGED'
+
+  } else {
+    Write-Host 'PACKAGED_V2_MARKER_ADAPTER_INTERACTIVE_CASE_SKIPPED_SESSION_ZERO'
+  }
   Write-Host 'PACKAGED_PRODUCER_RECEIPT_BINDING_PASS=5'
   Write-Host 'PACKAGED_ENGINE_LANE_JOURNAL_INTEROP_PASS=10'
   Write-Host 'Isolated fixture only: no producer, endpoint, pairing, actual action or signature authorized.'

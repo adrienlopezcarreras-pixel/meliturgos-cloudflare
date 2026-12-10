@@ -396,7 +396,21 @@ internal sealed class ViaLocalActionJournal
             return Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
                 b.Nonce,b.NativeHash,b.EngineHash);
         }
-        internal long Complete(byte[] verifiedTerminalEvidence)
+        // Narrow engine interop: the ordered values are the exact V2
+        // PowerShell preparation; they are not a grant. The existing engine
+        // must independently authenticate the consent and retained context,
+        // verify live target/peer/pins/STOP and own the original lane.
+        internal static ProducerAdmission BeginPreparedFields(ViaLocalActionJournal journal,FileStream held,
+            string[] fields,string nativeNonce,ViaLocalOnDemandActivation.Consent consent,
+            string owner,string device,long currentRevision,long now,string expectedPreparedContext)
+        {
+            if(journal==null)throw new ArgumentNullException("journal");
+            journal.RequireExistingLane(held);
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nativeNonce);
+            return BeginPrepared(journal,held,pair.Item1,pair.Item2,consent,owner,device,currentRevision,
+                now,expectedPreparedContext);
+        }
+        void BeginTerminalAttempt()
         {
             if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
                 throw new InvalidOperationException("LOCAL_PRODUCER_WRONG_THREAD");
@@ -404,11 +418,35 @@ internal sealed class ViaLocalActionJournal
             // Fail closed after any terminal attempt; no replacement handle,
             // re-admission, automatic retry or inferred terminal is allowed.
             terminalAttempted=true;
+        }
+        long CommitVerifiedTerminal(byte[] evidence)
+        {
             long revision=journal.NextProducerRevision(held,false);
             if(revision-1!=Intent.Revision)
                 throw new InvalidOperationException("LOCAL_PRODUCER_INTERLEAVED_REVISION");
-            journal.RecordTerminalCore(held,Intent,revision,verifiedTerminalEvidence);
+            journal.RecordTerminalCore(held,Intent,revision,evidence);
             return revision;
+        }
+        internal long Complete(byte[] verifiedTerminalEvidence)
+        {
+            BeginTerminalAttempt();
+            return CommitVerifiedTerminal(verifiedTerminalEvidence);
+        }
+        // The verifier belongs to the authenticated producer, not the client.
+        // Verification happens under the same retained lane, on a separate
+        // copy so a verifier cannot mutate the bytes subsequently committed.
+        // Any rejection consumes this terminal attempt, leaving the durable
+        // admission unresolved. No synthetic evidence or automatic retry.
+        internal long CompleteVerified(byte[] evidence,Func<Binding,byte[],bool> verify)
+        {
+            BeginTerminalAttempt();
+            journal.RequireExistingLane(held);
+            if(evidence==null||evidence.Length==0||evidence.Length>MaxEvidence||verify==null)
+                throw new ArgumentException("LOCAL_PRODUCER_TERMINAL_VERIFIER_REQUIRED");
+            byte[] snapshot=(byte[])evidence.Clone();
+            if(!verify(Intent,(byte[])snapshot.Clone()))
+                throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_UNVERIFIED");
+            return CommitVerifiedTerminal(snapshot);
         }
     }
 
@@ -473,16 +511,57 @@ internal sealed class ViaLocalActionJournal
     internal byte[] PrepareProducerTerminal(ViaLocalActionReceiptContract.Query query,
         string currentNativeHash,string currentEngineHash,int pid,int session,long issuedUnix)
     {
-        RequireProducerMode();
-        TerminalCandidate candidate=ReadTerminal(query,currentNativeHash,currentEngineHash);
+        TerminalCandidate candidate=ReadProducerTerminal(query,currentNativeHash,currentEngineHash);
         Binding intent=candidate.Intent;
-        // Producer-mode history is strictly alternating. Do not expose a raw
-        // or interleaved record as a qualified producer terminal.
-        if(intent.Revision%2!=1||candidate.Revision-1!=intent.Revision)
-            throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_SEQUENCE");
         return ViaLocalActionReceiptContract.CanonicalTerminal(query,intent.ActionId,intent.Attempt,
             intent.PayloadHash,intent.TargetHash,intent.ContextHash,candidate.EvidenceHash,
             candidate.Revision,pid,session,intent.NativeHash,intent.EngineHash,issuedUnix);
+    }
+
+    TerminalCandidate ReadProducerTerminal(ViaLocalActionReceiptContract.Query query,
+        string currentNativeHash,string currentEngineHash)
+    {
+        RequireProducerMode();
+        TerminalCandidate candidate=ReadTerminal(query,currentNativeHash,currentEngineHash);
+        if(candidate.Intent.Revision%2!=1||candidate.Revision-1!=candidate.Intent.Revision)
+            throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_SEQUENCE");
+        return candidate;
+    }
+
+    // Read-only receipt-source adapter. The verifier is supplied by the
+    // trusted native producer, not by the querying client. It must attest
+    // authoritative terminal evidence, not merely its syntax or digest.
+    // No default verifier, no fallback to raw mode, no repair/retry.
+    internal TerminalCandidate ReadVerifiedProducerTerminal(ViaLocalActionReceiptContract.Query query,
+        string currentNativeHash,string currentEngineHash,Func<TerminalCandidate,bool> verify)
+    {
+        if(verify==null)throw new ArgumentNullException("verify");
+        TerminalCandidate candidate=ReadProducerTerminal(query,currentNativeHash,currentEngineHash);
+        if(!verify(candidate))throw new InvalidDataException("LOCAL_PRODUCER_TERMINAL_UNVERIFIED");
+        return candidate;
+    }
+
+    // Historical reconciliation is a consultation, not a second admission.
+    // The marker fields and nonce must come from the original durable record,
+    // the challenge and pins from the authenticated consultation context.
+    // Observation expiry is deliberately not reapplied to historical reads.
+    // Neither the marker nor journal is modified, even on a mismatch.
+    internal TerminalCandidate ReadVerifiedPreparedTerminal(string[] fields,string originalNonce,
+        ViaLocalActionReceiptContract.Query query,string currentNativeHash,string currentEngineHash,
+        Func<TerminalCandidate,bool> verify)
+    {
+        if(verify==null)throw new ArgumentNullException("verify");
+        var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,originalNonce);
+        var b=ViaLocalOnDemandActivation.Build(pair.Item1,pair.Item2);
+        if(query==null||query.ActionId!=b.ActionId||query.Attempt!=b.Attempt||
+            query.PayloadHash!=b.PayloadHash||query.TargetHash!=b.TargetHash||query.ContextHash!=b.ContextHash||
+            currentNativeHash!=b.NativeHash||currentEngineHash!=b.EngineHash)
+            throw new InvalidDataException("LOCAL_PRODUCER_PREPARED_TERMINAL_BINDING");
+        return ReadVerifiedProducerTerminal(query,currentNativeHash,currentEngineHash,candidate=>{
+            if(candidate.Intent.NativeRequestId!=originalNonce)
+                throw new InvalidDataException("LOCAL_PRODUCER_PREPARED_TERMINAL_NONCE");
+            return verify(candidate);
+        });
     }
 
     // No write, no revision increment, no retry authorization. Exceptions
@@ -544,6 +623,35 @@ internal static class ViaLocalOnDemandActivation
         internal Bound(Preparation p,string payload,string target,string context)
         { ActionId=p.ActionId; Attempt=p.Attempt; PayloadHash=payload; TargetHash=target;
           ContextHash=context; Nonce=p.Nonce; NativeHash=p.NativeHash; EngineHash=p.EngineHash; }
+    }
+    static long PositiveDecimal(string value)
+    {
+        long n;
+        if(!Int64.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out n)||n<=0||N(n)!=value)
+            throw new ArgumentException("ACTIVATION_ON_DEMAND_ENGINE_NUMBER");
+        return n;
+    }
+    static int PositiveInt(string value)
+    {
+        long n=PositiveDecimal(value);
+        if(n>Int32.MaxValue)throw new ArgumentException("ACTIVATION_ON_DEMAND_ENGINE_NUMBER");
+        return (int)n;
+    }
+    // Ordered wire shape mirrors the engine's exact 19-field dictionary.
+    // No implicit coercion, slot fields, alternate attempt or legacy fallback.
+    internal static Tuple<Target,Preparation> ParseEngineFields(string[] source,string nativeNonce)
+    {
+        if(source==null||source.Length!=19)throw new ArgumentException("ACTIVATION_ON_DEMAND_ENGINE_FIELDS");
+        string[] f=(string[])source.Clone();
+        var t=new Target { Window=PositiveDecimal(f[0]),PID=PositiveInt(f[1]),Thread=PositiveInt(f[2]),
+            Session=PositiveInt(f[3]),CreationFiletime=PositiveDecimal(f[4]),Process="notepad",
+            ImageHash=f[5],TitleHash=f[6] };
+        var p=new Preparation { ActionId=f[7],Attempt=PositiveInt(f[8]),Nonce=nativeNonce,
+            Observed=PositiveDecimal(f[9]),ValidUntil=PositiveDecimal(f[10]),GrantEvidence=f[11],
+            ClientHash=f[12],NativeHash=f[13],EngineHash=f[14],ForegroundWindow=PositiveDecimal(f[15]),
+            ForegroundPID=PositiveInt(f[16]),ForegroundThread=PositiveInt(f[17]),ForegroundCreation=PositiveDecimal(f[18]) };
+        Build(t,p);
+        return Tuple.Create(t,p);
     }
     static string N(long n) { return n.ToString(CultureInfo.InvariantCulture); }
     static bool H(string s,int n)
