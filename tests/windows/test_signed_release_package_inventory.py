@@ -110,5 +110,74 @@ class SignedPackageInventoryTest(unittest.TestCase):
             self.verify()
 
 
+    def engine_stage(self, **changes):
+        self.files["MEL-Computer-Companion.ps1"] = b'\xef\xbb\xbf$Version = "1.5.45"\r\n'
+        self.fixture()
+        proof = self.verify()
+        stage = self.root / "stage"
+        stage.mkdir(exist_ok=True)
+        (stage / "MEL-Computer-Companion.ps1").write_bytes(self.files["MEL-Computer-Companion.ps1"])
+        receipt = {"schema": "mel.windows-signed-engine-stage.v1",
+                   "source_sha": SHA, "desktop_version": VERSION,
+                   "engine_version": "1.5.45", "engine_sha256": proof["engine_sha256"],
+                   "engine_bytes": proof["engine_bytes"],
+                   "package_sha256": proof["package_sha256"],
+                   "manifest_sha256": proof["manifest_sha256"],
+                   "package_exe_sha256": proof["package_exe_sha256"],
+                   "package_signer_thumbprint": "A" * 40,
+                   "archive_entries_verified": True, "authenticode_valid": True,
+                   "installed_publisher_verified": False, "production_deployed": False,
+                   "activation_approved": False}
+        receipt.update(changes)
+        (stage / "signed-engine-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+        return stage, proof
+
+    def test_exact_engine_stage_binding(self):
+        stage, proof = self.engine_stage()
+        result = module.verify_engine_stage(stage, proof)
+        self.assertTrue(result["engine_stage_verified"])
+        self.assertFalse(result["authenticode_verified_by_this_tool"])
+        self.assertFalse(result["activation_approved"])
+        self.assertEqual(result["engine_version"], "1.5.45")
+
+    def test_engine_receipt_must_bind_exact_archive(self):
+        for field in ("engine_sha256", "package_sha256", "manifest_sha256", "package_exe_sha256"):
+            with self.subTest(field=field):
+                stage, proof = self.engine_stage(**{field: "0" * 64})
+                with self.assertRaisesRegex(ValueError, "ENGINE_RECEIPT_MISMATCH"):
+                    module.verify_engine_stage(stage, proof)
+
+    def test_engine_receipt_cannot_claim_activation_or_deployment(self):
+        for changes in ({"activation_approved": True}, {"production_deployed": True},
+                        {"archive_entries_verified": False}, {"authenticode_valid": "true"},
+                        {"installed_publisher_verified": True}, {"package_signer_thumbprint": "A"}):
+            with self.subTest(changes=changes):
+                stage, proof = self.engine_stage(**changes)
+                with self.assertRaisesRegex(ValueError, "ENGINE_RECEIPT_FLAGS_INVALID"):
+                    module.verify_engine_stage(stage, proof)
+
+    def test_engine_stage_rejects_tamper_and_unlisted_file(self):
+        stage, proof = self.engine_stage()
+        target = stage / "MEL-Computer-Companion.ps1"
+        target.write_bytes(b"x" * proof["engine_bytes"])
+        with self.assertRaisesRegex(ValueError, "ENGINE_STAGE_HASH_MISMATCH"):
+            module.verify_engine_stage(stage, proof)
+        (stage / "extra.ps1").write_text("extra", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "ENGINE_STAGE_INVENTORY_MISMATCH"):
+            module.verify_engine_stage(stage, proof)
+
+    def test_engine_version_mismatch_and_symlink(self):
+        stage, proof = self.engine_stage(engine_version="1.5.46")
+        with self.assertRaisesRegex(ValueError, "ENGINE_STAGE_VERSION_MISMATCH"):
+            module.verify_engine_stage(stage, proof)
+        stage, proof = self.engine_stage()
+        target = stage / "MEL-Computer-Companion.ps1"
+        real = self.root / "engine.ps1"
+        target.rename(real)
+        target.symlink_to(real)
+        with self.assertRaisesRegex(ValueError, "ENGINE_STAGE_FILE_INVALID"):
+            module.verify_engine_stage(stage, proof)
+
+
 if __name__ == "__main__":
     unittest.main()
