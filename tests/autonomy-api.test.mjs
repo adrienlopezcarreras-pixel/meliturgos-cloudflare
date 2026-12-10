@@ -402,7 +402,7 @@ test('authenticated MAX2 initial cutover draft uses only exact local evidence an
   result_json:JSON.stringify({teacher_bridge:{status:'ANSWERED',request,evidence:{execution_policy:'LOCAL_ONLY',candidate_sha:candidate},
    review:{request_id:'teacher-1',target_sha:candidate,verdict:'APPROVE_PLAN',development_allowed:true}}})};
  const metadata={remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',
-  local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_heartbeat_at:at,
+  local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_version:'1.5.45',max2_observed_cpu_guard_contract:'v1',engine_heartbeat_at:at,
   local_compute_telemetry:{observed_at:at,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
  const device=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:at,metadata:JSON.stringify(metadata)});
  const queries=[];

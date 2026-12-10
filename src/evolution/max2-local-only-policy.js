@@ -1,7 +1,7 @@
 // Internal candidate-only policy. No provider, schema installation, or write.
 // Reuses the existing MEL green PC marker and canonical Companion consent.
 import { localPcModelReady } from '../models/local-pc-model.js';
-import { getOwnerCompanionComputeReadiness } from '../devices/companion-compute-admission.js';
+import { getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 
 // The same 20-second observation horizon as the Companion owner status.
 const receiptVetoStates=new Set(['receipt_pending','execution_intent_pending','local_slot_quarantined','historical_quarantine',
@@ -64,6 +64,8 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false }
     // Owner-authorized MAX2 operations pin the exact local model digest.
     if (requirePinnedModel && metadata.local_only_model_digest_contract !== 'v1')
       return wait('LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');
+    if (!supportsMax2ObservedCpuGuard(metadata))
+      return wait('LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
     // MAX2 green PC is the owner's light profile, not a higher profile
     // temporarily downscaled by free RAM. Match the claim-time CPU fence.
     const lightWait = detail => wait('LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE', detail);

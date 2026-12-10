@@ -8,6 +8,15 @@ export const COMPANION_COMPUTE_PROFILES=Object.freeze({
 });
 const PROFILE_ORDER=['light','balanced','performance'];
 
+// Require both the engine version and its explicit advertised CPU guard.
+export function supportsMax2ObservedCpuGuard(metadata){
+ const match=typeof metadata?.engine_version==='string'&&/^(\d+)\.(\d+)\.(\d+)$/.exec(metadata.engine_version);
+ if(!match||metadata.max2_observed_cpu_guard_contract!=='v1')return false;
+ const [major,minor,patch]=match.slice(1).map(Number);
+ if(![major,minor,patch].every(Number.isSafeInteger))return false;
+ return major>1||(major===1&&(minor>5||(minor===5&&patch>=45)));
+}
+
 function profileFits(profile,freeRamMb){
  const limits=COMPANION_COMPUTE_PROFILES[profile];
  return !!limits&&Number.isFinite(freeRamMb)&&freeRamMb>=limits.ram_mb+1024;
@@ -111,6 +120,8 @@ export function evaluateQueuedOptionalComputeClaim({plan,device,now=Date.now()}=
    metadata.local_only_model_digest_contract!=='v1'))
    return {ok:false,code:'LOCAL_AI_MODEL_DIGEST_CONTRACT_REQUIRED'};
  const requiredProfile=steps[0]?.payload?.required_compute_profile;
+ if(requiredProfile!==undefined&&!supportsMax2ObservedCpuGuard(metadata))
+  return {ok:false,code:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};
  if(requiredProfile!==undefined&&(
    requiredProfile!=='light'||metadata.local_compute_profile!=='light'||
    !Number.isFinite(metadata.local_compute_telemetry?.cpu_percent)||

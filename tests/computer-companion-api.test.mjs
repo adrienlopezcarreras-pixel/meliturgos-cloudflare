@@ -381,6 +381,16 @@ test('Windows command engine heartbeat is independently fresh from the desktop U
     const afterUi=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-engine-heartbeat').first();
     assert.equal(JSON.parse(afterUi.metadata).dev_executor_status,'RUNNING','native heartbeat cannot erase independent executor evidence');
     assert.deepEqual(JSON.parse(afterUi.metadata).command_queue_diag,JSON.parse(direct.metadata).command_queue_diag);
+    for(const [engine_version,max2_observed_cpu_guard_contract,expected] of [
+      ['1.5.44','v1',null],['1.5.45',undefined,null],['1.5.45','v1','v1'],['1.5.44','v1',null]
+    ]){
+      response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
+        method:'POST',headers,body:JSON.stringify({engine_version,max2_observed_cpu_guard_contract})
+      }),env);
+      assert.equal(response.status,200);
+      const stored=await DB.prepare('SELECT metadata FROM computer_devices WHERE id=?').bind('pc-engine-heartbeat').first();
+      assert.equal(JSON.parse(stored.metadata).max2_observed_cpu_guard_contract,expected);
+    }
     for (const state of ['execution_cycle_unavailable','receipt_pending','execution_intent_pending','local_slot_quarantined','historical_quarantine']) {
       response=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/heartbeat',{
         method:'POST',headers,body:JSON.stringify({engine_version:'1.5.44',command_queue_state:state})

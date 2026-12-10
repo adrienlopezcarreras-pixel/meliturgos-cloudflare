@@ -10,7 +10,7 @@ import {MAINTENANCE_FENCE_ID} from '../maintenance/maintenance-gate.js';
 import {planSha256} from '../portability/atomic-dispatch.mjs';
 import {verifyWorkDag} from '../work/work-dag.js';
 import {createMax2LocalOperation} from './max2-local-step.js';
-import {evaluateQueuedOptionalComputeClaim} from '../devices/companion-compute-admission.js';
+import {evaluateQueuedOptionalComputeClaim,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
 
 const NOW_SQL="(CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
 const reject=(code='MAX2_LOCAL_COMMAND_AUTHORITY_REQUIRED')=>({ok:false,code,sql:'',bindings:[]});
@@ -110,7 +110,7 @@ export async function readMax2LocalCommandClaimFence({env,row,plan,now=Date.now(
    // active_jobs=1 as a new claim; verify continuing owner consent instead.
    const beat=metadata.engine_heartbeat_at;
    if(metadata.local_compute_enabled!==true||metadata.local_compute_profile!=='light'||
-      metadata.local_only_ollama_contract!=='v1'||metadata.local_only_model_digest_contract!=='v1'||
+      metadata.local_only_ollama_contract!=='v1'||metadata.local_only_model_digest_contract!=='v1'||!supportsMax2ObservedCpuGuard(metadata)||
       !Number.isSafeInteger(beat)||beat>now||now-beat>=35000)
     return reject('MAX2_LOCAL_COMMAND_COMPUTE_UNAVAILABLE');
   }

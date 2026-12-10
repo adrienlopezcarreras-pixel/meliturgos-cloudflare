@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.44"
+$Version = "1.5.45"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -233,6 +233,13 @@ public static class MelNative {
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  // Cumulative system CPU ticks: a cheap read-only Windows sample, not a hard quota.
+  [DllImport("kernel32.dll", SetLastError=true)] private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+  public static long[] ReadMax2CpuCounters() {
+    long idle, kernel, user;
+    if (!GetSystemTimes(out idle, out kernel, out user)) return null;
+    return new long[] { idle, kernel, user };
+  }
   [DllImport("kernel32.dll",SetLastError=true)] public static extern bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe,out uint id);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string windowName);
   [DllImport("user32.dll")] private static extern IntPtr GetShellWindow();
@@ -2338,6 +2345,7 @@ function Send-Heartbeat {
     engine_version = $Version
     local_only_ollama_contract = 'v1'
     local_only_model_digest_contract = 'v1'
+    max2_observed_cpu_guard_contract = 'v1'
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
     windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
@@ -4212,7 +4220,7 @@ function Get-LocalGpuConsent {
   } catch { return $false }
 }
 
-function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs,[bool]$strictLocal=$false,[string]$commandId="") {
+function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$timeoutSec,[string]$profile,[bool]$gpuConsent,[long]$deadlineMs,[bool]$strictLocal=$false,[string]$commandId="",[bool]$guardLightCpu=$false) {
   # Native PowerShell Invoke-RestMethod is blocking. Use cancellable local
   # HttpClient I/O and re-check the owner's config while Ollama generates.
   # Cancellation is requested at the HTTP transport, not falsely asserted
@@ -4248,6 +4256,31 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
       catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
     }
     if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) { throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" }
+    $cpuBaseline = $null
+    $nextCpuCheck = 0L
+    if ($guardLightCpu) {
+      if ($profile -cne "light") { throw "LOCAL_COMPUTE_REQUIRED_LIGHT_PROFILE_UNAVAILABLE" }
+      $cpuBaseline = Read-Max2CpuCounters
+      Start-Sleep -Milliseconds 300
+      $current = Read-Max2CpuCounters
+      Assert-Max2LightCpuSample $cpuBaseline $current
+      $cpuBaseline = $current
+      # The extra sampling interval must not extend previously observed
+      # owner authority or cloud-disable evidence across the POST boundary.
+      if ($strictLocal) { Assert-OllamaCloudDisabled }
+      if ($commandId) {
+        try { Assert-ActiveRemoteCommand $commandId }
+        catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
+      }
+      # Recheck after the preflight sample; do not send after consent or expiry.
+      if ((Get-LocalComputeProfile) -ne $profile -or (Get-LocalGpuConsent) -ne $gpuConsent) {
+        throw "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED"
+      }
+      if ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -ge $endMs) {
+        throw "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED"
+      }
+      $nextCpuCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 300
+    }
     $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
     $pending = $client.PostAsync($uri,$content,$cts.Token)
     while (-not $pending.IsCompleted) {
@@ -4266,6 +4299,14 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
         try { Assert-ActiveRemoteCommand $commandId }
         catch { $cts.Cancel(); throw "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" }
         $nextAuthorityCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 2000
+      }
+      if ($guardLightCpu -and $nowMs -ge $nextCpuCheck) {
+        try {
+          $current = Read-Max2CpuCounters
+          Assert-Max2LightCpuSample $cpuBaseline $current
+          $cpuBaseline = $current
+        } catch { $cts.Cancel(); throw }
+        $nextCpuCheck = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 300
       }
       Start-Sleep -Milliseconds 300
     }
@@ -4289,12 +4330,43 @@ function Invoke-OllamaWithCooperativeCancel([string]$uri,[string]$json,[int]$tim
         $cts.Cancel()
         throw "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED"
       }
+      if ($guardLightCpu) {
+        # Reject an unmeasurable or overloaded final interval. This does not
+        # prove that Ollama stopped when HTTP cancellation was requested.
+        try { Assert-Max2LightCpuSample $cpuBaseline (Read-Max2CpuCounters) }
+        catch { $cts.Cancel(); throw }
+      }
       return ConvertFrom-Json -InputObject $responseText
     } finally { $httpResponse.Dispose() }
   } finally {
     $cts.Dispose()
     $content.Dispose()
     $client.Dispose()
+  }
+}
+
+function Read-Max2CpuCounters {
+  try {
+    $sample = [MelNative]::ReadMax2CpuCounters()
+    if ($null -eq $sample -or $sample.Count -ne 3) { throw "CPU_SAMPLE_INVALID" }
+    return ,$sample
+  } catch { throw "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE" }
+}
+
+function Assert-Max2LightCpuSample($previous,$current) {
+  if ($null -eq $previous -or $null -eq $current -or $previous.Count -ne 3 -or $current.Count -ne 3) {
+    throw "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE"
+  }
+  $idle = [long]$current[0] - [long]$previous[0]
+  $kernel = [long]$current[1] - [long]$previous[1]
+  $user = [long]$current[2] - [long]$previous[2]
+  $total = $kernel + $user
+  if ($idle -lt 0 -or $kernel -lt 0 -or $user -lt 0 -or $total -le 0 -or $idle -gt $total) {
+    throw "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE"
+  }
+  # Kernel ticks include idle. Compare before rounding to avoid a false pass.
+  if ((100.0 * ($total - $idle) / $total) -ge 15.0) {
+    throw "SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED"
   }
 }
 
@@ -4402,10 +4474,10 @@ function Perform-SovereigntyAi([string]$operation,$payload,[string]$commandId=""
       $deadlineMs = 0L
       try { $deadlineMs = [long]$payload.owner_inference_deadline_ms } catch {}
       try {
-        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal -commandId $(if ($pinnedDigest) { $commandId } else { "" })
+        $response = Invoke-OllamaWithCooperativeCancel -uri ($state.endpoint + "/api/chat") -json $body -timeoutSec $timeout -profile $profile -gpuConsent $gpuConsent -deadlineMs $deadlineMs -strictLocal $strictLocal -commandId $(if ($pinnedDigest) { $commandId } else { "" }) -guardLightCpu:($null -ne $payload.PSObject.Properties['required_compute_profile'])
       } catch {
         $code = [string]$_.Exception.Message
-        if ($code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED") { throw $code }
+        if ($code -eq "SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_DEADLINE_EXPIRED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CONSENT_REVOKED" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE" -or $code -eq "SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED") { throw $code }
         throw "SOVEREIGNTY_AI_LOCAL_INVOKE_FAILED"
       }
       if ($strictLocal) {

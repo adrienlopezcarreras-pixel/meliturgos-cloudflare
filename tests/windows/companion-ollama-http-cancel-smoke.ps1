@@ -118,6 +118,59 @@ try {
   }
   if($script:AuthorityChecks -lt 2){throw 'ACTIVE_OWNER_AUTHORITY_NOT_RECHECKED'}
 } finally {$authorityServer.Dispose()}
+# Inject synthetic CPU tick samples; never call a real model.
+$script:CpuSampleIndex=0
+$script:CpuSamples=@()
+function Read-Max2CpuCounters {
+  if($script:CpuSampleIndex -ge $script:CpuSamples.Count){throw 'SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE'}
+  $sample=$script:CpuSamples[$script:CpuSampleIndex]
+  $script:CpuSampleIndex++
+  return ,$sample
+}
+function CallCpuMock([int]$delay) {
+  $server=[MelMockOllama]::new($delay)
+  try {
+    return Invoke-OllamaWithCooperativeCancel -uri ("http://127.0.0.1:"+$server.Port+"/api/chat") -json '{"model":"mock","stream":false}' -timeoutSec 6 -profile 'light' -gpuConsent $false -deadlineMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000) -guardLightCpu $true
+  } finally {$server.Dispose()}
+}
+$script:CpuSampleIndex=0
+$script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L);,@(180L,200L,0L);,@(270L,300L,0L))
+if((CallCpuMock 25).message.content -ne 'MOCK_OK'){throw 'LIGHT_CPU_VALID_ANSWER_LOST'}
+$script:CpuSampleIndex=0
+$script:CpuSamples=@(,@(0L,0L,0L);,@(85L,100L,0L))
+ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {CallCpuMock 25}
+$script:CpuSampleIndex=0
+$script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L);,@(170L,200L,0L))
+ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {CallCpuMock 1600}
+$script:CpuSampleIndex=0
+$script:CpuSamples=@(,@(0L,0L,0L);,@(0L,0L,0L))
+ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE' {CallCpuMock 25}
+$script:CpuSampleIndex=0
+$script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L);,@(175L,200L,0L))
+ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {CallCpuMock 25}
+# The added preflight sample must not open a stale-authority POST window.
+$script:AuthorityChecks=0
+$script:CpuSampleIndex=0
+$script:CpuSamples=@(,@(0L,0L,0L);,@(90L,100L,0L))
+$preflightAuthorityServer=[MelMockOllama]::new(25)
+try {
+  ExpectCode 'SOVEREIGNTY_AI_OWNER_AUTHORITY_REVOKED' {
+    Invoke-OllamaWithCooperativeCancel -uri ("http://127.0.0.1:"+$preflightAuthorityServer.Port+"/api/chat") -json '{"model":"mock","stream":false}' -timeoutSec 6 -profile 'light' -gpuConsent $false -deadlineMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000) -commandId 'fixture-max2' -guardLightCpu $true
+  }
+  if($script:AuthorityChecks -ne 2){throw 'CPU_PREFLIGHT_AUTHORITY_NOT_RECHECKED'}
+  if($null -ne $preflightAuthorityServer.RequestHeaders){throw 'CPU_PREFLIGHT_REVOKED_REQUEST_SENT'}
+} finally {$preflightAuthorityServer.Dispose()}
+# Also prove the exact-boundary CPU refusal sends no HTTP request.
+$script:CpuSampleIndex=0
+$script:CpuSamples=@(,@(0L,0L,0L);,@(85L,100L,0L))
+$preflightCpuServer=[MelMockOllama]::new(25)
+try {
+  ExpectCode 'SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED' {
+    Invoke-OllamaWithCooperativeCancel -uri ("http://127.0.0.1:"+$preflightCpuServer.Port+"/api/chat") -json '{"model":"mock","stream":false}' -timeoutSec 6 -profile 'light' -gpuConsent $false -deadlineMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()+5000) -guardLightCpu $true
+  }
+  if($null -ne $preflightCpuServer.RequestHeaders){throw 'CPU_PREFLIGHT_OVERLOAD_REQUEST_SENT'}
+} finally {$preflightCpuServer.Dispose()}
+Write-Output 'MAX2 observed CPU guard loopback tests PASS (synthetic only)'
 Write-Output 'Ollama cancellable HTTP loopback tests PASS (synthetic only)'
 
 # Exercise the actual shared POST helper under Windows PowerShell 5.1. No
