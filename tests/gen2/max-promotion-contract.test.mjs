@@ -354,13 +354,13 @@ test('automatic promotion yields only to a fresh exact canonical main synchroniz
 });
 
 
-test('promotion coalesces only an exact fresh main-push release wrapper and preserves dispatch fallback',async()=>{
+test('promotion coalesces only an exact fresh consolidated main-push run and preserves dispatch fallback',async()=>{
  const workflow=await read('.github/workflows/mel-candidate-promotion.yml');
  const start=workflow.indexOf('dispatch_release() {'),end=workflow.indexOf('# Recheck owner control at the last possible point',start);
  assert.ok(start>=0&&end>start);
  const block=workflow.slice(start,end).split('\n').map(l=>l.trimStart()).join('\n');
  const sha='a'.repeat(40),other='b'.repeat(40),repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',repo={full_name:repository};
- const row={head_sha:sha,head_branch:'main',event:'push',path:'.github/workflows/mel-autonomous-production-release.yml',repository:repo,head_repository:repo,actor:{login:'adrienlopezcarreras-pixel'},status:'in_progress',created_at:new Date(Date.now()-10000).toISOString().replace(/\.\d{3}Z$/,'Z')};
+ const row={head_sha:sha,head_branch:'main',event:'push',path:'.github/workflows/candidate-fast-forward.yml',repository:repo,head_repository:repo,actor:{login:'adrienlopezcarreras-pixel'},status:'in_progress',created_at:new Date(Date.now()-10000).toISOString().replace(/\.\d{3}Z$/,'Z')};
  const page=(r=row)=>({total_count:1,workflow_runs:[r]});
  const run=(data,{live=sha,apiFail=false}={})=>spawnSync('bash',['-c',
   'set -euo pipefail\n'+

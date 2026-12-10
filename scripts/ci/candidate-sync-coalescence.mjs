@@ -96,19 +96,17 @@ export function noopSnapshot(result){
  return equal||ancestry?'noop_main='+result.main+'\nnoop_candidate='+result.candidate+'\n':'';
 }
 
-// Shadow planner: read-only advisory evidence for moving production request
-// routing into the existing main synchronization lane. Never authorizes a
-// release, moves a ref, or dispatches a workflow. Unknown data retains the
-// existing canonical request path.
+// Read-only routing decision. Never moves refs or authorizes production.
+// The reusable release workflow rechecks all release guards independently.
 const RELEASE_POINTER='release/mel-hardware-v0.1.0';
 const RELEASE_REPOSITORY='adrienlopezcarreras-pixel/meliturgos-cloudflare';
-export function readReleaseIgnorePatterns(yaml){
- const block=String(yaml).match(/^  push:\n([\s\S]*?)(?=^  [a-z_]+:|^permissions:)/m)?.[1];
- if(!block||!/^    branches: \[main\]$/m.test(block)||!/^    paths-ignore:$/m.test(block))return null;
- const rows=block.split('\n').filter(line=>line.trim()&&!line.trimStart().startsWith('#')&&!/^    (branches:|paths-ignore:)/.test(line));
- const patterns=rows.map(line=>line.match(/^      - '([^']+)'$/)?.[1]);
- if(!patterns.length||patterns.some(p=>!p||!/^[-A-Za-z0-9_./*]+$/.test(p)))return null;
- return patterns;
+export function readReleaseIgnorePatterns(source){
+ try{
+  const policy=JSON.parse(source);
+  const patterns=policy?.ignore;
+  if(policy?.schema!=='mel.main-release-path-policy/v1'||!Array.isArray(patterns)||!patterns.length||new Set(patterns).size!==patterns.length||patterns.some(p=>typeof p!=='string'||!/^[-A-Za-z0-9_./*]+$/.test(p)))return null;
+  return patterns;
+ }catch{return null;}
 }
 function releasePathMatches(pattern,path){
  return new RegExp('^'+pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[.]/g,'\\.')).join('')+'$').test(path);
@@ -149,7 +147,7 @@ export async function inspectMainReleaseRequest({repository,token,fetchImpl=fetc
   const main=m?.commit?.sha,release=r?.commit?.sha,runs=h?.workflow_runs;
   const preliminary=planMainReleaseRequest({main,release,runs,now});
   if(!preliminary.request||preliminary.reason!=='UNVERIFIED_PATH_POLICY')return preliminary;
-  const [policy,diff]=await Promise.all([get('/contents/.github/workflows/mel-autonomous-production-release.yml?ref='+main),get('/compare/'+release+'...'+main+'?per_page=1')]);
+  const [policy,diff]=await Promise.all([get('/contents/scripts/ci/main-release-path-policy.json?ref='+main),get('/compare/'+release+'...'+main+'?per_page=1')]);
   const patterns=policy?.encoding==='base64'&&typeof policy.content==='string'?readReleaseIgnorePatterns(Buffer.from(policy.content,'base64').toString('utf8')):null;
   const latest=(await get('/branches/main'))?.commit?.sha;
   if(latest!==main)return fallback('MAIN_MOVED_DURING_OBSERVATION');
@@ -157,10 +155,11 @@ export async function inspectMainReleaseRequest({repository,token,fetchImpl=fetc
  }catch{return fallback('RELEASE_OBSERVATION_UNAVAILABLE');}
 }
 
-if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url&&process.argv[2]==='--observe-release-request'){
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url&&process.argv[2]==='--route-release-request'){
  const plan=await inspectMainReleaseRequest({repository:process.env.GITHUB_REPOSITORY,token:process.env.GH_TOKEN});
- console.log('MAIN_RELEASE_REQUEST_SHADOW '+JSON.stringify(plan));
- if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,'## Main release routing (read-only shadow)\n\n'+JSON.stringify(plan)+'\n');
+ console.log('MAIN_RELEASE_REQUEST_ROUTE '+JSON.stringify(plan));
+ if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'request='+String(plan.request)+'\n');
+ if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,'## Main release routing decision\n\n'+JSON.stringify(plan)+'\n');
 }else if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
  const result=await awaitStableMain({readRefs:readRemoteRefs,readActiveRuns,readRelation:process.env.CANDIDATE_FORCE_DEBOUNCE==='1'?async()=>null:readVerifiedRelation});
  console.log('CANDIDATE_MAIN_COALESCENCE '+JSON.stringify(result));

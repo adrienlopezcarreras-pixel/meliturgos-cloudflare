@@ -99,10 +99,11 @@ test('release-only PR uses short OAuth lane; auth inputs and uncertain changes r
 
 test('native journal and codec changes do not request immediate MEL production release', () => {
   const release = readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url), 'utf8');
-  const push = release.slice(release.indexOf('  push:'), release.indexOf('  schedule:'));
-  assert.match(push, /paths-ignore:/);
+  const policy=JSON.parse(readFileSync(new URL('../scripts/ci/main-release-path-policy.json',import.meta.url),'utf8'));
+  assert.doesNotMatch(release,/^  push:/m);
+  assert.match(release,/^  workflow_call:/m);
   const nativePaths = ['windows-companion/ViaLocalActionJournal.cs','windows-companion/ViaLocalActionReceiptContract.cs','tests/windows/companion-local-action-journal-smoke.cs','tests/windows/companion-local-action-receipt-contract-smoke.cs'];
-  const ignored = [...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+  const ignored = policy.ignore;
   for (const p of nativePaths) assert.ok(ignored.includes(p), p);
   assert.ok(!ignored.includes('windows-companion/**'));
   assert.match(release, /^  workflow_dispatch:/m);

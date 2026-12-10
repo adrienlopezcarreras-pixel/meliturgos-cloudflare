@@ -75,16 +75,16 @@ jobs:
           }
           dispatch_release() {
             local code curl_exit=0 release_runs live_main
-            # A PAT push can already have launched the canonical main release
-            # wrapper. Avoid the second workflow_dispatch only on exact fresh
+            # A PAT push can already have launched the consolidated main
+            # synchronizer, which owns the automatic release request. Avoid the second workflow_dispatch only on exact fresh
             # same-repository proof; absent or ambiguous evidence uses fallback.
             if live_main="$(git ls-remote --refs origin refs/heads/main)" &&
                [ "$live_main" = "$(printf '%s\trefs/heads/main' "$CAND")" ] &&
-               release_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mel-autonomous-production-release.yml/runs?branch=main&event=push&head_sha=$CAND&per_page=100")" &&
+               release_runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/candidate-fast-forward.yml/runs?branch=main&event=push&head_sha=$CAND&per_page=100")" &&
                jq -e --arg sha "$CAND" --arg repo "$GITHUB_REPOSITORY" '
                  (.workflow_runs|type=="array") and (.total_count==(.workflow_runs|length)) and
                  any(.workflow_runs[]; .head_sha==$sha and .head_branch=="main" and .event=="push" and
-                   .path==".github/workflows/mel-autonomous-production-release.yml" and .repository.full_name==$repo and .head_repository.full_name==$repo and
+                   .path==".github/workflows/candidate-fast-forward.yml" and .repository.full_name==$repo and .head_repository.full_name==$repo and
                    (.actor.login=="adrienlopezcarreras-pixel" or .actor.login=="github-actions[bot]") and
                    (.status=="queued" or .status=="in_progress" or .status=="pending" or .status=="requested" or .status=="waiting") and
                    ((try (.created_at|fromdateiso8601) catch 0) as $created | $created>0 and (now-$created)>=0 and (now-$created)<600))

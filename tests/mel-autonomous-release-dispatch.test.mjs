@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathMatches } from '../scripts/ci/linux-contracts-plan.mjs';
+import { readReleaseIgnorePatterns } from '../scripts/ci/candidate-sync-coalescence.mjs';
+const releaseIgnorePatterns=()=>readReleaseIgnorePatterns(readFileSync(new URL('../scripts/ci/main-release-path-policy.json',import.meta.url),'utf8'));
 import { assertNoActiveDeploy, requestAutonomousRelease, RELEASE_BRANCH } from '../scripts/mel-autonomous-release-dispatch.mjs';
 
 const MAIN_SHA = 'a'.repeat(40);
@@ -165,7 +167,8 @@ test('production releases are batched across hourly and main push triggers', () 
   assert.match(on, /- cron: '\d{1,2} \* \* \* \*'/, 'at most one scheduled release per hour');
   // A merge is delivered as a main push; do not launch a second release on close.
   assert.doesNotMatch(on, /^  pull_request:/m);
-  assert.match(on, /^  push:\n    branches: \[main\]/m);
+  assert.doesNotMatch(on, /^  push:/m);
+  assert.match(on, /^  workflow_call:/m);
   assert.ok(yaml.includes("MEL_RELEASE_BATCH_WINDOW_MS: ${{ (github.event_name != 'workflow_dispatch' || inputs.reconcile_only == true) && '3600000' || '0' }}"));
   assert.ok(on.includes('  workflow_run:'), 'a completed deployment must check whether main advanced during its run');
   assert.ok(on.includes('workflows: [deploy-cloudflare-release]'));
@@ -545,12 +548,13 @@ test('production completion catch-up supports dispatched and release-branch push
 test('CI-only pushes avoid redundant immediate release requests without disabling reconciliation',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
  const events=yaml.slice(yaml.indexOf('\non:\n'),yaml.indexOf('\npermissions:'));
- const push=events.slice(events.indexOf('  push:\n'),events.indexOf('  schedule:\n'));
- const patterns=s=>[...s.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.match(push,/branches: \[main\]\n    paths-ignore:/);
+ const patterns=releaseIgnorePatterns();
+ assert.ok(Array.isArray(patterns));
+ assert.doesNotMatch(events,/^  push:/m);
+ assert.match(events,/^  workflow_call:/m);
  assert.doesNotMatch(events,/^  pull_request:/m);
- assert.deepEqual(patterns(push),["scripts/ci/**",".github/workflows/candidate-fast-forward.yml","AGENTS.md",".github/workflows/historical-release-recovery-proof.yml","scripts/read-historical-release-recovery.mjs","tests/historical-release-recovery-proof.test.mjs","scripts/sign-windows-release.ps1","tests/windows/local-store-signing.ps1","tests/windows/test_artifact_signing_migration_contract.py","tests/ci-*.test.mjs","tests/companion-mcp-*.test.mjs","tests/gen2/max-promotion-contract.test.mjs","tests/gen2/teacher-handoff-packet.test.mjs","tests/gen2/runtime-teacher-handoff.test.mjs",".github/workflows/mel-council-03-teacher-handoff-ci.yml",".github/workflows/linux-contracts-ci.yml",".github/workflows/mel-media-02-ci.yml",".github/workflows/gen2-36-platform-connectors-ci.yml",".github/workflows/max2-receipt-lab-contracts.yml",".github/workflows/companion-main-contracts-ci.yml",".github/workflows/companion-device-contracts-ci.yml",".github/workflows/companion-compute-contracts-ci.yml",".github/workflows/companion-benchmark-ui-ci.yml",".github/workflows/companion-independent-gpu-consent-ci.yml",".github/workflows/companion-native-compute-optin-ci.yml",".github/workflows/companion-local-ai-latency-ci.yml",".github/workflows/companion-ollama-result-route-ci.yml",".github/workflows/native-chat-companion-fallback-ci.yml",".github/workflows/mel-work-free-validation.yml",".github/workflows/mel-runtime-contracts-ci.yml",".github/workflows/mel-evidence-contracts-ci.yml",".github/workflows/mel-autonomy-contracts-ci.yml",".github/workflows/gen2-17-multi-cycle-ci.yml",".github/workflows/gen2-44-observability-ci.yml",".github/workflows/gen2-45-audit-ci.yml",".github/workflows/gen2-55-data-integrity-ci.yml",".github/workflows/mel-context-02-long-context-ci.yml",".github/workflows/mel-res-03-provider-escape-ci.yml",".github/workflows/mel-self-audit-supervisor-ci.yml",".github/workflows/companion-mcp-readonly.yml",".github/workflows/companion-proposal-contract.yml",".github/workflows/evolution-inbox-ci.yml",".github/workflows/professor-ui-audit-ci.yml",".github/workflows/device-triad-validation-ci.yml",".github/workflows/mini-android-windows-triad-audit.yml",".github/workflows/android-companion-maintenance-ci.yml",".github/workflows/mini-partition-preflight-ci.yml",".github/workflows/windows-native-triad-phase-contract.yml",".github/workflows/windows-triad-readonly-contract.yml",".github/workflows/companion-ui-snapshot-windows-ci.yml",".github/workflows/windows-release-build.yml","scripts/build-windows-release.ps1","scripts/verify-windows-release-package.py","tests/windows/test_signed_release_package_inventory.py","scripts/stage-windows-release-engine.ps1","tests/gen2/windows-release-contract.test.mjs",".github/workflows/companion-local-action-journal.yml",".github/workflows/companion-local-action-receipt-codec.yml","windows-companion/ViaLocalActionJournal.cs","windows-companion/ViaLocalActionReceiptContract.cs","tests/windows/companion-local-action-journal-smoke.cs","tests/windows/companion-local-action-receipt-contract-smoke.cs",".github/workflows/shardvault-ci.yml",".github/workflows/shardvault-github-code-mirror.yml",".github/workflows/companion-auth-bootstrap-ci.yml","tests/shardvault-ci-single-owner.test.mjs","tests/companion-ci-concurrency.test.mjs","tests/mel-autonomous-release-dispatch.test.mjs","tests/autonomy-quality-gate.test.mjs","tests/cloud-bridge-execution.test.mjs","tests/work-improvement-watch.test.mjs",".github/workflows/roadmap-contract-revisions-ci.yml","tests/roadmap-contract-revision-policy.test.mjs","scripts/check-syntax.mjs",".github/workflows/companion-local-execution-fence.yml",".github/workflows/companion-windows-runtime-ci.yml"]);
- for(const path of ['src/**','package.json','wrangler.jsonc','.github/workflows/**','.github/workflows/deploy-cloudflare-release.yml','.github/workflows/mel-autonomous-production-release.yml','.github/workflows/full-candidate-ci.yml','.github/workflows/contingency-external-monitor.yml','scripts/**','tests/**'])assert.ok(!patterns(push).includes(path),path);
+ assert.deepEqual(patterns,["scripts/ci/**",".github/workflows/candidate-fast-forward.yml","AGENTS.md",".github/workflows/historical-release-recovery-proof.yml","scripts/read-historical-release-recovery.mjs","tests/historical-release-recovery-proof.test.mjs","scripts/sign-windows-release.ps1","tests/windows/local-store-signing.ps1","tests/windows/test_artifact_signing_migration_contract.py","tests/ci-*.test.mjs","tests/companion-mcp-*.test.mjs","tests/gen2/max-promotion-contract.test.mjs","tests/gen2/teacher-handoff-packet.test.mjs","tests/gen2/runtime-teacher-handoff.test.mjs",".github/workflows/mel-council-03-teacher-handoff-ci.yml",".github/workflows/linux-contracts-ci.yml",".github/workflows/mel-media-02-ci.yml",".github/workflows/gen2-36-platform-connectors-ci.yml",".github/workflows/max2-receipt-lab-contracts.yml",".github/workflows/companion-main-contracts-ci.yml",".github/workflows/companion-device-contracts-ci.yml",".github/workflows/companion-compute-contracts-ci.yml",".github/workflows/companion-benchmark-ui-ci.yml",".github/workflows/companion-independent-gpu-consent-ci.yml",".github/workflows/companion-native-compute-optin-ci.yml",".github/workflows/companion-local-ai-latency-ci.yml",".github/workflows/companion-ollama-result-route-ci.yml",".github/workflows/native-chat-companion-fallback-ci.yml",".github/workflows/mel-work-free-validation.yml",".github/workflows/mel-runtime-contracts-ci.yml",".github/workflows/mel-evidence-contracts-ci.yml",".github/workflows/mel-autonomy-contracts-ci.yml",".github/workflows/gen2-17-multi-cycle-ci.yml",".github/workflows/gen2-44-observability-ci.yml",".github/workflows/gen2-45-audit-ci.yml",".github/workflows/gen2-55-data-integrity-ci.yml",".github/workflows/mel-context-02-long-context-ci.yml",".github/workflows/mel-res-03-provider-escape-ci.yml",".github/workflows/mel-self-audit-supervisor-ci.yml",".github/workflows/companion-mcp-readonly.yml",".github/workflows/companion-proposal-contract.yml",".github/workflows/evolution-inbox-ci.yml",".github/workflows/professor-ui-audit-ci.yml",".github/workflows/device-triad-validation-ci.yml",".github/workflows/mini-android-windows-triad-audit.yml",".github/workflows/android-companion-maintenance-ci.yml",".github/workflows/mini-partition-preflight-ci.yml",".github/workflows/windows-native-triad-phase-contract.yml",".github/workflows/windows-triad-readonly-contract.yml",".github/workflows/companion-ui-snapshot-windows-ci.yml",".github/workflows/windows-release-build.yml","scripts/build-windows-release.ps1","scripts/verify-windows-release-package.py","tests/windows/test_signed_release_package_inventory.py","scripts/stage-windows-release-engine.ps1","tests/gen2/windows-release-contract.test.mjs",".github/workflows/companion-local-action-journal.yml",".github/workflows/companion-local-action-receipt-codec.yml","windows-companion/ViaLocalActionJournal.cs","windows-companion/ViaLocalActionReceiptContract.cs","tests/windows/companion-local-action-journal-smoke.cs","tests/windows/companion-local-action-receipt-contract-smoke.cs",".github/workflows/shardvault-ci.yml",".github/workflows/shardvault-github-code-mirror.yml",".github/workflows/companion-auth-bootstrap-ci.yml","tests/shardvault-ci-single-owner.test.mjs","tests/companion-ci-concurrency.test.mjs","tests/mel-autonomous-release-dispatch.test.mjs","tests/autonomy-quality-gate.test.mjs","tests/cloud-bridge-execution.test.mjs","tests/work-improvement-watch.test.mjs",".github/workflows/roadmap-contract-revisions-ci.yml","tests/roadmap-contract-revision-policy.test.mjs","scripts/check-syntax.mjs",".github/workflows/companion-local-execution-fence.yml",".github/workflows/companion-windows-runtime-ci.yml"]);
+ for(const path of ['src/**','package.json','wrangler.jsonc','.github/workflows/**','.github/workflows/deploy-cloudflare-release.yml','.github/workflows/mel-autonomous-production-release.yml','.github/workflows/full-candidate-ci.yml','.github/workflows/contingency-external-monitor.yml','scripts/**','tests/**'])assert.ok(!patterns.includes(path),path);
  assert.match(events,/^  schedule:\n    - cron: '7 \* \* \* \*'/m);
  assert.match(events,/^  workflow_dispatch:/m);assert.match(events,/^  workflow_run:/m);
 });
@@ -574,8 +578,7 @@ test('runtime reconciliation cannot bypass branch protection, release batching o
 
 test('Companion MCP test-only merges avoid immediate production requests, mixed product changes still trigger',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=releaseIgnorePatterns();
  const ignored=path=>patterns.some(pattern=>pathMatches(pattern,path));
  const requests=files=>files.some(path=>!ignored(path));
  const testFile='tests/companion-mcp-real-queue.test.mjs';
@@ -590,8 +593,7 @@ test('Companion MCP test-only merges avoid immediate production requests, mixed 
 
 test('isolated Windows build and validation tooling does not request immediate MEL production publication',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=releaseIgnorePatterns();
  const requests=files=>files.some(path=>!patterns.some(pattern=>pathMatches(pattern,path)));
  const tooling=[".github/workflows/windows-release-build.yml","scripts/build-windows-release.ps1","scripts/verify-windows-release-package.py","tests/windows/test_signed_release_package_inventory.py","scripts/stage-windows-release-engine.ps1","tests/gen2/windows-release-contract.test.mjs",".github/workflows/companion-local-action-journal.yml",".github/workflows/companion-local-action-receipt-codec.yml",".github/workflows/shardvault-ci.yml",".github/workflows/shardvault-github-code-mirror.yml",".github/workflows/companion-auth-bootstrap-ci.yml","tests/shardvault-ci-single-owner.test.mjs","tests/companion-ci-concurrency.test.mjs","tests/autonomy-quality-gate.test.mjs","tests/cloud-bridge-execution.test.mjs","tests/work-improvement-watch.test.mjs",".github/workflows/roadmap-contract-revisions-ci.yml","tests/roadmap-contract-revision-policy.test.mjs","scripts/check-syntax.mjs",".github/workflows/companion-local-execution-fence.yml",".github/workflows/companion-windows-runtime-ci.yml"];
  assert.equal(requests(tooling),false);
@@ -604,8 +606,7 @@ test('isolated Windows build and validation tooling does not request immediate M
 
 test('Windows package preparation alone defers MEL, but distributing engine bytes or server changes does not',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=releaseIgnorePatterns();
  const requests=files=>files.some(path=>!patterns.some(p=>pathMatches(p,path)));
  const tooling=["scripts/verify-windows-release-package.py","tests/windows/test_signed_release_package_inventory.py","scripts/stage-windows-release-engine.ps1"];
  for(const path of tooling)assert.equal(requests([path]),false,path);
@@ -619,8 +620,7 @@ test('Windows package preparation alone defers MEL, but distributing engine byte
 
 test('native journal-only changes defer MEL while mixed runtime changes request immediate publication',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=releaseIgnorePatterns();
  const requests=files=>files.some(path=>!patterns.some(p=>pathMatches(p,path)));
  const native=['windows-companion/ViaLocalActionJournal.cs','windows-companion/ViaLocalActionReceiptContract.cs','tests/windows/companion-local-action-journal-smoke.cs','tests/windows/companion-local-action-receipt-contract-smoke.cs'];
  assert.equal(requests(native),false);
@@ -630,8 +630,7 @@ test('native journal-only changes defer MEL while mixed runtime changes request 
 
 test('isolated regression fixtures do not request immediate production but mixed product changes do',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=releaseIgnorePatterns();
  const requests=files=>files.some(path=>!patterns.some(p=>pathMatches(p,path)));
  for(const path of ['tests/mel-autonomous-release-dispatch.test.mjs','tests/cloud-bridge-execution.test.mjs','tests/work-improvement-watch.test.mjs','tests/roadmap-contract-revision-policy.test.mjs']){
   assert.equal(requests([path]),false,path);
@@ -642,8 +641,7 @@ test('isolated regression fixtures do not request immediate production but mixed
 
 test('consolidated read-only qualification definitions alone do not request immediate production',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=releaseIgnorePatterns();
  const requests=files=>files.some(path=>!patterns.some(p=>pathMatches(p,path)));
  const tooling=[".github/workflows/mel-media-02-ci.yml",".github/workflows/gen2-36-platform-connectors-ci.yml",".github/workflows/max2-receipt-lab-contracts.yml"];
  assert.equal(requests([...tooling,'scripts/ci/linux-contracts-plan.mjs','tests/ci-linux-contracts-plan.test.mjs']),false);
@@ -656,8 +654,7 @@ test('consolidated read-only qualification definitions alone do not request imme
 
 test('agent instructions, read-only recovery and native signing tooling do not request immediate production',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=releaseIgnorePatterns();
  const requests=files=>files.some(path=>!patterns.some(p=>pathMatches(p,path)));
  const isolated=["AGENTS.md",".github/workflows/historical-release-recovery-proof.yml","scripts/read-historical-release-recovery.mjs","tests/historical-release-recovery-proof.test.mjs","scripts/sign-windows-release.ps1","tests/windows/local-store-signing.ps1","tests/windows/test_artifact_signing_migration_contract.py"];
  for(const path of isolated)assert.equal(requests([path]),false,path);
@@ -678,10 +675,24 @@ test('agent instructions, read-only recovery and native signing tooling do not r
 
 test('candidate synchronization tooling alone does not request immediate production',()=>{
  const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
- const push=yaml.slice(yaml.indexOf('  push:\n'),yaml.indexOf('  schedule:\n'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=releaseIgnorePatterns();
  const requests=files=>files.some(path=>!patterns.some(p=>pathMatches(p,path)));
  const ci=['.github/workflows/candidate-fast-forward.yml','scripts/ci/candidate-sync-coalescence.mjs','tests/ci-candidate-sync-coalescence.test.mjs'];
  assert.equal(requests(ci),false);
  for(const path of ['src/index.js','scripts/mel-autonomous-release-dispatch.mjs','.github/workflows/deploy-cloudflare-release.yml','.github/workflows/full-candidate-ci.yml'])assert.equal(requests([...ci,path]),true,path);
+});
+
+
+test('only the canonical main synchronizer listens to main push and calls protected production reconciliation',()=>{
+ const candidate=readFileSync(new URL('../.github/workflows/candidate-fast-forward.yml',import.meta.url),'utf8');
+ const release=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
+ assert.match(candidate,/^  push:\n    branches: \[main\]/m);
+ assert.doesNotMatch(release,/^  push:/m);
+ assert.match(release,/^  workflow_call:/m);
+ assert.match(candidate,/uses: \.\/\.github\/workflows\/mel-autonomous-production-release\.yml\n    with:\n      reconcile_only: true/);
+ assert.match(candidate,/needs\.fast-forward\.outputs\.release_request != 'false'/);
+ assert.match(candidate,/release_request: .*steps\.release_route\.outputs\.request/);
+ assert.match(release,/group: mel-autonomous-production-release-promotion/);
+ assert.match(release,/github\.event_name == 'workflow_call'.*inputs\.reconcile_only == true/);
+ for(const key of ['MEL_REQUIRE_PROTECTED_REFS','MEL_SKIP_ALREADY_ATTEMPTED_SHA','MEL_RELEASE_BATCH_WINDOW_MS'])assert.ok(release.split('\n').find(line=>line.includes(key+':')).includes('inputs.reconcile_only == true'));
 });

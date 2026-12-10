@@ -157,6 +157,7 @@ on:
       - 'scripts/check-release-proof-shell.mjs'
       - 'scripts/check-syntax.mjs'
       - 'scripts/ci/candidate-sync-coalescence.mjs'
+      - 'scripts/ci/main-release-path-policy.json'
       - 'scripts/ci/publish-atomic-pr-batch.mjs'
       - 'tests/ci-publish-atomic-pr-batch.test.mjs'
       - 'scripts/ci/audit-workflow-fanout.mjs'
