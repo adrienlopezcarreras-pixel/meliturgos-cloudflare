@@ -93,37 +93,64 @@ export function allowAutomaticHistoricalFenceRollback(current,target){
   return {ok:true,active:false};
 }
 
-export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,previousVersion,config,fetchImpl=fetch}){
+export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,previousVersion,config,fetchImpl=fetch,delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
   if(!['predeploy','verify','rollback'].includes(phase)||!HEX32.test(accountId||'')||
     !VERSION.test(previousVersion||'')||typeof apiToken!=='string'||!apiToken)
     return fail('HISTORICAL_RELEASE_INPUT_INVALID');
   const base='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/scripts/meliturgos';
+  const unavailable=(detail,retryable=false)=>({value:null,detail,retryable});
+  const rejected=(code,detail)=>({...fail(code),detail});
   async function get(suffix){
     try{
       const response=await fetchImpl(base+suffix,{method:'GET',headers:{authorization:'Bearer '+apiToken},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
-      if(!response.ok)return null;
-      const body=await response.json();
-      return body?.success===true?body.result:null;
-    }catch{return null;}
+      if(!response.ok){
+        const status=response.status;
+        return unavailable('HTTP_'+(Number.isInteger(status)&&status>=100&&status<=599?status:'UNKNOWN'),
+          status===404||status===429||(status>=500&&status<=599));
+      }
+      let body;
+      try{body=await response.json();}catch{return unavailable('INVALID_JSON');}
+      return body?.success===true&&body.result!=null?{value:body.result}:unavailable('API_RESULT_UNVERIFIED');
+    }catch{return unavailable('TRANSPORT_UNAVAILABLE',true);}
   }
   async function stable(){
-    const result=await get('/deployments');
-    const rows=Array.isArray(result)?result:result?.deployments;
+    const read=await get('/deployments');
+    if(!read.value)return read;
+    const rows=Array.isArray(read.value)?read.value:read.value?.deployments;
     const versions=rows?.[0]?.versions;
-    return Array.isArray(versions)&&versions.length===1&&Number(versions[0]?.percentage)===100&&VERSION.test(versions[0]?.version_id||'')?versions[0].version_id:null;
+    return Array.isArray(versions)&&versions.length===1&&Number(versions[0]?.percentage)===100&&VERSION.test(versions[0]?.version_id||'')
+      ?{value:versions[0].version_id}:unavailable('DEPLOYMENT_NOT_SINGLE_STABLE_VERSION');
   }
   async function version(id){
-    const result=await get('/versions/'+id);
-    return result?.id===id?result:null;
+    const read=await get('/versions/'+id);
+    if(!read.value)return read;
+    return read.value.id===id?read:unavailable('VERSION_ID_MISMATCH');
   }
-  const currentId=await stable();
-  if(!currentId||(phase==='predeploy'&&currentId!==previousVersion))return fail('HISTORICAL_RELEASE_CURRENT_VERSION_UNVERIFIED');
-  const current=await version(currentId);
-  const previous=currentId===previousVersion?current:await version(previousVersion);
-  if(!current||!previous||await stable()!==currentId)return fail('HISTORICAL_RELEASE_VERSION_UNVERIFIED');
-  if(phase==='predeploy')return compareHistoricalFenceReleaseConfig(current,config);
-  if(phase==='verify')return compareHistoricalFenceReleaseVersions(previous,current);
-  return allowAutomaticHistoricalFenceRollback(current,previous);
+  const first=await stable(),currentId=first.value;
+  if(!currentId||(phase==='predeploy'&&currentId!==previousVersion))
+    return rejected('HISTORICAL_RELEASE_CURRENT_VERSION_UNVERIFIED',first.detail||'PREDEPLOY_VERSION_MISMATCH');
+  // Forward verification may encounter transient version metadata propagation.
+  // Never retry authorization errors, invalid identity or rollback. The
+  // original 100% deployment ID must remain pinned throughout the attempt.
+  async function pinnedVersion(id,label){
+    let read=await version(id);
+    for(let n=0;phase==='verify'&&!read.value&&read.retryable&&n<2;n++){
+      await delay(500*(n+1));
+      const pin=await stable();
+      if(pin.value!==currentId)return unavailable(label+'_DEPLOYMENT_PIN_LOST');
+      read=await version(id);
+    }
+    return read.value?read:unavailable(label+'_'+read.detail);
+  }
+  const current=await pinnedVersion(currentId,'CURRENT');
+  if(!current.value)return rejected('HISTORICAL_RELEASE_VERSION_UNVERIFIED',current.detail);
+  const previous=currentId===previousVersion?current:await pinnedVersion(previousVersion,'PREVIOUS');
+  if(!previous.value)return rejected('HISTORICAL_RELEASE_VERSION_UNVERIFIED',previous.detail);
+  const last=await stable();
+  if(last.value!==currentId)return rejected('HISTORICAL_RELEASE_VERSION_UNVERIFIED',last.detail||'DEPLOYMENT_PIN_CHANGED');
+  if(phase==='predeploy')return compareHistoricalFenceReleaseConfig(current.value,config);
+  if(phase==='verify')return compareHistoricalFenceReleaseVersions(previous.value,current.value);
+  return allowAutomaticHistoricalFenceRollback(current.value,previous.value);
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
@@ -131,7 +158,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const phase=process.argv[2];
     const config=phase==='predeploy'?JSON.parse(await readFile('wrangler.jsonc','utf8')):undefined;
     const verdict=await inspectHistoricalFenceRelease({phase,config,accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN,previousVersion:process.env.PREVIOUS_CLOUDFLARE_VERSION_ID});
-    if(!verdict.ok){console.error(verdict.code);process.exitCode=1;}
+    if(!verdict.ok){console.error(verdict.code+(verdict.detail?' detail='+verdict.detail:''));process.exitCode=1;}
     else console.log('HISTORICAL_RELEASE_CONTINUITY_OK active='+verdict.active);
   }catch{console.error('HISTORICAL_RELEASE_CHECK_FAILED');process.exitCode=1;}
 }
