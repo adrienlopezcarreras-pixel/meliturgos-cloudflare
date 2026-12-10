@@ -58,7 +58,12 @@ test('delivery errors cannot overwrite a persisted successful result with a fail
 test('terminal receipt quarantine moves encrypted evidence without replay or acceptance',()=>{
  const ps=readFileSync(new URL('../dist/MEL-Computer-Companion.ps1',import.meta.url),'utf8');
  const flush=ps.split('function Flush-CommandResult {')[1]?.split('\nfunction Submit-CommandResult')[0];
- assert.match(flush,/receipt_recovery -NotePropertyValue "quarantine-v1"/);
+ assert.match(flush,/\$singleObservation = \(\$null -ne \$body\.result -and \$body\.result\.outputs -is \[array\] -and\s+\$body\.result\.outputs\.Count -eq 1 -and \$null -ne \$body\.result\.outputs\[0\] -and\s+\$body\.result\.outputs\[0\]\.action -ceq "ui\.snapshot"\)/);
+ assert.match(flush,/\$recoveryMode = if \(\$singleObservation\) \{ "observation-archive-v1" \} else \{ "quarantine-v1" \}/);
+ assert.match(flush,/receipt_recovery -NotePropertyValue \$recoveryMode -Force/);
+ assert.match(flush,/COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH/);
+ assert.match(flush,/COMPUTER_OBSERVATION_ARCHIVE_ACK_MISMATCH/);
+ assert.match(flush,/\$script:ResultJournal \+ "\.quarantine-" \+ \[Guid\]::NewGuid\(\)\.ToString\("N"\)/);
  assert.match(flush,/COMPUTER_RESULT_RECOVERY_ACK_MISMATCH/);
  assert.match(flush,/\$ack\.command_id -cne \[string\]\$body\.command_id/);
  assert.match(flush,/\$ack\.computer_id -cne \[string\]\$ComputerId/);
