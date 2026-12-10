@@ -58,27 +58,33 @@ $validate=$appType.GetMethod('ValidatePowerShellFile',$flags)
 if($null -eq $read -or $null -eq $decode -or $null -eq $validate){throw 'ENGINE_REFRESH_VALIDATOR_MISSING'}
 function Invoke-NativeStringMethod([Reflection.MethodInfo]$method,[string]$value) {
   $arguments=New-Object 'System.Object[]' 1
-  $arguments[0]=$value
-  return $method.Invoke($null,$arguments)
+  $arguments[0]=$value.PSObject.BaseObject
+  return ,($method.Invoke($null,$arguments))
 }
 function Read-FixturePayload([byte[]]$bytes,[long]$length) {
-  $stream=New-Object System.IO.MemoryStream(,$bytes)
+  $stream=[System.IO.MemoryStream]::new($bytes)
   try {
     $arguments=New-Object 'System.Object[]' 2
-    $arguments[0]=$stream
-    $arguments[1]=$length
+    $arguments[0]=$stream.PSObject.BaseObject
+    $arguments[1]=$length.PSObject.BaseObject
     return ,([byte[]]$read.Invoke($null,$arguments))
   } finally { $stream.Dispose() }
 }
 function Decode-FixturePayload([byte[]]$bytes) {
   $arguments=New-Object 'System.Object[]' 1
-  $arguments[0]=$bytes
+  $arguments[0]=$bytes.PSObject.BaseObject
   return $decode.Invoke($null,$arguments)
 }
-function Assert-Rejected([scriptblock]$action,[string]$name) {
-  $rejected=$false
-  try { & $action | Out-Null } catch [System.Reflection.TargetInvocationException] { $rejected=$true }
-  if(!$rejected){throw $name}
+function Assert-Rejected([scriptblock]$action,[string]$name,[type]$expected=[System.IO.InvalidDataException]) {
+  try { & $action | Out-Null } catch {
+    $failure=$_.Exception
+    while($null -ne $failure){
+      if($expected.IsInstanceOfType($failure)){return}
+      $failure=$failure.InnerException
+    }
+    throw
+  }
+  throw $name
 }
 $asset=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..\assets\MEL-Computer-Companion.ps1')).Path
 $original=[System.IO.File]::ReadAllBytes($asset)
@@ -95,7 +101,7 @@ Assert-Rejected { Read-FixturePayload $original (4MB+1) } 'ENGINE_REFRESH_DECLAR
 $oversize=New-Object byte[] (4MB+1)
 Assert-Rejected { Read-FixturePayload $oversize -1 } 'ENGINE_REFRESH_STREAM_LIMIT_ACCEPTED'
 Assert-Rejected { Decode-FixturePayload ([byte[]](0x61,0x62,0x63)) } 'ENGINE_REFRESH_MISSING_BOM_ACCEPTED'
-Assert-Rejected { Decode-FixturePayload ([byte[]](0xEF,0xBB,0xBF,0xC0,0xAF)) } 'ENGINE_REFRESH_BAD_UTF8_ACCEPTED'
+Assert-Rejected { Decode-FixturePayload ([byte[]](0xEF,0xBB,0xBF,0xC0,0xAF)) } 'ENGINE_REFRESH_BAD_UTF8_ACCEPTED' ([System.Text.DecoderFallbackException])
 Write-Host 'PASS: native refresh exact transport, strict decoding, bounded length and five negative cases.'
 $fixtureRoot=Join-Path ([System.IO.Path]::GetTempPath()) ('MEL refresh '+[Guid]::NewGuid().ToString('N'))
 try{
