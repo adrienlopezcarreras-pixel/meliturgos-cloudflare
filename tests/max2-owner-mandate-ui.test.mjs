@@ -207,6 +207,30 @@ test('light profile blocker explains only canonical details without selecting or
   assert.equal(discoverMax2MandateMission(s).note,'Calcul local en attente : OTHER_REASON');
 });
 
+test('resource WAIT describes actual LIGHT constraints and never submits a mandate',async()=>{
+  for(const [reason,expected] of [
+    ['INSUFFICIENT_FREE_RAM',/2 Gio.*1 Gio.*1 Gio/],
+    ['PC_CPU_BUSY',/inférieure à 15 %/],
+    ['PC_PRIORITY',/PC reste prioritaire/],
+    ['COMPUTE_BUSY',/calcul local occupe/],
+    ['COMPUTE_TELEMETRY_STALE',/mesure locale récente/],
+    ['COMPUTE_TELEMETRY_MISSING',/mesure locale de COMPANION/],
+    ['COMPUTE_TELEMETRY_INVALID',/mesure locale valide/],
+    ['constructor',null]
+  ]){
+    const s=readyState();
+    s.max2_local_admission={local_readiness:'WAIT',reason};
+    const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
+    const note=f.el('max2MandateNote').textContent;
+    if(expected)assert.match(note,expected);else assert.equal(note,'Calcul local en attente : constructor');
+    assert.equal(f.el('max2MandateSend').disabled,true);
+    assert.equal(f.pending.size,1);
+    await f.el('max2MandateSend').onclick();
+    assert.deepEqual(f.calls,[]);
+    assert.deepEqual(f.stateCalls.map(x=>x.opts.method),['GET']);
+  }
+});
+
 test('signed Companion capability wait displays mission and automatically reads only after READY',async()=>{
   let state=readyState();
   state.max2_local_admission={local_readiness:'WAIT',reason:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};
