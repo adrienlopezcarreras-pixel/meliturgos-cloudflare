@@ -494,3 +494,117 @@ internal sealed class ViaLocalActionJournal
         return new TerminalCandidate(intent,revision,f[3],evidence);
     }
 }
+
+
+// Shared v2 immediate-admission bytes. This is a pure compatibility codec,
+// NOT an admission authority. Only the authenticated existing native producer
+// may supply these values, under its original lane lock. No scheduler, slot,
+// IPC registration, new grant, replay, provisioning or action is performed.
+internal static class ViaLocalOnDemandActivation
+{
+    internal sealed class Target
+    {
+        internal long Window, CreationFiletime;
+        internal int PID, Thread, Session;
+        internal string Process, ImageHash, TitleHash;
+    }
+    internal sealed class Preparation
+    {
+        internal string ActionId, Nonce, GrantEvidence, ClientHash, NativeHash, EngineHash;
+        internal int Attempt, ForegroundPID, ForegroundThread;
+        internal long Observed, ValidUntil, ForegroundWindow, ForegroundCreation;
+    }
+    internal sealed class Consent
+    {
+        internal string ApprovalId, OwnerHash, DeviceHash, ActionId, PayloadHash, TargetHash,
+            ClientHash, NativeHash, EngineHash;
+        internal int Attempt;
+        internal long Approved, Expires, Revision;
+    }
+    internal sealed class Bound
+    {
+        internal readonly string ActionId, PayloadHash, TargetHash, ContextHash, Nonce, NativeHash, EngineHash;
+        internal readonly int Attempt;
+        internal Bound(Preparation p,string payload,string target,string context)
+        { ActionId=p.ActionId; Attempt=p.Attempt; PayloadHash=payload; TargetHash=target;
+          ContextHash=context; Nonce=p.Nonce; NativeHash=p.NativeHash; EngineHash=p.EngineHash; }
+    }
+    static string N(long n) { return n.ToString(CultureInfo.InvariantCulture); }
+    static bool H(string s,int n)
+    {
+        if(s==null||s.Length!=n)return false;
+        bool nonzero=false;
+        foreach(char c in s) {
+            if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+            if(c!='0')nonzero=true;
+        }
+        return nonzero;
+    }
+    static string Hash(params string[] fields)
+    {
+        using(var sha=SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(Encoding.ASCII.GetBytes(String.Join("\n",fields)+"\n"))).Replace("-","").ToLowerInvariant();
+    }
+    static void Require(bool valid)
+    { if(!valid)throw new ArgumentException("ACTIVATION_ON_DEMAND_BINDING_INVALID"); }
+
+    internal static string[] Intent(Target t,string action)
+    {
+        Require(t!=null&&H(action,64)&&t.Process=="notepad"&&t.Window>0&&t.PID>0&&t.Thread>0&&
+            t.Session>0&&t.CreationFiletime>0&&H(t.ImageHash,64)&&H(t.TitleHash,64));
+        return new[]{
+            Hash("via.local-action.activation-payload.v1","windows.window.activate",N(t.Window),t.Process),
+            Hash("via.local-action.activation-target.v1",N(t.Window),N(t.PID),N(t.Thread),N(t.Session),
+                N(t.CreationFiletime),t.Process,t.ImageHash,t.TitleHash)
+        };
+    }
+    static string[] Shape(Target t,Preparation p)
+    {
+        Require(p!=null);
+        var intent=Intent(t,p.ActionId);
+        Require(p.Attempt==1&&H(p.Nonce,32)&&p.Observed>0&&p.ValidUntil>p.Observed&&
+            p.ValidUntil-p.Observed<=5000&&p.ForegroundWindow>0&&p.ForegroundWindow!=t.Window&&
+            p.ForegroundPID>0&&p.ForegroundThread>0&&p.ForegroundCreation>0&&
+            H(p.ClientHash,64)&&H(p.NativeHash,64)&&H(p.EngineHash,64));
+        return intent;
+    }
+    internal static string[] ConsentEvidence(Target t,Preparation p,Consent c,
+        string owner,string device,long currentRevision,long now)
+    {
+        var i=Shape(t,p);
+        Require(c!=null&&c.ActionId==p.ActionId&&c.PayloadHash==i[0]&&c.TargetHash==i[1]&&c.Attempt==1&&
+            H(c.ApprovalId,64)&&H(owner,64)&&H(device,64)&&c.OwnerHash==owner&&c.DeviceHash==device&&
+            c.Revision>0&&c.Revision==currentRevision&&c.Approved>0&&c.Expires>c.Approved&&
+            c.Expires-c.Approved<=60000&&p.Observed>=c.Approved&&now>=p.Observed&&now<p.ValidUntil&&
+            p.ValidUntil<=c.Expires&&c.ClientHash==p.ClientHash&&c.NativeHash==p.NativeHash&&c.EngineHash==p.EngineHash);
+        string approval=Hash("via.local-action.activation-owner-consent.v2",c.ApprovalId,c.OwnerHash,c.DeviceHash,
+            c.ActionId,N(c.Attempt),c.PayloadHash,c.TargetHash,N(c.Approved),N(c.Expires),
+            c.ClientHash,c.NativeHash,c.EngineHash,N(c.Revision),"LOCAL_ONLY","ATTENDED_SINGLE_ACTIVATION");
+        return new[]{approval,Hash("via.local-action.activation-consent-evidence.v2",approval,p.Nonce,
+            N(p.Observed),N(p.ValidUntil),"LOCAL_ONLY")};
+    }
+    // Same exact domain, field order and trailing LF as the LITE Go codec.
+    internal static Bound Build(Target t,Preparation p)
+    {
+        var i=Shape(t,p);
+        Require(H(p.GrantEvidence,64));
+        return new Bound(p,i[0],i[1],Hash("via.local-action.activation-context.v2",p.ActionId,N(p.Attempt),
+            i[0],i[1],p.Nonce,N(p.Observed),N(p.ValidUntil),p.GrantEvidence,p.ClientHash,p.NativeHash,p.EngineHash,
+            N(p.ForegroundWindow),N(p.ForegroundPID),N(p.ForegroundThread),N(p.ForegroundCreation),
+            "LOCAL_ONLY","IMMEDIATE_ATTENDED"));
+    }
+    // Consistency veto only: expectedPreparedContext must originate from the
+    // independently authenticated durable client preparation; owner/device,
+    // revision and now from trusted native sources. Caller must independently
+    // verify STOP, current peer/process/pins, native nonce and lane ownership.
+    // No action or signing is possible through this method.
+    internal static Bound CheckPrepared(Target t,Preparation p,Consent c,string owner,string device,
+        long currentRevision,long now,string expectedPreparedContext)
+    {
+        var evidence=ConsentEvidence(t,p,c,owner,device,currentRevision,now);
+        Require(evidence[1]==p.GrantEvidence);
+        var bound=Build(t,p);
+        Require(H(expectedPreparedContext,64)&&bound.ContextHash==expectedPreparedContext);
+        return bound;
+    }
+}
