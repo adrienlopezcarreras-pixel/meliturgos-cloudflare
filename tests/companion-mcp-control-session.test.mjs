@@ -352,3 +352,41 @@ test('guarded Firefox text context is included in signed payload and idempotency
   assert.match(identity,/\$selected\.Count -ne 1/);
   assert.doesNotMatch(identity,/ValuePattern|DocumentRange/);
 });
+
+test('fresh unresolved journal blocks active MCP observations without inserting a command', async () => {
+  const blocked = ['receipt_pending', 'execution_intent_pending', 'local_slot_quarantined',
+    'historical_quarantine', 'journal_read_failed', 'journal_delivery_failed',
+    'journal_cleanup_failed', 'execution_cycle_unavailable'];
+  const now = Date.now();
+  const metadata = { remote_access_enabled: true, engine_heartbeat_at: now,
+    windows_session_id: 1, windows_interactive: true, screen: { width: 1920, height: 1080 } };
+  const reachedQueue = new Error('queue reached');
+  let inserts = 0;
+  const DB = { prepare(sql) {
+    if (sql.startsWith('SELECT')) return { bind: () => ({ first: async () => ({
+      id: 'pc-1', platform: 'windows', last_seen_at: now,
+      capabilities: '["computer.use"]', allowed_apps: '["notepad"]',
+      metadata: JSON.stringify(metadata)
+    }) }) };
+    assert.match(sql, /INSERT INTO computer_commands/);
+    inserts++;
+    return { bind: () => ({ run: async () => { throw reachedQueue; } }) };
+  } };
+  const observe = args => observeCompanionForMcp({ DB }, { computer_id: 'pc-1', ...args });
+  for (const state of blocked) {
+    metadata.command_queue_diag = { state, received_at: now };
+    await assert.rejects(observe({}), { code: 'COMPANION_OBSERVATION_QUEUE_BLOCKED' });
+    await assert.rejects(observe({ include_screenshot: false }), { code: 'COMPANION_OBSERVATION_QUEUE_BLOCKED' });
+  }
+  const heartbeat = await observe({ observation_surface: 'express', event_source: 'heartbeat', include_screenshot: false });
+  assert.equal(heartbeat.event_source, 'heartbeat');
+  assert.deepEqual(heartbeat.snapshot, {});
+  assert.equal(inserts, 0);
+  for (const diag of [{ state: 'receipt_pending', received_at: now - 60_000 },
+    { state: 'idle', received_at: now }, { state: 'receipt_pending', received_at: now + 60_000 },
+    { state: 'receipt_pending', received_at: 'invalid' }, undefined]) {
+    metadata.command_queue_diag = diag;
+    await assert.rejects(observe({}), reachedQueue);
+  }
+  assert.equal(inserts, 5);
+});
