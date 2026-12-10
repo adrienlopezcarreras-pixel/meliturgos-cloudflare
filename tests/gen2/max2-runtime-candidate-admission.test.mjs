@@ -63,14 +63,14 @@ test('legacy synchronous preflight cannot silently use the cloud for a selected 
   assert.equal(result.kind, 'WAIT');
   assert.equal(result.code, 'MAX2_LOCAL_READINESS_REQUIRED');
 });
-function localEnv({enabled=true,stale=false,strict=true,pinned=true,cpuGuard=true,engineVersion='1.5.45',profile='light',cpu=10,ram=8192,activeJobs=0,queueState,queueAge=0}={}) {
+function localEnv({enabled=true,stale=false,strict=true,pinned=true,cpuGuard=true,cpuContract='v1',engineVersion='1.5.45',profile='light',cpu=10,ram=8192,activeJobs=0,queueState,queueAge=0}={}) {
   // Snapshot the fixture before the readiness check captures its clock.
   // Repeated Date.now() calls inside asynchronous DB mocks can otherwise
   // fabricate a heartbeat in the future relative to the selection time.
   const observed=Date.now()-100;
   const row=()=>({id:'pc',platform:'windows',halted:0,last_seen_at:observed,
     metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:enabled,
-      local_compute_profile:profile,local_only_ollama_contract:strict?'v1':null,local_only_model_digest_contract:pinned?'v1':null,engine_version:engineVersion,max2_observed_cpu_guard_contract:cpuGuard?'v1':null,engine_heartbeat_at:observed,
+      local_compute_profile:profile,local_only_ollama_contract:strict?'v1':null,local_only_model_digest_contract:pinned?'v1':null,engine_version:engineVersion,max2_observed_cpu_guard_contract:cpuGuard?cpuContract:null,engine_heartbeat_at:observed,
       ...(queueState===undefined?{}:{command_queue_diag:{state:queueState,received_at:observed-queueAge}}),
       local_compute_telemetry:{observed_at:observed-(stale?20000:0),cpu_percent:cpu,free_ram_mb:ram,
         on_battery:false,user_busy:false,gpu_available:false,active_jobs:activeJobs}})});
@@ -140,4 +140,17 @@ test('fresh unresolved native journal vetoes new MAX2 admission even with low CP
  for(const opts of [{queueState:'idle'},{queueState:'completed'},{queueState:'receipt_pending',queueAge:21000},
   {queueState:'receipt_pending',queueAge:-100000},{queueState:'PRIVATE_UNRECOGNIZED'}])
   assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv(opts),evidence())).kind,'MAX2_LOCAL_CANDIDATE_ADMISSION_VALIDATED');
+});
+
+
+test('v2 uses Companion PC priority instead of a separate MAX2 total CPU threshold',async()=>{
+ for(const cpu of [15,25,69.9]){
+  const r=await evaluateMax2LocalCandidateAdmission(localEnv({cpu,engineVersion:'1.5.46',cpuContract:'v2'}),evidence());
+  assert.equal(r.kind,'MAX2_LOCAL_CANDIDATE_ADMISSION_VALIDATED');assert.equal(r.providerInvocationAllowed,false);
+ }
+ for(const [opts,code] of [[{cpu:70},'PC_CPU_BUSY'],[{ram:1024},'INSUFFICIENT_FREE_RAM'],[{profile:'balanced'},'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'],[{activeJobs:1},'COMPUTE_BUSY']]){
+  const r=await evaluateMax2LocalCandidateAdmission(localEnv({engineVersion:'1.5.46',cpuContract:'v2',...opts}),evidence());
+  assert.equal(r.kind,'WAIT');assert.equal(r.code,code);
+ }
+ assert.equal((await evaluateMax2LocalCandidateAdmission(localEnv({engineVersion:'1.5.45',cpuContract:'v2'}),evidence())).code,'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
 });
