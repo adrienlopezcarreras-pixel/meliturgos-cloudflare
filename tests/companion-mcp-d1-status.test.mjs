@@ -156,9 +156,13 @@ test('engine refresh reports only bounded states from a fresh Windows supervisor
     'ENGINE_VERSION_REJECTED','CURRENT','SIGNATURE_REJECTED','SYNTAX_REJECTED','FAILED','RESTART_FAILED','UPDATED'];
   const rows=[...states.map(engine_refresh_status=>({...pc,engine_refresh_status,engine_refresh_error:'PRIVATE_PATH_OR_TOKEN'})),
     {...pc,engine_refresh_status:'PRIVATE_PATH_OR_TOKEN'},
+    {...pc,engine_refresh_status:'FAILED',supervisor_seen:now-35000},
     {...pc,engine_refresh_status:'SIGNATURE_REJECTED',supervisor_seen:now-35000},
     {...pc,engine_refresh_status:'FAILED',supervisor_seen:now+1},
+    {...pc,engine_refresh_status:'FAILED',platform:'android'},
     {...pc,engine_refresh_status:'SIGNATURE_REJECTED',platform:'android'},
+    {...pc,engine_refresh_status:'SIGNATURE_REJECTED',last_seen_at:now-35000},
+    {...pc,engine_refresh_status:'SIGNATURE_REJECTED',archived_at:now-500},
     {...pc,engine_refresh_status:'FAILED',last_seen_at:now-35000},
     {...pc,engine_refresh_status:'FAILED',archived_at:now-500},
     {...pc,engine_refresh_status:'CHECKING',engine_refresh_at:now+1}];
