@@ -380,6 +380,22 @@ internal sealed class ViaLocalActionJournal
             // Never hand the caller an admission object before durable commit.
             return new ProducerAdmission(journal,held,intent);
         }
+        // Adapter for v2 only. The caller must already hold the original engine
+        // lane and independently authenticate owner, peer, prepared context,
+        // native nonce, live target, binary pins and STOP. These DTOs must be
+        // private to that engine thread. This method does not grant or execute.
+        internal static ProducerAdmission BeginPrepared(ViaLocalActionJournal journal,FileStream held,
+            ViaLocalOnDemandActivation.Target target,ViaLocalOnDemandActivation.Preparation preparation,
+            ViaLocalOnDemandActivation.Consent consent,string owner,string device,long currentRevision,
+            long now,string expectedPreparedContext)
+        {
+            if(journal==null)throw new ArgumentNullException("journal");
+            journal.RequireExistingLane(held);
+            var b=ViaLocalOnDemandActivation.CheckPrepared(target,preparation,consent,owner,device,
+                currentRevision,now,expectedPreparedContext);
+            return Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
+                b.Nonce,b.NativeHash,b.EngineHash);
+        }
         internal long Complete(byte[] verifiedTerminalEvidence)
         {
             if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
