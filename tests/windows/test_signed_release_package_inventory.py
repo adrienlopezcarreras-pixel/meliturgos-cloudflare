@@ -232,6 +232,50 @@ class SignedPackageInventoryTest(unittest.TestCase):
             module.prepare_signed_dist(source, stage, proof, output, **pins)
         self.assertFalse(output.exists())
 
+    def release_info(self):
+        return {"tagName": f"mel-companion-windows-v{VERSION}-{SHA[:12]}",
+                "isDraft": False, "isPrerelease": False,
+                "assets": [{"name": name, "size": 1} for name in (
+                    f"MEL-Windows-{VERSION}.zip", f"MEL-Windows-{VERSION}.release.json",
+                    "MEL-Computer-Companion.ps1", "signed-engine-receipt.json")]}
+
+    def test_release_identity_and_exact_assets(self):
+        info = self.release_info()
+        self.assertEqual(module.verify_release_identity(info, SHA, VERSION, SHA), info["tagName"])
+        for change in ({"tagName": "other"}, {"isDraft": True}, {"isPrerelease": True}):
+            with self.assertRaisesRegex(ValueError, "RELEASE_ID_MISMATCH"):
+                module.verify_release_identity({**info, **change}, SHA, VERSION, SHA)
+        with self.assertRaisesRegex(ValueError, "RELEASE_ID_MISMATCH"):
+            module.verify_release_identity(info, SHA, VERSION, "b" * 40)
+
+    def test_release_rejects_duplicate_unlisted_and_oversized_assets(self):
+        for change in ({"name": "unknown"}, {"name": "signed-engine-receipt.json"},
+                       {"size": 0}, {"size": 257 * 1024 * 1024}, {"size": True}):
+            info = self.release_info()
+            info["assets"][0].update(change)
+            with self.assertRaisesRegex(ValueError, "RELEASE_ASSET_INVALID"):
+                module.verify_release_identity(info, SHA, VERSION, SHA)
+        info = self.release_info()
+        info["assets"].pop()
+        with self.assertRaisesRegex(ValueError, "RELEASE_INVENTORY_MISMATCH"):
+            module.verify_release_identity(info, SHA, VERSION, SHA)
+
+    def test_candidate_workflow_is_read_only_and_owner_fenced(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/prepare-signed-engine-candidate.yml").read_text()
+        self.assertIn("contents: read", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertNotIn("wrangler deploy", workflow)
+        self.assertNotIn("CLOUDFLARE_API_TOKEN", workflow)
+        self.assertLess(workflow.index("Require owner approval"),
+                        workflow.index("Checkout exact source"))
+        self.assertIn('test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"', workflow)
+        self.assertIn("PREPARE_SIGNED_ENGINE", workflow)
+        self.assertIn("--approved-publisher", workflow)
+        self.assertIn("--approved-engine-sha256", workflow)
+        self.assertIn("--release-info", workflow)
+        self.assertIn("--prepare-dist", workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

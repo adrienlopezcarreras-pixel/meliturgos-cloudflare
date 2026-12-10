@@ -330,6 +330,33 @@ def prepare_signed_dist(source, stage, proof, output, *,
         raise
 
 
+def verify_release_identity(info, source_sha, version, tag_commit):
+    """Check the release/tag and bounded exact four-asset inventory."""
+    require(SHA.fullmatch(source_sha) and VERSION.fullmatch(version),
+            "WINDOWS_PACKAGE_EXPECTED_ID_INVALID")
+    tag = f"mel-companion-windows-v{version}-{source_sha[:12]}"
+    require(info.get("tagName") == tag and info.get("isDraft") is False and
+            info.get("isPrerelease") is False and tag_commit == source_sha,
+            "WINDOWS_PACKAGE_RELEASE_ID_MISMATCH")
+    limits = {f"MEL-Windows-{version}.zip": MAX_ARCHIVE,
+              f"MEL-Windows-{version}.release.json": MAX_MANIFEST,
+              ENGINE_NAME: 4 * 1024 * 1024,
+              "signed-engine-receipt.json": MAX_MANIFEST}
+    assets = info.get("assets")
+    require(isinstance(assets, list) and len(assets) == len(limits),
+            "WINDOWS_PACKAGE_RELEASE_INVENTORY_MISMATCH")
+    seen = set()
+    for asset in assets:
+        require(isinstance(asset, dict), "WINDOWS_PACKAGE_RELEASE_ASSET_INVALID")
+        name, size = asset.get("name"), asset.get("size")
+        require(isinstance(name, str) and name in limits and name not in seen and
+                type(size) is int and 0 < size <= limits[name],
+                "WINDOWS_PACKAGE_RELEASE_ASSET_INVALID")
+        seen.add(name)
+    require(seen == limits.keys(), "WINDOWS_PACKAGE_RELEASE_INVENTORY_MISMATCH")
+    return tag
+
+
 def git_source_engine(repo, sha):
     require(SHA.fullmatch(sha), "WINDOWS_PACKAGE_EXPECTED_ID_INVALID")
     def git(*args):
@@ -352,8 +379,17 @@ def main():
     parser.add_argument("--repo-root", type=Path)
     parser.add_argument("--approved-publisher")
     parser.add_argument("--approved-engine-sha256")
+    parser.add_argument("--release-info", type=Path)
+    parser.add_argument("--tag-commit")
     args = parser.parse_args()
     try:
+        if args.release_info is not None:
+            require(args.release_info.stat().st_size <= MAX_MANIFEST,
+                    "WINDOWS_PACKAGE_METADATA_LIMIT")
+            verify_release_identity(parse_json(args.release_info.read_bytes()),
+                                    args.sha, args.version, args.tag_commit)
+        elif args.tag_commit is not None:
+            raise ValueError("WINDOWS_PACKAGE_RELEASE_ID_MISMATCH")
         proof = verify_package(args.zip, args.metadata, args.sha, args.version)
         if args.prepare_dist is not None:
             require(args.engine_stage is not None and args.repo_root is not None,
