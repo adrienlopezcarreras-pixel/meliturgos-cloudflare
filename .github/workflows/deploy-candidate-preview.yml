@@ -78,9 +78,6 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install exact lockfile
-        run: npm ci
-
       - name: Verify approved preview source
         shell: bash
         env:
@@ -97,6 +94,28 @@ jobs:
           fi
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
           echo "Preparing isolated candidate preview for exact SHA ${GITHUB_SHA}"
+
+      - name: Validate historical registry inputs before installing dependencies
+        shell: bash
+        env:
+          MEL_PREVIEW_HISTORICAL_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_registry_mode || 'skip' }}
+          MEL_PREVIEW_HISTORICAL_OBJECT: ${{ inputs.historical_registry_object }}
+          MEL_PREVIEW_HISTORICAL_EPOCH: ${{ inputs.historical_registry_epoch }}
+          MEL_PREVIEW_HISTORICAL_DECISION: ${{ inputs.historical_registry_decision }}
+          MEL_PREVIEW_COMPANION_DESKTOP_VALIDATION: ${{ github.event_name == 'workflow_dispatch' && inputs.companion_desktop_validation }}
+          MEL_PREVIEW_COMPANION_OAUTH_VALIDATION: ${{ github.event_name == 'workflow_dispatch' && inputs.companion_oauth_validation }}
+        run: |
+          set -euo pipefail
+          node --input-type=module - <<'NODE'
+          import { previewBootstrapInput } from './scripts/companion-historical-preview-bootstrap.mjs';
+          const historical=previewBootstrapInput({mode:process.env.MEL_PREVIEW_HISTORICAL_MODE||'skip',objectId:process.env.MEL_PREVIEW_HISTORICAL_OBJECT||'',epoch:process.env.MEL_PREVIEW_HISTORICAL_EPOCH||'',decision:process.env.MEL_PREVIEW_HISTORICAL_DECISION||'',event:process.env.GITHUB_EVENT_NAME});
+          if(!historical.ok)throw Error(historical.code);
+          if(historical.mode!=='skip'&&(process.env.MEL_PREVIEW_COMPANION_DESKTOP_VALIDATION==='true'||process.env.MEL_PREVIEW_COMPANION_OAUTH_VALIDATION==='true'))throw Error('PREVIEW_BOOTSTRAP_MAINTENANCE_ONLY');
+          console.log('PREVIEW_HISTORICAL_INPUTS_VALIDATED');
+          NODE
+
+      - name: Install exact lockfile
+        run: npm ci
 
       - name: Reuse original full candidate qualification only for exact source
         id: candidate_proof

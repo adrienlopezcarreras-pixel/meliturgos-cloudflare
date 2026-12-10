@@ -166,3 +166,22 @@ test('historical maintenance cannot attest a full reconciliation preview or trig
  assert.ok(workflow.split('\n')[1].includes("inputs.historical_registry_mode != 'skip' && 'preview-registry-maintenance'"));
  assert.ok(capture.includes("github.event.workflow_run.display_title != 'preview-registry-maintenance'"));
 });
+
+test('registry input preflight rejects the observed skip-plus-pins error before dependency install',async()=>{
+ const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
+ const start=workflow.indexOf('      - name: Validate historical registry inputs before installing dependencies');
+ const install=workflow.indexOf('      - name: Install exact lockfile');
+ const proof=workflow.indexOf('      - name: Reuse original full candidate qualification only for exact source');
+ const bundle=workflow.indexOf('      - name: Build exact-SHA critical MEL code bundle');
+ const guard=workflow.indexOf('      - name: Require isolated preview resource identities before any mutation');
+ assert.ok(start>workflow.indexOf('      - name: Verify approved preview source')&&install>start&&proof>install&&bundle>proof&&guard>bundle);
+ const early=workflow.slice(start,install);
+ const late=workflow.slice(guard,workflow.indexOf('          const { d1, bucket }',guard));
+ for(const fragment of ["const historical=previewBootstrapInput(", "if(!historical.ok)throw Error(historical.code);",
+   "throw Error('PREVIEW_BOOTSTRAP_MAINTENANCE_ONLY')"]){
+   assert.ok(early.includes(fragment));assert.ok(late.includes(fragment));
+ }
+ assert.doesNotMatch(early,/secrets\.|CLOUDFLARE_API_TOKEN|wrangler|npm ci/);
+ assert.equal(previewBootstrapInput({mode:'skip',objectId,epoch,decision,event}).code,'PREVIEW_BOOTSTRAP_EXPLICIT_PINS_REQUIRED');
+ assert.equal(previewBootstrapInput({mode:'initialize',objectId,epoch,decision,event}).ok,true);
+});
