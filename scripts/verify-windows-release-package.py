@@ -7,6 +7,9 @@ import argparse
 import hashlib
 import json
 import re
+import os
+import shutil
+import subprocess
 import stat
 import zipfile
 from pathlib import Path
@@ -196,6 +199,148 @@ def verify_engine_stage(stage_dir, proof):
             "engine_version": versions[0], "activation_approved": False,
             "authenticode_verified_by_this_tool": False}
 
+ENGINE_NAME = "MEL-Computer-Companion.ps1"
+MAX_DIST_BYTES = 2 * 1024**3
+MAX_DIST_FILES = 20000
+
+
+def source_inventory(root):
+    """Bounded flat/recursive inventory, with no symlink or special-file reads."""
+    require(root.is_dir() and not root.is_symlink(), "WINDOWS_PACKAGE_DIST_INVALID")
+    entries = {}
+    total = 0
+    def walk_error(error):
+        raise ValueError('WINDOWS_PACKAGE_DIST_PATH_INVALID') from error
+    for directory, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+        for name in sorted(dirs):
+            path = Path(directory) / name
+            require(not path.is_symlink() and path.is_dir(),
+                    "WINDOWS_PACKAGE_DIST_PATH_INVALID")
+        for name in sorted(files):
+            path = Path(directory) / name
+            info = path.lstat()
+            require(stat.S_ISREG(info.st_mode), "WINDOWS_PACKAGE_DIST_PATH_INVALID")
+            relative = path.relative_to(root).as_posix()
+            require(len(relative.split("/")) <= 32 and
+                    not any(ord(ch) < 32 or ch == "\\" for ch in relative),
+                    "WINDOWS_PACKAGE_DIST_PATH_INVALID")
+            total += info.st_size
+            require(len(entries) < MAX_DIST_FILES and total <= MAX_DIST_BYTES,
+                    "WINDOWS_PACKAGE_DIST_LIMIT")
+            with path.open("rb") as stream:
+                size, digest = hash_stream(stream, info.st_size)
+            after = path.lstat()
+            require(size == info.st_size and (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) ==
+                    (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns),
+                    "WINDOWS_PACKAGE_DIST_CHANGED")
+            entries[relative] = (size, digest)
+    require(ENGINE_NAME in entries, "WINDOWS_PACKAGE_DIST_ENGINE_MISSING")
+    return entries
+
+
+def inventory_digest(entries):
+    rows = [[name, *entries[name]] for name in sorted(entries)]
+    return hashlib.sha256(json.dumps(rows, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def prepare_signed_dist(source, stage, proof, output, *,
+                        approved_publisher, approved_engine_sha256, expected_source_engine_sha256):
+    """Materialize an isolated dist candidate; never write the original dist.
+
+    Must consume same-run trusted Windows release artifacts. Independent pins
+    are required; this helper does not grant deployment or verify Authenticode.
+    """
+    require(re.fullmatch(r"[0-9A-F]{40}", approved_publisher or "") and
+            DIGEST.fullmatch(approved_engine_sha256 or "") and
+            DIGEST.fullmatch(expected_source_engine_sha256 or ""),
+            "WINDOWS_PACKAGE_PROMOTION_PIN_INVALID")
+    verified = verify_engine_stage(stage, proof)
+    receipt = parse_json((stage / "signed-engine-receipt.json").read_bytes())
+    require(receipt["package_signer_thumbprint"] == approved_publisher and
+            verified["engine_sha256"] == approved_engine_sha256,
+            "WINDOWS_PACKAGE_PROMOTION_PIN_MISMATCH")
+    require(not source.is_symlink() and not output.exists() and not output.is_symlink(),
+            "WINDOWS_PACKAGE_PROMOTION_OUTPUT_INVALID")
+    source = source.resolve(strict=True)
+    stage = stage.resolve(strict=True)
+    output = output.resolve()
+    require(output != source and source not in output.parents and
+            output not in source.parents and output != stage and
+            stage not in output.parents and output not in stage.parents,
+            "WINDOWS_PACKAGE_PROMOTION_OUTPUT_INVALID")
+    before = source_inventory(source)
+    require(before[ENGINE_NAME][1] == expected_source_engine_sha256,
+            "WINDOWS_PACKAGE_PROMOTION_SOURCE_ENGINE_MISMATCH")
+    require(before[ENGINE_NAME][0] <= 4 * 1024 * 1024, "WINDOWS_PACKAGE_PROMOTION_SOURCE_ENGINE_MISMATCH")
+    with (source / ENGINE_NAME).open("rb") as stream:
+        raw_source = stream.read(4 * 1024 * 1024 + 1)
+    require(len(raw_source) <= 4 * 1024 * 1024 and
+            hashlib.sha256(raw_source).hexdigest() == expected_source_engine_sha256,
+            "WINDOWS_PACKAGE_PROMOTION_SOURCE_ENGINE_MISMATCH")
+    text = raw_source.decode("utf-8-sig", errors="strict")
+    versions = re.findall(r'(?m)^\s*\$Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"[ \t]*\r?$', text)
+    require(len(versions) == 1 and versions[0] == verified["engine_version"],
+            "WINDOWS_PACKAGE_PROMOTION_VERSION_MISMATCH")
+    output.mkdir()
+    try:
+        candidate = output / "dist"
+        candidate.mkdir()
+        expected = dict(before)
+        expected[ENGINE_NAME] = (verified["engine_bytes"], approved_engine_sha256)
+        for name in sorted(before):
+            origin = stage / ENGINE_NAME if name == ENGINE_NAME else source / name
+            target = candidate / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            require(stat.S_ISREG(origin.lstat().st_mode),
+                    "WINDOWS_PACKAGE_DIST_PATH_INVALID")
+            with origin.open("rb") as inp, target.open("xb") as out:
+                digest = hashlib.sha256()
+                count = 0
+                while True:
+                    data = inp.read(65536)
+                    if not data:
+                        break
+                    count += len(data)
+                    require(count <= expected[name][0], "WINDOWS_PACKAGE_DIST_CHANGED")
+                    digest.update(data)
+                    out.write(data)
+                require((count, digest.hexdigest()) == expected[name],
+                        "WINDOWS_PACKAGE_DIST_CHANGED")
+        require(source_inventory(source) == before and source_inventory(candidate) == expected,
+                "WINDOWS_PACKAGE_DIST_CHANGED")
+        require(verify_engine_stage(stage, proof)["engine_sha256"] == approved_engine_sha256,
+                "WINDOWS_PACKAGE_PROMOTION_STAGE_CHANGED")
+        result = {"schema": "mel.signed-engine-dist-candidate.v1",
+                  "source_sha": proof["source_sha"], "desktop_version": proof["version"],
+                  "engine_version": verified["engine_version"],
+                  "package_sha256": proof["package_sha256"],
+                  "source_engine_sha256": expected_source_engine_sha256,
+                  "engine_sha256": approved_engine_sha256,
+                  "package_signer_thumbprint": approved_publisher,
+                  "source_inventory_sha256": inventory_digest(before),
+                  "candidate_inventory_sha256": inventory_digest(expected),
+                  "files_verified": len(expected), "original_dist_unchanged": True,
+                  "production_deployed": False, "activation_approved": False,
+                  "authenticode_verified_by_this_tool": False}
+        with (output / "promotion-receipt.json").open("x", encoding="utf-8") as file:
+            json.dump(result, file, sort_keys=True)
+        return result
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+
+
+def git_source_engine(repo, sha):
+    require(SHA.fullmatch(sha), "WINDOWS_PACKAGE_EXPECTED_ID_INVALID")
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.DEVNULL)
+    require(git("rev-parse", "HEAD").decode().strip() == sha,
+            "WINDOWS_PACKAGE_PROMOTION_SOURCE_SHA_MISMATCH")
+    raw = git("show", sha + ":dist/" + ENGINE_NAME)
+    require(raw == git("show", sha + ":assets/" + ENGINE_NAME),
+            "WINDOWS_PACKAGE_PROMOTION_SOURCE_ASSET_MISMATCH")
+    return hashlib.sha256(raw).hexdigest()
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--zip", type=Path, required=True)
@@ -203,10 +348,23 @@ def main():
     parser.add_argument("--sha", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--engine-stage", type=Path)
+    parser.add_argument("--prepare-dist", type=Path, help="Fresh candidate output directory; no deploy")
+    parser.add_argument("--repo-root", type=Path)
+    parser.add_argument("--approved-publisher")
+    parser.add_argument("--approved-engine-sha256")
     args = parser.parse_args()
     try:
         proof = verify_package(args.zip, args.metadata, args.sha, args.version)
-        if args.engine_stage is not None:
+        if args.prepare_dist is not None:
+            require(args.engine_stage is not None and args.repo_root is not None,
+                    "WINDOWS_PACKAGE_PROMOTION_INPUT_MISSING")
+            source_hash = git_source_engine(args.repo_root, args.sha)
+            proof = prepare_signed_dist(args.repo_root / "dist", args.engine_stage, proof,
+                                        args.prepare_dist,
+                                        approved_publisher=args.approved_publisher,
+                                        approved_engine_sha256=args.approved_engine_sha256,
+                                        expected_source_engine_sha256=source_hash)
+        elif args.engine_stage is not None:
             proof = verify_engine_stage(args.engine_stage, proof)
         print(json.dumps(proof))
     except Exception as error:

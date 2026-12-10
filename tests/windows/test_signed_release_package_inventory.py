@@ -179,5 +179,59 @@ class SignedPackageInventoryTest(unittest.TestCase):
             module.verify_engine_stage(stage, proof)
 
 
+    def promotion_fixture(self):
+        stage, proof = self.engine_stage()
+        source = self.root / "dist"
+        source.mkdir()
+        (source / module.ENGINE_NAME).write_bytes(b'\xef\xbb\xbf$Version = "1.5.45"\r\n# unsigned')
+        (source / "other").mkdir()
+        (source / "other" / "asset.txt").write_bytes(b"untouched")
+        pins = {"approved_publisher": "A" * 40,
+                "approved_engine_sha256": proof["engine_sha256"],
+                "expected_source_engine_sha256": digest((source / module.ENGINE_NAME).read_bytes())}
+        return source, stage, proof, self.root / "candidate", pins
+
+    def test_promotion_materializes_exact_dist_without_mutating_source(self):
+        source, stage, proof, output, pins = self.promotion_fixture()
+        before = module.source_inventory(source)
+        result = module.prepare_signed_dist(source, stage, proof, output, **pins)
+        self.assertEqual(module.source_inventory(source), before)
+        expected = dict(before)
+        expected[module.ENGINE_NAME] = (proof["engine_bytes"], proof["engine_sha256"])
+        self.assertEqual(module.source_inventory(output / "dist"), expected)
+        self.assertEqual(result["candidate_inventory_sha256"], module.inventory_digest(expected))
+        self.assertFalse(result["production_deployed"])
+        self.assertFalse(result["activation_approved"])
+
+    def test_promotion_rejects_wrong_publisher_or_engine_or_source_pin(self):
+        source, stage, proof, output, pins = self.promotion_fixture()
+        for field, value in [("approved_publisher", "B" * 40),
+                             ("approved_engine_sha256", "0" * 64),
+                             ("expected_source_engine_sha256", "0" * 64)]:
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ValueError, "PROMOTION_.*MISMATCH"):
+                    module.prepare_signed_dist(source, stage, proof, output, **{**pins, field: value})
+                self.assertFalse(output.exists())
+
+    def test_promotion_rejects_existing_output_and_nested_output(self):
+        source, stage, proof, output, pins = self.promotion_fixture()
+        output.mkdir()
+        for destination in (output, source / "candidate", stage / "candidate"):
+            with self.assertRaisesRegex(ValueError, "PROMOTION_OUTPUT_INVALID"):
+                module.prepare_signed_dist(source, stage, proof, destination, **pins)
+
+    def test_promotion_rejects_version_drift_and_symlink(self):
+        source, stage, proof, output, pins = self.promotion_fixture()
+        engine = source / module.ENGINE_NAME
+        engine.write_bytes(b'\xef\xbb\xbf$Version = "1.5.46"\r\n')
+        pins["expected_source_engine_sha256"] = digest(engine.read_bytes())
+        with self.assertRaisesRegex(ValueError, "PROMOTION_VERSION_MISMATCH"):
+            module.prepare_signed_dist(source, stage, proof, output, **pins)
+        (source / "alias.txt").symlink_to(source / "other" / "asset.txt")
+        with self.assertRaisesRegex(ValueError, "DIST_PATH_INVALID"):
+            module.prepare_signed_dist(source, stage, proof, output, **pins)
+        self.assertFalse(output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
