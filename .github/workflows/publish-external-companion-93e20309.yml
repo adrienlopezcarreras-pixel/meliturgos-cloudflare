@@ -35,19 +35,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $p = '.github/workflows/publish-external-companion-93e20309.yml'
           $yaml = Get-Content -Raw -LiteralPath $p
+          $lines = @($yaml -split '\r?\n')
           $marker = '      - name: Validate owner draft, qualify native signatures and publish'
-          $offset = $yaml.IndexOf($marker,[StringComparison]::Ordinal)
+          $offset = [Array]::IndexOf($lines,$marker)
           if ($offset -lt 0) { throw 'PUBLICATION_TEST_MARKER_MISSING' }
-          $lines = ($yaml.Substring($offset) -split '\r?\n')
-          $run = [Array]::IndexOf($lines,'        run: |')
+          $publish = @($lines | Select-Object -Skip $offset)
+          $run = [Array]::IndexOf($publish,'        run: |')
           if ($run -lt 0) { throw 'PUBLICATION_TEST_SCRIPT_MISSING' }
-          $body = (($lines | Select-Object -Skip ($run+1) | ForEach-Object { if ($_ -ne '') { if (!$_.StartsWith('          ')) { throw 'PUBLICATION_TEST_INDENT' }; $_.Substring(10) } }) -join "`n")
+          $body = (($publish | Select-Object -Skip ($run+1) | ForEach-Object { if ($_ -ne '') { if (!$_.StartsWith('          ')) { throw 'PUBLICATION_TEST_INDENT' }; $_.Substring(10) } }) -join [Environment]::NewLine)
           $tokens = $null; $errors = $null
           [void][Management.Automation.Language.Parser]::ParseInput($body,[ref]$tokens,[ref]$errors)
           if (@($errors).Count) { $errors | Out-String | Write-Host; throw 'PUBLICATION_TEST_PARSE_FAILED' }
-          if (!$yaml.Contains("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner")) { throw 'PUBLICATION_TEST_OWNER_GATE' }
-          foreach ($pin in @('8305e199edf220bbbab189934a9dae570eb5c171815193eadee76d8e66bad50a','339f449ee3f23cd40e6284b818a371854d86b6f189400cefd368a1c4d3dafdda','bedc7d1fa88421fc931c9a7f164d98228205e0d54ce8d071e5ec77b683b5bd41')) {
-            if (!$yaml.Contains($pin)) { throw 'PUBLICATION_TEST_PIN_MISSING' }
+          $gate = "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.approval == 'PUBLISH_EXTERNAL_COMPANION_93E20309'"
+          if ($lines -cnotcontains $gate) { throw 'PUBLICATION_TEST_OWNER_GATE' }
+          foreach ($pin in @('PACKAGE_SHA256: 8305e199edf220bbbab189934a9dae570eb5c171815193eadee76d8e66bad50a','METADATA_SHA256: 339f449ee3f23cd40e6284b818a371854d86b6f189400cefd368a1c4d3dafdda','ENGINE_SHA256: bedc7d1fa88421fc931c9a7f164d98228205e0d54ce8d071e5ec77b683b5bd41')) {
+            if ($lines -cnotcontains ('      ' + $pin)) { throw 'PUBLICATION_TEST_PIN_MISSING' }
           }
           if ($body.IndexOf('EXTERNAL_RELEASE_READBACK_MISMATCH') -lt 0 -or $body.IndexOf('EXTERNAL_RELEASE_READBACK_MISMATCH') -ge $body.IndexOf('--method PATCH')) { throw 'PUBLICATION_TEST_READBACK_ORDER' }
           Write-Host 'EXTERNAL_PUBLICATION_SCRIPT_SYNTAX_AND_GATE=PASS'
