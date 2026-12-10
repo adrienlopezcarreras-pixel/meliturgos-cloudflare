@@ -990,6 +990,12 @@ jobs:
           foreach ($name in @('ViaLocalActionReceiptContract','ViaLocalActionJournal','ViaLocalActionJournal+Binding','ViaLocalActionJournal+TerminalCandidate')) {
             if ($null -eq $assembly.GetType($name,$false,$false)) { throw "WINDOWS_NATIVE_RECEIPT_TYPE_MISSING:$name" }
           }
+          # Metadata-only resolution is not automatic on .NET Framework.
+          # Load the exact framework references in the reflection-only context
+          # before inspecting MelApp (which has WinForms/Drawing members).
+          foreach ($reference in $assembly.GetReferencedAssemblies()) {
+            [void][Reflection.Assembly]::ReflectionOnlyLoad($reference.FullName)
+          }
           $app = $assembly.GetType('MelApp',$true,$false)
           $field = $app.GetField('CompanionB64',[Reflection.BindingFlags]'Static,NonPublic')
           if ($null -eq $field -or !$field.IsLiteral) { throw 'WINDOWS_EMBEDDED_ENGINE_FIELD_MISSING' }
