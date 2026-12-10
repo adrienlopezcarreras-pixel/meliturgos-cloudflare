@@ -308,3 +308,57 @@ foreach ($case in $wakeCases) {
   if ((Get-ProposalWakeFailure $case.error $case.phase) -cne $case.expected) { throw "WAKE_CLASSIFIER_WRONG:$($case.expected)" }
 }
 Write-Host 'COMPANION_WAKE_CLASSIFIER_OK'
+
+
+# Exercise the new grant and local catalog path guard without real applications,
+# UI input, credentials or changes to the paired PC.
+$catalogFixtureRoot=Join-Path ([IO.Path]::GetTempPath()) ('mel-catalog-fixture-'+[guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($catalogFixtureRoot)
+try {
+  $ComputerId='test-device'
+  $Server='https://test.invalid'
+  $SignedControlGrantPath=Join-Path $catalogFixtureRoot 'grant.json'
+  $session='0123456789abcdef0123456789abcdef'
+  foreach($name in @('Get-SignedControlGrant','Test-SignedCatalogGrant','Get-SignedCatalogExecutable')){
+    $definition=$engineAst.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name},$true)
+    if(-not $definition){throw "CATALOG_FUNCTION_MISSING:$name"}
+    . ([scriptblock]::Create($definition.Extent.Text))
+  }
+  $current=[pscustomobject]@{remote_access_enabled=$true;allow_installed_apps=$true}
+  $grant=@{device=$ComputerId;server=$Server;scope='desktop_v2';id=$session}
+  $grant | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $SignedControlGrantPath
+  if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_LEGACY_GRANT_EXPANDED'}
+  foreach($badGrant in @('true','false',1,0,@('true'))){
+    $grant.catalog_apps=$badGrant
+    $grant | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $SignedControlGrantPath
+    if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_NON_BOOLEAN_GRANT_ACCEPTED'}
+  }
+  $grant.catalog_apps=$true
+  $grant | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -LiteralPath $SignedControlGrantPath
+  if(-not (Test-SignedCatalogGrant $current $session)){throw 'CATALOG_EXPLICIT_GRANT_REJECTED'}
+  $current.allow_installed_apps=$false
+  if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_INSTALLED_SWITCH_IGNORED'}
+  $current.allow_installed_apps=$true
+  $current.remote_access_enabled=$false
+  if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_REMOTE_SWITCH_IGNORED'}
+  $current.remote_access_enabled=$true
+  if(Test-SignedCatalogGrant $current ('f'*32)){throw 'CATALOG_WRONG_SESSION_ACCEPTED'}
+  Remove-Item -LiteralPath $SignedControlGrantPath -Force
+  if(Test-SignedCatalogGrant $current $session){throw 'CATALOG_REVOKED_GRANT_ACCEPTED'}
+  $fixtureExe=Join-Path $catalogFixtureRoot 'fixture-app.exe'
+  [IO.File]::WriteAllBytes($fixtureExe,[byte[]]@(0))
+  $fakeItem=[pscustomobject]@{Candidate=$fixtureExe}
+  $fakeItem | Add-Member -MemberType ScriptMethod -Name ExtendedProperty -Value {param($key) $this.Candidate}
+  if((Get-SignedCatalogExecutable $fakeItem) -cne $fixtureExe){throw 'CATALOG_VALID_EXE_REJECTED'}
+  foreach($bad in @('C:\Windows\notepad.exe','\\server\share\app.exe','C:\app.cmd','C:\missing.exe')){
+    $fakeItem.Candidate=$bad
+    if(Get-SignedCatalogExecutable $fakeItem){throw "CATALOG_UNSAFE_TARGET_ACCEPTED:$bad"}
+  }
+  $fixtureShell=Join-Path $catalogFixtureRoot 'pwsh.exe'
+  [IO.File]::WriteAllBytes($fixtureShell,[byte[]]@(0))
+  $fakeItem.Candidate=$fixtureShell
+  if(Get-SignedCatalogExecutable $fakeItem){throw 'CATALOG_SHELL_BYPASS'}
+  Write-Host 'COMPANION_CATALOG_GRANT_AND_EXECUTABLE_GUARDS_OK'
+}finally{
+  Remove-Item -LiteralPath $catalogFixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
