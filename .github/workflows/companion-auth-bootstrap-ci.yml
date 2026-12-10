@@ -2,39 +2,8 @@ name: Companion OAuth bootstrap CI
 
 on:
   # Feature PRs qualify via the shared Linux caller; retain Node 24 here.
-  # Main retains independent qualification for auth/runtime inputs; test-only
-  # concurrency policy changes are already qualified on PR and candidate.
-  push:
-    branches: [main]
-    paths:
-      - 'src/companion-auth/**'
-      - 'src/devices/companion-mcp-oauth.js'
-      - 'src/devices/companion-mcp-integration.js'
-      - 'wrangler.companion-auth.jsonc'
-      - 'wrangler.jsonc'
-      - 'scripts/check-companion-auth-deploy.mjs'
-      - 'scripts/check-companion-powershell-discovery.mjs'
-      - 'scripts/check-companion-resource-stage.mjs'
-      - 'scripts/verify-production-companion-mcp.mjs'
-      - 'scripts/ci/companion-oauth-scope.mjs'
-      - 'tests/companion-mcp-oauth.test.mjs'
-      - 'scripts/prepare-companion-auth-release.mjs'
-      - 'scripts/read-production-provenance.mjs'
-      - 'package.json'
-      - 'package-lock.json'
-      - 'tests/companion-auth-bootstrap.test.mjs'
-      - 'tests/companion-auth-consent-page.test.mjs'
-      - 'tests/companion-auth-consent-scopes.test.mjs'
-      - 'tests/companion-auth-github-owner.test.mjs'
-      - 'tests/companion-auth-github-json.test.mjs'
-      - 'tests/companion-auth-github-client-id.test.mjs'
-      - 'tests/companion-auth-github-pkce.test.mjs'
-      - 'tests/companion-auth-github-exchange.test.mjs'
-      - 'tests/companion-auth-github-authorize.test.mjs'
-      - 'tests/companion-auth-github-ready.test.mjs'
-      - 'tests/companion-mcp-cloudflare-oauth.test.mjs'
-      - '.github/workflows/companion-auth-bootstrap-ci.yml'
-  # Automatic PR qualification is called by Linux Contracts CI.
+  # Main qualification uses the same reusable Node 24 job.
+  # Canonical main pushes are owned by linux-main-specialized-ci.
   workflow_call:
   workflow_dispatch:
 

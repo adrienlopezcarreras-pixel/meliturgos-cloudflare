@@ -1,0 +1,147 @@
+name: Linux main specialized contracts
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/companion-auth-bootstrap-ci.yml'
+      - '.github/workflows/deploy-candidate-preview.yml'
+      - '.github/workflows/linux-main-specialized-ci.yml'
+      - '.github/workflows/mel-self-audit-supervisor-ci.yml'
+      - '.github/workflows/shardvault-github-code-mirror.yml'
+      - '.github/workflows/workers-ai-zero-cost-proof-refresh.yml'
+      - 'browser-companion/runtime/**'
+      - 'package-lock.json'
+      - 'package.json'
+      - 'scripts/check-companion-auth-deploy.mjs'
+      - 'scripts/check-companion-powershell-discovery.mjs'
+      - 'scripts/check-companion-resource-stage.mjs'
+      - 'scripts/ci/companion-oauth-scope.mjs'
+      - 'scripts/ci/linux-contracts-plan.mjs'
+      - 'scripts/fulfill-preview-code-mirror.mjs'
+      - 'scripts/prepare-companion-auth-release.mjs'
+      - 'scripts/read-production-provenance.mjs'
+      - 'scripts/verify-chat-media-browser.mjs'
+      - 'scripts/verify-production-companion-mcp.mjs'
+      - 'scripts/verify-public-media-provider.mjs'
+      - 'shardvault/**'
+      - 'src/api/*media*.js'
+      - 'src/capabilities/creative-media-capabilities.js'
+      - 'src/capabilities/default-bus.js'
+      - 'src/capabilities/self-audit-capability.js'
+      - 'src/companion-auth/**'
+      - 'src/continuity/autonomous-repositories.js'
+      - 'src/continuity/shardvault-code-target-policy.js'
+      - 'src/continuity/shardvault-memory-export.js'
+      - 'src/continuity/shardvault-runtime.js'
+      - 'src/continuity/sovereign-regeneration-bundle.js'
+      - 'src/devices/companion-mcp-integration.js'
+      - 'src/devices/companion-mcp-oauth.js'
+      - 'src/diagnostics/domain-audit.js'
+      - 'src/diagnostics/error-ledger.js'
+      - 'src/diagnostics/outcome-loop.js'
+      - 'src/diagnostics/self-audit-supervisor.js'
+      - 'src/evolution/launch-readiness.js'
+      - 'src/index.js'
+      - 'src/media/**'
+      - 'src/pages/chat-rich-renderer.js'
+      - 'src/platform/github-action-relay.js'
+      - 'src/portability/system-bundle.js'
+      - 'src/roadmap/master-roadmap.js'
+      - 'src/search/image-search.js'
+      - 'src/visual-final-entry.js'
+      - 'tests/*media*.test.mjs'
+      - 'tests/chat-audio-video-execution.test.mjs'
+      - 'tests/companion-auth-bootstrap.test.mjs'
+      - 'tests/companion-auth-consent-page.test.mjs'
+      - 'tests/companion-auth-consent-scopes.test.mjs'
+      - 'tests/companion-auth-github-authorize.test.mjs'
+      - 'tests/companion-auth-github-client-id.test.mjs'
+      - 'tests/companion-auth-github-exchange.test.mjs'
+      - 'tests/companion-auth-github-json.test.mjs'
+      - 'tests/companion-auth-github-owner.test.mjs'
+      - 'tests/companion-auth-github-pkce.test.mjs'
+      - 'tests/companion-auth-github-ready.test.mjs'
+      - 'tests/companion-mcp-cloudflare-oauth.test.mjs'
+      - 'tests/companion-mcp-oauth.test.mjs'
+      - 'tests/domain-audit.test.mjs'
+      - 'tests/error-ledger.test.mjs'
+      - 'tests/fixtures/media/**'
+      - 'tests/gen2/self-audit-supervisor.test.mjs'
+      - 'tests/gen2/sovereign-regeneration-bundle.test.mjs'
+      - 'tests/image-subject-resolution.test.mjs'
+      - 'tests/outcome-loop.test.mjs'
+      - 'tests/procedural-audio-capabilities.test.mjs'
+      - 'tests/release-shardvault-prep.test.mjs'
+      - 'tests/shardvault-*.test.mjs'
+      - 'wrangler.companion-auth.jsonc'
+      - 'wrangler.jsonc'
+permissions:
+  contents: read
+concurrency:
+  group: linux-main-specialized-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    outputs:
+      oauth: ${{ steps.plan.outputs.oauth }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Select exact main change set
+        id: plan
+        env:
+          CI_BASE: ${{ github.event.before }}
+          CI_HEAD: ${{ github.sha }}
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {appendFileSync,writeFileSync} from 'node:fs';
+          import {selectMainSpecialized} from './scripts/ci/linux-contracts-plan.mjs';
+          const git=args=>execFileSync('git',args,{encoding:'utf8',maxBuffer:32*1024*1024});
+          if(git(['rev-parse','HEAD']).trim()!==process.env.CI_HEAD)throw Error('checkout SHA mismatch');
+          let changed=[],unknown=false;
+          try{
+            if(!/^[a-f0-9]{40}$/.test(process.env.CI_BASE||'')||/^0+$/.test(process.env.CI_BASE))throw Error('base unavailable');
+            changed=git(['diff','--name-only','--no-renames','-z',process.env.CI_BASE+'..'+process.env.CI_HEAD]).split('\0').filter(Boolean);
+          }catch{unknown=true;}
+          const files=git(['ls-files','-z']).split('\0').filter(Boolean);
+          const plan=selectMainSpecialized(changed,{files,unknown});
+          console.log(JSON.stringify(plan,null,2));
+          writeFileSync(process.env.RUNNER_TEMP+'/main-specialized-plan.json',JSON.stringify(plan));
+          for(const k of ['install','oauth'])appendFileSync(process.env.GITHUB_OUTPUT,k+'='+plan[k]+'\n');
+          JS
+      - name: Install exact lockfile once
+        if: steps.plan.outputs.install == 'true'
+        run: npm ci
+      - name: Qualify selected exact main suites and browser proof
+        if: steps.plan.outputs.install == 'true'
+        timeout-minutes: 55
+        run: |
+          node --input-type=module <<'JS'
+          import {execFileSync} from 'node:child_process';
+          import {readFileSync} from 'node:fs';
+          const p=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/main-specialized-plan.json','utf8'));
+          const run=(cmd,args,env=process.env)=>execFileSync(cmd,args,{stdio:'inherit',env});
+          if(p.security)run(process.execPath,['scripts/runtime-security-gate.mjs']);
+          if(p.check)run('npm',['run','check','--',...p.syntax]);
+          else for(const file of p.syntax)run(process.execPath,['--check',file]);
+          if(!p.tests.length)throw Error('empty main specialized suite');
+          run(process.execPath,['--test',...p.tests]);
+          if(p.mediaBrowser)run(process.execPath,['scripts/verify-chat-media-browser.mjs'],{...process.env,MEL_TEST_BROWSER_PATH:'/usr/bin/google-chrome'});
+          if(p.full){
+            run('git',['switch','-c','candidate/linux-main-specialized-ci']);
+            run('npm',['test'],{...process.env,MEL_CI_TEST_PARALLEL:'2'});
+          }
+          JS
+  oauth:
+    needs: contracts
+    if: ${{ !cancelled() && needs.contracts.outputs.oauth != 'false' }}
+    uses: ./.github/workflows/companion-auth-bootstrap-ci.yml

@@ -108,7 +108,7 @@ test('GitHub OAuth client ID guard is enforced at every authorization boundary',
   assert.match(exchange, /isConfiguredGitHubOAuthClientId\(clientId\)/);
   assert.match(preflight, /isConfiguredGitHubOAuthClientId\(config\.vars\?\.GITHUB_OAUTH_CLIENT_ID\)/);
   assert.match(workflow, /tests\/companion-auth-github-client-id\.test\.mjs/);
-  const pushPaths = workflow.slice(workflow.indexOf('  push:'), workflow.indexOf('  workflow_call:'));
+  const pushPaths = readFileSync(new URL('../.github/workflows/linux-main-specialized-ci.yml', import.meta.url), 'utf8').split('permissions:')[0];
   const pullPaths = readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml', import.meta.url), 'utf8').split('  workflow_dispatch:')[0];
   assert.match(pushPaths, /tests\/companion-auth-github-client-id\.test\.mjs/);
   assert.match(pullPaths, /tests\/companion-auth-github-client-id\.test\.mjs/);

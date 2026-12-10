@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import {families} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,mainSpecializedPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 
 const workflows = [
   '.github/workflows/companion-auth-bootstrap-ci.yml',
@@ -19,7 +19,7 @@ test('Companion validation workflows coalesce pending runs per PR without cancel
 
 test('OAuth bootstrap runs on pull requests that change dependency or deploy preflight inputs', () => {
   const text = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
-  const push = text.slice(text.indexOf('  push:'), text.indexOf('  workflow_call:'));
+  const push = mainSpecializedPaths['companion-auth-bootstrap-ci'].map(p=>"      - '"+p+"'").join('\n');
   const entry = readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml', import.meta.url), 'utf8');
   const family = families.find(f=>f.name==='companion-auth-bootstrap-ci');
   assert.ok(family);
@@ -35,7 +35,7 @@ test('OAuth bootstrap runs on pull requests that change dependency or deploy pre
 
 test('OAuth automatic qualification runs once per feature PR and retains main pushes and manual recovery', () => {
   const text = readFileSync(new URL('../.github/workflows/companion-auth-bootstrap-ci.yml', import.meta.url), 'utf8');
-  const push = text.slice(text.indexOf('  push:'), text.indexOf('  workflow_call:'));
+  const push = mainSpecializedPaths['companion-auth-bootstrap-ci'].map(p=>"      - '"+p+"'").join('\n');
   const entry = readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml', import.meta.url), 'utf8');
   const family = families.find(f=>f.name==='companion-auth-bootstrap-ci');
   assert.ok(family);
@@ -44,7 +44,7 @@ test('OAuth automatic qualification runs once per feature PR and retains main pu
   assert.match(text,/^  workflow_call:/m);
   for(const p of family.paths)assert.ok(entry.includes("      - '"+p+"'"),p);
   const paths = s => [...s.matchAll(/^      - '([^']+)'$/gm)].map(m => m[1]).sort();
-  assert.match(push, /^  push:\n    branches: \[main\]\n    paths:/);
+  assert.doesNotMatch(text,/^  push:/m);
   assert.doesNotMatch(pull, /branches(?:-ignore)?:/);
   // Release-only contracts are covered on the PR and by exact-SHA candidate CI.
   const releaseContract = 'tests/release-weekly-heavy-proofs.test.mjs';
