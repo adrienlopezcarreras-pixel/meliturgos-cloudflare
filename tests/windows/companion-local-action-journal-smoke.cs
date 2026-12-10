@@ -223,6 +223,34 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>journal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,p.ClientHash,q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_UNTYPED_EFFECT_REJECTED");
             Reject(()=>effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,H('9'),q,b.NativeHash,b.EngineHash),"V2_MARKER_NATIVE_BAD_CLIENT");
             Check(Convert.ToBase64String(File.ReadAllBytes(markerPath))==Convert.ToBase64String(markerCipher)&&effectSnapshot==Snapshot(effectDir),"V2_MARKER_NATIVE_READ_ONLY");
+            // All mutations are confined to this synthetic temporary marker.
+            // Recompute the pin for each malformed plaintext so rejection
+            // exercises the parser/binding rather than the ciphertext hash.
+            string originalMarkerJson=markerJson.ToString();
+            Action<string,string> rejectMarker=(badJson,testName)=>{
+                byte[] badCipher=System.Security.Cryptography.ProtectedData.Protect(
+                    System.Text.Encoding.ASCII.GetBytes(badJson),null,
+                    System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                string badHash;
+                using(var badSha=System.Security.Cryptography.SHA256.Create())
+                    badHash=BitConverter.ToString(badSha.ComputeHash(badCipher)).Replace("-","").ToLowerInvariant();
+                File.WriteAllBytes(markerPath,badCipher);
+                try {
+                    Reject(()=>effectJournal.ReadImmediateMarkerTerminal(badHash,"fixture-device",77,1,p.ClientHash,q,b.NativeHash,b.EngineHash),testName);
+                    Check(Convert.ToBase64String(File.ReadAllBytes(markerPath))==Convert.ToBase64String(badCipher)&&
+                        effectSnapshot==Snapshot(effectDir),testName+"_NO_WRITE");
+                } finally { File.WriteAllBytes(markerPath,markerCipher); }
+            };
+            rejectMarker(originalMarkerJson+"\n","V2_MARKER_TRAILING_BYTES");
+            rejectMarker(originalMarkerJson.Replace("\"attempt\":1,","\"attempt\":01,"),"V2_MARKER_NONCANONICAL_NUMBER");
+            rejectMarker(originalMarkerJson.Replace("\"attempt\":1,","\"attempt\":1,\"attempt\":1,"),"V2_MARKER_DUPLICATE_FIELD");
+            rejectMarker(originalMarkerJson.Replace("PREPARED_UNCERTAIN_NO_REPLAY","TERMINAL_DURABLE"),"V2_MARKER_WRONG_STATE");
+            rejectMarker(originalMarkerJson.Replace("\"mode\":\"LOCAL_ONLY\"","\"mode\":\"REMOTE\""),"V2_MARKER_WRONG_MODE");
+            rejectMarker(originalMarkerJson.Replace("\"issued_unix\":1796820000","\"issued_unix\":1796820005"),"V2_MARKER_OUTSIDE_ORIGINAL_INTERVAL");
+            rejectMarker(originalMarkerJson.Replace("\"foreground_pid\":\"51\"","\"foreground_pid\":\"52\""),"V2_MARKER_CHANGED_PREPARATION");
+            var restoredMarker=effectJournal.ReadImmediateMarkerTerminal(markerHash,"fixture-device",77,1,p.ClientHash,q,b.NativeHash,b.EngineHash);
+            Check(restoredMarker.Revision==2&&restoredMarker.EvidenceHash==markerTerminal.EvidenceHash&&
+                effectSnapshot==Snapshot(effectDir),"V2_MARKER_VALID_AFTER_NEGATIVE_CASES");
 
             string failedEffectDir=Path.Combine(root,"immediate-v2-effect-failed");
             Directory.CreateDirectory(failedEffectDir);
