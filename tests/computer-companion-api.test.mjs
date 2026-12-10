@@ -1389,3 +1389,34 @@ test('historical server replay fence is explicit, immutable, survives row deleti
  assert.equal((await maybeHandleComputerApi(ownerRequest(route+'?expected_epoch='+epoch),env)).status,409);
  assert.equal(writes,1);
 });
+
+test('production historical anchor proof is read-only, exact and never grants reconciliation',async()=>{
+ const {CompanionHistoricalFenceRegistry}=await import('../src/devices/companion-historical-fence-registry.js');
+ const kv=new Map();
+ let writes=0,reads=0;
+ const registry=new CompanionHistoricalFenceRegistry({storage:{transaction:fn=>fn({get:async k=>{reads++;return kv.get(k)},put:async(k,v)=>{writes++;kv.set(k,v)},list:async()=>new Map(kv)})}});
+ const objectId='a'.repeat(64),epoch='b'.repeat(32);
+ const ns={idFromName:()=>({toString:()=>objectId}),get:()=>({fetch:(url,init)=>registry.fetch(new Request(url,init))})};
+ const env={MELITURGOS_USER:'adrien',MELITURGOS_PASSWORD:'test',COMPANION_HISTORICAL_FENCE_REGISTRY:ns,COMPANION_HISTORICAL_FENCE_REQUIRED:'true',COMPANION_HISTORICAL_FENCE_EPOCH:epoch};
+ const path='/api/computer/v1/historical-registry-active-proof', route=path+'?expected_object_id='+objectId+'&expected_epoch='+epoch;
+ const get=(p=route,e=env)=>maybeHandleComputerApi(ownerRequest(p),e);
+ assert.equal((await maybeHandleComputerApi(new Request('https://mel.test'+route),env)).status,403);
+ assert.equal((await maybeHandleComputerApi(ownerRequest(route,'POST',{}),env)).status,405);
+ for(const e of [{...env,MEL_RUNTIME_ENV:'preview'},{...env,MEL_PREVIEW_ISOLATED:'true'},{...env,COMPANION_HISTORICAL_FENCE_REQUIRED:'false'},{...env,COMPANION_HISTORICAL_FENCE_BOOTSTRAP:ns},{...env,COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED:'false'}])
+   assert.equal((await get(route,e)).status,409);
+ for(const p of [path,route+'&expected_epoch='+epoch,route+'&unknown=1'])
+   assert.equal((await get(p)).status,400);
+ assert.equal((await get(route.replace(objectId,'c'.repeat(64)))).status,409);
+ assert.equal((await get(route.replace(epoch,'c'.repeat(32)))).status,409);
+ assert.equal(reads,0);assert.equal(writes,0);
+ assert.equal((await get()).status,503);assert.equal(writes,0);
+ // Only a separate explicitly provisioned anchor can satisfy the proof.
+ const provision=await registry.fetch(new Request('https://historical-fence.internal/provision',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({epoch,decision:'INITIALIZE_NEW_EMPTY_REGISTRY'})}));
+ assert.equal(provision.status,200);assert.equal(writes,1);
+ const result=await get();
+ assert.equal(result.status,200);assert.equal(result.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await result.json(),{ok:true,schema:'via.companion.historical-active-proof.v1',object_id:objectId,epoch,anchor_verified:true,runtime_binding_required:true,read_only:true,server_replay_fence_installed:false,native_quiescence_proven:false,native_replay_fence_installed:false,persistent_effects_reviewed:false,reconciliation_authorized:false});
+ assert.equal(writes,1);
+ kv.clear();
+ assert.equal((await get()).status,503);assert.equal(writes,1);
+});
