@@ -22,6 +22,12 @@ on:
       - '.github/workflows/companion-local-execution-fence.yml'
       - 'tests/ci-validation-policy.test.mjs'
       - 'scripts/ci/companion-windows-runtime-scope.mjs'
+      - 'windows-companion/ViaLocalActionJournal.cs'
+      - 'windows-companion/ViaLocalActionReceiptContract.cs'
+      - 'tests/windows/companion-local-action-journal-smoke.cs'
+      - '.github/workflows/companion-local-action-journal.yml'
+      - '.github/workflows/companion-local-action-receipt-codec.yml'
+      - 'tests/windows/companion-local-action-receipt-contract-smoke.cs'
   workflow_dispatch:
 
 permissions:
@@ -43,7 +49,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
           node-version: '22'
-      - name: Select Windows runtime and fence scope
+      - name: Select Windows runtime, fence and journal scope
         id: scope
         env:
           CI_BASE: ${{ github.event.pull_request.base.sha }}
@@ -111,3 +117,29 @@ jobs:
         if: steps.scope.outputs.fence == 'true'
         shell: powershell
         run: .\tests\windows\companion-local-slot-quarantine.ps1
+
+      - name: Compile strict native codec and qualify synthetic protocol cases
+        if: steps.scope.outputs.journal == 'true'
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalReceiptCodecSmoke.exe'
+          $native = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-local-action-receipt-contract-smoke.cs').Path
+          & $csc /nologo /target:exe /main:ViaLocalActionReceiptContractSmoke /out:$test $native $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_RECEIPT_CODEC_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_RECEIPT_CODEC_CONTRACT_FAILED' }
+      - name: Compile isolated durable journal and qualify Windows fixtures
+        if: steps.scope.outputs.journal == 'true'
+        shell: powershell
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalActionJournalSmoke.exe'
+          $codec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $journal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
+          $smoke = (Resolve-Path 'tests\windows\companion-local-action-journal-smoke.cs').Path
+          & $csc /nologo /target:exe /reference:System.Security.dll /main:ViaLocalActionJournalSmoke /out:$test $codec $journal $smoke
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_COMPILE_FAILED' }
+          & $test
+          if ($LASTEXITCODE -ne 0) { throw 'LOCAL_ACTION_JOURNAL_CONTRACT_FAILED' }

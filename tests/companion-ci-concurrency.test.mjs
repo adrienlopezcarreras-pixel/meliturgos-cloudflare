@@ -111,13 +111,18 @@ test('native journal and codec changes do not request immediate MEL production r
   const windows = readFileSync(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
   assert.match(windows, /'windows-companion\/\*\*'/);
   const journal = readFileSync(new URL('../.github/workflows/companion-local-action-journal.yml', import.meta.url), 'utf8');
-  for (const p of nativePaths) assert.ok(journal.includes("'" + p + "'"), p);
+  const runtime = readFileSync(new URL('../.github/workflows/companion-windows-runtime-ci.yml', import.meta.url), 'utf8');
+  for (const p of nativePaths) assert.ok(runtime.includes("'" + p + "'"), p);
+  assert.doesNotMatch(journal, /^  pull_request:/m);
 });
 
 test('native journal qualification cancels only superseded revisions of the same PR', () => {
   const journal = readFileSync(new URL('../.github/workflows/companion-local-action-journal.yml', import.meta.url), 'utf8');
-  assert.ok(journal.includes("group: companion-local-action-journal-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}"));
-  assert.ok(journal.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+  const runtime = readFileSync(new URL('../.github/workflows/companion-windows-runtime-ci.yml', import.meta.url), 'utf8');
+  assert.ok(runtime.includes("group: companion-windows-runtime-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}"));
+  assert.ok(runtime.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+  assert.ok(journal.includes("group: companion-local-action-journal-${{ github.run_id }}"));
+  assert.match(journal, /cancel-in-progress: false/);
   assert.match(journal, /^  workflow_dispatch:/m);
   assert.match(journal, /Compile strict native codec and qualify synthetic protocol cases/);
   assert.match(journal, /Compile isolated durable journal and qualify Windows fixtures/);
