@@ -201,9 +201,9 @@ internal static class ViaLocalActionJournalSmoke
             markerJson.Append(b.ActionId).Append("\",\"attempt\":1,\"payload_sha256\":\"").Append(b.PayloadHash)
                 .Append("\",\"target_sha256\":\"").Append(b.TargetHash).Append("\",\"context_sha256\":\"").Append(b.ContextHash)
                 .Append("\",\"native_nonce\":\"").Append(p.Nonce).Append("\",\"engine_pid\":77,\"engine_session\":1,\"issued_unix\":1796820000,\"mode\":\"LOCAL_ONLY\",\"activation_fields\":{");
-            for(int i=0;i<markerNames.Length;i++) {
-                if(i!=0)markerJson.Append(",");
-                markerJson.Append("\"").Append(markerNames[i]).Append("\":\"").Append(engineFields[i]).Append("\"");
+            for(int markerIndex=0;markerIndex<markerNames.Length;markerIndex++) {
+                if(markerIndex!=0)markerJson.Append(",");
+                markerJson.Append("\"").Append(markerNames[markerIndex]).Append("\":\"").Append(engineFields[markerIndex]).Append("\"");
             }
             markerJson.Append("}}");
             byte[] markerCipher=System.Security.Cryptography.ProtectedData.Protect(System.Text.Encoding.ASCII.GetBytes(markerJson.ToString()),
