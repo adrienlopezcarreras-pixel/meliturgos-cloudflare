@@ -1061,6 +1061,7 @@ function max2LocalAdmissionText(admission){
     LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED:'contrat des empreintes requis',COMPANION_REMOTE_ACCESS_DISABLED:'accès Companion désactivé',
     MAX2_LOCAL_PC_NOT_READY:'PC non prêt',MAX2_LOCAL_DEVICE_UNVERIFIED:'PC non vérifié',
     MAX2_LOCAL_READINESS_UNAVAILABLE:'état local indisponible',
+    MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED:'journal COMPANION à réconcilier avant tout nouveau calcul',
     LOCAL_DB_UNAVAILABLE:'base locale indisponible',COMPANION_OFFLINE_OR_NOT_AUTHORIZED:'Companion hors ligne ou non autorisé',
     COMPUTE_PROFILE_DISABLED:'profil de calcul désactivé',COMPANION_UNAVAILABLE:'Companion indisponible',
     PC_PRIORITY:'priorité au PC ou alimentation sur batterie',INSUFFICIENT_FREE_RAM:'mémoire disponible insuffisante',
