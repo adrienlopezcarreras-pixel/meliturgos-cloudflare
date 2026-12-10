@@ -234,6 +234,11 @@ internal static class ViaLocalStatusIpcSmoke
             catch(InvalidOperationException){missingSourceDenied=true;}
             Check(missingSourceDenied,"RECEIPT_WITHOUT_DURABLE_SOURCE_ACCEPTED");
             Console.WriteLine("PASS RECEIPT_WITHOUT_DURABLE_SOURCE_DENIED");
+            bool missingProducerDenied=false;
+            try { using(var invalid=ViaLocalStatusIpc.CreateProducerReceiptConsultation(hash,hash,hash,hash,hash,hash,hash,null,null)){} }
+            catch(ArgumentNullException){missingProducerDenied=true;}
+            Check(missingProducerDenied,"PRODUCER_RECEIPT_WITHOUT_JOURNAL_ACCEPTED");
+            Console.WriteLine("PASS PRODUCER_RECEIPT_WITHOUT_JOURNAL_DENIED");
             using(var key=CngKey.Create(CngAlgorithm.ECDsaP256))using(var pub=CngKey.Import(key.Export(CngKeyBlobFormat.EccPublicBlob),CngKeyBlobFormat.EccPublicBlob)){
                 if(Process.GetCurrentProcess().SessionId==0){
                     bool denied=false;try{using(var invalid=new ViaLocalStatusIpc(name,hash,key,()=>new[]{"1.5.43","READY"})){}}
