@@ -889,7 +889,10 @@ const waitReasons=new Set([
 const reason=d.local_readiness==='READY'
  ? (d.reason==='LOCAL_ADMISSION_METADATA_READY'?'LOCAL_ADMISSION_METADATA_READY':'UNCLASSIFIED_READY_REASON')
  : (waitReasons.has(d.reason)?d.reason:'UNCLASSIFIED_WAIT_REASON');
-console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_readiness,reason,
+const lightDetails=new Set(['OWNER_PROFILE_NOT_LIGHT','EFFECTIVE_PROFILE_NOT_LIGHT','CPU_SAMPLE_INVALID','CPU_AT_OR_ABOVE_TARGET','IDLE_SLOT_NOT_CONFIRMED']);
+const reason_detail=d.local_readiness==='WAIT'&&reason==='LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE'
+ ? (lightDetails.has(d.reason_detail)?d.reason_detail:'UNCLASSIFIED_LIGHT_DETAIL'):null;
+console.log(JSON.stringify({proof:'MAX2_LOCAL_ADMISSION_METADATA',state:d.local_readiness,reason,reason_detail,
  mode_selected:d.mode_selected===true,mode_marker_scope:'REQUEST_ENV_ONLY',runtime_enabled:d.runtime_enabled===true,
  local_runtime_enabled:d.local_runtime_enabled===true,production_readiness:false}));
 NODE
