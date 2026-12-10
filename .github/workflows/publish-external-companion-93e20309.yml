@@ -1,0 +1,194 @@
+name: Publish externally signed Companion (owner only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/publish-external-companion-93e20309.yml'
+  workflow_dispatch:
+    inputs:
+      draft_id:
+        description: Numeric ID of owner draft containing the exact ZIP and metadata
+        required: true
+        type: string
+      approval:
+        description: Type PUBLISH_EXTERNAL_COMPANION_93E20309
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: companion-external-signed-93e20309
+  cancel-in-progress: false
+jobs:
+  qualify:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Parse publication PowerShell and assert read-only PR gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = '.github/workflows/publish-external-companion-93e20309.yml'
+          $yaml = Get-Content -Raw -LiteralPath $p
+          $lines = @($yaml -split '\r?\n')
+          $marker = '      - name: Validate owner draft, qualify native signatures and publish'
+          $offset = [Array]::IndexOf($lines,$marker)
+          if ($offset -lt 0) { throw 'PUBLICATION_TEST_MARKER_MISSING' }
+          $publish = @($lines | Select-Object -Skip $offset)
+          $run = [Array]::IndexOf($publish,'        run: |')
+          if ($run -lt 0) { throw 'PUBLICATION_TEST_SCRIPT_MISSING' }
+          $body = (($publish | Select-Object -Skip ($run+1) | ForEach-Object { if ($_ -ne '') { if (!$_.StartsWith('          ')) { throw 'PUBLICATION_TEST_INDENT' }; $_.Substring(10) } }) -join [Environment]::NewLine)
+          $tokens = $null; $errors = $null
+          [void][Management.Automation.Language.Parser]::ParseInput($body,[ref]$tokens,[ref]$errors)
+          if (@($errors).Count) { $errors | Out-String | Write-Host; throw 'PUBLICATION_TEST_PARSE_FAILED' }
+          $gate = "    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.approval == 'PUBLISH_EXTERNAL_COMPANION_93E20309'"
+          if ($lines -cnotcontains $gate) { throw 'PUBLICATION_TEST_OWNER_GATE' }
+          foreach ($pin in @('PACKAGE_SHA256: 8305e199edf220bbbab189934a9dae570eb5c171815193eadee76d8e66bad50a','METADATA_SHA256: 339f449ee3f23cd40e6284b818a371854d86b6f189400cefd368a1c4d3dafdda','ENGINE_SHA256: bedc7d1fa88421fc931c9a7f164d98228205e0d54ce8d071e5ec77b683b5bd41')) {
+            if ($lines -cnotcontains ('      ' + $pin)) { throw 'PUBLICATION_TEST_PIN_MISSING' }
+          }
+          if ($body.IndexOf('EXTERNAL_RELEASE_READBACK_MISMATCH') -lt 0 -or $body.IndexOf('EXTERNAL_RELEASE_READBACK_MISMATCH') -ge $body.IndexOf('--method PATCH')) { throw 'PUBLICATION_TEST_READBACK_ORDER' }
+          Write-Host 'EXTERNAL_PUBLICATION_SCRIPT_SYNTAX_AND_GATE=PASS'
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && inputs.approval == 'PUBLISH_EXTERNAL_COMPANION_93E20309'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    env:
+      DRAFT_ID: ${{ inputs.draft_id }}
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_SHA: 93e20309451f3dcfbe477e7f7fcce106fb4989ac
+      VERSION: 2.3.23
+      RELEASE_TAG: mel-companion-windows-v2.3.23-93e20309451f
+      PACKAGE_SHA256: 8305e199edf220bbbab189934a9dae570eb5c171815193eadee76d8e66bad50a
+      METADATA_SHA256: 339f449ee3f23cd40e6284b818a371854d86b6f189400cefd368a1c4d3dafdda
+      ENGINE_SHA256: bedc7d1fa88421fc931c9a7f164d98228205e0d54ce8d071e5ec77b683b5bd41
+      PUBLISHER: 65137AB5DD46893F01B4995DA97B0443AB442849
+      CERT_SHA256: dc858aad2466a535debd23f78c4408e018dde66033e2e2fe85b471e6cf451290
+    steps:
+      - name: Checkout approved historical source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 93e20309451f3dcfbe477e7f7fcce106fb4989ac
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate owner draft, qualify native signatures and publish
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          if ($env:GITHUB_ACTOR -cne $env:GITHUB_REPOSITORY_OWNER -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:DRAFT_ID -cnotmatch '^[1-9][0-9]{0,18}$' -or
+              $env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'EXTERNAL_RELEASE_OWNER_GATE' }
+          if ((git rev-parse HEAD) -cne $env:SOURCE_SHA -or $LASTEXITCODE) { throw 'EXTERNAL_RELEASE_SOURCE' }
+          git merge-base --is-ancestor $env:SOURCE_SHA refs/remotes/origin/main
+          if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_NOT_ANCESTOR' }
+          function Assert-NoTag {
+            $refs = gh api "repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+            if ($LASTEXITCODE -or @($refs | Where-Object ref -ceq "refs/tags/$env:RELEASE_TAG").Count -ne 0) { throw 'EXTERNAL_RELEASE_TAG_EXISTS_OR_UNVERIFIED' }
+          }
+          Assert-NoTag
+          if ($PSVersionTable.PSVersion -lt [version]'7.4') { throw 'EXTERNAL_RELEASE_BINARY_REDIRECTION_UNAVAILABLE' }
+          function Hash([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
+          $endpoint = "repos/$env:GITHUB_REPOSITORY/releases/$env:DRAFT_ID"
+          function Read-Draft {
+            $r = gh api $endpoint | ConvertFrom-Json
+            if ($LASTEXITCODE -or $r.id.ToString() -cne $env:DRAFT_ID -or $r.draft -ne $true -or $r.prerelease -ne $false -or
+                $r.tag_name -cne $env:RELEASE_TAG -or $r.target_commitish -cne $env:SOURCE_SHA -or
+                $r.author.login -cne $env:GITHUB_REPOSITORY_OWNER) { throw 'EXTERNAL_RELEASE_DRAFT_MISMATCH' }
+            return $r
+          }
+          $draft = Read-Draft
+          $names = @('MEL-Windows-2.3.23.zip','MEL-Windows-2.3.23.release.json')
+          if (@($draft.assets).Count -ne 2) { throw 'EXTERNAL_RELEASE_DRAFT_INVENTORY' }
+          foreach ($n in $names) {
+            if (@($draft.assets | Where-Object { $_.name -ceq $n -and $_.state -eq 'uploaded' }).Count -ne 1) { throw 'EXTERNAL_RELEASE_DRAFT_INVENTORY' }
+          }
+          $inputIds = @($draft.assets | ForEach-Object { $_.id } | Sort-Object)
+          $work = Join-Path $env:RUNNER_TEMP 'owner-external-companion'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          function Download-Asset($release,[string]$name,[string]$destination) {
+            $assets = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' })
+            if ($assets.Count -ne 1 -or $assets[0].id.ToString() -cnotmatch '^[1-9][0-9]{0,18}$' -or
+                $assets[0].size -le 0 -or $assets[0].size -gt 256MB) { throw 'EXTERNAL_RELEASE_ASSET_INVALID' }
+            $target = Join-Path $destination $name
+            if (Test-Path -LiteralPath $target) { throw 'EXTERNAL_RELEASE_DOWNLOAD_EXISTS' }
+            gh api "repos/$env:GITHUB_REPOSITORY/releases/assets/$($assets[0].id)" -H 'Accept: application/octet-stream' > $target
+            if ($LASTEXITCODE -or (Get-Item -LiteralPath $target).Length -ne $assets[0].size) { throw 'EXTERNAL_RELEASE_DOWNLOAD_FAILED' }
+          }
+          foreach ($n in $names) { Download-Asset $draft $n $work }
+          $zip = Join-Path $work $names[0]
+          $meta = Join-Path $work $names[1]
+          if ((Hash $zip) -cne $env:PACKAGE_SHA256 -or (Hash $meta) -cne $env:METADATA_SHA256) { throw 'EXTERNAL_RELEASE_PIN_MISMATCH' }
+          python scripts/verify-windows-release-package.py --zip $zip --metadata $meta --sha $env:SOURCE_SHA --version $env:VERSION
+          if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_PACKAGE_INVALID' }
+          $stage = Join-Path $work 'stage'
+          Expand-Archive -LiteralPath $zip -DestinationPath $stage
+          $engine = Join-Path $stage 'MEL-Computer-Companion.ps1'
+          if ((Hash $engine) -cne $env:ENGINE_SHA256) { throw 'EXTERNAL_RELEASE_ENGINE_PIN_MISMATCH' }
+          $raw = [IO.File]::ReadAllBytes($engine)
+          # Read the Git blob, not a Windows checkout that may translate LF to CRLF.
+          $sourcePath = Join-Path $work 'source-engine.bin'
+          git show "${env:SOURCE_SHA}:assets/MEL-Computer-Companion.ps1" > $sourcePath
+          if ($LASTEXITCODE -or (Hash $sourcePath) -cne '8e5f04d029c6bed3d2b8d309c2562722bac0c62ae1612a66ad7ca1e77008b196') { throw 'EXTERNAL_RELEASE_SOURCE_BLOB_MISMATCH' }
+          $source = [IO.File]::ReadAllBytes($sourcePath)
+          $h = [Security.Cryptography.SHA256]::Create()
+          try {
+            if ($raw.Length -le $source.Length -or
+                [Convert]::ToHexString($h.ComputeHash($raw,0,$source.Length)) -cne [Convert]::ToHexString($h.ComputeHash($source))) {
+              throw 'EXTERNAL_RELEASE_ENGINE_SOURCE_MISMATCH'
+            }
+          } finally { $h.Dispose() }
+          $certificate = (Get-AuthenticodeSignature -LiteralPath $engine).SignerCertificate
+          if ($null -eq $certificate -or $certificate.Thumbprint -cne $env:PUBLISHER -or
+              [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($certificate.RawData)).ToLowerInvariant() -cne $env:CERT_SHA256 -or
+              $certificate.Subject -cne $certificate.Issuer) { throw 'EXTERNAL_RELEASE_CERTIFICATE_PIN_MISMATCH' }
+          # Trust only the pinned public certificate on the disposable hosted runner.
+          $stores = @()
+          try {
+            foreach ($name in @('Root','TrustedPublisher')) {
+              $s = [Security.Cryptography.X509Certificates.X509Store]::new($name,'LocalMachine')
+              $s.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+              if (@($s.Certificates | Where-Object Thumbprint -eq $env:PUBLISHER).Count) { $s.Close(); throw 'EXTERNAL_RELEASE_CERT_ALREADY_TRUSTED' }
+              $stores += $s
+              $s.Add($certificate)
+            }
+            & ./scripts/verify-windows-release.ps1 -PackageDir $work -Version $env:VERSION -SourceSha $env:SOURCE_SHA -ExpectedSignerThumbprint $env:PUBLISHER -ExpectedSignedEngineSha256 $env:ENGINE_SHA256
+            $engineOut = Join-Path $work 'signed-engine'
+            & ./scripts/stage-windows-release-engine.ps1 -StageDir $stage -MetadataPath $meta -PackagePath $zip -SourceSha $env:SOURCE_SHA -Version $env:VERSION -OutputDir $engineOut
+            python scripts/verify-windows-release-package.py --zip $zip --metadata $meta --sha $env:SOURCE_SHA --version $env:VERSION --engine-stage $engineOut
+            if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_ENGINE_RECEIPT_INVALID' }
+          } finally {
+            foreach ($s in $stores) { try { $s.Remove($certificate) } finally { $s.Close() } }
+          }
+          $again = Read-Draft
+          if ((@($again.assets | ForEach-Object { $_.id } | Sort-Object) -join ',') -cne ($inputIds -join ',')) { throw 'EXTERNAL_RELEASE_DRAFT_CHANGED' }
+          gh release upload $env:RELEASE_TAG (Join-Path $engineOut 'MEL-Computer-Companion.ps1') (Join-Path $engineOut 'signed-engine-receipt.json') --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_RECEIPT_UPLOAD_FAILED' }
+          $again = Read-Draft
+          if (@($again.assets).Count -ne 4 -or @($again.assets | Where-Object { $_.id -in $inputIds }).Count -ne 2) { throw 'EXTERNAL_RELEASE_FINAL_INVENTORY' }
+          $check = Join-Path $work 'readback'
+          New-Item -ItemType Directory -Path $check | Out-Null
+          foreach ($n in @($names + 'MEL-Computer-Companion.ps1' + 'signed-engine-receipt.json')) {
+            Download-Asset $again $n $check
+            $original = if ($n -in $names) { Join-Path $work $n } else { Join-Path $engineOut $n }
+            if ((Hash (Join-Path $check $n)) -cne (Hash $original)) { throw 'EXTERNAL_RELEASE_READBACK_MISMATCH' }
+          }
+          $final = Read-Draft
+          if ((@($final.assets | ForEach-Object { $_.id } | Sort-Object) -join ',') -cne (@($again.assets | ForEach-Object { $_.id } | Sort-Object) -join ',')) { throw 'EXTERNAL_RELEASE_DRAFT_CHANGED' }
+          Assert-NoTag
+          gh api $endpoint --method PATCH -F draft=false -f make_latest=false | Out-Null
+          if ($LASTEXITCODE) { throw 'EXTERNAL_RELEASE_PUBLICATION_FAILED' }
+          $published = gh api $endpoint | ConvertFrom-Json
+          if ($LASTEXITCODE -or $published.draft -ne $false -or $published.tag_name -cne $env:RELEASE_TAG -or
+              (@($published.assets | ForEach-Object { $_.id } | Sort-Object) -join ',') -cne (@($final.assets | ForEach-Object { $_.id } | Sort-Object) -join ',')) {
+            throw 'EXTERNAL_RELEASE_PUBLICATION_UNVERIFIED'
+          }
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/$env:RELEASE_TAG" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $tag.ref -cne "refs/tags/$env:RELEASE_TAG" -or $tag.object.type -cne 'commit' -or $tag.object.sha -cne $env:SOURCE_SHA) { throw 'EXTERNAL_RELEASE_PUBLISHED_TAG_UNVERIFIED' }
+          Write-Host 'EXTERNAL_COMPANION_RELEASE_PUBLISHED=PASS'
