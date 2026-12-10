@@ -268,6 +268,32 @@ async function historicalRegistryBootstrap(request,env){
  return reply({ok:true,schema:b.schema,anchor_verified:true,runtime_enabled:false,reconciliation_authorized:false});
 }
 
+// Read-only production acceptance proof. Never initialize or repair a missing
+// anchor here; exact externally pinned object and epoch are required.
+async function historicalRegistryActiveProof(request,env,url){
+ const reply=(body,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store"}});
+ if(!authenticatedPrimaryPowerShellOwner(request,env))return reply({ok:false,code:"HISTORICAL_REVIEW_PRIMARY_OWNER_REQUIRED"},403);
+ if(request.method!=="GET")return reply({ok:false,code:"HISTORICAL_FENCE_METHOD"},405);
+ if(env.MEL_RUNTIME_ENV==="preview"||env.MEL_PREVIEW_ISOLATED==="true"||
+    env.COMPANION_HISTORICAL_FENCE_REQUIRED!=="true"||
+    ["COMPANION_HISTORICAL_FENCE_BOOTSTRAP","COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED","COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID","COMPANION_HISTORICAL_FENCE_BOOTSTRAP_EPOCH"].some(k=>env[k]!=null))
+  return reply({ok:false,code:"HISTORICAL_ACTIVE_PROOF_DISABLED"},409);
+ const objects=url.searchParams.getAll("expected_object_id"),epochs=url.searchParams.getAll("expected_epoch");
+ if([...url.searchParams.keys()].length!==2||objects.length!==1||epochs.length!==1||
+    !/^[a-f0-9]{64}$/.test(objects[0])||!/^[a-f0-9]{32}$/.test(epochs[0]))
+  return reply({ok:false,code:"HISTORICAL_ACTIVE_PROOF_EXACT_PINS_REQUIRED"},400);
+ const ns=env.COMPANION_HISTORICAL_FENCE_REGISTRY;
+ const objectId=historicalFenceBootstrapObjectId(ns),epoch=env.COMPANION_HISTORICAL_FENCE_EPOCH;
+ if(!objectId||objectId!==objects[0]||epoch!==epochs[0])
+  return reply({ok:false,code:"HISTORICAL_ACTIVE_PROOF_IDENTITY_MISMATCH"},409);
+ const anchor=await inspectHistoricalFenceAnchor(ns,epoch);
+ if(!anchor.ok)return reply({ok:false,code:"HISTORICAL_REGISTRY_UNAVAILABLE"},503);
+ return reply({ok:true,schema:"via.companion.historical-active-proof.v1",
+   object_id:objectId,epoch,anchor_verified:true,runtime_binding_required:true,
+   read_only:true,server_replay_fence_installed:false,native_quiescence_proven:false,
+   native_replay_fence_installed:false,persistent_effects_reviewed:false,reconciliation_authorized:false});
+}
+
 async function historicalReplayFence(request,env,url){
  const owner=authenticatedPrimaryPowerShellOwner(request,env);
  if(!owner)return json({ok:false,code:"HISTORICAL_REVIEW_PRIMARY_OWNER_REQUIRED"},403);
@@ -2076,6 +2102,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.archiveDevice&&request.method==="POST")return ownerArchiveDevice(request,env);
  if(url.pathname===COMPUTER_ROUTES.status&&request.method==="GET")return ownerStatus(request,env,url);
  if(url.pathname===COMPUTER_API_BASE+"/historical-registry-bootstrap")return historicalRegistryBootstrap(request,env);
+ if(url.pathname===COMPUTER_API_BASE+"/historical-registry-active-proof")return historicalRegistryActiveProof(request,env,url);
  if(url.pathname===COMPUTER_API_BASE+"/historical-replay-fence")return historicalReplayFence(request,env,url);
  if(url.pathname==="/api/computer/v1/mission-inventory"&&request.method==="GET")return ownerMissionInventory(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.commands&&request.method==="POST")return ownerCommand(request,env);
