@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {awaitStableMain,QUIET_MS,MAX_WAIT_MS,POLL_MS,FINISH_GRACE_MS,MAX_RELATION_CHECKS,hasAdvancedQualification} from '../scripts/ci/candidate-sync-coalescence.mjs';
+import {awaitStableMain,QUIET_MS,MAX_WAIT_MS,POLL_MS,FINISH_GRACE_MS,MAX_RELATION_CHECKS,hasAdvancedQualification,noopSnapshot} from '../scripts/ci/candidate-sync-coalescence.mjs';
 const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40);
 async function simulate(readRefs,opts={}){
  let time=0;const sleeps=[];
@@ -11,6 +11,7 @@ async function simulate(readRefs,opts={}){
 test('already synchronized refs consume no debounce runner time',async()=>{
  const p=await simulate(()=>({main:a,candidate:a}));
  assert.equal(p.reason,'already-synchronized');assert.equal(p.elapsed,0);assert.deepEqual(p.sleeps,[]);
+ assert.equal(noopSnapshot(p),'noop_main='+a+'\nnoop_candidate='+a+'\n');
 });
 test('single merge waits only the configured quiet window',async()=>{
  const p=await simulate(()=>({main:b,candidate:a}));
@@ -122,4 +123,22 @@ test('candidate movement rechecks ancestry with a fixed fetch budget',async()=>{
   readRelation:async()=>{mainChecks++;return 'fast-forward';}
  });
  assert.equal(storm.reason,'bounded');assert.equal(storm.elapsed,MAX_WAIT_MS);assert.equal(mainChecks,1);
+});
+
+test('equal-ref shortcut carries both refs to the existing writer revalidation',async()=>{
+ const p=await simulate(time=>({main:b,candidate:time<45_000?a:b}));
+ assert.equal(noopSnapshot(p),'noop_main='+b+'\nnoop_candidate='+b+'\n');
+ const changed=await simulate(()=>({main:c,candidate:b}));
+ assert.equal(changed.elapsed,QUIET_MS);assert.equal(noopSnapshot(changed),'');
+});
+test('only valid early exit snapshots generate writer proof outputs',()=>{
+ for(const reason of ['proven-noop-contains-main','proven-noop-diverged']){
+  assert.equal(noopSnapshot({reason,main:b,candidate:a}),'noop_main='+b+'\nnoop_candidate='+a+'\n');
+ }
+ for(const p of [{reason:'already-synchronized',main:a,candidate:b},{reason:'already-synchronized',main:a},{reason:'quiet',main:a,candidate:b},{reason:'proven-noop-other',main:a,candidate:b},{reason:'proven-noop-diverged',main:a,candidate:a}]){
+  assert.equal(noopSnapshot(p),'');
+ }
+ const source=readFileSync(new URL('../scripts/ci/candidate-sync-coalescence.mjs',import.meta.url),'utf8');
+ assert.match(source,/const snapshot=noopSnapshot\(result\);/);
+ assert.match(source,/if\(process\.env\.GITHUB_OUTPUT&&snapshot\)appendFileSync\(process\.env\.GITHUB_OUTPUT,snapshot\)/);
 });

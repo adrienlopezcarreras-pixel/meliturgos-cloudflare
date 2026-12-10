@@ -21,7 +21,7 @@ export async function awaitStableMain({readRefs, sleep=delay, now=Date.now, quie
  let refs=await read(),last=refs.main,changedAt=start;
  while(true){
   const elapsed=now()-start;
-  if(refs.main===refs.candidate)return {reason:'already-synchronized',main:refs.main,elapsed};
+  if(refs.main===refs.candidate)return {reason:'already-synchronized',main:refs.main,candidate:refs.candidate,elapsed};
   // Advisory optimization only. Verify both remote refs again before
   // returning early; the actual writer rechecks ancestry independently.
   // A candidate update can make the pending fast-forward unnecessary.
@@ -87,8 +87,17 @@ function readVerifiedRelation(refs){
  if(ancestor(refs.candidate,refs.main))return 'fast-forward';
  return 'diverged';
 }
+// All early exits, including equality, must bind both refs for the writer's
+// existing stale-proof check. Otherwise a main push in the gap bypasses batching.
+export function noopSnapshot(result){
+ if(!result||!SHA.test(result.main||'')||!SHA.test(result.candidate||''))return '';
+ const equal=result.reason==='already-synchronized'&&result.main===result.candidate;
+ const ancestry=['proven-noop-contains-main','proven-noop-diverged'].includes(result.reason)&&result.main!==result.candidate;
+ return equal||ancestry?'noop_main='+result.main+'\nnoop_candidate='+result.candidate+'\n':'';
+}
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
  const result=await awaitStableMain({readRefs:readRemoteRefs,readActiveRuns,readRelation:process.env.CANDIDATE_FORCE_DEBOUNCE==='1'?async()=>null:readVerifiedRelation});
  console.log('CANDIDATE_MAIN_COALESCENCE '+JSON.stringify(result));
- if(process.env.GITHUB_OUTPUT&&result.reason.startsWith('proven-noop-'))appendFileSync(process.env.GITHUB_OUTPUT,'noop_main='+result.main+'\nnoop_candidate='+result.candidate+'\n');
+ const snapshot=noopSnapshot(result);
+ if(process.env.GITHUB_OUTPUT&&snapshot)appendFileSync(process.env.GITHUB_OUTPUT,snapshot);
 }
