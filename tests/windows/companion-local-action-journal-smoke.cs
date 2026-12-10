@@ -102,7 +102,17 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(journal,held,t,p,c,H('5'),H('6'),8,p.ValidUntil,context),"V2_PREPARED_EXPIRED_NO_ADMISSION");
             Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(journal,held,t,p,c,H('5'),H('6'),8,now,H('9')),"V2_PREPARED_WRONG_CONTEXT");
             Check(genesis==Snapshot(dir),"V2_PREPARED_REJECTIONS_NO_WRITE");
-            var admitted=begin();
+            string[] engineFields={"12345","42","43","1","134000000000000000",H('1'),H('2'),H('a'),"1",
+                "1796820000000","1796820005000",evidence[1],H('e'),H('f'),H('3'),"54321","51","52","134000000000000100"};
+            Func<ViaLocalActionJournal.ProducerAdmission> engineBegin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(
+                journal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
+            Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(journal,held,new string[22],p.Nonce,c,H('5'),H('6'),8,now,context),"V2_ENGINE_REJECT_LEGACY_SHAPE");
+            engineFields[0]="012345";Reject(()=>engineBegin(),"V2_ENGINE_REJECT_NONCANONICAL_DECIMAL");engineFields[0]="12345";
+            engineFields[1]="2147483648";Reject(()=>engineBegin(),"V2_ENGINE_REJECT_INT_OVERFLOW");engineFields[1]="42";
+            engineFields[8]="2";Reject(()=>engineBegin(),"V2_ENGINE_REJECT_RETRY");engineFields[8]="1";
+            engineFields[11]=H('9');Reject(()=>engineBegin(),"V2_ENGINE_REJECT_CONSENT_SUBSTITUTION");engineFields[11]=evidence[1];
+            Check(genesis==Snapshot(dir),"V2_ENGINE_REJECTIONS_NO_WRITE");
+            var admitted=engineBegin();
             Reject(()=>begin(),"V2_PREPARED_SECOND_ADMISSION_REFUSED");
             Check(admitted.Intent.Revision==1,"V2_NATIVE_BEGIN_DURABLE");
             Reject(()=>journal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_PENDING_NOT_TERMINAL");
@@ -114,6 +124,22 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>admitted.Complete(synthetic),"V2_NATIVE_SECOND_TERMINAL_REFUSED");
             Reject(()=>journal.PrepareProducerTerminal(q,H('9'),b.EngineHash,77,1,now/1000),"V2_NATIVE_WRONG_BINARY_REFUSED");
             Check(Snapshot(dir)==committed,"V2_NATIVE_READ_ONLY_AND_NO_REWRITE");
+            int calls=0;
+            Func<ViaLocalActionJournal.TerminalCandidate,bool> verifier=candidate=>{
+                calls++;
+                byte[] copy=candidate.CopyEvidence();
+                bool same=Convert.ToBase64String(copy)==Convert.ToBase64String(synthetic);
+                copy[0]=0;
+                return same&&candidate.Revision==2&&candidate.Intent.ContextHash==context;
+            };
+            var verified=journal.ReadVerifiedProducerTerminal(q,b.NativeHash,b.EngineHash,verifier);
+            Check(calls==1&&verified.Revision==2&&Convert.ToBase64String(verified.CopyEvidence())==Convert.ToBase64String(synthetic),"V2_VERIFIED_SOURCE_EXACT_IMMUTABLE");
+            Reject(()=>journal.ReadVerifiedProducerTerminal(q,b.NativeHash,b.EngineHash,null),"V2_SOURCE_REQUIRES_VERIFIER");
+            Reject(()=>journal.ReadVerifiedProducerTerminal(q,b.NativeHash,b.EngineHash,_=>false),"V2_SOURCE_REJECTS_UNVERIFIED");
+            Reject(()=>journal.ReadVerifiedProducerTerminal(q,H('9'),b.EngineHash,verifier),"V2_SOURCE_REJECTS_WRONG_PIN");
+            var wrongQuery=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,H('9'));
+            Reject(()=>journal.ReadVerifiedProducerTerminal(wrongQuery,b.NativeHash,b.EngineHash,verifier),"V2_SOURCE_REJECTS_WRONG_CONTEXT");
+            Check(calls==1&&Snapshot(dir)==committed,"V2_SOURCE_REJECTIONS_NO_WRITE_OR_VERIFIER_BYPASS");
         }
     }
 
