@@ -6731,6 +6731,11 @@ function Complete-ViaLocalImmediateProducerObservation($Prepared,[long]$StartedU
   $arguments=New-Object 'object[]' 4
   $arguments[0]=[string[]]@($bound.fields.Values);$arguments[1]=[string]$record.native_nonce
   $arguments[2]=$StartedUnixMs;$arguments[3]=$after
+  # Windows PowerShell may wrap arrays allocated via New-Object in PSObject.
+  # Reflection requires CLR arrays, never the extended wrapper.
+  for ($i=0;$i -lt $arguments.Length;$i++) {
+    if ($null -ne $arguments[$i]) { $arguments[$i]=$arguments[$i].PSObject.BaseObject }
+  }
   return $complete.Invoke($producer.PSObject.BaseObject,$arguments)
 }
 
