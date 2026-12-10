@@ -2210,7 +2210,7 @@ class PermissionsForm : Form
         }
         int pathHeadingY=755;
         installedApps=new CheckBox {
-            Text="Applications installées : pilotage des exécutables identifiés dans le catalogue Windows (PowerShell séparé)",
+            Text="Applications du catalogue Windows (PowerShell reste soumis à sa case dédiée)",
             Checked=MelApp.ConfigBool("allow_installed_apps"),
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
             Size=new Size(740,52),Location=new Point(24,366)
