@@ -1,5 +1,5 @@
 import {pathToFileURL} from 'node:url';
-import {observeProductionProvenance} from './read-production-provenance.mjs';
+import {observeProductionProvenance,stableProductionVersionId} from './read-production-provenance.mjs';
 import {inspectHistoricalFenceRelease} from './companion-historical-fence-release-policy.mjs';
 
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -19,7 +19,21 @@ export async function readHistoricalReleaseRecovery({
  if(!/^[a-f0-9]{32}$/.test(accountId||'')||typeof apiToken!=='string'||!apiToken)
    throw fail('RECOVERY_READONLY_CREDENTIAL_REQUIRED');
  if(!/^[A-Za-z0-9._~+\/-]+=*$/.test(apiToken))throw fail('RECOVERY_READONLY_CREDENTIAL_FORMAT_INVALID');
- const options={accountId,apiToken,fetchImpl};
+ // A changed deployment observed by the inner guard remains a veto even
+ // if a subsequent transport retry observes the expected version again.
+ let pinLost=false;
+ const deploymentUrl='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/scripts/meliturgos/deployments';
+ const pinnedFetch=async(url,init)=>{
+   const response=await fetchImpl(url,init);
+   if(String(url)===deploymentUrl&&response.ok){
+     let body;
+     try{body=await response.clone().json();}catch{return response;}
+     try{if(stableProductionVersionId(body)!==expectedCurrentVersion)pinLost=true;}
+     catch{pinLost=true;}
+   }
+   return response;
+ };
+ const options={accountId,apiToken,fetchImpl:pinnedFetch};
  function requireIdentity(proof){
    if(proof?.proof_source!=='live-worker-and-cloudflare-deployment'||
       proof.cloudflare_version_id!==expectedCurrentVersion||proof.deployed_sha!==expectedDeployedSha||
@@ -27,9 +41,11 @@ export async function readHistoricalReleaseRecovery({
  }
  const before=await observe(options);requireIdentity(before);
  const continuity=await inspect({...options,phase:'verify',previousVersion});
+ if(pinLost)throw fail('RECOVERY_DEPLOYMENT_PIN_LOST');
  if(continuity?.ok!==true||typeof continuity.active!=='boolean')
    throw fail(checkedCode(continuity?.code,'RECOVERY_CONTINUITY_UNVERIFIED'));
  const after=await observe(options);requireIdentity(after);
+ if(pinLost)throw fail('RECOVERY_DEPLOYMENT_PIN_LOST');
  if(after.cloudflare_version_id!==before.cloudflare_version_id||after.deployed_sha!==before.deployed_sha)
    throw fail('RECOVERY_LIVE_IDENTITY_CHANGED');
  return {schema:'mel.historical-release-recovery/v1',deployed_sha:after.deployed_sha,
