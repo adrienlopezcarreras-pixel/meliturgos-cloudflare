@@ -575,6 +575,10 @@ export async function maybeHandleAutonomyApi(request, env, { repository = null, 
         return reviewRefusal('MAX2_REVIEW_DEVICE_CHANGED');
     }
     const current = await getAutonomyControl(env.DB, { memoryState: autonomyControlState });
+    if(oneClickRequested&&(!Number.isSafeInteger(body.max2_observed_control_version)||body.max2_observed_control_version<=0||
+       current.owner_control_version!==body.max2_observed_control_version||
+       current.updated_at!==body.max2_observed_control_revision))
+      return reviewRefusal('MAX2_LAUNCH_CONTROL_CHANGED');
     if(reviewBound&&current.owner_control_version!==reviewed)return reviewRefusal('MAX2_REVIEW_CHANGED');
     if(oneClickRequested&&current.max2_cutover&&current.paused!==true)
       return reviewRefusal('MAX2_EXISTING_MANDATE_RECONCILIATION_REQUIRED');

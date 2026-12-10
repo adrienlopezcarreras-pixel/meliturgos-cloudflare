@@ -1250,7 +1250,13 @@ if(topMax)topMax.onclick=async()=>{
       if(feedback)feedback.textContent='État modifié : vérifier le bouton MAX2.';
       return;
     }
-    await autonomyAction(topMax,'/api/gen2/autonomy/max',stopping?{enabled:false}:{enabled:true,max2_one_click:true},'MAX2',feedback);
+    if(!stopping&&(!Number.isSafeInteger(fresh.control?.owner_control_version)||fresh.control.owner_control_version<=0||
+       !Number.isSafeInteger(fresh.control?.updated_at)||fresh.control.updated_at<=0)){
+      if(feedback)feedback.textContent='Contrôle propriétaire indisponible : lancement non envoyé.';
+      return;
+    }
+    await autonomyAction(topMax,'/api/gen2/autonomy/max',stopping?{enabled:false}:{enabled:true,max2_one_click:true,
+      max2_observed_control_version:fresh.control.owner_control_version,max2_observed_control_revision:fresh.control.updated_at},'MAX2',feedback);
   }catch{
     // Do not resend a mutation when the network outcome is unknown.
     await loadAutonomy();

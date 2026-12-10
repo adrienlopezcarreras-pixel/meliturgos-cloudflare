@@ -497,3 +497,21 @@ test('one-click MAX2 launch must be owner authenticated and configured LOCAL_ONL
  }
  assert.equal(launches,0);assert.equal(f.aiCalls.length,0);
 });
+
+test('one-click MAX2 rejects a stale or missing observed control before launch preparation',async()=>{
+ const f=fixture(),env={...f.env,MEL_AUTONOMY_ENGINE:'MAX2_ONLY',MEL_MAX2_RUNTIME_ENABLED:'true',MEL_MAX2_LOCAL_RUNTIME_ENABLED:'true',
+  MEL_MAX2_ONE_CLICK_LOCAL_MODELS:JSON.stringify({deviceId:'pc',models:[
+   {model:'local:1b',modelDigest:'a'.repeat(64)},{model:'coder:1b',modelDigest:'b'.repeat(64)}]})};
+ let launches=0;
+ const options={repository:f.repository,roadmap:TEST_ROADMAP,autonomyControlState:{control:{
+  paused:true,max_autonomy:false,owner_stopped:true,owner_control_version:43,updated_at:44,status:'PAUSED',source:'owner-ui'}},
+  prepareLaunch:async()=>{launches++;throw Error('must not launch');}};
+ for(const observed of [{},{max2_observed_control_version:42,max2_observed_control_revision:44},
+  {max2_observed_control_version:43,max2_observed_control_revision:43}]){
+  const res=await maybeHandleAutonomyApi(new Request('http://mel/api/gen2/autonomy/max',{
+   method:'POST',headers:{authorization:authHeader(),'content-type':'application/json'},
+   body:JSON.stringify({enabled:true,max2_one_click:true,...observed})}),env,options);
+  assert.equal(res.status,409);assert.equal((await res.json()).code,'MAX2_LAUNCH_CONTROL_CHANGED');
+ }
+ assert.equal(launches,0);
+});

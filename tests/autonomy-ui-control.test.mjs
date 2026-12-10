@@ -66,7 +66,7 @@ test('one visible MAX2 button sends only a bounded launch request, then stops th
  const start=html.indexOf('let max2LaunchInFlight=false;'),end=html.indexOf('if(topCycle)',start);
  assert.ok(start>=0&&end>start);
  for(const active of [false,true]){
-  const control={paused:!active,max_autonomy:active,...(active?{max2_one_click_intent:{schema:'test'}}:{})};
+  const control={paused:!active,max_autonomy:active,owner_control_version:42,updated_at:43,...(active?{max2_one_click_intent:{schema:'test'}}:{})};
   const runtime_configuration={engine:'MAX2_ONLY'};
   const topMax={disabled:false},calls=[];
   const ctx={topMax,autonomyControl:control,autonomyRuntimeConfiguration:runtime_configuration,
@@ -75,7 +75,7 @@ test('one visible MAX2 button sends only a bounded launch request, then stops th
    autonomyAction:async(button,url,body)=>{calls.push({url,body:JSON.parse(JSON.stringify(body))});}};
   runInNewContext(html.slice(start,end),ctx);await topMax.onclick();
   assert.deepEqual(calls,[{url:'/api/gen2/autonomy/state',method:'GET'},
-   {url:'/api/gen2/autonomy/max',body:active?{enabled:false}:{enabled:true,max2_one_click:true}}]);
+   {url:'/api/gen2/autonomy/max',body:active?{enabled:false}:{enabled:true,max2_one_click:true,max2_observed_control_version:42,max2_observed_control_revision:43}}]);
  }
 });
 test('a stale start/stop label cannot send a mutation after state changes',async()=>{

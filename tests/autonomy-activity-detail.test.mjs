@@ -103,7 +103,7 @@ test('the Activité panel reads the detailed feed and the top buttons report the
   assert.match(page, /id="melFullFeedback"/);
   assert.ok(page.includes("'Cycle MEL',qs('#melFullFeedback'))"), 'Cycle MEL');
   assert.match(page, /id="max2LaunchFeedback"/);
-  assert.match(page, /autonomyAction\(topMax,[^\n]*'MAX2',feedback\)/);
+  assert.match(page, /autonomyAction\(topMax,[\s\S]*?'MAX2',feedback\)/);
   assert.match(page, /const feedback=qs\('#max2LaunchFeedback'\)/);
   const api = await readFile(new URL('../src/evolution/autonomy-api.js', import.meta.url), 'utf8');
   assert.match(api, /'\/api\/gen2\/autonomy\/activity'/);
