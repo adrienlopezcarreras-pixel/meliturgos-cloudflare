@@ -7,6 +7,7 @@ import warnings
 import zipfile
 from pathlib import Path
 from test_signed_engine_activation import SignedActivationCompatibilityTest
+from test_signed_deployment_input import SignedDeploymentInputTest
 
 spec = importlib.util.spec_from_file_location(
     "package_verifier", Path(__file__).resolve().parents[2] / "scripts/verify-windows-release-package.py")
