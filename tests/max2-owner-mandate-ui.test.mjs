@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
+import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
 import {normalizeMax2CutoverRequest,sealMax2OwnerCutover} from '../src/evolution/max2-owner-cutover.js';
 const d=()=>({ok:true,code:'MAX2_INITIAL_CUTOVER_DRAFT',executionPolicy:'LOCAL_ONLY',activation_authorized:false,provider_invocation_attempted:false,
   device_id:'pc-local',profile:'light',owner_control_version:2,draft:{schema:'mel.max2.cutover-request/v1',confirm:false,
@@ -338,4 +338,37 @@ test('dashboard refresh failure cannot erase an already verified mandate receipt
   assert.match(f.el('max2MandateNote').textContent,/Actualisation du tableau de bord indisponible/);
   await f.el('max2MandateSend').onclick();
   assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
+});
+
+const localInventory=()=>({models:[{name:'qwen2.5:1.5b',model:'qwen2.5:1.5b',digest:'a'.repeat(64)},
+  {name:'qwen2.5-coder:1.5b',model:'qwen2.5-coder:1.5b',digest:'sha256:'+'b'.repeat(64)}]});
+const localNames=['qwen2.5:1.5b','qwen2.5-coder:1.5b','qwen2.5-coder:1.5b'];
+test('exact local Ollama inventory supports two planners and reuse of coder without inference',()=>{
+  const entries=readMax2OllamaManifestInventory(JSON.stringify(localInventory()),localNames);
+  assert.deepEqual(entries,localNames.map((model,i)=>({model,modelDigest:(i===0?'a':'b').repeat(64)})));
+});
+test('inventory rejects ambiguous names, alias mismatch, duplicates, bad or equal digests and remote names',()=>{
+  for(const mutate of [
+    x=>x.models.push({...x.models[0]}),x=>x.models[0].model='other:1b',
+    x=>x.models[0].digest='short',x=>x.models[0].digest='b'.repeat(64),
+    x=>x.models.pop(),x=>x.models=null
+  ]){const x=localInventory();mutate(x);assert.equal(readMax2OllamaManifestInventory(JSON.stringify(x),localNames),null);}
+  for(const names of [['qwen2.5','qwen2.5-coder:1.5b','qwen2.5-coder:1.5b'],['x-cloud','a','b'],
+    ['qwen2.5:1.5b','qwen2.5:1.5b','qwen2.5-coder:1.5b'],[]])
+    assert.equal(readMax2OllamaManifestInventory(JSON.stringify(localInventory()),names),null);
+  for(const raw of ['not json',' '.repeat(262145),'null'])assert.equal(readMax2OllamaManifestInventory(raw,localNames),null);
+});
+test('import only fills exact fingerprints, clears confirmation, and never submits a mandate',async()=>{
+  const f=uiFixture();await f.prepare();
+  localNames.forEach((v,i)=>{f.el('max2Model'+(i+1)).value=v;});
+  const field=f.el('max2ManifestInventory');field.value=JSON.stringify(localInventory());field.events.change();
+  assert.equal(f.el('max2Digest1').value,'a'.repeat(64));
+  assert.equal(f.el('max2Digest2').value,'b'.repeat(64));
+  assert.equal(f.el('max2Digest3').value,'b'.repeat(64));
+  assert.equal(f.el('max2MandateConfirm').checked,false);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+  field.value='bad';field.events.change();
+  for(const n of [1,2,3])assert.equal(f.el('max2Digest'+n).value,'');
+  assert.match(f.el('max2MandateNote').textContent,/Inventaire refusé/);
 });
