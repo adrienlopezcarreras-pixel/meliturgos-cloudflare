@@ -6889,7 +6889,8 @@ function Flush-CommandResult {
     $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
     $failureState = "journal_delivery_failed"
     # Advertise recovery only on the wire, never rewrite the durable ciphertext.
-    $singleObservation = ($null -ne $body.result -and @($body.result.outputs).Count -eq 1 -and
+    $singleObservation = ($null -ne $body.result -and $body.result.outputs -is [array] -and
+      $body.result.outputs.Count -eq 1 -and $null -ne $body.result.outputs[0] -and
       $body.result.outputs[0].action -ceq "ui.snapshot")
     $recoveryMode = if ($singleObservation) { "observation-archive-v1" } else { "quarantine-v1" }
     $body | Add-Member -NotePropertyName receipt_recovery -NotePropertyValue $recoveryMode -Force
