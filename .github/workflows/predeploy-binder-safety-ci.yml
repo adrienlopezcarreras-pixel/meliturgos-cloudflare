@@ -31,9 +31,11 @@ jobs:
         run: |
           node --check tests/predeploy-backup-sidecar-unique-name.test.mjs
           node --check tests/predeploy-backup-binder.test.mjs
+          node --check scripts/finalize-paused-release-rollback.mjs
+          node --check tests/finalize-paused-release-rollback.test.mjs
       - name: Verify fail-closed backup gates and Cloudflare 1042 propagation
         run: |
-          node --test tests/predeploy-backup-sidecar-unique-name.test.mjs tests/predeploy-backup-binder.test.mjs
+          node --test tests/predeploy-backup-sidecar-unique-name.test.mjs tests/predeploy-backup-binder.test.mjs tests/finalize-paused-release-rollback.test.mjs
 
       - name: Verify cancellation recovery, owner pause and exact-SHA restore safety
         run: >-
