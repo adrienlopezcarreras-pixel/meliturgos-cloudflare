@@ -71,8 +71,8 @@ test('local candidate refuses busy CPU, missing cutover and changed request with
 test('unknown or altered local command never triggers a replacement command',()=>fixture(async({run,dispatches,db})=>{
  const result=await run();
  assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED');
- await db.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=?").bind(result.commandId).run();
- assert.equal((await run()).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ await db.prepare("UPDATE computer_commands SET status='RUNNING',finished_at=NULL WHERE id=?").bind(result.commandId).run();
+ assert.equal((await run()).code,'MAX2_LOCAL_COMMAND_IN_PROGRESS');
  await db.prepare("UPDATE computer_commands SET status='SUCCEEDED',session_id='wrong-session' WHERE id=?").bind(result.commandId).run();
  assert.equal((await run()).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
  assert.equal(dispatches(),1);
@@ -337,4 +337,29 @@ test('running pinned local command checks continuing owner authorization, not a 
  assert.equal((await read({mode:'running'})).ok,false);
  assert.equal(await db.prepare("SELECT id FROM computer_commands WHERE id=? AND status='RUNNING'"+active.sql)
    .bind(row.id,...active.bindings).first(),null);
+}));
+
+test('MAX2 distinguishes exact claim wait and terminal failure without replay or cloud fallback',()=>fixture(async({run,dispatches,db})=>{
+ const result=await run();
+ assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED');
+ const id=result.commandId;
+ for(const [status,claimed,finished,expected] of [
+  ['PENDING',null,null,'MAX2_LOCAL_PENDING_CLAIM'],
+  ['CLAIMED','created_at',null,'MAX2_LOCAL_COMMAND_IN_PROGRESS'],
+  ['FAILED',null,'created_at','MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM'],
+  ['FAILED','created_at','created_at','MAX2_LOCAL_TERMINAL_FAILURE'],
+  ['FAILED',null,null,'MAX2_LOCAL_OUTCOME_UNKNOWN']
+ ]){
+  await db.prepare(`UPDATE computer_commands SET status=?,claimed_at=${claimed??'NULL'},finished_at=${finished??'NULL'} WHERE id=?`).bind(status,id).run();
+  const observed=await run();
+  assert.equal(observed.code,expected,JSON.stringify(observed));
+  assert.equal(observed.kind,'WAIT');
+  assert.equal(observed.replayAllowed,false);
+  assert.equal(observed.cloudFallbackAllowed,false);
+  assert.equal(observed.activationAuthorized,false);
+ }
+ await db.prepare("UPDATE computer_commands SET status='FAILED',finished_at=created_at,session_id='wrong-session' WHERE id=?").bind(id).run();
+ assert.equal((await run()).code,'MAX2_LOCAL_OUTCOME_UNKNOWN');
+ assert.equal(dispatches(),1);
+ assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM computer_commands').first()).n,1);
 }));
