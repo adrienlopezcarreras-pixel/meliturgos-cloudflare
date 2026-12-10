@@ -5,7 +5,9 @@ import {inspectHistoricalFenceRelease} from './companion-historical-fence-releas
 const UUID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA=/^[a-f0-9]{40}$/;
 const CODE=/^[A-Z0-9_]{1,120}$/;
-const fail=code=>Object.assign(new Error(code),{code});
+const fail=(code,detail)=>Object.assign(new Error(code),{code,...(detail?{detail}:{})});
+const SAFE_DETAIL=/^(?:(?:CURRENT|PREVIOUS)_)?(?:HTTP_[1-5][0-9]{2}|HTTP_UNKNOWN|INVALID_JSON|API_RESULT_UNVERIFIED|TRANSPORT_UNAVAILABLE|VERSION_ID_MISMATCH|DEPLOYMENT_NOT_SINGLE_STABLE_VERSION|DEPLOYMENT_PIN_LOST|BINDINGS_MISSING|BINDINGS_NOT_ARRAY|BINDING_ENTRY_INVALID|DEPLOYMENT_PIN_CHANGED|PREDEPLOY_VERSION_MISMATCH)$/;
+const checkedDetail=value=>typeof value==='string'&&SAFE_DETAIL.test(value)?value:undefined;
 const checkedCode=(value,fallback)=>typeof value==='string'&&CODE.test(value)?value:fallback;
 
 // Observation only. The previous version comes from the failed release's
@@ -43,7 +45,7 @@ export async function readHistoricalReleaseRecovery({
  const continuity=await inspect({...options,phase:'verify',previousVersion});
  if(pinLost)throw fail('RECOVERY_DEPLOYMENT_PIN_LOST');
  if(continuity?.ok!==true||typeof continuity.active!=='boolean')
-   throw fail(checkedCode(continuity?.code,'RECOVERY_CONTINUITY_UNVERIFIED'));
+   throw fail(checkedCode(continuity?.code,'RECOVERY_CONTINUITY_UNVERIFIED'),checkedDetail(continuity?.detail));
  const after=await observe(options);requireIdentity(after);
  if(pinLost)throw fail('RECOVERY_DEPLOYMENT_PIN_LOST');
  if(after.cloudflare_version_id!==before.cloudflare_version_id||after.deployed_sha!==before.deployed_sha)
@@ -61,5 +63,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     previousVersion:process.env.PREVIOUS_CLOUDFLARE_VERSION_ID,expectedCurrentVersion:process.env.EXPECTED_CURRENT_VERSION_ID,
     expectedDeployedSha:process.env.EXPECTED_DEPLOYED_SHA});
    console.log(JSON.stringify(proof));
- }catch(e){console.error(checkedCode(e?.code,'RECOVERY_OBSERVATION_FAILED'));process.exitCode=1;}
+ }catch(e){console.error(checkedCode(e?.code,'RECOVERY_OBSERVATION_FAILED')+(checkedDetail(e?.detail)?' detail='+e.detail:''));process.exitCode=1;}
 }
