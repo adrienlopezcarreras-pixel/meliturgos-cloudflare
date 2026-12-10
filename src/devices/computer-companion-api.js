@@ -2,7 +2,7 @@ import {readCompanionSixMissionInventory} from "./companion-six-mission-inventor
 import { isCompanionReceiptReason } from "./companion-receipt-diagnostics.js";
 import { validCompanionAppName } from "./companion-app-name.js";
 import {evaluateDesktopViewClaim} from "../portability/companion-desktop-view-claim-policy.js";
-import { requireAuth, permissionBrokerPrincipal, permissionBrokerDeviceAllowed } from "../core/security.js";
+import { requireAuth, permissionBrokerPrincipal, permissionBrokerDeviceAllowed, rejectCrossSiteMutation } from "../core/security.js";
 import { authorizeGitHubActionsOidcRequest } from "../security/github-actions-oidc.js";
 import { evaluateComputerUsePlan } from "./computer-use.js";
 import { getVerifiedShardVaultCodeArchive } from "../continuity/shardvault-runtime.js";
@@ -319,6 +319,92 @@ async function historicalPlanReview(request,env,url){
   claimed_at:row.claimed_at,finished_at:row.finished_at,
   plan_sha256:await sha(row.plan_json),classification:classifyHistoricalLocalModelPlan(row),
   native_quiescence_proven:false,persistent_effects_reviewed:false,reconciliation_authorized:false,replay_fence_installed:false});
+}
+
+// An explicit owner decision may retire the exact terminal command ID forever.
+// This is a deny-only server fence, not authority to touch native evidence.
+// Keep the tombstone outside computer_commands so device revocation and
+// result retention cannot erase it. No raw plan or receipt is stored here.
+async function historicalReplayFence(request,env,url){
+ const owner=authenticatedPrimaryPowerShellOwner(request,env);
+ if(!owner)return json({ok:false,code:"HISTORICAL_REVIEW_PRIMARY_OWNER_REQUIRED"},403);
+ if(request.method!=="GET"&&request.method!=="POST")return json({ok:false,code:"HISTORICAL_FENCE_METHOD"},405);
+ if(request.method==="POST"){
+  const denied=rejectCrossSiteMutation(request);if(denied)return denied;
+ }
+ let b;
+ if(request.method==="POST"){
+  if(!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type")||""))
+   return json({ok:false,code:"HISTORICAL_FENCE_JSON_REQUIRED"},415);
+  b=await request.json().catch(()=>null);
+  const keys=["schema","computer_id","command_id","plan_sha256","archive_sha256","archive_length","decision"];
+  if(!b||typeof b!=="object"||Array.isArray(b)||Object.keys(b).length!==keys.length||
+    !keys.every(k=>Object.hasOwn(b,k))||b.schema!=="via.companion.historical-server-fence.v1"||
+    b.decision!=="NEVER_REPLAY_TERMINAL_COMMAND_ID"||
+    !/^[a-f0-9]{64}$/.test(b.plan_sha256||"")||!/^[a-f0-9]{64}$/.test(b.archive_sha256||"")||
+    !Number.isSafeInteger(b.archive_length)||b.archive_length<1||b.archive_length>1048576)
+   return json({ok:false,code:"HISTORICAL_FENCE_EXPLICIT_DECISION_REQUIRED"},400);
+ }else{
+  if(url.searchParams.getAll("computer_id").length!==1||url.searchParams.getAll("command_id").length!==1)
+   return json({ok:false,code:"HISTORICAL_REVIEW_EXACT_ID_REQUIRED"},400);
+  b={computer_id:url.searchParams.get("computer_id"),command_id:url.searchParams.get("command_id")};
+ }
+ const {computer_id:deviceId,command_id:commandId}=b;
+ if(typeof deviceId!=="string"||typeof commandId!=="string"||
+    !/^[A-Za-z0-9._:-]{1,128}$/.test(deviceId)||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(commandId))
+  return json({ok:false,code:"HISTORICAL_REVIEW_EXACT_ID_REQUIRED"},400);
+ if(!permissionBrokerDeviceAllowed(env,{owner,actor:String(env.MELITURGOS_USER||"")},deviceId))
+  return json({ok:false,code:"HISTORICAL_REVIEW_DEVICE_DENIED"},403);
+ const db=env.DB;
+ const read=()=>db.prepare("SELECT * FROM computer_historical_replay_fences WHERE command_id=? LIMIT 1").bind(commandId).first();
+ const same=f=>f&&f.owner_id===owner&&f.device_id===deviceId&&f.command_id===commandId;
+ const describe=f=>json({ok:true,schema:"via.companion.historical-server-fence.v1",
+   computer_id:f.device_id,command_id:f.command_id,plan_sha256:f.plan_sha256,
+   archive_sha256:f.archive_sha256,archive_length:f.archive_length,finished_at:f.finished_at,
+   recorded_at:f.recorded_at,server_replay_fence_installed:true,
+   native_quiescence_proven:false,persistent_effects_reviewed:false,
+   native_replay_fence_installed:false,reconciliation_authorized:false});
+ // A read never creates schema or writes a marker.
+ if(request.method==="GET"){
+  let found;try{found=await read()}catch{return json({ok:false,code:"HISTORICAL_FENCE_UNAVAILABLE"},503)}
+  return same(found)?describe(found):json({ok:false,code:"HISTORICAL_FENCE_NOT_FOUND"},404);
+ }
+ // Check the existing fence before considering an absent command row (device
+ // revocation is allowed). An exact retry is read-only and conflicts fail.
+ let old;
+ try{old=await read()}catch(error){
+  if(!/no such table:\s*computer_historical_replay_fences\b/i.test(String(error?.message||error)))
+   return json({ok:false,code:"HISTORICAL_FENCE_UNAVAILABLE"},503);
+ }
+ const exact=f=>same(f)&&f.plan_sha256===b.plan_sha256&&f.archive_sha256===b.archive_sha256&&f.archive_length===b.archive_length;
+ if(old)return exact(old)?describe(old):json({ok:false,code:"HISTORICAL_FENCE_CONFLICT"},409);
+ let row;
+ try{row=await db.prepare("SELECT id,device_id,session_id,status,created_at,claimed_at,finished_at,error_code,plan_json FROM computer_commands WHERE id=? AND device_id=? LIMIT 1").bind(commandId,deviceId).first()}
+ catch{return json({ok:false,code:"HISTORICAL_REVIEW_READ_UNAVAILABLE"},503)}
+ if(!row||row.id!==commandId||row.device_id!==deviceId)return json({ok:false,code:"HISTORICAL_REVIEW_NOT_FOUND"},404);
+ if(!mayQuarantineTerminalReceipt(row)||!Number.isSafeInteger(row.created_at)||row.created_at<=0||row.created_at>row.claimed_at||
+    classifyHistoricalLocalModelPlan(row)!=="EXACT_LEGACY_OLLAMA_LOOPBACK_TEMPLATE"||
+    await sha(row.plan_json)!==b.plan_sha256)
+  return json({ok:false,code:"HISTORICAL_FENCE_EXACT_TERMINAL_PLAN_REQUIRED"},409);
+ // D1 batch is atomic. Recheck all reviewed fields in the insert itself.
+ // Triggers block re-insertion (including REPLACE) even if device revocation
+ // removes the command; protect terminal identity/status while allowing
+ // ordinary result_json retention. No trigger prevents legitimate revocation.
+ try{
+  await db.batch([
+   db.prepare("CREATE TABLE IF NOT EXISTS computer_historical_replay_fences(command_id TEXT PRIMARY KEY COLLATE NOCASE,device_id TEXT NOT NULL,owner_id TEXT NOT NULL,plan_sha256 TEXT NOT NULL,archive_sha256 TEXT NOT NULL,archive_length INTEGER NOT NULL,finished_at INTEGER NOT NULL,recorded_at INTEGER NOT NULL)"),
+   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_update BEFORE UPDATE ON computer_historical_replay_fences BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END"),
+   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_delete BEFORE DELETE ON computer_historical_replay_fences BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END"),
+   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_replace BEFORE INSERT ON computer_historical_replay_fences WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=NEW.command_id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_FENCE_IMMUTABLE'); END"),
+   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_no_requeue BEFORE INSERT ON computer_commands WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=NEW.id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_COMMAND_NEVER_REPLAY'); END"),
+   db.prepare("CREATE TRIGGER IF NOT EXISTS computer_historical_fence_terminal BEFORE UPDATE OF id,device_id,session_id,plan_json,status,created_at,claimed_at,finished_at,error_code ON computer_commands WHEN EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=OLD.id OR command_id=NEW.id) BEGIN SELECT RAISE(ABORT,'HISTORICAL_COMMAND_NEVER_REPLAY'); END"),
+   db.prepare("INSERT INTO computer_historical_replay_fences(command_id,device_id,owner_id,plan_sha256,archive_sha256,archive_length,finished_at,recorded_at) SELECT id,device_id,?,?,?,?,finished_at,? FROM computer_commands WHERE id=? AND device_id=? AND session_id=? AND status='FAILED' AND created_at=? AND claimed_at=? AND finished_at=? AND error_code=? AND plan_json=? AND NOT EXISTS(SELECT 1 FROM computer_historical_replay_fences WHERE command_id=?)")
+    .bind(owner,b.plan_sha256,b.archive_sha256,b.archive_length,Date.now(),commandId,deviceId,row.session_id,row.created_at,row.claimed_at,row.finished_at,row.error_code,row.plan_json,commandId)
+  ]);
+  const saved=await read();
+  return exact(saved)?describe(saved):json({ok:false,code:"HISTORICAL_FENCE_CONFLICT_OR_CHANGED"},409);
+ }catch{return json({ok:false,code:"HISTORICAL_FENCE_WRITE_UNCONFIRMED"},503)}
 }
 
 async function ownerStatus(request,env,url){
@@ -1902,6 +1988,7 @@ export async function maybeHandleComputerApi(request,env){
  if(url.pathname===COMPUTER_ROUTES.revoke&&request.method==="POST")return ownerRevoke(request,env);
  if(url.pathname===COMPUTER_ROUTES.archiveDevice&&request.method==="POST")return ownerArchiveDevice(request,env);
  if(url.pathname===COMPUTER_ROUTES.status&&request.method==="GET")return ownerStatus(request,env,url);
+ if(url.pathname===COMPUTER_API_BASE+"/historical-replay-fence")return historicalReplayFence(request,env,url);
  if(url.pathname==="/api/computer/v1/mission-inventory"&&request.method==="GET")return ownerMissionInventory(request,env,url);
  if(url.pathname===COMPUTER_ROUTES.commands&&request.method==="POST")return ownerCommand(request,env);
  if(url.pathname===COMPUTER_ROUTES.desktopViewRequest&&request.method==="POST")return ownerDesktopViewRequest(request,env);
