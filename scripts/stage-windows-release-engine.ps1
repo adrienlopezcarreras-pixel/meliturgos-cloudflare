@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory=$true)][string]$StageDir,
   [Parameter(Mandatory=$true)][string]$MetadataPath,
+  [Parameter(Mandatory=$true)][string]$PackagePath,
   [Parameter(Mandatory=$true)][string]$SourceSha,
   [Parameter(Mandatory=$true)][string]$Version,
   [Parameter(Mandatory=$true)][string]$OutputDir
@@ -34,6 +35,37 @@ function Assert-ManifestFile($Manifest, [string]$Name, [string]$Path) {
     throw 'SIGNED_ENGINE_MANIFEST_ENTRY_MISMATCH'
   }
 }
+function Assert-ArchiveBinding([string]$Path, $Meta, [string]$ManifestPath, [string]$Engine, [string]$Exe) {
+  Assert-PlainFile $Path 256MB
+  if ([IO.Path]::GetFileName($Path) -cne $Meta.package) { throw 'SIGNED_ENGINE_PACKAGE_NAME_MISMATCH' }
+  Add-Type -AssemblyName System.IO.Compression
+  $stream = [IO.File]::Open((Get-Item -LiteralPath $Path).FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    $archiveHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($archiveHash -cne $Meta.package_sha256) { throw 'SIGNED_ENGINE_PACKAGE_HASH_MISMATCH' }
+    $stream.Position = 0
+    $archive = [IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read,$true)
+    try {
+      if ($archive.Entries.Count -gt 256) { throw 'SIGNED_ENGINE_PACKAGE_ENTRY_LIMIT' }
+      foreach ($file in @(
+        @{Name='release-manifest.json';Path=$ManifestPath},
+        @{Name='MEL-Computer-Companion.ps1';Path=$Engine},
+        @{Name='MEL-Companion.exe';Path=$Exe}
+      )) {
+        $rows = @($archive.Entries | Where-Object { $_.FullName -ieq $file.Name })
+        if ($rows.Count -ne 1 -or $rows[0].FullName -cne $file.Name -or
+            $rows[0].Length -ne (Get-Item -LiteralPath $file.Path).Length) {
+          throw 'SIGNED_ENGINE_PACKAGE_ENTRY_MISMATCH'
+        }
+        $entryStream = $rows[0].Open()
+        try {
+          $entryHash = (Get-FileHash -InputStream $entryStream -Algorithm SHA256).Hash.ToLowerInvariant()
+        } finally { $entryStream.Dispose() }
+        if ($entryHash -cne (Hash $file.Path)) { throw 'SIGNED_ENGINE_PACKAGE_ENTRY_MISMATCH' }
+      }
+    } finally { $archive.Dispose() }
+  } finally { $stream.Dispose() }
+}
 if ($SourceSha -cnotmatch '^[0-9a-f]{40}$' -or $Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
   throw 'SIGNED_ENGINE_RELEASE_ID_INVALID'
 }
@@ -63,6 +95,7 @@ if ($manifest.schema -cne 'mel.windows-release-manifest.v1' -or $manifest.source
 }
 Assert-ManifestFile $manifest 'MEL-Computer-Companion.ps1' $engine
 Assert-ManifestFile $manifest 'MEL-Companion.exe' $exe
+Assert-ArchiveBinding $PackagePath $meta $manifestPath $engine $exe
 $publisher = Signer $exe
 if ((Signer $engine) -cne $publisher) { throw 'SIGNED_ENGINE_PUBLISHER_MISMATCH' }
 $bytes = [IO.File]::ReadAllBytes($engine)
@@ -96,6 +129,7 @@ try {
   if ((Hash $exe) -cne $exeHash -or (Hash $manifestPath) -cne $meta.manifest_sha256) {
     throw 'SIGNED_ENGINE_SOURCE_CHANGED'
   }
+  Assert-ArchiveBinding $PackagePath $meta $manifestPath $target $exe
   $proof = [ordered]@{
     schema = 'mel.windows-signed-engine-stage.v1'
     source_sha = $SourceSha
@@ -104,6 +138,7 @@ try {
     engine_sha256 = $engineHash
     engine_bytes = $bytes.Length
     package_sha256 = $meta.package_sha256
+    archive_entries_verified = $true
     manifest_sha256 = $meta.manifest_sha256
     package_exe_sha256 = $exeHash
     package_signer_thumbprint = $publisher
