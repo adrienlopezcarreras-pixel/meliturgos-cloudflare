@@ -777,3 +777,25 @@ test('native signed receipt cleanup follows exact durable ACK archive readback',
   assert.doesNotMatch(flush,/\[IO.File\]::Delete\(\$archive\)|Remove-Item[^\n]*\$archive/);
   assert.equal(asset,packaged);
 });
+
+
+test('catalog desktop authorization is separate from legacy grant and sensitive tools', async () => {
+  const grant = asset.slice(asset.indexOf('function Test-SignedCatalogGrant'),asset.indexOf('function Save-SignedControlGrant'));
+  assert.ok(grant.includes('$current.remote_access_enabled -ne $true'));
+  assert.ok(grant.includes('$current.allow_installed_apps -ne $true'));
+  assert.ok(grant.includes('$session -cne (Get-SignedControlGrant -Extended)'));
+  assert.ok(grant.includes('$grant.catalog_apps -eq $true'));
+  const catalog=asset.slice(asset.indexOf('function Get-SignedCatalogExecutable'),asset.indexOf('function Resolve-SignedApp'));
+  for (const token of ['System.Link.TargetParsingPath','GetFullPath','Test-Path -LiteralPath','GetOwnerSid','SessionId','MainModule.FileName','Get-StartApps','MEL-Companion','pwsh','mmc']) assert.ok(catalog.includes(token),token);
+  const policy = asset.slice(asset.indexOf('function Test-SignedControlSession'), asset.indexOf('function Write-SignedProposalDiagnostic'));
+  assert.ok(policy.includes('Test-SignedCatalogGrant $current $session'));
+  assert.ok(policy.includes('Test-SignedCatalogProcess $targetPid'));
+  const action=asset.slice(asset.indexOf('function Invoke-SignedProposal'),asset.indexOf('function Poll-SignedProposalOnce'));
+  assert.ok(action.includes("Start-Process -FilePath $current['catalog_path'] -ErrorAction Stop"));
+  assert.ok(action.includes("$current['catalog_path'] -cne $launch['catalog_path']"));
+  const native=await readFile(new URL('../windows-companion/MEL-Companion.cs',import.meta.url),'utf8');
+  assert.ok(native.includes('HasCatalogControlGrant() != catalogRequested'));
+  assert.ok(native.includes('{"catalog_apps", catalogRequested}'));
+  assert.ok(native.includes('!MelApp.HasCatalogControlGrant()'));
+  assert.ok(native.includes('MessageBoxDefaultButton.Button2'));
+});
