@@ -69,9 +69,25 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
       !Number.isSafeInteger(record.deadlineAt)||record.deadlineAt<=0||
       !id(record.sessionId)||typeof record.planDigest!=='string'||!/^[a-f0-9]{64}$/.test(record.planDigest))
     return wait('MAX2_LOCAL_RECEIPT_MISMATCH');
-   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1').bind(record.commandId,op.deviceId).first();
-   if(!row||row.status!=='SUCCEEDED'||row.session_id!==record.sessionId||
+   const row=await db.prepare('SELECT status,session_id,plan_json,result_json,created_at,claimed_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1').bind(record.commandId,op.deviceId).first();
+   if(!row||row.session_id!==record.sessionId||
       typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest)return wait('MAX2_LOCAL_OUTCOME_UNKNOWN');
+   // Diagnose only the exact persisted command. A status is a database
+   // observation, not proof of physical quiescence or permission to replay.
+   if(row.status!=='SUCCEEDED'){
+    if(!await fence())return wait('MAX2_LOCAL_FENCE_BLOCKED');
+    if(!Number.isSafeInteger(row.created_at)||row.created_at<=0)return wait('MAX2_LOCAL_OUTCOME_UNKNOWN');
+    if(row.status==='PENDING'&&row.claimed_at===null&&row.finished_at===null)
+     return wait('MAX2_LOCAL_PENDING_CLAIM');
+    if(['RUNNING','CLAIMED'].includes(row.status)&&row.finished_at===null)
+     return wait('MAX2_LOCAL_COMMAND_IN_PROGRESS');
+    if(row.status==='FAILED'&&Number.isSafeInteger(row.finished_at)&&row.finished_at>=row.created_at){
+     if(row.claimed_at===null)return wait('MAX2_LOCAL_FAILED_WITHOUT_RECORDED_CLAIM');
+     if(Number.isSafeInteger(row.claimed_at)&&row.claimed_at>=row.created_at&&row.claimed_at<=row.finished_at)
+      return wait('MAX2_LOCAL_TERMINAL_FAILURE');
+    }
+    return wait('MAX2_LOCAL_OUTCOME_UNKNOWN');
+   }
    const plan=JSON.parse(row.plan_json), result=JSON.parse(row.result_json);
    if(plan?.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
       plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||
