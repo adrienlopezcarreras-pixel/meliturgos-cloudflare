@@ -27,6 +27,7 @@
     ".github/workflows/prepare-signed-engine-candidate.yml",
     "tests/windows/test_signed_release_package_inventory.py",
     "scripts/companion-local-ai-benchmark.ps1",
+    "scripts/windows/register-companion-catalog-app.ps1",
     "scripts/companion-historical-evidence-copy.ps1",
     "scripts/companion-historical-preparation-journal.ps1",
     "scripts/companion-historical-quarantine-assessment.mjs",
