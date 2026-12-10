@@ -31,7 +31,7 @@ function Unprotect-Text([string]$value) {
 $Token = Unprotect-Text $config.token_protected
 $Server = ([string]$config.server_url).TrimEnd("/")
 $ComputerId = [string]$config.computer_id
-$Version = "1.5.45"
+$Version = "1.5.46"
 $Headless = $env:MEL_COMPANION_HEADLESS -eq "1"
 $NoTrayUi = $Headless -or $env:MEL_COMPANION_NO_TRAY -eq "1"
 $ParentPid = 0
@@ -2355,7 +2355,7 @@ function Send-Heartbeat {
     engine_version = $Version
     local_only_ollama_contract = 'v1'
     local_only_model_digest_contract = 'v1'
-    max2_observed_cpu_guard_contract = 'v1'
+    max2_observed_cpu_guard_contract = 'v2'
     engine_heartbeat_at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     windows_session_id = [int][System.Diagnostics.Process]::GetCurrentProcess().SessionId
     windows_interactive = (-not $Headless -and [Environment]::UserInteractive)
@@ -4374,8 +4374,9 @@ function Assert-Max2LightCpuSample($previous,$current) {
   if ($idle -lt 0 -or $kernel -lt 0 -or $user -lt 0 -or $total -le 0 -or $idle -gt $total) {
     throw "SOVEREIGNTY_AI_LOCAL_CPU_SAMPLE_UNAVAILABLE"
   }
-  # Kernel ticks include idle. Compare before rounding to avoid a false pass.
-  if ((100.0 * ($total - $idle) / $total) -ge 15.0) {
+  # Kernel ticks include idle. Use the existing Companion-wide PC priority
+  # overload threshold; LIGHT thread budget remains separate from total CPU.
+  if ((100.0 * ($total - $idle) / $total) -ge 70.0) {
     throw "SOVEREIGNTY_AI_LOCAL_CPU_TARGET_EXCEEDED"
   }
 }
