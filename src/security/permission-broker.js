@@ -3,6 +3,9 @@ import { permissionBrokerPrincipal, permissionBrokerDeviceAllowed, unauthorizedR
 const API = '/api/permissions/v1';
 const UI = '/permission-center';
 const MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// Reserved no-expiry marker, not a calendar date. Existing atomic SQL fences
+// (ACTIVE and expires_at > now) remain effective without a schema migration.
+const UNTIL_REVOKED = Number.MAX_SAFE_INTEGER;
 const SCOPES = new Set([
   'companion:status', 'companion:control', 'companion:powershell',
   'browser:control', 'mel:execute', 'via:execute',
@@ -91,6 +94,7 @@ function toGrant(row, now = Date.now()) {
     status: row.status, effective_status: row.status === 'ACTIVE' && Number(row.expires_at) <= now ? 'EXPIRED' : row.status,
     issued_by: row.issued_by,
     created_at: Number(row.created_at), expires_at: Number(row.expires_at),
+    until_revoked: Number(row.expires_at) === UNTIL_REVOKED,
     revoked_at: row.revoked_at == null ? null : Number(row.revoked_at),
   };
 }
@@ -121,6 +125,7 @@ async function handleCreate(request, env, principal, now) {
   const resource = typeof body?.resource === 'string' ? body.resource : '';
   const deviceId = typeof body?.device_id === 'string' ? body.device_id : null;
   const ttl = Number(body?.ttl_seconds);
+  const permanent = body?.until_revoked === true;
   const idem = request.headers.get('idempotency-key') || '';
   if (!SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_ALLOWED', 403);
   if (scope === 'mel:execute' || !IMPLEMENTED_SCOPES.has(scope)) return fail('PERMISSION_SCOPE_NOT_IMPLEMENTED', 501);
@@ -129,9 +134,11 @@ async function handleCreate(request, env, principal, now) {
   if (deviceId && !safeId(deviceId)) return fail('PERMISSION_DEVICE_INVALID');
   if (['companion:powershell', 'mel:execute'].includes(scope) && (!deviceId || resource === '*' || resource !== deviceId)) return fail(scope === 'companion:powershell' ? 'POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE' : 'EXECUTION_GRANT_REQUIRES_EXACT_DEVICE', 400);
   if (!permissionBrokerDeviceAllowed(env, principal, deviceId)) return fail('PERMISSION_DEVICE_NOT_ALLOWED', 403);
-  if (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS) return fail('PERMISSION_TTL_OUT_OF_RANGE');
+  if (Object.hasOwn(body, 'until_revoked') && body.until_revoked !== true) return fail('PERMISSION_DURATION_INVALID');
+  if (permanent && Object.hasOwn(body, 'ttl_seconds')) return fail('PERMISSION_DURATION_INVALID');
+  if (!permanent && (!Number.isSafeInteger(ttl) || ttl < 60 || ttl * 1000 > MAX_TTL_MS)) return fail('PERMISSION_TTL_OUT_OF_RANGE');
   if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idem)) return fail('IDEMPOTENCY_KEY_REQUIRED');
-  const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ttl_seconds: ttl }));
+  const bodyHash = await hash(JSON.stringify({ scope, resource, device_id: deviceId, ...(permanent ? { until_revoked: true } : { ttl_seconds: ttl }) }));
   const existing = await env.DB.prepare('SELECT * FROM permission_grants WHERE owner_id=? AND idempotency_key=?')
     .bind(owner, idem).first();
   if (existing) {
@@ -139,7 +146,7 @@ async function handleCreate(request, env, principal, now) {
     return json({ ok: true, replayed: true, grant: toGrant(existing) });
   }
   const grantId = crypto.randomUUID();
-  const expiresAt = now + ttl * 1000;
+  const expiresAt = permanent ? UNTIL_REVOKED : now + ttl * 1000;
   try {
     await env.DB.batch([
       env.DB.prepare(`INSERT INTO permission_grants
@@ -150,7 +157,7 @@ async function handleCreate(request, env, principal, now) {
       env.DB.prepare(`INSERT INTO permission_audit
         (event_id, owner_id, actor_id, grant_id, action, event_at, details_json)
         VALUES (?, ?, ?, ?, 'GRANT_CREATED', ?, ?)`)
-        .bind(crypto.randomUUID(), owner, actor, grantId, now, JSON.stringify({ scope, resource, device_id: deviceId, expires_at: expiresAt })),
+        .bind(crypto.randomUUID(), owner, actor, grantId, now, JSON.stringify({ scope, resource, device_id: deviceId, expires_at: expiresAt, ...(permanent ? { until_revoked: true } : {}) })),
     ]);
   } catch (error) {
     const raced = await env.DB.prepare('SELECT * FROM permission_grants WHERE owner_id=? AND idempotency_key=?')
@@ -219,7 +226,7 @@ async function handleAuthorize(request, env, principal, now) {
 const PAGE = `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Permission Center</title>
 <style>body{font:16px system-ui;max-width:980px;margin:32px auto;padding:0 18px;color:#18202a}h1{font-size:1.8rem}p,small{color:#536171}.panel{border:1px solid #d5dce4;border-radius:12px;padding:18px;margin:18px 0}label{display:block;margin:10px 0 4px}input,select,button{font:inherit;padding:9px;border:1px solid #aeb8c4;border-radius:7px}button{cursor:pointer;background:#172b4d;color:white}button.danger{background:#8c1d18}.grant{padding:12px 0;border-top:1px solid #e1e6eb;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.muted{color:#657384}.status{font-weight:600}code{overflow-wrap:anywhere}</style>
 <body><h1>Permission Center</h1><p id="identity" role="status">Identification du propriétaire…</p><p>Autorisation centrale actuellement raccordée : PowerShell Companion sur un PC exact. Les autres capacités ne seront proposées qu'après raccordement de leurs contrôles d'exécution. Le consentement local Windows reste obligatoire.</p>
-<div class="panel"><h2>Attribuer un droit</h2><form id="grant"><label for="scope">Permission</label><select id="scope"><option>companion:powershell</option><option disabled>mel:execute (qualification en cours)</option></select><label for="resource">Identifiant exact du PC</label><input id="resource" placeholder="DESKTOP-…" maxlength="180" required><label for="device">Appareil Windows</label><input id="device" placeholder="Même identifiant exact que le périmètre" maxlength="128" required><label for="ttl">Durée</label><select id="ttl"><option value="3600">1 heure</option><option value="86400" selected>24 heures</option><option value="604800">7 jours</option><option value="2592000">30 jours</option></select><p><button id="submitGrant" disabled>Attribuer explicitement</button></p></form><p id="message" role="status" aria-live="polite"></p></div>
+<div class="panel"><h2>Attribuer un droit</h2><form id="grant"><label for="scope">Permission</label><select id="scope"><option>companion:powershell</option><option disabled>mel:execute (qualification en cours)</option></select><label for="resource">Identifiant exact du PC</label><input id="resource" placeholder="DESKTOP-…" maxlength="180" required><label for="device">Appareil Windows</label><input id="device" placeholder="Même identifiant exact que le périmètre" maxlength="128" required><label for="ttl">Durée</label><select id="ttl"><option value="until_revoked" selected>Jusqu’à révocation</option><option value="3600">1 heure</option><option value="86400">24 heures</option><option value="604800">7 jours</option><option value="2592000">30 jours</option></select><p><button id="submitGrant" disabled>Attribuer explicitement</button></p></form><p id="message" role="status" aria-live="polite"></p></div>
 <div class="panel"><h2>Appareils associés</h2><form id="bindDevice"><label for="bindingId">Identifiant exact</label><input id="bindingId" maxlength="128" required><p><button id="bindSubmit" disabled>Associer explicitement</button></p></form><div id="bindings">Chargement…</div></div><div class="panel"><h2>Droits existants</h2><div id="grants">Chargement…</div></div><div class="panel"><h2>Journal des opérations</h2><div id="audit">Chargement…</div></div>
 <script>
 const api='/api/permissions/v1';const msg=document.getElementById('message');
@@ -250,7 +257,7 @@ async function refresh(){
     if(!d.grants.length)root.textContent='Aucun droit attribué.';
     for(const g of d.grants){
       const row=el('div','grant'),left=el('div');
-      left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+new Date(g.expires_at).toLocaleString('fr-FR')),el('div','muted','État : '+g.effective_status+' · propriétaire : '+g.owner));row.append(left);
+      left.append(el('strong','',g.scope),el('div','muted',g.resource+' · '+(g.until_revoked===true&&g.expires_at===Number.MAX_SAFE_INTEGER?'Jusqu’à révocation':new Date(g.expires_at).toLocaleString('fr-FR'))),el('div','muted','État : '+g.effective_status+' · propriétaire : '+g.owner));row.append(left);
       if(g.effective_status==='ACTIVE'&&g.expires_at>Date.now()){
         const b=el('button','danger','Révoquer');
         b.addEventListener('click',async()=>{
@@ -309,18 +316,18 @@ document.getElementById('grant').addEventListener('submit',async e=>{
   const owner=viewedOwner;
   try{
     await requireOwner(owner);
-    const scope=document.getElementById('scope').value,resource=document.getElementById('resource').value,device=document.getElementById('device').value,ttl=Number(document.getElementById('ttl').value);
+    const scope=document.getElementById('scope').value,resource=document.getElementById('resource').value,device=document.getElementById('device').value,duration=document.getElementById('ttl').value,permanent=duration==='until_revoked',ttl=Number(duration);
     if(scope!=='companion:powershell'||!device||resource==='*'||resource!==device)throw Error('POWERSHELL_GRANT_REQUIRES_EXACT_DEVICE');
-    const body=JSON.stringify({scope,resource,device_id:device,ttl_seconds:ttl}),requestIdentity=JSON.stringify([owner,body]);
+    const body=JSON.stringify({scope,resource,device_id:device,...(permanent?{until_revoked:true}:{ttl_seconds:ttl})}),requestIdentity=JSON.stringify([owner,body]);
     const {slot,key,retry}=await reserveRequest(requestIdentity);
     await requireOwner(owner);
     const receipt=await call('/grants',{method:'POST',headers:mutationHeaders(owner,{'idempotency-key':key}),body});
     const g=receipt.grant;
-    if(receipt.ok!==true||typeof receipt.replayed!=='boolean'||(receipt.replayed&&!retry)||!g||typeof g.id!=='string'||g.owner!==owner||g.scope!==scope||g.resource!==resource||g.device_id!==device||!Number.isSafeInteger(g.created_at)||!Number.isSafeInteger(g.expires_at)||g.expires_at-g.created_at!==ttl*1000||!['ACTIVE','REVOKED'].includes(g.status))throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
+    if(receipt.ok!==true||typeof receipt.replayed!=='boolean'||(receipt.replayed&&!retry)||!g||typeof g.id!=='string'||g.owner!==owner||g.scope!==scope||g.resource!==resource||g.device_id!==device||!Number.isSafeInteger(g.created_at)||!Number.isSafeInteger(g.expires_at)||(permanent?(g.until_revoked!==true||g.expires_at!==Number.MAX_SAFE_INTEGER):(g.until_revoked===true||g.expires_at-g.created_at!==ttl*1000))||!['ACTIVE','REVOKED'].includes(g.status))throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
     const query='?grant_id='+encodeURIComponent(g.id);
     const inventory=await call('/grants'+query,{headers:mutationHeaders(owner)}),audit=await call('/audit'+query,{headers:mutationHeaders(owner)});
     const rows=inventory.grants,events=audit.events;
-    if(inventory.ok!==true||inventory.schema!=='mel.permission-broker.grants/v1'||!Array.isArray(rows)||rows.some(row=>row.owner!==owner)||rows.filter(row=>row.id===g.id&&row.scope===scope&&row.resource===resource&&row.device_id===device&&row.created_at===g.created_at&&row.expires_at===g.expires_at&&row.status===g.status&&row.revoked_at===g.revoked_at).length!==1||audit.ok!==true||!Array.isArray(events)||events.filter(row=>row.grant_id===g.id&&row.action==='GRANT_CREATED'&&row.actor===g.issued_by&&row.at===g.created_at&&row.details?.scope===scope&&row.details?.resource===resource&&row.details?.device_id===device&&row.details?.expires_at===g.expires_at).length!==1)throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
+    if(inventory.ok!==true||inventory.schema!=='mel.permission-broker.grants/v1'||!Array.isArray(rows)||rows.some(row=>row.owner!==owner)||rows.filter(row=>row.id===g.id&&row.scope===scope&&row.resource===resource&&row.device_id===device&&row.created_at===g.created_at&&row.expires_at===g.expires_at&&(!permanent||row.until_revoked===true)&&row.status===g.status&&row.revoked_at===g.revoked_at).length!==1||audit.ok!==true||!Array.isArray(events)||events.filter(row=>row.grant_id===g.id&&row.action==='GRANT_CREATED'&&row.actor===g.issued_by&&row.at===g.created_at&&row.details?.scope===scope&&row.details?.resource===resource&&row.details?.device_id===device&&row.details?.expires_at===g.expires_at&&(!permanent||row.details?.until_revoked===true)).length!==1)throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
     if(g.status==='REVOKED'&&events.filter(row=>row.grant_id===g.id&&row.action==='GRANT_REVOKED'&&row.at===g.revoked_at).length!==1)throw Error('PERMISSION_RECEIPT_UNCONFIRMED');
     await requireOwner(owner);
     await completeRequest(slot,key);

@@ -831,3 +831,39 @@ test('device mutations reject a stale displayed owner before any D1 write',async
  }
  assert.equal(e.DB.audit.length,0);
 });
+
+
+test('explicit until-revoked grants keep the exact device, durable audit and revocation fences',async()=>{
+  const e=env();
+  const input={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01',until_revoked:true};
+  const headers={'idempotency-key':'broker-permanent-exact-device-0001'};
+  const create=body=>maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',body,headers),e);
+  const res=await create(input);assert.equal(res.status,201);
+  const {grant}=await res.json();assert.equal(grant.until_revoked,true);assert.equal(grant.expires_at,Number.MAX_SAFE_INTEGER);
+  assert.equal(JSON.parse(e.DB.audit[0].details_json).until_revoked,true);
+  const replay=await(await create(input)).json();assert.equal(replay.replayed,true);assert.equal(replay.grant.id,grant.id);
+  assert.equal(e.DB.grants.length,1);assert.equal(e.DB.audit.length,1);
+  const check={owner:'adrien',scope:input.scope,resource:input.resource,deviceId:input.device_id,grantId:grant.id};
+  const later=Date.now()+365*24*3600000;
+  assert.equal((await assertPermissionGrant(e,check,later)).ok,true);
+  assert.equal((await assertPermissionGrant(e,{...check,resource:'pc-02',deviceId:'pc-02'},later)).ok,false);
+  const listed=await(await maybeHandlePermissionBroker(request('/api/permissions/v1/grants'),e)).json();
+  assert.equal(listed.grants[0].until_revoked,true);
+  assert.equal((await create({...input,ttl_seconds:3600})).status,400);
+  const {until_revoked,...temporary}=input;
+  assert.equal((await create({...temporary,ttl_seconds:3600})).status,409);
+  const revoked=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants/'+grant.id+'/revoke','POST',{}),e);
+  assert.equal(revoked.status,200);assert.equal((await revoked.json()).grant.status,'REVOKED');
+  assert.equal((await assertPermissionGrant(e,check,later)).ok,false);
+  assert.equal(e.DB.audit.filter(x=>x.action==='GRANT_REVOKED').length,1);
+  const old=await(await create(input)).json();assert.equal(old.grant.status,'REVOKED');assert.equal(e.DB.grants.length,1);
+});
+
+test('permanent grants require an explicit boolean and never arise from missing or zero duration',async()=>{
+  const e=env();const base={scope:'companion:powershell',resource:'pc-01',device_id:'pc-01'};
+  for(const [i,duration] of [{},{ttl_seconds:0},{until_revoked:false},{until_revoked:'true'},{until_revoked:true,ttl_seconds:null}].entries()){
+    const r=await maybeHandlePermissionBroker(request('/api/permissions/v1/grants','POST',{...base,...duration},{'idempotency-key':'broker-invalid-duration-'+i}),e);
+    assert.equal(r.status,400);
+  }
+  assert.equal(e.DB.grants.length,0);assert.equal(e.DB.audit.length,0);
+});

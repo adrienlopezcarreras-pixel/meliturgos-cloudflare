@@ -9,7 +9,7 @@
 - Authorization check: `POST /api/permissions/v1/authorize`.
 - Append-only audit events in `permission_audit`.
 - Idempotency key and request-hash conflict detection.
-- TTL constrained to 60 seconds–30 days; enumerated scopes only; no implicit wildcard scope.
+- TTL constrained to 60 seconds–30 days, or explicit `until_revoked: true` without `ttl_seconds`; enumerated scopes only; no implicit wildcard scope. Permanent rights retain exact-device binding, authenticated owner, idempotency, append-only audit and revocation at execution checkpoints.
 - Only `companion:powershell` is grantable in V1 because it is the only scope currently enforced at command creation, claim, and execution checkpoints. Other enum values return `PERMISSION_SCOPE_NOT_IMPLEMENTED` (501) and cannot be granted or authorized until their consumers enforce them.
 - PowerShell `system.exec` submissions require an active `companion:powershell` grant bound to the exact Windows device. Existing local Companion consent and local allowlist checks remain independently mandatory.
 
@@ -44,3 +44,7 @@ Content-Type: application/json
 ## Rollout boundary
 
 This branch is not deployed. No production Worker, OAuth configuration, local Windows grant, or PC setting was changed. The Broker currently enforces only Companion `system.exec`/PowerShell paths. Other scopes are visible in the internal enumeration but deliberately not grantable or authorizable until MEL, VIA, browser, files, media and other consumers enforce them at every execution boundary. D1 remote-LAB and Windows exact-SHA tests are required before merge/deploy.
+
+## Permanent rights
+
+Use the explicit duration field `"until_revoked":true` instead of `ttl_seconds`. The two options are mutually exclusive. The API reports `until_revoked:true`; the reserved safe-integer `expires_at=9007199254740991` is a no-expiry marker, not a calendar date. This preserves existing D1 atomic grant fences without migration. The web interface displays “Jusqu’à révocation” rather than a date. Existing timed grants are unchanged; issue a new explicit permanent grant, then revoke the old timed grant if desired. Neither a permanent central grant nor its receipt changes Windows local consent, local allowlists, STOP, identity, or temporary operation/session leases.
