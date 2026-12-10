@@ -41,6 +41,8 @@ jobs:
     needs: monitor-contract
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      signed_outage: ${{ steps.monitor.outputs.signed_outage }}
     env:
       MEL_CONTINGENCY_HEALTH_URL: ${{ vars.MEL_CONTINGENCY_HEALTH_URL || 'https://meliturgos.adrien-lopezcarreras.workers.dev/api/public/contingency/heartbeat' }}
       MEL_CONTINGENCY_HEALTH_MARKER: ${{ vars.MEL_CONTINGENCY_HEALTH_MARKER }}
@@ -51,6 +53,7 @@ jobs:
         with:
           node-version: '22'
       - name: Check live Cloudflare endpoint from outside Cloudflare
+        id: monitor
         run: node scripts/run-external-contingency-monitor.mjs
       - name: Preserve monitoring evidence
         if: always()
@@ -68,7 +71,7 @@ jobs:
   # Archives only checked-out source files; never activates MAX or touches D1.
   source-rescue:
     needs: [monitor-contract, monitor-cloudflare]
-    if: ${{ always() && github.event_name != 'pull_request' && needs.monitor-contract.result == 'success' && needs.monitor-cloudflare.result == 'failure' }}
+    if: ${{ always() && github.event_name != 'pull_request' && needs.monitor-contract.result == 'success' && needs.monitor-cloudflare.result == 'failure' && needs.monitor-cloudflare.outputs.signed_outage == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
