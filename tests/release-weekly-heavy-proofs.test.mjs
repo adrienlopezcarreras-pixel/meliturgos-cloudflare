@@ -116,8 +116,12 @@ test('authenticated main observations share one entry without sharing credential
  const entry=read('.github/workflows/main-authenticated-proofs.yml');
  const resource=read('.github/workflows/companion-resource-stage-readonly.yml');
  const provider=read('.github/workflows/gen2-36-authenticated-provider-smokes.yml');
- const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual(triggered,[...new Set([...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].sort());
+ const caller=read('.github/workflows/linux-main-specialized-ci.yml');
+ const triggered=[...caller.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ for(const path of [...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])assert.ok(triggered.includes(path),path);
+ assert.doesNotMatch(entry,/^  push:/m);
+ assert.match(entry,/^  workflow_call:/m);
+ assert.match(caller,/uses: \.\/\.github\/workflows\/main-authenticated-proofs\.yml/);
  assert.equal(authenticatedProofPaths.resource.length,6);
  assert.equal(authenticatedProofPaths.provider.length,5);
  assert.deepEqual(selectAuthenticatedProofs(['wrangler.jsonc']),{resource:true,provider:true});
@@ -135,11 +139,10 @@ test('authenticated main observations share one entry without sharing credential
  assert.match(resource,/test "\$GITHUB_ACTOR" = "\$OWNER"/);
  assert.match(provider,/gen2-36-provider-write-smoke\.yml\/dispatches/);
  assert.match(provider,/CLOUDFLARE_AUTH_SMOKE_FAILED/);
- const routeStart=entry.indexOf('\n  route:\n');
  const resourceStart=entry.indexOf('\n  resource:\n');
  const providerStart=entry.indexOf('\n  provider:\n');
- assert.ok(routeStart>=0&&resourceStart>routeStart&&providerStart>resourceStart);
- const route=entry.slice(routeStart,resourceStart);
+ assert.ok(resourceStart>=0&&providerStart>resourceStart);
+ const route=caller.slice(caller.indexOf('\n  contracts:\n'),caller.indexOf('\n  oauth:\n'));
  const readOnly=entry.slice(resourceStart,providerStart);
  const writeProof=entry.slice(providerStart);
  assert.doesNotMatch(route,/secrets\.|actions: write/);
@@ -149,6 +152,6 @@ test('authenticated main observations share one entry without sharing credential
  assert.match(writeProof,/actions: write/);
  assert.doesNotMatch(writeProof,/COMPANION_CLOUDFLARE_READONLY_TOKEN/);
  assert.doesNotMatch(entry,/secrets: inherit/);
- assert.match(entry,/checkout SHA mismatch/);
+ assert.match(caller,/checkout SHA mismatch/);
  assert.match(entry,/github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
 });

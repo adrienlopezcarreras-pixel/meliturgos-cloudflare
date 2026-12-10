@@ -3,6 +3,7 @@ import {selectPlan as selectDevice} from './companion-device-plan.mjs';
 import {selectPlan as selectRuntime} from './mel-runtime-plan.mjs';
 // Shared Linux validation: no deployment, no credentials. Keep original family contracts.
 import {selectPlan as selectAutonomy} from './mel-autonomy-plan.mjs';
+import {selectAuthenticatedProofs} from './main-authenticated-proof-plan.mjs';
 export const families = [
   {
     "name": "companion-auth-bootstrap-ci",
@@ -1248,6 +1249,8 @@ export const families = [
   "paths": [
     ".github/workflows/candidate-fast-forward.yml",
     ".github/workflows/linux-main-specialized-ci.yml",
+    ".github/workflows/main-authenticated-proofs.yml",
+    "scripts/ci/main-authenticated-proof-plan.mjs",
     "scripts/ci/candidate-sync-coalescence.mjs",
     "scripts/ci/main-release-path-policy.json",
     "tests/ci-candidate-sync-coalescence.test.mjs",
@@ -1541,11 +1544,11 @@ export const mainSpecializedPaths = {
 };
 export const mainSpecializedOrchestration = [".github/workflows/linux-main-specialized-ci.yml","scripts/ci/linux-contracts-plan.mjs"];
 
-export function selectMainSpecialized(changed,{files=[],unknown=false}={}){
+export function selectMainSpecialized(changed,{files=[],unknown=false,allowNoMatch=false}={}){
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string')||!Array.isArray(files))throw Error('invalid main specialized inputs');
  const all=unknown||!changed.length||changed.some(p=>mainSpecializedOrchestration.includes(p));
  const active=Object.keys(mainSpecializedPaths).filter(n=>all||changed.some(p=>mainSpecializedPaths[n].some(g=>pathMatches(g,p))));
- const selected=active.length?active:Object.keys(mainSpecializedPaths);
+ const selected=active.length||allowNoMatch?active:Object.keys(mainSpecializedPaths);
  const tests=new Set(),syntax=new Set();
  let install=false,check=false,security=false,full=false,mediaBrowser=false;
  for(const n of selected){
@@ -1564,4 +1567,15 @@ export function selectMainSpecialized(changed,{files=[],unknown=false}={}){
   full ||= !!f.full; mediaBrowser ||= !!f.mediaBrowser;
  }
  return {families:selected,tests:[...tests].sort(),syntax:[...syntax].sort(),install,check,security,full,mediaBrowser,oauth:selected.includes('companion-auth-bootstrap-ci')};
+}
+
+
+// Both former entrypoints are now routed from the same exact push diff.
+// Preserve fail-closed behavior on unknown changes without running an
+// unrelated credential-bearing lane on a known specialized-only change.
+export function selectMainQualification(changed,{files=[],unknown=false}={}){
+ const specialized=selectMainSpecialized(changed,{files,unknown,allowNoMatch:true});
+ const authenticated=selectAuthenticatedProofs(changed,{unknown,allowNoMatch:true});
+ if(specialized.families.length||authenticated.resource||authenticated.provider)return {...specialized,...authenticated};
+ return {...selectMainSpecialized(changed,{files,unknown:true}),...selectAuthenticatedProofs(changed,{unknown:true})};
 }
