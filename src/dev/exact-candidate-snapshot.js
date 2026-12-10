@@ -85,5 +85,36 @@ export async function materializeExactCandidate({ repo, sha, destination, exclud
     }
     if (offset !== data.length) throw fail('CANDIDATE_BLOB_TRAILING_DATA');
   }
-  return { files: files.length, bytes: total };
+  return { files: files.length, bytes: total, manifest: files };
+}
+
+
+// The staging directory already contains SHA-verified committed bytes. Do not
+// re-run ignore rules, attributes, clean filters or executable-mode discovery.
+export async function stageExactCandidateIndex(destination, manifest) {
+  if (!Array.isArray(manifest) || !manifest.length || manifest.length > 10000)
+    throw fail('CANDIDATE_BASELINE_MANIFEST_INVALID');
+  const seen = new Map(), expected = new Map();
+  for (const f of manifest) {
+    if (!f || typeof f.rel !== 'string' || !SHA.test(f.oid) || !['100644','100755'].includes(f.mode) || expected.has(f.rel))
+      throw fail('CANDIDATE_BASELINE_MANIFEST_INVALID');
+    validatePath(f.rel, seen);
+    expected.set(f.rel, f.mode + ' ' + f.oid);
+  }
+  const output = await gitBytes(destination, ['hash-object','-w','--no-filters','--stdin-paths'], manifest.map(f => f.rel).join('\n') + '\n', manifest.length * 64);
+  const hashes = output.toString('ascii').trim().split('\n').map(s=>s.trim());
+  if (hashes.length !== manifest.length || hashes.some((oid,i)=>oid !== manifest[i].oid))
+    throw fail('CANDIDATE_BASELINE_BLOB_MISMATCH');
+  await gitBytes(destination, ['update-index','-z','--index-info'], manifest.map(f=>f.mode+' '+f.oid+'\t'+f.rel+'\0').join(''), 1024);
+  const index = await gitBytes(destination, ['ls-files','--stage','-z'], '', 8 * 1024 * 1024);
+  const rows = decoder.decode(index).split('\0');
+  if (rows.pop() !== '' || rows.length !== expected.size) throw fail('CANDIDATE_BASELINE_INDEX_MISMATCH');
+  for (const row of rows) {
+    const split = row.indexOf('\t');
+    const rel = row.slice(split + 1), value = expected.get(rel);
+    if (split < 0 || !value || row.slice(0, split) !== value + ' 0')
+      throw fail('CANDIDATE_BASELINE_INDEX_MISMATCH');
+    expected.delete(rel);
+  }
+  if (expected.size) throw fail('CANDIDATE_BASELINE_INDEX_MISMATCH');
 }

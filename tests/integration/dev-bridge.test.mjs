@@ -57,3 +57,30 @@ test('LocalDevBridge stages the exact approved commit instead of dirty index or 
   assert.equal(await bridge.readFile('value.txt'),'worktree');
   assert.equal(git('show',':value.txt'),'index');
 });
+
+
+test('LocalDevBridge stages the exact approved commit baseline including ignored files and raw Git bytes', async t=>{
+  const repoRoot=await mkdtemp(path.join(tmpdir(),'via-baseline-'));
+  t.after(()=>rm(repoRoot,{recursive:true,force:true}));
+  const git=(...args)=>execFileSync('git',args,{cwd:repoRoot,encoding:'utf8'}).trim();
+  git('init','-qb','candidate/baseline-fixture');git('config','user.email','fixture@localhost');git('config','user.name','fixture');
+  await mkdir(path.join(repoRoot,'d1'));
+  await writeFile(path.join(repoRoot,'.gitignore'),'d1/\n');
+  await writeFile(path.join(repoRoot,'.gitattributes'),'*.txt text eol=lf\n');
+  await writeFile(path.join(repoRoot,'d1','sp ace.txt'),'a\r\nb\r\n');
+  await writeFile(path.join(repoRoot,'run.sh'),'run\n');
+  await writeFile(path.join(repoRoot,'.env'),'excluded');
+  git('add','.gitignore','.gitattributes','run.sh','.env');
+  const oid=git('hash-object','-w','--no-filters','d1/sp ace.txt');
+  git('update-index','--add','--cacheinfo','100644,'+oid+',d1/sp ace.txt');
+  git('update-index','--chmod=+x','run.sh');
+  git('commit','-qm','approved');
+  const sha=git('rev-parse','HEAD');
+  const bridge=new LocalDevBridge({repoRoot});
+  const candidate=await bridge.createCandidate('baseline-fixture',{expectedBranch:'candidate/baseline-fixture',expectedSha:sha});
+  const cg=(...args)=>execFileSync('git',args,{cwd:candidate.dir,encoding:'utf8'}).trim();
+  const expected=git('ls-tree','-r','HEAD').split('\n').filter(row=>!row.endsWith('\t.env'));
+  assert.deepEqual(cg('ls-tree','-r','HEAD').split('\n'),expected);
+  assert.deepEqual(execFileSync('git',['show','HEAD:d1/sp ace.txt'],{cwd:candidate.dir}),Buffer.from('a\r\nb\r\n'));
+  assert.equal(await bridge.readFile('d1/sp ace.txt','baseline-fixture'),'a\r\nb\r\n');
+});
