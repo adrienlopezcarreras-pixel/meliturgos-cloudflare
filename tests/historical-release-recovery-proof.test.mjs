@@ -50,3 +50,15 @@ test('changed final live identity cannot produce a receipt',async()=>{
  await assert.rejects(()=>readHistoricalReleaseRecovery(f.args),/RECOVERY_LIVE_IDENTITY_MISMATCH/);
  assert.deepEqual(f.counts(),[2,1]);
 });
+
+test('a different deployment seen inside the guard is a permanent veto even if the outer identity is restored',async()=>{
+ const f=fixture();
+ const url='https://api.cloudflare.com/client/v4/accounts/'+base.accountId+'/workers/scripts/meliturgos/deployments';
+ let reads=0;
+ const fetchImpl=async()=>Response.json({success:true,result:[{versions:[{version_id:++reads===1?previous:current,percentage:100}]}]});
+ await assert.rejects(()=>readHistoricalReleaseRecovery({...f.args,fetchImpl,inspect:async opts=>{
+  await opts.fetchImpl(url,{method:'GET'});await opts.fetchImpl(url,{method:'GET'});
+  return {ok:true,active:false};
+ }}),/RECOVERY_DEPLOYMENT_PIN_LOST/);
+ assert.equal(reads,2);
+});
