@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {publishAtomicPrBatch} from '../scripts/ci/publish-atomic-pr-batch.mjs';
+import {createHash} from 'node:crypto';
+import {planPinnedSignedInput,publishAtomicPrBatch} from '../scripts/ci/publish-atomic-pr-batch.mjs';
 const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40);
 function fixture({branch='fix/batch',head=b,remote=a,dirty='',sameTree=false,diverged=false,race=false,unconfirmed=false}={}){
  const calls=[];let reads=0,pushed=false;
@@ -25,3 +26,30 @@ test('same SHA or tree does not publish',()=>{for(const opts of [{head:a},{sameT
 test('reject protected branches, dirty worktree, remote races and divergent history',()=>{for(const opts of [{branch:'main'},{branch:'candidate/mel-clean-autonomy'},{branch:'release/test'},{dirty:' M src/a.js'},{remote:d},{diverged:true},{race:true}]){const f=fixture(opts);assert.throws(()=>f.run({apply:true}));assert.ok(!f.calls.some(c=>c[0]==='push'));}});
 test('invalid SHA or mismatched local head cannot publish',()=>{for(const opts of [{expectedHead:'main'},{expectedHead:d},{expectedRemote:'HEAD'}]){const f=fixture();assert.throws(()=>f.run({...opts,apply:true}));assert.ok(!f.calls.some(c=>c[0]==='push'));}});
 test('unverified post-push state never retries',()=>{const f=fixture({unconfirmed:true});assert.throws(()=>f.run({apply:true}),/DO_NOT_RETRY/);assert.equal(f.calls.filter(c=>c[0]==='push').length,1);});
+
+const evidenceBytes=Buffer.from('exact fixture\r\nsigned bytes\r\n'),evidenceDigest=createHash('sha256').update(evidenceBytes).digest('hex');
+function evidenceFixture({parents=a,files='M\0dist/MEL-Computer-Companion.ps1\0',blob=c,mode='100644',bytes=evidenceBytes}={}){
+ const calls=[];
+ const git=args=>{calls.push(args);switch(args[0]){
+ case 'rev-parse':return args[1]===b+'^{commit}'?b:blob;
+ case 'show':return parents;
+ case 'diff':return files;
+ case 'ls-tree':return mode+' blob '+blob+'\tdist/MEL-Computer-Companion.ps1';
+ case 'check-ref-format':return '';
+ default:throw Error('unexpected command');
+ }};
+ return {calls,run:patch=>planPinnedSignedInput({commit:b,parent:a,blob:c,sha256:evidenceDigest,git,readBlob:()=>bytes,...patch})};
+}
+test('exact signed input produces an archive reference plan, never a PR or release approval',()=>{
+ const f=evidenceFixture(),r=f.run();
+ assert.equal(r.branch,'archive/companion-signed-input/'+b);assert.equal(r.blob,c);assert.equal(r.sha256,evidenceDigest);assert.equal(r.bytes,evidenceBytes.length);
+ assert.equal(r.open_pr,false);assert.equal(r.pushed,false);assert.equal(r.authenticode_verified,false);assert.equal(r.release_qualified,false);
+ assert.ok(!f.calls.some(c=>['push','checkout','update-ref'].includes(c[0])));
+});
+test('signed input rejects mixed paths, rename, wrong parent, wrong blob and special file modes',()=>{
+ for(const patch of [{parents:a+' '+d},{files:'M\0dist/MEL-Computer-Companion.ps1\0M\0src/index.js\0'},{files:'A\0dist/MEL-Computer-Companion.ps1\0'},{blob:d},{mode:'120000'}])assert.throws(()=>evidenceFixture(patch).run());
+});
+test('signed input rejects altered bytes, wrong digest and symbolic identities',()=>{
+ for(const patch of [{bytes:Buffer.from('changed')},{bytes:evidenceBytes.toString()}])assert.throws(()=>evidenceFixture(patch).run());
+ for(const patch of [{sha256:'f'.repeat(64)},{commit:'HEAD'},{parent:'main'},{blob:'dist/file'}])assert.throws(()=>evidenceFixture().run(patch));
+});

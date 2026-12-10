@@ -1,6 +1,7 @@
 // Publish one prepared local feature-branch batch; never publish main or release.
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
 const shaOk=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s)&&!/^0+$/.test(s);
 const allowed=b=>/^(feat|fix|docs|test|refactor|chore)\/[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(b)&&!b.includes('..')&&!b.endsWith('/');
 const gitDefault=args=>execFileSync('git',args,{encoding:'utf8',timeout:120000,maxBuffer:16*1024*1024}).trim();
@@ -33,10 +34,32 @@ export function publishAtomicPrBatch({expectedHead,expectedRemote,apply=false,gi
  if(readRemote()!==expectedHead)throw Error('PUSH_RESULT_NOT_EXACT_DO_NOT_RETRY');
  return {...result,status:'PUBLISHED',pushed:true};
 }
+// Signed input preservation is NOT a qualification or a development PR.
+// Inspect exact committed bytes; do not read a mutable worktree copy.
+const evidencePath='dist/MEL-Computer-Companion.ps1';
+export function planPinnedSignedInput({commit,parent,blob,sha256,git=gitDefault,readBlob=id=>execFileSync('git',['cat-file','blob',id],{timeout:120000,maxBuffer:16*1024*1024})}={}){
+ if(![commit,parent,blob].every(shaOk)||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))throw Error('EXACT_EVIDENCE_IDENTITY_REQUIRED');
+ if(git(['rev-parse',commit+'^{commit}'])!==commit||git(['show','-s','--format=%P',commit])!==parent)throw Error('EVIDENCE_PARENT_MISMATCH');
+ if(git(['diff','--name-status','--no-renames','-z',parent,commit,'--'])!=='M\0'+evidencePath+'\0')throw Error('EVIDENCE_SCOPE_MISMATCH');
+ if(git(['rev-parse',commit+':'+evidencePath])!==blob)throw Error('EVIDENCE_BLOB_MISMATCH');
+ if(!/^100644 blob [a-f0-9]{40}\t/.test(git(['ls-tree',commit,'--',evidencePath])))throw Error('EVIDENCE_FILE_TYPE_MISMATCH');
+ const bytes=readBlob(blob);
+ if(!Buffer.isBuffer(bytes)||!bytes.length)throw Error('EVIDENCE_BYTES_UNAVAILABLE');
+ const observed=createHash('sha256').update(bytes).digest('hex');
+ if(observed!==sha256)throw Error('EVIDENCE_DIGEST_MISMATCH');
+ const branch='archive/companion-signed-input/'+commit;
+ git(['check-ref-format','refs/heads/'+branch]);
+ return {status:'PINNED_INPUT_PLAN',branch,commit,parent,path:evidencePath,blob,sha256:observed,bytes:bytes.length,publish_ref_only:true,open_pr:false,authenticode_verified:false,release_qualified:false,pushed:false};
+}
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
  try{
   const args=process.argv.slice(2);
-  if(args.length<2||args.length>3||(args.length===3&&args[2]!=='--apply'))throw Error('USAGE: publish-atomic-pr-batch.mjs <local-sha> <remote-sha> [--apply]');
-  console.log(JSON.stringify(publishAtomicPrBatch({expectedHead:args[0],expectedRemote:args[1],apply:args[2]==='--apply'}),null,2));
+  if(args[0]==='--plan-signed-input'){
+   if(args.length!==5)throw Error('USAGE: publish-atomic-pr-batch.mjs --plan-signed-input <commit> <parent> <blob> <sha256>');
+   console.log(JSON.stringify(planPinnedSignedInput({commit:args[1],parent:args[2],blob:args[3],sha256:args[4]}),null,2));
+  }else{
+   if(args.length<2||args.length>3||(args.length===3&&args[2]!=='--apply'))throw Error('USAGE: publish-atomic-pr-batch.mjs <local-sha> <remote-sha> [--apply]');
+   console.log(JSON.stringify(publishAtomicPrBatch({expectedHead:args[0],expectedRemote:args[1],apply:args[2]==='--apply'}),null,2));
+  }
  }catch(e){console.error('BATCH_NOT_PUBLISHED_OR_UNVERIFIED: '+e.message);process.exitCode=1;}
 }
