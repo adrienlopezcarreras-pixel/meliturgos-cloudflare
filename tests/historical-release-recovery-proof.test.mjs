@@ -70,3 +70,14 @@ test('recovery forwards only closed-set sanitized guard failure details',async()
   assert.deepEqual(f.counts(),[1,1]);
  }
 });
+
+test('recovery requests the modern read adapter and records only verified inventory source',async()=>{
+ const f=fixture();
+ const proof=await readHistoricalReleaseRecovery({...f.args,inspect:async opts=>{
+  assert.equal(opts.allowModernVersionRead,true);
+  return {ok:true,active:false,version_inventory_source:'modern-exact-version'};
+ }});
+ assert.equal(proof.version_inventory_source,'modern-exact-version');
+ assert.equal(proof.rollback_authorized,false);
+ assert.equal(proof.release_certified,false);
+});
