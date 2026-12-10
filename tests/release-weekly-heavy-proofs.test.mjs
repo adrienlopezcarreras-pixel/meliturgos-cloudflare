@@ -1,3 +1,4 @@
+import {mainQualificationPaths,routeMainQualification} from '../scripts/ci/main-qualification-router.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -117,7 +118,7 @@ test('authenticated main observations share one entry without sharing credential
  const resource=read('.github/workflows/companion-resource-stage-readonly.yml');
  const provider=read('.github/workflows/gen2-36-authenticated-provider-smokes.yml');
  const caller=read('.github/workflows/linux-main-specialized-ci.yml');
- const triggered=[...caller.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const triggered=mainQualificationPaths.linux;
  for(const path of [...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])assert.ok(triggered.includes(path),path);
  assert.doesNotMatch(entry,/^  push:/m);
  assert.match(entry,/^  workflow_call:/m);

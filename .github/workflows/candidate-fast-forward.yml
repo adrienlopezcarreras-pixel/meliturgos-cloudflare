@@ -9,16 +9,15 @@ on:
     branches: [main]
   workflow_dispatch:
 
-concurrency:
-  group: candidate-fast-forward
-  cancel-in-progress: false
-
 permissions:
   contents: write
   actions: write
 
 jobs:
   fast-forward:
+    concurrency:
+      group: candidate-fast-forward
+      cancel-in-progress: false
     outputs:
       release_request: ${{ steps.release_route.outputs.request }}
     runs-on: ubuntu-latest
@@ -140,3 +139,52 @@ jobs:
     uses: ./.github/workflows/mel-autonomous-production-release.yml
     with:
       reconcile_only: true
+
+  # The router is independent of the debounced writer. GitHub may replace a
+  # pending sync job, but must never drop an exact-main qualification.
+  qualification-route:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.route.outputs.windows }}
+      linux: ${{ steps.route.outputs.linux }}
+      companion: ${{ steps.route.outputs.companion }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Route exact main qualification scopes
+        id: route
+        env:
+          CI_BASE: ${{ github.event.before }}
+          CI_HEAD: ${{ github.sha }}
+        run: node scripts/ci/main-qualification-router.mjs
+  windows-qualification:
+    needs: qualification-route
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.qualification-route.outputs.windows != 'false' }}
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    uses: ./.github/workflows/windows-release-build.yml
+  linux-qualification:
+    needs: qualification-route
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.qualification-route.outputs.linux != 'false' }}
+    permissions:
+      contents: read
+      actions: write
+    uses: ./.github/workflows/linux-main-specialized-ci.yml
+    secrets:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      COMPANION_CLOUDFLARE_READONLY_TOKEN: ${{ secrets.COMPANION_CLOUDFLARE_READONLY_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+  companion-qualification:
+    needs: qualification-route
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.qualification-route.outputs.companion != 'false' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/companion-main-contracts-ci.yml

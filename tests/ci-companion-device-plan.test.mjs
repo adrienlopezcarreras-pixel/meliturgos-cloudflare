@@ -1,3 +1,4 @@
+import {mainQualificationPaths,routeMainQualification} from '../scripts/ci/main-qualification-router.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -65,12 +66,12 @@ test('main MCP and proposal push contracts share one runner with exact routing a
  for(const f of mainFamilies){
   const legacy=read(f.name);assert.doesNotMatch(legacy,/^  push:/m);assert.match(legacy,/^  workflow_dispatch:/m);
   for(const path of f.paths){
-   if(path==='tests/companion-mcp-*.test.mjs')assert.ok(!entry.includes("      - '"+path+"'"),path);
-   else assert.ok(entry.includes("      - '"+path+"'"),path);
+   if(path==='tests/companion-mcp-*.test.mjs')assert.ok(!mainQualificationPaths.companion.includes(path),path);
+   else assert.ok(mainQualificationPaths.companion.includes(path),path);
    const p=selectMainPlan([path]);assert.ok(f.name==='companion-mcp-readonly'?p.mcp:p.proposal,path);
   }
  }
- for(const path of mainSharedPaths)assert.ok(entry.includes("      - '"+path+"'"),path);
+ for(const path of mainSharedPaths)assert.ok(mainQualificationPaths.companion.includes(path),path);
  const a=selectMainPlan(['tools/mel-companion-mcp.mjs']);assert.ok(a.mcp&&!a.proposal&&a.directPowerShellOnly);
  const b=selectMainPlan(['tests/companion-proposal-capabilities.test.mjs']);assert.ok(!b.mcp&&b.proposal&&!b.directPowerShellOnly);
  const c=selectMainPlan(['src/devices/computer-companion-api.js']);assert.ok(c.mcp&&c.proposal&&!c.directPowerShellOnly);assert.equal(c.tests.filter(t=>t==='tests/computer-companion-api.test.mjs').length,1);
@@ -85,8 +86,8 @@ test('cloud bridge and Companion share one exact-main runner without losing manu
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.deepEqual(cloudBridgeTests,legacy.match(/^        run: node --test (.+)$/m)[1].split(/\s+/));
  for(const path of cloudBridgePaths){
-  if(cloudBridgeTests.includes(path))assert.ok(!entry.includes("      - '"+path+"'"),path);
-  else assert.ok(entry.includes("      - '"+path+"'"),path);
+  if(cloudBridgeTests.includes(path))assert.ok(!mainQualificationPaths.companion.includes(path),path);
+  else assert.ok(mainQualificationPaths.companion.includes(path),path);
   assert.ok(selectMainPlan([path]).cloudBridge,path);
  }
  const isolated=selectMainPlan(['tests/cloud-bridge-output-contract.test.mjs']);
@@ -110,8 +111,7 @@ test('MCP test-only merges avoid the redundant main runner but preserve PR, full
  const read=name=>readFileSync(new URL('../.github/workflows/'+name+'.yml',import.meta.url),'utf8');
  const entry=read('companion-main-contracts-ci'),linux=read('linux-contracts-ci');
  const candidate=read('full-candidate-ci');
- const push=entry.slice(entry.indexOf('  push:'),entry.indexOf('  workflow_dispatch:'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=mainQualificationPaths.companion;
  const triggered=paths=>paths.some(path=>patterns.some(pattern=>pathMatches(pattern,path)));
  const file='tests/companion-mcp-real-queue.test.mjs';
  assert.equal(triggered([file]),false);
@@ -143,8 +143,7 @@ test('isolated Bridge regression tests avoid redundant main runner while mixed r
  const entry=read('.github/workflows/companion-main-contracts-ci.yml');
  const linux=read('.github/workflows/linux-contracts-ci.yml');
  const candidate=read('.github/workflows/full-candidate-ci.yml');
- const push=entry.slice(entry.indexOf('  push:'),entry.indexOf('  workflow_dispatch:'));
- const patterns=[...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=mainQualificationPaths.companion;
  const triggered=paths=>paths.some(path=>patterns.some(pattern=>pathMatches(pattern,path)));
  const product=['src/core/dev-bridge-auth.js','src/capabilities/github-code-capabilities.js','.github/workflows/gen2-42-apply-ready-bridge.yml','.github/workflows/full-candidate-ci.yml','.github/workflows/mel-candidate-promotion.yml','scripts/mel-autonomous-release-dispatch.mjs','scripts/run-tests.mjs','.github/workflows/cloud-bridge-auth-ci.yml'];
  assert.equal(triggered(cloudBridgeTests),false);

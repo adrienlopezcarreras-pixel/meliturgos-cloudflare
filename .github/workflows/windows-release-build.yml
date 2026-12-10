@@ -114,7 +114,6 @@ on:
       - 'tools/mini-updater/plan_ota_upgrade.py'
   push:
     branches:
-      - main
       - 'roadmap/gen2-59-windows-release-*'
     paths:
       - 'assets/MEL-Computer-*.ps1'
@@ -200,6 +199,7 @@ on:
       - 'tools/mini-updater/local_readonly_preflight.py'
       - 'tools/mini-updater/ota_backup_worker.py'
       - 'tools/mini-updater/plan_ota_upgrade.py'
+  workflow_call:
   workflow_dispatch:
     inputs:
       expected_sha:

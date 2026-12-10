@@ -1,3 +1,4 @@
+import {mainQualificationPaths,routeMainQualification} from '../scripts/ci/main-qualification-router.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -208,4 +209,37 @@ test('consolidated main proof families are CI-only, without hiding product or pu
   assert.equal(plan([...rows,{filename,status:'modified'}]).reason,'PRODUCT_OR_RELEASE_INPUT_CHANGED');
  }
  assert.equal(plan([{filename:paths[0],status:'renamed',previous_filename:'src/index.js'}]).request,true);
+});
+
+
+test('one canonical main push routes all former qualification scopes without cancelling exact SHA gates',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const master=read('.github/workflows/candidate-fast-forward.yml');
+ assert.match(master,/^  push:\n    branches: \[main\]/m);
+ assert.doesNotMatch(master,/^concurrency:/m);
+ assert.match(master,/  fast-forward:\n    concurrency:\n      group: candidate-fast-forward\n      cancel-in-progress: false/);
+ for(const [lane,file] of Object.entries({windows:'windows-release-build',linux:'linux-main-specialized-ci',companion:'companion-main-contracts-ci'})){
+  const workflow=read('.github/workflows/'+file+'.yml');
+  assert.match(workflow,/^  workflow_call:/m);
+  assert.doesNotMatch(workflow,/^  push:\n    branches: \[main\]/m);
+  assert.doesNotMatch(workflow,/^  push:\n    branches:\n      - main\n/m);
+  assert.ok(master.includes('uses: ./.github/workflows/'+file+'.yml'));
+  assert.ok(master.includes("needs.qualification-route.outputs."+lane+" != 'false'"));
+  for(const path of mainQualificationPaths[lane]){
+   const concrete=path.replace(/\*\*/g,'example/file').replace(/\*/g,'example');
+   assert.equal(routeMainQualification([concrete])[lane],true,path);
+  }
+ }
+ assert.deepEqual(routeMainQualification(['tests/companion-auth-bootstrap.test.mjs']),{windows:false,linux:false,companion:false});
+ assert.deepEqual(routeMainQualification(['tests/mel-autonomous-release-dispatch.test.mjs']),{windows:false,linux:false,companion:false});
+ assert.deepEqual(routeMainQualification(['wrangler.jsonc']),{windows:false,linux:true,companion:false});
+ assert.equal(routeMainQualification(['windows-companion/MEL-Companion.cs']).windows,true);
+ assert.equal(routeMainQualification(['src/devices/computer-companion-api.js']).companion,true);
+ for(const path of ['scripts/ci/main-qualification-router.mjs','scripts/ci/main-qualification-paths.json'])assert.deepEqual(routeMainQualification([path]),{windows:true,linux:true,companion:true});
+ assert.deepEqual(routeMainQualification([]),{windows:true,linux:true,companion:true});
+ assert.deepEqual(routeMainQualification(['unrelated'],{unknown:true}),{windows:true,linux:true,companion:true});
+ const router=read('scripts/ci/main-qualification-router.mjs');
+ assert.match(router,/EXACT_MAIN_CHECKOUT_MISMATCH/);
+ assert.doesNotMatch(router,/fetch\(|Authorization:|git push/);
+ assert.doesNotMatch(master,/secrets: inherit/);
 });
