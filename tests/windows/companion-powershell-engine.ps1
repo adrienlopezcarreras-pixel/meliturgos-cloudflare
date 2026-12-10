@@ -176,15 +176,29 @@ Start-Sleep -Seconds 10
 @{ok=$true;operation=$Operation;request_id=$RequestId;data=@{}} | ConvertTo-Json -Compress
 '@ | Set-Content -LiteralPath (Join-Path $treeRoot 'MEL-PowerShell-Worker.ps1') -Encoding UTF8
   Import-Module -Name (Join-Path $treeRoot 'MEL-PowerShell-Engine.psm1') -Force
-  $treeResult = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 1500
+  # Allow the hosted runner to start PowerShell and record the real child
+  # before timing out. The fixture still sleeps for 10 seconds, so success
+  # before timeout is impossible. Do not retry the operation or kill the
+  # child from the test before checking the production Job Object behavior.
+  $treeResult = Invoke-MelPowerShellTask -Operation version -TimeoutMilliseconds 5000
   $childPidFile = Join-Path $treeRoot 'child.pid'
   $childStopped = $false
-  if (Test-Path -LiteralPath $childPidFile) {
+  $childRecorded = Test-Path -LiteralPath $childPidFile -PathType Leaf
+  if ($childRecorded) {
     $childPid = [int][IO.File]::ReadAllText($childPidFile)
-    Start-Sleep -Milliseconds 300
-    $childStopped = $null -eq (Get-Process -Id $childPid -ErrorAction SilentlyContinue)
+    $childProcess = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+    if ($null -eq $childProcess) {
+      $childStopped = $true
+    } else {
+      try { $childStopped = $childProcess.WaitForExit(3000) }
+      finally { $childProcess.Dispose() }
+    }
   }
-  Assert-Test '43_JOB_OBJECT_TERMINATES_DESCENDANTS' ($treeResult.status -eq 'TIMEOUT' -and $childStopped)
+  if ($treeResult.status -ne 'TIMEOUT' -or !$childRecorded -or !$childStopped) {
+    Write-Output ('TREE_DIAGNOSTIC status={0};error={1};duration_ms={2};child_recorded={3};child_stopped={4}' -f
+      $treeResult.status,$treeResult.error_code,$treeResult.duration_ms,$childRecorded,$childStopped)
+  }
+  Assert-Test '43_JOB_OBJECT_TERMINATES_DESCENDANTS' ($treeResult.status -eq 'TIMEOUT' -and $childRecorded -and $childStopped)
   Remove-Module MEL-PowerShell-Engine -ErrorAction SilentlyContinue
 
   $dualOutputRoot = Join-Path $temp 'dual-output'
