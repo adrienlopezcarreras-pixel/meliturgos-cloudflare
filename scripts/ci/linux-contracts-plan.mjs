@@ -785,6 +785,19 @@ export const families = [
 }
 ,
 {
+  "name": "run-tests-hung-child-guard-ci",
+  "paths": [
+    "scripts/run-tests.mjs",
+    "tests/run-tests-hung-child-guard.test.mjs",
+    ".github/workflows/run-tests-hung-child-guard-ci.yml"
+  ],
+  "tests": ["tests/run-tests-hung-child-guard.test.mjs"],
+  "branches": ["main"],
+  "install": true,
+  "check": true
+}
+,
+{
   "name": "cloud-bridge-auth-ci",
   "paths": [
     "src/core/dev-bridge-auth.js",
