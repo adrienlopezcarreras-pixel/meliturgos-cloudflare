@@ -153,3 +153,16 @@ test('historical maintenance never starts the unrelated preview proof chain',asy
  }
  assert.ok(workflow.includes('PREVIEW_BOOTSTRAP_MAINTENANCE_ONLY'));
 });
+
+
+test('historical maintenance cannot attest a full reconciliation preview or trigger automatic theme capture',async()=>{
+ const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
+ const capture=await readFile(new URL('../.github/workflows/capture-candidate-preview.yml',import.meta.url),'utf8');
+ const guard=workflow.slice(workflow.indexOf('      - name: Verify approved preview source'),workflow.indexOf('      - name: Reuse original full candidate qualification only for exact source'));
+ assert.ok(guard.includes('HISTORICAL_REGISTRY_MODE: ${{ inputs.historical_registry_mode || \'skip\' }}'));
+ assert.ok(guard.includes('if [ "${HISTORICAL_REGISTRY_MODE:-skip}" != "skip" ] && [ "${GITHUB_REF_NAME}" != "candidate/mel-clean-autonomy" ]; then\n            echo "PREVIEW_BOOTSTRAP_CANONICAL_BRANCH_REQUIRED"\n            exit 2\n          fi'));
+ assert.ok(guard.indexOf('PREVIEW_BOOTSTRAP_CANONICAL_BRANCH_REQUIRED')<guard.indexOf('Preparing isolated candidate preview'));
+ assert.ok(workflow.indexOf('PREVIEW_BOOTSTRAP_CANONICAL_BRANCH_REQUIRED')<workflow.indexOf('Require isolated preview resource identities before any mutation'));
+ assert.ok(workflow.split('\n')[1].includes("inputs.historical_registry_mode != 'skip' && 'preview-registry-maintenance'"));
+ assert.ok(capture.includes("github.event.workflow_run.display_title != 'preview-registry-maintenance'"));
+});

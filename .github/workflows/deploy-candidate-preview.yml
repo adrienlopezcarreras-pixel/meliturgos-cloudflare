@@ -1,4 +1,5 @@
 name: deploy-candidate-preview
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.historical_registry_mode != '' && inputs.historical_registry_mode != 'skip' && 'preview-registry-maintenance' || 'deploy-candidate-preview' }}
 
 on:
   push:
@@ -82,10 +83,16 @@ jobs:
 
       - name: Verify approved preview source
         shell: bash
+        env:
+          HISTORICAL_REGISTRY_MODE: ${{ inputs.historical_registry_mode || 'skip' }}
         run: |
           set -euo pipefail
           if [ "${GITHUB_REF_NAME}" != "candidate/mel-clean-autonomy" ] && [ "${GITHUB_REF_NAME}" != "reconcile/mel-candidate-20261014" ]; then
             echo "PREVIEW_APPROVED_BRANCH_REQUIRED: only canonical candidate, or manually dispatched reconciliation branch, is authorized."
+            exit 2
+          fi
+          if [ "${HISTORICAL_REGISTRY_MODE:-skip}" != "skip" ] && [ "${GITHUB_REF_NAME}" != "candidate/mel-clean-autonomy" ]; then
+            echo "PREVIEW_BOOTSTRAP_CANONICAL_BRANCH_REQUIRED"
             exit 2
           fi
           test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
