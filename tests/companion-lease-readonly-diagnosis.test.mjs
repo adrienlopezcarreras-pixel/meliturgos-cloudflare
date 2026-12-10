@@ -1,0 +1,46 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {readLeaseDiagnosis,LEASE_SQL} from '../scripts/companion-lease-readonly-diagnosis.mjs';
+const now=1800000000000;
+const config={accountId:'a'.repeat(32),apiToken:'test',databaseId:'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',deviceId:'pc-1',now};
+function fixture(t){
+ const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+ db.exec("CREATE TABLE computer_devices(id TEXT PRIMARY KEY,platform TEXT,halted INTEGER,metadata TEXT)");
+ db.exec(readFileSync(new URL('../migrations/0021_companion_mission_leases.sql',import.meta.url),'utf8'));
+ db.prepare('INSERT INTO computer_devices VALUES(?,?,?,?)').run('pc-1','windows',0,JSON.stringify({command_queue_diag:{state:'receipt_pending',received_at:now-1000},private:'NEVER_EXPOSE'}));
+ const add=(mission='06',state='ACTIVE',expiry=now-1000,heartbeat=now-5000)=>db.prepare('INSERT INTO companion_mission_leases(lease_id,device_id,mission_id,capability_hash,state,issued_at,expires_at,heartbeat_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)').run('lease-0000000001','pc-1',mission,'b'.repeat(64),state,now-60000,expiry,heartbeat,now-60000,heartbeat);
+ const run=async(extra={})=>readLeaseDiagnosis({...config,fetchImpl:async(url,init)=>{
+   const req=JSON.parse(init.body);assert.equal(req.sql,LEASE_SQL);assert.deepEqual(req.params,['pc-1']);
+   assert.equal(init.redirect,'error');assert.doesNotMatch(req.sql,/\b(UPDATE|DELETE|INSERT|CREATE|DROP|ALTER|PRAGMA)\b/i);
+   const rows=db.prepare(req.sql).all(...req.params);
+   return Response.json({success:true,result:[{success:true,meta:{rows_written:0,...extra},results:rows}]});
+ },...extra.config});
+ return {db,add,run};
+}
+test('receipt pending with no D1 lease is not proof of native idleness',async t=>{
+ const f=fixture(t),r=await f.run();
+ assert.equal(r.ok,true);assert.equal(r.locked_count,0);assert.equal(r.lease,null);assert.equal(r.queue_state,'receipt_pending');
+ assert.equal(r.reassignment_authorized,false);assert.equal(r.native_quiescence_proven,false);
+});
+test('expired mission 06 remains visible and unchanged',async t=>{
+ const f=fixture(t);f.add();const r=await f.run();
+ assert.equal(r.ok,true);assert.equal(r.lease.mission,'06');assert.equal(r.lease.status,'EXPIRED_LOCKED');assert.equal(r.queue_state,'receipt_pending');
+ assert.equal(f.db.prepare('SELECT state FROM companion_mission_leases').get().state,'ACTIVE');
+ assert.doesNotMatch(JSON.stringify(r),/NEVER_EXPOSE|lease-0000000001|b{64}/);
+});
+test('quarantine and unlisted mission are not release authorizations',async t=>{
+ const f=fixture(t);f.add('private-mission','RELEASING');const r=await f.run();
+ assert.equal(r.lease.mission,'UNLISTED');assert.equal(r.lease.status,'RELEASING_LOCKED');assert.equal(r.reassignment_authorized,false);
+});
+test('missing device and nonzero writes fail closed',async t=>{
+ const f=fixture(t);assert.equal((await f.run({rows_written:1})).ok,false);
+ f.db.exec('DELETE FROM computer_devices');assert.equal((await f.run()).ok,false);
+});
+test('stale heartbeat and stale queue remain distinguishable',async t=>{
+ const f=fixture(t);f.add('04','ACTIVE',now+10000,now-40000);
+ const r=await f.run();assert.equal(r.lease.status,'STALE_LOCKED');
+ f.db.prepare('UPDATE computer_devices SET metadata=?').run(JSON.stringify({command_queue_diag:{state:'idle',received_at:now-30000}}));
+ assert.equal((await f.run()).queue_state,'UNKNOWN_OR_STALE');
+});

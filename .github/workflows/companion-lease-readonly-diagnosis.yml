@@ -1,0 +1,46 @@
+name: companion-lease-readonly-diagnosis
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/companion-lease-readonly-diagnosis.yml'
+      - 'scripts/companion-lease-readonly-diagnosis.mjs'
+      - 'tests/companion-lease-readonly-diagnosis.test.mjs'
+  workflow_dispatch:
+    inputs:
+      computer_id:
+        description: Exact registered Windows device ID
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - run: node --test tests/companion-lease-readonly-diagnosis.test.mjs
+  diagnosis:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'adrienlopezcarreras-pixel' }}
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Read exact device and lease with constant SELECT
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          COMPANION_DIAGNOSTIC_DEVICE: ${{ inputs.computer_id }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: node scripts/companion-lease-readonly-diagnosis.mjs
