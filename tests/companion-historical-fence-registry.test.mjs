@@ -32,3 +32,23 @@ test('malformed records, unanchored storage and corrupt receipts deny',async t=>
 test('binding unavailable or malformed response never clears claim',async()=>{
   for(const ns of [null,{idFromName:n=>n,get:()=>({fetch:()=>{throw Error('offline')}})},{idFromName:n=>n,get:()=>({fetch:()=>Response.json({ok:true,denied:false})})}])assert.deepEqual(await readHistoricalFenceRegistry(ns,epoch,command_id),{ok:false,denied:true,code:'HISTORICAL_REGISTRY_UNAVAILABLE'});
 });
+
+const {recordHistoricalFenceRegistry,historicalFenceClaimGuard}=await import('../src/devices/companion-historical-fence-registry.js');
+test('write requires independent readback, retries are exact and conflict is explicit',async t=>{
+  const f=fixture(t);await f.provision();const saved=await recordHistoricalFenceRegistry(f.namespace,epoch,record);
+  assert.equal(saved.ok,true);assert.equal(saved.denied,true);
+  assert.deepEqual(await recordHistoricalFenceRegistry(f.namespace,epoch,record),saved);
+  assert.equal((await recordHistoricalFenceRegistry(f.namespace,epoch,{...record,archive_length:1})).code,'HISTORICAL_REGISTRY_CONFLICT');
+  const broken={idFromName:n=>n,get:n=>({fetch:async(url,init)=>url.endsWith('/lookup')?new Response('',{status:503}):f.namespace.get(n).fetch(url,init)})};
+  assert.equal((await recordHistoricalFenceRegistry(broken,epoch,record)).ok,false);
+});
+test('configured claim fails closed after rollback and upper-case alias cannot bypass',async t=>{
+  const f=fixture(t);const env={COMPANION_HISTORICAL_FENCE_REQUIRED:'true',COMPANION_HISTORICAL_FENCE_EPOCH:epoch,COMPANION_HISTORICAL_FENCE_REGISTRY:f.namespace};
+  assert.deepEqual(await historicalFenceClaimGuard({},command_id),{ok:true,configured:false});
+  assert.equal((await historicalFenceClaimGuard(env,command_id)).ok,false);await f.provision();
+  assert.deepEqual(await historicalFenceClaimGuard(env,command_id),{ok:true,configured:true});
+  await recordHistoricalFenceRegistry(f.namespace,epoch,record);
+  for(const id of [command_id,command_id.toUpperCase()])assert.deepEqual(await historicalFenceClaimGuard(env,id),{ok:false,code:'HISTORICAL_COMMAND_NEVER_REPLAY'});
+  assert.equal((await historicalFenceClaimGuard({COMPANION_HISTORICAL_FENCE_REQUIRED:'true'},command_id)).ok,false);
+  assert.equal((await historicalFenceClaimGuard({COMPANION_HISTORICAL_FENCE_EPOCH:epoch},command_id)).ok,false);
+});

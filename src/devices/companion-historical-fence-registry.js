@@ -69,3 +69,40 @@ export async function readHistoricalFenceRegistry(namespace,epoch,commandId){
     return {ok:true,denied:r.denied,record:r.record};
   }catch{return unavailable;}
 }
+
+// A durable negative decision is installed before the D1 mirror. Never
+// report success on a write acknowledgement without independent readback.
+export async function recordHistoricalFenceRegistry(namespace,epoch,record){
+  const unavailable={ok:false,denied:true,code:'HISTORICAL_REGISTRY_UNAVAILABLE'};
+  if(!matches(EPOCH,epoch)||!valid(record)||!namespace?.idFromName||!namespace?.get)return unavailable;
+  try{
+    const stub=namespace.get(namespace.idFromName('historical-command-fences-v1'));
+    const response=await stub.fetch('https://historical-fence.internal/record',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({epoch,decision:'NEVER_REPLAY_TERMINAL_COMMAND_ID',record})});
+    if(response.status===409){
+      const conflict=await response.json();
+      return conflict?.schema===SCHEMA&&conflict.ok===false&&conflict.code==='HISTORICAL_REGISTRY_CONFLICT'
+        ?{ok:false,denied:true,code:'HISTORICAL_REGISTRY_CONFLICT'}:unavailable;
+    }
+    if(!response.ok)return unavailable;
+    const r=await response.json();
+    if(!exact(r,['schema','ok','epoch','denied','record'])||r.schema!==SCHEMA||r.ok!==true||r.epoch!==epoch||r.denied!==true||!validSaved(r.record,record.command_id)||!same(r.record,record))return unavailable;
+    const verified=await readHistoricalFenceRegistry(namespace,epoch,record.command_id);
+    if(!verified.ok||!verified.denied||!same(verified.record,record)||verified.record.recorded_at!==r.record.recorded_at)return unavailable;
+    return verified;
+  }catch{return unavailable;}
+}
+
+// Migration mode is explicitly unconfigured. Once required, absent bindings,
+// an invalid epoch or any unreadable decision are fail-closed. The required
+// switch must be pinned in release configuration before any real fence.
+export function historicalFenceRegistryRequired(env){
+  return env?.COMPANION_HISTORICAL_FENCE_REQUIRED==='true'||env?.COMPANION_HISTORICAL_FENCE_REGISTRY!=null||env?.COMPANION_HISTORICAL_FENCE_EPOCH!=null;
+}
+export async function historicalFenceClaimGuard(env,id){
+  if(!historicalFenceRegistryRequired(env))return {ok:true,configured:false};
+  if(typeof id!=='string')return {ok:false,code:'HISTORICAL_REGISTRY_UNAVAILABLE'};
+  const verdict=await readHistoricalFenceRegistry(env.COMPANION_HISTORICAL_FENCE_REGISTRY,env.COMPANION_HISTORICAL_FENCE_EPOCH,id.toLowerCase());
+  if(!verdict.ok)return {ok:false,code:verdict.code};
+  if(verdict.denied)return {ok:false,code:'HISTORICAL_COMMAND_NEVER_REPLAY'};
+  return {ok:true,configured:true};
+}
