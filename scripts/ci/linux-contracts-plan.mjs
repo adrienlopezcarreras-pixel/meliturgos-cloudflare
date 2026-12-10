@@ -1374,6 +1374,10 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  }
  if(bridgeExact){for(const file of bridgeExactTests)tests.add(file);for(const file of bridgeExactSyntax)syntax.add(file);install=security=true;}
  if(ownerReviewExact||(all&&ownerReviewExactPaths.every(p=>files.includes(p)))){syntax.add(ownerReviewExactPaths[0]);tests.add(ownerReviewExactPaths[1]);}
+ const historicalReleasePaths=['scripts/companion-historical-fence-release-policy.mjs','tests/companion-historical-fence-release-policy.test.mjs'];
+ if(changed.some(p=>historicalReleasePaths.includes(p))||(all&&historicalReleasePaths.every(p=>files.includes(p)))){
+  syntax.add(historicalReleasePaths[0]);tests.add(historicalReleasePaths[1]);
+ }
  for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
