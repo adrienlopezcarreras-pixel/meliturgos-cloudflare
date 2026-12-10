@@ -127,3 +127,24 @@ test('late discovery never overwrites a manual entry',async()=>{
   resolve(readyState());await opened;
   assert.equal(f.el('max2MandateJob').value,'manual-job');assert.equal(f.calls.length,0);
 });
+
+test('mandate discovery distinguishes blockers without selecting any mission',async()=>{
+  for(const [mutate,expected] of [
+    [s=>s.control.paused=true,/Lancement MAX propriétaire requis/],
+    [s=>s.control.owner_stopped=true,/Lancement MAX propriétaire requis/],
+    [s=>s.control.max2_release_reauthorization_required=true,/Réautorisation du commit/],
+    [s=>s.control.max2_cutover={jobId:'job-1'},/Mandat MAX2 déjà présent/],
+    [s=>s.control.repair={jobId:'job-1'},/Réparation MAX2/],
+    [s=>s.control.repair_invalid=true,/Réparation MAX2/],
+    [s=>s.runtime_configuration.sha_match=false,/SHA de lancement non confirmé/],
+  ]){
+    const s=readyState();mutate(s);
+    const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
+    assert.match(f.el('max2MandateNote').textContent,expected);
+    assert.equal(f.el('max2MandateJob').value,'');
+    assert.equal(f.el('max2MandateSend').disabled,true);
+    await f.el('max2MandateSend').onclick();
+    assert.deepEqual(f.calls,[]);
+    assert.deepEqual(f.stateCalls.map(x=>x.opts.method),['GET']);
+  }
+});
