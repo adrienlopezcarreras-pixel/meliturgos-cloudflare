@@ -146,6 +146,17 @@ internal static class ViaLocalActionJournalSmoke
             var wrongQuery=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,H('9'));
             Reject(()=>journal.ReadVerifiedProducerTerminal(wrongQuery,b.NativeHash,b.EngineHash,verifier),"V2_SOURCE_REJECTS_WRONG_CONTEXT");
             Check(calls==1&&Snapshot(dir)==committed,"V2_SOURCE_REJECTIONS_NO_WRITE_OR_VERIFIER_BYPASS");
+            var history=journal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,q,b.NativeHash,b.EngineHash,verifier);
+            Check(calls==2&&history.Revision==2,"V2_HISTORICAL_ORIGINAL_PREPARATION_VERIFIED");
+            Reject(()=>journal.ReadVerifiedPreparedTerminal(engineFields,new string('9',32),q,b.NativeHash,b.EngineHash,verifier),"V2_HISTORICAL_WRONG_NONCE");
+            Reject(()=>journal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,wrongQuery,b.NativeHash,b.EngineHash,verifier),"V2_HISTORICAL_WRONG_CONTEXT");
+            Reject(()=>journal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,q,b.NativeHash,H('9'),verifier),"V2_HISTORICAL_WRONG_ENGINE");
+            engineFields[11]=H('9');
+            Reject(()=>journal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,q,b.NativeHash,b.EngineHash,verifier),"V2_HISTORICAL_ALTERED_PREPARATION");
+            engineFields[11]=evidence[1];
+            Reject(()=>journal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,q,b.NativeHash,b.EngineHash,_=>false),"V2_HISTORICAL_UNVERIFIED_EVIDENCE");
+            Check(calls==2&&Snapshot(dir)==committed,"V2_HISTORICAL_READ_ONLY_NO_REPLAY");
+
             string deniedDir=Path.Combine(root,"immediate-v2-denied-terminal");
             Directory.CreateDirectory(deniedDir);
             var deniedJournal=new ViaLocalActionJournal(deniedDir,lane,H('7'));
