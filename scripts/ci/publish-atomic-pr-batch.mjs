@@ -4,7 +4,11 @@ import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
 const shaOk=s=>typeof s==='string'&&/^[a-f0-9]{40}$/.test(s)&&!/^0+$/.test(s);
 const allowed=b=>/^(feat|fix|docs|test|refactor|chore)\/[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(b)&&!b.includes('..')&&!b.endsWith('/');
-const gitDefault=args=>execFileSync('git',args,{encoding:'utf8',timeout:120000,maxBuffer:16*1024*1024}).trim();
+const gitDefault=args=>{
+ const output=execFileSync('git',args,{encoding:'utf8',timeout:120000,maxBuffer:16*1024*1024});
+ // Preserve whitespace in NUL-delimited paths.
+ return args.includes('-z')?output:output.trim();
+};
 export function publishAtomicPrBatch({expectedHead,expectedRemote,apply=false,git=gitDefault}={}){
  if(!shaOk(expectedHead)||!shaOk(expectedRemote)||typeof apply!=='boolean')throw Error('EXACT_SHA_REQUIRED');
  const branch=git(['symbolic-ref','--quiet','--short','HEAD']);

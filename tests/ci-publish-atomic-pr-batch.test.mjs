@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {planPinnedSignedInput,publishAtomicPrBatch} from '../scripts/ci/publish-atomic-pr-batch.mjs';
 const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40);
 function fixture({branch='fix/batch',head=b,remote=a,dirty='',sameTree=false,diverged=false,race=false,unconfirmed=false}={}){
@@ -52,4 +57,33 @@ test('signed input rejects mixed paths, rename, wrong parent, wrong blob and spe
 test('signed input rejects altered bytes, wrong digest and symbolic identities',()=>{
  for(const patch of [{bytes:Buffer.from('changed')},{bytes:evidenceBytes.toString()}])assert.throws(()=>evidenceFixture(patch).run());
  for(const patch of [{sha256:'f'.repeat(64)},{commit:'HEAD'},{parent:'main'},{blob:'dist/file'}])assert.throws(()=>evidenceFixture().run(patch));
+});
+
+test('real Git CLI preserves exact paths and bytes and pushes one local-only batch',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'via-atomic-batch-'));
+ const work=join(dir,'work'),remote=join(dir,'remote.git');
+ const helper=fileURLToPath(new URL('../scripts/ci/publish-atomic-pr-batch.mjs',import.meta.url));
+ const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:15000}).trim();
+ const cli=(...args)=>JSON.parse(execFileSync(process.execPath,[helper,...args],{cwd:work,encoding:'utf8',timeout:30000}));
+ try{
+  mkdirSync(work);git(dir,'init','--bare',remote);git(work,'init','-b','fix/batch');
+  git(work,'config','user.name','CI fixture');git(work,'config','user.email','ci@example.invalid');git(work,'config','commit.gpgsign','false');git(work,'config','core.autocrlf','false');
+  mkdirSync(join(work,'dist'));writeFileSync(join(work,'dist','MEL-Computer-Companion.ps1'),'unsigned fixture\r\n');
+  git(work,'add','.');git(work,'commit','-m','base');const base=git(work,'rev-parse','HEAD');
+  git(work,'remote','add','origin',remote);git(work,'push','origin','fix/batch');
+  writeFileSync(join(work,'dist','MEL-Computer-Companion.ps1'),evidenceBytes);git(work,'add','.');git(work,'commit','-m','pinned fixture');
+  const signed=git(work,'rev-parse','HEAD'),blob=git(work,'rev-parse','HEAD:dist/MEL-Computer-Companion.ps1');
+  const plan=cli('--plan-signed-input',signed,base,blob,evidenceDigest);
+  assert.equal(plan.sha256,evidenceDigest);assert.equal(plan.bytes,evidenceBytes.length);assert.equal(plan.open_pr,false);
+  writeFileSync(join(work,'dist','MEL-Computer-Companion.ps1'),'dirty fixture');
+  assert.equal(cli('--plan-signed-input',signed,base,blob,evidenceDigest).sha256,evidenceDigest);
+  git(work,'restore','dist/MEL-Computer-Companion.ps1');
+  writeFileSync(join(work,' leading.txt'),'fixture');git(work,'add','.');git(work,'commit','-m','second change');
+  const head=git(work,'rev-parse','HEAD');
+  const dry=cli(head,base);assert.equal(dry.status,'READY');assert.equal(dry.commits,2);assert.deepEqual(dry.files,[' leading.txt','dist/MEL-Computer-Companion.ps1']);
+  assert.equal(git(remote,'rev-parse','refs/heads/fix/batch'),base);
+  assert.equal(cli(head,base,'--apply').status,'PUBLISHED');
+  assert.equal(git(remote,'rev-parse','refs/heads/fix/batch'),head);
+  assert.equal(cli(head,head,'--apply').status,'UNCHANGED_SHA');
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });
