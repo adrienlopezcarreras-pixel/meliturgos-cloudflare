@@ -43,6 +43,7 @@ on:
       - 'scripts/read-historical-release-recovery.mjs'
       - 'tests/historical-release-recovery-proof.test.mjs'
       - 'scripts/sign-windows-release.ps1'
+      - 'tests/windows/local-store-signing.ps1'
       - 'tests/windows/test_artifact_signing_migration_contract.py'
       - 'tests/ci-*.test.mjs'
       - 'tests/companion-mcp-*.test.mjs'

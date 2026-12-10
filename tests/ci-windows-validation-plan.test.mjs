@@ -117,3 +117,13 @@ test('parser and routing assertion only PRs never rebuild Windows, but native an
  assert.ok(selectUnifiedPlan([...paths,'unknown']).package);
  assert.ok(selectUnifiedPlan(paths,{event:'workflow_dispatch'}).package);
 });
+
+
+test('isolated local signing fixture selects Windows package qualification without UI or triad',()=>{
+ const fixture='tests/windows/local-store-signing.ps1';
+ for(const event of ['pull_request','push'])assert.deepEqual(selectUnifiedPlan([fixture],{event}),{package:true,ui:false,triad:false,shared_windows:false});
+ const workflow=read('.github/workflows/windows-release-build.yml');
+ const trigger=workflow.slice(workflow.indexOf('  pull_request:'),workflow.indexOf('  workflow_dispatch:'));
+ assert.equal(trigger.split("      - '"+fixture+"'").length-1,2);
+ assert.ok(workflow.includes('-File "'+fixture+'"'));
+});
