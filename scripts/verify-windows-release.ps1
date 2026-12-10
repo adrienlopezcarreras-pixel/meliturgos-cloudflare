@@ -79,6 +79,8 @@ try {
   if ($updateLauncher -notmatch 'Update-MEL-Computer-Companion\.ps1') {
     throw 'WINDOWS_COMPANION_UPDATE_LAUNCHER_TARGET_MISMATCH'
   }
+  $catalogRegistration = Join-Path $temp 'MEL-Register-Catalog-App.ps1'
+  if (-not (Test-Path -LiteralPath $catalogRegistration -PathType Leaf)) { throw 'WINDOWS_CATALOG_REGISTRATION_MISSING' }
   $benchmark = Join-Path $temp "MEL-Local-AI-Benchmark.ps1"
   if (-not (Test-Path -LiteralPath $benchmark -PathType Leaf)) { throw "WINDOWS_LOCAL_AI_BENCHMARK_MISSING" }
   $desktopExe = Join-Path $temp "MEL-Companion.exe"
