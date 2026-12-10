@@ -50,6 +50,11 @@ test('every visible full-mode control is linked to its handler and receives a PA
   assert.equal(receipt.pass + receipt.blocked + receipt.fail, controls.length);
   assert.equal(receipt.fail, 0);
   assert.ok(receipt.blocked > 0, 'mutating controls are BLOCKED, never clicked');
+  const mandate=receipt.controls.find(c=>c.id==='max2MandateSend');
+  assert.equal(mandate?.status,'BLOCKED','MAX2 authorization is never a read-only PASS');
+  assert.ok(mandate.api.includes('/api/gen2/autonomy/max'));
+  for(const id of ['melFullMax2Mandate','mobileMax2Mandate','max2MandateRead','max2MandateClose'])
+    assert.equal(receipt.controls.find(c=>c.id===id)?.status,'PASS');
   const orphan = inventoryControls('<button id="lost" type="button">x</button><script>const a=1;</script>');
   assert.deepEqual(controlReceipt(orphan).controls, [{ id: 'lost', api: [], status: 'FAIL' }]);
   assert.equal(controlReceipt(controls, { jsErrors: ['TypeError'] }).fail, controls.length);

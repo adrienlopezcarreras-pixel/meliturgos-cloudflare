@@ -49,14 +49,15 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
     check.checked=false;send.disabled=true;
     for(const id of ['max2MandateSafety','max2MandateTtl',...[1,2,3].flatMap(n=>['max2Model'+n,'max2Digest'+n,'max2Limit'+n])])el(id).value='';};
   const open=()=>{if(dialog.open)return;reset();dialog.showModal();job.focus();};
-  for(const id of ['melFullMax2Mandate','mobileMax2Mandate'])if(el(id))el(id).onclick=open;
-  el('max2MandateClose').onclick=()=>{if(!busy)dialog.close();};
+  if(el('melFullMax2Mandate'))document.getElementById('melFullMax2Mandate').onclick=open;
+  if(el('mobileMax2Mandate'))document.getElementById('mobileMax2Mandate').onclick=open;
+  document.getElementById('max2MandateClose').onclick=()=>{if(!busy)dialog.close();};
   dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
   dialog.addEventListener('close',reset);
   job.addEventListener('input',()=>{invalidate();note.textContent='Relire le mandat pour cette mission.';});
   form.addEventListener('submit',e=>e.preventDefault());
   const get=id=>jfetch(endpoint+'?job_id='+encodeURIComponent(id),{method:'GET',cache:'no-store'});
-  read.onclick=async()=>{
+  document.getElementById('max2MandateRead').onclick=async()=>{
     if(busy)return;
     const id=job.value.trim();
     if(!/^[A-Za-z0-9_.:-]{1,180}$/.test(id)){note.textContent='Identifiant exact de mission requis.';return;}
@@ -76,7 +77,8 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
       ttlMinutes:Number(el('max2MandateTtl').value),models:[1,2,3].map(n=>({
         model:el('max2Model'+n).value.trim(),modelDigest:el('max2Digest'+n).value.trim(),
         outputLimit:Number(el('max2Limit'+n).value)}))});
-  send.onclick=async()=>{
+  document.getElementById('max2MandateSend').onclick=async()=>{
+    const post=request=>jfetch('/api/gen2/autonomy/max',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(request)});
     if(busy||!draft||!check.checked)return;
     const identity=max2DraftIdentity(draft);
     const input=readEvidence();
@@ -90,7 +92,7 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
       if(current!==generation||!dialog.open)return;
       if(JSON.stringify(max2DraftIdentity(fresh))!==JSON.stringify(identity))throw Error('Mandat modifié : relire et confirmer de nouveau.');
       if(JSON.stringify(readEvidence())!==JSON.stringify(input))throw Error('Preuves ou confirmation modifiées.');
-      const reply=await jfetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(request)});
+      const reply=await post(request);
       if(current!==generation||!dialog.open)return;
       const grant=reply?.control?.max2_cutover;
       note.textContent=reply?.persisted===true&&grant?.jobId===identity.jobId&&grant?.candidateSha===identity.candidateSha&&
