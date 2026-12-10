@@ -1288,5 +1288,31 @@ test('historical server replay fence is explicit, immutable, survives row deleti
   assert.equal(missing.status,503);
   assert.equal((await missing.json()).code,'HISTORICAL_FENCE_TRIGGER_PROOF_MISSING');
   assert.equal((await invoke()).status,503);
+  // Simulate a partial logical restore: the tombstone survived but triggers
+  // are absent and a stale queue row was imported. Pair a disposable device,
+  // then prove the real claim/control routes independently refuse that ID.
+  const pairCode=await maybeHandleComputerApi(ownerRequest('/api/computer/v1/pair-code','POST',{}),env);
+  assert.equal(pairCode.status,200);
+  const pair=await maybeHandleComputerApi(new Request('https://mel.test/api/computer/v1/pair',{method:'POST',
+    headers:{'content-type':'application/json'},body:JSON.stringify({pair_code:(await pairCode.json()).code,computer_id:device,
+      name:'Restore fence fixture',platform:'windows',version:'2.3.23',allowed_apps:['powershell']})}),env);
+  assert.equal(pair.status,200);
+  const token=(await pair.json()).token;
+  await DB.prepare('DELETE FROM computer_commands').run();
+  await insert();
+  await DB.prepare('DROP TRIGGER computer_historical_fence_terminal').run();
+  // Even with a benign replacement plan and active device, the identity
+  // alone must be denied. No script is executed.
+  await DB.prepare("UPDATE computer_commands SET status='PENDING',plan_json=? WHERE id=?")
+    .bind(JSON.stringify({schema:'mel.devices.computer-use.v1',steps:[{action:'ui.snapshot'}]}),id).run();
+  const request=path=>new Request('https://mel.test'+path,{headers:{authorization:'Bearer '+token,'x-mel-computer-id':device}});
+  const denied=await maybeHandleComputerApi(request('/api/computer/v1/commands'),env);
+  assert.equal(denied.status,409);
+  assert.equal((await denied.json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
+  assert.equal((await DB.prepare('SELECT status FROM computer_commands WHERE id=?').bind(id).first()).status,'PENDING');
+  await DB.prepare("UPDATE computer_commands SET status='RUNNING' WHERE id=?").bind(id).run();
+  const control=await maybeHandleComputerApi(request('/api/computer/v1/control-state?command_id='+id),env);
+  assert.equal(control.status,200);
+  assert.equal((await control.json()).code,'HISTORICAL_COMMAND_NEVER_REPLAY');
  }finally{DB.close()}
 });
