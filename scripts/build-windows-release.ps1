@@ -319,6 +319,8 @@ if ($PrepareForExternalSigning) {
 }
 } # End build/staging path; external finalization reuses staged files after verification.
 
+# A restored external stage may not have an output directory yet. Create it only after verification.
+New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
 $manifestFiles = @()
 foreach ($file in Get-ChildItem -LiteralPath $stage -File | Sort-Object Name) {
   $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName
