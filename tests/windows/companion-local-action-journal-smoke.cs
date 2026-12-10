@@ -94,8 +94,16 @@ internal static class ViaLocalActionJournalSmoke
         var q=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash);
         using(var held=OpenLane(lane)) {
             journal.ProvisionProducerLedger(held); // new synthetic fixture only
-            var admitted=ViaLocalActionJournal.ProducerAdmission.Begin(journal,held,b.ActionId,b.Attempt,
-                b.PayloadHash,b.TargetHash,b.ContextHash,b.Nonce,b.NativeHash,b.EngineHash);
+            string genesis=Snapshot(dir);
+            Func<ViaLocalActionJournal.ProducerAdmission> begin=()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(
+                journal,held,t,p,c,H('5'),H('6'),8,now,context);
+            Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(journal,null,t,p,c,H('5'),H('6'),8,now,context),"V2_PREPARED_NO_LANE");
+            Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(journal,held,t,p,c,H('5'),H('6'),9,now,context),"V2_PREPARED_REVOKED_NO_ADMISSION");
+            Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(journal,held,t,p,c,H('5'),H('6'),8,p.ValidUntil,context),"V2_PREPARED_EXPIRED_NO_ADMISSION");
+            Reject(()=>ViaLocalActionJournal.ProducerAdmission.BeginPrepared(journal,held,t,p,c,H('5'),H('6'),8,now,H('9')),"V2_PREPARED_WRONG_CONTEXT");
+            Check(genesis==Snapshot(dir),"V2_PREPARED_REJECTIONS_NO_WRITE");
+            var admitted=begin();
+            Reject(()=>begin(),"V2_PREPARED_SECOND_ADMISSION_REFUSED");
             Check(admitted.Intent.Revision==1,"V2_NATIVE_BEGIN_DURABLE");
             Reject(()=>journal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_PENDING_NOT_TERMINAL");
             Check(admitted.Complete(synthetic)==2,"V2_NATIVE_COMPLETE_DURABLE");
