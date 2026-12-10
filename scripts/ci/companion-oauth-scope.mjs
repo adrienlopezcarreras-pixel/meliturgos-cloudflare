@@ -3,9 +3,11 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const RELEASE = 'tests/release-weekly-heavy-proofs.test.mjs';
+// PR-only policy tests still need the full lane even without a main push trigger.
+const POLICY = 'tests/companion-ci-concurrency.test.mjs';
 export function requiresFullOAuth(paths, workflow) {
   // Only release-contract-triggered PRs are eligible for the short lane.
-  if (!Array.isArray(paths) || !paths.length || !paths.includes(RELEASE)) return true;
+  if (!Array.isArray(paths) || !paths.length || !paths.includes(RELEASE) || paths.includes(POLICY)) return true;
   const section = workflow.match(/^  push:\n    branches: \[main\]\n    paths:\n((?:      - '[^'\n]+'\n)+)/m);
   if (!section) return true;
   const patterns = [...section[1].matchAll(/^      - '([^']+)'$/gm)].map(m => m[1]);

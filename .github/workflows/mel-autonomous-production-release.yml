@@ -92,6 +92,7 @@ on:
       - '.github/workflows/companion-auth-bootstrap-ci.yml'
       - 'tests/shardvault-ci-single-owner.test.mjs'
       - 'tests/companion-ci-concurrency.test.mjs'
+      - 'tests/mel-autonomous-release-dispatch.test.mjs'
       - 'tests/autonomy-quality-gate.test.mjs'
       - 'tests/cloud-bridge-execution.test.mjs'
       - 'tests/work-improvement-watch.test.mjs'
