@@ -181,3 +181,18 @@ test('previous metadata retry is pinned; malformed metadata and predeploy never 
   assert.deepEqual(s.counts().delays,[]);
  }
 });
+
+test('exact malformed binding inventories identify the failing version without raw response data',async()=>{
+ const previousVersion='00000000-0000-0000-0000-000000000001';
+ const currentVersion='00000000-0000-0000-0000-000000000002';
+ const common={phase:'verify',accountId:'1'.repeat(32),apiToken:'synthetic',previousVersion,delay:async()=>{}};
+ for(const [badId,bindings,reason] of [[currentVersion,undefined,'CURRENT_BINDINGS_MISSING'],[currentVersion,{},'CURRENT_BINDINGS_NOT_ARRAY'],[previousVersion,[{name:'PRIVATE_VALUE'}],'PREVIOUS_BINDING_ENTRY_INVALID']]){
+  const verdict=await inspectHistoricalFenceRelease({...common,fetchImpl:async url=>{
+   if(url.endsWith('/deployments'))return Response.json({success:true,result:[{versions:[{version_id:currentVersion,percentage:100}]}]});
+   const id=url.split('/').at(-1);
+   return Response.json({success:true,result:id===badId?{id,resources:{bindings}}:{...inactive,id}});
+  }});
+  assert.deepEqual(verdict,{ok:false,code:'HISTORICAL_RELEASE_VERSION_UNVERIFIED',detail:reason});
+  assert.ok(!JSON.stringify(verdict).includes('PRIVATE_VALUE'));
+ }
+});
