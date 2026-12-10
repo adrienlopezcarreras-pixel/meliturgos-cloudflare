@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
+import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,matchesMax2MandateReadback,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
 import {normalizeMax2CutoverRequest,sealMax2OwnerCutover} from '../src/evolution/max2-owner-cutover.js';
 const d=()=>({ok:true,code:'MAX2_INITIAL_CUTOVER_DRAFT',executionPolicy:'LOCAL_ONLY',activation_authorized:false,provider_invocation_attempted:false,
   device_id:'pc-local',profile:'light',owner_control_version:2,draft:{schema:'mel.max2.cutover-request/v1',confirm:false,
@@ -330,7 +330,7 @@ test('initial transport failure recovers automatically and repeated failures are
 test('uncertain receipt is never announced as recorded or automatically resubmitted',async()=>{
   const f=uiFixture({postReply:request=>{const reply=sealedReply(request);reply.control.max2_cutover.implementationSpec.modelDigest='a'.repeat(64);return reply;}});
   await f.prepare();await f.el('max2MandateSend').onclick();
-  assert.match(f.el('max2MandateNote').textContent,/mandat exact non confirmé/);
+  assert.match(f.el('max2MandateNote').textContent,/mandat exact non confirmé/i);
   await f.el('max2MandateSend').onclick();
   assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
 });
@@ -384,4 +384,40 @@ test('changing any reviewed evidence clears consent and a changed model clears i
     await f.el('max2MandateSend').onclick();
     assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
   }
+});
+
+function canonicalReadback(request){
+  return {...readyState(),control:{...readyState().control,...sealedReply(request).control}};
+}
+test('canonical readback only recovers the exact active LOCAL_ONLY grant',()=>{
+  const request=buildMax2LocalMandate(d(),e());
+  assert.equal(matchesMax2MandateReadback(canonicalReadback(request),request),true);
+  for(const mutate of [
+    s=>s.ok=false,s=>s.runtime_configuration.sha_match=false,s=>s.runtime_configuration.engine='OTHER',
+    s=>s.control.paused=true,s=>s.control.max_autonomy=false,s=>s.control.owner_stopped=true,
+    s=>s.control.repair={},s=>s.control.repair_invalid=true,s=>s.control.max2_release_reauthorization_required=true,
+    s=>delete s.control.max2_cutover,s=>s.control.max2_cutover.teacherRequestId='wrong',
+    s=>s.control.max2_cutover.modelSpecs[0].modelDigest='f'.repeat(64)
+  ]){const state=canonicalReadback(request);mutate(state);assert.equal(matchesMax2MandateReadback(state,request),false);}
+});
+test('lost POST response recovers committed grant via one readback, not a second POST',async()=>{
+  let committed=null;
+  const f=uiFixture({state:()=>committed?canonicalReadback(committed):null,
+    postReply:request=>{committed=request;throw Error('connection lost after commit');}});
+  await f.prepare();await f.el('max2MandateSend').onclick();
+  assert.match(f.el('max2MandateNote').textContent,/confirmé par lecture canonique/);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
+  assert.equal(f.stateCalls.length,2);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
+});
+test('lost response and unavailable readback preserves uncertainty with no replay',async()=>{
+  let sent=false;
+  const f=uiFixture({state:()=>{if(sent)throw Error('offline');return null;},
+    postReply:()=>{sent=true;throw Error('connection lost');}});
+  await f.prepare();await f.el('max2MandateSend').onclick();
+  assert.match(f.el('max2MandateNote').textContent,/Mandat exact non confirmé/);
+  await f.el('max2MandateSend').onclick();
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET','GET','POST']);
+  assert.equal(f.stateCalls.length,2);
 });

@@ -130,6 +130,17 @@ export function readMax2OllamaManifestInventory(raw, names) {
   }catch{return null;}
 }
 
+// A transport failure can happen after the canonical grant was committed.
+// Read-only recovery is allowed; an uncertain POST is never repeated.
+export function matchesMax2MandateReadback(state,request) {
+  const control=state?.control;
+  if(state?.ok!==true||state.runtime_configuration?.engine!=='MAX2_ONLY'||
+    state.runtime_configuration?.sha_match!==true||control?.paused!==false||
+    control.max_autonomy!==true||control.owner_stopped===true||control.repair||
+    control.repair_invalid||control.max2_release_reauthorization_required)return false;
+  return matchesMax2MandateReceipt({ok:true,persisted:true,control},request);
+}
+
 export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=message=>globalThis.confirm(message),
   timers={set:(fn,ms)=>globalThis.setTimeout(fn,ms),clear:id=>globalThis.clearTimeout(id)}) {
   const el=id=>document.getElementById(id);
@@ -255,18 +266,31 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
       if(current!==generation||!dialog.open)return;
       if(JSON.stringify(max2DraftIdentity(fresh))!==JSON.stringify(identity))throw Error('Mandat modifié : relire et confirmer de nouveau.');
       if(JSON.stringify(readEvidence())!==JSON.stringify(input))throw Error('Preuves ou confirmation modifiées.');
-      const reply=await post(request);
+      let verified=false,recovered=false;
+      try{verified=matchesMax2MandateReceipt(await post(request),request);}catch{/* POST outcome unknown */}
       if(current!==generation||!dialog.open)return;
-      note.textContent=matchesMax2MandateReceipt(reply,request)
-        ?'Mandat enregistré. Exécution locale non encore démontrée.':'Réponse reçue : mandat exact non confirmé. Vérifier son état avant toute nouvelle demande.';
+      if(!verified){
+        note.textContent='Réponse incertaine : lecture du mandat canonique, sans nouvel envoi…';
+        try{
+          const state=await jfetch('/api/gen2/autonomy/state',{method:'GET',cache:'no-store'});
+          recovered=matchesMax2MandateReadback(state,request);
+        }catch{/* No proof: preserve uncertainty */}
+      }
+      if(current!==generation||!dialog.open)return;
+      note.textContent=verified||recovered
+        ?'Mandat enregistré'+(recovered?' (confirmé par lecture canonique)':'')+'. Exécution locale non encore démontrée.'
+        :'Mandat exact non confirmé. Vérifier son état avant toute nouvelle demande.';
       invalidate();
-      // A failure to refresh the dashboard must not turn a verified receipt
-      // into a failed POST or invite another authorization.
-      try{await loadAutonomy();}catch{note.textContent+=' Actualisation du tableau de bord indisponible.';}
+      // Refresh failures must not erase a verified receipt. A closed or
+      // replaced dialog must not receive a late notification.
+      const receiptGeneration=generation;
+      try{await loadAutonomy();}catch{
+        if(generation===receiptGeneration&&dialog.open)note.textContent+=' Actualisation du tableau de bord indisponible.';
+      }
     }catch(e){if(current===generation&&dialog.open){invalidate();note.textContent='Mandat non confirmé : '+e.message+' — relire avant toute nouvelle demande.';}}
     finally{busy=false;read.disabled=false;job.disabled=false;}
   };
 }
 const modelFields=[1,2,3].map(n=>'<fieldset><legend>'+ (n===3?'Codeur':'Planificateur '+n) +'</legend><label>Nom Ollama <input id="max2Model'+n+'" autocomplete="off" maxlength="120"></label><label>Empreinte SHA-256 exacte <input id="max2Digest'+n+'" autocomplete="off" maxlength="64"></label><label>Limite de sortie (1–512) <input id="max2Limit'+n+'" type="number" min="1" max="512" step="1"></label></fieldset>').join('');
 export const MAX2_MANDATE_MARKUP='<dialog id="max2MandateDialog" aria-labelledby="max2MandateTitle" style="width:min(650px,95vw);max-height:85vh;overflow:auto;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:20px"><h2 id="max2MandateTitle">Autorisation initiale MAX2 — local uniquement</h2><p>Le lancement MAX propriétaire et la validation Teacher doivent déjà être acquis. La mission canonique est affichée automatiquement ; l’état local est relu toutes les 10 secondes pendant l’attente, sans commande Windows ni activation. Aucun modèle, aucune preuve ni autorisation n’est choisi automatiquement.</p><form id="max2MandateForm"><label>Identifiant exact de mission <input id="max2MandateJob" autocomplete="off" maxlength="180"></label><button id="max2MandateRead" type="button">Lire le mandat</button><pre id="max2MandateReview" class="output"></pre><div id="max2MandateEvidence" hidden><label>Empreinte SHA-256 de la revue de sécurité vérifiée <input id="max2MandateSafety" autocomplete="off" maxlength="64"></label>'+modelFields+'<label>Inventaire Ollama local facultatif (JSON de /api/tags, noms exacts déjà saisis) <textarea id="max2ManifestInventory" maxlength="262144" rows="3" autocomplete="off"></textarea></label><p>Sur le PC autorisé : <code>Invoke-RestMethod http://127.0.0.1:11434/api/tags | ConvertTo-Json -Depth 8</code>. Coller le résultat puis quitter le champ. Aucun calcul ni mandat automatique.</p><label>Durée du mandat en minutes (5–120) <input id="max2MandateTtl" type="number" min="5" max="120" step="1"></label><label><input id="max2MandateConfirm" type="checkbox" style="width:auto"> Je confirme avoir vérifié ces preuves exactes sur le PC autorisé.</label></div><p id="max2MandateNote" role="status" aria-live="polite"></p><button id="max2MandateSend" type="button" disabled>Autoriser la mission</button> <button id="max2MandateClose" type="button">Fermer</button></form></dialog>';
-export const MAX2_MANDATE_SOURCE=[max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,mountMax2Mandate].map(fn=>fn.toString()).join('\n');
+export const MAX2_MANDATE_SOURCE=[max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,matchesMax2MandateReceipt,readMax2OllamaManifestInventory,matchesMax2MandateReadback,mountMax2Mandate].map(fn=>fn.toString()).join('\n');
