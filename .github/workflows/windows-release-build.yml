@@ -421,7 +421,8 @@ jobs:
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $sourcePath = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
           $receiptCodec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
-          & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath $receiptCodec
+          $receiptJournal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
+          & $csc /nologo /target:winexe /out:"$env:RUNNER_TEMP\MEL-Companion-controls.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $sourcePath $receiptCodec $receiptJournal
           if ($LASTEXITCODE -ne 0) { throw 'COMPANION_NATIVE_COMPILE_FAILED' }
       - name: Qualify native local status IPC with real Windows pipes and CNG
         if: needs.contract.outputs.ui == 'true'
@@ -430,9 +431,10 @@ jobs:
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $native = (Resolve-Path 'windows-companion\MEL-Companion.cs').Path
           $receiptCodec = (Resolve-Path 'windows-companion\ViaLocalActionReceiptContract.cs').Path
+          $receiptJournal = (Resolve-Path 'windows-companion\ViaLocalActionJournal.cs').Path
           $smoke = (Resolve-Path 'tests\windows\companion-local-status-ipc-smoke.cs').Path
           $test = Join-Path $env:RUNNER_TEMP 'VIA-LocalStatusIpcSmoke.exe'
-          & $csc /nologo /target:exe /main:ViaLocalStatusIpcSmoke /out:$test /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $native $smoke $receiptCodec
+          & $csc /nologo /target:exe /main:ViaLocalStatusIpcSmoke /out:$test /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll $native $smoke $receiptCodec $receiptJournal
           if ($LASTEXITCODE -ne 0) { throw 'LOCAL_IPC_COMPILE_FAILED' }
           $goProbe = Join-Path $env:RUNNER_TEMP 'VIA-LocalStatusGoProbe.exe'
           $env:GOPROXY='off'
