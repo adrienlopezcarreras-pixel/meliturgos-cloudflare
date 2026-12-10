@@ -74,6 +74,6 @@ test('in survival MEL seals the rule, runs MAX, approves every pending watch pro
 
 test('the daily self-audit runs survival mode', async () => {
   assert.match(await readFile('src/diagnostics/self-audit-supervisor.js', 'utf8'), /capture\('survival-mode'/);
-  assert.match(await readFile('src/evolution/release-launch-bootstrap.js', 'utf8'), /releaseAutonomyPatch\(survival\.active === true\)/);
+  assert.match(await readFile('src/evolution/release-launch-bootstrap.js', 'utf8'), /releaseAutonomyPatch\(survival\.active === true && !max2OnlyRuntime\(env\)\)/);
   assert.match(await readFile('src/evolution/autonomy-runtime.js', 'utf8'), /shouldResumeForSurvival/);
 });

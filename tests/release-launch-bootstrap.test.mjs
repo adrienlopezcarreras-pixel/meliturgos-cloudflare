@@ -1768,3 +1768,18 @@ test('release pause conflicts expose canonical reasons, never a successful pause
     assert.equal(JSON.stringify(body).includes('private fixture detail'),false);
   }
 });
+
+test('legacy survival release behavior stays distinct from MAX2 owner-gated pause',async()=>{
+  for(const [engine,status,paused] of [['LEGACY',409,false],['MAX2_ONLY',200,true]]){
+    const DB={prepare(sql){assert.match(sql,/SELECT max\(timestamp\)/);return {first:async()=>({last:Date.now()-400*86400000})};}};
+    const request=new Request('https://mel.test/api/internal/release-launch-bootstrap',{method:'POST',
+      headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},body:JSON.stringify({phase:'pause'})});
+    const seen=[];
+    const result=await maybeHandleReleaseLaunchBootstrap(request,{DB,MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,MEL_AUTONOMY_ENGINE:engine},
+      {setControl:async(_db,patch)=>{seen.push(patch);return patch;},
+      runAutonomyTick:async()=>assert.fail('must not tick'),prepare:async()=>assert.fail('must not launch')});
+    assert.equal(result.status,status);assert.equal(seen.length,1);
+    assert.equal(seen[0].paused,paused);assert.equal(seen[0].max_autonomy,!paused);
+    assert.equal((await result.json()).autonomy_started,false);
+  }
+});
