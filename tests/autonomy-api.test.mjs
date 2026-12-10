@@ -467,5 +467,13 @@ test('MAX2 current admission status explains CPU without confusing metadata with
  assert.match(format({...base,production_readiness:true}),/preuve non vérifiable/);
  assert.doesNotMatch(format({...base,reason:'SECRET_PAYLOAD'}),/SECRET_PAYLOAD/);
  assert.match(format({...base,reason:'toString'}),/motif non classifié/);
+ for(const [reason,expected] of [
+  ['PC_CPU_BUSY',/CPU à 70 % ou plus.*15 %/],['COMPUTE_BUSY',/créneau de calcul occupé/],
+  ['COMPUTE_TELEMETRY_INVALID',/télémétrie invalide/],['COMPUTE_TELEMETRY_MISSING',/télémétrie absente/],
+  ['INSUFFICIENT_FREE_RAM',/mémoire disponible insuffisante/],['PC_PRIORITY',/priorité au PC/],
+  ['COMPANION_OFFLINE_OR_NOT_AUTHORIZED',/hors ligne ou non autorisé/],
+  ['COMPUTE_PROFILE_DISABLED',/profil de calcul désactivé/],['COMPANION_UNAVAILABLE',/Companion indisponible/],
+  ['LOCAL_DB_UNAVAILABLE',/base locale indisponible/]])
+   assert.match(format({...base,reason}),expected);
  assert.match(format(null),/non vérifiée/);
 });
