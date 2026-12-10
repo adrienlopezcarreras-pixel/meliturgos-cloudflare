@@ -28,11 +28,8 @@ on:
       - 'scripts/mel-autonomous-release-dispatch.mjs'
       # Release-dispatch test-only changes qualify on PR and in exact-SHA candidate CI.
       # Actual dispatcher changes still trigger this independent main gate.
-      - 'tests/gen2/max-promotion-contract.test.mjs'
-      - 'tests/dev-bridge-auth-gate.test.mjs'
-      - 'tests/gen2/cloud-bridge-fallback-contract.test.mjs'
-      - 'tests/cloud-bridge-output-contract.test.mjs'
-      - 'tests/test-runner-bounded-output.test.mjs'
+      # The six Bridge regression test files qualify on PR and full candidate CI.
+      # Keep actual workflow, dispatcher and runtime changes on the exact-main gate.
       - 'scripts/run-tests.mjs'
       - '.github/workflows/cloud-bridge-auth-ci.yml'
   workflow_dispatch:
