@@ -75,4 +75,14 @@ test('failed read-only connectivity does not claim schema availability',async()=
   calls++;return calls===1?Response.json({errors:[{code:7500}]},{status:400}):Response.json({success:true,result:[{success:true,meta:{rows_written:1},results:[{probe:1}]}]});
  }});
  assert.equal(r.ok,false);assert.notEqual(r.schema_probes.connectivity.status,'VERIFIED');
+ assert.equal(calls,2);assert.deepEqual(Object.keys(r.schema_probes),['connectivity']);
+});
+
+test('HTTP connectivity refusal stops all further diagnostic calls',async()=>{
+ let calls=0;
+ const r=await readLeaseDiagnosis({...config,fetchImpl:async()=>{
+  calls++;return calls===1?Response.json({errors:[{code:7500}]},{status:400}):new Response('private',{status:403});
+ }});
+ assert.equal(calls,2);assert.equal(r.ok,false);
+ assert.deepEqual(r.schema_probes,{connectivity:{status:'HTTP_FAILED',http_status:403}});
 });

@@ -26,10 +26,10 @@ async function probeSchema(request){
  for(const [key,sql,expected] of SCHEMA_PROBES){
   try{
    const res=await request(sql,[]);
-   if(!res.ok){probes[key]={status:'HTTP_FAILED',http_status:res.status>=300&&res.status<=599?res.status:null};continue;}
+   if(!res.ok){probes[key]={status:'HTTP_FAILED',http_status:res.status>=300&&res.status<=599?res.status:null};if(key==='connectivity')break;continue;}
    const body=await res.json(),result=body?.result?.[0];
    if(body?.success!==true||result?.success!==true||result.meta?.rows_written!==0||!Array.isArray(result.results)){
-    probes[key]={status:'UNPROVEN'};continue;
+    probes[key]={status:'UNPROVEN'};if(key==='connectivity')break;continue;
    }
    if(key==='connectivity'){
     probes[key]={status:result.results.length===1&&result.results[0]?.probe===1?'VERIFIED':'UNPROVEN'};
