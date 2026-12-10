@@ -76,6 +76,13 @@
     "tests/roadmap-contract-revision-policy.test.mjs",
     "scripts/check-syntax.mjs",
     ".github/workflows/companion-local-execution-fence.yml",
-    ".github/workflows/companion-windows-runtime-ci.yml"
+    ".github/workflows/companion-windows-runtime-ci.yml",
+    ".github/workflows/linux-main-specialized-ci.yml",
+    ".github/workflows/main-authenticated-proofs.yml",
+    ".github/workflows/companion-resource-stage-readonly.yml",
+    ".github/workflows/gen2-36-authenticated-provider-smokes.yml",
+    "tests/companion-auth-bootstrap.test.mjs",
+    "tests/gen2/platform-auth-smoke-workflow.test.mjs",
+    "tests/release-weekly-heavy-proofs.test.mjs"
   ]
 }

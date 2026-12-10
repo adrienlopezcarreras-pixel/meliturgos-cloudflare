@@ -197,3 +197,15 @@ test('router API uses only reads, binds policy to exact main, and never suppress
  assert.doesNotMatch(yaml,/^  push:/m);
  assert.match(yaml,/^  workflow_call:/m);
 });
+
+test('consolidated main proof families are CI-only, without hiding product or publication changes',()=>{
+ const patterns=readReleaseIgnorePatterns(readFileSync(new URL('../scripts/ci/main-release-path-policy.json',import.meta.url),'utf8'));
+ const paths=[".github/workflows/linux-main-specialized-ci.yml",".github/workflows/main-authenticated-proofs.yml",".github/workflows/companion-resource-stage-readonly.yml",".github/workflows/gen2-36-authenticated-provider-smokes.yml","tests/companion-auth-bootstrap.test.mjs","tests/gen2/platform-auth-smoke-workflow.test.mjs","tests/release-weekly-heavy-proofs.test.mjs"];
+ const plan=files=>planMainReleaseRequest({main:b,release:a,runs:[],patterns,now:7200000,comparison:{status:'ahead',base_commit:{sha:a},merge_base_commit:{sha:a},files}});
+ const rows=paths.map(filename=>({filename,status:'modified'}));
+ assert.equal(plan(rows).reason,'CI_ONLY_DIFF');
+ for(const filename of ['src/devices/computer-companion-api.js','assets/MEL-Computer-Companion.ps1','dist/MEL-Computer-Companion.ps1','.github/workflows/deploy-cloudflare-release.yml','.github/workflows/publish-external-companion-786d42cf.yml']){
+  assert.equal(plan([...rows,{filename,status:'modified'}]).reason,'PRODUCT_OR_RELEASE_INPUT_CHANGED');
+ }
+ assert.equal(plan([{filename:paths[0],status:'renamed',previous_filename:'src/index.js'}]).request,true);
+});
