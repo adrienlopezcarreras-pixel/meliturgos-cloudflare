@@ -396,6 +396,20 @@ internal sealed class ViaLocalActionJournal
             return Begin(journal,held,b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,b.ContextHash,
                 b.Nonce,b.NativeHash,b.EngineHash);
         }
+        // Narrow engine interop: the ordered values are the exact V2
+        // PowerShell preparation; they are not a grant. The existing engine
+        // must independently authenticate the consent and retained context,
+        // verify live target/peer/pins/STOP and own the original lane.
+        internal static ProducerAdmission BeginPreparedFields(ViaLocalActionJournal journal,FileStream held,
+            string[] fields,string nativeNonce,ViaLocalOnDemandActivation.Consent consent,
+            string owner,string device,long currentRevision,long now,string expectedPreparedContext)
+        {
+            if(journal==null)throw new ArgumentNullException("journal");
+            journal.RequireExistingLane(held);
+            var pair=ViaLocalOnDemandActivation.ParseEngineFields(fields,nativeNonce);
+            return BeginPrepared(journal,held,pair.Item1,pair.Item2,consent,owner,device,currentRevision,
+                now,expectedPreparedContext);
+        }
         internal long Complete(byte[] verifiedTerminalEvidence)
         {
             if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ownerThread)
@@ -562,6 +576,35 @@ internal static class ViaLocalOnDemandActivation
         internal Bound(Preparation p,string payload,string target,string context)
         { ActionId=p.ActionId; Attempt=p.Attempt; PayloadHash=payload; TargetHash=target;
           ContextHash=context; Nonce=p.Nonce; NativeHash=p.NativeHash; EngineHash=p.EngineHash; }
+    }
+    static long PositiveDecimal(string value)
+    {
+        long n;
+        if(!Int64.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out n)||n<=0||N(n)!=value)
+            throw new ArgumentException("ACTIVATION_ON_DEMAND_ENGINE_NUMBER");
+        return n;
+    }
+    static int PositiveInt(string value)
+    {
+        long n=PositiveDecimal(value);
+        if(n>Int32.MaxValue)throw new ArgumentException("ACTIVATION_ON_DEMAND_ENGINE_NUMBER");
+        return (int)n;
+    }
+    // Ordered wire shape mirrors the engine's exact 19-field dictionary.
+    // No implicit coercion, slot fields, alternate attempt or legacy fallback.
+    internal static Tuple<Target,Preparation> ParseEngineFields(string[] source,string nativeNonce)
+    {
+        if(source==null||source.Length!=19)throw new ArgumentException("ACTIVATION_ON_DEMAND_ENGINE_FIELDS");
+        string[] f=(string[])source.Clone();
+        var t=new Target { Window=PositiveDecimal(f[0]),PID=PositiveInt(f[1]),Thread=PositiveInt(f[2]),
+            Session=PositiveInt(f[3]),CreationFiletime=PositiveDecimal(f[4]),Process="notepad",
+            ImageHash=f[5],TitleHash=f[6] };
+        var p=new Preparation { ActionId=f[7],Attempt=PositiveInt(f[8]),Nonce=nativeNonce,
+            Observed=PositiveDecimal(f[9]),ValidUntil=PositiveDecimal(f[10]),GrantEvidence=f[11],
+            ClientHash=f[12],NativeHash=f[13],EngineHash=f[14],ForegroundWindow=PositiveDecimal(f[15]),
+            ForegroundPID=PositiveInt(f[16]),ForegroundThread=PositiveInt(f[17]),ForegroundCreation=PositiveDecimal(f[18]) };
+        Build(t,p);
+        return Tuple.Create(t,p);
     }
     static string N(long n) { return n.ToString(CultureInfo.InvariantCulture); }
     static bool H(string s,int n)
