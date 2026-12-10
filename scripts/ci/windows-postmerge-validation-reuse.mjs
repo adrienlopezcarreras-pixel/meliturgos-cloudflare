@@ -64,7 +64,7 @@ export async function verifyExactMergedPrQualification({sha,before,repository,to
    const artifacts=await get('/actions/runs/'+run.id+'/artifacts?per_page=100');
    if(!complete(artifacts,'artifacts'))continue;
    for(const a of artifacts.artifacts){
-    const checked=artifactPolicy(a);
+    const checked=artifactPolicy(a,artifacts.artifacts);
     if(!shaOk(checked)||a.expired!==false||!pos(a.size_in_bytes))continue;
     const commit=await get('/git/commits/'+checked);
     if(commit?.sha!==checked||commit.tree?.sha!==main.tree.sha||commit.parents?.length!==2||commit.parents[0].sha!==before||commit.parents[1].sha!==pr.head.sha)continue;
@@ -79,5 +79,46 @@ export function hasSuccessfulQualificationJob(jobs,run,name,required){
  return matches.length===1&&success(matches[0])&&matches[0].run_id===run.id&&Array.isArray(matches[0].steps)&&required.every(name=>{
   const steps=matches[0].steps.filter(s=>s.name===name);
   return steps.length===1&&success(steps[0]);
+ });
+}
+
+/** Reuse the complete Windows/triad qualification only for an identical-tree
+ * canonical merge of the narrowly enumerated server-side historical fence.
+ * The PR still executes native and device contracts; this does not authorize
+ * publication or reuse an executable as a package for the new commit. */
+export const serverFenceOnlyPaths = [
+ 'src/devices/computer-companion-api.js',
+ 'tests/computer-companion-api.test.mjs',
+ 'src/devices/companion-historical-fence-registry.js',
+ 'tests/companion-historical-fence-registry.test.mjs',
+ 'src/backup/restore-service.js',
+ 'tests/restore-service.test.mjs',
+ 'prepared/MEL-FOUNDER-07.json',
+ 'prepared/MEL-MANIFEST-04.json'
+];
+export const serverFenceRequiredJobs = [
+ ['contract',['Signed Windows Companion proposal contracts','Permission Broker V1 grant, authorization and revocation contracts','Companion signing migration invariants (read-only)']],
+ ['package',[...required,'Verify installed PowerShell engine ACL is per-user','Exercise real PowerShell MINI firmware stage with valid and tampered images']],
+ ['triad / plan',['Route exact PR or push change set']],
+ ['triad / readonly-labels',['Read-only activity and native label contracts without duplicate invocations']],
+ ['triad / triad / android-build-and-unit-tests',['Compile APK and run JVM unit tests (no device)']],
+ ['triad / triad / firmware-protocol-stress',['Run 10000 frame and 1000 codec block cycles','Check MINI / Android / Windows integration invariants']],
+ ['triad / triad / backend-companion-stress',['Backend, Companion, Android and MINI contracts','Mandatory Companion native engine, bounded pipes, version and heartbeat contracts']],
+ ['triad / android / windows-maintenance-contract',['PowerShell parser proof (no ADB access)']],
+ ['triad / partition / partition-preflight',['Run python3 -m py_compile tools/mini-updater/inspect_partitions.py']]
+];
+export async function findPriorServerFenceQualification({event,branch,changed,sha,before,repository,token,fetchImpl=fetch}={}){
+ const no=reason=>({reused:false,reason});
+ if(event!=='push'||branch!=='main'||!Array.isArray(changed)||!changed.includes('src/devices/computer-companion-api.js')||changed.some(p=>!serverFenceOnlyPaths.includes(p)))return no('NOT_ISOLATED_SERVER_FENCE_MERGE');
+ return verifyExactMergedPrQualification({sha,before,repository,token,fetchImpl,
+  missingReason:'EXACT_SERVER_FENCE_DEVICE_EVIDENCE_UNAVAILABLE',
+  jobPolicy:(jobs,run)=>serverFenceRequiredJobs.every(([name,steps])=>hasSuccessfulQualificationJob(jobs,run,name,steps)),
+  artifactPolicy:(a,artifacts)=>{
+   const checked=a.name?.match(/^MEL-Windows-pull_request-\d+\.\d+\.\d+-([a-f0-9]{40})$/)?.[1];
+   if(!shaOk(checked))return null;
+   const completeArtifact=name=>artifacts.filter(x=>x.name===name&&x.expired===false&&pos(x.size_in_bytes)).length===1;
+   return ['mini-triad-windows-evidence-','mini-triad-android-evidence-','mini-triad-architecture-audit-'].every(prefix=>completeArtifact(prefix+checked))?checked:null;
+  },
+  makeEvidence:({sha,checked,tree,run,pr})=>({reused:true,reason:'IDENTICAL_TREE_SERVER_FENCE_DEVICE_QUALIFICATION_ONLY',main_sha:sha,qualified_sha:checked,tree,run_id:run.id,pr:pr.number,package_created:false,apk_created:false})
  });
 }

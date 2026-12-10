@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {findPriorWindowsValidation,validationOnlyPaths,syntaxProofKey,hasSuccessfulQualificationJob} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
+import {findPriorWindowsValidation,validationOnlyPaths,syntaxProofKey,hasSuccessfulQualificationJob,findPriorServerFenceQualification,serverFenceOnlyPaths,serverFenceRequiredJobs} from '../scripts/ci/windows-postmerge-validation-reuse.mjs';
 const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare',sha='a'.repeat(40),before='b'.repeat(40),head='c'.repeat(40),qualified='d'.repeat(40),tree='e'.repeat(40);
 const repo={full_name:repository};
 const ok={status:'completed',conclusion:'success'};
@@ -90,4 +90,40 @@ test('canonical verifier fails closed on incomplete API pages or ambiguous merge
   f.args.fetchImpl=async url=>{const r=await original(url);return {ok:true,json:async()=>patch(url,await r.json())};};
   assert.equal((await findPriorWindowsValidation(f.args)).reused,false);
  }
+});
+
+function serverFixture(){
+ const f=fixture(),original=f.args.fetchImpl;
+ const jobs=serverFenceRequiredJobs.map(([name,steps])=>({...ok,name,run_id:9,steps:steps.map(name=>({...ok,name}))}));
+ const artifacts=[f.artifact,...['mini-triad-windows-evidence-','mini-triad-android-evidence-','mini-triad-architecture-audit-'].map(prefix=>({name:prefix+qualified,expired:false,size_in_bytes:100}))];
+ f.args.changed=[...serverFenceOnlyPaths];
+ f.args.fetchImpl=async url=>{
+  if(url.includes('/jobs?'))return {ok:true,json:async()=>({total_count:jobs.length,jobs})};
+  if(url.includes('/artifacts?'))return {ok:true,json:async()=>({total_count:artifacts.length,artifacts})};
+  return original(url);
+ };
+ return {...f,jobs,artifacts};
+}
+test('isolated server fence exact-tree main merge reuses every successful device qualification without a new package',async()=>{
+ const f=serverFixture();
+ const evidence=await findPriorServerFenceQualification(f.args);
+ assert.equal(evidence.reused,true);
+ assert.equal(evidence.qualified_sha,qualified);
+ assert.equal(evidence.package_created,false);
+ assert.equal(evidence.apk_created,false);
+});
+test('native, mixed, unknown, manual and incomplete server-fence proof never skip qualification',async()=>{
+ for(const patch of [{event:'workflow_dispatch'},{event:'pull_request'},{branch:'other'},{changed:[]},{changed:['tests/computer-companion-api.test.mjs']},{changed:[...serverFenceOnlyPaths,'windows-companion/MEL-Companion.cs']},{changed:[...serverFenceOnlyPaths,'src/unknown.js']},{changed:[...serverFenceOnlyPaths,'.github/workflows/windows-release-build.yml']}]) {
+  const f=serverFixture();assert.equal((await findPriorServerFenceQualification({...f.args,...patch})).reused,false);
+ }
+ for(const change of [f=>f.merge.tree.sha='f'.repeat(40),f=>f.jobs.pop(),f=>f.jobs[1].steps[0].conclusion='skipped',f=>f.jobs[5].conclusion='failure',f=>f.artifacts[1].expired=true,f=>f.artifacts[2].name='wrong-sha',f=>f.artifacts.pop()]){
+  const f=serverFixture();change(f);assert.equal((await findPriorServerFenceQualification(f.args)).reused,false);
+ }
+});
+test('workflow only bypasses redundant native and triad jobs together after exact-tree proof',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const w=readFileSync(new URL('../.github/workflows/windows-release-build.yml',import.meta.url),'utf8');
+ assert.ok(w.includes("if(event==='push' && plan.package && plan.triad && plan.shared_windows)"));
+ assert.ok(w.includes('if(evidence.reused)Object.assign(plan,{package:false,ui:false,triad:false,shared_windows:false})'));
+ assert.ok(w.includes('findPriorServerFenceQualification'));
 });
