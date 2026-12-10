@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { monitorExternalHealth, validateExternalHealthUrl } from '../src/continuity/external-health-monitor.js';
 import { signContingencyProbeReport } from '../src/continuity/contingency-probe-auth.js';
 
@@ -10,6 +10,7 @@ mkdirSync('artifacts/contingency', { recursive: true });
 writeFileSync('artifacts/contingency/external-health.json', JSON.stringify(report, null, 2) + '\n');
 const signingSecret = process.env.MEL_CONTINGENCY_PROBE_HMAC_KEY || '';
 let delivered = { delivered: false, code: 'PROBE_NOT_SIGNED' };
+let signedOutage = false;
 if (report.status !== 'UNKNOWN' && signingSecret.length >= 32) {
   const signed = await signContingencyProbeReport({
     part: 'cloudflare', up: report.status === 'UP',
@@ -18,6 +19,7 @@ if (report.status !== 'UNKNOWN' && signingSecret.length >= 32) {
     observed_at: report.observed_at,
   }, { secret: signingSecret });
   writeFileSync('artifacts/contingency/signed-health.json', JSON.stringify(signed, null, 2) + '\n');
+  signedOutage = report.status === 'DOWN' && report.code === 'OUTAGE_QUORUM' && signed.up === false;
   const healthUrl = String(process.env.MEL_CONTINGENCY_HEALTH_URL || '');
   const destination = process.env.MEL_CONTINGENCY_PROBE_RECEIVER_URL
     || (validateExternalHealthUrl(healthUrl)
@@ -42,6 +44,9 @@ if (report.status !== 'UNKNOWN' && signingSecret.length >= 32) {
 }
 
 writeFileSync('artifacts/contingency/probe-delivery.json', JSON.stringify(delivered, null, 2) + '\n');
+// A failing monitor is not necessarily a signed outage. This output only
+// routes the job; the rescue CLI independently revalidates the signed evidence.
+if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'signed_outage=' + String(signedOutage) + '\n');
 if (report.status === 'UP' && !delivered.delivered) process.exitCode = 3;
 
 const summary = [
@@ -55,7 +60,6 @@ const summary = [
 ].join('\n');
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) {
-  const { appendFileSync } = await import('node:fs');
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
 }
 if (report.status !== 'UP') process.exitCode = report.status === 'DOWN' ? 1 : 2;

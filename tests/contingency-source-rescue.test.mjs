@@ -167,3 +167,20 @@ test('tracked nested source secrets and archived database dumps block publicatio
     'src/db.snapshot.db','src/bundle.tar.gz',
   ]);
 });
+
+
+test('external monitor routes source rescue only for a signed DOWN quorum, not every failure', async()=>{
+  const {readFileSync}=await import('node:fs');
+  const workflow=readFileSync(new URL('../.github/workflows/contingency-external-monitor.yml',import.meta.url),'utf8');
+  const runner=readFileSync(new URL('../scripts/run-external-contingency-monitor.mjs',import.meta.url),'utf8');
+  assert.ok(workflow.includes('signed_outage: ${{ steps.monitor.outputs.signed_outage }}'));
+  assert.match(workflow,/id: monitor\s+run: node scripts\/run-external-contingency-monitor\.mjs/);
+  assert.match(workflow,/needs\.monitor-cloudflare\.result == 'failure' && needs\.monitor-cloudflare\.outputs\.signed_outage == 'true'/);
+  const predicate=runner.match(/signedOutage = (report\.status[^;]+);/)?.[1];
+  assert.ok(predicate);
+  const classify=new Function('report','signed','return '+predicate);
+  for(const [status,code,up,want] of [['UP','HEALTH_QUORUM',true,false],['UNKNOWN','NO_QUORUM',false,false],['DOWN','OUTAGE_QUORUM',false,true],['DOWN','OUTAGE_QUORUM',true,false],['DOWN','OTHER',false,false]])assert.equal(classify({status,code},{up}),want);
+  assert.ok(runner.indexOf("writeFileSync('artifacts/contingency/signed-health.json'") < runner.indexOf('signedOutage = report.status'));
+  assert.match(runner,/let signedOutage = false/);
+  assert.match(runner,/if \(report.status === 'UP' && !delivered.delivered\) process.exitCode = 3/);
+});
