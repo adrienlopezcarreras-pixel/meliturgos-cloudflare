@@ -59,3 +59,18 @@ test('D1 and HTTP artifacts never publish raw preview response content', async (
   assert.ok(http.includes('body_bytes='));
   assert.ok(http.includes('html_received='));
 });
+
+ test('historical registry bootstrap namespace is preview only, not a claim binding',async()=>{
+  const config=JSON.parse(await readFile(new URL('../wrangler.jsonc',import.meta.url),'utf8'));
+  const preview=config.env.preview;
+  const boot=preview.durable_objects.bindings.find(b=>b.name==='COMPANION_HISTORICAL_FENCE_BOOTSTRAP');
+  assert.deepEqual(boot,{name:'COMPANION_HISTORICAL_FENCE_BOOTSTRAP',class_name:'CompanionHistoricalFenceRegistry'});
+  assert.ok(preview.migrations.some(m=>m.tag==='companion-historical-fence-v1'&&m.new_sqlite_classes.includes('CompanionHistoricalFenceRegistry')));
+  assert.ok(preview.migrations.some(m=>m.tag==='companion-proposal-wake-v1'));
+  assert.ok(!config.migrations.some(m=>m.new_sqlite_classes?.includes('CompanionHistoricalFenceRegistry')));
+  assert.ok(!config.durable_objects.bindings.some(b=>b.class_name==='CompanionHistoricalFenceRegistry'));
+  for(const scope of [config,preview]){
+    assert.ok(!scope.durable_objects.bindings.some(b=>b.name==='COMPANION_HISTORICAL_FENCE_REGISTRY'));
+    for(const key of ['COMPANION_HISTORICAL_FENCE_REQUIRED','COMPANION_HISTORICAL_FENCE_EPOCH','COMPANION_HISTORICAL_FENCE_BOOTSTRAP_ALLOWED','COMPANION_HISTORICAL_FENCE_BOOTSTRAP_OBJECT_ID','COMPANION_HISTORICAL_FENCE_BOOTSTRAP_EPOCH'])assert.ok(!Object.hasOwn(scope.vars,key));
+  }
+});

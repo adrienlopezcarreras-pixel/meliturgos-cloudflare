@@ -116,8 +116,15 @@
   "env": {
     "preview": {
       "durable_objects": {
-        "bindings": [{ "name": "COMPANION_PROPOSAL_WAKE", "class_name": "CompanionProposalWake" }]
+        "bindings": [
+          { "name": "COMPANION_PROPOSAL_WAKE", "class_name": "CompanionProposalWake" },
+          { "name": "COMPANION_HISTORICAL_FENCE_BOOTSTRAP", "class_name": "CompanionHistoricalFenceRegistry" }
+        ]
       },
+      "migrations": [
+        { "tag": "companion-proposal-wake-v1", "new_sqlite_classes": ["CompanionProposalWake"] },
+        { "tag": "companion-historical-fence-v1", "new_sqlite_classes": ["CompanionHistoricalFenceRegistry"] }
+      ],
       "triggers": {
         "crons": []
       },

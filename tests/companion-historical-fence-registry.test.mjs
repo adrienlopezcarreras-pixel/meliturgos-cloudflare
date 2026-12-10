@@ -52,3 +52,25 @@ test('configured claim fails closed after rollback and upper-case alias cannot b
   assert.equal((await historicalFenceClaimGuard({COMPANION_HISTORICAL_FENCE_REQUIRED:'true'},command_id)).ok,false);
   assert.equal((await historicalFenceClaimGuard({COMPANION_HISTORICAL_FENCE_EPOCH:epoch},command_id)).ok,false);
 });
+
+const {inspectHistoricalFenceAnchor,historicalFenceRegistryRequired}=await import('../src/devices/companion-historical-fence-registry.js');
+test('anchor preflight is read-only, strict, and never reprovisions absent storage',async t=>{
+  const f=fixture(t);
+  const unavailable={ok:false,code:'HISTORICAL_REGISTRY_UNAVAILABLE'};
+  assert.deepEqual(await inspectHistoricalFenceAnchor(f.namespace,epoch),unavailable);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM kv').get().n,0);
+  assert.equal((await f.call('anchor',{epoch,decision:'INITIALIZE_NEW_EMPTY_REGISTRY'})).status,400);
+  assert.equal((await f.provision()).status,200);
+  const before=f.db.prepare('SELECT * FROM kv ORDER BY k').all();
+  assert.deepEqual(await inspectHistoricalFenceAnchor(f.namespace,epoch),{ok:true,anchor_present:true});
+  assert.deepEqual(await inspectHistoricalFenceAnchor(f.namespace,'d'.repeat(32)),unavailable);
+  assert.deepEqual(f.db.prepare('SELECT * FROM kv ORDER BY k').all(),before);
+  f.db.prepare('DELETE FROM kv WHERE k=?').run('registry-anchor');
+  assert.deepEqual(await inspectHistoricalFenceAnchor(f.namespace,epoch),unavailable);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM kv').get().n,0);
+  const malformed={idFromName:n=>n,get:()=>({fetch:()=>Response.json({ok:true,anchor_present:true})})};
+  assert.deepEqual(await inspectHistoricalFenceAnchor(malformed,epoch),unavailable);
+  assert.deepEqual(await inspectHistoricalFenceAnchor(null,epoch),unavailable);
+  assert.equal(historicalFenceRegistryRequired({COMPANION_HISTORICAL_FENCE_BOOTSTRAP:f.namespace}),false);
+  assert.equal(historicalFenceRegistryRequired({COMPANION_HISTORICAL_FENCE_REGISTRY:f.namespace}),true);
+});
