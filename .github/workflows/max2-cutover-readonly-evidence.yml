@@ -70,6 +70,7 @@ jobs:
           set -euo pipefail
           if [ -z "$MAX2_CLOUDFLARE_READONLY_TOKEN" ]; then
             echo 'Dedicated read-only Workers and D1 credential required; no deployment-token fallback.'
+            printf '%s\n' '{"ok":false,"code":"MAX2_READONLY_CREDENTIAL_REQUIRED","observation_attempted":false,"activation_authorized":false,"production_readiness":false}' | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
             exit 1
           fi
           node scripts/read-max2-cutover-evidence.mjs | tee "$RUNNER_TEMP/max2-cutover-readonly-evidence.json"
