@@ -91,3 +91,29 @@ test('release-only PR uses short OAuth lane; auth inputs and uncertain changes r
   assert.equal(requiresFullOAuth([release],''),true);
   assert.match(wf, /- name: Verify release Companion scope and rollback contracts\n        run: node --test tests\/release-weekly-heavy-proofs\.test\.mjs/);
 });
+
+test('native journal and codec changes do not request immediate MEL production release', () => {
+  const release = readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml', import.meta.url), 'utf8');
+  const push = release.slice(release.indexOf('  push:'), release.indexOf('  schedule:'));
+  assert.match(push, /paths-ignore:/);
+  const nativePaths = ['windows-companion/ViaLocalActionJournal.cs','windows-companion/ViaLocalActionReceiptContract.cs','tests/windows/companion-local-action-journal-smoke.cs','tests/windows/companion-local-action-receipt-contract-smoke.cs'];
+  const ignored = [...push.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+  for (const p of nativePaths) assert.ok(ignored.includes(p), p);
+  assert.ok(!ignored.includes('windows-companion/**'));
+  assert.match(release, /^  workflow_dispatch:/m);
+  assert.match(release, /^  workflow_run:/m);
+  assert.match(release, /^  schedule:\n    - cron: '7 \* \* \* \*'/m);
+  const windows = readFileSync(new URL('../.github/workflows/windows-release-build.yml', import.meta.url), 'utf8');
+  assert.match(windows, /'windows-companion\/\*\*'/);
+  const journal = readFileSync(new URL('../.github/workflows/companion-local-action-journal.yml', import.meta.url), 'utf8');
+  for (const p of nativePaths) assert.ok(journal.includes("'" + p + "'"), p);
+});
+
+test('native journal qualification cancels only superseded revisions of the same PR', () => {
+  const journal = readFileSync(new URL('../.github/workflows/companion-local-action-journal.yml', import.meta.url), 'utf8');
+  assert.ok(journal.includes("group: companion-local-action-journal-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}"));
+  assert.ok(journal.includes("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"));
+  assert.match(journal, /^  workflow_dispatch:/m);
+  assert.match(journal, /Compile strict native codec and qualify synthetic protocol cases/);
+  assert.match(journal, /Compile isolated durable journal and qualify Windows fixtures/);
+});

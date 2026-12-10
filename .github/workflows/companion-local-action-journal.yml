@@ -9,6 +9,11 @@ on:
       - '.github/workflows/companion-local-action-receipt-codec.yml'
       - 'tests/windows/companion-local-action-receipt-contract-smoke.cs'
   workflow_dispatch:
+# A newer PR revision supersedes its older synthetic qualification. Manual
+# recovery runs keep independent identities; no production job is cancelled.
+concurrency:
+  group: companion-local-action-journal-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
