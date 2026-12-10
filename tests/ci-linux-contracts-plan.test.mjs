@@ -322,7 +322,17 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.match(phase,/CI_HEAD: \$\{\{ github.event.pull_request.head.sha \}\}/);
  assert.equal((phase.match(/test "\$\(git rev-parse HEAD\)" = "\$CI_HEAD"/g)||[]).length,2);
  for(const line of legacy.split('\n').map(l=>l.trim()).filter(l=>l.startsWith('node --check ')||l.startsWith('run: node --test ')||['run: npm ci','run: npm run check','run: npm test','run: node scripts/runtime-security-gate.mjs','git checkout -B candidate/evolution-pr-ci HEAD'].includes(l)))assert.ok(phase.includes(line.replace(/^run: /,'')),line);
- assert.equal((entry.match(/runs-on:/g)||[]).length,1);
+ // A single Linux campaign plus the conditional, exact-SHA Windows Bridge proof.
+ assert.deepEqual([...entry.matchAll(/^    runs-on: (.+)$/gm)].map(m=>m[1]),['ubuntu-24.04','windows-2022']);
+ const windows=entry.slice(entry.indexOf('  exact-bridge-windows:'),entry.indexOf('  # Keep the original Node 24 OAuth'));
+ assert.match(windows,/needs: contracts/);
+ assert.match(windows,/if: needs\.contracts\.outputs\.bridge_windows == 'true'/);
+ assert.match(windows,/ref: \$\{\{ github.event.pull_request.head.sha \}\}/);
+ assert.match(windows,/BRIDGE_WINDOWS_SHA_MISMATCH/);
+ assert.match(windows,/node --test tests\/exact-candidate-snapshot\.test\.mjs/);
+ assert.match(windows,/node --test --test-name-pattern 'LocalDevBridge stages the exact approved commit' tests\/integration\/dev-bridge\.test\.mjs/);
+ assert.doesNotMatch(windows,/npm ci|npm test|publish|deploy/i);
+ assert.ok(entry.includes("bridge_windows='+(!manual&&changed.some(p=>bridgeExactPaths.includes(p)))"));
  assert.ok(phase.includes("!cancelled() && steps.plan.outputs.evolution == 'true'"));
  assert.ok(entry.includes("if: steps.plan.outputs.linux == 'true'"));
 });
