@@ -260,6 +260,63 @@ Write-Output 'RESULT_JOURNAL_ACKNOWLEDGED_AND_REMOVED_BY_NEW_PROCESS'
   if ($script:CommandQueueState -cne 'historical_quarantine') { throw 'HISTORICAL_GENERIC_STATE_WRONG' }
   if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($archived[0].FullName)) -cne $cipherBefore) { throw 'HISTORICAL_GENERIC_EVIDENCE_CHANGED' }
   Write-Host 'PASS: terminal receipt quarantine preserves exact DPAPI ciphertext, rejects mismatched acknowledgements and vetoes subsequent claims.'
+  # An exact read-only terminal observation is archived, not quarantined.
+  $script:ResultJournal = Join-Path $root 'observation-fixture.bin'
+  $obsId='00000000-0000-0000-0000-000000000001'
+  $script:OwnedExecutionIntent=@{schema='via.execution-intent.v1';device_id=$ComputerId;lane='generic';request_id=$obsId;token=('a'*32)}
+  Save-CommandResult $script:OwnedExecutionIntent ($script:ResultJournal+'.intent')
+  Save-CommandResult @{command_id=$obsId;ok=$false;result=@{outputs=@(@{action='ui.snapshot'})}}
+  $obsCipher=[Convert]::ToBase64String([IO.File]::ReadAllBytes($script:ResultJournal))
+  $script:RecoveryAck=@{ok=$true;disposition='archive_expired_observation';command_id=$obsId;computer_id='wrong';executed=$null;verified=$false}
+  function Invoke-MelJson {
+    param([string]$Path,[string]$Method,$Body)
+    if($Body.receipt_recovery -cne 'observation-archive-v1'){throw 'OBSERVATION_OPT_IN_MISSING'}
+    return $script:RecoveryAck
+  }
+  if(Flush-CommandResult){throw 'OBSERVATION_WRONG_DEVICE_ACCEPTED'}
+  $script:RecoveryAck.computer_id=$ComputerId
+  $script:OwnedExecutionIntent.request_id='wrong'
+  if(Flush-CommandResult){throw 'OBSERVATION_WRONG_INTENT_ACCEPTED'}
+  $script:OwnedExecutionIntent.request_id=$obsId
+  # Restart before the first authenticated archive acknowledgement.
+  $durableIntent=$script:OwnedExecutionIntent
+  $script:OwnedExecutionIntent=$null
+  $script:LastGenericReceiptAckId=$null
+  $intentPath=$script:ResultJournal+'.intent'
+  $intentCipher=[IO.File]::ReadAllBytes($intentPath)
+  [IO.File]::Delete($intentPath)
+  if(Flush-CommandResult){throw 'OBSERVATION_MISSING_DURABLE_INTENT_ACCEPTED'}
+  $wrongIntent=$durableIntent.Clone()
+  $wrongIntent.request_id='different-request'
+  Save-CommandResult $wrongIntent $intentPath
+  if(Flush-CommandResult){throw 'OBSERVATION_WRONG_DURABLE_INTENT_ACCEPTED'}
+  [IO.File]::WriteAllBytes($intentPath,$intentCipher)
+  if(!(Flush-CommandResult)){throw 'OBSERVATION_ARCHIVE_BLOCKED'}
+  if($script:OwnedExecutionIntent.request_id -cne $obsId){throw 'OBSERVATION_RESTART_ACTIVE_INTENT_NOT_RESTORED'}
+  if($script:LastGenericReceiptAckId -cne $obsId -or [IO.File]::Exists($script:ResultJournal)){throw 'OBSERVATION_ACK_MISSING'}
+  $obsArchive=@(Get-ChildItem -LiteralPath $root -Filter 'observation-fixture.bin.observation-archived-*' -File)
+  if($obsArchive.Count -ne 1 -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($obsArchive[0].FullName)) -cne $obsCipher){throw 'OBSERVATION_EVIDENCE_CHANGED'}
+  if(@(Get-ChildItem -LiteralPath $root -Filter 'observation-fixture.bin.quarantine-*').Count -ne 0){throw 'OBSERVATION_QUARANTINED'}
+  $completeAst=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Complete-ViaExecutionIntent'},$true)
+  . ([scriptblock]::Create($completeAst.Extent.Text))
+  # Simulate a process restart after the archive move and before retirement.
+  $script:OwnedExecutionIntent=$null
+  $script:LastGenericReceiptAckId=$null
+  $validRecoveryAck=$script:RecoveryAck
+  $script:RecoveryAck=@{ok=$true}
+  if(Flush-CommandResult){throw 'OBSERVATION_RESTART_LEGACY_ACK_ACCEPTED'}
+  if(-not [IO.File]::Exists($script:ResultJournal+'.intent')){throw 'OBSERVATION_RESTART_INTENT_LOST'}
+  $script:RecoveryAck=$validRecoveryAck.Clone()
+  $script:RecoveryAck.computer_id='wrong'
+  if(Flush-CommandResult){throw 'OBSERVATION_RESTART_WRONG_DEVICE_ACCEPTED'}
+  $script:RecoveryAck=$validRecoveryAck
+  if(!(Flush-CommandResult)){throw 'OBSERVATION_RESTART_RECOVERY_FAILED'}
+  if($script:LastGenericReceiptAckId -cne $obsId){throw 'OBSERVATION_RESTART_ACK_MISSING'}
+  Complete-ViaExecutionIntent
+  if([IO.File]::Exists($script:ResultJournal+'.intent')){throw 'OBSERVATION_INTENT_REMAINS'}
+  if([Convert]::ToBase64String([IO.File]::ReadAllBytes($obsArchive[0].FullName)) -cne $obsCipher){throw 'OBSERVATION_RESTART_EVIDENCE_CHANGED'}
+  if(!(Flush-CommandResult)){throw 'OBSERVATION_ARCHIVE_BLOCKS_FUTURE_CLAIM'}
+  Write-Host 'PASS: terminal read-only observation archived byte-identically, matching intent reconciled, no quarantine.'
   # Exercise the real signed receipt reader with DPAPI fixtures, no real network.
   $signedAst = $ast.Find({
     param($node)

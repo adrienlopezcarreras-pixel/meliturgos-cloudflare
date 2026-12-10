@@ -6871,25 +6871,53 @@ function Flush-CommandResult {
     $script:CommandQueueState = "journal_read_failed"
     return $false
   }
+  $receiptPath = $script:ResultJournal
+  $recoveringObservation = $false
+  $recoveryIntent = $null
   try {
-    $attributes = [IO.File]::GetAttributes($script:ResultJournal)
+    $attributes = [IO.File]::GetAttributes($receiptPath)
     if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
       $script:CommandQueueState = "journal_read_failed"
       return $false
     }
   } catch {
-    if ($_.Exception.GetBaseException() -is [IO.FileNotFoundException]) { return $true }
-    $script:CommandQueueState = "journal_read_failed"
-    return $false
+    if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) {
+      $script:CommandQueueState = "journal_read_failed"
+      return $false
+    }
+    # Resume only the archived observation bound to this durable intent.
+    # Require the authenticated terminal server disposition again; never replay.
+    try {
+      $intentPath = $script:ResultJournal + ".intent"
+      if (-not [IO.File]::Exists($intentPath)) { return $true }
+      if ([IO.File]::GetAttributes($intentPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $false }
+      $intentBytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($intentPath),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+      $recoveryIntent = [Text.Encoding]::UTF8.GetString($intentBytes) | ConvertFrom-Json
+      if ($recoveryIntent.schema -cne "via.execution-intent.v1" -or $recoveryIntent.device_id -cne $ComputerId -or
+          $recoveryIntent.lane -cne "generic" -or $recoveryIntent.token -isnot [string] -or
+          $recoveryIntent.token -cnotmatch "^[a-f0-9]{32}$" -or [string]::IsNullOrWhiteSpace($recoveryIntent.request_id)) { return $true }
+      $receiptPath = $script:ResultJournal + ".observation-archived-" + $recoveryIntent.token
+      if (-not [IO.File]::Exists($receiptPath)) { return $true }
+      if ([IO.File]::GetAttributes($receiptPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { return $false }
+      $recoveringObservation = $true
+    } catch {
+      $script:CommandQueueState = "journal_read_failed"
+      return $false
+    }
   }
   $failureState = "journal_read_failed"
   try {
-    $encrypted = [System.IO.File]::ReadAllBytes($script:ResultJournal)
+    $encrypted = [System.IO.File]::ReadAllBytes($receiptPath)
     $bytes = [System.Security.Cryptography.ProtectedData]::Unprotect($encrypted,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)
     $body = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
     $failureState = "journal_delivery_failed"
     # Advertise recovery only on the wire, never rewrite the durable ciphertext.
-    $body | Add-Member -NotePropertyName receipt_recovery -NotePropertyValue "quarantine-v1" -Force
+    $singleObservation = ($null -ne $body.result -and $body.result.outputs -is [array] -and
+      $body.result.outputs.Count -eq 1 -and $null -ne $body.result.outputs[0] -and
+      $body.result.outputs[0].action -ceq "ui.snapshot")
+    if ($recoveringObservation -and (!$singleObservation -or $body.command_id -cne $recoveryIntent.request_id)) { throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH" }
+    $recoveryMode = if ($singleObservation) { "observation-archive-v1" } else { "quarantine-v1" }
+    $body | Add-Member -NotePropertyName receipt_recovery -NotePropertyValue $recoveryMode -Force
     $ack = Invoke-MelJson -Path "/api/computer/v1/result" -Method "POST" -Body $body
     if ($null -eq $ack -or $ack.ok -isnot [bool] -or $ack.ok -ne $true) { throw "COMPUTER_RESULT_ACK_INVALID" }
     $failureState = "journal_cleanup_failed"
@@ -6902,17 +6930,55 @@ function Flush-CommandResult {
       $hasDisposition = $null -ne $ack.PSObject.Properties["disposition"]
       $hasExecuted = $null -ne $ack.PSObject.Properties["executed"]
     }
+    if ($recoveringObservation -and (!$hasDisposition -or $ack.disposition -cne "archive_expired_observation")) { throw "COMPUTER_OBSERVATION_ARCHIVE_ACK_MISMATCH" }
     if ($hasDisposition) {
       # A terminal refusal is not an execution receipt. Keep the original
       # encrypted evidence in a unique sibling file; never replay the action.
       if ($ack.disposition -isnot [string] -or
-          $ack.disposition -cnotin @("quarantine_terminal_receipt","discarded_expired_observation") -or
+          $ack.disposition -cnotin @("quarantine_terminal_receipt","discarded_expired_observation","archive_expired_observation") -or
           [string]$ack.command_id -cne [string]$body.command_id -or
           -not $hasExecuted -or $null -ne $ack.executed -or
-          ($ack.disposition -ceq "quarantine_terminal_receipt" -and
+          ($ack.disposition -cin @("quarantine_terminal_receipt","archive_expired_observation") -and
            ([string]$ack.computer_id -cne [string]$ComputerId -or
             $ack.verified -isnot [bool] -or $ack.verified -ne $false))) {
         throw "COMPUTER_RESULT_RECOVERY_ACK_MISMATCH"
+      }
+      if ($ack.disposition -ceq "archive_expired_observation") {
+        # Only the exact authenticated terminal disposition plus a matching
+        # DPAPI execution intent may release this read-only observation.
+        # After a restart the active result may still await its first ack.
+        $intentPath = $script:ResultJournal + ".intent"
+        if ([IO.File]::GetAttributes($intentPath) -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) {
+          throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH"
+        }
+        $intentBytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($intentPath),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser)
+        $stored = [Text.Encoding]::UTF8.GetString($intentBytes) | ConvertFrom-Json
+        $owned = $script:OwnedExecutionIntent
+        if ($null -eq $owned) { $owned = $stored }
+        if (!$singleObservation -or $null -eq $owned -or
+            $owned.schema -cne "via.execution-intent.v1" -or $owned.device_id -cne $ComputerId -or
+            $owned.lane -cne "generic" -or $owned.request_id -cne $body.command_id -or
+            $owned.token -isnot [string] -or $owned.token -cnotmatch "^[a-f0-9]{32}$") {
+          throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH"
+        }
+        if ($recoveringObservation -and ($recoveryIntent.token -cne $stored.token -or
+            $recoveryIntent.request_id -cne $stored.request_id -or $recoveryIntent.device_id -cne $stored.device_id -or
+            $recoveryIntent.lane -cne $stored.lane -or $recoveryIntent.schema -cne $stored.schema)) {
+          throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH"
+        }
+        if ($stored.schema -cne $owned.schema -or $stored.device_id -cne $owned.device_id -or
+            $stored.lane -cne $owned.lane -or $stored.request_id -cne $owned.request_id -or
+            $stored.token -cne $owned.token) { throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH" }
+        $archive = $script:ResultJournal + ".observation-archived-" + $owned.token
+        if ($recoveringObservation) {
+          if ($receiptPath -cne $archive) { throw "COMPUTER_OBSERVATION_ARCHIVE_INTENT_MISMATCH" }
+        } else {
+          [IO.File]::Move($script:ResultJournal,$archive)
+        }
+        $script:OwnedExecutionIntent = $owned
+        $script:LastGenericReceiptAckId = [string]$body.command_id
+        $script:CommandQueueState = "completed"
+        return $true
       }
       $archive = $script:ResultJournal + ".quarantine-" + [Guid]::NewGuid().ToString("N")
       [System.IO.File]::Move($script:ResultJournal,$archive)
