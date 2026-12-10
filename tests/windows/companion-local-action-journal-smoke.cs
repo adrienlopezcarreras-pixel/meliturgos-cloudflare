@@ -174,6 +174,10 @@ internal static class ViaLocalActionJournalSmoke
             var effect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(effectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
             string[] after={"12345","42","43","1","134000000000000000",H('1'),H('2'),"1796820000400"};
             byte[] effectBytes=ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820000200L,after);
+            using(var effectSha=System.Security.Cryptography.SHA256.Create()) {
+                string effectHash=BitConverter.ToString(effectSha.ComputeHash(effectBytes)).Replace("-","").ToLowerInvariant();
+                Check(effectHash=="eee91f2427c2980db0065c66d43e263a7746d49d172dd1e0decca78464cfbc7c","V2_EFFECT_GO_CSHARP_EXACT_SHA256");
+            }
             var fixture=new ViaLocalActionJournal.TerminalCandidate(effect.Intent,2,H('9'),effectBytes);
             Check(ViaLocalActivationEffect.Verify(fixture,engineFields,p.Nonce),"V2_EFFECT_EXACT_CANONICAL");
             byte[] altered=(byte[])effectBytes.Clone();altered[0]=0;
