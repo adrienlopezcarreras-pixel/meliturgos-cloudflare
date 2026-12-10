@@ -31,8 +31,8 @@ try {
   $pin = $cert.Thumbprint.ToUpperInvariant()
   foreach ($name in @('Root','TrustedPublisher')) {
     $store = [Security.Cryptography.X509Certificates.X509Store]::new($name, 'CurrentUser')
-    $trust += $store
     $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+    $trust += $store
     $store.Add($cert)
   }
   $sig = Set-AuthenticodeSignature -LiteralPath $engine -Certificate $cert -HashAlgorithm SHA256
@@ -51,7 +51,7 @@ try {
   Write-Host 'WINDOWS_LOCAL_SIGN_POSITIVE=PASS'
 } finally {
   foreach ($store in $trust) {
-    try { if ($null -ne $cert -and $store.IsOpen) { $store.Remove($cert) } } finally { $store.Close() }
+    try { if ($null -ne $cert) { $store.Remove($cert) } } finally { $store.Close() }
   }
   if ($null -ne $cert) {
     $pin = $cert.Thumbprint
