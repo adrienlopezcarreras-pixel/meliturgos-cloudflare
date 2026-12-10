@@ -209,7 +209,9 @@ def source_inventory(root):
     require(root.is_dir() and not root.is_symlink(), "WINDOWS_PACKAGE_DIST_INVALID")
     entries = {}
     total = 0
-    for directory, dirs, files in os.walk(root, followlinks=False):
+    def walk_error(error):
+        raise ValueError('WINDOWS_PACKAGE_DIST_PATH_INVALID') from error
+    for directory, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
         for name in sorted(dirs):
             path = Path(directory) / name
             require(not path.is_symlink() and path.is_dir(),
@@ -227,7 +229,9 @@ def source_inventory(root):
                     "WINDOWS_PACKAGE_DIST_LIMIT")
             with path.open("rb") as stream:
                 size, digest = hash_stream(stream, info.st_size)
-            require(size == info.st_size and path.lstat() == info,
+            after = path.lstat()
+            require(size == info.st_size and (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) ==
+                    (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns),
                     "WINDOWS_PACKAGE_DIST_CHANGED")
             entries[relative] = (size, digest)
     require(ENGINE_NAME in entries, "WINDOWS_PACKAGE_DIST_ENGINE_MISSING")
@@ -267,7 +271,9 @@ def prepare_signed_dist(source, stage, proof, output, *,
     before = source_inventory(source)
     require(before[ENGINE_NAME][1] == expected_source_engine_sha256,
             "WINDOWS_PACKAGE_PROMOTION_SOURCE_ENGINE_MISMATCH")
-    raw_source = (source / ENGINE_NAME).read_bytes()
+    require(before[ENGINE_NAME][0] <= 4 * 1024 * 1024, "WINDOWS_PACKAGE_PROMOTION_SOURCE_ENGINE_MISMATCH")
+    with (source / ENGINE_NAME).open("rb") as stream:
+        raw_source = stream.read(4 * 1024 * 1024 + 1)
     require(len(raw_source) <= 4 * 1024 * 1024 and
             hashlib.sha256(raw_source).hexdigest() == expected_source_engine_sha256,
             "WINDOWS_PACKAGE_PROMOTION_SOURCE_ENGINE_MISMATCH")
