@@ -15,14 +15,45 @@ SELECT d.halted, json_extract(d.m,'$.command_queue_diag.state') AS queue_state,
 FROM device d LEFT JOIN leases l ON 1=1 LIMIT 2`;
 const fail=code=>({ok:false,code});
 const stamp=n=>Number.isSafeInteger(n)&&n>0;
+// Read-only probes are used only after the specific D1 SQL error. Never migrate.
+const SCHEMA_PROBES=[
+ ['connectivity','SELECT 1 AS probe',[]],
+ ['device_schema',"SELECT name FROM pragma_table_info('computer_devices') WHERE name IN ('id','platform','halted','metadata')",['id','platform','halted','metadata']],
+ ['lease_schema',"SELECT name FROM pragma_table_info('companion_mission_leases') WHERE name IN ('device_id','mission_id','state','issued_at','expires_at','heartbeat_at')",['device_id','mission_id','state','issued_at','expires_at','heartbeat_at']]
+];
+async function probeSchema(request){
+ const probes={};
+ for(const [key,sql,expected] of SCHEMA_PROBES){
+  try{
+   const res=await request(sql,[]);
+   if(!res.ok){probes[key]={status:'HTTP_FAILED',http_status:res.status>=300&&res.status<=599?res.status:null};continue;}
+   const body=await res.json(),result=body?.result?.[0];
+   if(body?.success!==true||result?.success!==true||result.meta?.rows_written!==0||!Array.isArray(result.results)){
+    probes[key]={status:'UNPROVEN'};continue;
+   }
+   if(key==='connectivity'){
+    probes[key]={status:result.results.length===1&&result.results[0]?.probe===1?'VERIFIED':'UNPROVEN'};
+    if(probes[key].status!=='VERIFIED')break;
+   }else{
+    const names=result.results.map(x=>x?.name);
+    if(names.some(x=>!expected.includes(x))||new Set(names).size!==names.length){probes[key]={status:'UNPROVEN'};continue;}
+    const missing=expected.filter(x=>!names.includes(x));
+    probes[key]={status:missing.length?'MISSING_EXPECTED_COLUMNS':'VERIFIED',missing};
+   }
+  }catch{probes[key]={status:'UNAVAILABLE'};if(key==='connectivity')break;}
+ }
+ return probes;
+}
+
 export async function readLeaseDiagnosis({accountId,apiToken,databaseId,deviceId,now=Date.now(),fetchImpl=fetch}={}){
  if(!/^[a-f0-9]{32}$/i.test(accountId||'')||!apiToken||
  !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(databaseId||'')||
  !/^[a-zA-Z0-9_-]{1,128}$/.test(deviceId||'')||!stamp(now))return fail('DIAGNOSTIC_INPUT_INVALID');
  try{
-  const response=await fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+accountId+'/d1/database/'+databaseId+'/query',{
+  const request=(sql,params)=>fetchImpl('https://api.cloudflare.com/client/v4/accounts/'+accountId+'/d1/database/'+databaseId+'/query',{
    method:'POST',redirect:'error',headers:{authorization:'Bearer '+apiToken,'content-type':'application/json'},
-   signal:AbortSignal.timeout(30000),body:JSON.stringify({sql:LEASE_SQL,params:[deviceId]})});
+   signal:AbortSignal.timeout(30000),body:JSON.stringify({sql,params})});
+  const response=await request(LEASE_SQL,[deviceId]);
   if(!response.ok){
    const http_status=Number.isInteger(response.status)&&response.status>=300&&response.status<=599?response.status:null;
    // Cloudflare error text can contain SQL or account details. Only emit bounded numeric codes.
@@ -31,7 +62,8 @@ export async function readLeaseDiagnosis({accountId,apiToken,databaseId,deviceId
     const error=await response.json();
     if(Array.isArray(error?.errors))cloudflare_codes=[...new Set(error.errors.slice(0,8).map(x=>x?.code).filter(x=>Number.isSafeInteger(x)&&x>=1&&x<=999999))];
    }catch{}
-   return {ok:false,code:'DIAGNOSTIC_HTTP_FAILED',http_status,cloudflare_codes};
+   return {ok:false,code:'DIAGNOSTIC_HTTP_FAILED',http_status,cloudflare_codes,
+    ...(http_status===400&&cloudflare_codes.includes(7500)?{schema_probes:await probeSchema(request)}:{})};
   }
   const body=await response.json(),result=body?.result?.[0];
   if(body?.success!==true||result?.success!==true||result.meta?.rows_written!==0||
