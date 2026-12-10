@@ -114,6 +114,22 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>admitted.Complete(synthetic),"V2_NATIVE_SECOND_TERMINAL_REFUSED");
             Reject(()=>journal.PrepareProducerTerminal(q,H('9'),b.EngineHash,77,1,now/1000),"V2_NATIVE_WRONG_BINARY_REFUSED");
             Check(Snapshot(dir)==committed,"V2_NATIVE_READ_ONLY_AND_NO_REWRITE");
+            int calls=0;
+            Func<ViaLocalActionJournal.TerminalCandidate,bool> verifier=candidate=>{
+                calls++;
+                byte[] copy=candidate.CopyEvidence();
+                bool same=Convert.ToBase64String(copy)==Convert.ToBase64String(synthetic);
+                copy[0]=0;
+                return same&&candidate.Revision==2&&candidate.Intent.ContextHash==context;
+            };
+            var verified=journal.ReadVerifiedProducerTerminal(q,b.NativeHash,b.EngineHash,verifier);
+            Check(calls==1&&verified.Revision==2&&Convert.ToBase64String(verified.CopyEvidence())==Convert.ToBase64String(synthetic),"V2_VERIFIED_SOURCE_EXACT_IMMUTABLE");
+            Reject(()=>journal.ReadVerifiedProducerTerminal(q,b.NativeHash,b.EngineHash,null),"V2_SOURCE_REQUIRES_VERIFIER");
+            Reject(()=>journal.ReadVerifiedProducerTerminal(q,b.NativeHash,b.EngineHash,_=>false),"V2_SOURCE_REJECTS_UNVERIFIED");
+            Reject(()=>journal.ReadVerifiedProducerTerminal(q,H('9'),b.EngineHash,verifier),"V2_SOURCE_REJECTS_WRONG_PIN");
+            var wrongQuery=new ViaLocalActionReceiptContract.Query(H('d'),b.ActionId,b.Attempt,b.PayloadHash,b.TargetHash,H('9'));
+            Reject(()=>journal.ReadVerifiedProducerTerminal(wrongQuery,b.NativeHash,b.EngineHash,verifier),"V2_SOURCE_REJECTS_WRONG_CONTEXT");
+            Check(calls==1&&Snapshot(dir)==committed,"V2_SOURCE_REJECTIONS_NO_WRITE_OR_VERIFIER_BYPASS");
         }
     }
 
