@@ -34,6 +34,33 @@ export function buildMax2LocalMandate(response, evidence) {
     executionPolicy:'LOCAL_ONLY',localPublication:false,modelSpecs:models.slice(0,2),
     implementationSpec:models[2],ttlMinutes:evidence.ttlMinutes}};
 }
+// Read-only discovery of the single canonical active mission. Never select a waiting job
+// or create an authorization from state metadata.
+export function discoverMax2MandateMission(state) {
+  const wait=note=>({jobId:null,note});
+  if(state?.ok!==true||state.runtime_configuration?.engine!=='MAX2_ONLY')
+    return wait('État MAX2 indisponible ou moteur non sélectionné.');
+  const control=state.control;
+  const admission=state.max2_local_admission;
+  if(admission?.local_readiness==='WAIT')
+    return wait('Calcul local en attente : '+String(admission.reason||'MAX2_LOCAL_READINESS_REQUIRED'));
+  if(control?.paused!==false||control.max_autonomy!==true||control.owner_stopped===true||
+     control.repair||control.repair_invalid||control.max2_cutover||
+     control.max2_release_reauthorization_required||
+     state.runtime_configuration?.sha_match!==true)
+    return wait('Lancement MAX propriétaire requis ou mandat déjà présent.');
+  if(admission?.local_readiness!=='READY'||admission.runtime_enabled!==true||
+     admission.local_runtime_enabled!==true)
+    return wait('Disponibilité locale non confirmée.');
+  const jobs=state.active_jobs;
+  if(!Array.isArray(jobs)||jobs.length!==1)return wait('Aucune mission canonique unique active.');
+  const job=jobs[0];
+  if(job?.requested_by!=='mel-autonomy'||job.status!=='TEACHER_APPROVED'||
+     job.teacher?.status!=='ANSWERED'||job.teacher.verdict!=='APPROVE_PLAN'||
+     typeof job.id!=='string'||!/^[A-Za-z0-9_.:-]{1,180}$/.test(job.id))
+    return wait('Mission en attente de validation Teacher.');
+  return {jobId:job.id,note:'Mission canonique détectée. Lecture du mandat…'};
+}
 export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=message=>globalThis.confirm(message)) {
   const el=id=>document.getElementById(id);
   const dialog=el('max2MandateDialog');
@@ -48,7 +75,26 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
   const invalidate=()=>{draft=null;generation++;review.textContent='';evidence.hidden=true;
     check.checked=false;send.disabled=true;
     for(const id of ['max2MandateSafety','max2MandateTtl',...[1,2,3].flatMap(n=>['max2Model'+n,'max2Digest'+n,'max2Limit'+n])])el(id).value='';};
-  const open=()=>{if(dialog.open)return;reset();dialog.showModal();job.focus();};
+  const open=async()=>{
+    if(dialog.open)return;
+    reset();dialog.showModal();job.focus();
+    const current=generation;
+    note.textContent='Recherche de la mission canonique (lecture seule)…';
+    try{
+      const state=await jfetch('/api/gen2/autonomy/state',{method:'GET',cache:'no-store'});
+      // A late response cannot overwrite a manual entry, close or reopen.
+      if(current!==generation||!dialog.open||job.value.trim()||busy)return;
+      const discovery=discoverMax2MandateMission(state);
+      note.textContent=discovery.note;
+      if(discovery.jobId){
+        job.value=discovery.jobId;
+        await read.onclick();
+      }
+    }catch{
+      if(current===generation&&dialog.open&&!job.value.trim()&&!busy)
+        note.textContent='Détection automatique indisponible. Saisir un identifiant exact pour une lecture manuelle.';
+    }
+  };
   if(el('melFullMax2Mandate'))document.getElementById('melFullMax2Mandate').onclick=open;
   if(el('mobileMax2Mandate'))document.getElementById('mobileMax2Mandate').onclick=open;
   document.getElementById('max2MandateClose').onclick=()=>{if(!busy)dialog.close();};
@@ -104,5 +150,5 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
   };
 }
 const modelFields=[1,2,3].map(n=>'<fieldset><legend>'+ (n===3?'Codeur':'Planificateur '+n) +'</legend><label>Nom Ollama <input id="max2Model'+n+'" autocomplete="off" maxlength="120"></label><label>Empreinte SHA-256 exacte <input id="max2Digest'+n+'" autocomplete="off" maxlength="64"></label><label>Limite de sortie (1–512) <input id="max2Limit'+n+'" type="number" min="1" max="512" step="1"></label></fieldset>').join('');
-export const MAX2_MANDATE_MARKUP='<dialog id="max2MandateDialog" aria-labelledby="max2MandateTitle" style="width:min(650px,95vw);max-height:85vh;overflow:auto;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:20px"><h2 id="max2MandateTitle">Autorisation initiale MAX2 — local uniquement</h2><p>Le lancement MAX propriétaire et la validation Teacher doivent déjà être acquis. Aucun modèle ni aucune preuve n’est choisi automatiquement.</p><form id="max2MandateForm"><label>Identifiant exact de mission <input id="max2MandateJob" autocomplete="off" maxlength="180"></label><button id="max2MandateRead" type="button">Lire le mandat</button><pre id="max2MandateReview" class="output"></pre><div id="max2MandateEvidence" hidden><label>Empreinte SHA-256 de la revue de sécurité vérifiée <input id="max2MandateSafety" autocomplete="off" maxlength="64"></label>'+modelFields+'<label>Durée du mandat en minutes (5–120) <input id="max2MandateTtl" type="number" min="5" max="120" step="1"></label><label><input id="max2MandateConfirm" type="checkbox" style="width:auto"> Je confirme avoir vérifié ces preuves exactes sur le PC autorisé.</label></div><p id="max2MandateNote" role="status" aria-live="polite"></p><button id="max2MandateSend" type="button" disabled>Autoriser la mission</button> <button id="max2MandateClose" type="button">Fermer</button></form></dialog>';
-export const MAX2_MANDATE_SOURCE=[max2DraftIdentity,buildMax2LocalMandate,mountMax2Mandate].map(fn=>fn.toString()).join('\n');
+export const MAX2_MANDATE_MARKUP='<dialog id="max2MandateDialog" aria-labelledby="max2MandateTitle" style="width:min(650px,95vw);max-height:85vh;overflow:auto;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:16px;padding:20px"><h2 id="max2MandateTitle">Autorisation initiale MAX2 — local uniquement</h2><p>Le lancement MAX propriétaire et la validation Teacher doivent déjà être acquis. La mission canonique est recherchée automatiquement en lecture seule. Aucun modèle, aucune preuve ni autorisation n’est choisi automatiquement.</p><form id="max2MandateForm"><label>Identifiant exact de mission <input id="max2MandateJob" autocomplete="off" maxlength="180"></label><button id="max2MandateRead" type="button">Lire le mandat</button><pre id="max2MandateReview" class="output"></pre><div id="max2MandateEvidence" hidden><label>Empreinte SHA-256 de la revue de sécurité vérifiée <input id="max2MandateSafety" autocomplete="off" maxlength="64"></label>'+modelFields+'<label>Durée du mandat en minutes (5–120) <input id="max2MandateTtl" type="number" min="5" max="120" step="1"></label><label><input id="max2MandateConfirm" type="checkbox" style="width:auto"> Je confirme avoir vérifié ces preuves exactes sur le PC autorisé.</label></div><p id="max2MandateNote" role="status" aria-live="polite"></p><button id="max2MandateSend" type="button" disabled>Autoriser la mission</button> <button id="max2MandateClose" type="button">Fermer</button></form></dialog>';
+export const MAX2_MANDATE_SOURCE=[max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,mountMax2Mandate].map(fn=>fn.toString()).join('\n');

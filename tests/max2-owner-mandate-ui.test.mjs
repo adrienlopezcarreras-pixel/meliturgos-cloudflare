@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {max2DraftIdentity,buildMax2LocalMandate,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
+import {max2DraftIdentity,buildMax2LocalMandate,discoverMax2MandateMission,mountMax2Mandate,MAX2_MANDATE_SOURCE,MAX2_MANDATE_MARKUP} from '../src/pages/max2-owner-mandate-ui.js';
 import {normalizeMax2CutoverRequest} from '../src/evolution/max2-owner-cutover.js';
 const d=()=>({ok:true,code:'MAX2_INITIAL_CUTOVER_DRAFT',executionPolicy:'LOCAL_ONLY',activation_authorized:false,provider_invocation_attempted:false,
   device_id:'pc-local',profile:'light',owner_control_version:2,draft:{schema:'mel.max2.cutover-request/v1',confirm:false,
@@ -38,22 +38,38 @@ test('browser source parses and confirmation is never preselected',()=>{
   assert.doesNotMatch(MAX2_MANDATE_MARKUP,/type="checkbox" checked/);
 });
 
-function uiFixture({fresh=d(),confirm=true}={}){
+const readyState=()=>({ok:true,runtime_configuration:{engine:'MAX2_ONLY',sha_match:true},
+  control:{paused:false,max_autonomy:true,owner_stopped:false},
+  max2_local_admission:{local_readiness:'READY',runtime_enabled:true,local_runtime_enabled:true},
+  active_jobs:[{id:'job-1',requested_by:'mel-autonomy',status:'TEACHER_APPROVED',teacher:{status:'ANSWERED',verdict:'APPROVE_PLAN'}}]});
+test('discovery only selects one canonical Teacher-approved active mission',()=>{
+  assert.equal(discoverMax2MandateMission(readyState()).jobId,'job-1');
+  for(const mutate of [s=>s.active_jobs=[],s=>s.active_jobs.push({...s.active_jobs[0],id:'other'}),
+    s=>s.active_jobs[0].requested_by='owner-chat',s=>s.active_jobs[0].teacher.verdict='REJECT',
+    s=>s.control.paused=true,s=>s.control.max2_release_reauthorization_required=true,
+    s=>s.runtime_configuration.sha_match=false,s=>s.max2_local_admission.local_readiness='WAIT',
+    s=>delete s.max2_local_admission]){
+    const s=readyState();mutate(s);assert.equal(discoverMax2MandateMission(s).jobId,null);
+  }
+  const s=readyState();s.max2_local_admission={local_readiness:'WAIT',reason:'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED'};
+  assert.match(discoverMax2MandateMission(s).note,/MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED/);
+});
+function uiFixture({fresh=d(),confirm=true,state=null}={}){
   const nodes=new Map();
   const el=id=>{if(!nodes.has(id))nodes.set(id,{value:'',checked:false,disabled:false,hidden:false,textContent:'',open:false,
     events:{},addEventListener(k,v){this.events[k]=v;},focus(){},reset(){},showModal(){this.open=true;},close(){this.open=false;this.events.close?.();}});return nodes.get(id);};
-  const calls=[];let gets=0;
-  const jfetch=async(url,opts)=>{calls.push({url,opts});if(opts.method==='GET')return gets++===0?d():fresh;
+  const calls=[],stateCalls=[];let gets=0;
+  const jfetch=async(url,opts)=>{if(url==='/api/gen2/autonomy/state'){stateCalls.push({url,opts});return typeof state==='function'?await state():state;}calls.push({url,opts});if(opts.method==='GET')return gets++===0?d():fresh;
     return {persisted:true,control:{max2_cutover:JSON.parse(opts.body).max2_cutover}};};
   mountMax2Mandate({getElementById:el},jfetch,async()=>{},()=>confirm);
   async function prepare(){
-    el('melFullMax2Mandate').onclick();el('max2MandateJob').value='job-1';await el('max2MandateRead').onclick();
+    await el('melFullMax2Mandate').onclick();el('max2MandateJob').value='job-1';await el('max2MandateRead').onclick();
     const evidence=e();
     el('max2MandateSafety').value=evidence.safetyReviewDigest;el('max2MandateTtl').value='20';
     evidence.models.forEach((v,i)=>{const n=i+1;el('max2Model'+n).value=v.model;el('max2Digest'+n).value=v.modelDigest;el('max2Limit'+n).value=String(v.outputLimit);});
     el('max2MandateConfirm').checked=true;
   }
-  return {el,calls,prepare};
+  return {el,calls,stateCalls,prepare};
 }
 test('real UI handler does not send before owner confirmation and posts exactly once after fresh exact read',async()=>{
   const f=uiFixture();await f.prepare();assert.equal(f.calls.length,1);
@@ -86,4 +102,28 @@ test('canonical production audit inventories all five mandate buttons and blocks
   for(const id of ['melFullMax2Mandate','mobileMax2Mandate','max2MandateRead','max2MandateClose'])
     assert.equal(receipt.controls.find(c=>c.id===id)?.status,'PASS');
   assert.equal(receipt.mutations_performed,0);
+});
+
+test('opening the mandate automatically reads an eligible mission, never posts or preconfirms',async()=>{
+  const f=uiFixture({state:readyState()});
+  await f.el('melFullMax2Mandate').onclick();
+  assert.equal(f.el('max2MandateJob').value,'job-1');
+  assert.equal(f.stateCalls.length,1);
+  assert.deepEqual(f.calls.map(x=>x.opts.method),['GET']);
+  assert.equal(f.el('max2MandateConfirm').checked,false);
+  await f.el('max2MandateSend').onclick();
+  assert.equal(f.calls.length,1);
+});
+test('blocked local state is explained without opening a draft',async()=>{
+  const s=readyState();s.max2_local_admission={local_readiness:'WAIT',reason:'MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED'};
+  const f=uiFixture({state:s});await f.el('melFullMax2Mandate').onclick();
+  assert.equal(f.calls.length,0);assert.equal(f.el('max2MandateJob').value,'');
+  assert.match(f.el('max2MandateNote').textContent,/MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED/);
+});
+test('late discovery never overwrites a manual entry',async()=>{
+  let resolve;const f=uiFixture({state:()=>new Promise(r=>{resolve=r;})});
+  const opened=f.el('melFullMax2Mandate').onclick();
+  f.el('max2MandateJob').value='manual-job';f.el('max2MandateJob').events.input();
+  resolve(readyState());await opened;
+  assert.equal(f.el('max2MandateJob').value,'manual-job');assert.equal(f.calls.length,0);
 });
