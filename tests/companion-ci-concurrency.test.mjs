@@ -50,7 +50,10 @@ test('OAuth automatic qualification runs once per feature PR and retains main pu
   const releaseContract = 'tests/release-weekly-heavy-proofs.test.mjs';
   assert.ok(paths(pull).includes(releaseContract));
   assert.ok(!paths(push).includes(releaseContract));
-  assert.deepEqual(paths(push), paths(pull).filter(p => p !== releaseContract));
+  const policyContract = 'tests/companion-ci-concurrency.test.mjs';
+  assert.ok(paths(pull).includes(policyContract));
+  assert.ok(!paths(push).includes(policyContract));
+  assert.deepEqual(paths(push), paths(pull).filter(p => ![releaseContract,policyContract].includes(p)));
   const candidate = readFileSync(new URL('../.github/workflows/full-candidate-ci.yml', import.meta.url), 'utf8');
   assert.match(candidate, /npm test/);
   assert.match(text, /^  workflow_dispatch:/m);
@@ -86,6 +89,8 @@ test('release-only PR uses short OAuth lane; auth inputs and uncertain changes r
   for (const p of ['src/companion-auth/index.js','src/devices/companion-mcp-oauth.js','wrangler.jsonc','package-lock.json','tests/companion-mcp-oauth.test.mjs','scripts/ci/companion-oauth-scope.mjs','.github/workflows/companion-auth-bootstrap-ci.yml']) {
     assert.equal(requiresFullOAuth([release,p],wf), true,p);
   }
+  assert.equal(requiresFullOAuth([release,'tests/companion-ci-concurrency.test.mjs'],wf),true);
+  assert.equal(requiresFullOAuth(['tests/companion-ci-concurrency.test.mjs'],wf),true);
   assert.equal(requiresFullOAuth([],wf),true);
   assert.equal(requiresFullOAuth(['other'],wf),true);
   assert.equal(requiresFullOAuth([release],''),true);
