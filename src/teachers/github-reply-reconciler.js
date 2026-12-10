@@ -160,9 +160,19 @@ async function acquireTeacherExperience(env, request, result) {
   };
 }
 
-export async function reconcileRuntimeTeacherReplies({ repository, env = {}, fetchImpl = fetch, localOnly=false, beforeWrite=null } = {}) {
+export async function reconcileRuntimeTeacherReplies({ repository, env = {}, fetchImpl = fetch, localOnly=false, beforeWrite=null, onlyJobId=null } = {}) {
   if (!repository) throw Object.assign(new Error('TEACHER_REPOSITORY_REQUIRED'), { code: 'TEACHER_REPOSITORY_REQUIRED' });
-  const pending = await listPendingRuntimeTeacherRequests(repository, { limit: 50, localOnly });
+  // Focused MAX2 ticks must reconcile their own pending review without mutating
+  // another mission. Filter before the pending-list limit, not after it.
+  const scoped = onlyJobId ? {
+    list: async () => { const job = await repository.get(onlyJobId); return job ? [job] : []; },
+    get: async id => id === onlyJobId ? repository.get(id) : null,
+    update: async (id, patch, options) => {
+      if (id !== onlyJobId) throw Object.assign(new Error('TEACHER_FOCUS_MISMATCH'),{code:'TEACHER_FOCUS_MISMATCH'});
+      return repository.update(id, patch, options);
+    },
+  } : repository;
+  const pending = await listPendingRuntimeTeacherRequests(scoped, { limit: 50, localOnly });
   if (!pending.length) return { ok: true, pending: 0, stale: [], applied: [], unmatched: [] };
 
   const currentSha = await fetchCanonicalCandidateSha(env, fetchImpl);
@@ -171,7 +181,7 @@ export async function reconcileRuntimeTeacherReplies({ repository, env = {}, fet
   const current = [];
   for (const request of pending) {
     if (currentSha && SHA40.test(String(request.target_sha || '')) && request.target_sha !== currentSha) {
-      const cleaned = await requeueStaleRequest(repository, request, currentSha, {localOnly,beforeWrite});
+      const cleaned = await requeueStaleRequest(scoped, request, currentSha, {localOnly,beforeWrite});
       if (cleaned) stale.push(cleaned);
       continue;
     }
@@ -191,7 +201,7 @@ export async function reconcileRuntimeTeacherReplies({ repository, env = {}, fet
       unmatched.push(request.request_id);
       continue;
     }
-    const result = await applyRuntimeTeacherReply(repository, reply, {localOnly,beforeWrite});
+    const result = await applyRuntimeTeacherReply(scoped, reply, {localOnly,beforeWrite});
     let learning = null;
     try {
       if(!localOnly) learning = await acquireTeacherExperience(env, request, result);
