@@ -1090,6 +1090,17 @@ function Get-SignedControlGrant([switch]$Extended) {
   }catch{return}
 }
 
+# A legacy desktop_v2 grant must never silently become a catalog grant.
+function Test-SignedCatalogGrant($current,[string]$session) {
+  if (-not $session -or $current.remote_access_enabled -ne $true -or $current.allow_installed_apps -ne $true -or
+      $session -cne (Get-SignedControlGrant -Extended)) { return $false }
+  try {
+    $grant=Get-Content -Raw -Encoding UTF8 -LiteralPath $SignedControlGrantPath -ErrorAction Stop | ConvertFrom-Json
+    return ($grant.id -ceq $session -and $grant.device -ceq $ComputerId -and $grant.server -ceq $Server -and
+      $grant.scope -ceq "desktop_v2" -and $grant.catalog_apps -eq $true)
+  } catch { return $false }
+}
+
 function Save-SignedControlGrant {
   $grant=@{ device=$ComputerId; server=$Server; scope="desktop_v2"; id=[Guid]::NewGuid().ToString("N") }
   $temp=$SignedControlGrantPath + "." + $grant.id + ".tmp"
@@ -1186,6 +1197,7 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
         return $false
       }
       if ($launch['item']) {
+        if ((Test-SignedCatalogGrant $current $session) -and $launch['catalog_path']) { return $true }
         if ($ConsentReason) { $ConsentReason.Value = "installed_app_launch_not_allowed" }
         return $false
       }
@@ -1220,6 +1232,7 @@ function Test-SignedControlSession($session,[IntPtr]$foreground,[string]$action,
       $app=$processName
     }
     if ($app -notin @("notepad","calculator","explorer","msedge","chrome","firefox","powershell")) {
+      if ((Test-SignedCatalogGrant $current $session) -and (Test-SignedCatalogProcess $targetPid)) { return $true }
       if ($ConsentReason) { $ConsentReason.Value = "target_app_not_supported" }
       return $false
     }
@@ -1543,7 +1556,13 @@ function Invoke-SignedProposal($Proposal,[byte[]]$Key) {
       $current=Resolve-SignedApp $app
       if($current.id -cne $launch.id -or $current.name -cne $launch.name){throw "SIGNED_PROPOSAL_APP_CHANGED"}
       if($current['item']){
-        $current['item'].InvokeVerb()
+        if ($useSession) {
+          if (-not $current['catalog_path'] -or $current['catalog_path'] -cne $launch['catalog_path']) { throw "SIGNED_PROPOSAL_APP_CHANGED" }
+          # No shortcut arguments or arbitrary command strings in a catalog grant.
+          Start-Process -FilePath $current['catalog_path'] -ErrorAction Stop
+        } else {
+          $current['item'].InvokeVerb()
+        }
       }elseif($current['admin_tool']){
         # Administrative MMC consoles must not be reported as successful merely
         # because Start-Process accepted the request. Confirm the launched MMC
@@ -2636,6 +2655,44 @@ function Select-SignedAppEntry($entries,[string]$name) {
   return $matchesFound[0]
 }
 
+# Only a real executable resolved by the local Start catalog is eligible.
+# Do not expand an untrusted request into a path, a shell command or arguments.
+function Get-SignedCatalogExecutable($item) {
+  try {
+    $candidate=[string]$item.ExtendedProperty("System.Link.TargetParsingPath")
+    if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate=[string]$item.ExtendedProperty("System.ParsingPath") }
+    if ($candidate -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetExtension($candidate) -ine ".exe") { return $null }
+    $full=[IO.Path]::GetFullPath($candidate)
+    $windows=[IO.Path]::GetFullPath($env:WINDIR).TrimEnd("\\") + "\\"
+    if ($full.StartsWith($windows,[StringComparison]::OrdinalIgnoreCase)) { return $null }
+    $leaf=[IO.Path]::GetFileNameWithoutExtension($full)
+    if ($leaf -in @("powershell","pwsh","cmd","wscript","cscript","mshta","rundll32","regsvr32","mmc","WindowsTerminal","OpenConsole","regedit","taskmgr","msiexec","runas","MEL-Companion","MEL-Computer-Companion")) { return $null }
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $null }
+    return $full
+  } catch { return $null }
+}
+
+function Test-SignedCatalogProcess([uint32]$targetPid) {
+  if ($targetPid -eq 0 -or $targetPid -eq $PID) { return $false }
+  try {
+    $process=Get-Process -Id $targetPid -ErrorAction Stop
+    if ($process.SessionId -ne (Get-Process -Id $PID -ErrorAction Stop).SessionId) { return $false }
+    $owner=Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter "ProcessId=$targetPid" -ErrorAction Stop) -MethodName GetOwnerSid -ErrorAction Stop
+    if ($owner.ReturnValue -ne 0 -or $owner.Sid -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { return $false }
+    $path=[IO.Path]::GetFullPath($process.MainModule.FileName)
+    $shell=New-Object -ComObject Shell.Application -ErrorAction Stop
+    $folder=$shell.NameSpace("shell:AppsFolder")
+    if (-not $folder) { return $false }
+    foreach ($entry in @(Get-StartApps -ErrorAction Stop)) {
+      $item=$folder.ParseName([string]$entry.AppID)
+      if (-not $item) { continue }
+      $candidate=Get-SignedCatalogExecutable $item
+      if ($candidate -and $candidate.Equals($path,[StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+  } catch { return $false }
+  return $false
+}
+
 function Resolve-SignedApp([string]$name) {
   if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 200 -or $name -match '[\p{Cc}\p{Cf}]') {
     throw "SIGNED_PROPOSAL_APP_NAME_INVALID"
@@ -2672,7 +2729,7 @@ function Resolve-SignedApp([string]$name) {
   if (-not $folder) { throw "SIGNED_PROPOSAL_APP_CATALOG_UNAVAILABLE" }
   $item=$folder.ParseName([string]$entry.AppID)
   if (-not $item) { throw "SIGNED_PROPOSAL_APP_NOT_FOUND" }
-  return @{ name=[string]$entry.Name; id=[string]$entry.AppID; item=$item }
+  return @{ name=[string]$entry.Name; id=[string]$entry.AppID; item=$item; catalog_path=(Get-SignedCatalogExecutable $item) }
 }
 
 function Get-EffectiveLocalPaths($Current) {
