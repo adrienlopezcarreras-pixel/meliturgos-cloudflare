@@ -40,11 +40,14 @@ jobs:
           for t in targets:
               r=read(t)
               if r["status"]=="queued":
-                  gh("-X","POST",f"repos/{repo}/actions/runs/{t[0]}/cancel")
-                  print(f"normal cancellation requested: {t[0]}",flush=True)
+                  try:
+                      gh("-X","POST",f"repos/{repo}/actions/runs/{t[0]}/cancel")
+                      print(f"normal cancellation requested: {t[0]}",flush=True)
+                  except subprocess.CalledProcessError as e:
+                      print(f"normal cancellation refused: {t[0]} exit={e.returncode}",flush=True)
               else:
                   print(f"not queued; skipped: {t[0]} {r['status']}",flush=True)
-          for attempt in range(10):
+          for attempt in range(3):
               rows=[read(t) for t in targets]
               if all(r["status"]=="completed" for r in rows): break
               time.sleep(3)
