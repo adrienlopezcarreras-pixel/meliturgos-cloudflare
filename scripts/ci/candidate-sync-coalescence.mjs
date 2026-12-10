@@ -95,7 +95,73 @@ export function noopSnapshot(result){
  const ancestry=['proven-noop-contains-main','proven-noop-diverged'].includes(result.reason)&&result.main!==result.candidate;
  return equal||ancestry?'noop_main='+result.main+'\nnoop_candidate='+result.candidate+'\n':'';
 }
-if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
+
+// Shadow planner: read-only advisory evidence for moving production request
+// routing into the existing main synchronization lane. Never authorizes a
+// release, moves a ref, or dispatches a workflow. Unknown data retains the
+// existing canonical request path.
+const RELEASE_POINTER='release/mel-hardware-v0.1.0';
+const RELEASE_REPOSITORY='adrienlopezcarreras-pixel/meliturgos-cloudflare';
+export function readReleaseIgnorePatterns(yaml){
+ const block=String(yaml).match(/^  push:\n([\s\S]*?)(?=^  [a-z_]+:|^permissions:)/m)?.[1];
+ if(!block||!/^    branches: \[main\]$/m.test(block)||!/^    paths-ignore:$/m.test(block))return null;
+ const rows=block.split('\n').filter(line=>line.trim()&&!line.trimStart().startsWith('#')&&!/^    (branches:|paths-ignore:)/.test(line));
+ const patterns=rows.map(line=>line.match(/^      - '([^']+)'$/)?.[1]);
+ if(!patterns.length||patterns.some(p=>!p||!/^[-A-Za-z0-9_./*]+$/.test(p)))return null;
+ return patterns;
+}
+function releasePathMatches(pattern,path){
+ return new RegExp('^'+pattern.split(/(\*\*|\*)/).map(x=>x==='**'?'.*':x==='*'?'[^/]*':x.replace(/[.]/g,'\\.')).join('')+'$').test(path);
+}
+export function planMainReleaseRequest({main,release,runs,patterns,comparison,now=Date.now(),batchMs=3600000}={}){
+ const result=(request,reason)=>({request,reason,main_sha:main,release_sha:release});
+ if(!SHA.test(main||'')||!SHA.test(release||'')||!Array.isArray(runs)||!Number.isFinite(now)||!Number.isSafeInteger(batchMs)||batchMs<=0)return result(true,'UNVERIFIED_REQUEST_CONTEXT');
+ const activeStatuses=new Set(['queued','in_progress','waiting','pending','requested']);
+ if(runs.some(r=>activeStatuses.has(r?.status)))return result(false,'ACTIVE_PRODUCTION_RELEASE');
+ if(runs.some(r=>r?.status!=='completed'||!Number.isFinite(Date.parse(r.created_at||''))))return result(true,'UNVERIFIED_RELEASE_HISTORY');
+ if(runs.some(r=>now-Date.parse(r.created_at)<batchMs))return result(false,'RELEASE_BATCH_WINDOW');
+ if(runs.some(r=>r.head_sha===main&&r.status==='completed'))return result(false,'EXACT_MAIN_ALREADY_ATTEMPTED');
+ if(main===release)return result(true,'POINTER_WITHOUT_EXACT_ATTEMPT');
+ if(!Array.isArray(patterns)||!patterns.length||patterns.some(p=>typeof p!=='string'||!/^[-A-Za-z0-9_./*]+$/.test(p)))return result(true,'UNVERIFIED_PATH_POLICY');
+ if(comparison?.status!=='ahead'||comparison.base_commit?.sha!==release||comparison.merge_base_commit?.sha!==release||!Array.isArray(comparison.files)||!comparison.files.length||comparison.files.length>=300)return result(true,'UNVERIFIED_OR_TRUNCATED_DIFF');
+ const paths=[];
+ for(const file of comparison.files){
+  if(typeof file?.filename!=='string'||!file.filename||!['added','removed','modified','renamed','copied','changed','unchanged'].includes(file.status))return result(true,'UNVERIFIED_CHANGED_PATH');
+  paths.push(file.filename);
+  if(file.status==='renamed'||file.status==='copied'){
+   if(typeof file.previous_filename!=='string'||!file.previous_filename)return result(true,'UNVERIFIED_RENAME_SOURCE');
+   paths.push(file.previous_filename);
+  }
+ }
+ return paths.every(path=>patterns.some(pattern=>releasePathMatches(pattern,path)))?result(false,'CI_ONLY_DIFF'):result(true,'PRODUCT_OR_RELEASE_INPUT_CHANGED');
+}
+export async function inspectMainReleaseRequest({repository,token,fetchImpl=fetch,now=Date.now()}={}){
+ const fallback=reason=>({request:true,reason});
+ if(repository!==RELEASE_REPOSITORY||!token)return fallback('UNVERIFIED_REPOSITORY_CONTEXT');
+ const root='https://api.github.com/repos/'+repository;
+ async function get(route){
+  const res=await fetchImpl(root+route,{headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},redirect:'error',signal:AbortSignal.timeout(15000)});
+  if(!res?.ok)throw Error('READ_FAILED');
+  return res.json();
+ }
+ try{
+  const [m,r,h]=await Promise.all([get('/branches/main'),get('/branches/'+RELEASE_POINTER),get('/actions/workflows/deploy-cloudflare-release.yml/runs?per_page=100')]);
+  const main=m?.commit?.sha,release=r?.commit?.sha,runs=h?.workflow_runs;
+  const preliminary=planMainReleaseRequest({main,release,runs,now});
+  if(!preliminary.request||preliminary.reason!=='UNVERIFIED_PATH_POLICY')return preliminary;
+  const [policy,diff]=await Promise.all([get('/contents/.github/workflows/mel-autonomous-production-release.yml?ref='+main),get('/compare/'+release+'...'+main+'?per_page=1')]);
+  const patterns=policy?.encoding==='base64'&&typeof policy.content==='string'?readReleaseIgnorePatterns(Buffer.from(policy.content,'base64').toString('utf8')):null;
+  const latest=(await get('/branches/main'))?.commit?.sha;
+  if(latest!==main)return fallback('MAIN_MOVED_DURING_OBSERVATION');
+  return planMainReleaseRequest({main,release,runs,patterns,comparison:diff,now});
+ }catch{return fallback('RELEASE_OBSERVATION_UNAVAILABLE');}
+}
+
+if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url&&process.argv[2]==='--observe-release-request'){
+ const plan=await inspectMainReleaseRequest({repository:process.env.GITHUB_REPOSITORY,token:process.env.GH_TOKEN});
+ console.log('MAIN_RELEASE_REQUEST_SHADOW '+JSON.stringify(plan));
+ if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,'## Main release routing (read-only shadow)\n\n'+JSON.stringify(plan)+'\n');
+}else if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
  const result=await awaitStableMain({readRefs:readRemoteRefs,readActiveRuns,readRelation:process.env.CANDIDATE_FORCE_DEBOUNCE==='1'?async()=>null:readVerifiedRelation});
  console.log('CANDIDATE_MAIN_COALESCENCE '+JSON.stringify(result));
  const snapshot=noopSnapshot(result);

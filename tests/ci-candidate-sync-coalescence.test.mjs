@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {awaitStableMain,QUIET_MS,MAX_WAIT_MS,POLL_MS,FINISH_GRACE_MS,MAX_RELATION_CHECKS,hasAdvancedQualification,noopSnapshot} from '../scripts/ci/candidate-sync-coalescence.mjs';
+import {awaitStableMain,QUIET_MS,MAX_WAIT_MS,POLL_MS,FINISH_GRACE_MS,MAX_RELATION_CHECKS,hasAdvancedQualification,noopSnapshot,readReleaseIgnorePatterns,planMainReleaseRequest,inspectMainReleaseRequest} from '../scripts/ci/candidate-sync-coalescence.mjs';
 const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40);
 async function simulate(readRefs,opts={}){
  let time=0;const sleeps=[];
@@ -141,4 +141,56 @@ test('only valid early exit snapshots generate writer proof outputs',()=>{
  const source=readFileSync(new URL('../scripts/ci/candidate-sync-coalescence.mjs',import.meta.url),'utf8');
  assert.match(source,/const snapshot=noopSnapshot\(result\);/);
  assert.match(source,/if\(process\.env\.GITHUB_OUTPUT&&snapshot\)appendFileSync\(process\.env\.GITHUB_OUTPUT,snapshot\)/);
+});
+
+
+test('main release routing shadow preserves real changes and suppresses only verified CI-only diffs',()=>{
+ const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
+ const patterns=readReleaseIgnorePatterns(yaml);assert.ok(patterns.includes('.github/workflows/candidate-fast-forward.yml'));
+ const make=files=>({status:'ahead',base_commit:{sha:a},merge_base_commit:{sha:a},files});
+ const row=(filename,status='modified',extra={})=>({filename,status,...extra});
+ const args={main:b,release:a,runs:[],patterns,now:7200000};
+ const plan=files=>planMainReleaseRequest({...args,comparison:make(files)});
+ assert.equal(plan([row('scripts/ci/example.mjs'),row('.github/workflows/candidate-fast-forward.yml')]).reason,'CI_ONLY_DIFF');
+ assert.equal(plan([row('tests/ci-example.test.mjs'),row('src/index.js')]).request,true);
+ assert.equal(plan([row('tests/ci-moved.test.mjs','renamed',{previous_filename:'src/index.js'})]).request,true);
+ assert.equal(plan([row('tests/ci-moved.test.mjs','renamed')]).reason,'UNVERIFIED_RENAME_SOURCE');
+ assert.equal(plan(Array.from({length:300},(_,i)=>row('scripts/ci/'+i+'.mjs'))).request,true);
+ assert.equal(planMainReleaseRequest({...args,comparison:{...make([row('scripts/ci/a.mjs')]),merge_base_commit:{sha:c}}}).request,true);
+ assert.equal(readReleaseIgnorePatterns(yaml.replace('    paths-ignore:','    paths:')),null);
+ assert.equal(readReleaseIgnorePatterns(yaml.replace("'scripts/ci/**'","'!scripts/ci/**'")),null);
+});
+test('shadow batches active, recent and exact already-attempted releases without authorizing mutations',()=>{
+ const args={main:b,release:a,now:7200000};
+ const old=new Date(0).toISOString(),recent=new Date(7199000).toISOString();
+ assert.equal(planMainReleaseRequest({...args,runs:[{status:'in_progress'}]}).reason,'ACTIVE_PRODUCTION_RELEASE');
+ assert.equal(planMainReleaseRequest({...args,runs:[{status:'completed',created_at:recent}]}).reason,'RELEASE_BATCH_WINDOW');
+ assert.equal(planMainReleaseRequest({...args,runs:[{status:'completed',created_at:old,head_sha:b,conclusion:'failure'}]}).reason,'EXACT_MAIN_ALREADY_ATTEMPTED');
+ assert.equal(planMainReleaseRequest({...args,runs:[{status:'completed',created_at:'invalid'}]}).request,true);
+ assert.equal(planMainReleaseRequest({...args,main:a,runs:[]}).reason,'POINTER_WITHOUT_EXACT_ATTEMPT');
+});
+test('shadow API uses only reads, binds policy to exact main, and never suppresses unknown evidence',async()=>{
+ const repository='adrienlopezcarreras-pixel/meliturgos-cloudflare';
+ const yaml=readFileSync(new URL('../.github/workflows/mel-autonomous-production-release.yml',import.meta.url),'utf8');
+ let calls=[],moved=false,mainReads=0;
+ const fetchImpl=async(url,options)=>{
+  assert.ok(!options.method||options.method==='GET');calls.push(url);
+  let value;
+  if(url.endsWith('/branches/main'))value={commit:{sha:moved&&++mainReads>1?c:b}};
+  else if(url.endsWith('/branches/release/mel-hardware-v0.1.0'))value={commit:{sha:a}};
+  else if(url.includes('/actions/workflows/'))value={workflow_runs:[]};
+  else if(url.includes('/contents/')){assert.ok(url.endsWith('?ref='+b));value={encoding:'base64',content:Buffer.from(yaml).toString('base64')};}
+  else if(url.includes('/compare/'))value={status:'ahead',base_commit:{sha:a},merge_base_commit:{sha:a},files:[{filename:'scripts/ci/example.mjs',status:'modified'}]};
+  else throw Error('unexpected URL');
+  return {ok:true,json:async()=>value};
+ };
+ assert.equal((await inspectMainReleaseRequest({repository,token:'fixture',fetchImpl,now:7200000})).reason,'CI_ONLY_DIFF');
+ assert.equal(calls.length,6);
+ moved=true;mainReads=0;
+ assert.equal((await inspectMainReleaseRequest({repository,token:'fixture',fetchImpl})).reason,'MAIN_MOVED_DURING_OBSERVATION');
+ assert.equal((await inspectMainReleaseRequest({repository,token:'fixture',fetchImpl:async()=>({ok:false})})).request,true);
+ assert.equal((await inspectMainReleaseRequest({repository:'foreign/repo',token:'fixture',fetchImpl})).request,true);
+ const workflow=readFileSync(new URL('../.github/workflows/candidate-fast-forward.yml',import.meta.url),'utf8');
+ assert.match(workflow,/run: node scripts\/ci\/candidate-sync-coalescence\.mjs --observe-release-request/);
+ assert.match(yaml,/^  push:\n    branches: \[main\]/m);
 });
