@@ -659,6 +659,18 @@ static class MelApp
         catch { return false; }
     }
 
+    public static bool HasCatalogControlGrant()
+    {
+        if (!HasSignedControlGrant(true)) return false;
+        try
+        {
+            var grant = Obj(File.ReadAllText(SignedControlGrantPath, Encoding.UTF8));
+            object value;
+            return grant.TryGetValue("catalog_apps", out value) && value is bool && (bool)value;
+        }
+        catch { return false; }
+    }
+
     public static void SavePermissions(List<string> apps, List<string> paths, bool remoteAccessEnabled, bool localComputeEnabled, string localComputeProfile, bool localGpuEnabled, bool signedControlEnabled, bool installedAppsEnabled, bool allLocalPaths)
     {
         LocalObservationSession.Revoke();
@@ -679,13 +691,15 @@ static class MelApp
         if (!signedControlEnabled) File.Delete(SignedControlGrantPath);
         WriteConfigAtomically(next);
         Config = next;
-        if (signedControlEnabled && !HasSignedControlGrant(true))
+        bool catalogRequested = signedControlEnabled && installedAppsEnabled;
+        if (signedControlEnabled && (!HasSignedControlGrant(true) || HasCatalogControlGrant() != catalogRequested))
         {
             WriteJsonAtomically(SignedControlGrantPath, new Dictionary<string, object> {
-                {"device", ComputerId}, {"server", Server}, {"scope", "desktop_v2"}, {"id", Guid.NewGuid().ToString("N")}
+                {"device", ComputerId}, {"server", Server}, {"scope", "desktop_v2"},
+                {"id", Guid.NewGuid().ToString("N")}, {"catalog_apps", catalogRequested}
             });
         }
-        if (signedControlEnabled && !HasSignedControlGrant(true))
+        if (signedControlEnabled && (!HasSignedControlGrant(true) || HasCatalogControlGrant() != catalogRequested))
             throw new InvalidOperationException("L’autorisation locale n’a pas été enregistrée.");
         RestartCompanion();
     }
@@ -2196,7 +2210,7 @@ class PermissionsForm : Form
         }
         int pathHeadingY=755;
         installedApps=new CheckBox {
-            Text="Toutes les applications installées (PowerShell reste soumis à sa case dédiée)",
+            Text="Applications installées : pilotage des exécutables identifiés dans le catalogue Windows (PowerShell séparé)",
             Checked=MelApp.ConfigBool("allow_installed_apps"),
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
             Size=new Size(740,52),Location=new Point(24,366)
@@ -2210,7 +2224,7 @@ class PermissionsForm : Form
         };
         content.Controls.Add(remoteAccess);
         signedControl=new CheckBox {
-            Text="Autoriser le pilotage sans confirmation des applications cochées et de la barre des tâches (Explorateur coché), jusqu’à révocation",
+            Text="Pilotage sans confirmation des applications autorisées et de la barre des tâches, jusqu’à révocation",
             Checked=remoteAccess.Checked && MelApp.HasSignedControlGrant(true),
             Enabled=remoteAccess.Checked,
             Font=new Font("Segoe UI",10f),ForeColor=ink,AutoSize=false,
@@ -2319,6 +2333,11 @@ class PermissionsForm : Form
         try {
             if (!generalAccess.Checked && remoteAccess.Checked && ((installedApps.Checked && !MelApp.ConfigBool("allow_installed_apps")) || (allLocalPaths.Checked && !MelApp.ConfigBool("allow_all_local_paths")))) {
                 if (MessageBox.Show("Cette autorisation élargit les accès de MEL aux applications et fichiers accessibles à votre compte. Vous pouvez la révoquer ici. Continuer ?", "Autorisation étendue MEL", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            }
+            // A legacy grant is not consent to persistent catalog control.
+            if (remoteAccess.Checked && signedControl.Checked && installedApps.Checked && !MelApp.HasCatalogControlGrant())
+            {
+                if (MessageBox.Show("Autoriser durablement le pilotage des applications de bureau identifiées dans le catalogue Windows, y compris les futures installations ? Les outils sensibles conservent leurs restrictions. Cette autorisation est révocable dans ce panneau.", "Pilotage du catalogue Windows", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             }
             // The broad installed-apps switch must not silently authorize PowerShell.
             if(installedApps.Checked) foreach(var app in MelApp.PermissionApps) if(!String.Equals(app,"powershell",StringComparison.OrdinalIgnoreCase) && !apps.Contains(app)) apps.Add(app);
