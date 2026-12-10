@@ -95,16 +95,16 @@ export function allowAutomaticHistoricalFenceRollback(current,target){
   return {ok:true,active:false};
 }
 
-export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,previousVersion,config,fetchImpl=fetch,delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
+export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,previousVersion,config,allowModernVersionRead=false,fetchImpl=fetch,delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
   if(!['predeploy','verify','rollback'].includes(phase)||!HEX32.test(accountId||'')||
     !VERSION.test(previousVersion||'')||typeof apiToken!=='string'||!apiToken)
     return fail('HISTORICAL_RELEASE_INPUT_INVALID');
   const base='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/scripts/meliturgos';
   const unavailable=(detail,retryable=false)=>({value:null,detail,retryable});
   const rejected=(code,detail)=>({...fail(code),detail});
-  async function get(suffix){
+  async function get(suffix,endpoint=base){
     try{
-      const response=await fetchImpl(base+suffix,{method:'GET',headers:{authorization:'Bearer '+apiToken},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
+      const response=await fetchImpl(endpoint+suffix,{method:'GET',headers:{authorization:'Bearer '+apiToken},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
       if(!response.ok){
         const status=response.status;
         return unavailable('HTTP_'+(Number.isInteger(status)&&status>=100&&status<=599?status:'UNKNOWN'),
@@ -128,6 +128,36 @@ export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,pr
     if(!read.value)return read;
     return read.value.id===id?read:unavailable('VERSION_ID_MISMATCH');
   }
+  // The documented current Workers API returns bindings and env at the
+  // top level. Only read-only recovery can explicitly opt into this adapter.
+  const modernBase='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/workers/meliturgos';
+  let modernUsed=false;
+  function equivalent(a,b){
+    if(a===b)return true;
+    if(Array.isArray(a)||Array.isArray(b))
+      return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((x,i)=>equivalent(x,b[i]));
+    if(!record(a)||!record(b))return false;
+    const keys=Object.keys(a);
+    return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&equivalent(a[k],b[k]));
+  }
+  async function modernVersion(id){
+    const read=await get('/versions/'+id,modernBase);
+    if(!read.value)return unavailable('MODERN_'+read.detail);
+    const v=read.value;
+    if(v.id!==id)return unavailable('MODERN_VERSION_ID_MISMATCH');
+    if(!Array.isArray(v.bindings)||!record(v.env)||Object.hasOwn(v,'resources')||
+       v.bindings.some(b=>!record(b)||typeof b.name!=='string'||!b.name||typeof b.type!=='string'||!b.type||b.type==='inherit')||
+       new Set(v.bindings.map(b=>b.name)).size!==v.bindings.length||
+       Object.keys(v.env).length!==v.bindings.length)
+      return unavailable('MODERN_BINDINGS_UNVERIFIED');
+    // Both documented representations must describe exactly the same inventory.
+    for(const {name,...binding} of v.bindings){
+      if(!Object.hasOwn(v.env,name)||!equivalent(v.env[name],binding))
+        return unavailable('MODERN_BINDINGS_UNVERIFIED');
+    }
+    modernUsed=true;
+    return {value:{id,resources:{bindings:v.bindings}}};
+  }
   const first=await stable(),currentId=first.value;
   if(!currentId||(phase==='predeploy'&&currentId!==previousVersion))
     return rejected('HISTORICAL_RELEASE_CURRENT_VERSION_UNVERIFIED',first.detail||'PREDEPLOY_VERSION_MISMATCH');
@@ -141,6 +171,15 @@ export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,pr
       const pin=await stable();
       if(pin.value!==currentId)return unavailable(label+'_DEPLOYMENT_PIN_LOST');
       read=await version(id);
+    }
+    // Never use another endpoint to mask a 401/403, invalid identity,
+    // contradictory/malformed inventory, or an active-registry denial.
+    if(phase==='verify'&&allowModernVersionRead===true&&
+       ((!read.value&&read.detail==='HTTP_404')||
+        (read.value&&readHistoricalFenceVersion(read.value).detail==='BINDINGS_MISSING'))){
+      const pin=await stable();
+      if(pin.value!==currentId)return unavailable(label+'_DEPLOYMENT_PIN_LOST');
+      read=await modernVersion(id);
     }
     return read.value?read:unavailable(label+'_'+read.detail);
   }
@@ -158,7 +197,10 @@ export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,pr
     if(!checked.ok)return checked;
   }
   if(phase==='predeploy')return compareHistoricalFenceReleaseConfig(current.value,config);
-  if(phase==='verify')return compareHistoricalFenceReleaseVersions(previous.value,current.value);
+  if(phase==='verify'){
+    const verdict=compareHistoricalFenceReleaseVersions(previous.value,current.value);
+    return verdict.ok&&modernUsed?{...verdict,version_inventory_source:'modern-exact-version'}:verdict;
+  }
   return allowAutomaticHistoricalFenceRollback(current.value,previous.value);
 }
 
