@@ -3,7 +3,7 @@
 // scheduler or automatic fallback. Physical zero-cost proof remains separate.
 import { createPeriodicCompanionReceiptStore } from '../portability/periodic-companion-receipt-store.js';
 import { planSha256 } from '../portability/atomic-dispatch.mjs';
-import { evaluateOptionalAiResultProof,getOwnerCompanionComputeReadiness } from '../devices/companion-compute-admission.js';
+import { evaluateOptionalAiResultProof,getOwnerCompanionComputeReadiness,supportsMax2ObservedCpuGuard } from '../devices/companion-compute-admission.js';
 import { createMax2CanonicalFence } from './max2-canonical-fence.js';
 import { validateMax2LocalOperation,evaluateMax2LocalAdmission } from './max2-local-only-contract.js';
 const wait=code=>({kind:'WAIT',code,replayAllowed:false,cloudFallbackAllowed:false,activationAuthorized:false});
@@ -44,7 +44,7 @@ export async function runMax2LocalCandidateStep({env,repository,operation,inputs
    const d=await db.prepare('SELECT id,platform,halted,last_seen_at,metadata FROM computer_devices WHERE id=? LIMIT 1').bind(op.deviceId).first();
    if(!d||d.platform!=='windows')return false;
    const m=JSON.parse(d.metadata);
-   if(m.local_only_ollama_contract!=='v1'||m.remote_access_enabled!==true)return false;
+   if(m.local_only_ollama_contract!=='v1'||m.remote_access_enabled!==true||!supportsMax2ObservedCpuGuard(m))return false;
    if(op.modelDigest!==undefined&&m.local_only_model_digest_contract!=='v1')return false;
    const readiness=getOwnerCompanionComputeReadiness({...d,metadata:m},{now:now()});
    if(!readiness.allowed||readiness.profile!=='light'||readiness.effective_profile!=='light')return false;

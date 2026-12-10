@@ -846,7 +846,7 @@ for(const [runtimePilot,focused] of [[false,false],[true,false],[true,true]])tes
   }
   assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'max2-local-coder'})).acquired,true);
   await ensureCompanionSovereigntyTables(db);
-  const metadata={engine_heartbeat_at:t,engine_version:'1.5.44',remote_access_enabled:true,local_only_ollama_contract:'v1',
+  const metadata={engine_heartbeat_at:t,engine_version:'1.5.45',max2_observed_cpu_guard_contract:'v1',remote_access_enabled:true,local_only_ollama_contract:'v1',
    local_only_model_digest_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,
    local_compute_telemetry:{observed_at:t,cpu_percent:5,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')

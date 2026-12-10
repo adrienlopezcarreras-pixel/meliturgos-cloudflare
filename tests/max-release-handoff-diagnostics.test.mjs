@@ -87,7 +87,7 @@ test('MAX2 release preflight log reports allowlisted WAIT reasons without privat
  const sha='a'.repeat(40);
  const base={ok:true,schema:'mel.max2.local-release-preflight/v1',deployed_sha:sha,local_readiness:'WAIT',cpu_target_percent:15,cloud_invocation_allowed:false,provider_invocation_attempted:false,activation_authorized:false,production_readiness:false,autonomy_started:false,mode_selected:false,runtime_enabled:false,local_runtime_enabled:false};
  const execute=d=>{const out=[];runInNewContext('const d=require("fixture");'+js,{require:()=>d,process:{env:{EXPECTED_SHA:sha}},console:{log:v=>out.push(v)}});assert.equal(out.length,1);return JSON.parse(out[0]);};
- for(const reason of ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPUTE_TELEMETRY_STALE','LOCAL_COMPUTE_DISABLED','LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED']){
+ for(const reason of ['LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE','COMPUTE_TELEMETRY_STALE','LOCAL_COMPUTE_DISABLED','LOCAL_AI_STRICT_ENGINE_REQUIRED','LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED','LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED','MAX2_COMPANION_RECEIPT_RECONCILIATION_REQUIRED']){
   const r=execute({...base,reason});assert.equal(r.reason,reason);assert.equal(r.mode_marker_scope,'REQUEST_ENV_ONLY');assert.equal(r.production_readiness,false);
  }
  for(const detail of ['OWNER_PROFILE_NOT_LIGHT','EFFECTIVE_PROFILE_NOT_LIGHT','CPU_SAMPLE_INVALID','CPU_AT_OR_ABOVE_TARGET','IDLE_SLOT_NOT_CONFIRMED']){

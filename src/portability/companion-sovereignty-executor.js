@@ -1,6 +1,6 @@
 import { planSha256 } from './atomic-dispatch.mjs';
 import { isLocalSovereigntyAction } from './local-sovereignty-actions.js';
-import {evaluateMeasuredOptionalCompute} from '../devices/companion-compute-admission.js';
+import {evaluateMeasuredOptionalCompute,supportsMax2ObservedCpuGuard} from '../devices/companion-compute-admission.js';
 
 function clean(v,max=300){return String(v||'').trim().slice(0,max);}
 const sleep=(ms,signal)=>new Promise(resolve=>{
@@ -223,6 +223,8 @@ export function createCompanionSovereigntyExecutor(env,{
           typeof payload.model_digest!=='string'||!/^[a-f0-9]{64}$/.test(payload.model_digest)||
           metadata.local_only_model_digest_contract!=='v1'||!versionAtLeast(metadata.engine_version,'1.5.44')))
           return {ok:false,code:'LOCAL_AI_MODEL_DIGEST_CONTRACT_REQUIRED'};
+        if(payload?.required_compute_profile!==undefined&&!supportsMax2ObservedCpuGuard(metadata))
+          return {ok:false,code:'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED'};
         const admission=evaluateMeasuredOptionalCompute({
           enabled:true,profile:metadata.local_compute_profile||'off',
           online:true,halted:Number(device.halted)===1,

@@ -24,7 +24,7 @@ async function fixture(fn){
   assert.equal((await tryAcquireAutonomyRuntimeLease({db,owner:'local-test',now})).acquired,true);
   await ensureCompanionSovereigntyTables(db);
   const telemetry={observed_at:now,cpu_percent:8,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0};
-  const metadata={engine_heartbeat_at:now,engine_version:'1.5.42',remote_access_enabled:true,local_only_ollama_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,local_compute_telemetry:telemetry};
+  const metadata={engine_heartbeat_at:now,engine_version:'1.5.45',max2_observed_cpu_guard_contract:'v1',remote_access_enabled:true,local_only_ollama_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',local_compute_gpu_enabled:false,local_compute_telemetry:telemetry};
   await db.prepare('INSERT INTO computer_devices(id,token_hash,name,platform,capabilities,allowed_apps,halted,created_at,last_seen_at,metadata) VALUES(?,?,?,?,?,?,?,?,?,?)')
     .bind('pc-1','fixture','pc','windows','[]','[]',0,now,now,JSON.stringify(metadata)).run();
   let dispatches=0;
@@ -79,11 +79,11 @@ test('unknown or altered local command never triggers a replacement command',()=
 }));
 test('explicit light claim refuses increased profile or load but preserves other commands',()=>{
  const now=Date.now();
- const device={halted:0,metadata:{engine_heartbeat_at:now,local_compute_enabled:true,local_compute_profile:'light',
+ const device={halted:0,metadata:{engine_heartbeat_at:now,engine_version:'1.5.45',max2_observed_cpu_guard_contract:'v1',local_compute_enabled:true,local_compute_profile:'light',
  local_compute_telemetry:{observed_at:now,cpu_percent:8,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}}};
  const plan={schema:'mel.sovereignty.local-command/v1',steps:[{action:'sovereignty.ai.invoke',payload:{required_compute_profile:'light',owner_inference_deadline_ms:now+12000}}]};
  assert.equal(evaluateQueuedOptionalComputeClaim({plan,device,now}).ok,true);
- for(const patch of [{local_compute_profile:'balanced'},{local_compute_telemetry:{...device.metadata.local_compute_telemetry,cpu_percent:15}}]){
+ for(const patch of [{engine_version:'1.5.44'},{max2_observed_cpu_guard_contract:null},{local_compute_profile:'balanced'},{local_compute_telemetry:{...device.metadata.local_compute_telemetry,cpu_percent:15}}]){
   assert.equal(evaluateQueuedOptionalComputeClaim({plan,device:{...device,metadata:{...device.metadata,...patch}},now}).ok,false);
  }
 });
@@ -188,9 +188,14 @@ test('pinned model identity binds the manifest digest and cannot use an older Co
  await assert.rejects(createMax2LocalOperation({...args,modelDigest:'unverified'}),/MAX2_LOCAL_OPERATION_INVALID/);
  assert.equal((await run({operation:pinned})).code,'MAX2_LOCAL_COMPUTE_WAIT');
  assert.equal(dispatches(),0);
- // Synthetic upgraded engine, not a claim about a real Companion.
+ // A digest-capable old engine still must not start MAX2 without the CPU guard.
  metadata.local_only_model_digest_contract='v1';
  metadata.engine_version='1.5.44';
+ await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
+ assert.equal((await run({operation:pinned})).code,'MAX2_LOCAL_COMPUTE_WAIT');
+ assert.equal(dispatches(),0);
+ // Synthetic upgraded engine, not a claim about a real Companion.
+ metadata.engine_version='1.5.45';
  await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
  const result=await run({operation:pinned});
  assert.equal(result.kind,'MAX2_LOCAL_RESULT_OBSERVED',JSON.stringify(result));
@@ -206,7 +211,7 @@ test('pinned model identity binds the manifest digest and cannot use an older Co
 
 test('two pinned local model manifests produce separate read-only planning evidence, never cloud provider proof',()=>fixture(async({db,metadata,operation,dispatches})=>{
  metadata.local_only_model_digest_contract='v1';
- metadata.engine_version='1.5.44';
+ metadata.engine_version='1.5.45';
  await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
  const env={DB:db,AI:{run:async()=>{throw Error('cloud must never run');}}};
  const authority={env,jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
@@ -235,7 +240,7 @@ test('two pinned local model manifests produce separate read-only planning evide
 }));
 test('different Ollama names with the same manifest digest cannot qualify local planning evidence',()=>fixture(async({db,metadata,operation,dispatches})=>{
  metadata.local_only_model_digest_contract='v1';
- metadata.engine_version='1.5.44';
+ metadata.engine_version='1.5.45';
  await db.prepare('UPDATE computer_devices SET metadata=? WHERE id=?').bind(JSON.stringify(metadata),'pc-1').run();
  const authority={env:{DB:db},jobId:operation.jobId,candidateSha,workerSha,ownerControlVersion:1,
   teacherRequestId:'teacher-1',leaseOwner:'local-test',executionPolicy:'LOCAL_ONLY',
@@ -260,7 +265,7 @@ import {planSha256} from '../../src/portability/atomic-dispatch.mjs';
 async function pinnedClaimFixture(fn){
  return fixture(async({db,repository,metadata,operation})=>{
   const now=Date.now(),nodeId='max2-plan-1',deviceId='pc-1',modelDigest='d'.repeat(64),launchGateDigest='c'.repeat(64);
-  metadata.engine_version='1.5.44';metadata.local_only_model_digest_contract='v1';
+  metadata.engine_version='1.5.45';metadata.local_only_model_digest_contract='v1';
   metadata.local_compute_telemetry.observed_at=now;metadata.engine_heartbeat_at=now;
   await db.prepare('UPDATE computer_devices SET metadata=?,last_seen_at=? WHERE id=?').bind(JSON.stringify(metadata),now,deviceId).run();
   const spec={deviceId,model,modelDigest,outputLimit:inputs.max_tokens};

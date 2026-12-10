@@ -1719,7 +1719,7 @@ test('authenticated GEN2 tick forwards only a validated existing mission selecto
 
 test('MAX2 release preflight is exact-SHA, read-only and never a launch or inference proof',async()=>{
  const observed=Date.now()-100;
- const row={id:'private-device',platform:'windows',halted:0,last_seen_at:observed,metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_heartbeat_at:observed,local_compute_telemetry:{observed_at:observed,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}})};
+ const row={id:'private-device',platform:'windows',halted:0,last_seen_at:observed,metadata:JSON.stringify({remote_access_enabled:true,local_compute_enabled:true,local_compute_profile:'light',local_only_ollama_contract:'v1',local_only_model_digest_contract:'v1',engine_version:'1.5.45',max2_observed_cpu_guard_contract:'v1',engine_heartbeat_at:observed,local_compute_telemetry:{observed_at:observed,cpu_percent:10,free_ram_mb:8192,on_battery:false,user_busy:false,gpu_available:false,active_jobs:0}})};
  const DB={prepare(sql){assert.match(sql,/^SELECT /);assert.doesNotMatch(sql,/mel_ai_neuron|computer_commands/);return {all:async()=>({results:[row]}),bind:()=>({first:async()=>row})};}};
  const sha='b'.repeat(40),request=(headers={})=>new Request('https://mel.test/api/internal/release-launch-bootstrap',{method:'POST',headers:{'content-type':'application/json',...headers},body:JSON.stringify({phase:'max2-local-preflight'})});
  const env={DB,MEL_LAUNCH_BOOTSTRAP_TOKEN:TOKEN,MEL_PARALLEL_PROOF_TOKEN:'c'.repeat(64),MEL_DEPLOYED_GIT_SHA:sha,MEL_INFERENCE:'local-pc',AI:{run:async()=>assert.fail('provider forbidden')}};
@@ -1731,7 +1731,9 @@ test('MAX2 release preflight is exact-SHA, read-only and never a launch or infer
  const metadata=JSON.parse(row.metadata);
  delete metadata.local_only_model_digest_contract;row.metadata=JSON.stringify(metadata);
  proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_MODEL_DIGEST_ENGINE_REQUIRED');assert.equal(proof.production_readiness,false);
- metadata.local_only_model_digest_contract='v1';metadata.local_compute_telemetry.cpu_percent=15;row.metadata=JSON.stringify(metadata);
+ metadata.local_only_model_digest_contract='v1';metadata.engine_version='1.5.44';row.metadata=JSON.stringify(metadata);
+ proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_CPU_GUARD_ENGINE_REQUIRED');
+ metadata.engine_version='1.5.45';metadata.local_compute_telemetry.cpu_percent=15;row.metadata=JSON.stringify(metadata);
  proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');assert.equal(proof.reason_detail,'CPU_AT_OR_ABOVE_TARGET');assert.equal(proof.production_readiness,false);
  metadata.local_compute_telemetry.cpu_percent=10;metadata.local_compute_profile='balanced';row.metadata=JSON.stringify(metadata);
  proof=await call();assert.equal(proof.local_readiness,'WAIT');assert.equal(proof.reason,'LOCAL_AI_REQUIRED_LIGHT_PROFILE_UNAVAILABLE');assert.equal(proof.reason_detail,'OWNER_PROFILE_NOT_LIGHT');
