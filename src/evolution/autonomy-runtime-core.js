@@ -62,6 +62,7 @@ const USEFUL_AUTONOMY_EVENTS = new Set([
   'JOB_STATE_ADVANCED',
   'MAX2_RECEIPT_STEP_PERSISTED',
   'MAX2_TEACHER_REQUEST_QUEUED',
+  'MAX2_TEACHER_REPLY_RECONCILED',
   'MAX2_LEGACY_TEACHER_ARCHIVED',
   'IMPLEMENTATION_PREPARED',
   'BRIDGE_PACKAGE_PREPARED',
@@ -875,7 +876,9 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     await recheck(job,'mirror');
     const mirror = await mirrorRuntimeTeacherRequestToGitHub({env,job,
       state:job.result_json.teacher_bridge,fetchImpl,signal});
-    return {...wait('MAX2_WAITING_TEACHER'),teacherMirror:mirror};
+    const code = mirror.status === 'FAILED' ? mirror.code || 'MAX2_TEACHER_MIRROR_FAILED' :
+      mirror.status === 'SKIPPED_NO_GITHUB_TOKEN' ? 'MAX2_TEACHER_TRANSPORT_TOKEN_REQUIRED' : 'MAX2_WAITING_TEACHER';
+    return {...wait(code),teacherMirror:mirror};
   }
   if (purpose === 'claim') {
     await recheck(job,'claim');
@@ -933,7 +936,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
   const currentRepository = currentAutonomyRepository(jobRepository, activityEpoch, { singleFlight: true });
   const focused = Boolean(onlyJobId);
   globalThis.__melTickStage = 'teacher-replies';
-  const reconciliation = focused && !repairOnly ? { ok: true, applied: [], skipped: 'FOCUSED_JOB' } : await reconcileRuntimeTeacherReplies({ repository: currentRepository, env, fetchImpl, localOnly:only, beforeWrite:only?async job=>{
+  const reconciliation = focused && !repairOnly && !only ? { ok: true, applied: [], skipped: 'FOCUSED_JOB' } : await reconcileRuntimeTeacherReplies({ repository: currentRepository, env, fetchImpl, localOnly:only, onlyJobId:only?onlyJobId:null, beforeWrite:only?async job=>{
       const admission=await inspectMax2PreTeacherAdmission({env,repository:new D1DevJobRepository(env?.DB),job,runtimeLeaseOwner,signal:runtimeSignal,purpose:'mirror'});
       if(!admission.allowed)throw Object.assign(new Error(admission.code),{code:admission.code});
     }:null }).catch((error) => ({
@@ -1057,6 +1060,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       const current=await jobRepository.get(job.id),state=await supervisor.state();
       const events=pilot.advanced?[pilot.kind==='TEACHER_REQUEST_QUEUED'?'MAX2_TEACHER_REQUEST_QUEUED':pilot.kind==='LEGACY_TEACHER_ARCHIVED'?'MAX2_LEGACY_TEACHER_ARCHIVED':'MAX2_RECEIPT_STEP_PERSISTED']:[];
       if(pilot.bridgePreparation?.status==='READY'&&pilot.bridgePreparation.reused!==true)events.push('BRIDGE_PACKAGE_PREPARED');
+      if(reconciliation?.applied?.some(row=>row.job_id===job.id && row.status==='TEACHER_APPROVED'))events.push('MAX2_TEACHER_REPLY_RECONCILED');
       if(ensured.created===true)events.push('JOB_CREATED');
       if(completions?.completed?.length)events.push('JOB_COMPLETED');
       const advanced=autonomyTickAdvanced(events);
