@@ -88,12 +88,13 @@ test('historical preview recipe is explicit, manual and isolated',()=>{
 });
 test('preview bootstrap discovers without writes and initializes only exact identity',async()=>{
  const schema='via.companion.historical-bootstrap.v1';
- let calls=[],anchor=false;
+ let calls=[],anchor=false,paused=true;
  const fetchImpl=async(url,options)=>{
   assert.ok(url.startsWith('https://meliturgos-preview.'));
   assert.equal(options.redirect,'error');
   calls.push(options.method);
   if(url.endsWith('/expectation'))return Response.json({ok:true,status:'EXACT_DEPLOYMENT_EXPECTATION',deployed_sha:sha});
+  if(url.endsWith('/autonomy/state'))return Response.json({control:{paused,source:'fixture'}});
   if(options.method==='POST'){
    assert.deepEqual(JSON.parse(options.body),{schema,decision,object_id:objectId,epoch});
    anchor=true;
@@ -121,6 +122,9 @@ test('preview bootstrap discovers without writes and initializes only exact iden
  calls=[];
  assert.equal((await provePreviewBootstrap({...args,input:init,sha:'d'.repeat(40)})).ok,false);
  assert.ok(calls.every(m=>m==='GET'));
+ calls=[];paused=false;
+ assert.equal((await provePreviewBootstrap({...args,input:init})).code,'PREVIEW_BOOTSTRAP_AUTONOMY_NOT_PAUSED');
+ assert.ok(calls.every(m=>m==='GET'));
 });
 test('workflow only injects preview bootstrap fields and runs proof after exact-SHA check',async()=>{
  const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
@@ -128,4 +132,21 @@ test('workflow only injects preview bootstrap fields and runs proof after exact-
  const proof=workflow.indexOf('name: Prove isolated historical registry bootstrap');
  assert.ok(proof>workflow.indexOf('name: Wait for exact-SHA critical bundle expectation on isolated preview'));
  assert.ok(workflow.slice(proof,proof+220).includes("github.event_name == 'workflow_dispatch'"));
+});
+
+test('historical maintenance never starts the unrelated preview proof chain',async()=>{
+ const workflow=await readFile(new URL('../.github/workflows/deploy-candidate-preview.yml',import.meta.url),'utf8');
+ const start=workflow.indexOf('      - name: Bind exact critical bundle through preview Worker');
+ const end=workflow.indexOf('      - name: Verify production still responds');
+ assert.ok(start>0&&end>start);
+ const blocks=workflow.slice(start,end).split(/(?=^      - name: )/m).filter(Boolean);
+ assert.ok(blocks.length>=18);
+ for(const block of blocks){
+  const first=block.split('\n')[0];
+  const condition=block.match(/^        if: (.+)$/m)?.[1]||'';
+  if(first.includes('Upload preview HTTP diagnostic'))assert.ok(condition.includes("steps.preview_http_smoke.outcome != 'skipped'"));
+  else if(first.includes('Pause isolated preview after autonomy proof'))assert.ok(condition.includes("steps.preview_autonomy_proof.outcome != 'skipped'"));
+  else assert.ok(condition.includes("inputs.historical_registry_mode == 'skip'"),first);
+ }
+ assert.ok(workflow.includes('PREVIEW_BOOTSTRAP_MAINTENANCE_ONLY'));
 });

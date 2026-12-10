@@ -30,6 +30,9 @@ export async function provePreviewBootstrap({input,sha,password,fetchImpl=fetch}
  const status=(v)=>exact(v,['ok','schema','object_id','identity_pinned','anchor_verified','runtime_enabled','reconciliation_authorized'])&&v.ok===true&&v.schema===SCHEMA&&HEX64.test(v.object_id)&&typeof v.identity_pinned==='boolean'&&typeof v.anchor_verified==='boolean'&&v.runtime_enabled===false&&v.reconciliation_authorized===false;
  try{
   if(!await exactSha())return fail('PREVIEW_BOOTSTRAP_SHA_MISMATCH');
+  const autonomy=await request('/api/gen2/autonomy/state');
+  const control=autonomy?.control||autonomy;
+  if(control?.paused!==true||typeof control.source!=='string'||!control.source)return fail('PREVIEW_BOOTSTRAP_AUTONOMY_NOT_PAUSED');
   const statusRoute=input.mode==='initialize'?ROUTE+'?expected_epoch='+input.epoch:ROUTE;
   const before=await request(statusRoute);
   if(!status(before))return fail('PREVIEW_BOOTSTRAP_STATUS_INVALID');
