@@ -21,6 +21,7 @@ import { boundedCouncilDeferral, activeAutonomyMission, singleFlightAutonomyMiss
 import { prepareDevelopmentRequest, prepareLocalDevelopmentRequest } from './development-preflight.js';
 import { isMax2LocalMission } from './max2-local-only-policy.js';
 import { inspectMax2PreTeacherAdmission, isMax2LocalTeacherRequest, isRetirableMax1TeacherReview } from './max2-preteacher-admission.js';
+import {localTeacherEnabled,runMax2LocalTeacherReview} from './max2-local-teacher-review.js';
 import { createGitHubCodeReader } from '../capabilities/github-code-capabilities.js';
 import { createTeacherReviewRequest } from '../teachers/teacher-request.js';
 import { queueRuntimeTeacherRequest } from '../teachers/runtime-teacher-bridge.js';
@@ -63,6 +64,8 @@ const USEFUL_AUTONOMY_EVENTS = new Set([
   'MAX2_RECEIPT_STEP_PERSISTED',
   'MAX2_TEACHER_REQUEST_QUEUED',
   'MAX2_TEACHER_REPLY_RECONCILED',
+  'MAX2_LOCAL_TEACHER_REVIEW_RECORDED',
+  'MAX2_LOCAL_TEACHER_STALE_ARCHIVED',
   'MAX2_LEGACY_TEACHER_ARCHIVED',
   'IMPLEMENTATION_PREPARED',
   'BRIDGE_PACKAGE_PREPARED',
@@ -871,6 +874,7 @@ async function prepareMax2TeacherFromScheduler({env,job,runtimeLeaseOwner,signal
     return {...wait('MAX2_LOCAL_REVIEW_REQUIRED'),kind:'LEGACY_TEACHER_ARCHIVED',advanced:true};
   }
   if (purpose === 'mirror') {
+    if(localTeacherEnabled(env))return runMax2LocalTeacherReview({env,job,repository,runtimeLeaseOwner,signal,fetchImpl});
     // Read-only request transport; no provider inference, auto-approval or
     // implementation. The existing mirror is idempotent by request ID.
     await recheck(job,'mirror');
@@ -950,7 +954,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
       return canonicalTeacherRepo.scopeAutonomyRuntimeWrites({owner:runtimeLeaseOwner,controlVersion:admission.ownerControlVersion,signal:runtimeSignal}).update(id,patch,options);
     },
   } : currentRepository;
-  const reconciliation = focused && !repairOnly && !only ? { ok: true, applied: [], skipped: 'FOCUSED_JOB' } : await reconcileRuntimeTeacherReplies({ repository: teacherRepository, env, fetchImpl, localOnly:only, onlyJobId:only?onlyJobId:null }).catch((error) => ({
+  const reconciliation = only && localTeacherEnabled(env) ? {ok:true,applied:[],skipped:'MAX2_LOCAL_TEACHER_ONLY'} : focused && !repairOnly && !only ? { ok: true, applied: [], skipped: 'FOCUSED_JOB' } : await reconcileRuntimeTeacherReplies({ repository: teacherRepository, env, fetchImpl, localOnly:only, onlyJobId:only?onlyJobId:null }).catch((error) => ({
     ok: false,
     error: error?.code || error?.message || 'TEACHER_RECONCILE_FAILED',
     applied: [],
@@ -1069,7 +1073,7 @@ export async function runAutonomyRuntimeTick(env, { fetchImpl = fetch, repositor
     runtimeSignal?.throwIfAborted();
     if(pilot.handled){
       const current=await jobRepository.get(job.id),state=await supervisor.state();
-      const events=pilot.advanced?[pilot.kind==='TEACHER_REQUEST_QUEUED'?'MAX2_TEACHER_REQUEST_QUEUED':pilot.kind==='LEGACY_TEACHER_ARCHIVED'?'MAX2_LEGACY_TEACHER_ARCHIVED':'MAX2_RECEIPT_STEP_PERSISTED']:[];
+      const events=pilot.advanced?[pilot.kind==='TEACHER_REQUEST_QUEUED'?'MAX2_TEACHER_REQUEST_QUEUED':pilot.kind==='LEGACY_TEACHER_ARCHIVED'?'MAX2_LEGACY_TEACHER_ARCHIVED':pilot.kind==='LOCAL_TEACHER_REVIEW_RECORDED'?'MAX2_LOCAL_TEACHER_REVIEW_RECORDED':pilot.kind==='LOCAL_TEACHER_STALE_ARCHIVED'?'MAX2_LOCAL_TEACHER_STALE_ARCHIVED':'MAX2_RECEIPT_STEP_PERSISTED']:[];
       if(pilot.bridgePreparation?.status==='READY'&&pilot.bridgePreparation.reused!==true)events.push('BRIDGE_PACKAGE_PREPARED');
       if(reconciliation?.applied?.some(row=>row.job_id===job.id && row.status==='TEACHER_APPROVED'))events.push('MAX2_TEACHER_REPLY_RECONCILED');
       if(ensured.created===true)events.push('JOB_CREATED');
