@@ -103,6 +103,27 @@ Assert-Rejected { Read-FixturePayload $oversize -1 } 'ENGINE_REFRESH_STREAM_LIMI
 Assert-Rejected { Decode-FixturePayload ([byte[]](0x61,0x62,0x63)) } 'ENGINE_REFRESH_MISSING_BOM_ACCEPTED'
 Assert-Rejected { Decode-FixturePayload ([byte[]](0xEF,0xBB,0xBF,0xC0,0xAF)) } 'ENGINE_REFRESH_BAD_UTF8_ACCEPTED' ([System.Text.DecoderFallbackException])
 Write-Host 'PASS: native refresh exact transport, strict decoding, bounded length and five negative cases.'
+# Bind external signed sidecar to the exact embedded source.
+$matchBody=$appType.GetMethod('MatchesEmbeddedEngineBody',$flags)
+if($null -eq $matchBody){throw 'ENGINE_EMBEDDED_BODY_VALIDATOR_MISSING'}
+function Assert-EngineBody([string]$name,[byte[]]$body,[byte[]]$candidate,[bool]$expected) {
+  $argsList=New-Object 'System.Object[]' 2
+  $argsList[0]=$body.PSObject.BaseObject
+  $argsList[1]=$candidate.PSObject.BaseObject
+  if([bool]$matchBody.Invoke($null,$argsList) -ne $expected){throw ('ENGINE_EMBEDDED_BODY_CASE_FAILED:'+$name)}
+  Write-Host ('PASS: '+$name)
+}
+[byte[]]$body=@(0xEF,0xBB,0xBF)+[Text.Encoding]::UTF8.GetBytes('$Version = "1.5.45"')
+$nl=[string][char]13+[char]10
+[byte[]]$signature=[Text.Encoding]::ASCII.GetBytes($nl+'# SIG # Begin signature block'+$nl+'# YWJj'+$nl+'# SIG # End signature block'+$nl)
+[byte[]]$changed=@(0xEF,0xBB,0xBF)+[Text.Encoding]::UTF8.GetBytes('$Version = "1.5.45"; Write-Output 1')
+Assert-EngineBody 'exact packaged engine' $body $body $true
+Assert-EngineBody 'external appended signature envelope' $body ([byte[]]($body+$signature)) $true
+Assert-EngineBody 'same version changed code' $body ([byte[]]($changed+$signature)) $false
+Assert-EngineBody 'trailing code after signature' $body ([byte[]]($body+$signature+[Text.Encoding]::ASCII.GetBytes('Write-Output 1'))) $false
+Assert-EngineBody 'duplicate signature block' $body ([byte[]]($body+$signature+$signature)) $false
+Assert-EngineBody 'missing signature envelope' $body ([byte[]]($body+[Text.Encoding]::ASCII.GetBytes(' # comment'))) $false
+Write-Host 'PASS: embedded engine body binding (6 synthetic cases, not Authenticode proof).'
 $fixtureRoot=Join-Path ([System.IO.Path]::GetTempPath()) ('MEL refresh '+[Guid]::NewGuid().ToString('N'))
 try{
   [void][System.IO.Directory]::CreateDirectory($fixtureRoot)
