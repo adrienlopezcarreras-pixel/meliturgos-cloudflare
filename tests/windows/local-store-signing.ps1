@@ -57,6 +57,74 @@ try {
   if ((Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash -cne $dataHash) { throw 'WINDOWS_LOCAL_SIGN_POSITIVE_DATA_CHANGED' }
   if ((Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $proofHash) { throw 'WINDOWS_LOCAL_SIGN_POSITIVE_PROOF_CHANGED' }
   Write-Host 'WINDOWS_LOCAL_SIGN_POSITIVE=PASS'
+
+  # Exercise the actual delivery chain in a separate disposable workspace.
+  # Neither the original CI staging directory nor its uploaded artefact is changed.
+  $originalStage = (Get-Item -LiteralPath $FixtureExe).Directory
+  $originalProof = Join-Path $originalStage.Parent.FullName 'external-signing-stage.json'
+  $releaseProof = Get-Content -Raw -LiteralPath $originalProof | ConvertFrom-Json
+  $releaseVersion = [string]$releaseProof.version
+  $releaseSha = [string]$releaseProof.source_sha
+  if ($releaseVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $releaseSha -cnotmatch '^[0-9a-f]{40}$') {
+    throw 'WINDOWS_LOCAL_SIGN_CHAIN_PROVENANCE_INVALID'
+  }
+  $chainRoot = Join-Path $root 'chain'
+  $chainScripts = Join-Path $chainRoot 'scripts'
+  $chainStageRoot = Join-Path $chainRoot '.windows-release'
+  $chainStage = Join-Path $chainStageRoot "MEL-Windows-$releaseVersion"
+  $chainProof = Join-Path $chainStageRoot 'external-signing-stage.json'
+  New-Item -ItemType Directory -Path $chainScripts,$chainStage -Force | Out-Null
+  $originalFiles = @(Get-ChildItem -LiteralPath $originalStage.FullName -Force)
+  if ($originalFiles.Count -ne @($releaseProof.files).Count) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_INVENTORY_INVALID' }
+  foreach ($file in $originalFiles) {
+    if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'WINDOWS_LOCAL_SIGN_CHAIN_INVENTORY_INVALID'
+    }
+    Copy-Item -LiteralPath $file.FullName -Destination $chainStage
+  }
+  Copy-Item -LiteralPath $originalProof -Destination $chainProof
+  $chainProofHash = (Get-FileHash -LiteralPath $originalProof -Algorithm SHA256).Hash.ToLowerInvariant()
+  foreach ($name in @('build-windows-release.ps1','verify-windows-release.ps1')) {
+    Copy-Item -LiteralPath (Join-Path (Split-Path $signer -Parent) $name) -Destination $chainScripts
+  }
+  $chainEngine = Join-Path $chainStage 'MEL-Computer-Companion.ps1'
+  $unsignedBytes = [IO.File]::ReadAllBytes($chainEngine)
+  $unsignedHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant()
+  $sig = Set-AuthenticodeSignature -LiteralPath $chainEngine -Certificate $cert -HashAlgorithm SHA256
+  if ($sig.Status -ne 'Valid') { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ENGINE_INVALID' }
+  $signedBytes = [IO.File]::ReadAllBytes($chainEngine)
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  try {
+    if ($signedBytes.Length -le $unsignedBytes.Length -or
+        [BitConverter]::ToString($sha256.ComputeHash($signedBytes,0,$unsignedBytes.Length)).Replace('-','').ToLowerInvariant() -cne $unsignedHash) {
+      throw 'WINDOWS_LOCAL_SIGN_CHAIN_ENGINE_PREFIX_CHANGED'
+    }
+  } finally { $sha256.Dispose() }
+  $chainEngineHash = (Get-FileHash -LiteralPath $chainEngine -Algorithm SHA256).Hash.ToLowerInvariant()
+  & $signer -StageDir $chainStage -UseCurrentUserCertificate -PreserveSignedEngine -ExpectedSignerThumbprint $pin -ExpectedStageProofSha256 $chainProofHash -ExpectedSignedEngineSha256 $chainEngineHash
+  $chainOutput = Join-Path $chainRoot 'artifacts/windows'
+  if (Test-Path -LiteralPath $chainOutput) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_OUTPUT_ALREADY_EXISTS' }
+  & (Join-Path $chainScripts 'build-windows-release.ps1') -Version $releaseVersion -SourceSha $releaseSha -FinalizeExternalSigning -ExpectedSignerThumbprint $pin
+  $verifier = Join-Path $chainScripts 'verify-windows-release.ps1'
+  $verified = @(& $verifier -PackageDir $chainOutput -Version $releaseVersion -SourceSha $releaseSha -ExpectedSignerThumbprint $pin -ExpectedSignedEngineSha256 $chainEngineHash)
+  if ($verified -notcontains 'WINDOWS_RELEASE_SIGNED_READBACK_VERIFIED') { throw 'WINDOWS_LOCAL_SIGN_CHAIN_READBACK_MISSING' }
+  foreach ($case in @(
+    @{publisher=('0' * 40);engine=$chainEngineHash;error='WINDOWS_RELEASE_SIGNED_READBACK_SIGNATURE_INVALID:*'},
+    @{publisher=$pin;engine=('0' * 64);error='WINDOWS_RELEASE_SIGNED_READBACK_ENGINE_MISMATCH'}
+  )) {
+    $caught = $null
+    try { & $verifier -PackageDir $chainOutput -Version $releaseVersion -SourceSha $releaseSha -ExpectedSignerThumbprint $case.publisher -ExpectedSignedEngineSha256 $case.engine } catch { $caught = $_.Exception.Message }
+    if ($caught -notlike $case.error) { throw "WINDOWS_LOCAL_SIGN_CHAIN_NEGATIVE_FAILED:$caught" }
+  }
+  foreach ($record in @($releaseProof.files)) {
+    $original = Join-Path $originalStage.FullName $record.name
+    if ((Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record.sha256) {
+      throw 'WINDOWS_LOCAL_SIGN_CHAIN_ORIGINAL_CHANGED'
+    }
+  }
+  if ((Get-FileHash -LiteralPath $originalProof -Algorithm SHA256).Hash.ToLowerInvariant() -cne $chainProofHash) { throw 'WINDOWS_LOCAL_SIGN_CHAIN_ORIGINAL_PROOF_CHANGED' }
+  Write-Host 'WINDOWS_LOCAL_SIGN_FULL_CHAIN=PASS'
+
 } finally {
   foreach ($store in $trust) {
     try { if ($null -ne $cert) { $store.Remove($cert) } } finally { $store.Close() }
