@@ -428,3 +428,18 @@ test('generic restore refuses unqualified production targets even for legacy sna
   }
   assert.deepEqual(calls, [], 'refusal precedes all adapter operations');
 });
+
+test('historical replay fences are included in patrimony; dropped or altered tombstones invalidate a restore comparison', () => {
+  const before=patrimonyFixture();
+  const name='computer_historical_replay_fences';
+  before.tables.push({name,schema:'CREATE TABLE '+name+'(command_id TEXT PRIMARY KEY,plan_sha256 TEXT)',
+    rowCount:1,rows:[{command_id:'00000000-0000-0000-0000-000000000001',plan_sha256:'a'.repeat(64)}]});
+  before.tableCount=before.tables.length;
+  assert.equal(comparePatrimonyExports(before,structuredClone(before)).identical,true);
+  const missing=structuredClone(before);
+  missing.tables=missing.tables.filter(t=>t.name!==name);missing.tableCount=missing.tables.length;
+  assert.equal(comparePatrimonyExports(before,missing).identical,false);
+  const altered=structuredClone(before);
+  altered.tables.find(t=>t.name===name).rows[0].plan_sha256='b'.repeat(64);
+  assert.equal(comparePatrimonyExports(before,altered).identical,false);
+});
