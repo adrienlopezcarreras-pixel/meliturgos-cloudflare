@@ -95,6 +95,10 @@ export function matchesMax2MandateReceipt(reply, request) {
   if(grant.repairRevisionDigest!==undefined||
      !Number.isSafeInteger(grant.ownerControlVersion)||grant.ownerControlVersion<1||
      grant.ownerControlVersion!==reply.control.owner_control_version||
+     !Number.isSafeInteger(request.max2_reviewed_owner_control_version)||
+     grant.ownerControlVersion<=request.max2_reviewed_owner_control_version||
+     reply.control.launch_approved_sha!==expected.workerSha||
+     grant.launchGateDigest!==reply.control.launch_gate_digest||
      !/^[a-f0-9]{64}$/.test(grant.launchGateDigest||'')||
      !Number.isSafeInteger(grant.approvedAt)||grant.approvedAt<1||
      !Number.isSafeInteger(grant.expiresAt)||grant.expiresAt-grant.approvedAt!==expected.ttlMinutes*60000) return false;
@@ -195,6 +199,14 @@ export function mountMax2Mandate(document,jfetch,loadAutonomy,confirmOwner=messa
   dialog.addEventListener('close',reset);
   job.addEventListener('input',()=>{invalidate();read.disabled=false;note.textContent='Relire le mandat pour cette mission.';});
   form.addEventListener('submit',e=>e.preventDefault());
+  // Owner confirmation applies to the exact evidence shown, not later edits.
+  const unconfirm=()=>{check.checked=false;};
+  for(const id of ['max2MandateSafety','max2MandateTtl',...[1,2,3].flatMap(n=>['max2Digest'+n,'max2Limit'+n])])
+    el(id).addEventListener('input',unconfirm);
+  for(const n of [1,2,3])el('max2Model'+n).addEventListener('input',()=>{
+    unconfirm();el('max2Digest'+n).value='';
+  });
+  el('max2ManifestInventory').addEventListener('input',unconfirm);
   el('max2ManifestInventory').addEventListener('change',()=>{
     if(busy||!draft)return;
     const raw=el('max2ManifestInventory').value;
