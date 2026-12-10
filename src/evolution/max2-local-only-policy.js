@@ -73,7 +73,9 @@ export async function readMax2LocalReadiness(env, { requirePinnedModel = false }
     if (decision.effective_profile !== 'light') return lightWait('EFFECTIVE_PROFILE_NOT_LIGHT');
     if (!Number.isFinite(metadata.local_compute_telemetry?.cpu_percent))
       return lightWait('CPU_SAMPLE_INVALID');
-    if (metadata.local_compute_telemetry.cpu_percent >= 15)
+    // Legacy signed v1 engines still enforce the old global limit locally.
+    // v2 uses only the existing Companion PC-priority overload policy.
+    if (metadata.max2_observed_cpu_guard_contract === 'v1' && metadata.local_compute_telemetry.cpu_percent >= 15)
       return lightWait('CPU_AT_OR_ABOVE_TARGET');
     if (metadata.local_compute_telemetry.active_jobs !== 0)
       return lightWait('IDLE_SLOT_NOT_CONFIRMED');
