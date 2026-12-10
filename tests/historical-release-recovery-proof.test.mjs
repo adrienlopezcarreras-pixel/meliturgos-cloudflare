@@ -62,3 +62,11 @@ test('a different deployment seen inside the guard is a permanent veto even if t
  }}),/RECOVERY_DEPLOYMENT_PIN_LOST/);
  assert.equal(reads,2);
 });
+
+test('recovery forwards only closed-set sanitized guard failure details',async()=>{
+ for(const [detail,expected] of [['CURRENT_HTTP_403','CURRENT_HTTP_403'],['PREVIOUS_HTTP_404','PREVIOUS_HTTP_404'],['CURRENT_BINDINGS_NOT_ARRAY','CURRENT_BINDINGS_NOT_ARRAY'],['PREVIOUS_BINDING_ENTRY_INVALID','PREVIOUS_BINDING_ENTRY_INVALID'],['SECRET_ABC123',undefined],['CURRENT_HTTP_403 secret value',undefined]]){
+  const f=fixture({continuity:{ok:false,code:'HISTORICAL_RELEASE_VERSION_UNVERIFIED',detail}});
+  await assert.rejects(()=>readHistoricalReleaseRecovery(f.args),err=>err.code==='HISTORICAL_RELEASE_VERSION_UNVERIFIED'&&err.detail===expected);
+  assert.deepEqual(f.counts(),[1,1]);
+ }
+});
