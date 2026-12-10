@@ -36,7 +36,7 @@ test('unified router preserves independent device and Windows events and shares 
  const triad=read('.github/workflows/device-triad-validation-ci.yml');
  const legacy=read('.github/workflows/mini-android-windows-triad-audit.yml');
  const trigger=w.slice(w.indexOf('  pull_request:'),w.indexOf('  push:'));
- const push=w.slice(w.indexOf('  push:'),w.indexOf('  workflow_dispatch:')).split('    paths:')[1];
+ const push=w.slice(w.indexOf('  push:'),w.indexOf('  workflow_call:')).split('    paths:')[1];
  const patterns=s=>[...s.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
  assert.deepEqual([...new Set(patterns(trigger))].sort(),[...new Set([...packagePaths,...uiPaths,...sharedPaths,...triadPrPaths])].sort());
  assert.deepEqual(patterns(push).sort(),[...new Set([...windowsPushPaths,...triadPushPaths])].sort());

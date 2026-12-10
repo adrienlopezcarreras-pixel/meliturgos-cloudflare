@@ -59,6 +59,8 @@ on:
       - 'src/learning-entry.js'
       - 'scripts/ci/run-max2-receipt-lab.sh'
       - '.github/workflows/candidate-fast-forward.yml'
+      - 'scripts/ci/main-qualification-router.mjs'
+      - 'scripts/ci/main-qualification-paths.json'
       - '.github/workflows/linux-main-specialized-ci.yml'
       - '.github/workflows/main-authenticated-proofs.yml'
       - 'scripts/ci/main-authenticated-proof-plan.mjs'

@@ -1248,6 +1248,8 @@ export const families = [
   "name": "candidate-fast-forward",
   "paths": [
     ".github/workflows/candidate-fast-forward.yml",
+    "scripts/ci/main-qualification-router.mjs",
+    "scripts/ci/main-qualification-paths.json",
     ".github/workflows/linux-main-specialized-ci.yml",
     ".github/workflows/main-authenticated-proofs.yml",
     "scripts/ci/main-authenticated-proof-plan.mjs",
@@ -1268,6 +1270,7 @@ export const families = [
   "syntax": [
     "scripts/ci/audit-workflow-fanout.mjs",
     "scripts/ci/candidate-sync-coalescence.mjs",
+    "scripts/ci/main-qualification-router.mjs",
     "scripts/ci/publish-atomic-pr-batch.mjs"
   ]
 }

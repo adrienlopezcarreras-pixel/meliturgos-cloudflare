@@ -7,7 +7,10 @@ const workflow = fs.readFileSync('.github/workflows/gen2-36-authenticated-provid
 test('GEN2-36 authenticated provider smoke is main-only and uses explicit GitHub Actions write permission', () => {
   const caller=fs.readFileSync('.github/workflows/main-authenticated-proofs.yml','utf8');
   const parent=fs.readFileSync('.github/workflows/linux-main-specialized-ci.yml','utf8');
-  assert.match(parent,/^  push:\n    branches: \[main\]/m);
+  const master=fs.readFileSync('.github/workflows/candidate-fast-forward.yml','utf8');
+  assert.match(master,/^  push:\n    branches: \[main\]/m);
+  assert.doesNotMatch(parent,/^  push:/m);
+  assert.match(parent,/^  workflow_call:/m);
   assert.doesNotMatch(caller,/^  push:/m);
   assert.match(caller,/^  workflow_call:/m);
   assert.doesNotMatch(workflow,/^  push:/m);

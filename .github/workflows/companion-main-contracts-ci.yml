@@ -1,37 +1,6 @@
 name: Companion main contracts CI
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/companion-main-contracts-ci.yml'
-      - '.github/workflows/companion-mcp-readonly.yml'
-      - '.github/workflows/companion-proposal-contract.yml'
-      - 'scripts/ci/companion-main-plan.mjs'
-      - 'src/devices/companion-mcp-*.js'
-      - 'src/devices/computer-companion-api.js'
-      - 'src/index.js'
-      - 'tests/ci-companion-device-plan.test.mjs'
-      # MCP test-only edits are covered on PR and by full candidate CI.
-      # Mixed product edits still trigger the exact-main contract suite.
-      - 'tests/companion-proposal-capabilities.test.mjs'
-      - 'tests/computer-companion-api.test.mjs'
-      - 'tests/fixtures/mel-mcp-*.mjs'
-      - 'tests/helpers/sqlite-d1.mjs'
-      - 'tests/mel-companion-mcp.test.mjs'
-      - 'tools/mel-companion-mcp.mjs'
-      - 'src/core/dev-bridge-auth.js'
-      - 'src/capabilities/github-code-capabilities.js'
-      - 'tests/github-code-head-fallback.test.mjs'
-      - '.github/workflows/gen2-42-apply-ready-bridge.yml'
-      - '.github/workflows/full-candidate-ci.yml'
-      - '.github/workflows/mel-candidate-promotion.yml'
-      - 'scripts/mel-autonomous-release-dispatch.mjs'
-      # Release-dispatch test-only changes qualify on PR and in exact-SHA candidate CI.
-      # Actual dispatcher changes still trigger this independent main gate.
-      # The six Bridge regression test files qualify on PR and full candidate CI.
-      # Keep actual workflow, dispatcher and runtime changes on the exact-main gate.
-      - 'scripts/run-tests.mjs'
-      - '.github/workflows/cloud-bridge-auth-ci.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read

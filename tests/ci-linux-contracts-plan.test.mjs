@@ -1,3 +1,4 @@
+import {mainQualificationPaths,routeMainQualification} from '../scripts/ci/main-qualification-router.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -230,11 +231,12 @@ test('cloud bridge main PR checks share the Linux installation and retain post-m
  assert.deepEqual(f.tests,original);
  assert.doesNotMatch(legacy,/^  push:/m);
  const mainEntry=readFileSync(new URL('../.github/workflows/companion-main-contracts-ci.yml',import.meta.url),'utf8');
- assert.match(mainEntry,/^  push:\n    branches: \[main\]/m);
+ assert.doesNotMatch(mainEntry,/^  push:/m);
+ assert.match(mainEntry,/^  workflow_call:/m);
  for(const path of f.paths){
   // All six Bridge regression tests qualify on PR and in full candidate CI.
-  if(original.includes(path))assert.ok(!mainEntry.includes("      - '"+path+"'"),path);
-  else assert.ok(mainEntry.includes("      - '"+path+"'"),path);
+  if(original.includes(path))assert.ok(!mainQualificationPaths.companion.includes(path),path);
+  else assert.ok(mainQualificationPaths.companion.includes(path),path);
  }
  assert.match(legacy,/^  workflow_dispatch:/m);
  assert.doesNotMatch(legacy,/^  pull_request:/m);
@@ -712,7 +714,7 @@ test('MAX2 local inventory routes exact changes to one Node contract and mixed c
 test('one main specialized entry owns the four original exact path sets and keeps all legacy checks',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
- const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const triggered=mainQualificationPaths.linux;
  assert.deepEqual(triggered,[...new Set([...Object.values(mainSpecializedPaths).flat(),...mainSpecializedOrchestration,...Object.values(authenticatedProofPaths).flat(),...authenticatedProofOrchestration])].filter(path=>!mainPrOnlyQualificationPaths.includes(path)).sort());
  assert.equal(triggered.length,new Set(triggered).size);
  for(const [name,paths] of Object.entries(mainSpecializedPaths)){
@@ -765,7 +767,8 @@ test('combined main qualification routes all six families with one push and avoi
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const auth=read('.github/workflows/main-authenticated-proofs.yml');
- assert.match(entry,/^  push:\n    branches: \[main\]/m);
+ assert.doesNotMatch(entry,/^  push:/m);
+ assert.match(entry,/^  workflow_call:/m);
  assert.doesNotMatch(auth,/^  push:/m);
  assert.match(auth,/^  workflow_call:/m);
  assert.match(entry,/uses: \.\/\.github\/workflows\/main-authenticated-proofs\.yml/);
@@ -779,7 +782,7 @@ test('isolated OAuth bootstrap regression qualifies on PR and candidate without 
  const entry=read('.github/workflows/linux-main-specialized-ci.yml');
  const pr=read('.github/workflows/linux-contracts-ci.yml');
  const oauth=read('.github/workflows/companion-auth-bootstrap-ci.yml');
- const patterns=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
+ const patterns=mainQualificationPaths.linux;
  assert.deepEqual(mainPrOnlyQualificationPaths,['tests/companion-auth-bootstrap.test.mjs']);
  for(const path of mainPrOnlyQualificationPaths){
   assert.ok(!patterns.some(p=>pathMatches(p,path)));
