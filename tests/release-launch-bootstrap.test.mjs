@@ -1769,8 +1769,8 @@ test('release pause conflicts expose canonical reasons, never a successful pause
   }
 });
 
-test('legacy survival release behavior stays distinct from MAX2 owner-gated pause',async()=>{
-  for(const [engine,status,paused] of [['LEGACY',409,false],['MAX2_ONLY',200,true]]){
+test('retired legacy engine cannot bypass the owner-gated release pause via survival mode',async()=>{
+  for(const [engine,status,paused] of [['LEGACY',200,true],['MAX1',200,true],['MAX2_ONLY',200,true]]){
     const DB={prepare(sql){assert.match(sql,/SELECT max\(timestamp\)/);return {first:async()=>({last:Date.now()-400*86400000})};}};
     const request=new Request('https://mel.test/api/internal/release-launch-bootstrap',{method:'POST',
       headers:{'x-mel-launch-bootstrap':TOKEN,'content-type':'application/json'},body:JSON.stringify({phase:'pause'})});

@@ -12,10 +12,14 @@ function buildSha(env){
  try{const sha=String(env?.MEL_DEPLOYED_GIT_SHA||(typeof MEL_DEPLOYED_GIT_SHA!=='undefined'?MEL_DEPLOYED_GIT_SHA:'')).toLowerCase();
  return /^[a-f0-9]{40}$/.test(sha)?sha:'';}catch{return '';}
 }
-// The production retirement switch is independent of MAX2 readiness.
-export const max2OnlyRuntime=env=>env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY';
+// MAX1 is retired in built Workers and cannot be selected explicitly.
+// Unconfigured source-only fixtures retain historical test compatibility;
+// no deployed Worker may fall back to that lane on a missing/invalid flag.
+function builtWorker(){return typeof MEL_DEPLOYED_GIT_SHA!=='undefined';}
+export const max2OnlyRuntime=env=>env?.MEL_AUTONOMY_ENGINE==='MAX2_ONLY'||builtWorker()||env?.MEL_AUTONOMY_ENGINE!=null;
 export function max2OnlyDisabledReason(env){
  if(!max2OnlyRuntime(env))return null;
+ if(env?.MEL_AUTONOMY_ENGINE!=='MAX2_ONLY')return 'MAX1_RETIRED_MAX2_CONFIGURATION_REQUIRED';
  if(env.MEL_MAX2_RUNTIME_ENABLED!=='true')return 'MAX2_RUNTIME_DISABLED';
  if(env.MEL_MAX2_LOCAL_RUNTIME_ENABLED!=='true')return 'MAX2_LOCAL_RUNTIME_DISABLED';
  return null;
