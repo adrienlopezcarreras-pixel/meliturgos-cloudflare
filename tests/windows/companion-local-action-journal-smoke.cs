@@ -167,6 +167,36 @@ internal static class ViaLocalActionJournalSmoke
             Reject(()=>denied.Complete(synthetic),"V2_COMPLETE_CANNOT_RETRY_REJECTED_EVIDENCE");
             Reject(()=>deniedJournal.PrepareProducerTerminal(q,b.NativeHash,b.EngineHash,77,1,now/1000),"V2_COMPLETE_REJECTION_NOT_TERMINAL");
             Check(pending==Snapshot(deniedDir),"V2_COMPLETE_REJECTION_PRESERVES_ADMISSION");
+            string effectDir=Path.Combine(root,"immediate-v2-effect");
+            Directory.CreateDirectory(effectDir);
+            var effectJournal=new ViaLocalActionJournal(effectDir,lane,H('8'));
+            effectJournal.ProvisionProducerLedger(held);
+            var effect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(effectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
+            string[] after={"12345","42","43","1","134000000000000000",H('1'),H('2'),"1796820000400"};
+            byte[] effectBytes=ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820000200L,after);
+            var fixture=new ViaLocalActionJournal.TerminalCandidate(effect.Intent,2,H('9'),effectBytes);
+            Check(ViaLocalActivationEffect.Verify(fixture,engineFields,p.Nonce),"V2_EFFECT_EXACT_CANONICAL");
+            byte[] altered=(byte[])effectBytes.Clone();altered[0]=0;
+            Check(!ViaLocalActivationEffect.Verify(new ViaLocalActionJournal.TerminalCandidate(effect.Intent,2,H('9'),altered),engineFields,p.Nonce),"V2_EFFECT_ALTERED_REJECTED");
+            after[1]="43";Reject(()=>ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_PID_CHANGED");after[1]="42";
+            Reject(()=>ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820005000L,after),"V2_EFFECT_EXPIRED_START");
+            after[7]="1796820001300";Reject(()=>ViaLocalActivationEffect.Build(effect.Intent,engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_LATE_OBSERVATION");after[7]="1796820000400";
+            Check(effect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after)==2,"V2_EFFECT_DURABLE_COMPLETE");
+            string effectSnapshot=Snapshot(effectDir);
+            var effectHistory=effectJournal.ReadVerifiedPreparedTerminal(engineFields,p.Nonce,q,b.NativeHash,b.EngineHash,x=>ViaLocalActivationEffect.Verify(x,engineFields,p.Nonce));
+            Check(effectHistory.Revision==2&&Convert.ToBase64String(effectHistory.CopyEvidence())==Convert.ToBase64String(effectBytes),"V2_EFFECT_DURABLE_HISTORICAL_VERIFY");
+            Reject(()=>effect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_SECOND_TERMINAL_REFUSED");
+            Check(effectSnapshot==Snapshot(effectDir),"V2_EFFECT_HISTORICAL_NO_WRITE");
+            string failedEffectDir=Path.Combine(root,"immediate-v2-effect-failed");
+            Directory.CreateDirectory(failedEffectDir);
+            var failedEffectJournal=new ViaLocalActionJournal(failedEffectDir,lane,H('9'));
+            failedEffectJournal.ProvisionProducerLedger(held);
+            var failedEffect=ViaLocalActionJournal.ProducerAdmission.BeginPreparedFields(failedEffectJournal,held,engineFields,p.Nonce,c,H('5'),H('6'),8,now,context);
+            string failedSnapshot=Snapshot(failedEffectDir);
+            after[1]="43";
+            Reject(()=>failedEffect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_INVALID_TARGET_NO_TERMINAL");after[1]="42";
+            Reject(()=>failedEffect.CompleteObservedActivation(engineFields,p.Nonce,1796820000200L,after),"V2_EFFECT_FAILED_ATTEMPT_NOT_RETRIED");
+            Check(failedSnapshot==Snapshot(failedEffectDir),"V2_EFFECT_FAILED_ADMISSION_PRESERVED");
         }
     }
 
