@@ -384,3 +384,8 @@ try {
 }finally{
   Remove-Item -LiteralPath $catalogFixtureRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
+
+# Exercise the exact inventory acceptance entry point without reading the live catalog.
+$inventoryFixture = & (Join-Path $PSScriptRoot 'windows\companion-catalog-inventory-smoke.ps1') -FixtureOnly | ConvertFrom-Json
+if ($inventoryFixture.engine_parse -ne 'ok' -or $inventoryFixture.resolver_fixture -ne 'ok' -or $inventoryFixture.catalog_read -ne $false -or $inventoryFixture.launch_tested -ne $false -or $inventoryFixture.control_tested -ne $false) { throw 'CATALOG_INVENTORY_FIXTURE_WRONG_RESULT' }
+Write-Host 'COMPANION_CATALOG_INVENTORY_FIXTURE_OK'
