@@ -11,7 +11,9 @@ test('full mode exposes phone-only autonomy controls without replacing desktop l
   assert.match(html, /id="autonomyMode"/);
   assert.match(html, /id="autonomyNext"/);
   assert.match(html, /class="mobile-home-controls"/);
-  assert.match(html, /id="mobileMaxAutonomy"/);
+  assert.doesNotMatch(html, /id="mobileMaxAutonomy"/);
+  assert.match(html, /<header class="top">[\s\S]*?<button id="melFullMax"[^>]*>Lancer MAX2<\/button>[\s\S]*?<\/header>/);
+  assert.doesNotMatch(html, /id="(?:melFullMax2Mandate|mobileMax2Mandate|max2MandateDialog)"/);
   assert.match(html, /id="mobileStartCycle"/);
   assert.match(html, /id="mobilePauseAutonomy"/);
   assert.doesNotMatch(html, /id="mobileResumeAutonomy"/);
@@ -47,10 +49,10 @@ test('rollback safety pause permits explicit owner controls while deployment pau
       return nodes.get(id);
     };
     const control = {paused:true,max_autonomy:false,max_remembered:false,source,reason};
-    runInNewContext(helper + html.slice(start,end) + ';renderAutonomy({control});', {
+    runInNewContext(helper + html.slice(start,end) + ';renderAutonomy({control,runtime_configuration:{engine:'MAX2_ONLY'}});', {
       autonomyControl:{},control,qs,document:{querySelector:()=>null},
     });
-    for (const id of ['#melFullMax','#mobileMaxAutonomy','#melFullStop','#mobilePauseAutonomy']) {
+    for (const id of ['#melFullMax','#melFullStop','#mobilePauseAutonomy']) {
       assert.equal(qs(id).disabled, locked, source + ':' + id);
     }
     for (const id of ['#melFullCycle','#mobileStartCycle']) assert.equal(qs(id).disabled,true);
