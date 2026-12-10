@@ -122,7 +122,19 @@ jobs:
           }
           if [ "$MAIN" = "$CAND" ]; then echo "IN_SYNC $MAIN"; exit 0; fi
           if git merge-base --is-ancestor "$CAND" "$MAIN"; then
-            git push --force-with-lease="refs/heads/$CANDIDATE:$CAND" origin "$MAIN:refs/heads/$CANDIDATE"
+            if ! git push --force-with-lease="refs/heads/$CANDIDATE:$CAND" origin "$MAIN:refs/heads/$CANDIDATE"; then
+              # Another canonical sync can win the lease. Verify both live refs
+              # in one read; never retry the write or accept a different target.
+              refs="$(git ls-remote --refs origin refs/heads/main "refs/heads/$CANDIDATE")"
+              observed_main="$(awk '$2=="refs/heads/main"{print $1}' <<< "$refs")"
+              observed_candidate="$(awk -v ref="refs/heads/$CANDIDATE" '$2==ref{print $1}' <<< "$refs")"
+              if [[ "$MAIN" =~ ^[0-9a-f]{40}$ && "$observed_main" = "$MAIN" && "$observed_candidate" = "$MAIN" ]]; then
+                echo "CANDIDATE_FAST_FORWARD_ALREADY_APPLIED $MAIN"
+                exit 0
+              fi
+              echo "::error title=MEL candidate::CANDIDATE_SYNC_LEASE_REJECTED_UNVERIFIED"
+              exit 1
+            fi
             echo "CANDIDATE_FAST_FORWARDED_TO_MAIN $CAND -> $MAIN"
             exit 0
           fi
