@@ -93,37 +93,64 @@ export function allowAutomaticHistoricalFenceRollback(current,target){
   return {ok:true,active:false};
 }
 
-export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,previousVersion,config,fetchImpl=fetch}){
+// Retry only transient reads, never a changed deployment or a policy denial.
+const waitForRead=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+export async function inspectHistoricalFenceRelease({phase,accountId,apiToken,previousVersion,config,fetchImpl=fetch,sleep=waitForRead}){
   if(!['predeploy','verify','rollback'].includes(phase)||!HEX32.test(accountId||'')||
     !VERSION.test(previousVersion||'')||typeof apiToken!=='string'||!apiToken)
     return fail('HISTORICAL_RELEASE_INPUT_INVALID');
   const base='https://api.cloudflare.com/client/v4/accounts/'+accountId+'/workers/scripts/meliturgos';
-  async function get(suffix){
-    try{
-      const response=await fetchImpl(base+suffix,{method:'GET',headers:{authorization:'Bearer '+apiToken},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
-      if(!response.ok)return null;
-      const body=await response.json();
-      return body?.success===true?body.result:null;
-    }catch{return null;}
+  const unavailable=(code,detail)=>({ok:false,code,detail});
+  async function get(suffix,{versionRead=false}={}){
+    let detail='TRANSPORT_FAILED';
+    for(let attempt=0;attempt<3;attempt++){
+      if(attempt)await sleep(attempt*1000);
+      let response;
+      try{
+        response=await fetchImpl(base+suffix,{method:'GET',headers:{authorization:'Bearer '+apiToken},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+      }catch{detail='TRANSPORT_FAILED';continue;}
+      if(!response.ok){
+        const status=response.status;
+        if(status===401||status===403)return {detail:'ACCESS_DENIED'};
+        if(status===404&&versionRead&&phase!=='predeploy'){detail='VERSION_NOT_FOUND';continue;}
+        if(status===429||status===408||[500,502,503,504].includes(status)){detail='HTTP_TRANSIENT';continue;}
+        return {detail:'HTTP_REJECTED'};
+      }
+      let body;
+      try{body=await response.json();}catch{detail='RESPONSE_NOT_JSON';continue;}
+      if(body?.success!==true||!record(body.result)&&!Array.isArray(body.result))return {detail:'API_RESULT_INVALID'};
+      return {value:body.result};
+    }
+    return {detail};
   }
   async function stable(){
-    const result=await get('/deployments');
-    const rows=Array.isArray(result)?result:result?.deployments;
+    const read=await get('/deployments');
+    if(!read.value)return read;
+    const rows=Array.isArray(read.value)?read.value:read.value.deployments;
     const versions=rows?.[0]?.versions;
-    return Array.isArray(versions)&&versions.length===1&&Number(versions[0]?.percentage)===100&&VERSION.test(versions[0]?.version_id||'')?versions[0].version_id:null;
+    if(!Array.isArray(versions)||versions.length!==1||Number(versions[0]?.percentage)!==100||!VERSION.test(versions[0]?.version_id||''))
+      return {detail:'DEPLOYMENT_NOT_STABLE'};
+    return {value:versions[0].version_id};
   }
   async function version(id){
-    const result=await get('/versions/'+id);
-    return result?.id===id?result:null;
+    const read=await get('/versions/'+id,{versionRead:true});
+    if(!read.value)return read;
+    return read.value.id===id?read:{detail:'VERSION_ID_MISMATCH'};
   }
-  const currentId=await stable();
-  if(!currentId||(phase==='predeploy'&&currentId!==previousVersion))return fail('HISTORICAL_RELEASE_CURRENT_VERSION_UNVERIFIED');
+  const first=await stable(),currentId=first.value;
+  if(!currentId)return unavailable('HISTORICAL_RELEASE_CURRENT_VERSION_UNVERIFIED',first.detail);
+  if(phase==='predeploy'&&currentId!==previousVersion)
+    return unavailable('HISTORICAL_RELEASE_CURRENT_VERSION_UNVERIFIED','PREDEPLOY_VERSION_CHANGED');
   const current=await version(currentId);
+  if(!current.value)return unavailable('HISTORICAL_RELEASE_VERSION_UNVERIFIED','CURRENT_'+current.detail);
   const previous=currentId===previousVersion?current:await version(previousVersion);
-  if(!current||!previous||await stable()!==currentId)return fail('HISTORICAL_RELEASE_VERSION_UNVERIFIED');
-  if(phase==='predeploy')return compareHistoricalFenceReleaseConfig(current,config);
-  if(phase==='verify')return compareHistoricalFenceReleaseVersions(previous,current);
-  return allowAutomaticHistoricalFenceRollback(current,previous);
+  if(!previous.value)return unavailable('HISTORICAL_RELEASE_VERSION_UNVERIFIED','PREVIOUS_'+previous.detail);
+  const last=await stable();
+  if(!last.value)return unavailable('HISTORICAL_RELEASE_VERSION_UNVERIFIED','FINAL_'+last.detail);
+  if(last.value!==currentId)return unavailable('HISTORICAL_RELEASE_VERSION_UNVERIFIED','DEPLOYMENT_CHANGED_DURING_READ');
+  if(phase==='predeploy')return compareHistoricalFenceReleaseConfig(current.value,config);
+  if(phase==='verify')return compareHistoricalFenceReleaseVersions(previous.value,current.value);
+  return allowAutomaticHistoricalFenceRollback(current.value,previous.value);
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
@@ -131,7 +158,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const phase=process.argv[2];
     const config=phase==='predeploy'?JSON.parse(await readFile('wrangler.jsonc','utf8')):undefined;
     const verdict=await inspectHistoricalFenceRelease({phase,config,accountId:process.env.CLOUDFLARE_ACCOUNT_ID,apiToken:process.env.CLOUDFLARE_API_TOKEN,previousVersion:process.env.PREVIOUS_CLOUDFLARE_VERSION_ID});
-    if(!verdict.ok){console.error(verdict.code);process.exitCode=1;}
+    if(!verdict.ok){console.error(verdict.code+(verdict.detail?' detail='+verdict.detail:''));process.exitCode=1;}
     else console.log('HISTORICAL_RELEASE_CONTINUITY_OK active='+verdict.active);
   }catch{console.error('HISTORICAL_RELEASE_CHECK_FAILED');process.exitCode=1;}
 }

@@ -92,3 +92,41 @@ test('ordinary releases refuse production bootstrap bindings and bootstrap switc
  }
  assert.deepEqual(compareHistoricalFenceReleaseConfig(inactive,{...configOff,env:{preview:stagedConfig}}),{ok:true,active:false});
 });
+
+test('transient version reads recover without skipping exact stable identity checks',async()=>{
+  const previousVersion='00000000-0000-0000-0000-000000000001';
+  const currentVersion='00000000-0000-0000-0000-000000000002';
+  const calls=[],delays=[];
+  let currentReads=0;
+  const fetchImpl=async(url,init)=>{
+    assert.equal(init.method,'GET');assert.equal(init.redirect,'error');
+    calls.push(url);
+    if(url.endsWith('/deployments'))return Response.json({success:true,result:[{versions:[{version_id:currentVersion,percentage:100}]}]});
+    const id=url.split('/').at(-1);
+    if(id===currentVersion&&++currentReads<=2)return new Response('',{status:currentReads===1?404:503});
+    return Response.json({success:true,result:{...inactive,id}});
+  };
+  const verdict=await inspectHistoricalFenceRelease({phase:'verify',accountId:'1'.repeat(32),apiToken:'synthetic',previousVersion,fetchImpl,sleep:async ms=>delays.push(ms)});
+  assert.deepEqual(verdict,{ok:true,active:false});
+  assert.equal(calls.filter(u=>u.endsWith('/deployments')).length,2);
+  assert.equal(currentReads,3);
+  assert.deepEqual(delays,[1000,2000]);
+});
+
+test('retry budget is bounded; access denial and identity mismatch never retry',async()=>{
+  const previousVersion='00000000-0000-0000-0000-000000000001';
+  const currentVersion='00000000-0000-0000-0000-000000000002';
+  for(const [response,expected,count] of [
+    [()=>new Response('',{status:503}),'CURRENT_HTTP_TRANSIENT',3],
+    [()=>new Response('',{status:403}),'CURRENT_ACCESS_DENIED',1],
+    [()=>Response.json({success:true,result:{...inactive,id:previousVersion}}),'CURRENT_VERSION_ID_MISMATCH',1]
+  ]){
+    let reads=0;
+    const verdict=await inspectHistoricalFenceRelease({phase:'rollback',accountId:'1'.repeat(32),apiToken:'synthetic',previousVersion,sleep:async()=>{},fetchImpl:async url=>{
+      if(url.endsWith('/deployments'))return Response.json({success:true,result:[{versions:[{version_id:currentVersion,percentage:100}]}]});
+      reads++;return response();
+    }});
+    assert.deepEqual(verdict,{ok:false,code:'HISTORICAL_RELEASE_VERSION_UNVERIFIED',detail:expected});
+    assert.equal(reads,count);
+  }
+});
