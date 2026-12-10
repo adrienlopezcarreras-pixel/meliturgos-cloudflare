@@ -50,6 +50,46 @@ export function parseLocalTeacherVerdict(text){
  }catch{return null;}
 }
 
+// Grant consumption must independently read the exact device receipt again.
+// A GitHub/manual reply that merely claims local provenance is not enough.
+export async function verifyMax2LocalTeacherApprovalReceipt({env,job,intent,policy}={}){
+ try{
+  if(!localTeacherEnabled(env)||job?.status!=='TEACHER_APPROVED'||!isMax2LocalTeacherRequest(job))return false;
+  const bridge=job.result_json.teacher_bridge,request=bridge.request,review=bridge.review;
+  const spec=policy?.modelSpecs?.[0],messages=buildLocalTeacherMessages({...job,status:'WAITING_TEACHER'});
+  const records=job.result_json[field];
+  if(!spec||!messages||!Array.isArray(records)||records.length>8||bridge.status!=='ANSWERED'||
+     review?.verdict!=='APPROVE_PLAN'||review.request_id!==request.request_id||review.target_sha!==request.target_sha||
+     review.provenance?.teacher!=='MAX2_LOCAL_OLLAMA')return false;
+  const matching=records.filter(r=>r?.requestId===request.request_id);
+  if(matching.length!==1)return false;
+  const record=matching[0],identity={jobId:job.id,requestId:request.request_id,candidateSha:request.target_sha,
+    workerSha:intent.workerSha,ownerControlVersion:intent.ownerControlVersion,
+    model:spec.model,modelDigest:spec.modelDigest,deviceId:spec.deviceId,
+    inputDigest:await planSha256(JSON.stringify({messages,max_tokens:spec.outputLimit}))};
+  if(record.schema!=='mel.max2.local-teacher-receipt/v1'||!same(record.identity,identity)||
+     record.requestDigest!==await planSha256(JSON.stringify(request))||!id(record.commandId)||
+     !id(record.sessionId)||!digest(record.planDigest)||!Number.isSafeInteger(record.deadlineAt)||
+     review.provenance.command_id!==record.commandId||review.provenance.model!==spec.model||
+     review.provenance.model_digest!==spec.modelDigest)return false;
+  const row=await env.DB.prepare('SELECT status,session_id,plan_json,result_json,created_at,finished_at FROM computer_commands WHERE id=? AND device_id=? LIMIT 1')
+    .bind(record.commandId,spec.deviceId).first();
+  if(row?.status!=='SUCCEEDED'||row.session_id!==record.sessionId||
+     typeof row.plan_json!=='string'||await planSha256(row.plan_json)!==record.planDigest||
+     !Number.isSafeInteger(row.created_at)||!Number.isSafeInteger(row.finished_at)||
+     row.finished_at<row.created_at||row.finished_at>=record.deadlineAt||
+     review.provenance.result_digest!==await planSha256(row.result_json))return false;
+  const plan=JSON.parse(row.plan_json),result=JSON.parse(row.result_json),p=plan.steps?.[0]?.payload;
+  if(plan.schema!=='mel.sovereignty.local-command/v1'||plan.owner_authorized!==true||plan.internal_executor!==true||
+     plan.steps?.length!==1||plan.steps[0].action!=='sovereignty.ai.invoke'||p?.model!==spec.model||
+     p.model_digest!==spec.modelDigest||p.local_only!==true||p.required_compute_profile!=='light'||
+     !same(p.messages,messages)||p.max_tokens!==spec.outputLimit||p.owner_inference_deadline_ms!==record.deadlineAt||
+     evaluateOptionalAiResultProof({plan,result}).ok!==true||result.outputs[0].ok===false)return false;
+  const answer=parseLocalTeacherVerdict(result.outputs[0].text);
+  return answer?.verdict==='APPROVE_PLAN'&&answer.feedback===review.feedback;
+ }catch{return false;}
+}
+
 export async function runMax2LocalTeacherReview({env,job,repository,runtimeLeaseOwner,signal,fetchImpl=fetch}={}){
  const db=env?.DB;
  try{
