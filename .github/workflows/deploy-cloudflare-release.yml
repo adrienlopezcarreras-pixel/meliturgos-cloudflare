@@ -959,6 +959,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f predeploy-backup-verified.marker
+          node scripts/companion-historical-fence-release-policy.mjs predeploy
           touch production-deploy-started.marker
           test -s media-vault-release-secrets.json
           # Production already grants Companion desktop access through owner OAuth.
@@ -1021,6 +1022,13 @@ jobs:
           done
           test "${AUTH_READY}" = "1"
           echo "Production owner auth binding and exact SHA verified immediately after deploy."
+
+      - name: Verify production Companion historical registry continuity
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/companion-historical-fence-release-policy.mjs verify
 
       - name: Verify production Companion OAuth discovery
         shell: bash
@@ -1607,6 +1615,9 @@ jobs:
             echo "Refusing rollback without a proven PAUSED/MAX=false shared-D1 state."
             exit 56
           fi
+
+          # Never roll back past an independent historical deny registry.
+          node scripts/companion-historical-fence-release-policy.mjs rollback
 
           # Use Wrangler's supported rollback command rather than hand-crafting
           # the deployment API request. It restores code only; autonomy remains
