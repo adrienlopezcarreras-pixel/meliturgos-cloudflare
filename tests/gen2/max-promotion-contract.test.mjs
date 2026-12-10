@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
 
 const read = path => readFile(new URL('../../' + path, import.meta.url), 'utf8');
 
@@ -302,4 +303,30 @@ test('candidate sync recovers missing dispatch on equal refs without repeated fa
  assert.equal((s.match(/git ls-remote origin refs\/heads\/candidate\/mel-clean-autonomy/g)||[]).length,2);
  assert.ok(s.lastIndexOf('CANDIDATE_CI_SUPERSEDED')<s.indexOf('full-candidate-ci.yml/dispatches'));
  assert.match(s,/Candidate already contains main and has its own commits\."\n            exit 0/);
+});
+
+test('concurrent candidate synchronization only accepts an exact live two-ref readback', async () => {
+  const workflow = await read('.github/workflows/mel-candidate-promotion.yml');
+  const start = workflow.indexOf('if git merge-base --is-ancestor "$CAND" "$MAIN"; then');
+  const end = workflow.indexOf('if ! git merge-base --is-ancestor "$MAIN" "$CAND"; then',start);
+  assert.ok(start>=0&&end>start);
+  const block=workflow.slice(start,end).split('\n').map(l=>l.trimStart()).join('\n');
+  const main='a'.repeat(40), candidate='b'.repeat(40), newer='c'.repeat(40);
+  const run=(push,readback,readFail=false)=>spawnSync('bash',['-c',
+    'set -euo pipefail\n'+
+    'git(){ case "$1" in merge-base) return 0;; push) echo PUSH_ATTEMPT; return "$MOCK_PUSH";; ls-remote) [ "$MOCK_READ_FAIL" = 0 ] || return 1; printf "%s\\n" "$MOCK_REFS";; *) return 99;; esac; }\n'+block
+  ],{encoding:'utf8',env:{...process.env,MAIN:main,CAND:candidate,CANDIDATE:'candidate/mel-clean-autonomy',MOCK_PUSH:String(push),MOCK_REFS:readback,MOCK_READ_FAIL:readFail?'1':'0'},timeout:5000});
+  const refs=(m,c)=>m+'\trefs/heads/main\n'+c+'\trefs/heads/candidate/mel-clean-autonomy';
+  const success=run(0,'');
+  assert.equal(success.status,0,success.stderr);assert.match(success.stdout,/CANDIDATE_FAST_FORWARDED_TO_MAIN/);
+  const concurrent=run(1,refs(main,main));
+  assert.equal(concurrent.status,0,concurrent.stderr);assert.match(concurrent.stdout,/CANDIDATE_FAST_FORWARD_ALREADY_APPLIED/);
+  for(const [readback,readFail] of [[refs(main,candidate),false],[refs(newer,newer),false],[refs(main,newer),false],['',false],[refs(main,main)+'\n'+main+'\trefs/heads/main',false],[refs(main,main),true]]){
+    const failure=run(1,readback,readFail);
+    assert.equal(failure.status,1,failure.stdout+failure.stderr);
+    assert.doesNotMatch(failure.stdout,/CANDIDATE_FAST_FORWARD_ALREADY_APPLIED/);
+    assert.equal((failure.stdout.match(/PUSH_ATTEMPT/g)||[]).length,1);
+  }
+  assert.equal((concurrent.stdout.match(/PUSH_ATTEMPT/g)||[]).length,1);
+  assert.doesNotMatch(block,/dispatch_ci|dispatch_release|refs\/heads\/main"\s*$/m);
 });

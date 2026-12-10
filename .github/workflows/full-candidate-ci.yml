@@ -47,6 +47,10 @@ jobs:
         run: npm run check
       - name: Full test suite
         shell: bash
+        # Same bounded, source-pinned fixture pairs already qualified by Linux CI.
+        # All other files remain serial; the complete per-file TAP log is retained.
+        env:
+          MEL_CI_TEST_PARALLEL: '2'
         run: |
           set +e
           npm test 2>&1 | tee test-report.log

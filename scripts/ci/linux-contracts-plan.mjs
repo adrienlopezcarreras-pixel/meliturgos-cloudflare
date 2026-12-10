@@ -1092,6 +1092,20 @@ export const families = [
   "install": true
 },
 {
+  "name": "preview-shardvault-stress-evidence-ci",
+  "paths": [
+    ".github/workflows/deploy-candidate-preview.yml",
+    ".github/workflows/preview-shardvault-transport-ci.yml",
+    ".github/workflows/preview-shardvault-stress-evidence-ci.yml",
+    "tests/preview-shardvault-transport-retry.test.mjs",
+    "tests/preview-shardvault-stress-sanitized-diagnostics.test.mjs"
+  ],
+  "tests": [
+    "tests/preview-shardvault-stress-sanitized-diagnostics.test.mjs",
+    "tests/preview-shardvault-transport-retry.test.mjs"
+  ]
+},
+{
   "name": "github-action-relay",
   "paths": [
     ".github/workflows/github-action-relay.yml",
@@ -1285,12 +1299,16 @@ export function pathMatches(pattern,path) {
  return new RegExp('^'+re+'$').test(path);
 }
 export const isolatedFixturePaths = ['tests/cloud-bridge-execution.test.mjs'];
+// Owner-review qualification uses only synthetic fetch responses and Node built-ins.
+export const ownerReviewExactPaths = ['scripts/companion-historical-owner-review.mjs','tests/companion-historical-owner-review.test.mjs'];
 export const bridgeExactPaths = ["src/dev/dev-bridge.js","src/dev/exact-candidate-snapshot.js","tests/exact-candidate-snapshot.test.mjs","tests/integration/dev-bridge.test.mjs"];
 const bridgeExactTests = ['tests/exact-candidate-snapshot.test.mjs','tests/integration/dev-bridge.test.mjs','tests/cloud-bridge-execution.test.mjs'];
 const bridgeExactSyntax = ['src/dev/dev-bridge.js','src/dev/exact-candidate-snapshot.js'];
 export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(!manual&&changed.length&&changed.every(p=>isolatedFixturePaths.includes(p)))return {families:['isolated-regression-fixtures'],tests:[...new Set(changed)].sort(),zeroCostTests:[],syntax:[],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
+ const ownerReviewExact=changed.some(p=>ownerReviewExactPaths.includes(p));
+ if(!manual&&ownerReviewExact&&changed.every(p=>ownerReviewExactPaths.includes(p)))return {families:['exact-companion-owner-review'],tests:[ownerReviewExactPaths[1]],zeroCostTests:[],syntax:[ownerReviewExactPaths[0]],routingTests:[],install:false,ignoreScripts:false,security:false,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const bridgeExact=changed.some(p=>bridgeExactPaths.includes(p));
  if(!manual&&bridgeExact&&changed.every(p=>bridgeExactPaths.includes(p)||isolatedFixturePaths.includes(p)))return {families:['exact-bridge-contracts'],tests:[...bridgeExactTests].sort(),zeroCostTests:[],syntax:[...bridgeExactSyntax],routingTests:[],install:true,ignoreScripts:false,security:true,check:false,proof:false,full:false,npmAudit:false,professorBrowser:false,mediaBrowser:false,max2Lab:false,oauth:false};
  const all=manual||!changed.length||changed.some(p=>sharedPaths.includes(p));
@@ -1353,6 +1371,7 @@ export function selectPlan(changed,{manual=false,files=[],baseRef='main'}={}) {
   for(const t of max2Tests)tests.add(t);
  }
  if(bridgeExact){for(const file of bridgeExactTests)tests.add(file);for(const file of bridgeExactSyntax)syntax.add(file);install=security=true;}
+ if(ownerReviewExact||(all&&ownerReviewExactPaths.every(p=>files.includes(p)))){syntax.add(ownerReviewExactPaths[0]);tests.add(ownerReviewExactPaths[1]);}
  for(const file of changed)if(isolatedFixturePaths.includes(file))tests.add(file);
  // Routing assertions are executed separately before business tests.
  for(const t of routingTests)tests.delete(t);
@@ -1387,7 +1406,7 @@ export function selectEvidenceCampaigns(changed,{manual=false,baseRef='main'}={}
 export function selectCampaigns(changed,{manual=false}={}) {
  if(!Array.isArray(changed)||changed.some(p=>typeof p!=='string'))throw new TypeError('invalid paths');
  if(manual)return {linux:true,evolution:false};
- const linux=changed.some(p=>bridgeExactPaths.includes(p)||isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
+ const linux=changed.some(p=>bridgeExactPaths.includes(p)||ownerReviewExactPaths.includes(p)||isolatedFixturePaths.includes(p)||sharedPaths.includes(p)||families.some(f=>f.paths.some(g=>pathMatches(g,p))));
  const evolution=changed.some(p=>evolutionPaths.some(g=>pathMatches(g,p)));
  // Unexpected or empty change sets fail closed rather than silently dropping a gate.
  const evidence=changed.some(p=>evidencePaths.some(g=>pathMatches(g,p)));

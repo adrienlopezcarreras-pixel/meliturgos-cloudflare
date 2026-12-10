@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths} from '../scripts/ci/linux-contracts-plan.mjs';
+import {families,sharedPaths,computeTests,benchmarkTests,deviceSyntax,pathMatches,selectPlan,evolutionPaths,selectCampaigns,evidencePaths,selectEvidenceCampaigns,isolatedFixturePaths,bridgeExactPaths,ownerReviewExactPaths} from '../scripts/ci/linux-contracts-plan.mjs';
 const files=['tests/companion-mcp-readonly.test.mjs','tests/companion-mcp-d1-status.test.mjs','tests/work-example.test.mjs','tests/maintenance/example.test.mjs','tests/contingency-example.test.mjs','tests/gen2/sovereign-regeneration-example.test.mjs','tests/shardvault-ci-single-owner.test.mjs','tests/shardvault-reconstruction-stress.test.mjs'];
 const labInventory=['tests/gen2/max2-policy.test.mjs','tests/gen2/max2-snapshot.test.mjs','tests/gen2/max2-reservation-lab.test.mjs','tests/gen2/max2-reservation-d1-lab.test.mjs','tests/gen2/max2-cloud-tick-lab.test.mjs'];
 const select=(changed,opts={})=>selectPlan(changed,{files:[...files,...labInventory],...opts});
@@ -59,6 +59,33 @@ test('ShardVault PR qualification shares Linux but preserves all legacy proof co
  assert.equal(p.full,false);
  assert.equal(p.tests.length,new Set(p.tests).size);
  assert.throws(()=>select(['tests/shardvault-ci-single-owner.test.mjs'],{files:[]}),/missing test glob/);
+});
+test('Preview ShardVault transport and sanitized stress share one automatic Linux qualification',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const entry=read('.github/workflows/linux-contracts-ci.yml');
+ const family=families.find(x=>x.name==='preview-shardvault-stress-evidence-ci');
+ assert.ok(family);
+ const legacy=['preview-shardvault-transport-ci','preview-shardvault-stress-evidence-ci'].map(name=>read('.github/workflows/'+name+'.yml'));
+ for(const w of legacy){
+  assert.doesNotMatch(w,/^  pull_request:/m);
+  assert.match(w,/^  workflow_dispatch:/m);
+ }
+ const originalTests=[...new Set(legacy.flatMap(w=>w.match(/^        run: node --test (.+)$/m)[1].split(' ')))].sort();
+ assert.deepEqual([...family.tests].sort(),originalTests);
+ for(const path of family.paths){
+  assert.ok(entry.includes("      - '"+path+"'"),path);
+  for(const baseRef of ['main','integration']){
+   const p=select([path],{baseRef});
+   assert.ok(p.families.includes(family.name),path);
+   assert.ok(selectCampaigns([path]).linux,path);
+   for(const file of originalTests)assert.equal(p.tests.filter(t=>t===file).length,1,file);
+  }
+  if(path!=='.github/workflows/deploy-candidate-preview.yml'){
+   const p=select([path]);
+   assert.equal(p.install,false);
+   assert.equal(p.full,false);
+  }
+ }
 });
 test('OAuth PRs call original Node 24 proof once while manual and main recovery remain available',()=>{
  const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
@@ -308,7 +335,7 @@ test('Evolution and Linux share one automatic campaign but retain separate exact
  assert.doesNotMatch(legacy,/^  pull_request:/m);
  assert.match(legacy,/^  workflow_dispatch:/m);
  const triggered=[...entry.matchAll(/^      - '([^']+)'$/gm)].map(m=>m[1]);
- assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
+ assert.deepEqual([...new Set(triggered)].sort(),[...new Set([...sharedPaths,...isolatedFixturePaths,...bridgeExactPaths,...ownerReviewExactPaths,...families.flatMap(f=>f.paths),...evolutionPaths,...evidencePaths])].sort());
  assert.equal(triggered.length,new Set(triggered).size);
  assert.equal(evolutionPaths.length,17);
  assert.deepEqual(selectCampaigns(['src/roadmap/evolution-inbox.js']),{linux:false,evolution:true});
@@ -600,5 +627,24 @@ test('hung child guard is automatic on canonical Linux and remains manually call
   assert.ok(p.tests.includes('tests/run-tests-hung-child-guard.test.mjs'),file);
   assert.ok(p.install&&p.check,file);
   assert.ok(entry.includes("      - '"+file+"'"),file);
+ }
+});
+
+test('owner-only historical review is automatically qualified using synthetic fixtures without network or full suite',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/linux-contracts-ci.yml',import.meta.url),'utf8');
+ for(const path of ownerReviewExactPaths){
+  assert.ok(workflow.includes("      - '"+path+"'"));
+  assert.deepEqual(selectCampaigns([path]),{linux:true,evolution:false});
+  for(const baseRef of ['main','integration']){
+   const p=select([path],{baseRef});
+   assert.deepEqual(p.families,['exact-companion-owner-review']);
+   assert.deepEqual(p.tests,[ownerReviewExactPaths[1]]);
+   assert.deepEqual(p.syntax,[ownerReviewExactPaths[0]]);
+   assert.equal(p.install,false);assert.equal(p.full,false);
+  }
+  const combined=select([path,'src/devices/computer-companion-api.js']);
+  assert.ok(combined.tests.includes(ownerReviewExactPaths[1]));
+  assert.ok(combined.tests.includes('tests/computer-companion-api.test.mjs'));
+  assert.ok(combined.syntax.includes(ownerReviewExactPaths[0]));
  }
 });
